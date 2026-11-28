@@ -62,7 +62,11 @@ public:
     std::vector<Work> work;
     bool stateDirty=false;
     bool pending=false;
-    uint32_t cursor=0;
+    std::vector<uint32_t> jobs,fadeQueue;
+    std::vector<uint8_t> fadeQueued;
+    size_t jobCursor=0;
+    bool queueReady=false;
+    uint32_t selectionVisits=0,fadeVisits=0;
     V lastEye{};
     bool eyeKnown=false,hasAuto=false,hasValid=false;
     uint64_t generation=0;
@@ -86,54 +90,78 @@ public:
             states.push_back({descriptor(c.offset,c.stored,0),0});candidates.push_back(c);hasAuto=hasAuto||authored==0;
         }
         if(candidates.empty()){map.clear();return true;}
-        valid.assign(size_t(slots),0);work.reserve(budget);stateDirty=true;pending=true;return true;
+        valid.assign(size_t(slots),0);work.reserve(budget);fadeQueued.assign(candidates.size(),0);
+        jobs.reserve(candidates.size());fadeQueue.reserve(std::min<size_t>(candidates.size(),size_t(budget)*8));
+        stateDirty=true;pending=true;return true;
     }
+    static unsigned target(const Candidate& c){return unsigned((c.authored==0?c.level:c.authored)-1);}
+    static unsigned count(const Candidate& c){return c.authored==0?3u:unsigned(c.authored-1);}
+    static uint32_t slot(const Candidate& c,uint32_t corner){return c.offset+pop(c.stored&((1u<<corner)-1u));}
+    void publish(uint32_t ci,uint32_t active,uint32_t weights){
+        const auto& c=candidates[ci];const RasterState value{descriptor(c.offset,c.stored,active),weights};
+        if(states[ci].descriptor!=value.descriptor||states[ci].weights!=weights){states[ci]=value;stateDirty=true;}
+    }
+    void queueFade(uint32_t ci){if(!fadeQueued[ci]){fadeQueued[ci]=1;fadeQueue.push_back(ci);}}
     void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const uint32_t* zeroMask){
-        workLimit=std::clamp(workLimit,64u,budget);
-        work.clear();
+        workLimit=std::clamp(workLimit,64u,budget);work.clear();selectionVisits=fadeVisits=0;
         const bool changed=generation!=lightGeneration;
         const bool moved=hasAuto&&(!eyeKnown||eye.x!=lastEye.x||eye.y!=lastEye.y||eye.z!=lastEye.z);
-        // The current center cache may change every frame during light animation.
-        // Withhold stale samples, and only start new extra work after one stable frame.
-        // The first epoch can compute immediately. Forced modes remain the target.
         const bool deferEpoch=changed&&generation!=0;
-        if(changed){if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(auto& c:candidates)c.fade.fill(0);}hasValid=false;generation=lightGeneration;cursor=0;}
-        if(!changed&&!moved&&!pending)return;
-        if(candidates.empty()){pending=false;return;}
-        if(moved)for(auto& c:candidates)if(c.authored==0)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
-        eyeKnown=true;lastEye=eye;pending=deferEpoch;
-        uint32_t nextCursor=cursor;bool deferred=false;
-        // Round-robin budget; camera moves never reset the radiance cache.
-        uint32_t ci=cursor;
-        for(size_t j=0;j<candidates.size();++j,ci=(ci+1u==candidates.size()?0u:ci+1u)){
-            auto& c=candidates[ci];
-            uint32_t active=0,weights=0;
-            const uint32_t group=c.id>>8u;
-            if(zeroMask&&(zeroMask[group>>5u]&(1u<<(group&31u)))){
-                c.fade.fill(0);const RasterState value{descriptor(c.offset,c.stored,0),0};
-                if(states[ci].descriptor!=value.descriptor||states[ci].weights!=0){states[ci]=value;stateDirty=true;}
-                continue;
-            }
-            const unsigned count=c.authored==0?3u:unsigned(c.authored-1);
-            const unsigned target=unsigned((c.authored==0?c.level:c.authored)-1);
-            for(unsigned k=0;k<count;++k){
-                const uint32_t corner=c.order[k],bit=1u<<corner;
-                const uint32_t slot=c.offset+pop(c.stored&(bit-1u));
-                if(k<target&&!valid[slot]&&!deferEpoch){
-                    if(work.size()<workLimit){work.push_back({(c.id<<2u)|corner,slot});valid[slot]=1;hasValid=true;}
-                    else {pending=true;if(!deferred){nextCursor=ci;deferred=true;}}
-                }
-                auto& fade=c.fade[corner];
-                // Eight submitted frames to fade in/out; invalid light epochs never display stale values.
-                if(!valid[slot])fade=0;
-                else if(k<target){if(fade<8)++fade;if(fade<8)pending=true;}
-                else if(fade){--fade;if(fade)pending=true;}
-                if(valid[slot]&&fade){active|=bit;weights|=uint32_t(fade)<<(corner*8u);}
-            }
-            const RasterState value{descriptor(c.offset,c.stored,active),weights};
-            if(states[ci].descriptor!=value.descriptor||states[ci].weights!=value.weights){states[ci]=value;stateDirty=true;}
+        if(!changed&&!moved&&!pending&&queueReady)return;
+        if(candidates.empty()){pending=false;queueReady=true;return;}
+        if(changed){
+            if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(auto& c:candidates)c.fade.fill(0);}
+            hasValid=false;generation=lightGeneration;
         }
-        cursor=nextCursor;
+        // Rebuild only on actual camera/lighting changes; no scene or Z instance hierarchy.
+        if(changed||moved||!queueReady){
+            jobs.clear();jobCursor=0;fadeQueue.clear();std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
+            for(uint32_t ci=0;ci<candidates.size();++ci){
+                auto& c=candidates[ci];++selectionVisits;
+                if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
+                const uint32_t group=c.id>>8u;
+                if(changed)publish(ci,0,0);
+                if(zeroMask&&(zeroMask[group>>5u]&(1u<<(group&31u)))){c.fade.fill(0);publish(ci,0,0);continue;}
+                bool missing=false,transition=false;
+                for(unsigned k=0;k<count(c);++k){
+                    const uint32_t corner=c.order[k],si=slot(c,corner);
+                    const bool desired=k<target(c);
+                    if(desired&&!valid[si])missing=true;
+                    const uint8_t goal=desired&&valid[si]?8u:0u;
+                    transition=transition||c.fade[corner]!=goal;
+                }
+                if(missing)jobs.push_back(ci);
+                if(transition)queueFade(ci);
+            }
+            queueReady=true;eyeKnown=true;lastEye=eye;
+        }
+        // One stable frame after an epoch change before publishing new samples.
+        // At a stationary camera, process only the pending jobs and the short fade queue.
+        if(!deferEpoch)while(jobCursor<jobs.size()&&work.size()<workLimit){
+            const uint32_t ci=jobs[jobCursor];auto& c=candidates[ci];bool complete=true;
+            for(unsigned k=0;k<target(c);++k){
+                const uint32_t corner=c.order[k],si=slot(c,corner);if(valid[si])continue;
+                if(work.size()>=workLimit){complete=false;break;}
+                work.push_back({(c.id<<2u)|corner,si});valid[si]=1;hasValid=true;queueFade(ci);
+            }
+            if(complete)++jobCursor;else break;
+        }
+        size_t kept=0;
+        for(size_t j=0;j<fadeQueue.size();++j){
+            const uint32_t ci=fadeQueue[j];auto& c=candidates[ci];++fadeVisits;
+            uint32_t active=0,weights=0;bool transition=false;
+            for(unsigned k=0;k<count(c);++k){
+                const uint32_t corner=c.order[k],si=slot(c,corner);auto& fade=c.fade[corner];
+                const uint8_t goal=k<target(c)&&valid[si]?8u:0u;
+                if(fade<goal)++fade;else if(fade>goal)--fade;
+                transition=transition||fade!=goal;
+                if(valid[si]&&fade){active|=1u<<corner;weights|=uint32_t(fade)<<(corner*8u);}
+            }
+            publish(ci,active,weights);
+            if(transition)fadeQueue[kept++]=ci;else fadeQueued[ci]=0;
+        }
+        fadeQueue.resize(kept);
+        pending=jobCursor<jobs.size()||!fadeQueue.empty();
     }
 };
 } // namespace m3d::lumatrace2
