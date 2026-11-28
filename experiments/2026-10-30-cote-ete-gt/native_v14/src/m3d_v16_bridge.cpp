@@ -883,7 +883,10 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
         };
         uint8_t level=255;
         if(!parseLuma(authored,level)){result.error="Invalid lumaTraceSamples: "+object.id;return result;}
-        render.lumaTraceSamples.resize(render.obj.size(),level);
+        if(level!=255||j.contains("lumaTraceTriangleSamples")||!render.lumaTraceSamples.empty()){
+            render.lumaTraceSamples.resize(size_t(object.firstTriangle),255);
+            render.lumaTraceSamples.resize(render.obj.size(),level);
+        }
         if(j.contains("lumaTraceTriangleSamples")){
             const auto values=j.value("lumaTraceTriangleSamples");
             if(!values.isArray()||values.toArray().size()!=object.triangleCount){result.error="Invalid lumaTraceTriangleSamples length: "+object.id;return result;}

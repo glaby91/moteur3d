@@ -10,7 +10,8 @@
 namespace m3d::lumatrace2 {
 // Compact raster descriptor: offset (26 bits), stored corners (3), currently valid/active corners (3).
 constexpr uint32_t offsetMask=(1u<<26)-1u;
-constexpr uint32_t budget=4096; // work items, NOT a guaranteed GPU time budget
+constexpr uint32_t budget=4096; // allocation ceiling; configurable work count, not GPU milliseconds
+constexpr uint32_t defaultBudget=512;
 struct Work {uint32_t token,slot;};
 struct RasterState {uint32_t descriptor,weights;};
 static_assert(sizeof(RasterState)==8);
@@ -87,7 +88,8 @@ public:
         if(candidates.empty()){map.clear();return true;}
         valid.assign(size_t(slots),0);work.reserve(budget);stateDirty=true;pending=true;return true;
     }
-    void schedule(V eye,uint64_t lightGeneration){
+    void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const uint32_t* zeroMask){
+        workLimit=std::clamp(workLimit,64u,budget);
         work.clear();
         const bool changed=generation!=lightGeneration;
         const bool moved=!eyeKnown||eye.x!=lastEye.x||eye.y!=lastEye.y||eye.z!=lastEye.z;
@@ -101,13 +103,19 @@ public:
         for(size_t j=0;j<candidates.size();++j){
             const uint32_t ci=uint32_t((size_t(cursor)+j)%candidates.size());auto& c=candidates[ci];
             uint32_t active=0,weights=0;
+            const uint32_t group=c.id>>8u;
+            if(zeroMask&&(zeroMask[group>>5u]&(1u<<(group&31u)))){
+                c.fade.fill(0);const RasterState value{descriptor(c.offset,c.stored,0),0};
+                if(states[ci].descriptor!=value.descriptor||states[ci].weights!=0){states[ci]=value;stateDirty=true;}
+                continue;
+            }
             const unsigned count=c.authored==0?3u:unsigned(c.authored-1);
             const unsigned target=unsigned((c.authored==0?c.level:c.authored)-1);
             for(unsigned k=0;k<count;++k){
                 const uint32_t corner=c.order[k],bit=1u<<corner;
                 const uint32_t slot=c.offset+pop(c.stored&(bit-1u));
                 if(k<target&&!valid[slot]){
-                    if(work.size()<budget){work.push_back({(c.id<<2u)|corner,slot});valid[slot]=1;}
+                    if(work.size()<workLimit){work.push_back({(c.id<<2u)|corner,slot});valid[slot]=1;}
                     else {pending=true;if(!deferred){nextCursor=ci;deferred=true;}}
                 }
                 auto& fade=c.fade[corner];

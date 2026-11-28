@@ -47,6 +47,9 @@ public:
     bool configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,bool enabled,bool areaPolicy,std::wstring& error);
     bool dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,V eye,std::wstring& error);
     bool extendedReady() const noexcept {return bool(extendedMapSrv_);}
+    bool extendedPending() const noexcept {return extendedReady()&&extendedPlan_.pending;}
+    uint32_t extendedSubmitted() const noexcept {return uint32_t(extendedPlan_.work.size());}
+    uint32_t extendedCapacity() const noexcept {return uint32_t(extendedPlan_.valid.size());}
     ID3D11ShaderResourceView* extendedMapSrv() const noexcept{return extendedMapSrv_.Get();}
     ID3D11ShaderResourceView* extendedRadianceSrv() const noexcept{return extendedRadianceSrv_.Get();}
     ID3D11ShaderResourceView* extendedStateSrv() const noexcept{return extendedStateSrv_.Get();}

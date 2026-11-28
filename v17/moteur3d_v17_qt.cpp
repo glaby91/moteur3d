@@ -614,7 +614,7 @@ public:
                 stopExploration();
             }
             if(pending_){pending_=false;requestRender();}
-            else if(exploring_ && !sceneLoading_ && runtime_)requestRender();
+            else if(!sceneLoading_ && runtime_ && (exploring_ || (outcome.lumaTrace2Pending && outcome.error.isEmpty() && completedBackend==6)))requestRender();
         });
         // Return from the constructor immediately. The first scene is built
         // on a worker after show(), so Windows always shows the main window.
@@ -2828,7 +2828,9 @@ private:
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
         lt2Box->setToolTip(QStringLiteral("Éclairage diffus uniquement : sélecteur de scène 0/1/2/3/4. Mode 0 automatique par distance. Aucun changement de géométrie."));
 #ifdef _WIN32
+        lt2Box->setEnabled(backendBox_->currentIndex()==6);
         lt2Box->setChecked(qEnvironmentVariableIntValue("M3D_V17_LUMATRACE2")==1);
+        connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),lt2Box,[lt2Box](int index){lt2Box->setEnabled(index==6);});
         m3d::setLumaTrace2Enabled(lt2Box->isChecked());
         connect(lt2Box,&QCheckBox::toggled,this,[this](bool checked){
             m3d::setLumaTrace2Enabled(checked);

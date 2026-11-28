@@ -27,6 +27,7 @@ struct Result {
     bool directPresented=false;
     uint32_t zReflectActive=0,zReflectTotal=0,zReflectDeferred=0;
     double zReflectSelectUs=0; bool zReflectEnabled=false;
+    bool lumaTrace2Pending=false;
     bool nativeFallback=false;
     QString nativeFailure;
     QString nativeWindowDetails;

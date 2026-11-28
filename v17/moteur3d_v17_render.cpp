@@ -210,6 +210,7 @@ bool renderCpuFallback(const Request& request,const m3d::Camera& camera,
 
 Result finalizeResult(const Request& request,Result result,RenderWork& work){
     result.milliseconds=work.stats.ms+work.shadowBuildMs;
+    result.lumaTrace2Pending=work.stats.lumaTrace2Pending;
     result.zReflectActive=work.stats.zReflectActive;
     result.zReflectTotal=work.stats.zReflectTotal;result.zReflectDeferred=work.stats.zReflectDeferred;
     result.zReflectSelectUs=work.stats.zReflectSelectUs;result.zReflectEnabled=work.stats.zReflectEnabled;

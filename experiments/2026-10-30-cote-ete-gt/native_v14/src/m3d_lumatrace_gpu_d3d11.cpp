@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cmath>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -284,7 +285,12 @@ bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const Lu
 bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
                                ID3D11ShaderResourceView* indices,V eye,std::wstring& error){
     if(!extendedReady())return true;
-    extendedPlan_.schedule(eye,lightGeneration_);
+    uint32_t limit=lumatrace2::defaultBudget;
+    if(const char* value=std::getenv("M3D_V17_LUMATRACE2_BUDGET")){
+        char* end=nullptr;const long parsed=std::strtol(value,&end,10);
+        if(end!=value&&*end=='\0'&&parsed>=64&&parsed<=long(lumatrace2::budget))limit=uint32_t(parsed);
+    }
+    extendedPlan_.schedule(eye,lightGeneration_,limit,adaptiveEnabled_?zeroMask_.data():nullptr);
     if(!extendedPlan_.stateDirty&&extendedPlan_.work.empty())return true;
     // Detach raster views before UAV writes or descriptor updates. Immediate-context order makes publication safe.
     ID3D11ShaderResourceView* none[5]{};context->PSSetShaderResources(30,5,none);
