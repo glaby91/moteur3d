@@ -2,7 +2,7 @@ name: V17 macOS ARM64 Vulkan experimental
 run-name: CSE WARP macOS ARM64 MoltenVK build ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'test/macos-metal-vulkan']
+    branches: [master, 'test/macos-metal-vulkan', 'feature/v17-global-g01-g03']
     paths: ['.github/workflows/build-macos-vulkan.yml','v16/**','v17/**','engine/**','experiments/**']
   workflow_dispatch:
 permissions:

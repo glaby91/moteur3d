@@ -2,7 +2,7 @@ name: V17 Linux x64 Vulkan
 run-name: CSE WARP V17 Linux Vulkan — build ${{ github.run_number }}
 on:
   push:
-    branches: [master, integration/v17-main-linux-vulkan]
+    branches: [master, integration/v17-main-linux-vulkan, 'feature/v17-global-g01-g03']
     paths:
       - 'v17/**'
       - 'v16/**'
