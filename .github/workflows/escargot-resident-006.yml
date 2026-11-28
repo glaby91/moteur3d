@@ -1,4 +1,4 @@
-name: CSE WARP — Object008 profiling
+name: CSE WARP — Object008B profiling
 on:
   push:
     branches: [experiment/v17-escargot-gpu-008]
@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: escargot-gpu-008
+  group: escargot-gpu-008b
   cancel-in-progress: true
 jobs:
   windows-ab:
@@ -61,8 +61,8 @@ jobs:
           $core = Get-ChildItem build-escargot -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
           if (!$exe -or !$core) { throw "Missing integration binaries" }
           $env:PATH="$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
-          New-Item -ItemType Directory -Force object008-smoke | Out-Null
-          & $exe.FullName "$env:ESC_SCENE/scene.json" "$PWD/object008-smoke"
+          New-Item -ItemType Directory -Force object008b-smoke | Out-Null
+          & $exe.FullName "$env:ESC_SCENE/scene.json" "$PWD/object008b-smoke"
           if ($LASTEXITCODE) { throw "Object008 integration failed: $LASTEXITCODE" }
       - name: Profile native GPU completion, three views, static and moving
         shell: pwsh
@@ -74,8 +74,8 @@ jobs:
           $core = Get-ChildItem build-escargot -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
           if (!$exe -or !$core) { throw "Missing profiling binaries" }
           $env:PATH="$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
-          New-Item -ItemType Directory -Force object008-profile | Out-Null
-          & $exe.FullName "$env:ESC_SCENE/scene.json" "$PWD/object008-profile"
+          New-Item -ItemType Directory -Force object008b-profile | Out-Null
+          & $exe.FullName "$env:ESC_SCENE/scene.json" "$PWD/object008b-profile"
           if ($LASTEXITCODE) { throw "Profiling failed: $LASTEXITCODE" }
       - name: Assemble engine-only exploration package
         shell: pwsh
@@ -92,7 +92,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force "$dist/materials" | Out-Null
           Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
-          @{ engine="17.031"; module="Escargot Object 008 adaptive resident block projection experimental"; scene="V17.634"; commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; nativePresentation=$true; rayBudget=0; mode="spatial index, persistent source preference, adaptive optical viewport" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json"
+          @{ engine="17.031"; module="Escargot Object 008B global optical distance budget experimental"; scene="V17.634"; commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; nativePresentation=$true; rayBudget=0; mode="spatial index, persistent source preference, adaptive optical viewport" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json"
           @'
           @echo off
           cd /d "%~dp0"
@@ -122,7 +122,7 @@ jobs:
             pause
             exit /b 2
           )
-          v17_escargot_profile.exe "%~1" "%~dp0object008-profile-hardware" --hardware
+          v17_escargot_profile.exe "%~1" "%~dp0object008b-profile-hardware" --hardware
           pause
           '@ | Set-Content "$dist/PROFILER_ESCARGOT_008.bat" -Encoding ascii
           windeployqt --release --no-translations "$dist/moteur3d_v17.exe"
@@ -131,18 +131,18 @@ jobs:
           if (Test-Path "$dist/benchmark-civic") { throw "Unexpected scene in engine-only package" }
       - uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-Object008-Profiler-Windows-x64
+          name: CSE-WARP-Object008B-Profiler-Windows-x64
           path: escargot-exploration/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: Escargot-Object008-profile-report
-          path: object008-profile/
+          name: Escargot-Object008B-profile-report
+          path: object008b-profile/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: Escargot-Object008-optical-smoke
-          path: object008-smoke/
+          name: Escargot-Object008B-optical-smoke
+          path: object008b-smoke/
           if-no-files-found: warn
