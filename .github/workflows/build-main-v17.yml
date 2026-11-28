@@ -1,8 +1,8 @@
-name: CSE WARP V17 — Main Windows x64
-run-name: CSE WARP V17.031 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+name: CSE WARP V17 — LumaTrace 2 Windows x64
+run-name: CSE WARP V17.031 LumaTrace 2 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   push:
-    branches: [master, 'feature/v17-global-g01-g03']
+    branches: ['experiment/v17-lumatrace2-build']
     paths:
       - 'v17/**'
       - 'v16/**'
@@ -24,6 +24,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: LumaTrace 2 offline model gates
+        shell: pwsh
+        run: |
+          node v17/tests/g01_g02_g03_preflight.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_overflow_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Four Z Material preflight checks
         shell: pwsh
         run: python v17/materials/test_zmaterial.py
@@ -220,6 +232,17 @@ jobs:
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_SANS_ZMATERIAL.bat" -Encoding ascii
           Copy-Item README.md "$dist/README.md"
+          Copy-Item "docs/performance/LUMATRACE2_PLAN.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_MODULES.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_OVERFLOW.md" $dist
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set "M3D_V17_LUMATRACE2=1"
+          set "M3D_V17_LUMATRACE2_AREA_POLICY=1"
+          set "M3D_V17_LUMA_ADAPTIVE=1"
+          start "" "moteur3d_v17.exe"
+          '@ | Set-Content "$dist/LANCER_LUMATRACE2.bat" -Encoding ascii
           windeployqt --release --no-translations "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($name in @("Qt6Core.dll","Qt6Gui.dll","Qt6Widgets.dll","platforms/qwindows.dll","imageformats/qjpeg.dll")) {
@@ -307,12 +330,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.031-G01-G03-B-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.031-LumaTrace2-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.031-G01-G03-B-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.031-LumaTrace2-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error
