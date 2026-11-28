@@ -90,7 +90,8 @@ class Session {
     bool gpuResident_=false,adaptive_=false;
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
-    std::map<size_t,std::set<uint32_t>> locked_;
+    using LockedSources=std::map<uint32_t,std::vector<EscargotResidentBlock>>;
+    std::map<size_t,LockedSources> locked_;
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
         for(size_t i=begin+1;i<end;++i){const auto& s=sources_[sourceOrder_[i]];extendBox(box,{s.lo,s.hi});}
@@ -305,7 +306,7 @@ public:
             struct Ranked{uint32_t id;double score;bool seen;};
             std::vector<Ranked> ranked;auto& history=seen_[a.object];
             const Rect footprint=adaptive_?guardRect(a.bounds,w,h):a.bounds;
-            std::set<uint32_t> nextLocked;
+            LockedSources nextLocked;
             const auto& previous=locked_[admitted[k].index];
             std::vector<size_t> indices;
             if(adaptive_){Camera reflected=c;reflected.eye=mirror(c.eye,p);auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};reflected.f=reflectBasis(c.f);reflected.r=reflectBasis(c.r);reflected.u=reflectBasis(c.u);if(!sourceIndex_.empty())queryIndex(0,reflected,footprint,w,h,indices,m);}
@@ -316,8 +317,10 @@ public:
                 // Geometry admits unobserved objects, so sparse misses are not holes.
                 const V center=(b.lo+b.hi)*.5f;float depth=std::max(.5f,length(center-c.eye));
                 ranked.push_back({b.id,double(r.w)*r.h/(1.+.04*depth),observed});}
-            std::sort(ranked.begin(),ranked.end(),[](const Ranked& x,const Ranked& y){
-                if(x.seen!=y.seen)return x.seen>y.seen;return x.score==y.score?x.id<y.id:x.score>y.score;});
+            std::sort(ranked.begin(),ranked.end(),[&](const Ranked& x,const Ranked& y){
+                if(x.seen!=y.seen)return x.seen>y.seen;
+                if(adaptive_&&x.seen&&y.seen)return x.id<y.id;
+                return x.score==y.score?x.id<y.id:x.score>y.score;});
             m.rankMs+=ms(stage);stage=Clock::now();std::vector<TriangleRef> opaque,transparent;
             const uint32_t limit=(triangleBudget-(gpuResident_?m.submittedTriangles:m.triangles))/uint32_t(admitted.size()-k);
             uint32_t count=0,usedSources=0;
@@ -346,8 +349,28 @@ public:
                         }else {solid.push_back(block.draw);opaqueCount+=block.draw.count;}
                         count+=block.draw.count;cost+=work;
                     }
-                    if(overflow){solid.resize(oldSolid);alpha.resize(oldAlpha);opaqueCount=oldO;alphaCount=oldA;count=oldCount;cost=oldCost;++m.omitted;if(adaptive_&&b.seen)++m.lockedLost;continue;}
-                    if(count>oldCount){++usedSources;++m.sources;if(adaptive_){nextLocked.insert(b.id);if(b.seen)++m.lockedKept;}}
+                    if(overflow){
+                        solid.resize(oldSolid);alpha.resize(oldAlpha);opaqueCount=oldO;alphaCount=oldA;count=oldCount;cost=oldCost;
+                        ++m.omitted;
+                        // Retain the previously admitted geometry as a coherent fallback if the new
+                        // footprint needs more work. Never admit a random subset of a new object.
+                        if(adaptive_&&b.seen){
+                            const auto& old=previous.at(b.id);uint32_t oldWork=0;
+                            for(const auto& v:old)oldWork+=escargotResidentWidth(v.count);
+                            if(oldWork<=limit-cost){
+                                for(const auto& v:old){
+                                    const auto& t=s.obj[v.first];
+                                    if(opacity(s.mat[t.mat])<.999f){alpha.push_back({v,dot(mirror((t.a+t.b+t.c)/3.f,p)-c.eye,c.f)});alphaCount+=v.count;}
+                                    else{solid.push_back(v);opaqueCount+=v.count;}
+                                    count+=v.count;cost+=escargotResidentWidth(v.count);
+                                }
+                            }else ++m.lockedLost;
+                        }
+                    }
+                    if(count>oldCount){
+                        ++usedSources;++m.sources;
+                        if(adaptive_){auto& keep=nextLocked[b.id];keep.insert(keep.end(),solid.begin()+oldSolid,solid.end());for(size_t i=oldAlpha;i<alpha.size();++i)keep.push_back(alpha[i].block);if(b.seen)++m.lockedKept;}
+                    }
                 }
                 if(adaptive_)locked_[admitted[k].index]=std::move(nextLocked);
                 m.cullMs+=ms(stage);stage=Clock::now();
