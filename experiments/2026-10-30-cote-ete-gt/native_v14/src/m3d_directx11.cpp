@@ -21,6 +21,10 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include "m3d_lumatrace_gpu_d3d11.h"
+#include "m3d_escargot_trace_d3d11.h"
+#include "m3d_escargot_raster_d3d11.h"
+#include "m3d_escargot_projected_d3d11.h"
+#include "m3d_escargot_pack_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -43,6 +47,8 @@ using d3d11::DrawChunk;
 using d3d11::makeFoliageTemplate;
 using d3d11::uvScaleForMaterial;
 using d3d11::visibleChunk;
+struct EscargotInput {const std::vector<float>* color;const std::vector<float>* meta;int w,h;const std::vector<float>* packet=nullptr;bool resident=false;const EscargotPacketBuild* build=nullptr;EscargotBuildTiming* buildTiming=nullptr;};
+thread_local const EscargotInput* escargotInput=nullptr;
 // Single atomic configuration word: host and GUI may update quality while
 // the dedicated GPU worker is rendering. Each frame gets one full snapshot.
 // Bits: 0..7 MSAA, 8..15 anisotropy, 16..31 LOD quality percent,
@@ -118,9 +124,9 @@ struct GpuVertexLuma {
     float p[3];
     uint32_t normalPacked;
     float uv[2];
-    uint32_t material,primitiveId;
+    uint32_t material,primitiveId,receiverId;
 };
-static_assert(sizeof(GpuVertexLuma)==32,"LumaTrace packed vertex layout");
+static_assert(sizeof(GpuVertexLuma)==36,"LumaTrace packed vertex layout");
 uint32_t packLumaNormal(const float n[3]){
     const auto pack=[](float v)->uint32_t{
         const uint32_t q=uint32_t(std::lround((std::clamp(v,-1.f,1.f)*0.5f+0.5f)*1023.f));
@@ -202,6 +208,44 @@ struct CloudConstants {
 
 
 
+// Explicit benchmark-only synchronous GPU timestamps; production submission
+// remains asynchronous. Completion event is independent of timestamp support.
+class EscargotFrameProfile {
+    using Clock=std::chrono::steady_clock;
+    ID3D11DeviceContext* c_=nullptr;
+    ComPtr<ID3D11Query> disjoint_,event_;
+    std::array<ComPtr<ID3D11Query>,5> ticks_;
+    bool timed_=false,open_=false;
+public:
+    EscargotFrameProfile(ID3D11Device* d,ID3D11DeviceContext* c,bool enabled){
+        if(!enabled)return;c_=c;D3D11_QUERY_DESC q{};q.Query=D3D11_QUERY_EVENT;
+        if(FAILED(d->CreateQuery(&q,event_.GetAddressOf())))return;
+        q.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+        timed_=SUCCEEDED(d->CreateQuery(&q,disjoint_.GetAddressOf()));
+        q.Query=D3D11_QUERY_TIMESTAMP;
+        for(auto& t:ticks_)if(timed_&&FAILED(d->CreateQuery(&q,t.GetAddressOf())))timed_=false;
+    }
+    void start(){if(timed_){c_->Begin(disjoint_.Get());open_=true;mark(0);}}
+    void mark(size_t n){if(open_)c_->End(ticks_[n].Get());}
+    void finish(EscargotProfile& p){
+        if(!event_)return;
+        if(open_){mark(4);c_->End(disjoint_.Get());open_=false;}
+        c_->End(event_.Get());c_->Flush();const auto start=Clock::now();
+        BOOL ready=FALSE;HRESULT hr=S_FALSE;
+        while((hr=c_->GetData(event_.Get(),&ready,sizeof(ready),D3D11_ASYNC_GETDATA_DONOTFLUSH))==S_FALSE){
+            if(Clock::now()-start>std::chrono::seconds(30))break;Sleep(1);
+        }
+        p.waitMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        p.completed=hr==S_OK&&ready;
+        if(!p.completed||!timed_)return;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};UINT64 t[5]{};
+        if(c_->GetData(disjoint_.Get(),&d,sizeof(d),0)!=S_OK||d.Disjoint||!d.Frequency)return;
+        for(size_t i=0;i<5;++i)if(c_->GetData(ticks_[i].Get(),&t[i],sizeof(t[i]),0)!=S_OK||(i&&t[i]<t[i-1]))return;
+        double k=1000./double(d.Frequency);
+        p.computeGpuMs=(t[1]-t[0])*k;p.opticalGpuMs=(t[2]-t[1])*k;p.mainGpuMs=(t[3]-t[2])*k;p.copyGpuMs=(t[4]-t[3])*k;p.gpuTotalMs=(t[4]-t[0])*k;p.gpuValid=true;
+    }
+    ~EscargotFrameProfile(){if(open_)c_->End(disjoint_.Get());}
+};
 class DirectX11Preview {
     using Clock=std::chrono::steady_clock;
     struct ReadbackSlot {
@@ -251,6 +295,20 @@ class DirectX11Preview {
         return available;
     }
 public:
+    bool renderBuiltEscargot(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,EscargotBuildTiming& timing,std::wstring& error){
+        if(!renderLumaTrace(scene,bvh,shadows,cam,w,h,pixels,stats,error))return false;
+        return (escargotInput&&escargotInput->build&&(escargotInput->build->rasterDirect||escargotInput->build->rasterProjected))||escBuild_.finish(context_.Get(),timing,error);
+    }
+    bool traceEscargotPaths(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotPathQuery>& q,std::vector<EscargotPathEvent>& events,EscargotPathTiming& timing,std::wstring& error){
+        if(!ensureDevice(error)||!ensureScene(scene,error,&bvh))return false;
+        if(!lumaTraceCompute_.prepare(device_.Get(),bvh,lumaCpuScene_,scene,false,error))return false;
+        return escTrace_.runPaths(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,events,timing,error);
+    }
+    bool traceEscargot(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotRayQuery>& q,std::vector<EscargotRayHit>& hits,double& preparation,double& execution,std::wstring& error){
+        if(!ensureDevice(error)||!ensureScene(scene,error,&bvh))return false;
+        if(!lumaTraceCompute_.prepare(device_.Get(),bvh,lumaCpuScene_,scene,false,error))return false;
+        return escTrace_.run(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,hits,preparation,execution,error);
+    }
     bool render(const Scene& scene,const ShadowMap& shadows,const Camera& cam,int w,int h,
                 std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error) {
         // The exported offline benchmark and PNG path are unchanged.
@@ -303,7 +361,9 @@ public:
         const char* multiresEnv=peripheralSetting<0
             ?std::getenv("M3D_V17_PERIPHERAL_MULTIREZ"):nullptr;
         const float atmosphereDensity=scene.underwaterEnvironment?0.f:atmosphere::density();
-        const bool multires=atmosphereDensity<=0.f&&(peripheralSetting==1 ||
+        const bool escEnabled=lumaBvh&&escargotInput!=nullptr;
+        // F16's stencil is defined in full-resolution pixel coordinates.
+        const bool multires=!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
             &&w>=320&&h>=240;
         if(!pending_.empty() &&
@@ -322,12 +382,34 @@ public:
             error=L"Le BVH4 LumaTrace n’a pas été préparé pour cette scène.";return false;
         }
         if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh))return false;
-        const char* zOpt=std::getenv("M3D_V17_ZREFLECT");
+        char zValue[16]{};const DWORD zLength=GetEnvironmentVariableA("M3D_V17_ZREFLECT",zValue,DWORD(sizeof(zValue)));
+        const char* zOpt=(zLength>0&&zLength<sizeof(zValue))?zValue:nullptr;
         // V17.024: production LumaTrace enables Z Reflect unless explicitly disabled.
-        const bool zEnabled=lumaBvh&&!(zOpt&&std::strcmp(zOpt,"0")==0);
+        if(escEnabled&&(escargotInput->w!=w||escargotInput->h!=h||multires)){error=L"Escargot incompatible dimensions/multires";return false;}
+        const bool zEnabled=lumaBvh&&!escEnabled&&!(zOpt&&std::strcmp(zOpt,"0")==0);
         zActive_.clear();zreflect::QueryStats zStats{};
         const auto zStart=Clock::now();
-        if(lumaBvh)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
+        // Production "Z Reflect off" intentionally retains water. The profiler
+        // needs a distinct, explicit all-optics-off control (including water).
+        char profileBaseOff[4]{};
+        const DWORD profileBaseLength=GetEnvironmentVariableA("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF",profileBaseOff,DWORD(sizeof(profileBaseOff)));
+        const bool allOpticsOff=profileBaseLength==1&&profileBaseOff[0]=='1';
+        if(lumaBvh&&!escEnabled&&!allOpticsOff)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
+        const bool escDirect=escEnabled&&escargotInput->build&&escargotInput->build->rasterDirect;
+        const bool escProjected=escEnabled&&escargotInput->build&&escargotInput->build->rasterProjected;
+        const bool escBuilt=escEnabled&&escargotInput->build&&!escDirect&&!escProjected;
+        const bool escGpu=escEnabled&&(escargotInput->packet||escBuilt);
+        EscargotProfile escProfile{};const char* ep=std::getenv("CSE_WARP_ESCARGOT_PROFILE");
+        const bool profileEnabled=ep&&std::strcmp(ep,"1")==0;
+        if(escProjected){
+            const auto mapStart=Clock::now();
+            if(!uploadEscargotPacket(escargotInput->build->data,error,true))return false;
+            escProfile.mapMs=std::chrono::duration<double,std::milli>(Clock::now()-mapStart).count();
+        }else if(escDirect){
+            if(!objectPs_){error=objectShaderError_.empty()?L"Object GPU shader not enabled at device startup":objectShaderError_;return false;}
+        }else if(escBuilt){
+            if(!escargotInput->buildTiming||!escBuild_.build(device_.Get(),context_.Get(),*escargotInput->build,*escargotInput->buildTiming,error))return false;
+        }else if(escEnabled&&!(escGpu?uploadEscargotPacket(*escargotInput->packet,error,escargotInput->resident):uploadEscargot(w,h,*escargotInput,error)))return false;
         const double zSelectUs=lumaBvh?std::chrono::duration<double,std::micro>(Clock::now()-zStart).count():0.;
         const uint32_t zTotal=lumaBvh?uint32_t(scene.opticalPlanes.size()):0u;
         // Two shared slots for all optical surfaces, including water.
@@ -349,6 +431,7 @@ public:
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
         const bool adaptiveRequested=lumaBvh&&adaptiveEnv&&std::strcmp(adaptiveEnv,"1")==0;
         if(lumaBvh&&!lumaTraceCompute_.prepare(device_.Get(),*lumaBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
+        if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error))return false;
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
         slot.cpuStarted=started;
@@ -563,6 +646,7 @@ public:
         std::memcpy(cloudMapped.pData,&cloudCB,sizeof(cloudCB));
         context_->Unmap(skyConstants_.Get(),0);
         const float clear[4]={cb.sky[0],cb.sky[1],cb.sky[2],1.f};
+        EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
             albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error))return false;
@@ -635,7 +719,7 @@ public:
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
             context_->VSSetShader(vs_.Get(),nullptr,0);
-            context_->PSSetShader(ps_.Get(),nullptr,0);
+            context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
             ID3D11Buffer* cbuff=constants_.Get();
             context_->VSSetConstantBuffers(0,1,&cbuff);
             context_->PSSetConstantBuffers(0,1,&cbuff);
@@ -644,10 +728,13 @@ public:
                 hybrid?(lumaBvh?lumaTraceCompute_.probeSrv():(hasBakedGi_?probeNextSrv_.Get():probeSrv_.Get())):nullptr,
                 preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),
                 lumaBvh?lumaTraceCompute_.radianceSrv():nullptr,
-                nullptr, // reserved t8, no dedicated water texture
+                escProjected?projectedOptics_.view():nullptr, // Object005 projected layers
                 cb.zPlaneIds[3]<.5f&&cb.zPlaneIds[2]>.5f?zTargets_[0].srv.Get():nullptr,
-                cb.zPlaneIds[3]<.5f&&cb.zPlaneIds[2]>1.5f?zTargets_[1].srv.Get():nullptr};
-            context_->PSSetShaderResources(0,11,srvs);
+                cb.zPlaneIds[3]<.5f&&cb.zPlaneIds[2]>1.5f?zTargets_[1].srv.Get():nullptr,
+                escEnabled&&!escGpu&&!escDirect&&!escProjected?escColorSrv_.Get():nullptr,escEnabled&&!escGpu&&!escDirect&&!escProjected?escMetaSrv_.Get():nullptr,
+                (escGpu||escProjected)?(escBuilt?escBuild_.view():escPacketSrv_.Get()):nullptr};
+            context_->PSSetShaderResources(0,14,srvs);
+            if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);
         
@@ -739,9 +826,9 @@ public:
                 context_->VSSetShader(vs_.Get(),nullptr,0);
                 context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             }
-            // Restore exact production opaque and transparency pipeline.
+            // Restore the selected color shader, including Object004, after Z-prepass.
             context_->OMSetRenderTargets(1,&rt,ds);
-            context_->PSSetShader(ps_.Get(),nullptr,0);
+            context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
         }
         if(vertexCount_){
             if(!cullEnabled){
@@ -936,7 +1023,8 @@ public:
         ReflectionTimer* timing=nativeHwnd&&anyReflection&&timingEnv&&std::strcmp(timingEnv,"1")==0
             ?acquireReflectionTimer(reflectionGpuSum,reflectionGpuSamples):nullptr;
         if(timing){context_->Begin(timing->disjoint.Get());context_->End(timing->begin.Get());}
-        const auto reflectSubmitStart=Clock::now();
+        frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
+        if(escProjected&&!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error))return false;
         for(size_t i=0;i<zActive_.size();++i){
             const auto id=zActive_[i].id;const auto& p=zRuntime_.patch(id);
             reflectSlot=i;reflectPasses[i].planeId=id;
@@ -957,10 +1045,11 @@ public:
             put4(cb.zRight[i],m.r,0);put4(cb.zUp[i],m.u,0);
         }
         if(timing){context_->End(timing->end.Get());context_->End(timing->disjoint.Get());timing->pending=true;}
+        frameProfile.mark(2);escProfile.opticalSubmitMs=std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
         const double reflectSubmitMs=zActive_.empty()?0.:std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
         cb.zPlaneIds[3]=0.f;activeCam=cam;
         cb.reflectionControls[0]=0.f;
-        cb.zPlaneIds[2]=float(zActive_.size());
+        cb.zPlaneIds[2]=escProjected?-4.f:escDirect?-3.f:(escGpu?-2.f:(escEnabled?-1.f:float(zActive_.size())));
         if(multires){
             if(!drawScene(lowRtv_.Get(),lowDsv_.Get(),lowW_,lowH_,false,true) ||
                !drawScene(rtv_.Get(),dsv_.Get(),w,h,true,false))return false;
@@ -995,11 +1084,18 @@ public:
                 sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,error))return false;
             ++drawCalls;
         }
+        frameProfile.mark(3);
         // Native DXGI presentation: all transfers remain on the GPU. The
         // offscreen raster and MSAA targets are reused; no CPU staging,
         // Map, swizzle, QImage or Qt painter is touched on this path.
         if(nativeHwnd){
             context_->OMSetRenderTargets(0,nullptr,nullptr);
+            // Validate the small packet status before presenting. No image readback.
+            // Native callers never request the diagnostic full packet capture.
+            if(escBuilt&&!escBuild_.finish(context_.Get(),*escargotInput->buildTiming,error)){
+                if(slot.queryReady){context_->End(slot.afterDraw.Get());context_->End(slot.afterCopy.Get());context_->End(slot.disjoint.Get());}
+                return false;
+            }
             if(sampleCount_>1&&!multires&&!atmosphereOn)
                 context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,
                                               DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -1013,6 +1109,7 @@ public:
             }
             context_->CopyResource(backBuffer.Get(),gpuSource);
             backBuffer.Reset(); // flip-model swapchain must not retain the backbuffer
+            frameProfile.finish(escProfile);
             if(slot.queryReady){
                 context_->End(slot.afterDraw.Get());
                 context_->End(slot.afterCopy.Get());
@@ -1032,7 +1129,7 @@ public:
                 releasePresenter();return false;
             }
             if(nativeStats){
-                *nativeStats={};
+                *nativeStats={};nativeStats->escProfile=escProfile;
                 nativeStats->gpu=true;
                 nativeStats->threads=0;
                 nativeStats->readbackBufferCount=0;
@@ -1092,7 +1189,8 @@ public:
             context_->End(slot.afterCopy.Get());
             context_->End(slot.disjoint.Get());
         }
-        slot.submitted={};
+        frameProfile.finish(escProfile);
+        slot.submitted={};slot.submitted.escProfile=escProfile;
         slot.submitted.gpu=true;slot.submitted.threads=0;
         slot.submitted.readbackBufferCount=depth;
         slot.submitted.gpuDrawCalls=drawCalls;
@@ -1360,6 +1458,7 @@ private:
                        count*sizeof(float))==0)return true;
         context_->UpdateSubresource(shadowTexture_.Get(),0,nullptr,
                                     shadows.d.data(),UINT(shadows.size*sizeof(float)),0);
+        ++shadowRevision_;
         if(cacheEnabled)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
         else shadowUploadCache_.clear();
         return true;
@@ -1375,7 +1474,9 @@ private:
         HRESULT hr=D3D11CreateDevice(nullptr,driver,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&device_,&feature,&context_);
         if(FAILED(hr)){error=L"Aucun périphérique Direct3D 11 matériel n’est disponible.";return false;}
         // Keep each embedded HLSL literal below MSVC C2026 limits, then compile the unchanged source.
-        const std::string shaderSource = std::string(dx11::shaders::raster::kShader) + dx11::shaders::raster::kShaderPart2;
+        const std::string shaderSource = std::string(dx11::shaders::raster::kShader) +
+            dx11::shaders::raster::kEscargotGpuShader +
+            dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
         ComPtr<ID3DBlob> vsCode,boxVsCode,ellipseVsCode,psCode,errors;
         auto shaderError=[&](const wchar_t* prefix){
             std::wstring result(prefix);
@@ -1422,6 +1523,16 @@ private:
             activeMacros,nullptr,"PSMain","ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&psCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du pixel shader DirectX 11 impossible");return false;}
+        const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
+        if(objectEnv&&std::strcmp(objectEnv,"1")==0){
+            try{
+                const std::string objectSource=std::string("#define CSE_ESCARGOT_RASTER_DIRECT 1\n")+dx11::shaders::raster::kShader+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
+                ComPtr<ID3DBlob> objectCode;errors.Reset();
+                HRESULT objectHr=D3DCompile(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);
+                if(FAILED(objectHr))objectShaderError_=shaderError(L"Object GPU pixel shader compilation");
+                else if(FAILED(device_->CreatePixelShader(objectCode->GetBufferPointer(),objectCode->GetBufferSize(),nullptr,&objectPs_)))objectShaderError_=L"Object GPU pixel shader creation";
+            }catch(const std::exception&){objectShaderError_=L"Object GPU shader source assembly";}
+        }
         ComPtr<ID3DBlob> reflectionDepthCode;
         errors.Reset();hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"PSReflectionDepth","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&reflectionDepthCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du Z Prepass miroir impossible");return false;}
@@ -1453,16 +1564,17 @@ private:
            error=L"Création shaders multires impossible.";return false;
         }
         if(FAILED(device_->CreateVertexShader(vsCode->GetBufferPointer(),vsCode->GetBufferSize(),nullptr,&vs_))||FAILED(device_->CreatePixelShader(psCode->GetBufferPointer(),psCode->GetBufferSize(),nullptr,&ps_))){error=L"Création des shaders DirectX 11 impossible.";return false;}
-        const D3D11_INPUT_ELEMENT_DESC input[]={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(GpuVertex,p),D3D11_INPUT_PER_VERTEX_DATA,0},{"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(GpuVertex,n),D3D11_INPUT_PER_VERTEX_DATA,0},{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,offsetof(GpuVertex,uv),D3D11_INPUT_PER_VERTEX_DATA,0},{"MATERIAL",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertex,material),D3D11_INPUT_PER_VERTEX_DATA,0},{"TRIID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertex,primitiveId),D3D11_INPUT_PER_VERTEX_DATA,0}};
-        if(FAILED(device_->CreateInputLayout(input,5,vsCode->GetBufferPointer(),vsCode->GetBufferSize(),&layout_))){error=L"Création du format de sommet DirectX 11 impossible.";return false;}
+        const D3D11_INPUT_ELEMENT_DESC input[]={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(GpuVertex,p),D3D11_INPUT_PER_VERTEX_DATA,0},{"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(GpuVertex,n),D3D11_INPUT_PER_VERTEX_DATA,0},{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,offsetof(GpuVertex,uv),D3D11_INPUT_PER_VERTEX_DATA,0},{"MATERIAL",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertex,material),D3D11_INPUT_PER_VERTEX_DATA,0},{"TRIID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertex,primitiveId),D3D11_INPUT_PER_VERTEX_DATA,0},{"RECEIVERID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertex,receiverId),D3D11_INPUT_PER_VERTEX_DATA,0}};
+        if(FAILED(device_->CreateInputLayout(input,6,vsCode->GetBufferPointer(),vsCode->GetBufferSize(),&layout_))){error=L"Création du format de sommet DirectX 11 impossible.";return false;}
         const D3D11_INPUT_ELEMENT_DESC lumaInput[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(GpuVertexLuma,p),D3D11_INPUT_PER_VERTEX_DATA,0},
             {"NORMAL",0,DXGI_FORMAT_R10G10B10A2_UNORM,0,offsetof(GpuVertexLuma,normalPacked),D3D11_INPUT_PER_VERTEX_DATA,0},
             {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,offsetof(GpuVertexLuma,uv),D3D11_INPUT_PER_VERTEX_DATA,0},
             {"MATERIAL",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,material),D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TRIID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,primitiveId),D3D11_INPUT_PER_VERTEX_DATA,0}
+            {"TRIID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,primitiveId),D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"RECEIVERID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,receiverId),D3D11_INPUT_PER_VERTEX_DATA,0}
         };
-        if(FAILED(device_->CreateInputLayout(lumaInput,5,vsCode->GetBufferPointer(),vsCode->GetBufferSize(),&lumaLayout_))){
+        if(FAILED(device_->CreateInputLayout(lumaInput,6,vsCode->GetBufferPointer(),vsCode->GetBufferSize(),&lumaLayout_))){
             error=L"Création du format de sommet compact LumaTrace impossible.";return false;
         }
         if(FAILED(device_->CreateVertexShader(boxVsCode->GetBufferPointer(),boxVsCode->GetBufferSize(),nullptr,&boxVs_))){
@@ -1572,7 +1684,7 @@ private:
         foliageInstances_.Reset();
         for(auto& buffer:foliageVertices_)buffer.Reset();
         foliageVertexCounts_.fill(0);foliage_.clear();foliageInstanceCount_=0;
-        lumaTraceCompute_.reset();
+        lumaTraceCompute_.reset();escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
         lumaCpuScene_={};
         if(lumaTrace&&!prepareLumaTraceCpuScene(scene,*lumaBvh,lumaCpuScene_,error))
             return false;
@@ -1653,6 +1765,7 @@ private:
         for(size_t objectIndex=0;objectIndex<scene.obj.size();++objectIndex){
             if(!skipSource.empty() && skipSource[objectIndex])continue;
             const Obj& o=scene.obj[objectIndex];
+            mesh.currentReceiverId=lumaTrace&&scene.escargotReceiverIds.size()==scene.obj.size()?scene.escargotReceiverIds[objectIndex]:0u;
             const uint32_t m=o.mat;
             if(m>=scene.mat.size()){error=L"DirectX 11 : indice de matériau invalide.";return false;}
             const float uvScale=uvScaleForMaterial(scene,m);
@@ -1704,7 +1817,7 @@ private:
         }
         // The optional V17 ground is not in Scene::order/BVH; leave it out of
         // LumaTrace's per-triangle radiance lookup while keeping raster output.
-        mesh.currentPrimitiveId=lumaTrace?0xffffffffu:0u;
+        mesh.currentPrimitiveId=lumaTrace?0xffffffffu:0u;mesh.currentReceiverId=0;
         mesh.ground(scene);
         if(mesh.limitExceeded){error=L"Scène trop grande pour l’aperçu DirectX 11 (limite de sécurité mémoire).";return false;}
         if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&ellipses_.empty()&&foliage_.empty()){
@@ -1852,7 +1965,7 @@ private:
                     std::copy(std::begin(source.p),std::end(source.p),std::begin(packed.p));
                     packed.normalPacked=packLumaNormal(source.n);
                     std::copy(std::begin(source.uv),std::end(source.uv),std::begin(packed.uv));
-                    packed.material=source.material;packed.primitiveId=source.primitiveId;
+                    packed.material=source.material;packed.primitiveId=source.primitiveId;packed.receiverId=source.receiverId;
                 }
                 geometryData=packedLumaVertices.data();geometryStride=sizeof(GpuVertexLuma);
             }
@@ -2297,11 +2410,62 @@ private:
     uint64_t loadedGiFileRevision_=0;
     int lowFrame_=-1,highFrame_=-1;
     float giHourMix_=0.f;
-    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;
+    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0;uint64_t shadowRevision_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
     std::vector<zreflect::ActivePlane> zActive_;
     std::array<ZReflectTarget,2> zTargets_;
+    ComPtr<ID3D11Texture2D> escColor_,escMeta_;
+    ComPtr<ID3D11ShaderResourceView> escColorSrv_,escMetaSrv_;
+    int escW_=0,escH_=0;
+    ComPtr<ID3D11Buffer> escPacket_;
+    ComPtr<ID3D11ShaderResourceView> escPacketSrv_;
+    size_t escPacketCapacity_=0;
+    std::vector<float> escResidentPacket_;
+    escargot_gpu::TraceBatch escTrace_;
+    escargot_gpu::RasterOptics objectOptics_;
+    escargot_gpu::ProjectedOptics projectedOptics_;
+    ComPtr<ID3D11PixelShader> objectPs_;
+    std::wstring objectShaderError_;
+    escargot_gpu::PacketBuilder escBuild_;
+    bool uploadEscargotPacket(const std::vector<float>& data,std::wstring& error,bool reuse=false){
+        ID3D11ShaderResourceView* clear=nullptr;context_->PSSetShaderResources(13,1,&clear);
+        const size_t count=data.size()/4;
+        if(count<2||count>4u*1024u*1024u||data.size()%4){error=L"Invalid Escargot packet";return false;}
+        if(reuse&&escPacket_&&escPacketSrv_&&escResidentPacket_.size()==data.size()&&std::memcmp(escResidentPacket_.data(),data.data(),data.size()*sizeof(float))==0)return true;
+        escResidentPacket_.clear();
+        if(!escPacket_||!escPacketSrv_||count>escPacketCapacity_){
+            escPacket_.Reset();escPacketSrv_.Reset();escPacketCapacity_=0;
+            size_t capacity=2;while(capacity<count)capacity*=2;
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=UINT(capacity*16);desc.Usage=D3D11_USAGE_DYNAMIC;
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;desc.StructureByteStride=16;
+            if(FAILED(device_->CreateBuffer(&desc,nullptr,escPacket_.GetAddressOf()))){error=L"Escargot packet allocation";return false;}
+            D3D11_SHADER_RESOURCE_VIEW_DESC view{};view.Format=DXGI_FORMAT_UNKNOWN;view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;view.Buffer.NumElements=UINT(capacity);
+            if(FAILED(device_->CreateShaderResourceView(escPacket_.Get(),&view,escPacketSrv_.GetAddressOf()))){error=L"Escargot packet SRV";return false;}
+            escPacketCapacity_=capacity;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(context_->Map(escPacket_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){error=L"Escargot packet map";return false;}
+        std::memcpy(mapped.pData,data.data(),data.size()*sizeof(float));context_->Unmap(escPacket_.Get(),0);
+        if(reuse)escResidentPacket_=data;return true;
+    }
+    bool uploadEscargot(int w,int h,const EscargotInput& input,std::wstring& error){
+        ID3D11ShaderResourceView* clear[2]={nullptr,nullptr};context_->PSSetShaderResources(11,2,clear);
+        if(!escColor_||!escMeta_||!escColorSrv_||!escMetaSrv_||escW_!=w||escH_!=h){
+            escColor_.Reset();escMeta_.Reset();escColorSrv_.Reset();escMetaSrv_.Reset();
+            D3D11_TEXTURE2D_DESC d{};d.Width=UINT(w);d.Height=UINT(h);d.MipLevels=1;d.ArraySize=1;
+            d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            if(FAILED(device_->CreateTexture2D(&d,nullptr,escColor_.GetAddressOf()))||
+               FAILED(device_->CreateTexture2D(&d,nullptr,escMeta_.GetAddressOf()))||
+               FAILED(device_->CreateShaderResourceView(escColor_.Get(),nullptr,escColorSrv_.GetAddressOf()))||
+               FAILED(device_->CreateShaderResourceView(escMeta_.Get(),nullptr,escMetaSrv_.GetAddressOf()))){error=L"Escargot texture allocation failed";return false;}
+            escW_=w;escH_=h;
+        }
+        context_->UpdateSubresource(escColor_.Get(),0,nullptr,input.color->data(),UINT(w*16),0);
+        context_->UpdateSubresource(escMeta_.Get(),0,nullptr,input.meta->data(),UINT(w*16),0);
+        return true;
+    }
     ComPtr<ID3D11ShaderResourceView> targetSrv_,resolveSrv_,lowSrv_,atmosphereDepthSrv_;
     ComPtr<ID3D11RenderTargetView> atmosphereResolveRtv_;
     dx11::AtmospherePass atmospherePass_;
@@ -2394,6 +2558,50 @@ bool renderDirectX11Preview(const Scene& scene,const ShadowMap& shadows,const Ca
 bool renderLumaTracePreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
     return rasterThreadContext().renderLumaTrace(scene,bvh,shadows,cam,w,h,pixels,stats,error);
 }
+bool renderLumaTraceEscargotPreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+    const std::vector<float>& color,const std::vector<float>& metadata,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
+    if(w<=0||h<=0||w>4096||h>4096||color.size()!=size_t(w)*h*4||metadata.size()!=color.size()||escargotInput){error=L"Invalid Escargot buffers";return false;}
+    const EscargotInput input{&color,&metadata,w,h};
+    struct Reset {~Reset(){escargotInput=nullptr;}} reset;
+    escargotInput=&input;
+    return rasterThreadContext().renderLumaTrace(scene,bvh,shadows,cam,w,h,pixels,stats,error);
+}
+bool renderLumaTraceEscargotGpuPreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+    const std::vector<float>& packet,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
+    if(w<=0||h<=0||w>4096||h>4096||packet.size()<8||packet.size()%4||escargotInput){error=L"Invalid Escargot GPU packet";return false;}
+    const EscargotInput input{nullptr,nullptr,w,h,&packet};
+    struct Reset {~Reset(){escargotInput=nullptr;}} reset;
+    escargotInput=&input;
+    return rasterThreadContext().renderLumaTrace(scene,bvh,shadows,cam,w,h,pixels,stats,error);
+}
+bool traceEscargotGpuPaths(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotPathQuery>& q,std::vector<EscargotPathEvent>& events,EscargotPathTiming& timing,std::wstring& error){
+    return rasterThreadContext().traceEscargotPaths(scene,bvh,q,events,timing,error);
+}
+bool traceEscargotGpuBatch(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotRayQuery>& q,std::vector<EscargotRayHit>& hits,double& preparation,double& execution,std::wstring& error){
+    return rasterThreadContext().traceEscargot(scene,bvh,q,hits,preparation,execution,error);
+}
+bool renderLumaTraceEscargotGpuBuiltPreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+    const EscargotPacketBuild& plan,std::vector<uint32_t>& pixels,Stats& stats,EscargotBuildTiming& timing,std::wstring& error){
+    if(w<=0||h<=0||w>4096||h>4096||escargotInput){error=L"Invalid Escargot GPU build dimensions";return false;}
+    const EscargotInput input{nullptr,nullptr,w,h,nullptr,false,&plan,&timing};
+    struct Reset {~Reset(){escargotInput=nullptr;}} reset;escargotInput=&input;
+    return rasterThreadContext().renderBuiltEscargot(scene,bvh,shadows,cam,w,h,pixels,stats,timing,error);
+}
+bool renderLumaTraceEscargotGpuBuiltNative(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,void* hwnd,
+    const EscargotPacketBuild& plan,Stats& stats,EscargotBuildTiming& timing,std::wstring& error){
+    if(w<=0||h<=0||w>4096||h>4096||!hwnd||escargotInput||plan.capturePacket){error=L"Invalid native Escargot GPU build request";return false;}
+    const EscargotInput input{nullptr,nullptr,w,h,nullptr,false,&plan,&timing};
+    struct Reset {~Reset(){escargotInput=nullptr;}} reset;escargotInput=&input;
+    return rasterThreadContext().present(scene,shadows,cam,w,h,reinterpret_cast<HWND>(hwnd),stats,error,&bvh);
+}
+bool renderLumaTraceEscargotGpuResidentPreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+    const std::vector<float>& packet,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
+    if(w<=0||h<=0||w>4096||h>4096||packet.size()<8||packet.size()%4||escargotInput){error=L"Invalid resident Escargot packet";return false;}
+    const EscargotInput input{nullptr,nullptr,w,h,&packet,true};
+    struct Reset {~Reset(){escargotInput=nullptr;}} reset;
+    escargotInput=&input;
+    return rasterThreadContext().renderLumaTrace(scene,bvh,shadows,cam,w,h,pixels,stats,error);
+}
 bool renderDirectX11Native(const Scene& scene,const ShadowMap& shadows,const Camera& cam,
                             int w,int h,void* hwnd,Stats& stats,std::wstring& error){
     return rasterThreadContext().present(scene,shadows,cam,w,h,
@@ -2445,6 +2653,13 @@ bool renderDirectX11Preview(const Scene&,const ShadowMap&,const Camera&,int,int,
 bool renderDirectX11Native(const Scene&,const ShadowMap&,const Camera&,int,int,void*,Stats&,std::wstring& error){error=L"Présentation DXGI disponible uniquement sous Windows.";return false;}
 bool renderLumaTracePreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"LumaTrace DX11 disponible uniquement sous Windows.";return false;}
 bool renderLumaTraceNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,Stats&,std::wstring& error){error=L"LumaTrace DX11 natif disponible uniquement sous Windows.";return false;}
+bool renderLumaTraceEscargotPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Escargot DX11 Windows only";return false;}
+bool renderLumaTraceEscargotGpuPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Escargot GPU DX11 Windows only";return false;}
+bool traceEscargotGpuPaths(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotPathQuery>&,std::vector<EscargotPathEvent>&,EscargotPathTiming&,std::wstring& error){error=L"Escargot GPU paths Windows only";return false;}
+bool traceEscargotGpuBatch(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotRayQuery>&,std::vector<EscargotRayHit>&,double&,double&,std::wstring& error){error=L"Escargot GPU trace Windows only";return false;}
+bool renderLumaTraceEscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const EscargotPacketBuild&,std::vector<uint32_t>&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"Escargot GPU packet build Windows only";return false;}
+bool renderLumaTraceEscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"Escargot native GPU build Windows only";return false;}
+bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Escargot GPU resident Windows only";return false;}
 void releaseDirectX11NativeForCurrentThread(){}
 bool enqueueDirectX11Preview(const Scene&,const ShadowMap&,const Camera&,int,int,unsigned,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}
 bool receiveDirectX11Preview(std::vector<uint32_t>&,Stats&,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}

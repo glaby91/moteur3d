@@ -531,7 +531,7 @@ public:
             if(outcome.error.isEmpty()&&(outcome.directPresented||!outcome.image.isNull())){
                 lastPresentedRenderer_=outcome.renderer;
                 zReflectHud_.clear();
-                if(outcome.backendIndex==6){
+                if(outcome.backendIndex==6&&!outcome.renderer.contains(QStringLiteral("Z Escargot G F16"))){
                     zReflectHud_=QStringLiteral("ZR %1 %2/%3").arg(outcome.zReflectEnabled?QStringLiteral("ON"):QStringLiteral("OFF"))
                         .arg(outcome.zReflectActive).arg(outcome.zReflectTotal);
                     const QString log=zReflectHud_+QStringLiteral(" deferred=%1").arg(outcome.zReflectDeferred);
@@ -1005,6 +1005,7 @@ private:
     QLabel* nativeRendererOverlay_=nullptr;
     QString lastPresentedRenderer_;
     QCheckBox* directDisplayBox_=nullptr;
+    QCheckBox* escargotBox_=nullptr;
     bool nativeReadyRetryQueued_=false;
     int nativeReadyAttempts_=0;
     QDockWidget* sceneExplorerDock_=nullptr;
@@ -1664,6 +1665,10 @@ protected:
         return QMainWindow::eventFilter(watched,event);
     }
     void keyPressEvent(QKeyEvent* e) override{
+        if(e->key()==Qt::Key_F8 && escargotBox_ && escargotBox_->isEnabled()){
+            if(!e->isAutoRepeat())escargotBox_->setChecked(!escargotBox_->isChecked());
+            e->accept();return;
+        }
         if(e->key()==Qt::Key_F11 && immersiveAction_){
             immersiveAction_->setChecked(!immersiveAction_->isChecked());
             e->accept();return;
@@ -1766,6 +1771,7 @@ private:
     QString zReflectHud_,lastZReflectLog_;
     std::shared_ptr<std::atomic<uint64_t>> renderSerial_=std::make_shared<std::atomic<uint64_t>>(0);
     std::shared_ptr<v16::Runtime> runtime_;
+    std::shared_ptr<const v16::SceneDatabase> sceneDatabase_;
     // The sun and scene geometry do not change when navigating cameras.
     // Reuse an identical shadow map across CPU renders of the same runtime.
     std::shared_ptr<cse::v17render::CpuShadowCache> cpuShadows_=
@@ -2680,7 +2686,7 @@ private:
             QStringLiteral("CPU Éclairage global — 4 rebonds (qualité réglable)"),
             QStringLiteral("V17 GPU D3D11 Raster — exploration rapide"),
             QStringLiteral("V17 Vulkan Raster — expérimental (GPU matériel)"),
-            QStringLiteral("LumaTrace BVH4 — éclairage GPU + Z Reflect")
+            QStringLiteral("LumaTrace BVH4 — éclairage GPU + réflexions")
         });
 #ifndef _WIN32
         backendBox_->setItemData(1,0,Qt::UserRole-1);
@@ -2809,6 +2815,23 @@ private:
         form->addRow(QStringLiteral("Caméra"),cameraBox_);
         form->addRow(QStringLiteral("Méthode de rendu"),backendBox_);
         form->addRow(directDisplayBox_);
+        escargotBox_=new QCheckBox(QStringLiteral("Z Escargot 008B (F8)"));
+        escargotBox_->setObjectName(QStringLiteral("v17EscargotF16"));
+        escargotBox_->setToolTip(QStringLiteral("Réflexions géométriques 008B, sans rayon BVH ni caméra secondaire. F8 bascule vers Z Reflect sans changer la présentation."));
+#ifdef _WIN32
+        escargotBox_->setEnabled(backendBox_->currentIndex()==6);
+        escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
+#else
+        escargotBox_->setEnabled(false);
+#endif
+        form->addRow(escargotBox_);
+        connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
+            if(!backendBox_||backendBox_->currentIndex()!=6)return;
+            // Keep the same HWND, swapchain and presentation option on F8.
+            renderSerial_->fetch_add(1);
+            updateRendererStamp();
+            requestRender();
+        });
         form->addRow(QStringLiteral("Résolution"),qualityBox_);
         form->addRow(QStringLiteral("Échantillons CPU direct"),directSamples_);
         form->addRow(QStringLiteral("Échantillons GI"),giSamples_);
@@ -3098,6 +3121,9 @@ private:
                 cloudAnimationBox_->setChecked(false);
             }
             const bool gi=index==2||index==3;
+#ifdef _WIN32
+            if(escargotBox_)escargotBox_->setEnabled(index==6);
+#endif
             directDisplayBox_->setEnabled(index==4||index==6||(index==5&&vulkanDirectAvailable()));
             directDisplayBox_->setToolTip(index==6
                 ?QStringLiteral("LumaTrace : présentation DX11 native. Les nuages sont coupés par défaut ; réactivez la case Nuages pour comparer.")
@@ -3407,6 +3433,7 @@ private:
                 });
             if(!build){outcome.error=build.error;return outcome;}
             outcome.runtime=std::make_shared<v16::Runtime>(std::move(build.runtime));
+            cse::v17render::prepareEscargotScene(*outcome.runtime);
             return outcome;
         }));
     }
@@ -3447,6 +3474,7 @@ private:
         renderSerial_->fetch_add(1);
         pending_=false;
         runtime_=replacement;
+        sceneDatabase_=std::make_shared<const v16::SceneDatabase>(outcome.database);
         lastImage_=QImage{};
         canvas_->setImage(QImage{});  // Do not keep displaying an old scene.
         canvas_->enableSkyCompositing(false);
@@ -3638,6 +3666,13 @@ private:
         return false;
 #endif
     }
+    bool escargotSelected() const{
+#ifdef _WIN32
+        return backendBox_&&backendBox_->currentIndex()==6&&escargotBox_&&escargotBox_->isChecked();
+#else
+        return false;
+#endif
+    }
     bool nativeDirectSelected() const{
 #ifdef _WIN32
         // Each native backend presents into its own backend-specific top-level
@@ -3816,7 +3851,7 @@ private:
         QString name=backendBox_->currentText();
         if(index==4)name=QStringLiteral("V17 D3D11 Raster");
         else if(index==5)name=QStringLiteral("V17 Vulkan Raster");
-        else if(index==6)name=QStringLiteral("V17 LumaTrace BVH4");
+        else if(index==6)name=escargotSelected()?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot 008B"):QStringLiteral("V17 LumaTrace BVH4");
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){
             requestedSize=canvas_?canvas_->size().boundedTo(QSize(1600,900)):QSize(1000,680);
@@ -4169,6 +4204,8 @@ private:
         const auto shadowCache=cpuShadows_;
         cse::v17render::Request renderRequest;
         renderRequest.scene=snapshot;
+        renderRequest.sceneDatabase=sceneDatabase_;
+        renderRequest.escargot=escargotSelected();
         renderRequest.shadowCache=shadowCache;
         renderRequest.serial=serial;
         renderRequest.generation=token;

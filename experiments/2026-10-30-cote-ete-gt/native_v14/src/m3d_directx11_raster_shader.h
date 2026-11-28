@@ -45,12 +45,16 @@ Texture3D<float4> indirectProbes : register(t4);
 Texture3D<float4> indirectProbesNext : register(t5);
 Texture2DArray<float4> preservedAlbedo : register(t6);
 StructuredBuffer<float4> lumaTriangleRadiance : register(t7);
+Texture2DArray<float4> escProjected : register(t8);
 Texture2D<float4> zReflection0 : register(t9);
 Texture2D<float4> zReflection1 : register(t10);
+Texture2D<float4> escColor : register(t11);
+Texture2D<float4> escMeta : register(t12);
+StructuredBuffer<float4> escPacket : register(t13);
 SamplerState wrapSampler : register(s0);
 SamplerState probeSampler : register(s1);
-struct VSIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; };
-struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; };
+struct VSIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
+struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; nointerpolation uint receiverId:TEXCOORD4; };
 VSOut VSMain(VSIn i) {
     VSOut o;
     float3 q = i.p - eye;
@@ -63,7 +67,7 @@ VSOut VSMain(VSIn i) {
     // pull geometry behind the near plane onto the near plane instead of clipping it.
     o.p = float4(nx * safeZ, ny * safeZ, depth, z);
     o.n = i.n; o.uv = i.uv; o.world=i.p; o.mat = min(i.mat, materialCount - 1);o.primitiveId=i.primitiveId;
-    o.opticalId=0u;
+    o.opticalId=0u;o.receiverId=i.receiverId;
     if(i.primitiveId!=0xffffffffu && (i.primitiveId&0x80000000u)!=0u){o.opticalId=(i.primitiveId&0x7fffffffu)+1u;o.primitiveId=0xffffffffu;}
     // The pixel shader already skips local radiance for the sentinel.
     // Preserve all other LumaTrace lighting controls and all draw calls.
@@ -104,7 +108,7 @@ VSOut VSBoxMain(VSBoxIn i) {
             :(abs(n.x)>=abs(n.z)?p.zy*i.uvScale:p.xy*i.uvScale);
     }
     VSIn raw;
-    raw.p=p;raw.n=n;raw.uv=uv;raw.mat=i.boxMat;raw.primitiveId=i.unusedPrimitiveId;
+    raw.p=p;raw.n=n;raw.uv=uv;raw.mat=i.boxMat;raw.primitiveId=i.unusedPrimitiveId;raw.receiverId=0u;
     return VSMain(raw);
 }
 struct VSEllipseIn {
@@ -118,7 +122,7 @@ VSOut VSEllipseMain(VSEllipseIn i) {
     raw.p=i.center+i.p*i.radii;
     raw.n=normalize(i.n/max(i.radii,float3(.00001,.00001,.00001)));
     raw.uv=i.uv;
-    raw.mat=i.ellipseMat;raw.primitiveId=i.unusedPrimitiveId;
+    raw.mat=i.ellipseMat;raw.primitiveId=i.unusedPrimitiveId;raw.receiverId=0u;
     return VSMain(raw);
 }
 // Common optical slot and projection; material supplies only distortion/composition.
@@ -137,6 +141,225 @@ bool sampleOptical(VSOut i,float2 distortion,out float3 reflected){
     if(any(uv<0.0)||any(uv>1.0))return false;
     reflected=slot==0?zReflection0.SampleLevel(probeSampler,uv,0).rgb:zReflection1.SampleLevel(probeSampler,uv,0).rgb;
     return true;
+}
+)";
+inline constexpr char kEscargotGpuShader[] = R"(// Compact exact top-four search. Integer pixel positions and stable sample
+// IDs preserve measured zeros and deterministic equidistant ties.
+bool escLess(uint d,uint id,uint refD,uint refId){return d<refD||(d==refD&&id<refId);}
+void escNearestScalar(uint start,uint count,int2 pixel,out uint4 addr,out uint4 dist,out uint n){
+    addr=0;dist=0xffffffffu;uint4 ids=0xffffffffu;
+    for(uint j=0;j<count;++j){
+        uint a=start+3*j;float4 v=escPacket[a];int2 d=int2(v.xy)-pixel;
+        uint dd=uint(d.x*d.x+d.y*d.y),id=uint(v.z);
+        if(!escLess(dd,id,dist.w,ids.w))continue;
+        if(escLess(dd,id,dist.x,ids.x)){dist=uint4(dd,dist.xyz);ids=uint4(id,ids.xyz);addr=uint4(a,addr.xyz);}
+        else if(escLess(dd,id,dist.y,ids.y)){dist=uint4(dist.x,dd,dist.yz);ids=uint4(ids.x,id,ids.yz);addr=uint4(addr.x,a,addr.yz);}
+        else if(escLess(dd,id,dist.z,ids.z)){dist=uint4(dist.xy,dd,dist.z);ids=uint4(ids.xy,id,ids.z);addr=uint4(addr.xy,a,addr.z);}
+        else{dist.w=dd;ids.w=id;addr.w=a;}
+    }
+    n=min(count,4u);if(n>0&&dist.x==0)n=1;
+}
+void escNearest(uint start,uint count,int2 pixel,out uint4 addr,out uint4 dist,out uint n){
+    if(escPacket[1].w>.5){escNearestScalar(start,count,pixel,addr,dist,n);return;}
+    addr=0;dist=0xffffffffu;n=0;uint4 ids=0xffffffffu;
+    [loop] for(uint j=0;j<count;++j){
+        uint a=start+3*j;float4 v=escPacket[a];int2 d=int2(v.xy)-pixel;
+        uint dd=uint(d.x*d.x+d.y*d.y),id=uint(v.z);
+        [unroll] for(uint k=0;k<4;++k){
+            if(dd<dist[k]||(dd==dist[k]&&id<ids[k])){
+                [unroll] for(int m=3;m>0;--m){if(uint(m)>k){addr[m]=addr[m-1];dist[m]=dist[m-1];ids[m]=ids[m-1];}}
+                addr[k]=a;dist[k]=dd;ids[k]=id;break;
+            }
+        }
+    }
+    n=min(count,4u);if(n>0&&dist.x==0)n=1;
+}
+float4 escCoverageWeights(uint4 d,uint n){
+    float4 w=0;
+    if(n==0u)return w;
+    if(n==1u||d.x==0u)return float4(1,0,0,0);
+    // Compact continuous-ish taper at stencil transitions. The floor
+    // prevents the symmetric four-way tie from becoming singular.
+    float farthest=float(d[n-1]);
+    float radius=farthest+max(1.0,.125*farthest);
+    [unroll]for(uint j=0;j<4;++j)if(j<n)w[j]=max(0.0,radius-float(d[j]))/(1.0+float(d[j]));
+    return w/max(dot(w,float4(1,1,1,1)),1e-6);
+}
+// Shared reconstruction/shading preserves the original arithmetic and lane masks.
+bool escLayer(VSOut i,int2 pixel,float3 ray,float4 td,bool common,uint4 ra,uint4 rd,uint rn,uint base,
+    inout uint lanes,out float4 val,out float4 nrOut,out uint maskOut){
+    val=0;nrOut=0;maskOut=0;
+        float4 info=escPacket[base],bounds=escPacket[base+1];
+        int2 q=pixel-int2(bounds.xy);if(any(q<0)||any(q>=int2(bounds.zw)))return false;
+        uint4 a,d;uint n;
+        if(common){
+            n=rn;d=rd;lanes=rn;
+            a=uint(info.x)+2*((ra-uint(td.x))/3u);
+        }else escNearest(uint(info.x),uint(info.y),pixel,a,d,n);
+        if(!n)return false;
+        float4 total=0;float3 normalSum=0;float2 uvSum=0,uvMin=float2(1e20,1e20),uvMax=-uvMin,seed=0;
+        uint count=0,uvCount=0,mask=0;float primitive=-1;
+        [loop] for(uint j=0;j<n;++j){
+            uint pos=a[j]+(common?0u:1u);
+            float4 value=escPacket[pos],nr=escPacket[pos+1];
+            if(nr.w<.5)continue; // primitive+1, zero = absent
+            if(count==0){seed=value.xy;primitive=nr.w;}
+            ++count;mask|=1u<<j;total.zw+=value.zw;normalSum+=nr.xyz;
+            if(nr.w==primitive||all(abs(value.xy-seed)<.5)){uvSum+=value.xy;++uvCount;}
+            uvMin=min(uvMin,value.xy);uvMax=max(uvMax,value.xy);
+        }
+        if(!count)return false;
+        float2 uv=uvSum/max(1u,uvCount);float depth=total.z/count,alpha=saturate(total.w/count);
+        // A coherent planar UV chart has a continuous geometric transform.
+        // Four measured positives are required, no edge extrapolation beyond
+        // their local UV envelope. Exact samples retain their original UV.
+        if(info.w>.5&&n==4&&count==4&&uvCount==4){
+            float4 origin=escPacket[base+2],plane=escPacket[base+3];
+            float den=dot(ray,plane.xyz);
+            if(abs(den)>.00001){
+                float t=dot(origin.xyz-i.world,plane.xyz)/den;
+                if(t>0){
+                    float3 delta=i.world+ray*t-origin.xyz;
+                    float2 projected=float2(origin.w+dot(escPacket[base+4].xyz,delta),plane.w+dot(escPacket[base+5].xyz,delta));
+                    float2 margin=max((uvMax-uvMin)*.10,float2(.002,.002));
+                    if(all(projected>=uvMin-margin)&&all(projected<=uvMax+margin))uv=projected;
+                }
+            }
+        }
+        if(!common){
+            float4 cw=escCoverageWeights(d,n);float support=0;
+            [unroll]for(uint j=0;j<4;++j)if(mask&(1u<<j))support+=cw[j];
+            alpha*=support;mask=1u;
+        }
+        if(alpha<=0)return false;
+
+    val=float4(uv,depth,alpha);
+    nrOut=float4(normalSum*rsqrt(max(dot(normalSum,normalSum),1e-12)),info.z);
+    maskOut=mask;return true;
+}
+float3 escLayerColor(VSOut i,float3 ray,bool glass,float4 lighting,uint base,float4 val,float4 nr){
+        float4 emission=escPacket[base+6];
+        uint mat=uint(nr.w);float2 uv=val.xy;
+        if(emission.w>.5)uv=saturate(uv);
+        float layer=materialTextureDetail[mat].x;
+        float3 color;
+        if(layer>=0)color=preservedAlbedo.SampleLevel(probeSampler,float3(uv,layer),0).rgb;
+        else if(emission.w>.5)color=albedo.SampleLevel(probeSampler,float3(uv,mat),0).rgb;
+        else color=albedo.SampleLevel(wrapSampler,float3(uv,mat),0).rgb;
+        float3 sourceBase=color;
+        color=sourceBase*(.12+.35*lighting.w+.48*lighting.w*saturate(dot(nr.xyz,lighting.xyz)))+emission.xyz;
+        // Glass: use the existing LT diffuse bounce at the reconstructed
+        // source position, not an arbitrary boost to Fresnel or opacity.
+        // No extra light loop or optical ray. Depth is an approximation.
+        if(glass&&hybridControls.x>.5&&hybridControls.w>1.5){
+            float3 sourcePos=i.world+ray*val.z;
+            float3 uvw=saturate((sourcePos-probeOrigin.xyz)*probeInvSpan.xyz);
+            float3 bounce=max(indirectProbes.SampleLevel(probeSampler,uvw,0).rgb,0.0);
+            color+=sourceBase*materialTextureDetail[mat].z*bounce;
+        }
+
+    return color;
+}
+bool escGpuSample(VSOut i,out float3 reflected,out float coverage,out float weight){
+    reflected=0;coverage=0;weight=0;
+    if(i.receiverId==0u||i.receiverId>uint(escPacket[1].x))return false;
+    uint rec=2+2*i.receiverId;float4 rect=escPacket[rec],desc=escPacket[rec+1];
+    int2 pixel=int2(i.p.xy),localPixel=pixel-int2(rect.xy);
+    if(desc.z!=float(i.mat+1u)||any(localPixel<0)||any(localPixel>=int2(rect.zw)))return false;
+    uint tileSize=uint(escPacket[1].y);if(tileSize==0u)return false;
+    uint2 tile=uint2(localPixel)/tileSize;
+    float4 td=escPacket[uint(desc.x)+tile.y*uint(desc.y)+tile.x];
+    if(td.y<=0||td.w<=0)return false;
+    uint4 ra,rd;uint rn;escNearest(uint(td.x),uint(td.y),pixel,ra,rd,rn);
+    if(rn==1&&rd.x==0&&escPacket[ra.x].w<.5)return false;
+    float3 geom=normalize(i.n),view=normalize(i.world-eye);
+    if(dot(geom,view)>0)geom=-geom;
+    float3 ray=reflect(view,geom);float wr=0;uint positive=0;bool receiverMatch=false;
+    // Geometry is not reconstructed by averaging ray depths. Exact raster
+    // receiver ID and a local tangent-plane check reject unrelated faces.
+    [loop] for(uint j=0;j<rn;++j){
+        if(escPacket[ra[j]].w<.5)continue;
+        float4 pos=escPacket[ra[j]+1],normal=escPacket[ra[j]+2];
+        wr+=pos.w;++positive;
+        float3 delta=i.world-pos.xyz;
+        if(abs(dot(geom,normal.xyz))>.80&&abs(dot(delta,normal.xyz))<max(.025,.025*length(delta)))receiverMatch=true;
+    }
+    if(!positive||!receiverMatch)return false;weight=saturate(wr/positive);
+    // Each contributing source layer has its own top-four observations.
+    // Sort locally from far to near; 64 is a packet validation limit per
+    // tile, not a global optical surface cap.
+    bool common=desc.w>.5;uint lanes=1;
+    float4 laneWeights=common?escCoverageWeights(rd,rn):float4(1,0,0,0);
+    const bool glass=materialOpacity[i.mat].x<.999&&materialEmission[i.mat].a>=-.5;
+    if(uint(td.w)==1u){
+        uint base=uint(td.z),mask;float4 val,nr;
+        if(!escLayer(i,pixel,ray,td,common,ra,rd,rn,base,lanes,val,nr,mask))return false;
+        float3 color=escLayerColor(i,ray,glass,escPacket[0],base,val,nr);
+        // Same four-lane accumulation order as the general path.
+        float4 v=float4(color*val.w,val.w);
+        float4 a0=(lanes>0u&&(mask&1u))?v:0,a1=(lanes>1u&&(mask&2u))?v:0;
+        float4 a2=(lanes>2u&&(mask&4u))?v:0,a3=(lanes>3u&&(mask&8u))?v:0;
+        float4 result=a0*laneWeights.x+a1*laneWeights.y+a2*laneWeights.z+a3*laneWeights.w;
+        coverage=saturate(result.a);if(coverage<=.00001)return false;reflected=max(result.rgb/coverage,0);return true;
+    }
+    float4 uvDepthAlpha[64];float4 normalMat[64];uint masks[64];uint layerRefs[64];
+    uint used=0;
+    [loop] for(uint l=0;l<uint(td.w);++l){
+        uint base=uint(td.z)+7*l;float4 val,nr;uint mask;
+        if(!escLayer(i,pixel,ray,td,common,ra,rd,rn,base,lanes,val,nr,mask))continue;
+        float depth=val.z;
+        if(used>=64u)return false; // defensive: CPU packet validated
+        uint k=used;
+        [loop] while(k>0&&uvDepthAlpha[k-1].z<depth){
+            uvDepthAlpha[k]=uvDepthAlpha[k-1];normalMat[k]=normalMat[k-1];masks[k]=masks[k-1];layerRefs[k]=layerRefs[k-1];--k;
+        }
+        uvDepthAlpha[k]=val;
+        normalMat[k]=nr;
+        masks[k]=mask;layerRefs[k]=base;++used;
+    }
+    uint blocked=0;
+    [loop] for(int k=int(used)-1;k>=0;--k){masks[k]&=~blocked;if(uvDepthAlpha[k].w>=1.0)blocked|=masks[k];}
+    float4 acc[4];[unroll]for(uint j=0;j<4;++j)acc[j]=0;
+    float4 lighting=escPacket[0];
+    [loop] for(uint k=0;k<used;++k){
+        if(!masks[k])continue;
+        float4 val=uvDepthAlpha[k];float3 color=escLayerColor(i,ray,glass,lighting,layerRefs[k],val,normalMat[k]);
+        [unroll]for(uint j=0;j<4;++j){if(j<lanes&&(masks[k]&(1u<<j)))acc[j]=float4(color*val.w,val.w)+acc[j]*(1-val.w);}
+    }
+    float4 result=acc[0]*laneWeights.x+acc[1]*laneWeights.y+acc[2]*laneWeights.z+acc[3]*laneWeights.w;
+    coverage=saturate(result.a);if(coverage<=.00001)return false;reflected=max(result.rgb/coverage,0);return true;
+}
+)";
+inline constexpr char kShaderAfterEscargot[] = R"(bool sampleEscargot(VSOut i,out float3 reflected,out float coverage,out float weight){
+    reflected=0;coverage=0;weight=0;
+    if(zPlaneIds.z>=0||zPlaneIds.w>.5)return false;
+    if(zPlaneIds.z< -3.5){
+        if(i.receiverId==0u||i.receiverId>uint(escPacket[0].x))return false;
+        float4 receiver=escPacket[i.receiverId+1u];uint slice=uint(receiver.x);
+        if(!slice)return false;
+        float4 opticalMeta=escPacket[uint(escPacket[0].x)+1u+i.receiverId];float offset=opticalMeta.x;
+        if(abs(dot(i.world,receiver.yzw)-offset)>.003)return false;
+        uint ow,oh,ol;escProjected.GetDimensions(ow,oh,ol);
+        float2 uv=i.p.xy*reflectionControls.yz;
+        float2 scale=opticalMeta.yz;if(all(scale>0)){float2 texel=.5/float2(ow,oh);uv=clamp(uv*scale,texel,max(texel,scale-texel));}
+        if(all(scale<=0)&&abs(float(ow)*reflectionControls.y-1)<.00001&&abs(float(oh)*reflectionControls.z-1)<.00001)
+            reflected=escProjected.Load(int4(int2(i.p.xy),int(slice-1u),0)).rgb;
+        else reflected=escProjected.SampleLevel(probeSampler,float3(saturate(uv),slice-1u),0).rgb;
+        float f0=max(saturate(materialOpacity[i.mat].z),saturate(materialSpecular[i.mat].w)*.85);
+        weight=f0+(1-f0)*pow(1-saturate(abs(dot(normalize(i.n),normalize(eye-i.world)))),5.0);
+        coverage=1;return true;
+    }
+#ifdef CSE_ESCARGOT_RASTER_DIRECT
+    if(zPlaneIds.z< -2.5)return escRasterOptical(i,reflected,coverage,weight);
+#endif
+    if(zPlaneIds.z< -1.5)return escGpuSample(i,reflected,coverage,weight);
+    int2 p=int2(i.p.xy);float4 m=escMeta.Load(int3(p,0));
+    if(i.receiverId==0u||m.w!=float(i.receiverId)||m.y!=float(i.mat+1u)||m.x<=0)return false;
+    float d=length(i.world-eye);
+    if(abs(m.x-d)>max(.03,.025*d))return false;
+    float4 c=escColor.Load(int3(p,0));coverage=saturate(c.a);weight=saturate(m.z);
+    if(coverage<=.00001)return false;
+    reflected=max(c.rgb/coverage,0);return true;
 }
 // Same rejection for the reflected color and depth passes.
 void clipReflection(VSOut i){
@@ -428,10 +651,13 @@ inline constexpr char kShaderPart2[] = R"(
         // Avoid the former 45% high-angle opaque cyan veil.
         float opacity=lerp(.08,.24,saturate(fresnelWater*1.75));
         float3 reflectedScene;
-        if(sampleOptical(i,clamp(normal.xz*.35,-.04,.04),reflectedScene)){
-            const float reflectionWeight=saturate(.22+.62*fresnelWater);
+        float coverage=1.0,escWeight=0.0;
+        bool optical=sampleOptical(i,clamp(normal.xz*.35,-.04,.04),reflectedScene);
+        if(!optical)optical=sampleEscargot(i,reflectedScene,coverage,escWeight);
+        if(optical){
+            const float reflectionWeight=saturate(.22+.62*fresnelWater)*coverage;
             color=lerp(color,reflectedScene,reflectionWeight);
-            opacity=lerp(opacity,.62,saturate(fresnelWater*1.45));
+            opacity=lerp(opacity,.62,saturate(fresnelWater*1.45)*coverage);
         }
         // Transmission controls the water's opacity continuously; its Fresnel
         // opacity remains the authored 100%-transmission appearance.
@@ -448,6 +674,17 @@ inline constexpr char kShaderPart2[] = R"(
         float alpha=saturate(materialOpacity[i.mat].x);
         float combined=f+(1.0-f)*alpha;
         return float4((reflected*f+color*alpha*(1.0-f))/max(combined,.00001),combined);
+    }
+    float escCoverage,escWeight;
+    if(sampleEscargot(i,reflected,escCoverage,escWeight)){
+        const float alpha=saturate(materialOpacity[i.mat].x);
+        if(alpha<.999){
+            const float f0=saturate(materialOpacity[i.mat].z);
+            const float f=(f0+(1.0-f0)*pow(1.0-saturate(abs(dot(normal,viewDir))),5.0))*escCoverage;
+            const float combined=f+(1.0-f)*alpha;
+            return float4((reflected*f+color*alpha*(1.0-f))/max(combined,.00001),combined);
+        }
+        color=lerp(color,reflected,saturate(escWeight*escCoverage));
     }
     return float4(color, materialOpacity[i.mat].x);
 }

@@ -14,7 +14,7 @@ CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu,
 ### Profil de démarrage Windows
 
 - LumaTrace BVH4, Ultra, MSAA 8× demandé (repli matériel possible), anisotropie 16×, LOD 200 %, LOD adaptatif désactivé, culling conservatif activé.
-- Rebonds indirects, couleurs équilibrées et compression filmique actifs ; exposition 0,85. Nuages désactivés par défaut pour LumaTrace, Z Reflect et Z Material actifs ; Z Atmosphere reste opt-in.
+- Rebonds indirects, couleurs équilibrées et compression filmique actifs ; exposition 0,85. Nuages désactivés par défaut pour LumaTrace, Z Escargot 008B et Z Material actifs ; Z Reflect conservé en alternative (F8), Z Atmosphere reste opt-in.
 - Caméra piscine de la scène V17.634, ajoutée en mémoire côté moteur sans modification du dépôt scène : eye (29.90612030029297, 2.245000123977661, -18.339569091796875), target (29.043092727661133, 2.286057472229004, -18.843053817749023), FOV 61°. Les anciennes caméras et raccourcis sont conservés ; autres scènes gardent leurs vues d'origine.
 - Le profil Ultra est réappliqué au lancement normal (les contrôles restent modifiables pendant la session). `M3D_V17_LEGACY_STARTUP=1` restaure l'ancien démarrage ; `M3D_V17_HD620_INTERACTIVE_REDUCE=1` autorise la réduction temporaire du MSAA à 2× en exploration HD620. Le profil Vulkan explicite et les smokes restent inchangés. La qualité maximale peut fortement réduire les FPS sur HD620.
 - Pour exporter un cadrage : Fichier → Copier la position caméra (JSON). Le raccourci Ctrl+Maj+C peut être intercepté par la fenêtre GPU dédiée.
@@ -514,7 +514,7 @@ La radio se pilote depuis le panneau latéral **SON AMBIANT** : démarrer/arrêt
 | **CPU Éclairage global — 4 rebonds** | Ray tracing CPU et davantage de rebonds GI | Calcul plus lourd, destiné aux rendus de qualité. |
 | **V17 GPU D3D11 Raster** | Rasterisation matérielle, profondeur et shaders | Backend recommandé pour explorer en temps réel. Éclairage raster approximatif. |
 | **V17 Vulkan Raster** | Rasterisation Vulkan | Expérimental ; dépend du pilote et de la disponibilité du SDK à la compilation. |
-| **LumaTrace BVH4 — éclairage GPU + Z Reflect** | Raster DX11 + Compute GPU BVH4, éclairage direct/indirect par sondes, réflexions planaires | Backend hybride temps réel, pas un path tracer multi-rebonds ni DXR. Z Reflect activé par défaut. |
+| **LumaTrace BVH4 — éclairage GPU + réflexions** | Raster DX11 + Compute GPU BVH4, éclairage direct/indirect par sondes, réflexions planaires | Backend hybride temps réel, pas un path tracer multi-rebonds ni DXR. Escargot 008B actif par défaut sous Windows ; Z Reflect disponible avec F8. |
 
 Sur Windows, l’option **Affichage GPU direct natif** permet aux backends DX11, Vulkan et LumaTrace de présenter dans leur propre fenêtre. Désactivez-la pour utiliser la sortie Qt/QImage. Vulkan peut rester indisponible si le SDK n’était pas présent à la compilation ou si le pilote ne permet pas son initialisation. Le menu indique l’état du backend.
 
@@ -522,7 +522,11 @@ Sur Windows, l’option **Affichage GPU direct natif** permet aux backends DX11,
 
 LumaTrace s'appuie sur le pipeline raster Direct3D 11 pour la visibilité principale, les matériaux PBR, les textures, la profondeur et la présentation native. Les calculs massifs restent sur le GPU : compute HLSL, parcours BVH4, radiance directe par triangle et éclairage indirect approximé par sondes spatiales. La voie de sondes utilise deux passes et n'est pas un path tracer à rebonds arbitraires. Les données de scène et buffers indexés restent autant que possible résidents sur GPU ; en présentation native, aucune lecture des pixels vers le CPU n'est nécessaire. Le CPU prépare la géométrie, les index, les sélections et commandes ; il ne recalcule pas une image GPU. Les caches précalculés de la scène réduisent le travail au chargement. Le module adaptatif de budget 0/1 reste optionnel (`M3D_V17_LUMA_ADAPTIVE=1`), pas activé arbitrairement.
 
-### Z Reflect — réflexions planaires activées par défaut
+### Z Escargot 008B — réflexions géométriques par défaut
+
+Validé visuellement par l'utilisateur sur la scène V17.634, [build Windows 008B](https://github.com/glaby91/moteur3d/actions/runs/46172339017). Sans rayon BVH pour les reflets, budget global de 120 000 triangles GPU rembourrés, exclusion des sources les plus éloignées seulement en cas de dépassement, quatre récepteurs au maximum. F8 bascule entre Escargot et Z Reflect sous LumaTrace Windows. `CSE_WARP_ESCARGOT=0` force la désactivation au démarrage ; `CSE_WARP_ESCARGOT_ADAPTIVE_008=0` permet le retour à 007. Le mode `LANCER_CSE_WARP_ZREFLECT.bat` démarre avec Z Reflect ; `PROFILER_ESCARGOT_008.bat` compare les deux méthodes. Les modes DX11 Raster, Vulkan et CPU ne changent pas. [Documentation technique](docs/research/Z_ESCARGOT_GPU_008.md).
+
+### Z Reflect — réflexions planaires alternatives
 
 1. Le catalogue optique et son index spatial identifient les surfaces autorisées par le créateur de scène. La politique distingue AUTO et exclusions ; l'ascenseur est exclu de la réflexion planaire. La sonde partagée de l'ascenseur reste une déclaration, pas un rendu actif.
 2. Le CPU interroge les plans visibles, calcule leur surface projetée réelle (triangles découpés), réutilise le résultat à caméra strictement identique et retient les plans admissibles. Le HUD affiche `ZR ON actifs/total` ; les plans différés sont instrumentés. V17.631 comporte 5 plans, 121 objets candidats, 29 vues de référence ; 2 cibles partagées à demi-résolution sont disponibles à l'exécution. Ce plafond de ressources ne limite pas le catalogue.
@@ -533,7 +537,7 @@ Le coût n'est pas nul : une caméra miroir rasterise et éclaire une partie de 
 
 | Option | Défaut / effet |
 |---|---|
-| `M3D_V17_ZREFLECT` | ON en LumaTrace ; 0 désactive les vitrages planaires, l'eau reste active |
+| `M3D_V17_ZREFLECT` | ON si Escargot est désactivé ; 0 désactive les vitrages planaires, l'eau reste active |
 | `M3D_V17_ZREFLECT_CPU_CULL` | 1, filtrage conservatif miroir |
 | `M3D_V17_ZREFLECT_PREPASS` | 0, prépass miroir seul |
 | `M3D_V17_DISABLE_Z_PREPASS` | 0, contrôle global (ne pas confondre avec le prépass miroir) |

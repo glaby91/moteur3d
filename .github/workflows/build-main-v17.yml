@@ -156,7 +156,7 @@ jobs:
       - name: Build Windows application and local benchmark tools
         shell: pwsh
         run: |
-          cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 --parallel 4
+          cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 v17_escargot_profile v17_escargot_explore_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble engine-only validation package
         shell: pwsh
@@ -172,7 +172,7 @@ jobs:
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
           @{ productVersion = "17.031"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe")
+          $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
             if (!$f) { throw "Missing compiled binary $name" }
@@ -234,15 +234,31 @@ jobs:
           @'
           @echo off
           cd /d "%~dp0"
+          set "CSE_WARP_ESCARGOT=0"
           set "M3D_V17_ZREFLECT=1"
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_CSE_WARP_ZREFLECT.bat" -Encoding ascii
           @'
           @echo off
           cd /d "%~dp0"
+          set "CSE_WARP_ESCARGOT=0"
           set "M3D_V17_ZREFLECT=0"
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_CSE_WARP_SANS_ZREFLECT.bat" -Encoding ascii
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set "M3D_V16_FORCE_WARP="
+          set "QT_QPA_PLATFORM=offscreen"
+          if "%~1"=="" (
+            echo Usage: glissez le fichier scene.json sur ce script
+            pause
+            exit /b 2
+          )
+          v17_escargot_profile.exe "%~1" "%~dp0object008b-profile-hardware" --hardware
+          pause
+          '@ | Set-Content "$dist/PROFILER_ESCARGOT_008.bat" -Encoding ascii
+          Copy-Item "docs/research/Z_ESCARGOT_GPU_008.md" $dist
           @'
           @echo off
           cd /d "%~dp0"

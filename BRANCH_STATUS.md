@@ -62,3 +62,7 @@ La branche `codex/v17-engine-benchmarks-readme` est conservée comme historique 
 | `main` dans `moteur3d-scene` | Branche par défaut du dépôt de scène | Source de la scène de la piscine V17.629. |
 
 Les branches `feature/*`, `codex/*` et versions historiques restent disponibles. Leur nom seul ne suffit pas à indiquer la branche à compiler : vérifier la PR et son statut avant de reprendre le travail.
+
+## Escargot 008B — validation du 28 novembre 2026
+
+Promotion demandée après validation visuelle sur HD620 et réussite de la [CI 008B](https://github.com/glaby91/moteur3d/actions/runs/46172339017), [source testée](https://github.com/glaby91/moteur3d/commit/bc1eb94d4a725c121f335ae4f4a769aad1746f0a). Escargot actif par défaut sous LumaTrace Windows, Z Reflect conservé via F8. Les autres backends et portages sont préservés. La fusion nécessite sa propre validation CI Windows/Linux/macOS. [Historique technique](docs/research/Z_ESCARGOT_GPU_008.md).

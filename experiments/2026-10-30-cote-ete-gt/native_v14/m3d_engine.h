@@ -54,7 +54,8 @@ struct ZReflectPassStats {
     uint64_t colorTriangles=0,depthTriangles=0;
     bool cpuCull=false,depthPrepass=false;
 };
-struct Stats { uint64_t rays=0,tests=0,aabb=0,nodes=0,hits=0,sky=0,texels=0,depthReads=0,shadowRays=0; uint64_t simdRayPackets=0,simdTrianglePackets=0,simdTextureSamples=0,simdLightBatches=0; double ms=0,postMs=0,shadowMs=0;
+struct EscargotProfile {double mapMs=0,allocationMs=0,uploadMs=0,opticalSubmitMs=0,computeGpuMs=0,opticalGpuMs=0,mainGpuMs=0,copyGpuMs=0,gpuTotalMs=0,waitMs=0;uint64_t uploadBytes=0,layerPixels=0,scissorPixels=0,residentGeometryBytes=0,residentSubmittedVertices=0;uint32_t draws=0;bool gpuValid=false,completed=false,cacheHit=false;};
+struct Stats { EscargotProfile escProfile{}; uint64_t rays=0,tests=0,aabb=0,nodes=0,hits=0,sky=0,texels=0,depthReads=0,shadowRays=0; uint64_t simdRayPackets=0,simdTrianglePackets=0,simdTextureSamples=0,simdLightBatches=0; double ms=0,postMs=0,shadowMs=0;
     // DX11-only hardware counters; CPU/Compute paths leave these at zero.
     uint64_t gpuDrawCalls=0,gpuBoxInstances=0,gpuEllipseInstances=0,gpuFoliageInstances=0;
     bool planarReflectionRendered=false,lumaProbeLightingEnabled=false;
@@ -102,6 +103,8 @@ struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bo
 struct OpticalPlane { V normal{},lo{},hi{}; double offset=0,area=0; int side=0; bool forced=false; std::vector<uint32_t> triangles; };
 struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; bool useLegacyWorldLights=true; std::vector<Obj> obj; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
  std::vector<OpticalPlane> opticalPlanes;
+ // Optional experimental source-object IDs; zero = unassigned. Set before A/B mesh creation.
+ std::vector<uint32_t> escargotReceiverIds;
  std::vector<OpticalIndexNode> opticalIndexNodes;
  std::vector<uint32_t> opticalIndexOrder;
  // V16 builder assigns a unique identity after scene construction. Tracked scenes
@@ -127,6 +130,7 @@ extern V sun,skyZenith,skyHorizon,sunTint;
 extern float daylight,lampFactor,solarHour;
 extern std::vector<Light> pointLights;
 void updateLighting(float hour);
+void escargotLightingSnapshot(float& day,V& direction);
 void setExteriorLightingEnabled(bool enabled) noexcept;
 bool exteriorLightingEnabled() noexcept;
 bool loadScene(const std::filesystem::path& path,Scene& s,std::wstring& error);
@@ -164,6 +168,29 @@ bool renderLumaTracePreview(const Scene& s,const LumaTraceBvh4& bvh4,
 bool renderLumaTraceNative(const Scene& s,const LumaTraceBvh4& bvh4,
     const ShadowMap& sm,const Camera& cam,int w,int h,void* hwnd,
     Stats& stats,std::wstring& error);
+bool renderLumaTraceEscargotPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring&);
+bool renderLumaTraceEscargotGpuPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring&);
+// Experimental query ABI: all original triangles, including transparent receivers.
+struct EscargotRayQuery { float origin[3];float low;float direction[3];uint32_t previousPrimitive=0xffffffffu; };
+struct EscargotRayHit { uint32_t primitive,status;float depth,u;float v;float pad[3]; };
+// One GPU invocation per independent optical path. Event ranges are disjoint.
+struct EscargotPathQuery { EscargotRayQuery initial;uint32_t receiver,quota,offset,maxCrossings; };
+struct EscargotPathEvent { EscargotRayQuery query;EscargotRayHit hit; }; // hit.pad[0] in first slot = event count, pad[1] = error flag
+struct EscargotPathTiming { double prepareMs=0,submitMs=0,readbackMs=0,gpuMs=0;bool gpuTimingValid=false;uint64_t transferredBytes=0; };
+// Compact source observations and tile jobs; final optical packet built on GPU.
+struct EscargotResidentBlock {uint32_t first=0,count=0;}; // original scene triangle range, <=32
+inline uint32_t escargotResidentWidth(uint32_t n) noexcept {
+    return n<=1?1u:n<=2?2u:n<=4?4u:n<=8?8u:n<=16?16u:32u;
+}
+struct EscargotProjectedRange {uint32_t receiver=0,first=0,opaque=0,transparent=0;int x=0,y=0,w=0,h=0;uint32_t blockFirst=0,blockOpaque=0,blockTransparent=0;uint32_t resolutionPercent=75;};
+struct EscargotResidentLayout {bool enabled=false;std::vector<EscargotResidentBlock> blocks;};
+struct EscargotPacketBuild {bool rasterProjected=false;uint64_t projectedKey=0;std::vector<float> projectedVertices;std::vector<EscargotProjectedRange> projectedRanges;EscargotResidentLayout resident;std::vector<float> data;uint32_t prefixRecords=0,jobBase=0,jobCount=0,maxRecords=0;bool capturePacket=false;bool rasterDirect=false;std::vector<uint32_t> rasterReceivers;};
+struct EscargotBuildTiming {double prepareMs=0,submitMs=0,gpuMs=0,statusMs=0;uint32_t records=0,tiles=0;bool gpuTimingValid=false;std::vector<float> diagnosticPacket;};
+bool renderLumaTraceEscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const EscargotPacketBuild&,std::vector<uint32_t>&,Stats&,EscargotBuildTiming&,std::wstring&);
+bool renderLumaTraceEscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring&);
+bool traceEscargotGpuPaths(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotPathQuery>&,std::vector<EscargotPathEvent>&,EscargotPathTiming&,std::wstring&);
+bool traceEscargotGpuBatch(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotRayQuery>&,std::vector<EscargotRayHit>&,double&,double&,std::wstring&);
+bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring&);
 void releaseDirectX11NativeForCurrentThread();
 // Experimental Vulkan 1.0 Raster GPU backend; offscreen ARGB32 preview, shared Scene/Camera API.
 bool renderVulkanPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);

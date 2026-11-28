@@ -655,3 +655,54 @@ if(APPLE AND Vulkan_FOUND)
     target_link_libraries(v17_macos_opt_bench PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
     add_dependencies(v17_macos_opt_bench v17_vulkan_spirv)
 endif()
+
+# Escargot research targets only; never built by the default application target.
+add_executable(v17_escargot_lab EXCLUDE_FROM_ALL tools/escargot_lab.cpp)
+target_include_directories(v17_escargot_lab PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_lab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+add_executable(v17_escargot_smoke EXCLUDE_FROM_ALL tests/escargot_smoke.cpp)
+target_include_directories(v17_escargot_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_smoke PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+# Deliberately no add_test: absent executable must not break existing ctest.
+
+if(WIN32)
+    add_executable(v17_escargot_ab EXCLUDE_FROM_ALL tools/escargot_ab.cpp)
+    target_link_libraries(v17_escargot_ab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    add_executable(v17_escargot_explore_smoke EXCLUDE_FROM_ALL tools/escargot_explore_smoke.cpp moteur3d_v17_render_lumatrace.cpp)
+    target_include_directories(v17_escargot_explore_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_escargot_explore_smoke PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui user32)
+    add_executable(v17_escargot_profile EXCLUDE_FROM_ALL tools/escargot_profile.cpp moteur3d_v17_render_lumatrace.cpp)
+    target_include_directories(v17_escargot_profile PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_escargot_profile PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui user32)
+    add_executable(v17_escargot_scale EXCLUDE_FROM_ALL tools/escargot_scale.cpp)
+    target_link_libraries(v17_escargot_scale PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+endif()
+
+# Object-space reflection diagnostic; independent of the interactive renderer.
+add_executable(v17_escargot_object_lab EXCLUDE_FROM_ALL tools/escargot_object_lab.cpp)
+target_include_directories(v17_escargot_object_lab PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_object_lab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+add_executable(v17_escargot_object_generic EXCLUDE_FROM_ALL tools/escargot_object_generic.cpp)
+target_include_directories(v17_escargot_object_generic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_object_generic PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+add_executable(v17_escargot_object_opt EXCLUDE_FROM_ALL tools/escargot_object_opt.cpp)
+target_include_directories(v17_escargot_object_opt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_object_opt PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+add_executable(v17_escargot_object_combined EXCLUDE_FROM_ALL tools/escargot_object_combined.cpp)
+target_include_directories(v17_escargot_object_combined PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_object_combined PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+add_executable(v17_escargot_object_compact EXCLUDE_FROM_ALL tools/escargot_object_compact.cpp)
+target_include_directories(v17_escargot_object_compact PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_object_compact PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+add_executable(v17_escargot_object_global EXCLUDE_FROM_ALL tools/escargot_object_global.cpp)
+target_include_directories(v17_escargot_object_global PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_object_global PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+add_executable(v17_escargot_object_multilayer EXCLUDE_FROM_ALL tools/escargot_object_multilayer.cpp)
+target_include_directories(v17_escargot_object_multilayer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_escargot_object_multilayer PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
