@@ -16,6 +16,7 @@
 #endif
 #include "m3d_engine.h"
 #include "m3d_vulkan_mesh.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
 #include "m3d_vulkan_version.h"
 #include "m3d_vulkan_readback.h"
@@ -194,7 +195,7 @@ class VulkanRaster final {
     bool staticGeometryPrepared_=false; double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     std::vector<vkmesh::TransparentTriangle> glass_;
-    std::vector<size_t> glassOrder_; // reused across frames; preserves original sort order
+    surface_continuity::TransparentSort glassSort_;
     std::vector<Chunk> chunks_,boxChunks_,foliageChunks_;
     std::vector<DrawRange> visibleMesh_,visibleBoxes_,visibleFoliage_;
     bool mergeVisibleDraws_=false;
@@ -1799,7 +1800,7 @@ class VulkanRaster final {
             }
         }
         glass_=std::move(mesh.transparent);
-        glassOrder_.resize(glass_.size());
+        glassSort_.build(glass_);
         transparentCount_=uint32_t(glass_.size()*3);
         if(transparentCount_)transparent_=buffer(size_t(transparentCount_)*sizeof(Vertex),
                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -2155,10 +2156,7 @@ public:
                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
                 }
                 // CPU depth-sort transparent triangles every frame, then draw with depth-test but no depth-write.
-                std::iota(glassOrder_.begin(),glassOrder_.end(),size_t(0));
-                std::sort(glassOrder_.begin(),glassOrder_.end(),[&](size_t a,size_t b){
-                    return dot(glass_[a].center-cam.eye,cam.f)>dot(glass_[b].center-cam.eye,cam.f);
-                });
+                const auto& glassOrder_=glassSort_.sort(cam.f);
                 auto* dest=static_cast<Vertex*>(transparent_.mapped);
                 for(size_t i=0;i<glassOrder_.size();i++)
                     memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));

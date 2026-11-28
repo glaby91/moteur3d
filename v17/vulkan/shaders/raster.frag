@@ -81,11 +81,18 @@ void main() {
    vec3 dx=dFdx(world),dy=dFdy(world);
    vec2 tx=dFdx(uv),ty=dFdy(uv);
    float det=tx.x*ty.y-tx.y*ty.x;
-   if(abs(det)>1e-7) {
-     vec3 t=normalize((dx*ty.y-dy*tx.y)/det);
-     t=normalize(t-n*dot(n,t));
-     vec3 b=normalize(cross(n,t))*sign(det);
-     n=normalize(mat3(t,b,n)*(nm.xyz*2.0-1.0));
+   float uvScale2=dot(tx,tx)*dot(ty,ty);
+   if(uvScale2>1e-30 && det*det>1e-10*uvScale2) {
+     float handed=det<0.0?-1.0:1.0;
+     vec3 t=(dx*ty.y-dy*tx.y)*handed;
+     vec3 rawB=(dy*tx.x-dx*ty.x)*handed;
+     t-=n*dot(n,t);
+     float t2=dot(t,t);
+     if(t2>1e-30){
+       t*=inversesqrt(t2);vec3 b=normalize(cross(n,t))*(dot(cross(n,t),rawB)<0.0?-1.0:1.0);
+       vec3 detail=nm.xyz*2.0-1.0;detail.xy*=1.25;
+       n=normalize(mat3(t,b,n)*detail);
+     }
    }
  }
  vec3 L=normalize(f.sun.xyz);

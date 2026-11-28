@@ -796,12 +796,15 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             const auto vertices=def.value("vertices").toArray();
             const auto faces=def.value("faces").toArray();
             const auto texcoords=def.value("uv").toArray();
+            const auto authoredNormals=def.value("normals").toArray();
+            if(def.contains("normals")&&(!def.value("normals").isArray()||authoredNormals.size()!=vertices.size())){result.error="Invalid mesh normals: "+meshId;return result;}
             if(vertices.isEmpty()||faces.isEmpty()||vertices.size()>200000||
                faces.size()>80000||(texcoords.size()!=0&&texcoords.size()!=vertices.size())){
                 result.error="Invalid imported mesh size: "+meshId;return result;
             }
             std::vector<V> local;local.reserve(size_t(vertices.size()));
             std::vector<V> tex;tex.reserve(size_t(vertices.size()));
+            std::vector<V> normals;normals.reserve(size_t(authoredNormals.size()));
             for(int vi=0;vi<vertices.size();++vi){
                 const auto coords=vertices[vi].toArray();
                 if(coords.size()!=3){
@@ -812,6 +815,13 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                     result.error="Nonfinite mesh vertex: "+meshId;return result;
                 }
                 local.push_back(p);
+                if(!authoredNormals.isEmpty()){
+                    const auto n=authoredNormals[vi].toArray();
+                    if(n.size()!=3||!n[0].isDouble()||!n[1].isDouble()||!n[2].isDouble()){result.error="Invalid mesh normal: "+meshId;return result;}
+                    const V value=v3(authoredNormals[vi],{INF,INF,INF});
+                    if(!finite3(value)||length(value)<1e-8f||!std::isfinite(length(value))){result.error="Nonfinite or zero mesh normal: "+meshId;return result;}
+                    normals.push_back(norm(value));
+                }
                 if(!texcoords.isEmpty()){
                     const auto uv=texcoords[vi].toArray();
                     if(uv.size()!=2||!uv[0].isDouble()||!uv[1].isDouble()){
@@ -826,6 +836,10 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                 const float x=v.x*size.x,y=v.y*size.y,z=v.z*size.z;
                 return {pos.x+x*cs+z*sn,pos.y+y,pos.z-x*sn+z*cs};
             };
+            auto transformNormal=[&](V n)->V{
+                const V q{n.x/size.x,n.y/size.y,n.z/size.z};
+                return norm({q.x*cs+q.z*sn,q.y,-q.x*sn+q.z*cs});
+            };
             for(const auto& face:faces){
                 const auto ids=face.toArray();
                 if(ids.size()!=3){
@@ -835,8 +849,12 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                 if(a<0||b<0||c<0||a>=int(local.size())||b>=int(local.size())||c>=int(local.size())){
                     result.error="Imported mesh index out of range: "+meshId;return result;
                 }
+                const size_t before=render.obj.size();
                 triangle(render,transform(local[size_t(a)]),transform(local[size_t(b)]),
                     transform(local[size_t(c)]),tex[size_t(a)],tex[size_t(b)],tex[size_t(c)],material);
+                if(!normals.empty()&&render.obj.size()>before){
+                    auto& t=render.obj.back();t.n0=transformNormal(normals[size_t(a)]);t.n1=transformNormal(normals[size_t(b)]);t.n2=transformNormal(normals[size_t(c)]);
+                }
             }
         }
         else if(type=="uv_sphere")sphere(render,pos,size,material);

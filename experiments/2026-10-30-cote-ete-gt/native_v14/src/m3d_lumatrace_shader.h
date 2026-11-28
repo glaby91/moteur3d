@@ -21,14 +21,15 @@ cbuffer Params : register(b0) {
 };
 
 Buffer<uint> VertexIndices : register(t7);
-Vertex loadVertex(uint sourceIndex){uint id=GeometryLayout.x!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*32u;Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);v.primitiveId=V.Load(byteOffset+28u);return v;}
+Vertex loadVertex(uint sourceIndex){uint id=GeometryLayout.x!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*36u;Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);v.primitiveId=V.Load(byteOffset+28u);return v;}
 StructuredBuffer<uint> Order : register(t1);
 StructuredBuffer<Node> Bvh : register(t2);
-StructuredBuffer<float4> DirectRadiance : register(t3);
+struct LumaLighting { float4 center; uint2 visible0,visible1,visible2; };
+StructuredBuffer<LumaLighting> DirectRadiance : register(t3);
 Texture2DArray<float4> Albedo : register(t4);
 Texture2DArray<float4> PreservedAlbedo : register(t5);
 SamplerState WrapSampler : register(s0);
-RWStructuredBuffer<float4> Radiance : register(u0);
+RWStructuredBuffer<LumaLighting> Radiance : register(u0);
 RWTexture3D<float4> ProbeOutput : register(u1);
 RWTexture3D<float4> CoarseProbeOutput : register(u2);
 Texture3D<float4> CoarseProbeTexture : register(t6);
@@ -80,12 +81,33 @@ float3 albedoAtHit(uint id,float u,float v){
  return saturate(color);}
 float3 directAtHit(uint id,float3 p,float3 n){
  float3 sum=sunlight(id,p,n);[loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,p,n,Lights[i],Colors[i]);return sum;}
+bool cornerVisible(uint source,float3 p,float3 n,float3 lightPos){
+ float3 delta=lightPos-p;float d=length(delta);if(d<1.e-4)return true;
+ return !occluded(p+n*.018,delta/d,max(.001,d-.035),source);
+}
+uint2 visibilityBit(uint i){uint bit=1u<<(i&31u);return i<32u?uint2(bit,0u):uint2(0u,bit);}
 [numthreads(64,1,1)] void CSShadeTriangles(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
+ LumaLighting result=(LumaLighting)0;result.center.w=1;
  if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
-  if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=float4(0,0,0,1);return;}}
- Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
- float3 n=normalize(decodeNormal(a.normalPacked)+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked));float3 sum=0;
- [loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,p,n,Lights[i],Colors[i]);Radiance[id]=float4(sum,1);}
+  if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=result;return;}}
+ Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);
+ float3 na=decodeNormal(a.normalPacked),nb=decodeNormal(b.normalPacked),nc=decodeNormal(c.normalPacked);
+ float3 p=(a.p+b.p+c.p)/3,n=normalize(na+nb+nc),sum=0;
+ float3 lo=min(a.p,min(b.p,c.p)),hi=max(a.p,max(b.p,c.p));
+ [loop]for(uint i=0;i<min(Counts.w,64u);++i){
+  if(Colors[i].a<=0)continue;
+  float3 delta=Lights[i].xyz-clamp(Lights[i].xyz,lo,hi);float radius=max(Lights[i].w,.05);
+  if(dot(delta,delta)>=radius*radius)continue;
+  // Conservative triangle AABB gate, not a vertex-radius gate: large surfaces
+  // still receive continuous per-pixel falloff from lights between vertices.
+  uint2 bit=visibilityBit(i);
+  if(cornerVisible(id,a.p,na,Lights[i].xyz))result.visible0|=bit;
+  if(cornerVisible(id,b.p,nb,Lights[i].xyz))result.visible1|=bit;
+  if(cornerVisible(id,c.p,nc,Lights[i].xyz))result.visible2|=bit;
+  sum+=light(id,p,n,Lights[i],Colors[i]); // preserve center irradiance for existing GI probes
+ }
+ result.center=float4(sum,1);Radiance[id]=result;
+}
 [numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){
  uint id=tid.x;uint nx=ProbeDims.x,ny=ProbeDims.y,nz=ProbeDims.z;if(id>=nx*ny*nz)return;
  uint3 cell=uint3(id%nx,(id/nx)%ny,id/(nx*ny));float3 uv=(float3(cell)+.5)/float3(nx,ny,nz);
@@ -106,7 +128,7 @@ float3 directAtHit(uint id,float3 p,float3 n){
   float3 p=origin+d*t,n=normalAtHit(hit,u,v,d);float facing=saturate(dot(n,-d));if(facing<=0)continue;
   // The raster shader lights surfaces with ambient fill, lamps and sun.
   // Record the hit surface's outgoing energy and its receiver zone.
-  float3 irradiance=DirectRadiance[hit].rgb+sunlight(hit,p,n)+float3(.24,.24,.24);
+  float3 irradiance=DirectRadiance[hit].center.rgb+sunlight(hit,p,n)+float3(.24,.24,.24);
   if(max(irradiance.x,max(irradiance.y,irradiance.z))<=1.e-5)continue;
   sum+=albedoAtHit(hit,u,v)*irradiance*facing;++hits;
  }

@@ -1,6 +1,7 @@
 #if defined(_WIN32)
 
 #include "m3d_lumatrace_gpu_d3d11.h"
+#include "m3d_surface_continuity.h"
 #include "m3d_lumatrace_shader.h"
 
 
@@ -76,7 +77,7 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
             D3D11_USAGE_IMMUTABLE,bvhBuffer_)||
        !makeStructuredBuffer(device,cpuScene.primitiveOrder.data(),cpuScene.primitiveOrder.size(),sizeof(uint32_t),
             D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_IMMUTABLE,orderBuffer_)||
-       !makeStructuredBuffer(device,nullptr,triangleCount,16,
+       !makeStructuredBuffer(device,nullptr,triangleCount,surface_continuity::lumaLightingStride,
             D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,
             D3D11_USAGE_DEFAULT,radianceBuffer_)){
         error=L"Allocation des tables GPU LumaTrace impossible.";
@@ -177,9 +178,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         p.colors[i][0]=linear(light.color.x);p.colors[i][1]=linear(light.color.y);p.colors[i][2]=linear(light.color.z);
         p.colors[i][3]=light.intensity*scale;
     };
-    for(const Light& l:pointLights)append(l,1.f);
-    for(const Light& l:scene.lights)if(l.exterior)append(l,lampFactor);
-    for(const Light& l:scene.lights)if(!l.exterior)append(l,.42f+.58f*(1.f-daylight));
+    surface_continuity::forEachLumaLight(scene,append);
     adaptiveEnabled_=adaptive&&!adaptiveBounds_.empty();
     if(adaptiveEnabled_){
         // Only light position/radius and on/off state affect the group mask.

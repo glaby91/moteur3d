@@ -1,5 +1,6 @@
 #include "m3d_engine.h"
 #include "m3d_static_geometry_prepare.h"
+#include "m3d_surface_continuity.h"
 #include "m3d_gi_bake.h"
 #include "m3d_lumatrace_bvh4.h"
 #include "m3d_directx11_raster_shader.h"
@@ -126,7 +127,8 @@ struct GpuVertexLuma {
     float uv[2];
     uint32_t material,primitiveId,receiverId;
 };
-static_assert(sizeof(GpuVertexLuma)==36,"LumaTrace packed vertex layout");
+static_assert(sizeof(GpuVertexLuma)==surface_continuity::lumaVertexStride,"LumaTrace packed vertex layout");
+static_assert(offsetof(GpuVertexLuma,normalPacked)==12 && offsetof(GpuVertexLuma,uv)==16 && offsetof(GpuVertexLuma,material)==24 && offsetof(GpuVertexLuma,primitiveId)==28 && offsetof(GpuVertexLuma,receiverId)==32,"LumaTrace raw stream offsets");
 uint32_t packLumaNormal(const float n[3]){
     const auto pack=[](float v)->uint32_t{
         const uint32_t q=uint32_t(std::lround((std::clamp(v,-1.f,1.f)*0.5f+0.5f)*1023.f));
@@ -188,6 +190,7 @@ struct FrameConstants {
     float zClip[4]; // inward plane, zero outside secondary passes
     float zPlaneIds[4]; // slot IDs + 1, count, secondary flag
     float zEye[2][4],zForward[2][4],zRight[2][4],zUp[2][4];
+    float lumaLightLinear[64][4]; // same ordered light list as compute visibility masks
 };
 
 // Independent sky constants avoid disturbing the existing PBR/shadow shader layout.
@@ -581,11 +584,21 @@ public:
             // Preserve the original first-256 selection and summation order.
             if(dxLightReferenceCount>=256)return;
             ++dxLightReferenceCount;
-            if(dxR001&&!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
+            if(!lumaBvh&&dxR001&&!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
             const uint32_t i=cb.lightCount++;
             cb.lightPositionRadius[i][0]=l.p.x;cb.lightPositionRadius[i][1]=l.p.y;cb.lightPositionRadius[i][2]=l.p.z;cb.lightPositionRadius[i][3]=l.radius;
             cb.lightColorIntensity[i][0]=l.color.x/255.f;cb.lightColorIntensity[i][1]=l.color.y/255.f;cb.lightColorIntensity[i][2]=l.color.z/255.f;cb.lightColorIntensity[i][3]=l.intensity*scale;
         };
+        if(lumaBvh){
+            surface_continuity::forEachLumaLight(scene,[&](const Light& l,float scale){
+                const uint32_t at=cb.lightCount;
+                appendLight(l,scale);
+                if(cb.lightCount>at && at<64){
+                    const V rgb=surface_continuity::linearLightColor(l.color);
+                    cb.lumaLightLinear[at][0]=rgb.x;cb.lumaLightLinear[at][1]=rgb.y;cb.lumaLightLinear[at][2]=rgb.z;
+                }
+            });
+        }else{
         for(const Light& l:pointLights)appendLight(l,1.f);
         for(const Light& l:scene.lights){
             // Cornice lights and the five pairs of plaza globes are electric:
@@ -595,6 +608,7 @@ public:
                           ||(l.p.y>6.f&&l.p.y<9.f&&l.p.z>18.f);
             const float factor=(l.exterior||exteriorFixture)?lampFactor:sceneLightScale;
             appendLight(l,factor);
+        }
         }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         HRESULT hr=context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped);
@@ -718,7 +732,7 @@ public:
             context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
-            context_->VSSetShader(vs_.Get(),nullptr,0);
+            context_->VSSetShader(lumaBvh?lumaVs_.Get():vs_.Get(),nullptr,0);
             context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
             ID3D11Buffer* cbuff=constants_.Get();
             context_->VSSetConstantBuffers(0,1,&cbuff);
@@ -829,6 +843,7 @@ public:
             // Restore the selected color shader, including Object004, after Z-prepass.
             context_->OMSetRenderTargets(1,&rt,ds);
             context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
+            context_->VSSetShader(lumaBvh?lumaVs_.Get():vs_.Get(),nullptr,0);
         }
         if(vertexCount_){
             if(!cullEnabled){
@@ -997,10 +1012,10 @@ public:
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
-            std::sort(transparent_.begin(),transparent_.end(),[&](const TransparentTriangle& a,const TransparentTriangle& b){return dot(a.center-activeCam.eye,activeCam.f)>dot(b.center-activeCam.eye,activeCam.f);});
+            const auto& transparentOrder=transparentSort_.sort(activeCam.f);
             D3D11_MAPPED_SUBRESOURCE transparentMap{};hr=context_->Map(transparentVertices_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&transparentMap);
             if(FAILED(hr)){error=L"Impossible de préparer les surfaces transparentes DirectX 11.";return false;}
-            auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(const auto& t:transparent_)for(const auto& v:t.v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
+            auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(size_t i:transparentOrder)for(const auto& v:transparent_[i].v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
             context_->IASetInputLayout(layout_.Get());
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
             context_->OMSetDepthStencilState(transparentDepth_.Get(),0);context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffffu);context_->Draw(UINT(transparent_.size()*3),0);++drawCalls;
@@ -1477,7 +1492,7 @@ private:
         const std::string shaderSource = std::string(dx11::shaders::raster::kShader) +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
-        ComPtr<ID3DBlob> vsCode,boxVsCode,ellipseVsCode,psCode,errors;
+        ComPtr<ID3DBlob> vsCode,lumaVsCode,boxVsCode,ellipseVsCode,psCode,errors;
         auto shaderError=[&](const wchar_t* prefix){
             std::wstring result(prefix);
             if(errors&&errors->GetBufferPointer()){
@@ -1491,6 +1506,9 @@ private:
         };
         hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du vertex shader DirectX 11 impossible");return false;}
+        hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_luma_packed",nullptr,nullptr,"VSLumaMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&lumaVsCode,&errors);
+        if(FAILED(hr)){error=shaderError(L"Compilation VS LumaTrace G01/G02 impossible");return false;}
+        if(FAILED(device_->CreateVertexShader(lumaVsCode->GetBufferPointer(),lumaVsCode->GetBufferSize(),nullptr,&lumaVs_))){error=L"Création VS LumaTrace G01/G02 impossible";return false;}
         hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSBoxMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&boxVsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du shader d'instancing V17 impossible");return false;}
         hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,
@@ -1574,7 +1592,7 @@ private:
             {"TRIID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,primitiveId),D3D11_INPUT_PER_VERTEX_DATA,0},
             {"RECEIVERID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,receiverId),D3D11_INPUT_PER_VERTEX_DATA,0}
         };
-        if(FAILED(device_->CreateInputLayout(lumaInput,6,vsCode->GetBufferPointer(),vsCode->GetBufferSize(),&lumaLayout_))){
+        if(FAILED(device_->CreateInputLayout(lumaInput,6,lumaVsCode->GetBufferPointer(),lumaVsCode->GetBufferSize(),&lumaLayout_))){
             error=L"Création du format de sommet compact LumaTrace impossible.";return false;
         }
         if(FAILED(device_->CreateVertexShader(boxVsCode->GetBufferPointer(),boxVsCode->GetBufferSize(),nullptr,&boxVs_))){
@@ -1960,10 +1978,14 @@ private:
             size_t geometryStride=sizeof(GpuVertex);
             if(lumaTrace){
                 packedLumaVertices.resize(geometryVertices.size());
+                std::vector<uint8_t> corners(geometryVertices.size(),0);
+                if(useStaticGeometry){
+                    for(size_t i=0;i<prepared.indices.size();++i)corners[prepared.indices[i]]=uint8_t(i%3u);
+                }else for(size_t i=0;i<corners.size();++i)corners[i]=uint8_t(i%3u);
                 for(size_t i=0;i<geometryVertices.size();++i){
                     const GpuVertex& source=geometryVertices[i];GpuVertexLuma& packed=packedLumaVertices[i];
                     std::copy(std::begin(source.p),std::end(source.p),std::begin(packed.p));
-                    packed.normalPacked=packLumaNormal(source.n);
+                    packed.normalPacked=packLumaNormal(source.n)|(uint32_t(corners[i])<<30u);
                     std::copy(std::begin(source.uv),std::end(source.uv),std::begin(packed.uv));
                     packed.material=source.material;packed.primitiveId=source.primitiveId;packed.receiverId=source.receiverId;
                 }
@@ -2025,6 +2047,7 @@ private:
         }}
         if(!mesh.transparent.empty()){D3D11_BUFFER_DESC bd{};bd.ByteWidth=UINT(mesh.transparent.size()*3*sizeof(GpuVertex));bd.Usage=D3D11_USAGE_DYNAMIC;bd.BindFlags=D3D11_BIND_VERTEX_BUFFER;bd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;if(FAILED(device_->CreateBuffer(&bd,nullptr,&transparentVertices_))){error=L"Allocation du tampon des surfaces transparentes impossible.";return false;}}
         transparent_=std::move(mesh.transparent);
+        transparentSort_.build(transparent_);
         // Material textures arrive at different sizes (256..2048), but D3D11
         // Texture2DArray allocates EVERY slice at the largest width/height.
         // For 136 materials one 2048px mural used to balloon the three GPU
@@ -2388,7 +2411,7 @@ private:
     ComPtr<IDXGISwapChain1> swapchain_;
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
-    ComPtr<ID3D11VertexShader> vs_,boxVs_,ellipseVs_,mergeVs_,skyVs_;
+    ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_;
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
@@ -2410,7 +2433,7 @@ private:
     uint64_t loadedGiFileRevision_=0;
     int lowFrame_=-1,highFrame_=-1;
     float giHourMix_=0.f;
-    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0;uint64_t shadowRevision_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;
+    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0;uint64_t shadowRevision_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
     std::vector<zreflect::ActivePlane> zActive_;

@@ -36,6 +36,7 @@ cbuffer Frame : register(b0) {
     float4 zClip;
     float4 zPlaneIds;
     float4 zEye[2],zForward[2],zRight[2],zUp[2];
+    float4 lumaLightLinear[64];
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
@@ -44,7 +45,8 @@ Texture2DArray<float4> normalMap : register(t3);
 Texture3D<float4> indirectProbes : register(t4);
 Texture3D<float4> indirectProbesNext : register(t5);
 Texture2DArray<float4> preservedAlbedo : register(t6);
-StructuredBuffer<float4> lumaTriangleRadiance : register(t7);
+struct LumaLighting { float4 center; uint2 visible0,visible1,visible2; };
+StructuredBuffer<LumaLighting> lumaTriangleRadiance : register(t7);
 Texture2DArray<float4> escProjected : register(t8);
 Texture2D<float4> zReflection0 : register(t9);
 Texture2D<float4> zReflection1 : register(t10);
@@ -54,7 +56,7 @@ StructuredBuffer<float4> escPacket : register(t13);
 SamplerState wrapSampler : register(s0);
 SamplerState probeSampler : register(s1);
 struct VSIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
-struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; nointerpolation uint receiverId:TEXCOORD4; };
+struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; nointerpolation uint receiverId:TEXCOORD4; float3 lumaBary:TEXCOORD5; };
 VSOut VSMain(VSIn i) {
     VSOut o;
     float3 q = i.p - eye;
@@ -67,7 +69,7 @@ VSOut VSMain(VSIn i) {
     // pull geometry behind the near plane onto the near plane instead of clipping it.
     o.p = float4(nx * safeZ, ny * safeZ, depth, z);
     o.n = i.n; o.uv = i.uv; o.world=i.p; o.mat = min(i.mat, materialCount - 1);o.primitiveId=i.primitiveId;
-    o.opticalId=0u;o.receiverId=i.receiverId;
+    o.opticalId=0u;o.receiverId=i.receiverId;o.lumaBary=0;
     if(i.primitiveId!=0xffffffffu && (i.primitiveId&0x80000000u)!=0u){o.opticalId=(i.primitiveId&0x7fffffffu)+1u;o.primitiveId=0xffffffffu;}
     // The pixel shader already skips local radiance for the sentinel.
     // Preserve all other LumaTrace lighting controls and all draw calls.
@@ -75,6 +77,14 @@ VSOut VSMain(VSIn i) {
         uint group=o.primitiveId>>8;uint word=group>>5;
         if((adaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u)o.primitiveId=0xffffffffu;
     }
+    return o;
+}
+// The packed input uses UNORM10 XYZ and the spare UNORM2 alpha stores the corner.
+struct VSLumaIn { float3 p:POSITION; float4 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
+VSOut VSLumaMain(VSLumaIn i){
+    VSIn raw;raw.p=i.p;raw.n=normalize(i.n.xyz*2.0-1.0);raw.uv=i.uv;raw.mat=i.mat;raw.primitiveId=i.primitiveId;raw.receiverId=i.receiverId;
+    VSOut o=VSMain(raw);uint corner=(uint)round(i.n.w*3.0);
+    o.lumaBary=corner==0u?float3(1,0,0):corner==1u?float3(0,1,0):float3(0,0,1);
     return o;
 }
 struct VSBoxIn {
@@ -417,14 +427,20 @@ float4 PSMain(VSOut i):SV_TARGET {
         float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
 #endif
         float3 detailNormal = normalize(normalMap.Sample(wrapSampler, float3(i.uv, i.mat)).xyz * 2.0 - 1.0);
-        if (abs(determinant) > 0.000001) {
-            float3 tangent = (dpdx * duvdy.y - dpdy * duvdx.y) / determinant;
-            float3 rawBitangent = (-dpdx * duvdy.x + dpdy * duvdx.x) / determinant;
-            tangent = normalize(tangent - normal * dot(normal, tangent));
+        float uvScale2=dot(duvdx,duvdx)*dot(duvdy,duvdy);
+        if (uvScale2>1e-30 && determinant*determinant>1e-10*uvScale2) {
+            float handed=determinant<0.0?-1.0:1.0;
+            float3 tangent = (dpdx * duvdy.y - dpdy * duvdx.y)*handed;
+            float3 rawBitangent = (-dpdx * duvdy.x + dpdy * duvdx.x)*handed;
+            tangent -= normal * dot(normal,tangent);
+            float tangent2=dot(tangent,tangent);
+            if(tangent2>1e-30){
+            tangent *= rsqrt(tangent2);
             float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
             // V17.600: a modest tangent-space gain restores visible material relief
             // without tessellation or changing silhouette geometry.
             normal = normalize(tangent * (detailNormal.x * 1.25) + bitangent * (detailNormal.y * 1.25) + normal * detailNormal.z);
+            }
         }
     }
     float diffuse = saturate(dot(normal, normalize(lightDir)));
@@ -490,8 +506,9 @@ inline constexpr char kShaderPart2[] = R"(
     float environmentEnergy=ambientEnergy;
     float3 color = diffuseBase*(ambientEnergy+sunEnergy)
                  + base*materialGlow[i.mat].rgb*materialGlow[i.mat].a;
-    [branch] if(peripheralControls.w>.5 && i.primitiveId!=0xffffffffu)
-        color+=diffuseBase*lumaTriangleRadiance[i.primitiveId].rgb;
+    const bool lumaLocal=peripheralControls.w>.5 && i.primitiveId!=0xffffffffu;
+    LumaLighting lumaLighting=(LumaLighting)0;
+    [branch] if(lumaLocal)lumaLighting=lumaTriangleRadiance[i.primitiveId];
     color += materialEmission[i.mat].rgb * max(materialEmission[i.mat].a,0.0);
     // The old warm (28,13,4) constant tinted *every* night material brown.
     // Keep a tiny near-neutral floor instead; actual lamps add local warmth.
@@ -526,7 +543,7 @@ inline constexpr char kShaderPart2[] = R"(
     // visit local lights only for surfaces that can show a specular reflection.
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
-    if(peripheralControls.w<.5 || localSpecEligible) {
+    if(peripheralControls.w<.5 || localSpecEligible || lumaLocal) {
     [loop] for (uint l = 0; l < lightCount; ++l) {
         float3 delta = lightPositionRadius[l].xyz - i.world;
         float radius = lightPositionRadius[l].w;
@@ -552,6 +569,12 @@ inline constexpr char kShaderPart2[] = R"(
                     *(edge*edge*lightColorIntensity[l].a*lambert*.27);
                 if(peripheralControls.w<.5)
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
+                else if(lumaLocal && l<64u){
+                    uint word=l>>5u,bit=1u<<(l&31u);
+                    float3 visibility=float3((lumaLighting.visible0[word]&bit)!=0u?1.0:0.0,(lumaLighting.visible1[word]&bit)!=0u?1.0:0.0,(lumaLighting.visible2[word]&bit)!=0u?1.0:0.0);
+                    float visible=saturate(dot(i.lumaBary,visibility));
+                    color+=diffuseBase*lumaLightLinear[l].rgb*(edge*edge*lightColorIntensity[l].a*lambert*.27*visible);
+                }
                 if(localSpecEligible){
                     float3 toLight=delta/distanceToLight;
                     float3 reflectedPoint=reflect(-toLight,normal);
