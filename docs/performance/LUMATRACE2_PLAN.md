@@ -27,3 +27,9 @@ Base G01–G03 B build 13: `9aad3cc7981ab1073bc64313ad5bb23f1d49e375`. Implement
 - This commit: five-pass executable preflight and results; compilation hold.
 
 - f07a19c: persistent work queue optimization. Final offline five-pass rerun: see JSON. Static camera cold convergence benchmark compares candidate visit counts against full rescans; interpreted timings are not native timings.
+
+## Decision 2026-11-29 — scene separation and standalone backend
+- First Windows build uses the existing scene unchanged. No scene repository edit, no new authored sample table or published precomputed sidecar. Runtime builds the compact candidate/remap tables from scene geometry; the optional area policy is enabled by the experimental launcher. The existing scene's authored overrides, if any, retain priority.
+- Future work: add an offline scene-precompiler output for LT2's immutable sample plan, versioned with the scene and validated against its geometry/material mapping and policy version. Persist candidate IDs, canonical corner ordering and authored sample policy; keep camera-dependent selection, light generations, radiance and fades runtime-only. Fall back to runtime preparation if absent or incompatible. LT1 must remain compatible with both scene revisions. No scene change authorized by this note.
+- LT2 is intended to become a distinct selectable backend, with its own ID, version, telemetry and benchmark profile; share BVH4 and common implementation with LT1. The first build still exposes the experimental toggle; standalone backend integration is pending.
+- First native compilation authorized; Windows experimental build only, no master merge. The historical HOLD above describes the pre-authorization phase.
