@@ -8,7 +8,7 @@
 #include <chrono>
 namespace m3d::escargot::projected {
 constexpr uint32_t maxReceivers=4,rayBudget=768,triangleBudget=120000,maxSources=160;
-struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0;};
+struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;};
 struct Plane {V p,n;bool valid=false;int side=0;};
 struct ReceiverPatch {Candidate candidate;Plane plane;double area=0;size_t index=0;};
 inline V mirror(V p,Plane plane){return p-plane.n*(2.f*dot(p-plane.p,plane.n));}
@@ -24,6 +24,18 @@ inline Plane planeFor(const Scene& s,const v16::ObjectInfo& o){
 inline Rect intersection(Rect a,Rect b){int x=std::max(a.x,b.x),y=std::max(a.y,b.y);
     return {x,y,std::max(0,std::min(a.x+a.w,b.x+b.w)-x),std::max(0,std::min(a.y+a.h,b.y+b.h)-y)};}
 struct Box {V lo,hi;};
+// Lower bound on optical path length, measured from reflected eye to source AABB.
+// Reflection is an isometry, so this avoids favoring distant large projected boxes.
+inline double opticalDistanceSquared(V eye,Box b){
+    const double x=std::max({0.,double(b.lo.x)-eye.x,double(eye.x)-b.hi.x});
+    const double y=std::max({0.,double(b.lo.y)-eye.y,double(eye.y)-b.hi.y});
+    const double z=std::max({0.,double(b.lo.z)-eye.z,double(eye.z)-b.hi.z});
+    return x*x+y*y+z*z;
+}
+inline bool opticalDistanceLess(double a,size_t ap,uint32_t ai,double b,size_t bp,uint32_t bi){
+    if(a!=b)return a<b;
+    return ap==bp?ai<bi:ap<bp;
+}
 inline Box mirroredBox(V lo,V hi,Plane p){
     V a{INF,INF,INF},b{-INF,-INF,-INF};
     for(int i=0;i<8;++i){V q=mirror({(i&1)?hi.x:lo.x,(i&2)?hi.y:lo.y,(i&4)?hi.z:lo.z},p);
@@ -90,7 +102,7 @@ class Session {
     bool gpuResident_=false,adaptive_=false;
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
-    using LockedSources=std::map<uint32_t,std::vector<EscargotResidentBlock>>;
+    using LockedSources=std::set<uint32_t>;
     std::map<size_t,LockedSources> locked_;
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
@@ -195,6 +207,108 @@ class Session {
             plan.projectedVertices.insert(plan.projectedVertices.end(),std::begin(data),std::end(data));
         }
     }
+    // 008: all admitted receivers share a single hard geometry budget.
+    // No object-count or distance cutoff if eligible geometry fits.
+    void buildAdaptive(const Camera& c,int w,int h,const std::vector<ReceiverPatch>& admitted,
+                       EscargotPacketBuild& plan,Metrics& m){
+        using Clock=std::chrono::steady_clock;
+        auto stage=Clock::now();auto ms=[](Clock::time_point a){return std::chrono::duration<double,std::milli>(Clock::now()-a).count();};
+        const auto& s=rt_.renderScene;
+        struct AlphaBlock{EscargotResidentBlock block;float depth;};
+        struct ReceiverWork{
+            Camera reflected;Rect footprint;V sideNormal;
+            std::vector<EscargotResidentBlock> solid;
+            std::vector<AlphaBlock> alpha;
+            LockedSources next;
+            uint32_t count=0,cost=0,opaqueCount=0,alphaCount=0;
+        };
+        struct Work{size_t slot;uint32_t id;double distance2;};
+        std::vector<ReceiverWork> work(admitted.size());
+        std::vector<Work> ranked;
+        auto onSide=[](Box box,V normal,V point){
+            const V support{normal.x>=0?box.hi.x:box.lo.x,normal.y>=0?box.hi.y:box.lo.y,normal.z>=0?box.hi.z:box.lo.z};
+            return dot(support-point,normal)>=-.001f;
+        };
+        for(size_t k=0;k<admitted.size();++k){
+            const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
+            rw.footprint=guardRect(a.bounds,w,h);rw.reflected=c;rw.reflected.eye=mirror(c.eye,p);
+            auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
+            rw.reflected.f=reflectBasis(c.f);rw.reflected.r=reflectBasis(c.r);rw.reflected.u=reflectBasis(c.u);
+            rw.sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
+            std::vector<size_t> indices;if(!sourceIndex_.empty())queryIndex(0,rw.reflected,rw.footprint,w,h,indices,m);
+            for(size_t index:indices){
+                const auto& b=sources_[index];if(b.id==a.object)continue;++m.testedObjects;
+                const Box box{b.lo,b.hi};
+                if(!onSide(box,rw.sideNormal,p.p)||outsideFootprint(box,rw.reflected,rw.footprint,w,h))continue;
+                const double d=opticalDistanceSquared(rw.reflected.eye,box);
+                if(!std::isfinite(d))continue;
+                ranked.push_back({k,b.id,d});
+            }
+        }
+        std::sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
+            return opticalDistanceLess(a.distance2,admitted[a.slot].index,a.id,b.distance2,admitted[b.slot].index,b.id);
+        });
+        m.rankMs+=ms(stage);stage=Clock::now();
+        uint32_t globalCost=0;
+        bool cutoff=false;
+        for(const auto& b:ranked){
+            auto& rw=work[b.slot];const auto& receiver=admitted[b.slot];const auto p=receiver.plane;
+            const auto prior=locked_.find(receiver.index);
+            const bool wasLocked=prior!=locked_.end()&&prior->second.count(b.id)!=0;
+            if(cutoff){++m.distanceExcluded;++m.omitted;if(wasLocked)++m.lockedLost;continue;}
+            const size_t oldSolid=rw.solid.size(),oldAlpha=rw.alpha.size();
+            const uint32_t oldCount=rw.count,oldCost=rw.cost,oldOpaque=rw.opaqueCount,oldTransparent=rw.alphaCount,oldGlobal=globalCost;
+            bool overflow=false;
+            for(const auto& block:sourceBlocks_[b.id]){
+                // Exact transformed view basis; no per-block mirrored AABB expansion.
+                if(!onSide(block.bounds,rw.sideNormal,p.p)||outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h))continue;
+                const uint32_t cost=escargotResidentWidth(block.draw.count);
+                if(cost>triangleBudget-globalCost){overflow=true;break;}
+                if(block.alpha){
+                    const auto& t=s.obj[block.draw.first];
+                    rw.alpha.push_back({block.draw,dot((t.a+t.b+t.c)/3.f-rw.reflected.eye,rw.reflected.f)});
+                    rw.alphaCount+=block.draw.count;
+                }else {rw.solid.push_back(block.draw);rw.opaqueCount+=block.draw.count;}
+                rw.count+=block.draw.count;rw.cost+=cost;globalCost+=cost;
+            }
+            if(overflow){
+                // A genuine budget overrun: rollback the entire object and exclude
+                // only the farther suffix of the globally distance-ordered candidates.
+                rw.solid.resize(oldSolid);rw.alpha.resize(oldAlpha);
+                rw.count=oldCount;rw.cost=oldCost;rw.opaqueCount=oldOpaque;rw.alphaCount=oldTransparent;globalCost=oldGlobal;
+                cutoff=true;++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;if(wasLocked)++m.lockedLost;
+                continue;
+            }
+            if(rw.count>oldCount){rw.next.insert(b.id);++m.sources;if(wasLocked)++m.lockedKept;}
+        }
+        m.cullMs+=ms(stage);stage=Clock::now();
+        for(size_t k=0;k<admitted.size();++k){
+            const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
+            std::stable_sort(rw.solid.begin(),rw.solid.end(),[](const EscargotResidentBlock& x,const EscargotResidentBlock& y){return escargotResidentWidth(x.count)<escargotResidentWidth(y.count);});
+            std::sort(rw.alpha.begin(),rw.alpha.end(),[](const AlphaBlock& x,const AlphaBlock& y){return x.depth==y.depth?x.block.first<y.block.first:x.depth>y.depth;});
+        }
+        m.sortMs+=ms(stage);stage=Clock::now();
+        for(size_t k=0;k<admitted.size();++k){
+            const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
+            locked_[admitted[k].index]=std::move(rw.next);
+            EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
+            r.resolutionPercent=opticalPercent(a.opticalRoughness);
+            r.blockFirst=uint32_t(plan.resident.blocks.size());r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
+            r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
+            r.w=std::min(w,a.bounds.x+a.bounds.w+1)-r.x;r.h=std::min(h,a.bounds.y+a.bounds.h+1)-r.y;
+            plan.resident.blocks.insert(plan.resident.blocks.end(),rw.solid.begin(),rw.solid.end());
+            for(const auto& b:rw.alpha)plan.resident.blocks.push_back(b.block);
+            const size_t at=4*(size_t(a.object)+1);
+            plan.data[at]=float(plan.projectedRanges.size()+1);plan.data[at+1]=p.n.x;plan.data[at+2]=p.n.y;plan.data[at+3]=p.n.z;
+            const size_t meta=4*(size_t(rt_.objects.size())+1+size_t(a.object));
+            plan.data[meta]=dot(p.p,p.n);
+            plan.data[meta+1]=float(opticalDimension(w,r.resolutionPercent))/opticalDimension(w,75);
+            plan.data[meta+2]=float(opticalDimension(h,r.resolutionPercent))/opticalDimension(h,75);
+            plan.projectedRanges.push_back(r);m.triangles+=rw.count;m.submittedTriangles+=rw.cost;++m.receivers;
+            if(waterMaterial(s.mat[a.material]))++m.water;
+        }
+        m.emitMs+=ms(stage);
+    }
 public:
     Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive){
         if(!objectMap(rt,owners_))return;
@@ -270,10 +384,10 @@ public:
         std::array<float,16> key={c.eye.x,c.eye.y,c.eye.z,c.f.x,c.f.y,c.f.z,c.r.x,c.r.y,c.r.z,c.u.x,c.u.y,c.u.z,c.tanHalf,c.aspect,float(w),float(h)};
         const bool lightChanged=day_!=day||length(sun-sun_)>1e-5f;
         if(lightChanged){day_=day;sun_=sun;++epoch_;}
-        if(cacheValid_&&key==key_&&(gpuResident_||(!lightChanged&&frame_%8!=0))){m=cachedMetrics_;m.rays=m.mini=m.lightingSamples=0;m.receiverMs=m.discoverMs=m.rankMs=m.cullMs=m.sortMs=m.emitMs=0;m.testedObjects=m.testedTriangles=0;m.lockedKept=m.lockedLost=m.indexVisits=0;m.totalMs=ms(start);m.reused=true;return cached_;}
+        if(cacheValid_&&key==key_&&(gpuResident_||(!lightChanged&&frame_%8!=0))){m=cachedMetrics_;m.rays=m.mini=m.lightingSamples=0;m.receiverMs=m.discoverMs=m.rankMs=m.cullMs=m.sortMs=m.emitMs=0;m.testedObjects=m.testedTriangles=0;m.lockedKept=m.lockedLost=m.indexVisits=m.distanceExcluded=m.budgetCutoffs=0;m.totalMs=ms(start);m.reused=true;return cached_;}
         cached_.projectedVertices.clear();cached_.projectedRanges.clear();cached_.resident.blocks.clear();auto& plan=cached_;plan.rasterProjected=true;plan.resident.enabled=gpuResident_;
         if(!gpuResident_)plan.projectedVertices.reserve(size_t(triangleBudget)*30);
-        else seen_.clear(); // deterministic discovery: camera/scene, never elapsed frames or history
+        else if(!adaptive_)seen_.clear(); // legacy 007 deterministic discovery
         static std::atomic<uint64_t> nextKey{1};plan.projectedKey=nextKey.fetch_add(1,std::memory_order_relaxed);
         plan.data.assign((2+2*size_t(rt_.objects.size()))*4,0);plan.data[0]=float(rt_.objects.size());
         m.catalogue=uint32_t(catalogue_.size());m.patches=uint32_t(patches_.size());
@@ -300,27 +414,23 @@ public:
         }
         if(adaptive_){std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;}
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
+        if(adaptive_){
+            buildAdaptive(c,w,h,admitted,plan,m);
+            m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
+        }
         for(size_t k=0;k<admitted.size();++k){
             const auto& a=admitted[k].candidate;auto p=admitted[k].plane;uint32_t quota=m.rays+(rayBudget-m.rays)/uint32_t(admitted.size()-k);
-            stage=Clock::now();if(!adaptive_)discover(a,p,c,w,h,quota,m);m.discoverMs+=ms(stage);stage=Clock::now();
+            stage=Clock::now();discover(a,p,c,w,h,quota,m);m.discoverMs+=ms(stage);stage=Clock::now();
             struct Ranked{uint32_t id;double score;bool seen;};
             std::vector<Ranked> ranked;auto& history=seen_[a.object];
-            const Rect footprint=adaptive_?guardRect(a.bounds,w,h):a.bounds;
-            LockedSources nextLocked;
-            const auto& previous=locked_[admitted[k].index];
-            std::vector<size_t> indices;
-            if(adaptive_){Camera reflected=c;reflected.eye=mirror(c.eye,p);auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};reflected.f=reflectBasis(c.f);reflected.r=reflectBasis(c.r);reflected.u=reflectBasis(c.u);if(!sourceIndex_.empty())queryIndex(0,reflected,footprint,w,h,indices,m);}
-            else {indices.resize(sources_.size());for(size_t i=0;i<indices.size();++i)indices[i]=i;}
-            for(size_t index:indices){const auto& b=sources_[index];if(b.id==a.object)continue;++m.testedObjects;
-                Rect r=intersection(footprint,mirroredBounds(b.lo,b.hi,p,c,w,h));if(!r.valid())continue;
-                bool observed=adaptive_?previous.count(b.id)!=0:history.find(b.id)!=history.end();
+            for(const auto& b:sources_){if(b.id==a.object)continue;++m.testedObjects;
+                Rect r=intersection(a.bounds,mirroredBounds(b.lo,b.hi,p,c,w,h));if(!r.valid())continue;
+                const auto it=history.find(b.id);bool observed=it!=history.end();
                 // Geometry admits unobserved objects, so sparse misses are not holes.
                 const V center=(b.lo+b.hi)*.5f;float depth=std::max(.5f,length(center-c.eye));
                 ranked.push_back({b.id,double(r.w)*r.h/(1.+.04*depth),observed});}
-            std::sort(ranked.begin(),ranked.end(),[&](const Ranked& x,const Ranked& y){
-                if(x.seen!=y.seen)return x.seen>y.seen;
-                if(adaptive_&&x.seen&&y.seen)return x.id<y.id;
-                return x.score==y.score?x.id<y.id:x.score>y.score;});
+            std::sort(ranked.begin(),ranked.end(),[](const Ranked& x,const Ranked& y){
+                if(x.seen!=y.seen)return x.seen>y.seen;return x.score==y.score?x.id<y.id:x.score>y.score;});
             m.rankMs+=ms(stage);stage=Clock::now();std::vector<TriangleRef> opaque,transparent;
             const uint32_t limit=(triangleBudget-(gpuResident_?m.submittedTriangles:m.triangles))/uint32_t(admitted.size()-k);
             uint32_t count=0,usedSources=0;
@@ -331,13 +441,13 @@ public:
                 std::vector<AlphaBlock> alpha;
                 uint32_t opaqueCount=0,alphaCount=0,cost=0;
                 for(const auto& b:ranked){
-                    if(usedSources>=maxSources||count>=limit){++m.omitted;if(adaptive_&&b.seen)++m.lockedLost;continue;}
+                    if(usedSources>=maxSources||count>=limit){++m.omitted;continue;}
                     const auto oldSolid=solid.size(),oldAlpha=alpha.size();const uint32_t oldO=opaqueCount,oldA=alphaCount,oldCount=count,oldCost=cost;
                     bool overflow=false;
                     for(const auto& block:sourceBlocks_[b.id]){
                         // Coarse conservative box only; all individual plane/frustum clipping is GPU-side.
                         const auto reflected=mirroredBox(block.bounds.lo,block.bounds.hi,p);
-                        if(outsideFootprint(reflected,c,footprint,w,h))continue;
+                        if(outsideFootprint(reflected,c,a.bounds,w,h))continue;
                         const V n=p.n*sign;
                         const V support{n.x>=0?block.bounds.hi.x:block.bounds.lo.x,n.y>=0?block.bounds.hi.y:block.bounds.lo.y,n.z>=0?block.bounds.hi.z:block.bounds.lo.z};
                         if(dot(support-p.p,n)<-.001f)continue;
@@ -349,36 +459,14 @@ public:
                         }else {solid.push_back(block.draw);opaqueCount+=block.draw.count;}
                         count+=block.draw.count;cost+=work;
                     }
-                    if(overflow){
-                        solid.resize(oldSolid);alpha.resize(oldAlpha);opaqueCount=oldO;alphaCount=oldA;count=oldCount;cost=oldCost;
-                        ++m.omitted;
-                        // Retain the previously admitted geometry as a coherent fallback if the new
-                        // footprint needs more work. Never admit a random subset of a new object.
-                        if(adaptive_&&b.seen){
-                            const auto& old=previous.at(b.id);uint32_t oldWork=0;
-                            for(const auto& v:old)oldWork+=escargotResidentWidth(v.count);
-                            if(oldWork<=limit-cost){
-                                for(const auto& v:old){
-                                    const auto& t=s.obj[v.first];
-                                    if(opacity(s.mat[t.mat])<.999f){alpha.push_back({v,dot(mirror((t.a+t.b+t.c)/3.f,p)-c.eye,c.f)});alphaCount+=v.count;}
-                                    else{solid.push_back(v);opaqueCount+=v.count;}
-                                    count+=v.count;cost+=escargotResidentWidth(v.count);
-                                }
-                            }else ++m.lockedLost;
-                        }
-                    }
-                    if(count>oldCount){
-                        ++usedSources;++m.sources;
-                        if(adaptive_){auto& keep=nextLocked[b.id];keep.insert(keep.end(),solid.begin()+oldSolid,solid.end());for(size_t i=oldAlpha;i<alpha.size();++i)keep.push_back(alpha[i].block);if(b.seen)++m.lockedKept;}
-                    }
+                    if(overflow){solid.resize(oldSolid);alpha.resize(oldAlpha);opaqueCount=oldO;alphaCount=oldA;count=oldCount;cost=oldCost;++m.omitted;continue;}
+                    if(count>oldCount){++usedSources;++m.sources;}
                 }
-                if(adaptive_)locked_[admitted[k].index]=std::move(nextLocked);
                 m.cullMs+=ms(stage);stage=Clock::now();
                 std::stable_sort(solid.begin(),solid.end(),[](const EscargotResidentBlock& x,const EscargotResidentBlock& y){return escargotResidentWidth(x.count)<escargotResidentWidth(y.count);});
                 std::sort(alpha.begin(),alpha.end(),[](const AlphaBlock& x,const AlphaBlock& y){return x.depth==y.depth?x.block.first<y.block.first:x.depth>y.depth;});
                 m.sortMs+=ms(stage);stage=Clock::now();
                 EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;r.opaque=opaqueCount*3;r.transparent=alphaCount*3;
-                r.resolutionPercent=adaptive_?opticalPercent(a.opticalRoughness):75u;
                 r.blockFirst=uint32_t(plan.resident.blocks.size());r.blockOpaque=uint32_t(solid.size());r.blockTransparent=uint32_t(alpha.size());
                 r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
                 r.w=std::min(w,a.bounds.x+a.bounds.w+1)-r.x;r.h=std::min(h,a.bounds.y+a.bounds.h+1)-r.y;
@@ -386,9 +474,7 @@ public:
                 for(const auto& b:alpha)plan.resident.blocks.push_back(b.block);
                 const size_t at=4*(size_t(a.object)+1);
                 plan.data[at]=float(plan.projectedRanges.size()+1);plan.data[at+1]=p.n.x;plan.data[at+2]=p.n.y;plan.data[at+3]=p.n.z;
-                const size_t meta=4*(size_t(rt_.objects.size())+1+size_t(a.object));
-                plan.data[meta]=dot(p.p,p.n);
-                if(adaptive_){plan.data[meta+1]=float(opticalDimension(w,r.resolutionPercent))/opticalDimension(w,75);plan.data[meta+2]=float(opticalDimension(h,r.resolutionPercent))/opticalDimension(h,75);}
+                plan.data[4*(size_t(rt_.objects.size())+1+size_t(a.object))]=dot(p.p,p.n);
                 plan.projectedRanges.push_back(r);m.triangles+=count;m.submittedTriangles+=cost;++m.receivers;
                 if(waterMaterial(s.mat[a.material]))++m.water;m.emitMs+=ms(stage);
                 continue;

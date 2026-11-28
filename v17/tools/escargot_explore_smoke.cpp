@@ -161,8 +161,10 @@ int main(int argc,char** argv){
     for(const auto& r:plan8.projectedRanges)if(r.resolutionPercent!=25&&r.resolutionPercent!=35&&r.resolutionPercent!=50&&r.resolutionPercent!=75)return 42;
     for(int i=0;i<32;++i){const auto& s8=project008.build(cam,shadow,req.width,req.height,m8);if(!m8.reused||m8.rays||s8.projectedKey!=plan8.projectedKey)return 43;}
     project008.build(m3d::v16::makeCamera(poseTest,req.width,req.height),shadow,req.width,req.height,m8);
-    qInfo()<<"008 moved lock retained/lost"<<m8.lockedKept<<m8.lockedLost<<"index visits"<<m8.indexVisits;
+    qInfo()<<"008 moved lock retained/lost"<<m8.lockedKept<<m8.lockedLost<<"index visits"<<m8.indexVisits<<"distance excluded"<<m8.distanceExcluded<<"cutoffs"<<m8.budgetCutoffs;
+    if(m8.distanceExcluded&&!m8.budgetCutoffs)return 46;
     const auto& back8=project008.build(cam,shadow,req.width,req.height,m8);if(m8.rays||m8.submittedTriangles>e::projected::triangleBudget||back8.projectedRanges.empty())return 44;
+    if(back8.data!=plan8.data||back8.resident.blocks.size()!=plan8.resident.blocks.size()||std::memcmp(back8.resident.blocks.data(),plan8.resident.blocks.data(),plan8.resident.blocks.size()*sizeof(m3d::EscargotResidentBlock)))return 47;
     std::vector<uint32_t> image8;if(!optical(plan8,image8)||image8.size()!=A.pixels.size())return 45;
     if(app.arguments().size()==3){QDir out(app.arguments().at(2));QDir().mkpath(out.absolutePath());QImage(reinterpret_cast<const uchar*>(image8.data()),req.width,req.height,req.width*4,QImage::Format_RGB32).save(out.filePath("Object008.png"));}
     qInfo()<<"008 zero rays, adaptive projection, static cache and movement budget smoke passed";
