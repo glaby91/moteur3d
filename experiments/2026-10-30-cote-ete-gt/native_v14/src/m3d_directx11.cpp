@@ -657,7 +657,7 @@ public:
         const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
         if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[5]{};context_->PSSetShaderResources(30,5,clearLt2);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
-        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,lumaCpuScene_,lt2Enabled,
+        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled,
             lt2Policy&&std::strcmp(lt2Policy,"1")==0,error))return false;
         if(!lumaBvh)lumaTraceCompute_.resetExtended();
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,

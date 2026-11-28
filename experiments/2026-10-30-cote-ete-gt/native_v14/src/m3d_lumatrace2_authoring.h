@@ -14,6 +14,12 @@ inline bool parseSampleLevel(const QJsonValue& v,uint8_t& n){
 
 inline bool applyInstance(const QJsonObject& j,const QJsonObject& manifest,
                           const ObjectInfo& object,Scene& render,QString& error){
+        // Check signed ranges before any conversion to size_t or vector access.
+        if(object.firstTriangle<0||object.triangleCount<0||size_t(object.firstTriangle)>render.obj.size()||
+           size_t(object.triangleCount)!=render.obj.size()-size_t(object.firstTriangle)||
+           render.lumaTraceSamples.size()>size_t(object.firstTriangle)){
+            error="Invalid LumaTrace triangle range: "+object.id;return false;
+        }
         // Explicit instance value overrides the optional manifest default.
         const auto authored=j.contains("lumaTraceSamples")?j.value("lumaTraceSamples"):manifest.value("lumaTraceDefaultSamples");
         uint8_t level=255;

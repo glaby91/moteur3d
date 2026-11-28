@@ -10,6 +10,13 @@ namespace m3d::lumatrace2 {
 constexpr uint32_t offsetMask=(1u<<26)-1u;
 constexpr uint32_t budget=4096; // allocation ceiling; configurable work count, not GPU milliseconds
 constexpr uint32_t defaultBudget=512;
+// Existing raster limit: 12,000,000 vertices / 3.
+constexpr uint32_t maxTriangles=4000000u;
+static_assert(maxTriangles<=65535u*64u);
+static_assert(uint64_t(maxTriangles)*3u*36u<=0xffffffffull);
+static_assert(uint64_t(maxTriangles)*3u<=uint64_t(offsetMask)+1u);
+static_assert(uint64_t(maxTriangles)*3u*16u<=0xffffffffull);
+inline bool finitePosition(V v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
 struct Work {uint32_t token,slot;};
 struct RasterState {uint32_t descriptor,weights;};
 static_assert(sizeof(RasterState)==8);
@@ -26,13 +33,14 @@ inline uint32_t descriptor(uint32_t offset,uint32_t stored,uint32_t active){
 }
 inline float distance2(V a,V b){V d=a-b;return d.x*d.x+d.y*d.y+d.z*d.z;}
 inline uint8_t distanceLevel(float d2){
-    if(!std::isfinite(d2)||d2>=10000.f)return 1;
+    if(!std::isfinite(d2)||d2<0.f||d2>=10000.f)return 1;
     if(d2>=2500.f)return 2;
     if(d2>=400.f)return 3;
     return 4;
 }
 inline uint8_t stableLevel(float d2,uint8_t previous){
-    if(!std::isfinite(d2))return 1;
+    if(!std::isfinite(d2)||d2<0.f)return 1;
+    if(previous<1||previous>4)return distanceLevel(d2);
     const float threshold[3]={100.f,50.f,20.f};
     while(previous<4){const float x=threshold[previous-1]*.95f;if(d2>=x*x)break;++previous;}
     while(previous>1){const float x=threshold[previous-2]*1.05f;if(d2<x*x)break;--previous;}

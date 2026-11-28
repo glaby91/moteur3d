@@ -1,5 +1,6 @@
 #pragma once
 #include "m3d_lumatrace2_policy.h"
+#include "m3d_lumatrace_adaptive.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,16 +28,21 @@ public:
     uint64_t generation=0;
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy){
         *this=Plan{};
-        if(cpu.objectToTriangle.size()!=scene.obj.size())return false;
+        if(cpu.objectToTriangle.size()!=scene.obj.size()||cpu.triangleCount>maxTriangles)return false;
+        if(scene.lumaTraceSamples.size()>scene.obj.size())return false;
         map.assign(cpu.triangleCount,0);
-        uint64_t slots=0;
+        uint64_t slots=0;uint32_t expected=0;
         for(size_t i=0;i<scene.obj.size();++i){
             const uint32_t id=cpu.objectToTriangle[i];if(id==0xffffffffu)continue;
-            if(id>=cpu.triangleCount||id>0x3fffffffu)return false;
+            // Existing opaque remap is strictly monotonic; reject duplicates, gaps or corrupt IDs.
+            if(id>=cpu.triangleCount||id!=expected++)return false;
             const auto& o=scene.obj[i];
             const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
+            if(value>4&&value!=255)return false;
             const uint8_t authored=authoredLevel(value,o,areaPolicy);if(authored==1)continue;
+            if(!finitePosition(o.a)||!finitePosition(o.b)||!finitePosition(o.c))return false;
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
+            if(!finitePosition(c.center))return false;
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
             const unsigned count=authored==0?3u:unsigned(authored-1);
             for(unsigned k=0;k<count;++k)c.stored|=uint8_t(1u<<c.order[k]);
@@ -44,6 +50,7 @@ public:
             c.offset=uint32_t(slots);slots+=count;map[id]=uint32_t(candidates.size()+1);
             states.push_back({descriptor(c.offset,c.stored,0),0});candidates.push_back(c);hasAuto=hasAuto||authored==0;
         }
+        if(expected!=cpu.triangleCount)return false;
         if(candidates.empty()){map.clear();return true;}
         valid.assign(size_t(slots),0);work.reserve(budget);fadeQueued.assign(candidates.size(),0);
         jobs.reserve(candidates.size());fadeQueue.reserve(std::min<size_t>(candidates.size(),size_t(budget)*8));
@@ -63,14 +70,14 @@ private:
             if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(auto& c:candidates)c.fade.fill(0);}
             hasValid=false;generation=lightGeneration;
     }
-    void rebuildSelection(V eye,bool changed,bool moved,const uint32_t* zeroMask){
+    void rebuildSelection(V eye,bool changed,bool moved,const lumatrace_adaptive::Mask* zeroMask){
             jobs.clear();jobCursor=0;fadeQueue.clear();std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
             for(uint32_t ci=0;ci<candidates.size();++ci){
                 auto& c=candidates[ci];++selectionVisits;
                 if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
                 const uint32_t group=c.id>>8u;
                 if(changed)publish(ci,0,0);
-                if(zeroMask&&(zeroMask[group>>5u]&(1u<<(group&31u)))){c.fade.fill(0);publish(ci,0,0);continue;}
+                if(zeroMask&&group<lumatrace_adaptive::maxGroups&&((*zeroMask)[group>>5u]&(1u<<(group&31u)))){c.fade.fill(0);publish(ci,0,0);continue;}
                 bool missing=false,transition=false;
                 for(unsigned k=0;k<count(c);++k){
                     const uint32_t corner=c.order[k],si=slot(c,corner);
@@ -113,7 +120,7 @@ private:
         fadeQueue.resize(kept);
     }
 public:
-    void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const uint32_t* zeroMask){
+    void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const lumatrace_adaptive::Mask* zeroMask){
         workLimit=std::clamp(workLimit,64u,budget);work.clear();selectionVisits=fadeVisits=0;
         const bool changed=generation!=lightGeneration;
         const bool moved=hasAuto&&(!eyeKnown||eye.x!=lastEye.x||eye.y!=lastEye.y||eye.z!=lastEye.z);

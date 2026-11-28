@@ -5,6 +5,9 @@
 #include "m3d_lumatrace_cpu.h"
 #include "m3d_lumatrace_adaptive.h"
 #include "m3d_lumatrace2_plan.h"
+#include "m3d_lumatrace2_safety.h"
+#include <new>
+#include <stdexcept>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -44,7 +47,7 @@ public:
     ID3D11ShaderResourceView* probeSrv() const noexcept { return probeSrv_.Get(); }
     V probeOrigin() const noexcept { return origin_; }
     V probeInvSpan() const noexcept { return {1.f/span_.x,1.f/span_.y,1.f/span_.z}; }
-    bool configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,bool enabled,bool areaPolicy,std::wstring& error);
+    bool configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceBvh4& bvh,const LumaTraceCpuScene& cpu,bool enabled,bool areaPolicy,std::wstring& error);
     bool dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,V eye,std::wstring& error);
     bool extendedReady() const noexcept {return bool(extendedMapSrv_);}
     bool extendedPending() const noexcept {return extendedReady()&&extendedPlan_.pending;}
