@@ -1,5 +1,5 @@
 name: CSE WARP V17 — LumaTrace 2 Windows x64
-run-name: CSE WARP V17.031 LumaTrace 2 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.031 LT2.002 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   push:
     branches: ['experiment/v17-lumatrace2-build']
@@ -115,7 +115,7 @@ jobs:
           $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           & $exe.FullName "$env:ZREFLECT_ROOT/benchmark-civic/scene.json"
-          if ($LASTEXITCODE) { throw "DX11 R001 pixel parity failed" }
+          if ($LASTEXITCODE) { throw "DX11 R001 pixel parity failed (exit $LASTEXITCODE)" }
       - name: Render real scene Z Reflect A/B on WARP
         shell: pwsh
         timeout-minutes: 15
