@@ -1017,10 +1017,12 @@ public:
             if(FAILED(hr)){error=L"Impossible de préparer les surfaces transparentes DirectX 11.";return false;}
             auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(size_t i:transparentOrder)for(const auto& v:transparent_[i].v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
             context_->IASetInputLayout(layout_.Get());
+            context_->VSSetShader(vs_.Get(),nullptr,0);
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
             context_->OMSetDepthStencilState(transparentDepth_.Get(),0);context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffffu);context_->Draw(UINT(transparent_.size()*3),0);++drawCalls;
             context_->OMSetBlendState(nullptr,nullptr,0xffffffffu);context_->OMSetDepthStencilState(depth_.Get(),0);
             context_->IASetInputLayout(lumaBvh?lumaLayout_.Get():layout_.Get());
+            context_->VSSetShader(lumaBvh?lumaVs_.Get():vs_.Get(),nullptr,0);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
             if(secondary&&reflectSlot<2){
@@ -1694,7 +1696,7 @@ private:
         hasBakedGi_=false;bakedGi_=gibake::Table{};
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
-        roughness_.Reset();normal_.Reset();transparent_.clear();vertexCount_=0;indexCount_=0;
+        roughness_.Reset();normal_.Reset();transparent_.clear();transparentSort_={};vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();

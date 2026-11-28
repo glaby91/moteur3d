@@ -56,17 +56,15 @@ void main() {
  int m=int(material);
  vec3 base;
  vec4 nm;
+ vec2 tx=dFdx(uv),ty=dFdy(uv);
+ vec3 dx=dFdx(world),dy=dFdy(world);
  float protectedLayer=f.textureDetail[m].x;
  if(protectedLayer<0.0) {
-   // Preserve the exact automatic path for all existing materials.
-   base=texture(albedo,vec3(uv,float(m))).rgb;
-   nm=texture(normalRough,vec3(uv,float(m)));
+   base=textureGrad(albedo,vec3(uv,float(m)),tx,ty).rgb;
+   nm=textureGrad(normalRough,vec3(uv,float(m)),tx,ty);
  } else {
-   // Compute derivatives before divergent texture selection. Protected
-   // material always samples its full-resolution tier, even at distance.
-   vec2 du=dFdx(uv), dv=dFdy(uv);
-   base=textureGrad(preservedAlbedo,vec3(uv,protectedLayer),du,dv).rgb;
-   nm=textureGrad(preservedNormalRough,vec3(uv,protectedLayer),du,dv);
+   base=textureGrad(preservedAlbedo,vec3(uv,protectedLayer),tx,ty).rgb;
+   nm=textureGrad(preservedNormalRough,vec3(uv,protectedLayer),tx,ty);
  }
  vec3 n=normalize(normal);
  bool poolWater=f.textureDetail[m].y>0.5;
@@ -78,8 +76,6 @@ void main() {
  }
  // Only compute tangent basis if a normal map exists.
  if(f.materialProps[m].w>0.5) {
-   vec3 dx=dFdx(world),dy=dFdy(world);
-   vec2 tx=dFdx(uv),ty=dFdy(uv);
    float det=tx.x*ty.y-tx.y*ty.x;
    float uvScale2=dot(tx,tx)*dot(ty,ty);
    if(uvScale2>1e-30 && det*det>1e-10*uvScale2) {
@@ -98,7 +94,7 @@ void main() {
  vec3 L=normalize(f.sun.xyz);
  float ndotl=max(dot(n,L),0.0);
  // Derivatives must run before the optional divergent visibility branch.
- vec3 receiverN=cross(dFdx(world),dFdy(world));
+ vec3 receiverN=cross(dx,dy);
  // Preserve original shading when the experimental fast profile is disabled.
 #ifdef CSE_WARP_VK_FAST_FRAGMENT
  // A back-facing surface has zero direct sun and zero solar specular;

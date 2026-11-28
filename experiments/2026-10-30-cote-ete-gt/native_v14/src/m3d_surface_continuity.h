@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <numeric>
+#include <utility>
 #include <vector>
 namespace m3d::surface_continuity {
 inline constexpr uint32_t lumaVertexStride=36;

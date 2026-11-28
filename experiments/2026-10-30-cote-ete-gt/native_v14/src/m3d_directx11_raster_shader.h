@@ -393,6 +393,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     // WRAP sampler already handles tiling. frac(uv) here broke automatic
     // derivatives at tile boundaries and forced inappropriate mip levels.
     float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
+    float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
     float3 base;
     float detailLayer=materialTextureDetail[i.mat].x;
     if(detailLayer>=0.0) {
@@ -401,7 +402,7 @@ float4 PSMain(VSOut i):SV_TARGET {
         base=preservedAlbedo.SampleGrad(wrapSampler,float3(i.uv,detailLayer),
                                        artworkDdx,artworkDdy).rgb;
     } else {
-        base=albedo.Sample(wrapSampler,float3(i.uv,i.mat)).rgb;
+        base=albedo.SampleGrad(wrapSampler,float3(i.uv,i.mat),artworkDdx,artworkDdy).rgb;
     }
     float3 normal = normalize(i.n);
     const bool poolWater=materialEmission[i.mat].a < -0.5;
@@ -413,20 +414,10 @@ float4 PSMain(VSOut i):SV_TARGET {
         normal=normalize(normal+float3(.028*waveA,0,.025*waveB));
         base=lerp(base,float3(.055,.38,.55),.62);
     }
-#if !defined(M3D_V17_OPTIMIZE_PIXELS)
-    float3 dpdx = ddx(i.world), dpdy = ddy(i.world);
-    float2 duvdx = ddx(i.uv), duvdy = ddy(i.uv);
-    float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
-#endif
     if (materialOpacity[i.mat].y > 0.5) {
-#if defined(M3D_V17_OPTIMIZE_PIXELS)
-        // The nointerpolation material index is uniform per primitive.
-        // Do not evaluate derivatives when normal mapping is disabled.
-        float3 dpdx = ddx(i.world), dpdy = ddy(i.world);
-        float2 duvdx = ddx(i.uv), duvdy = ddy(i.uv);
-        float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
-#endif
-        float3 detailNormal = normalize(normalMap.Sample(wrapSampler, float3(i.uv, i.mat)).xyz * 2.0 - 1.0);
+        float2 duvdx=artworkDdx,duvdy=artworkDdy;
+        float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
+        float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,i.mat),duvdx,duvdy).xyz*2.0-1.0);
         float uvScale2=dot(duvdx,duvdx)*dot(duvdy,duvdy);
         if (uvScale2>1e-30 && determinant*determinant>1e-10*uvScale2) {
             float handed=determinant<0.0?-1.0:1.0;
@@ -448,7 +439,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     // With zero solar energy, every use of shadowFactor is multiplied by
     // daylight. Keep the legacy branch for LumaTrace and R001 A/B.
     // Derivatives before R001's potentially divergent solar-energy branch.
-    float3 receiverN = cross(ddx(i.world), ddy(i.world));
+    float3 receiverN = cross(dpdx,dpdy);
     [branch] if (!(reflectionControls.w > .5 && materialDiffuse[i.mat].w == 0.0)) {
     float3 shadowOffset = i.world - shadowBase;
     float shadowScale = shadowSize / (2.0 * shadowSpan);
@@ -515,7 +506,7 @@ inline constexpr char kShaderPart2[] = R"(
     color += float3(4.0, 5.0, 7.0) / 255.0 * (1.0 - diffuseTerms.w);
     float3 viewDir = normalize(eye - i.world);
     float3 reflectedLight = reflect(-normalize(lightDir), normal);
-    float roughness = roughnessMap.Sample(wrapSampler, float3(i.uv, i.mat));
+    float roughness = roughnessMap.SampleGrad(wrapSampler,float3(i.uv,i.mat),artworkDdx,artworkDdy);
     if(zmMetal>0.0) roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
     float specularPower = materialSpecular[i.mat].y;
     if (materialSpecular[i.mat].z > 0.5) {
@@ -544,7 +535,8 @@ inline constexpr char kShaderPart2[] = R"(
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
     if(peripheralControls.w<.5 || localSpecEligible || lumaLocal) {
-    [loop] for (uint l = 0; l < lightCount; ++l) {
+    uint localCount=peripheralControls.w>.5&&!localSpecEligible?min(lightCount,64u):lightCount;
+    [loop] for (uint l = 0; l < localCount; ++l) {
         float3 delta = lightPositionRadius[l].xyz - i.world;
         float radius = lightPositionRadius[l].w;
 #if defined(M3D_V17_LIGHT_AABB_CULL)

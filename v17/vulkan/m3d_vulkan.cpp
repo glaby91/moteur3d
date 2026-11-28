@@ -1707,7 +1707,7 @@ class VulkanRaster final {
         free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);
         free(foliageTemplate_);free(foliageInstances_);
         fastBoxCache_=false;boxCpuCache_.clear();
-        glass_.clear();chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
+        glass_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;

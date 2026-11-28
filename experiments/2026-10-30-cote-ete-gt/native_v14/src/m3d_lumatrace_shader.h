@@ -97,7 +97,7 @@ uint2 visibilityBit(uint i){uint bit=1u<<(i&31u);return i<32u?uint2(bit,0u):uint
  [loop]for(uint i=0;i<min(Counts.w,64u);++i){
   if(Colors[i].a<=0)continue;
   float3 delta=Lights[i].xyz-clamp(Lights[i].xyz,lo,hi);float radius=max(Lights[i].w,.05);
-  if(dot(delta,delta)>=radius*radius)continue;
+  if(dot(delta,delta)>radius*radius*1.000002)continue;
   // Conservative triangle AABB gate, not a vertex-radius gate: large surfaces
   // still receive continuous per-pixel falloff from lights between vertices.
   uint2 bit=visibilityBit(i);

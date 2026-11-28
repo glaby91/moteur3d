@@ -23,3 +23,6 @@ Base : V17.031 master e3420a4 (Escargot 008B). Ne pas fusionner avant tests de n
 3. Maillage importé avec normales et UV miroirs ; échelle non uniforme et zoom, quatre backends ; anciens assets inchangés hors correction d'éclairage.
 4. Vitrages coplanaires, superposés, inclinés et caméra mobile ; comparer avec capture Escargot 008B et Z Reflect, conserver le rendu de l'eau.
 5. Compilations Windows/Linux/macOS, tests existants, profil HD620 720p mouvement/fixe et RAM. Aucun résultat natif n'est revendiqué avant exécution.
+
+## Précontrôles
+Le script `node v17/tests/g01_g02_g03_preflight.mjs` modélise le layout compact, les masques de visibilité et la continuité de la diagonale, les tangentes/UV miroirs, la transformation inverse-transposée et le tri déterministe. Les gradients de texture sont calculés hors des branches de matériaux ; le shader des sommets transparents reste distinct du chemin compact LumaTrace. Aucun test natif exécuté à ce stade.
