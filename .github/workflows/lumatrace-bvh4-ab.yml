@@ -1,0 +1,81 @@
+name: LumaTrace 1 vs 4 — real BVH4
+on:
+  push:
+    branches: ['experiment/v17-lumatrace-1v4-bvh4']
+    paths: ['v17/tests/lumatrace_bvh4_ab*', 'v17/CMakeLists.txt', '.github/workflows/lumatrace-bvh4-ab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Download exact V17.634 scene
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "scene.zip"
+          $root = Join-Path $env:RUNNER_TEMP "scene"
+          Invoke-WebRequest "https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.634/V17-scene.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne "f975639311e5b5d48ae996ac1f4f986994b232befb29617290f51bdf2bfbb703") { throw "Scene digest mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          "AB_SCENE=$root/benchmark-civic" >> $env:GITHUB_ENV
+      - name: Configure and compile diagnostic
+        shell: pwsh
+        run: |
+          cmake -S v17 -B build-ab -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$env:AB_SCENE" -DM3D_REQUIRE_VULKAN=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-ab --config Release --target v17_lumatrace_bvh4_ab --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Real BVH4 A/B on software D3D11 WARP
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build-ab -Recurse -File -Filter v17_lumatrace_bvh4_ab.exe | Select-Object -First 1
+          $core = Get-ChildItem build-ab -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          if (!$exe -or !$core) { throw "Missing binaries" }
+          $env:PATH="$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          New-Item -ItemType Directory -Force ab-results | Out-Null
+          & $exe.FullName "$env:AB_SCENE/scene.json" "$PWD/ab-results"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: lumatrace-real-bvh4-ab
+          path: ab-results/
+          if-no-files-found: warn
+      - name: Package local HD620 diagnostic
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build-ab -Recurse -File -Filter v17_lumatrace_bvh4_ab.exe | Select-Object -First 1
+          $core = Get-ChildItem build-ab -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          New-Item -ItemType Directory -Force ab-bin | Out-Null
+          Copy-Item $exe.FullName,$core.FullName ab-bin
+          windeployqt --release --no-translations ab-bin/v17_lumatrace_bvh4_ab.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "$env:QT_ROOT_DIR/bin/Qt6Gui.dll" ab-bin -Force
+          @'
+          @echo off
+          if "%~1"=="" (echo Usage: RUN_HD620.bat path-to-scene.json & exit /b 2)
+          "%~dp0v17_lumatrace_bvh4_ab.exe" "%~1" "%~dp0results" --hardware
+          pause
+          '@ | Set-Content ab-bin/RUN_HD620.bat -Encoding ascii
+      - uses: actions/upload-artifact@v6
+        with:
+          name: lumatrace-bvh4-ab-hardware-tool
+          path: ab-bin/

@@ -706,3 +706,10 @@ target_link_libraries(v17_escargot_object_global PRIVATE moteur3d_v16_core Qt6::
 add_executable(v17_escargot_object_multilayer EXCLUDE_FROM_ALL tools/escargot_object_multilayer.cpp)
 target_include_directories(v17_escargot_object_multilayer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 target_link_libraries(v17_escargot_object_multilayer PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+# Isolated experimental lighting benchmark, no change to production shaders.
+if(WIN32)
+    target_sources(moteur3d_v16_core PRIVATE tests/lumatrace_bvh4_ab.cpp)
+    add_executable(v17_lumatrace_bvh4_ab EXCLUDE_FROM_ALL tests/lumatrace_bvh4_ab_main.cpp)
+    target_link_libraries(v17_lumatrace_bvh4_ab PRIVATE moteur3d_v16_core Qt6::Core)
+endif()
