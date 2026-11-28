@@ -5,7 +5,7 @@ CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu,
 
 > La branche principale du moteur est `master`. [État des branches](BRANCH_STATUS.md) · [Validation L01/L02 V17.029](v17/docs/L01_SOLAR_PCF_V17029.md) · [Build V17.031 validée](https://github.com/glaby91/moteur3d/actions/runs/46068889675).
 
-**Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Compiler](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
+**Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
 
 ## V17.031 — profil de démarrage et philosophie WARP
 
@@ -583,19 +583,154 @@ Détails du découpage : [`v17/README.md`](v17/README.md) · [registre des modul
 
 ## Compiler
 
-La compilation de référence est le workflow [CSE WARP V17 — Main Windows x64](https://github.com/glaby91/moteur3d/actions/workflows/build-main-v17.yml). Il construit l’application, les backends disponibles et les outils, vérifie la scène de référence épinglée et produit un artefact moteur sans scène.
+### Choisir la plateforme et le mode de compilation
 
-Pour compiler localement, installer Visual Studio 2022 avec C++ x64, CMake 3.24 minimum, Qt 6.8.3 (module Multimedia) et le Vulkan SDK (CI : 1.4.309.0). Extraire d'abord une scène officielle, par exemple V17.634, dans un dossier extérieur au dépôt. La configuration exige un `scene.json` dans `V17_SCENE_SOURCE_DIR` : le répertoire historique `scenes/v16/benchmark-civic` ne contient pas la scène complète dans le dépôt principal. Depuis la racine du dépôt, en adaptant les chemins :
+Le moteur et la scène ont des versions indépendantes. Toutes les commandes ci-dessous partent de la racine du dépôt moteur. Installer les outils et SDK nécessaires **avant** d'entrer dans un environnement de simulation sans Internet.
+
+| Plateforme | Architecture | Compilateur / dépendances de référence | Distribution |
+|---|---|---|---|
+| Windows | x64 | Visual Studio 2022 C++, Qt 6.8.3 Multimedia, SDK Vulkan | Moteur seul en CI ; scène locale ou téléchargée séparément |
+| Linux | x86_64 | Ubuntu 24.04, GCC, Ninja, Qt 6.8.3 Multimedia, Vulkan | Package de simulation avec scène vérifiée et bibliothèques Qt |
+| macOS | ARM64 Apple Silicon | Xcode/Clang, Ninja, Qt 6.10.3 Multimedia, SDK Vulkan 1.4.363.1 / MoltenVK | Package de développement avec scène, Qt et SDK locaux requis |
+| Android | arm64-v8a (tablette), x86_64 (émulateur) | Hôte Linux, Qt 6.10.3 Android + Qt hôte, JDK 17, NDK 27.2.12479018, SDK 36 | APK expérimental avec scène ; cœur natif seul possible sur branche corrective |
+
+CMake 3.24 minimum, C++17 et Python 3 (3.12 en CI) pour les outils et ressources générées. Vulkan requiert un périphérique/driver compatible avec le minimum du backend (API 1.3.204). Une compilation réussie ne valide pas le GPU physique.
+
+**État des correctifs de packaging :** les options de scène facultative sont disponibles sur [fix/v17-scene-optional-desktop](https://github.com/glaby91/moteur3d/tree/fix/v17-scene-optional-desktop) (commit `7c22d0d`) et [fix/android-scene-offline](https://github.com/glaby91/moteur3d/tree/fix/android-scene-offline) (commit `0ecfc74`). Elles ne sont pas encore intégrées à master à la rédaction de cette section. Sur master historique, le chemin explicite d'une scène est toujours obligatoire à la configuration CMake. Linux/macOS Build 14 réussies ; suivre les validations Windows et Android ci-dessous. Ne pas confondre les branches avec une promotion officielle.
+
+| Option CMake (branche corrective desktop) | Défaut | Effet |
+|---|---|---|
+| `V17_BUNDLE_SCENE` | ON | Copie benchmark-civic si disponible ; OFF pour un moteur seul. |
+| `V17_REQUIRE_SCENE` | OFF | ON : exige une scène locale valide ; nécessite BUNDLE=ON. |
+| `V17_SCENE_SOURCE_DIR` | vide | Dossier extrait contenant scene.json, pas le ZIP ni son dossier parent. Un ancien chemin historique absent n'est plus bloquant en mode facultatif. |
+| `M3D_REQUIRE_VULKAN` | ON dans les exemples | ON : exige le backend Vulkan à la configuration. |
+| `CMAKE_BUILD_TYPE` | Release recommandé pour les benchmarks | Générateur monoconfiguration Ninja ; Visual Studio utilise --config Release. |
+| `CMAKE_PREFIX_PATH` | Selon installation | Racine Qt du compilateur et de l'architecture sélectionnés. |
+
+Pour le moteur seul sur la branche corrective, utiliser `-DV17_BUNDLE_SCENE=OFF -DV17_REQUIRE_SCENE=OFF` dans un dossier de build neuf. Pour un build de simulation hors ligne, extraire au préalable [la scène officielle V17.634](https://github.com/glaby91/moteur3d-scene/releases/tag/scene-reflect-V17.634), conserver l'arborescence complète des ressources et passer `-DV17_SCENE_SOURCE_DIR=/chemin/benchmark-civic -DV17_BUNDLE_SCENE=ON -DV17_REQUIRE_SCENE=ON`. La CI vérifie les SHA-256 des publications avant utilisation. CMake ne télécharge pas automatiquement les assets. Les petites scènes historiques du dépôt restent présentes ; « moteur seul » signifie ici sans la grande scène benchmark-civic.
+
+### Windows x64 — Visual Studio 2022
+
+Installer la charge de travail C++ desktop de Visual Studio, Qt 6.8.3 MSVC x64 avec Multimedia, CMake, Python et Vulkan SDK (version de référence CI : 1.4.309.0). Depuis PowerShell, adapter les chemins :
 
 ```powershell
-cmake -S v17 -B build-v17 -G "Visual Studio 17 2022" -A x64 `
+git switch fix/v17-scene-optional-desktop
+cmake -S v17 -B build-windows -G "Visual Studio 17 2022" -A x64 `
   -DCMAKE_PREFIX_PATH="C:/Qt/6.8.3/msvc2022_64" `
-  -DV17_SCENE_SOURCE_DIR="C:/scenes/V17.634/benchmark-civic" `
-  -DM3D_REQUIRE_VULKAN=ON
-cmake --build build-v17 --config Release --parallel 4
+  -DM3D_REQUIRE_VULKAN=ON -DV17_BUNDLE_SCENE=OFF -DV17_REQUIRE_SCENE=OFF
+cmake --build build-windows --config Release --parallel 4 --target moteur3d_v17
 ```
 
-Le workflow principal télécharge les scènes de référence épinglées (V17.631 optique, V17.633 émission, V17.634 atmosphère), vérifie leurs empreintes et distribue un paquet moteur sans scène. Le build CMake local copie la scène source dans son dossier de sortie ; il ne faut pas confondre cette sortie avec l'artefact officiel. Pour un essai local de matériaux de bibliothèque, copier aussi `v17/materials/zmaterial8192.json` dans `materials/` à côté de l'exécutable si absent (le packaging CI le fait). Une compilation locale seule n’exécute pas automatiquement toutes les étapes de contrôle et de packaging Windows de la CI.
+Pour compiler avec la scène (y compris sur master historique), utiliser un autre dossier de build et remplacer les options de scène par `-DV17_SCENE_SOURCE_DIR="C:/scenes/V17.634/benchmark-civic"` ; sur la branche corrective ajouter `-DV17_BUNDLE_SCENE=ON -DV17_REQUIRE_SCENE=ON`. Déployer les DLL et plugins Qt avec windeployqt du même Qt pour une distribution autonome ; copier le catalogue `v17/materials/zmaterial8192.json` dans materials/ à côté de l'exécutable si absent. Le workflow officiel réalise le packaging complet. Les scènes CI épinglées V17.631 (optique), V17.633 (émission) et V17.634 (atmosphère) restent séparées du paquet officiel Windows.
+
+[Workflow Windows](https://github.com/glaby91/moteur3d/actions/workflows/build-main-v17.yml) · [Build 14 correctif](https://github.com/glaby91/moteur3d/actions/runs/46199017997).
+
+### Linux x86_64 — Vulkan natif
+
+Sur Ubuntu 24.04, installer Qt 6.8.3 GCC x64 avec Multimedia et les dépendances :
+
+```bash
+sudo apt install build-essential cmake ninja-build python3 libvulkan-dev glslang-tools vulkan-tools mesa-vulkan-drivers libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xinput0 libpulse0
+git switch fix/v17-scene-optional-desktop
+export QT_ROOT_DIR="$HOME/Qt/6.8.3/gcc_64"
+cmake -S v17 -B build-linux-local -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+  -DM3D_REQUIRE_VULKAN=ON -DV17_BUNDLE_SCENE=OFF -DV17_REQUIRE_SCENE=OFF
+cmake --build build-linux-local --parallel 4 --target moteur3d_v17
+```
+
+Pour la simulation hors connexion, utiliser un nouveau dossier de build, ajouter `-DV17_SCENE_SOURCE_DIR="$HOME/scenes/V17.634/benchmark-civic"` et passer BUNDLE et REQUIRE à ON. Sur master historique, seul le chemin explicite de scène est nécessaire. Lancer le binaire avec un chemin de scène explicite ; prévoir Qt/ICU/XCB/TLS et le pilote Vulkan adaptés. Le package CI contient ces bibliothèques Qt et la scène ; il n'est pas équivalent à une simple sortie CMake.
+
+[Workflow Linux](https://github.com/glaby91/moteur3d/actions/workflows/build-linux-vulkan.yml) · [Build 14 réussie](https://github.com/glaby91/moteur3d/actions/runs/46199018059) · [Guide Linux](v17/docs/LINUX_VULKAN.md).
+
+### macOS ARM64 — Vulkan / MoltenVK
+
+Installer Xcode et ses outils en ligne de commande, CMake, Ninja, Python, Qt 6.10.3 macOS avec Multimedia et le SDK LunarG Vulkan 1.4.363.1. Adapter les chemins ci-dessous (le SDK fournit MoltenVK) :
+
+```bash
+git switch fix/v17-scene-optional-desktop
+export QT_ROOT_DIR="$HOME/Qt/6.10.3/macos"
+export VULKAN_SDK="/chemin/vers/VulkanSDK/1.4.363.1/macOS"
+export PATH="$VULKAN_SDK/bin:$PATH"
+cmake -S v17 -B build-macos-local -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+  -DM3D_REQUIRE_VULKAN=ON -DV17_BUNDLE_SCENE=OFF -DV17_REQUIRE_SCENE=OFF
+cmake --build build-macos-local --parallel 4 --target moteur3d_v17
+```
+
+Pour une simulation hors ligne, mêmes options de scène que Linux, dans un dossier neuf. Sur master historique fournir le chemin de scène explicitement. Pour exécuter le package macOS de CI avec sa scène intégrée, exporter QT_ROOT_DIR et VULKAN_SDK puis lancer `./lancer.sh benchmark-civic/scene.json`. Package développeur non signé/non notarisé, pas un .app autonome ; présentation QImage, validation CI hors écran.
+
+[Workflow macOS](https://github.com/glaby91/moteur3d/actions/workflows/build-macos-vulkan.yml) · [Build 14 réussie](https://github.com/glaby91/moteur3d/actions/runs/46199018001) · [Guide macOS](v17/docs/MACOS_VULKAN.md).
+
+### Android ARM64 — portage expérimental pour tablettes
+
+Ne pas utiliser le CMake desktop v17 comme point d'entrée APK. Le portage utilise `experiments/android-vulkan/CMakeLists.txt` avec le cœur V16/V17 partagé et Vulkan, sur [la branche corrective Android](https://github.com/glaby91/moteur3d/tree/fix/android-scene-offline). Pour reproduire l'environnement CI Linux, installer Qt 6.10.3 desktop GCC et Android arm64-v8a (ou x86_64 pour l'émulateur), JDK 17, Python 3.12, Ninja, glslangValidator et spirv-val. Installer préalablement via sdkmanager les packages `platform-tools`, `platforms;android-36`, `build-tools;36.0.0`, `ndk;27.2.12479018`. Le manifeste de cette application cible API 36 (minimum 36) ; la configuration NDK de référence emploie android-35.
+
+```bash
+git switch fix/android-scene-offline
+export QT_HOST_PATH="$HOME/Qt/6.10.3/gcc_64"
+export QT_ROOT_DIR="$HOME/Qt/6.10.3/android_arm64_v8a"
+export ANDROID_HOME="$HOME/Android/Sdk"
+export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018"
+export ABI=arm64-v8a
+
+# Coeur natif seul : ni APK, ni scene, ni telechargement de scene.
+"$QT_ROOT_DIR/bin/qt-cmake" -S experiments/android-vulkan -B build-android-core -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug -DQT_HOST_PATH="$QT_HOST_PATH" \
+  -DANDROID_SDK_ROOT="$ANDROID_HOME" -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
+  -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-35 \
+  -DQT_ANDROID_BUILD_ALL_ABIS=OFF -DQT_ANDROID_ABIS="$ABI" \
+  -DCSE_ANDROID_NATIVE_ONLY=ON
+cmake --build build-android-core --target moteur3d_v16_core --parallel 3
+```
+
+**APK hors connexion :** disposer des deux fichiers officiels V17.634, V17-scene.zip et SCENE_VERSION.json (non modifiés), dans un dossier local. Préparer les assets :
+
+```bash
+export PACKAGE_DIR="$PWD/android-package"
+python3 experiments/android-vulkan/stage_assets.py "$PACKAGE_DIR" \
+  --scene-dir "$HOME/scenes/downloads"
+```
+
+Cette commande contrôle les SHA-256, extrait la scène complète, compile et valide les SPIR-V et génère l'index des assets sans curl. `--offline` seul utilise le cache scene-download situé à côté du dossier de package. Sans ces options, la préparation télécharge les fichiers en ligne.
+
+Ensuite reproduire l'étape **Set landscape in the matching Qt manifest** du [workflow Android épinglé](https://github.com/glaby91/moteur3d/blob/0ecfc7499ef731acea3f1400cc1bff3f5be27dc2/.github/workflows/build-android-vulkan.yml) : copier le manifeste Qt en remplaçant l'orientation par sensorLandscape et QtActivity par org.csewarp.androidprobe.WarpActivity, copier WarpActivity.java à l'emplacement prévu. L'étape est indispensable à la reproduction du package expérimental CI (notamment tests de navigation). Configurer et construire :
+
+```bash
+"$QT_ROOT_DIR/bin/qt-cmake" -S experiments/android-vulkan -B build-android-apk -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug -DQT_HOST_PATH="$QT_HOST_PATH" \
+  -DANDROID_SDK_ROOT="$ANDROID_HOME" -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
+  -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-35 \
+  -DQT_ANDROID_BUILD_ALL_ABIS=OFF -DQT_ANDROID_ABIS="$ABI" \
+  -DQT_ENABLE_VERBOSE_DEPLOYMENT=ON -DCSE_ANDROID_PACKAGE_DIR="$PACKAGE_DIR" \
+  -DCSE_ANDROID_BUILD_ID="$(git rev-parse HEAD)"
+cmake --build build-android-apk --target cse_android_probe --parallel 3
+cmake --build build-android-apk --target apk --parallel 2
+python3 experiments/android-vulkan/check_package.py apk \
+  build-android-apk/android-build/cse_android_probe.apk "$ABI" "$PACKAGE_DIR"
+```
+
+Pour l'émulateur, utiliser ABI=x86_64 et Qt android_x86_64 dans un répertoire de build séparé. Les SDK, composants Gradle/Maven et outils doivent déjà être disponibles pour une compilation totalement hors connexion ; l'APK produit contient la scène et n'a pas besoin de la télécharger pour démarrer. La compilation de l'APK est distincte de la validation KVM/Vulkan sur émulateur ou tablette physique.
+
+[Build Android 11 correctif](https://github.com/glaby91/moteur3d/actions/runs/46199090572) · [Politique de compilation Android](https://github.com/glaby91/moteur3d/blob/0ecfc7499ef731acea3f1400cc1bff3f5be27dc2/experiments/android-vulkan/SCENE_BUILD_POLICY.md).
+
+### VS Code / CMake Tools — erreur scene.json
+
+Si CMake Tools affiche `V17 scene package is missing scene.json`, contrôler la branche et le chemin de scène. Pour master historique ou une simulation complète, configurer dans .vscode/settings.json (exemple macOS, adapter le chemin sous Windows/Linux) :
+
+```json
+{
+  "cmake.sourceDirectory": "${workspaceFolder}/v17",
+  "cmake.configureSettings": {
+    "V17_SCENE_SOURCE_DIR": "/chemin/vers/benchmark-civic"
+  }
+}
+```
+
+Sur la branche corrective, remplacer configureSettings par `{"V17_BUNDLE_SCENE": "OFF", "V17_REQUIRE_SCENE": "OFF"}` pour compiler sans la grande scène. Exécuter **CMake: Delete Cache and Reconfigure** après un changement de chemin, de branche ou de toolchain. Préférer un dossier de build neuf par OS et par mode : ne pas recycler un dossier contenant déjà une scène pour constituer une archive moteur seul. Pour le lancement d'une simulation, conserver l'ensemble du dossier benchmark-civic et de ses ressources, et vérifier la révision dans SCENE_VERSION.json.
+
+[Politique de compilation desktop](https://github.com/glaby91/moteur3d/blob/7c22d0d2c0976beb922b0a8f874c15043caf2fcf/v17/docs/SCENE_BUILD_POLICY.md). Les procédures locales ne remplacent pas les tests ni le packaging des workflows GitHub.
 
 ## Benchmarks en ligne de commande
 
