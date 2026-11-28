@@ -101,6 +101,25 @@ RWStructuredBuffer<float4> CornerRadiance : register(u3);
  Radiance[id]=float4(center,1);
  CornerRadiance[id*3]=float4(va,1);CornerRadiance[id*3+1]=float4(vb,1);CornerRadiance[id*3+2]=float4(vc,1);
 }
+// Selected triangle IDs are assigned at scene preparation, never from camera.
+StructuredBuffer<uint> SelectedTriangles : register(t3);
+[numthreads(64,1,1)] void CSShadeSelectedCorners(uint3 tid:SV_DispatchThreadID){
+ uint slot=tid.x;if(slot>=GeometryLayout.z)return;
+ uint id=SelectedTriangles[slot];uint outId=slot*3u;
+ if(id>=Counts.x)return;
+ if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
+  if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){
+   CornerRadiance[outId]=float4(0,0,0,1);CornerRadiance[outId+1]=float4(0,0,0,1);CornerRadiance[outId+2]=float4(0,0,0,1);return;}}
+ Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);
+ float3 na=decodeNormal(a.normalPacked),nb=decodeNormal(b.normalPacked),nc=decodeNormal(c.normalPacked);
+ float3 va=0,vb=0,vc=0;
+ [loop]for(uint i=0;i<min(Counts.w,64u);++i){
+  va+=light(id,a.p,na,Lights[i],Colors[i]);
+  vb+=light(id,b.p,nb,Lights[i],Colors[i]);
+  vc+=light(id,c.p,nc,Lights[i],Colors[i]);
+ }
+ CornerRadiance[outId]=float4(va,1);CornerRadiance[outId+1]=float4(vb,1);CornerRadiance[outId+2]=float4(vc,1);
+}
 )HLSL";
 ComPtr<ID3D11Query> query(ID3D11Device* d,D3D11_QUERY type){
  D3D11_QUERY_DESC desc{};desc.Query=type;ComPtr<ID3D11Query> q;check(d->CreateQuery(&desc,&q),"query");return q;
@@ -137,6 +156,12 @@ int execute(const QString& scenePath,const QString& outPath,bool hardware){
  QJsonArray carIds;
  for(const auto& o:rt.objects)if((o.id+" "+o.parent+" "+o.material).contains("porsche",Qt::CaseInsensitive)){
   carIds.append(o.id);for(int64_t j=std::max<int64_t>(0,o.firstTriangle);j<std::min<int64_t>(int64_t(scene.obj.size()),int64_t(o.firstTriangle)+o.triangleCount);++j){uint32_t id=cpu.objectToTriangle[size_t(j)];if(id!=0xffffffffu)porsche[id]=1;}}
+ // This threshold is a diagnostic substitute for future authored scene metadata.
+ auto classifyStart=Clock::now();
+ std::vector<uint32_t> selected;selected.reserve(n/8);
+ for(uint32_t i=0;i<n;++i)if(std::isfinite(area[i])&&area[i]>=.1f)selected.push_back(i);
+ const double selectionMs=ms(classifyStart);
+ require(!selected.empty()&&selected.size()<=n,"selected triangles");
  const auto bounds=lumatrace_adaptive::prepare(scene,cpu);
  ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL level{};
  check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&level,&c),"D3D11CreateDevice");
@@ -145,36 +170,65 @@ int execute(const QString& scenePath,const QString& outPath,bool hardware){
  auto vb=raw(d.Get(),verts);auto order=structured(d.Get(),cpu.primitiveOrder.size(),4,cpu.primitiveOrder.data(),false);
  auto nodes=structured(d.Get(),bvh.nodes.size(),sizeof(LumaTraceBvh4Node),bvh.nodes.data(),false);
  auto radiance=structured(d.Get(),n,16,nullptr,true);auto corners=structured(d.Get(),size_t(n)*3,16,nullptr,true);
+ auto ids=structured(d.Get(),selected.size(),4,selected.data(),false);
+ auto mixedCorners=structured(d.Get(),selected.size()*3,16,nullptr,true);
  std::string original=lumatrace_detail::kComputeShader;
- auto one=compile(d.Get(),original,"CSShadeTriangles"),four=compile(d.Get(),original+fourShader,"CSShadeFour");
+ auto one=compile(d.Get(),original,"CSShadeTriangles"),four=compile(d.Get(),original+fourShader,"CSShadeFour"),mixed=compile(d.Get(),original+fourShader,"CSShadeSelectedCorners");
  D3D11_BUFFER_DESC cbDesc{};cbDesc.ByteWidth=sizeof(Params);cbDesc.Usage=D3D11_USAGE_DEFAULT;cbDesc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
  ComPtr<ID3D11Buffer> cb;check(d->CreateBuffer(&cbDesc,nullptr,&cb),"constants");
  QDir out(outPath);require(QDir().mkpath(out.absolutePath()),"output directory");
  QFile f(out.filePath("results.jsonl"));require(f.open(QIODevice::WriteOnly|QIODevice::Truncate),"report");
  auto emitRecord=[&](const QJsonObject& o){auto s=QJsonDocument(o).toJson(QJsonDocument::Compact);f.write(s);f.write("\n");f.flush();qInfo().noquote()<<s;};
- emitRecord({{"type","metadata"},{"scene",load.scene.revision},{"adapter",QString::fromWCharArray(ad.Description)},{"hardware_requested",hardware},{"opaque_triangles",double(n)},{"bvh_nodes",double(bvh.nodes.size())},{"bvh_bytes",double(bvh.nodes.size()*sizeof(LumaTraceBvh4Node))},{"one_bytes",double(n)*16},{"four_bytes",double(n)*64},{"porsche_ids",carIds},{"porsche_triangles",double(std::count(porsche.begin(),porsche.end(),uint8_t(1)))},{"scope","local diffuse only; no raster, GI or reflections; nonindexed 36-byte input"}});
+ emitRecord({{"type","metadata"},{"scene",load.scene.revision},{"adapter",QString::fromWCharArray(ad.Description)},{"hardware_requested",hardware},{"opaque_triangles",double(n)},{"bvh_nodes",double(bvh.nodes.size())},{"bvh_bytes",double(bvh.nodes.size()*sizeof(LumaTraceBvh4Node))},{"one_bytes",double(n)*16},{"four_bytes",double(n)*64},{"selected_triangles",double(selected.size())},{"threshold_m2",.1},{"selection_ms",selectionMs},{"mixed_radiance_bytes",double(n)*16+double(selected.size())*48},{"mixed_index_bytes",double(selected.size())*4},{"porsche_ids",carIds},{"porsche_triangles",double(std::count(porsche.begin(),porsche.end(),uint8_t(1)))},{"scope","local diffuse only; no raster, GI or reflections; nonindexed 36-byte input"}});
  for(float hour:{12.f,0.f}){
   updateLighting(hour);Params p{};p.counts[0]=n;p.counts[1]=uint32_t(cpu.primitiveOrder.size());p.counts[2]=uint32_t(bvh.nodes.size());
   auto linear=[](float v){v=clampf(v/255.f,0.f,1.f);return v<=.04045f?v/12.92f:std::pow((v+.055f)/1.055f,2.4f);};
   surface_continuity::forEachLumaLight(scene,[&](const Light& l,float scale){if(p.counts[3]>=64)return;auto i=p.counts[3]++;p.lights[i][0]=l.p.x;p.lights[i][1]=l.p.y;p.lights[i][2]=l.p.z;p.lights[i][3]=l.radius;p.colors[i][0]=linear(l.color.x);p.colors[i][1]=linear(l.color.y);p.colors[i][2]=linear(l.color.z);p.colors[i][3]=l.intensity*scale;});
   lumatrace_adaptive::Mask mask{};uint32_t zero=0;if(!bounds.empty()){zero=lumatrace_adaptive::classify(bounds,n,p.lights,p.colors,p.counts[3],mask);p.geometryLayout[1]=1;std::memcpy(p.adaptiveZero,mask.data(),sizeof(p.adaptiveZero));}
+  p.geometryLayout[2]=uint32_t(selected.size());
   c->UpdateSubresource(cb.Get(),0,nullptr,&p,0,0);
   emitRecord({{"type","lighting"},{"hour",double(hour)},{"lights",int(p.counts[3])},{"adaptive",p.geometryLayout[1]!=0},{"zero_triangles",double(zero)}});
-  auto run=[&](bool useFour,int repetition){
+  uint32_t selectedActive=0;for(uint32_t id:selected){uint32_t g=id>>8;if(!p.geometryLayout[1]||(mask[g>>5]&(1u<<(g&31)))==0)++selectedActive;}
+  emitRecord({{"type","selection"},{"hour",double(hour)},{"selected_active_triangles",double(selectedActive)},{"active_triangles",double(n-zero)}});
+  // Mode 2 executes the exact production center pass then a compact extra-corner pass.
+  auto run=[&](int mode,int repetition){
+   bool useFour=mode==4;
    auto dis=query(d.Get(),D3D11_QUERY_TIMESTAMP_DISJOINT),begin=query(d.Get(),D3D11_QUERY_TIMESTAMP),end=query(d.Get(),D3D11_QUERY_TIMESTAMP);
    ID3D11ShaderResourceView* srvs[]={vb.srv.Get(),order.srv.Get(),nodes.srv.Get()};
    ID3D11UnorderedAccessView* uavs[]={radiance.uav.Get(),nullptr,nullptr,useFour?corners.uav.Get():nullptr};
    ID3D11Buffer* constants[]={cb.Get()};c->CSSetShader(useFour?four.Get():one.Get(),nullptr,0);c->CSSetShaderResources(0,3,srvs);c->CSSetUnorderedAccessViews(0,4,uavs,nullptr);c->CSSetConstantBuffers(0,1,constants);
-   auto wall=Clock::now();c->Begin(dis.Get());c->End(begin.Get());c->Dispatch((n+63)/64,1,1);c->End(end.Get());c->End(dis.Get());c->Flush();
+   auto wall=Clock::now();c->Begin(dis.Get());c->End(begin.Get());c->Dispatch((n+63)/64,1,1);
+   if(mode==2){
+    ID3D11UnorderedAccessView* more[]={nullptr,nullptr,nullptr,mixedCorners.uav.Get()};
+    ID3D11ShaderResourceView* selectedSrv=ids.srv.Get();
+    c->CSSetUnorderedAccessViews(0,4,more,nullptr);
+    c->CSSetShaderResources(3,1,&selectedSrv);
+    c->CSSetShader(mixed.Get(),nullptr,0);
+    c->Dispatch((uint32_t(selected.size())+63)/64,1,1);
+   }
+   c->End(end.Get());c->End(dis.Get());c->Flush();
    auto dj=result<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(c.Get(),dis.Get());auto t0=result<UINT64>(c.Get(),begin.Get()),t1=result<UINT64>(c.Get(),end.Get());
    double elapsed=ms(wall);bool valid=!dj.Disjoint&&dj.Frequency&&t1>t0;
-   ID3D11UnorderedAccessView* nullU[4]{};ID3D11ShaderResourceView* nullS[3]{};c->CSSetUnorderedAccessViews(0,4,nullU,nullptr);c->CSSetShaderResources(0,3,nullS);c->CSSetShader(nullptr,nullptr,0);
-   emitRecord({{"type","dispatch"},{"hour",double(hour)},{"points",useFour?4:1},{"repeat",repetition},{"warmup",repetition<0},{"wall_ms",elapsed},{"timestamp_valid",valid},{"gpu_ms",valid?double(t1-t0)*1000./double(dj.Frequency):0.}});
+   ID3D11UnorderedAccessView* nullU[4]{};ID3D11ShaderResourceView* nullS[4]{};c->CSSetUnorderedAccessViews(0,4,nullU,nullptr);c->CSSetShaderResources(0,4,nullS);c->CSSetShader(nullptr,nullptr,0);
+   emitRecord({{"type","dispatch"},{"hour",double(hour)},{"points",mode==2?0:mode},{"mode",mode==2?"mixed":mode==4?"four":"one"},{"repeat",repetition},{"warmup",repetition<0},{"wall_ms",elapsed},{"timestamp_valid",valid},{"gpu_ms",valid?double(t1-t0)*1000./double(dj.Frequency):0.}});
   };
-  run(false,-1);run(true,-1);
-  for(int rep=0;rep<3;++rep){run(rep%2!=0,rep);run(rep%2==0,rep);}
-  run(false,3);auto center1=read(d.Get(),c.Get(),radiance.b.Get());
-  run(true,3);auto center4=read(d.Get(),c.Get(),radiance.b.Get());auto extra=read(d.Get(),c.Get(),corners.b.Get());
+  run(1,-1);run(4,-1);run(2,-1);
+  const int modes[]={1,4,2};
+  for(int rep=0;rep<3;++rep)for(int j=0;j<3;++j)run(modes[(rep+j)%3],rep);
+  run(1,3);auto center1=read(d.Get(),c.Get(),radiance.b.Get());
+  run(4,3);auto center4=read(d.Get(),c.Get(),radiance.b.Get());auto extra=read(d.Get(),c.Get(),corners.b.Get());
+  run(2,3);auto centerMixed=read(d.Get(),c.Get(),radiance.b.Get());auto selectedExtra=read(d.Get(),c.Get(),mixedCorners.b.Get());
+  double mixedCenterError=0,mixedCornerError=0;
+  for(size_t i=0;i<n;++i)for(int j=0;j<4;++j){
+    require(std::isfinite(centerMixed[i][j]),"nonfinite mixed center");
+    mixedCenterError=std::max(mixedCenterError,std::abs(double(centerMixed[i][j])-center1[i][j]));
+  }
+  for(size_t slot=0;slot<selected.size();++slot)for(int k=0;k<3;++k)for(int j=0;j<4;++j){
+    double v=selectedExtra[slot*3+k][j];require(std::isfinite(v),"nonfinite mixed corner");
+    mixedCornerError=std::max(mixedCornerError,std::abs(v-extra[size_t(selected[slot])*3+k][j]));
+  }
+  emitRecord({{"type","mixed_parity"},{"hour",double(hour)},{"center_max_rgb_error",mixedCenterError},{"selected_corner_max_rgb_error",mixedCornerError}});
+  require(mixedCenterError<1e-4&&mixedCornerError<1e-4,"mixed parity failure");
   double parity=0;Group groups[4],car;
   for(size_t i=0;i<n;++i){double delta=0,energy=0;
    for(int j=0;j<3;++j){require(std::isfinite(center1[i][j])&&std::isfinite(center4[i][j]),"nonfinite center");
