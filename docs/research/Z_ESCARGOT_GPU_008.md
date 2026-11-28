@@ -18,3 +18,12 @@ True mesh LOD and shared GPU main mesh, full geometry revision separation, multi
 
 ## Revision 008B — global distance budget policy
 Adaptive path now has one shared 120000 padded-triangle budget for all admitted receivers. No maxSources limit and no maximum optical distance. Gather conservative candidate pairs, order nearest AABB optical distance from reflected eye, deterministic patch/source ID ties, then admit whole visible block sets until the first real overrun. Roll back that source and omit only the remaining farther candidates. No history-dependent admission, and no stale partial geometry fallback. Candidate retention is stable within guard footprint when budget fits; previous IDs used for telemetry only. At saturation the strict prefix may leave some unused budget, or even no geometry for an oversized closest source. Geometry LOD is needed for that case. Receiver count/eligibility limits remain independent. Excluded telemetry counts conservative candidate pairs, not confirmed visible pixels. Old 006/007 planner body retained. Further tests documented after verification.
+
+### 008B five independent pre-build checks
+Static source inspection and independent JavaScript algorithm simulations; no native C++/HLSL execution or measured performance claimed.
+1. 100000 arbitrary plane/eye/AABB optical distance checks; max squared-distance numerical difference 3.2741809263825417e-11 (double).
+2. 10000 sufficient-budget cases: 2795592 admitted nonempty source pairs, 7159 cases over 160 admitted, zero unnecessary exclusions.
+3. 10000 randomized global budget cases over up to four receivers; 6920 saturated, 1156736 excluded candidate pairs; maximum submitted work 119733 <=120000; no incorrect distance order, spurious cutoffs or overflows.
+4. 10000 return-to-pose model checks, changing intermediate distances and input ordering; zero model parity failures. Native smoke now checks exact return plan blocks and receiver data.
+5. 14 static integration contracts and 10000 receiver packet index checks, zero failures.
+Original run 46171503564 is for commit 795bb87a65bc11f867c882a365974ce3650575c3, NOT 008B. No new build triggered by 008B code or documentation commits. A native build and real hardware comparison remain necessary.
