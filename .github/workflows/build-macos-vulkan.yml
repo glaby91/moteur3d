@@ -2,7 +2,7 @@ name: V17 macOS ARM64 Vulkan experimental
 run-name: CSE WARP macOS ARM64 MoltenVK build ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'test/macos-metal-vulkan']
+    branches: [master, 'test/macos-metal-vulkan', 'fix/v17-scene-optional-desktop']
     paths: ['.github/workflows/build-macos-vulkan.yml','v16/**','v17/**','engine/**','experiments/**']
   workflow_dispatch:
 permissions:
@@ -90,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$VULKAN_SDK/bin:$PATH"
-          cmake -S v17 -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DM3D_REQUIRE_VULKAN=ON -DV17_CI_BUILD_NUMBER="$GITHUB_RUN_NUMBER" -DV17_GIT_SHA="$GITHUB_SHA" -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DV17_SCENE_SOURCE_DIR="$RUNNER_TEMP/v17-scene/benchmark-civic" 2>&1 | tee results/configure.log
+          cmake -S v17 -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DM3D_REQUIRE_VULKAN=ON -DV17_CI_BUILD_NUMBER="$GITHUB_RUN_NUMBER" -DV17_GIT_SHA="$GITHUB_SHA" -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DV17_SCENE_SOURCE_DIR="$RUNNER_TEMP/v17-scene/benchmark-civic" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON 2>&1 | tee results/configure.log
       - name: Compile actual engine, tools and original Vulkan shaders
         run: |
           set -euo pipefail

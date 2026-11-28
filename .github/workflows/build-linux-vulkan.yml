@@ -2,7 +2,7 @@ name: V17 Linux x64 Vulkan
 run-name: CSE WARP V17 Linux Vulkan — build ${{ github.run_number }}
 on:
   push:
-    branches: [master, integration/v17-main-linux-vulkan]
+    branches: [master, integration/v17-main-linux-vulkan, 'fix/v17-scene-optional-desktop']
     paths:
       - 'v17/**'
       - 'v16/**'
@@ -83,7 +83,7 @@ jobs:
           PY
       - name: Configure actual Vulkan backend
         run: |
-          cmake -S v17 -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DM3D_REQUIRE_VULKAN=ON -DV17_CI_BUILD_NUMBER="$GITHUB_RUN_NUMBER" -DV17_GIT_SHA="$GITHUB_SHA" -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DV17_SCENE_SOURCE_DIR="$RUNNER_TEMP/v17-scene/benchmark-civic"
+          cmake -S v17 -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DM3D_REQUIRE_VULKAN=ON -DV17_CI_BUILD_NUMBER="$GITHUB_RUN_NUMBER" -DV17_GIT_SHA="$GITHUB_SHA" -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DV17_SCENE_SOURCE_DIR="$RUNNER_TEMP/v17-scene/benchmark-civic" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON
       - name: Compile engine, SPIR-V and Vulkan tests
         run: |
           cmake --build build-linux --parallel 4 --target moteur3d_v17 moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke v17_linux_audio_smoke

@@ -1,5 +1,9 @@
 # État des branches — moteur CSE WARP
 
+## Intégration multiplateforme V17.031 — 29 novembre 2026
+
+Publication sur master demandée par l'utilisateur. Correctifs de compilation indépendante de la grande scène issus de `fix/v17-scene-optional-desktop` (7c22d0d) ; portage et préparation Android hors connexion issus de `fix/android-scene-offline` (0ecfc74). Les [packages et statuts de CI précédents](README.md#distributions-v17031--quatre-plateformes) sont répertoriés dans le README principal. Les trois builds desktop 14 sont réussies ; Android 11 : deux APK compilés et vérifiés, échec QA PAUSED, comparaison finale non exécutée. Android reste expérimental. Les quatre workflows sont activés sur master ; vérifier leurs résultats avant d'annoncer une validation de la fusion. La scène reste indépendante, intégrée aux distributions de simulation Linux/macOS/Android. Windows conserve le package moteur seul.
+
 ## Référence principale — V17.031
 
 Promotion demandée après amélioration visuelle de V17.030 (L03 partiellement résolu), [CI V17.030 réussie](https://github.com/glaby91/moteur3d/actions/runs/46064723180). V17.031 ajoute le profil Ultra/LumaTrace et la caméra piscine V17.634. [Build 4 réussie](https://github.com/glaby91/moteur3d/actions/runs/46068889675), démarrage V17.031 confirmé par l'utilisateur. [Commit compilé et validé](https://github.com/glaby91/moteur3d/commit/64ecbb19c14d2d2ff12a92ab79890b686247551f). Les performances et anomalies L03–L05 restent à mesurer. Les correctifs graphiques V17.030 sont repris sans modification. La branche `feature/v17-zmaterial-001` conserve la V17.030 testée. Les révisions DX11 018/009, Vulkan 010, LumaTrace 010/003, Scene Runtime 003 et Z Material 001 sont enregistrées.
