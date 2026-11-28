@@ -23,6 +23,7 @@ int main(int argc,char** argv){
         const auto utf8=message.toUtf8();std::fprintf(stderr,"%s\n",utf8.constData());std::fflush(stderr);
     });
     _putenv_s("CSE_WARP_ESCARGOT_RESIDENT_007","1");
+    _putenv_s("CSE_WARP_ESCARGOT_ADAPTIVE_008","0");
     _putenv_s("CSE_WARP_ESCARGOT_OBJECT_GPU","1");
     auto loaded=m3d::v16::loadScene(app.arguments().at(1));
     if(!loaded){qCritical()<<loaded.error;return 3;}
@@ -154,6 +155,17 @@ int main(int argc,char** argv){
     const auto& back=project.build(cam,shadow,req.width,req.height,mm);
     if(back.resident.blocks.size()!=plan.resident.blocks.size()||std::memcmp(back.resident.blocks.data(),plan.resident.blocks.data(),plan.resident.blocks.size()*sizeof(m3d::EscargotResidentBlock))||back.data!=plan.data)return 38;
     qInfo()<<"007 deterministic block catalogue and 32 static frames passed";
+    e::projected::Session project008(rt,*req.sceneDatabase,true,true);if(!project008.valid())return 40;
+    e::projected::Metrics m8;auto plan8=project008.build(cam,shadow,req.width,req.height,m8);
+    if(m8.rays||!m8.triangles||!m8.receivers||m8.submittedTriangles>e::projected::triangleBudget)return 41;
+    for(const auto& r:plan8.projectedRanges)if(r.resolutionPercent!=25&&r.resolutionPercent!=35&&r.resolutionPercent!=50&&r.resolutionPercent!=75)return 42;
+    for(int i=0;i<32;++i){const auto& s8=project008.build(cam,shadow,req.width,req.height,m8);if(!m8.reused||m8.rays||s8.projectedKey!=plan8.projectedKey)return 43;}
+    project008.build(m3d::v16::makeCamera(poseTest,req.width,req.height),shadow,req.width,req.height,m8);
+    qInfo()<<"008 moved lock retained/lost"<<m8.lockedKept<<m8.lockedLost<<"index visits"<<m8.indexVisits;
+    const auto& back8=project008.build(cam,shadow,req.width,req.height,m8);if(m8.rays||m8.submittedTriangles>e::projected::triangleBudget||back8.projectedRanges.empty())return 44;
+    std::vector<uint32_t> image8;if(!optical(plan8,image8)||image8.size()!=A.pixels.size())return 45;
+    if(app.arguments().size()==3){QDir out(app.arguments().at(2));QDir().mkpath(out.absolutePath());QImage(reinterpret_cast<const uchar*>(image8.data()),req.width,req.height,req.width*4,QImage::Format_RGB32).save(out.filePath("Object008.png"));}
+    qInfo()<<"008 zero rays, adaptive projection, static cache and movement budget smoke passed";
     auto empty=plan;empty.projectedKey=0;empty.projectedRanges.clear();empty.projectedVertices.clear();empty.resident.blocks.clear();std::fill(empty.data.begin()+4,empty.data.end(),0.f);
     std::vector<uint32_t> projectedOff;
     if(!optical(empty,projectedOff))return 27;

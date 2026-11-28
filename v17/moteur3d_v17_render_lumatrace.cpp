@@ -33,7 +33,7 @@ struct ExplorationSession {
     std::weak_ptr<m3d::v16::Runtime> runtime;
     std::weak_ptr<const m3d::v16::SceneDatabase> database;
     uint64_t revision=0;
-    bool gpuResident=true;
+    bool gpuResident=true,adaptive=false;
     std::unique_ptr<e::Prepared> prepared;
     std::vector<uint32_t> objectReceivers;
     std::unique_ptr<e::projected::Session> projected;
@@ -54,19 +54,21 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     opt.rayBudget=4096;
     const char* opt007=std::getenv("CSE_WARP_ESCARGOT_RESIDENT_007");
     const bool gpuResident=!(opt007&&std::strcmp(opt007,"0")==0);
-    if(session.gpuResident!=gpuResident||session.runtime.lock()!=request.scene||
+    const char* opt008=std::getenv("CSE_WARP_ESCARGOT_ADAPTIVE_008");
+    const bool adaptive=gpuResident&&!(opt008&&std::strcmp(opt008,"0")==0);
+    if(session.adaptive!=adaptive||session.gpuResident!=gpuResident||session.runtime.lock()!=request.scene||
        session.database.lock()!=request.sceneDatabase||session.revision!=scene.gpuCacheRevision){
         session.prepared.reset();session.projected.reset();
         session.runtime=request.scene;
         session.database=request.sceneDatabase;
         session.revision=scene.gpuCacheRevision;
-        session.gpuResident=gpuResident;session.objectReceivers.clear();
+        session.gpuResident=gpuResident;session.adaptive=adaptive;session.objectReceivers.clear();
     }
     const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
     QString objectFailure;
     const char* legacy=std::getenv("CSE_WARP_ESCARGOT_LEGACY_F16");
     if(!(objectEnv&&std::strcmp(objectEnv,"1")==0)&&!(legacy&&std::strcmp(legacy,"1")==0)){
-        if(!session.projected)session.projected=std::make_unique<e::projected::Session>(rt,*request.sceneDatabase,gpuResident);
+        if(!session.projected)session.projected=std::make_unique<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive);
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;
         const auto& plan=session.projected->build(camera,shadow,request.width,request.height,m);
@@ -76,7 +78,7 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         if(!result.ok)return result; // Never silently switch to per-pixel BVH4.
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
         result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        result.renderer=(gpuResident?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 007 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 006 Resident — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"))
+        result.renderer=(adaptive?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 008 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):gpuResident?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 007 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 006 Resident — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"))
             .arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"))
             .arg(m.rays).arg(m.triangles).arg(m.omitted).arg(m.deferred+m.curved);
         if(!m.receivers)result.renderer+=QStringLiteral(" — catalogue %1 / patches %2 / visible %3").arg(m.catalogue).arg(m.patches).arg(m.visible);

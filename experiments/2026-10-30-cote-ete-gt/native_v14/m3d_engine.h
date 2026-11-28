@@ -182,7 +182,7 @@ struct EscargotResidentBlock {uint32_t first=0,count=0;}; // original scene tria
 inline uint32_t escargotResidentWidth(uint32_t n) noexcept {
     return n<=1?1u:n<=2?2u:n<=4?4u:n<=8?8u:n<=16?16u:32u;
 }
-struct EscargotProjectedRange {uint32_t receiver=0,first=0,opaque=0,transparent=0;int x=0,y=0,w=0,h=0;uint32_t blockFirst=0,blockOpaque=0,blockTransparent=0;};
+struct EscargotProjectedRange {uint32_t receiver=0,first=0,opaque=0,transparent=0;int x=0,y=0,w=0,h=0;uint32_t blockFirst=0,blockOpaque=0,blockTransparent=0;uint32_t resolutionPercent=75;};
 struct EscargotResidentLayout {bool enabled=false;std::vector<EscargotResidentBlock> blocks;};
 struct EscargotPacketBuild {bool rasterProjected=false;uint64_t projectedKey=0;std::vector<float> projectedVertices;std::vector<EscargotProjectedRange> projectedRanges;EscargotResidentLayout resident;std::vector<float> data;uint32_t prefixRecords=0,jobBase=0,jobCount=0,maxRecords=0;bool capturePacket=false;bool rasterDirect=false;std::vector<uint32_t> rasterReceivers;};
 struct EscargotBuildTiming {double prepareMs=0,submitMs=0,gpuMs=0,statusMs=0;uint32_t records=0,tiles=0;bool gpuTimingValid=false;std::vector<float> diagnosticPacket;};

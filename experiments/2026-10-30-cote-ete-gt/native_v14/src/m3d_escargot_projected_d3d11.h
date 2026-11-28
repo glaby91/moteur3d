@@ -124,7 +124,7 @@ class ProjectedOptics {
         if(objects+2>plan.data.size()/4||2*objects+2>plan.data.size()/4){error=L"Object007 invalid receiver table";return false;}
         for(const auto& r:plan.projectedRanges){
             if(!r.receiver||r.receiver>objects||r.blockFirst!=next||uint64_t(r.blockFirst)+r.blockOpaque+r.blockTransparent>blocks.size()||
-               r.x<0||r.y<0||r.w<=0||r.h<=0||int64_t(r.x)+r.w>w||int64_t(r.y)+r.h>h){error=L"Object007 invalid draw range";return false;}
+               (r.resolutionPercent!=25&&r.resolutionPercent!=35&&r.resolutionPercent!=50&&r.resolutionPercent!=75)||r.x<0||r.y<0||r.w<=0||r.h<=0||int64_t(r.x)+r.w>w||int64_t(r.y)+r.h>h){error=L"Object007 invalid draw range";return false;}
             uint64_t solid=0,alpha=0;uint32_t priorWidth=0;
             for(uint32_t k=0;k<r.blockOpaque+r.blockTransparent;++k){
                 const auto& b=blocks[r.blockFirst+k];const bool isAlpha=k>=r.blockOpaque;
@@ -145,7 +145,7 @@ class ProjectedOptics {
         float day=0;V sun{};escargotLightingSnapshot(day,sun);
         const std::array<float,12> shadowKey={sh.base.x,sh.base.y,sh.base.z,sh.right.x,sh.right.y,sh.right.z,sh.up.x,sh.up.y,sh.up.z,sh.span,sh.dist,float(sh.size)};
         const std::array<float,4> lightKey={day,sun.x,sun.y,sun.z};
-        profile.layerPixels=uint64_t(tw)*th*plan.projectedRanges.size();
+        profile.layerPixels=0;for(const auto& r:plan.projectedRanges)profile.layerPixels+=uint64_t(std::max(1,w*int(r.resolutionPercent)/100))*std::max(1,h*int(r.resolutionPercent)/100);
         profile.allocationMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         if(plan.projectedKey&&renderedKey_==plan.projectedKey&&residentShadowRevision_==shadowRevision&&residentShadowKey_==shadowKey&&residentLightKey_==lightKey&&std::equal(renderedClear_.begin(),renderedClear_.end(),clear)){profile.cacheHit=true;return true;}
         renderedKey_=0;start=Clock::now();
@@ -161,9 +161,11 @@ class ProjectedOptics {
         auto finish=[&](){ID3D11ShaderResourceView* nulls[2]{};c->VSSetShaderResources(14,2,nulls);c->VSSetShaderResources(1,1,nulls);c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,0xffffffffu);};
         for(UINT i=0;i<plan.projectedRanges.size();++i){
             const auto& r=plan.projectedRanges[i];ID3D11RenderTargetView* target=rtv_[i].Get();
+            const int vw=std::max(1,w*int(r.resolutionPercent)/100),vh=std::max(1,h*int(r.resolutionPercent)/100);
+            vp.Width=float(vw);vp.Height=float(vh);c->RSSetViewports(1,&vp);
             c->OMSetRenderTargets(1,&target,dsv_.Get());c->ClearRenderTargetView(target,clear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);
-            const LONG x0=std::max(0,int(int64_t(r.x)*tw/w)-1),y0=std::max(0,int(int64_t(r.y)*th/h)-1);
-            const LONG x1=std::min(tw,int((int64_t(r.x+r.w)*tw+w-1)/w)+1),y1=std::min(th,int((int64_t(r.y+r.h)*th+h-1)/h)+1);
+            const LONG x0=std::max(0,int(int64_t(r.x)*vw/w)-1),y0=std::max(0,int(int64_t(r.y)*vh/h)-1);
+            const LONG x1=std::min(vw,int((int64_t(r.x+r.w)*vw+w-1)/w)+1),y1=std::min(vh,int((int64_t(r.y+r.h)*vh+h-1)/h)+1);
             D3D11_RECT rect{x0,y0,x1,y1};c->RSSetScissorRects(1,&rect);profile.scissorPixels+=uint64_t(x1-x0)*(y1-y0);
             const size_t at=4*(size_t(r.receiver)+1);OpticalCB cb{};
             for(int j=0;j<3;++j)cb.plane[j]=plan.data[at+1+j];

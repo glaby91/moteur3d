@@ -49,7 +49,7 @@ inline std::vector<Candidate> staticCandidates(const v16::Runtime& rt,const v16:
             lo={std::min(lo.x,t.mn.x),std::min(lo.y,t.mn.y),std::min(lo.z,t.mn.z)};
             hi={std::max(hi.x,t.mx.x),std::max(hi.y,t.mx.y),std::max(hi.z,t.mx.z)};
         }
-        out.push_back({uint32_t(i)+1,mid,{},lo,hi,.25+.75*(1-rough),0});
+        out.push_back({uint32_t(i)+1,mid,{},lo,hi,.25+.75*(1-rough),0,authored.contains("roughness")?rough:0.f});
     }return out;
 }
 inline std::vector<Candidate> projectCandidates(const std::vector<Candidate>& catalogue,const Camera& cam,int w,int h){

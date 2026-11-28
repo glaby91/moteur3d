@@ -337,11 +337,12 @@ inline constexpr char kShaderAfterEscargot[] = R"(bool sampleEscargot(VSOut i,ou
         if(i.receiverId==0u||i.receiverId>uint(escPacket[0].x))return false;
         float4 receiver=escPacket[i.receiverId+1u];uint slice=uint(receiver.x);
         if(!slice)return false;
-        float offset=escPacket[uint(escPacket[0].x)+1u+i.receiverId].x;
+        float4 opticalMeta=escPacket[uint(escPacket[0].x)+1u+i.receiverId];float offset=opticalMeta.x;
         if(abs(dot(i.world,receiver.yzw)-offset)>.003)return false;
         uint ow,oh,ol;escProjected.GetDimensions(ow,oh,ol);
         float2 uv=i.p.xy*reflectionControls.yz;
-        if(abs(float(ow)*reflectionControls.y-1)<.00001&&abs(float(oh)*reflectionControls.z-1)<.00001)
+        float2 scale=opticalMeta.yz;if(all(scale>0)){float2 texel=.5/float2(ow,oh);uv=clamp(uv*scale,texel,max(texel,scale-texel));}
+        if(all(scale<=0)&&abs(float(ow)*reflectionControls.y-1)<.00001&&abs(float(oh)*reflectionControls.z-1)<.00001)
             reflected=escProjected.Load(int4(int2(i.p.xy),int(slice-1u),0)).rgb;
         else reflected=escProjected.SampleLevel(probeSampler,float3(saturate(uv),slice-1u),0).rgb;
         float f0=max(saturate(materialOpacity[i.mat].z),saturate(materialSpecular[i.mat].w)*.85);
