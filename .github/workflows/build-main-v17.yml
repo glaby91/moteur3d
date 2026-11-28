@@ -144,6 +144,22 @@ jobs:
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report).Path
           if ($LASTEXITCODE) { throw "Authored emission WARP A/B failed" }
+      - name: LumaTrace 2 enabled real scene WARP smoke
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          M3D_V17_LUMATRACE2: '1'
+          M3D_V17_LUMATRACE2_AREA_POLICY: '1'
+          M3D_V17_LUMA_ADAPTIVE: '1'
+        run: |
+          New-Item -ItemType Directory -Force zreflect-report/lt2 | Out-Null
+          $root = Join-Path $env:RUNNER_TEMP "emission-scene"
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_dx11_emission_warp_ab.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report/lt2).Path
+          if ($LASTEXITCODE) { throw "LT2 enabled WARP smoke failed" }
       - name: Z Atmosphere 002 — controles grain additif et deplacement sur scene reelle WARP
         shell: pwsh
         timeout-minutes: 15

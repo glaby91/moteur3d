@@ -64,8 +64,13 @@ bool lt2Barycentric(uint id,float3 world,out float3 bary){
  return true;
 }
 float3 lt2Interpolate(float3 bary,float3 center,float3 v0,float3 v1,float3 v2){
- float m=min(bary.x,min(bary.y,bary.z));
- return center*(3*m)+v0*(bary.x-m)+v1*(bary.y-m)+v2*(bary.z-m);
+ // Continuous cubic interior correction: exact center, exact linear edges,
+ // reproduces affine lighting, with no artificial radial subtriangle seams.
+ float3 linear=v0*bary.x+v1*bary.y+v2*bary.z;
+ float3 mean=(v0+v1+v2)*(1.0/3.0);
+ float bubble=saturate(27.0*bary.x*bary.y*bary.z);
+ float3 lo=min(center,min(v0,min(v1,v2))),hi=max(center,max(v0,max(v1,v2)));
+ return clamp(linear+bubble*(center-mean),lo,hi);
 }
 float3 lt2Diffuse(uint id,float3 world,float3 center){
  [branch]if(padding.y<.5)return center;

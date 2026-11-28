@@ -70,7 +70,7 @@ function runSimulation(){
  settledCounts.newEpoch=drain(0,12,noZero);
  assert(step(0,12,noZero)===0,"warm new epoch");
  // Pass 4: interpolation, exact endpoint/centroid constraints and canonical indexed fetch.
- const interp=(w,c,v)=>{const m=Math.min(...w);return 3*m*c+w.reduce((s,x,i)=>s+(x-m)*v[i],0);};
+ const interp=(w,c,v)=>{const linear=w.reduce((s,x,i)=>s+x*v[i],0),mean=(v[0]+v[1]+v[2])/3,bubble=Math.max(0,Math.min(1,27*w[0]*w[1]*w[2]));return Math.max(Math.min(c,...v),Math.min(Math.max(c,...v),linear+bubble*(c-mean)));};
  let interpolationCases=0,edgeError=0,maxError=0;
  for(let i=0;i<100000;i++){
   const a=[rnd(),rnd(),rnd()],sum=a.reduce((x,y)=>x+y),w=a.map(x=>x/sum),c=rnd()*20,v=[rnd()*20,rnd()*20,rnd()*20],y=interp(w,c,v);
@@ -81,6 +81,17 @@ function runSimulation(){
   interpolationCases++;
  }
  assert(maxError<1e-10&&edgeError<1e-10,"interpolation parity");
+ // LT2.002: affine exactness and derivative continuity on the former internal
+ // region boundaries, away from intentional range clamps.
+ let affineError=0,slopeJump=0;
+ for(let i=0;i<10000;i++){
+  const a=[rnd(),rnd(),rnd()],sum=a.reduce((x,y)=>x+y),w=a.map(x=>x/sum),v=[rnd()*20,rnd()*20,rnd()*20],mean=(v[0]+v[1]+v[2])/3;
+  affineError=Math.max(affineError,Math.abs(interp(w,mean,v)-w.reduce((s,x,k)=>s+x*v[k],0)));
+  const t=.10+.18*rnd(),e=1e-5,c=1.7,vals=[1,2,3],f=d=>interp([t+d,t-d,1-2*t],c,vals);
+  slopeJump=Math.max(slopeJump,Math.abs((f(e)-f(0))/e-(f(0)-f(-e))/e));
+ }
+ assert(affineError<1e-10&&slopeJump<.001,"LT2 affine / slope regression");
+ console.log("LT2.002 affine error",affineError,"former seam slope jump",slopeJump);
  // Pass 5: scene-population benchmark. Real bin counts, synthetic common depth, no geometry projection or GPU.
  const N=1311337,bin=[1013460,214522,76629,6726],automatic=bin[1]+bin[2],forced=bin[3],candidates=automatic+forced,maxSamples=candidates*3;
  const oldExtra=387958,dayOne=398.96155,dayMix=469.2023,nightOne=7840.93595,nightMix=8516.2916;
