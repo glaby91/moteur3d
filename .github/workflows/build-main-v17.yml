@@ -2,7 +2,7 @@ name: CSE WARP V17 — Main Windows x64
 run-name: CSE WARP V17.031 — master (GitHub build ${{ github.run_number }})
 on:
   push:
-    branches: [master]
+    branches: [master, 'fix/v17-scene-optional-desktop']
     paths:
       - 'v17/**'
       - 'v16/**'
@@ -70,7 +70,7 @@ jobs:
       - name: Configure diagnostic and application targets
         shell: pwsh
         run: |
-          cmake -S v17 -B build-zreflect -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$env:ZREFLECT_ROOT/benchmark-civic" -DM3D_REQUIRE_VULKAN=ON -DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER -DV17_GIT_SHA=$env:GITHUB_SHA
+          cmake -S v17 -B build-zreflect -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$env:ZREFLECT_ROOT/benchmark-civic" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER -DV17_GIT_SHA=$env:GITHUB_SHA
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Compile and test native diagnostic
         shell: pwsh
