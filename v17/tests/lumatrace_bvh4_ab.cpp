@@ -120,6 +120,18 @@ StructuredBuffer<uint> SelectedTriangles : register(t3);
  }
  CornerRadiance[outId]=float4(va,1);CornerRadiance[outId+1]=float4(vb,1);CornerRadiance[outId+2]=float4(vc,1);
 }
+// Each packed entry identifies one additional vertex evaluation; source ID remains the BVH compact triangle ID.
+[numthreads(64,1,1)] void CSShadeMixed1234(uint3 tid:SV_DispatchThreadID){
+ uint slot=tid.x;if(slot>=GeometryLayout.w)return;
+ uint token=SelectedTriangles[slot];uint id=token>>2u,corner=token&3u;
+ if(id>=Counts.x||corner>=3u)return;
+ if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
+  if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){
+   CornerRadiance[slot]=float4(0,0,0,1);return;}}
+ Vertex a=loadVertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked);float3 sum=0;
+ [loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,a.p,n,Lights[i],Colors[i]);
+ CornerRadiance[slot]=float4(sum,1);
+}
 )HLSL";
 ComPtr<ID3D11Query> query(ID3D11Device* d,D3D11_QUERY type){
  D3D11_QUERY_DESC desc{};desc.Query=type;ComPtr<ID3D11Query> q;check(d->CreateQuery(&desc,&q),"query");return q;
@@ -162,6 +174,29 @@ int execute(const QString& scenePath,const QString& outPath,bool hardware){
  for(uint32_t i=0;i<n;++i)if(std::isfinite(area[i])&&area[i]>=.1f)selected.push_back(i);
  const double selectionMs=ms(classifyStart);
  require(!selected.empty()&&selected.size()<=n,"selected triangles");
+ // Mixed 1/2/3/4 policy: area thresholds are an experimental substitute for scene-authored selection.
+ // At each level the centroid is mandatory. Corners are ordered by geometric spread, not camera.
+ auto mixedStart=Clock::now();
+ std::array<uint32_t,4> levelCounts{};
+ std::vector<uint32_t> sampleList;sampleList.reserve(n/2);
+ for(uint32_t id=0;id<n;++id){
+  const float a=area[id];const int level=!std::isfinite(a)||a<.01f?1:a<.1f?2:a<1.f?3:4;
+  ++levelCounts[size_t(level-1)];if(level==1)continue;
+  const Vertex* v=&verts[size_t(id)*3];
+  auto distance2=[&](int i,int j){double q=0;for(int k=0;k<3;++k){double t=double(v[i].p[k])-v[j].p[k];q+=t*t;}return q;};
+  auto centerDistance2=[&](int i){double q=0;for(int k=0;k<3;++k){double t=2.*v[i].p[k]-v[(i+1)%3].p[k]-v[(i+2)%3].p[k];q+=t*t;}return q;};
+  auto lexLess=[&](int i,int j){for(int k=0;k<3;++k){if(v[i].p[k]<v[j].p[k])return true;if(v[i].p[k]>v[j].p[k])return false;}return i<j;};
+  auto better=[&](double a,int i,double b,int j){return a>b||(a==b&&lexLess(i,j));};
+  int first=0;for(int i=1;i<3;++i)if(better(centerDistance2(i),i,centerDistance2(first),first))first=i;
+  int second=(first+1)%3,third=(first+2)%3;
+  if(better(distance2(first,third),third,distance2(first,second),second))std::swap(second,third);
+  const int cornersInOrder[]={first,second,third};
+  for(int k=0;k<level-1;++k)sampleList.push_back((id<<2u)|uint32_t(cornersInOrder[k]));
+ }
+ const double mixedSelectionMs=ms(mixedStart);
+ require(!sampleList.empty()&&sampleList.size()<=65535u*64u,"mixed sample dispatch range");
+ require(uint64_t(levelCounts[0])+levelCounts[1]+levelCounts[2]+levelCounts[3]==n,"mixed level count");
+ require(sampleList.size()==uint64_t(levelCounts[1])+2ull*levelCounts[2]+3ull*levelCounts[3],"mixed sample count");
  const auto bounds=lumatrace_adaptive::prepare(scene,cpu);
  ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL level{};
  check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&level,&c),"D3D11CreateDevice");
@@ -172,25 +207,30 @@ int execute(const QString& scenePath,const QString& outPath,bool hardware){
  auto radiance=structured(d.Get(),n,16,nullptr,true);auto corners=structured(d.Get(),size_t(n)*3,16,nullptr,true);
  auto ids=structured(d.Get(),selected.size(),4,selected.data(),false);
  auto mixedCorners=structured(d.Get(),selected.size()*3,16,nullptr,true);
+ auto sampleIds=structured(d.Get(),sampleList.size(),4,sampleList.data(),false);
+ auto mixed1234Corners=structured(d.Get(),sampleList.size(),16,nullptr,true);
  std::string original=lumatrace_detail::kComputeShader;
- auto one=compile(d.Get(),original,"CSShadeTriangles"),four=compile(d.Get(),original+fourShader,"CSShadeFour"),mixed=compile(d.Get(),original+fourShader,"CSShadeSelectedCorners");
+ auto one=compile(d.Get(),original,"CSShadeTriangles"),four=compile(d.Get(),original+fourShader,"CSShadeFour"),mixed=compile(d.Get(),original+fourShader,"CSShadeSelectedCorners"),mixed1234=compile(d.Get(),original+fourShader,"CSShadeMixed1234");
  D3D11_BUFFER_DESC cbDesc{};cbDesc.ByteWidth=sizeof(Params);cbDesc.Usage=D3D11_USAGE_DEFAULT;cbDesc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
  ComPtr<ID3D11Buffer> cb;check(d->CreateBuffer(&cbDesc,nullptr,&cb),"constants");
  QDir out(outPath);require(QDir().mkpath(out.absolutePath()),"output directory");
  QFile f(out.filePath("results.jsonl"));require(f.open(QIODevice::WriteOnly|QIODevice::Truncate),"report");
  auto emitRecord=[&](const QJsonObject& o){auto s=QJsonDocument(o).toJson(QJsonDocument::Compact);f.write(s);f.write("\n");f.flush();qInfo().noquote()<<s;};
  emitRecord({{"type","metadata"},{"scene",load.scene.revision},{"adapter",QString::fromWCharArray(ad.Description)},{"hardware_requested",hardware},{"opaque_triangles",double(n)},{"bvh_nodes",double(bvh.nodes.size())},{"bvh_bytes",double(bvh.nodes.size()*sizeof(LumaTraceBvh4Node))},{"one_bytes",double(n)*16},{"four_bytes",double(n)*64},{"selected_triangles",double(selected.size())},{"threshold_m2",.1},{"selection_ms",selectionMs},{"mixed_radiance_bytes",double(n)*16+double(selected.size())*48},{"mixed_index_bytes",double(selected.size())*4},{"porsche_ids",carIds},{"porsche_triangles",double(std::count(porsche.begin(),porsche.end(),uint8_t(1)))},{"scope","local diffuse only; no raster, GI or reflections; nonindexed 36-byte input"}});
+ emitRecord({{"type","mixed1234_metadata"},{"level1",double(levelCounts[0])},{"level2",double(levelCounts[1])},{"level3",double(levelCounts[2])},{"level4",double(levelCounts[3])},{"extra_samples",double(sampleList.size())},{"total_samples",double(n)+double(sampleList.size())},{"selection_ms",mixedSelectionMs},{"radiance_bytes",(double(n)+double(sampleList.size()))*16},{"index_bytes",double(sampleList.size())*4},{"corner_rule","farthest centroid then farthest selected vertex; lexical tie break"}});
  for(float hour:{12.f,0.f}){
   updateLighting(hour);Params p{};p.counts[0]=n;p.counts[1]=uint32_t(cpu.primitiveOrder.size());p.counts[2]=uint32_t(bvh.nodes.size());
   auto linear=[](float v){v=clampf(v/255.f,0.f,1.f);return v<=.04045f?v/12.92f:std::pow((v+.055f)/1.055f,2.4f);};
   surface_continuity::forEachLumaLight(scene,[&](const Light& l,float scale){if(p.counts[3]>=64)return;auto i=p.counts[3]++;p.lights[i][0]=l.p.x;p.lights[i][1]=l.p.y;p.lights[i][2]=l.p.z;p.lights[i][3]=l.radius;p.colors[i][0]=linear(l.color.x);p.colors[i][1]=linear(l.color.y);p.colors[i][2]=linear(l.color.z);p.colors[i][3]=l.intensity*scale;});
   lumatrace_adaptive::Mask mask{};uint32_t zero=0;if(!bounds.empty()){zero=lumatrace_adaptive::classify(bounds,n,p.lights,p.colors,p.counts[3],mask);p.geometryLayout[1]=1;std::memcpy(p.adaptiveZero,mask.data(),sizeof(p.adaptiveZero));}
-  p.geometryLayout[2]=uint32_t(selected.size());
+  p.geometryLayout[2]=uint32_t(selected.size());p.geometryLayout[3]=uint32_t(sampleList.size());
   c->UpdateSubresource(cb.Get(),0,nullptr,&p,0,0);
   emitRecord({{"type","lighting"},{"hour",double(hour)},{"lights",int(p.counts[3])},{"adaptive",p.geometryLayout[1]!=0},{"zero_triangles",double(zero)}});
   uint32_t selectedActive=0;for(uint32_t id:selected){uint32_t g=id>>8;if(!p.geometryLayout[1]||(mask[g>>5]&(1u<<(g&31)))==0)++selectedActive;}
   emitRecord({{"type","selection"},{"hour",double(hour)},{"selected_active_triangles",double(selectedActive)},{"active_triangles",double(n-zero)}});
-  // Mode 2 executes the exact production center pass then a compact extra-corner pass.
+  uint32_t activeSamples=0;for(uint32_t token:sampleList){uint32_t g=(token>>2u)>>8;if(!p.geometryLayout[1]||(mask[g>>5]&(1u<<(g&31)))==0)++activeSamples;}
+  emitRecord({{"type","mixed1234_selection"},{"hour",double(hour)},{"active_extra_samples",double(activeSamples)}});
+  // Mode 2: old mixed 1/4. Mode 3: new mixed 1/2/3/4. Mode 4: full reference only.
   auto run=[&](int mode,int repetition){
    bool useFour=mode==4;
    auto dis=query(d.Get(),D3D11_QUERY_TIMESTAMP_DISJOINT),begin=query(d.Get(),D3D11_QUERY_TIMESTAMP),end=query(d.Get(),D3D11_QUERY_TIMESTAMP);
@@ -206,17 +246,25 @@ int execute(const QString& scenePath,const QString& outPath,bool hardware){
     c->CSSetShader(mixed.Get(),nullptr,0);
     c->Dispatch((uint32_t(selected.size())+63)/64,1,1);
    }
+   if(mode==3){
+    ID3D11UnorderedAccessView* more[]={nullptr,nullptr,nullptr,mixed1234Corners.uav.Get()};
+    ID3D11ShaderResourceView* selectedSrv=sampleIds.srv.Get();
+    c->CSSetUnorderedAccessViews(0,4,more,nullptr);
+    c->CSSetShaderResources(3,1,&selectedSrv);
+    c->CSSetShader(mixed1234.Get(),nullptr,0);
+    c->Dispatch((uint32_t(sampleList.size())+63)/64,1,1);
+   }
    c->End(end.Get());c->End(dis.Get());c->Flush();
    auto dj=result<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(c.Get(),dis.Get());auto t0=result<UINT64>(c.Get(),begin.Get()),t1=result<UINT64>(c.Get(),end.Get());
    double elapsed=ms(wall);bool valid=!dj.Disjoint&&dj.Frequency&&t1>t0;
    ID3D11UnorderedAccessView* nullU[4]{};ID3D11ShaderResourceView* nullS[4]{};c->CSSetUnorderedAccessViews(0,4,nullU,nullptr);c->CSSetShaderResources(0,4,nullS);c->CSSetShader(nullptr,nullptr,0);
-   emitRecord({{"type","dispatch"},{"hour",double(hour)},{"points",mode==2?0:mode},{"mode",mode==2?"mixed":mode==4?"four":"one"},{"repeat",repetition},{"warmup",repetition<0},{"wall_ms",elapsed},{"timestamp_valid",valid},{"gpu_ms",valid?double(t1-t0)*1000./double(dj.Frequency):0.}});
+   emitRecord({{"type","dispatch"},{"hour",double(hour)},{"points",mode==2||mode==3?0:mode},{"mode",mode==3?"mixed1234":mode==2?"mixed14":mode==4?"four_reference":"one"},{"repeat",repetition},{"warmup",repetition<0},{"wall_ms",elapsed},{"timestamp_valid",valid},{"gpu_ms",valid?double(t1-t0)*1000./double(dj.Frequency):0.}});
   };
-  run(1,-1);run(4,-1);run(2,-1);
-  const int modes[]={1,4,2};
+  run(1,-1);run(2,-1);run(3,-1);
+  const int modes[]={1,2,3};
   for(int rep=0;rep<3;++rep)for(int j=0;j<3;++j)run(modes[(rep+j)%3],rep);
   run(1,3);auto center1=read(d.Get(),c.Get(),radiance.b.Get());
-  run(4,3);auto center4=read(d.Get(),c.Get(),radiance.b.Get());auto extra=read(d.Get(),c.Get(),corners.b.Get());
+  run(4,-2);auto center4=read(d.Get(),c.Get(),radiance.b.Get());auto extra=read(d.Get(),c.Get(),corners.b.Get());
   run(2,3);auto centerMixed=read(d.Get(),c.Get(),radiance.b.Get());auto selectedExtra=read(d.Get(),c.Get(),mixedCorners.b.Get());
   double mixedCenterError=0,mixedCornerError=0;
   for(size_t i=0;i<n;++i)for(int j=0;j<4;++j){
@@ -229,6 +277,18 @@ int execute(const QString& scenePath,const QString& outPath,bool hardware){
   }
   emitRecord({{"type","mixed_parity"},{"hour",double(hour)},{"center_max_rgb_error",mixedCenterError},{"selected_corner_max_rgb_error",mixedCornerError}});
   require(mixedCenterError<1e-4&&mixedCornerError<1e-4,"mixed parity failure");
+  run(3,3);auto center1234=read(d.Get(),c.Get(),radiance.b.Get());auto samples1234=read(d.Get(),c.Get(),mixed1234Corners.b.Get());
+  double center1234Error=0,corner1234Error=0;
+  for(size_t i=0;i<n;++i)for(int j=0;j<4;++j){
+   require(std::isfinite(center1234[i][j]),"nonfinite mixed1234 center");
+   center1234Error=std::max(center1234Error,std::abs(double(center1234[i][j])-center1[i][j]));
+  }
+  for(size_t i=0;i<sampleList.size();++i){uint32_t token=sampleList[i],id=token>>2u,k=token&3u;
+   for(int j=0;j<4;++j){double v=samples1234[i][j];require(std::isfinite(v),"nonfinite mixed1234 sample");
+    corner1234Error=std::max(corner1234Error,std::abs(v-extra[size_t(id)*3+k][j]));}
+  }
+  emitRecord({{"type","mixed1234_parity"},{"hour",double(hour)},{"center_max_rgb_error",center1234Error},{"selected_corner_max_rgb_error",corner1234Error}});
+  require(center1234Error<1e-4&&corner1234Error<1e-4,"mixed1234 parity failure");
   double parity=0;Group groups[4],car;
   for(size_t i=0;i<n;++i){double delta=0,energy=0;
    for(int j=0;j<3;++j){require(std::isfinite(center1[i][j])&&std::isfinite(center4[i][j]),"nonfinite center");
