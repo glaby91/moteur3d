@@ -64,7 +64,7 @@ public:
     bool pending=false;
     uint32_t cursor=0;
     V lastEye{};
-    bool eyeKnown=false;
+    bool eyeKnown=false,hasAuto=false,hasValid=false;
     uint64_t generation=0;
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy){
         *this=Plan{};
@@ -83,7 +83,7 @@ public:
             for(unsigned k=0;k<count;++k)c.stored|=uint8_t(1u<<c.order[k]);
             if(slots+count>uint64_t(offsetMask)+1u)return false;
             c.offset=uint32_t(slots);slots+=count;map[id]=uint32_t(candidates.size()+1);
-            states.push_back({descriptor(c.offset,c.stored,0),0});candidates.push_back(c);
+            states.push_back({descriptor(c.offset,c.stored,0),0});candidates.push_back(c);hasAuto=hasAuto||authored==0;
         }
         if(candidates.empty()){map.clear();return true;}
         valid.assign(size_t(slots),0);work.reserve(budget);stateDirty=true;pending=true;return true;
@@ -92,16 +92,21 @@ public:
         workLimit=std::clamp(workLimit,64u,budget);
         work.clear();
         const bool changed=generation!=lightGeneration;
-        const bool moved=!eyeKnown||eye.x!=lastEye.x||eye.y!=lastEye.y||eye.z!=lastEye.z;
-        if(changed){std::fill(valid.begin(),valid.end(),uint8_t(0));for(auto& c:candidates)c.fade.fill(0);generation=lightGeneration;cursor=0;}
+        const bool moved=hasAuto&&(!eyeKnown||eye.x!=lastEye.x||eye.y!=lastEye.y||eye.z!=lastEye.z);
+        // The current center cache may change every frame during light animation.
+        // Withhold stale samples, and only start new extra work after one stable frame.
+        // The first epoch can compute immediately. Forced modes remain the target.
+        const bool deferEpoch=changed&&generation!=0;
+        if(changed){if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(auto& c:candidates)c.fade.fill(0);}hasValid=false;generation=lightGeneration;cursor=0;}
         if(!changed&&!moved&&!pending)return;
         if(candidates.empty()){pending=false;return;}
         if(moved)for(auto& c:candidates)if(c.authored==0)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
-        eyeKnown=true;lastEye=eye;pending=false;
+        eyeKnown=true;lastEye=eye;pending=deferEpoch;
         uint32_t nextCursor=cursor;bool deferred=false;
         // Round-robin budget; camera moves never reset the radiance cache.
-        for(size_t j=0;j<candidates.size();++j){
-            const uint32_t ci=uint32_t((size_t(cursor)+j)%candidates.size());auto& c=candidates[ci];
+        uint32_t ci=cursor;
+        for(size_t j=0;j<candidates.size();++j,ci=(ci+1u==candidates.size()?0u:ci+1u)){
+            auto& c=candidates[ci];
             uint32_t active=0,weights=0;
             const uint32_t group=c.id>>8u;
             if(zeroMask&&(zeroMask[group>>5u]&(1u<<(group&31u)))){
@@ -114,8 +119,8 @@ public:
             for(unsigned k=0;k<count;++k){
                 const uint32_t corner=c.order[k],bit=1u<<corner;
                 const uint32_t slot=c.offset+pop(c.stored&(bit-1u));
-                if(k<target&&!valid[slot]){
-                    if(work.size()<workLimit){work.push_back({(c.id<<2u)|corner,slot});valid[slot]=1;}
+                if(k<target&&!valid[slot]&&!deferEpoch){
+                    if(work.size()<workLimit){work.push_back({(c.id<<2u)|corner,slot});valid[slot]=1;hasValid=true;}
                     else {pending=true;if(!deferred){nextCursor=ci;deferred=true;}}
                 }
                 auto& fade=c.fade[corner];
