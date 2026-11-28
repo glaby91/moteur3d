@@ -11,6 +11,7 @@ namespace m3d::lumatrace2 {
 inline bool checkTraversalCapacity(const LumaTraceBvh4& bvh,const LumaTraceCpuScene& cpu){
     constexpr size_t capacity=60;
     if(bvh.nodes.empty()||bvh.primitiveCount!=cpu.primitiveOrder.size())return false;
+    for(uint32_t id:cpu.primitiveOrder)if(id!=0xffffffffu&&id>=cpu.triangleCount)return false;
     std::array<uint32_t,capacity> stack{};
     std::vector<uint8_t> seen(bvh.nodes.size(),0);
     size_t top=1,visited=0;

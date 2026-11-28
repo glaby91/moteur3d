@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace m3d::lumatrace2 {
+static_assert(maxTriangles<=lumatrace_adaptive::maxGroups*lumatrace_adaptive::groupSize);
 class Plan {
 public:
     std::vector<uint32_t> map; // immutable triangle -> candidate+1 (zero sentinel)

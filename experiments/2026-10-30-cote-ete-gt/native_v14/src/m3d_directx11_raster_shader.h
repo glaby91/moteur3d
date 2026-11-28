@@ -58,7 +58,9 @@ bool lt2Barycentric(uint id,float3 world,out float3 bary){
  float aa=dot(e0,e0),ab=dot(e0,e1),bb=dot(e1,e1),qa=dot(q,e0),qb=dot(q,e1),den=aa*bb-ab*ab;
  if(!isfinite(den)||den<=1.e-7*aa*bb||den<=0){bary=0;return false;}
  float v=(bb*qa-ab*qb)/den,w=(aa*qb-ab*qa)/den;
- bary=saturate(float3(1-v-w,v,w));bary/=max(1.e-8,bary.x+bary.y+bary.z);
+ float3 raw=float3(1-v-w,v,w);
+ if(!all(isfinite(raw))){bary=0;return false;}
+ bary=saturate(raw);bary/=max(1.e-8,bary.x+bary.y+bary.z);
  return true;
 }
 float3 lt2Interpolate(float3 bary,float3 center,float3 v0,float3 v1,float3 v2){
@@ -71,6 +73,7 @@ float3 lt2Diffuse(uint id,float3 world,float3 center){
  uint2 state=lt2State[candidate-1u];uint desc=state.x,active=desc>>29u;
  [branch]if(active==0u)return center;
  uint offset=desc&0x03ffffffu,stored=(desc>>26u)&7u;
+ if((active&~stored)!=0u)return center;
  float3 bary;if(!lt2Barycentric(id,world,bary))return center;
  float3 values[3]={center,center,center};
  [unroll]for(uint k=0;k<3;++k){uint bit=1u<<k;if((active&bit)!=0u)values[k]=lerp(center,lt2Radiance[offset+lt2Pop(stored&(bit-1u))].rgb,float((state.y>>(k*8u))&255u)*.125);}
