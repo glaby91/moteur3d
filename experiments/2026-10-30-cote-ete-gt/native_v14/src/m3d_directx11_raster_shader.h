@@ -45,6 +45,28 @@ Texture3D<float4> indirectProbes : register(t4);
 Texture3D<float4> indirectProbesNext : register(t5);
 Texture2DArray<float4> preservedAlbedo : register(t6);
 StructuredBuffer<float4> lumaTriangleRadiance : register(t7);
+StructuredBuffer<uint> lt2Map : register(t30);
+StructuredBuffer<float4> lt2Radiance : register(t31);
+ByteAddressBuffer lt2Vertices : register(t32);
+Buffer<uint> lt2Indices : register(t33);
+float3 lt2Position(uint id){uint index=padding.z>.5?lt2Indices[id]:id;uint off=index*36u;return asfloat(lt2Vertices.Load3(off));}
+uint lt2Pop(uint v){return (v&1u)+((v>>1u)&1u)+((v>>2u)&1u);}
+float3 lt2Diffuse(uint id,float3 world,float3 center){
+ [branch]if(padding.y<.5)return center;
+ uint desc=lt2Map[id],active=desc>>29u;
+ [branch]if(active==0u)return center;
+ uint offset=desc&0x03ffffffu,stored=(desc>>26u)&7u;
+ float3 a=lt2Position(id*3u),b=lt2Position(id*3u+1u),c=lt2Position(id*3u+2u);
+ float3 e0=b-a,e1=c-a,q=world-a;
+ float aa=dot(e0,e0),ab=dot(e0,e1),bb=dot(e1,e1),qa=dot(q,e0),qb=dot(q,e1),den=aa*bb-ab*ab;
+ if(!isfinite(den)||den<=1.e-7*aa*bb||den<=0)return center;
+ float v=(bb*qa-ab*qb)/den,w=(aa*qb-ab*qa)/den;
+ float3 bary=saturate(float3(1-v-w,v,w));bary/=max(1.e-8,bary.x+bary.y+bary.z);
+ float3 values[3]={center,center,center};
+ [unroll]for(uint k=0;k<3;++k){uint bit=1u<<k;if((active&bit)!=0u)values[k]=lt2Radiance[offset+lt2Pop(stored&(bit-1u))].rgb;}
+ float m=min(bary.x,min(bary.y,bary.z));
+ return center*(3*m)+values[0]*(bary.x-m)+values[1]*(bary.y-m)+values[2]*(bary.z-m);
+}
 Texture2DArray<float4> escProjected : register(t8);
 Texture2D<float4> zReflection0 : register(t9);
 Texture2D<float4> zReflection1 : register(t10);
@@ -494,7 +516,7 @@ inline constexpr char kShaderPart2[] = R"(
     float3 color = diffuseBase*(ambientEnergy+sunEnergy)
                  + base*materialGlow[i.mat].rgb*materialGlow[i.mat].a;
     [branch] if(peripheralControls.w>.5 && i.primitiveId!=0xffffffffu)
-        color+=diffuseBase*lumaTriangleRadiance[i.primitiveId].rgb;
+        color+=diffuseBase*lt2Diffuse(i.primitiveId,i.world,lumaTriangleRadiance[i.primitiveId].rgb);
     color += materialEmission[i.mat].rgb * max(materialEmission[i.mat].a,0.0);
     // The old warm (28,13,4) constant tinted *every* night material brown.
     // Keep a tiny near-neutral floor instead; actual lamps add local warmth.

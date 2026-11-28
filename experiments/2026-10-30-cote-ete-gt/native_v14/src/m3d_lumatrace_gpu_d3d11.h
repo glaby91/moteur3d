@@ -4,6 +4,7 @@
 
 #include "m3d_lumatrace_cpu.h"
 #include "m3d_lumatrace_adaptive.h"
+#include "m3d_lumatrace2_plan.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -43,6 +44,12 @@ public:
     ID3D11ShaderResourceView* probeSrv() const noexcept { return probeSrv_.Get(); }
     V probeOrigin() const noexcept { return origin_; }
     V probeInvSpan() const noexcept { return {1.f/span_.x,1.f/span_.y,1.f/span_.z}; }
+    bool configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,bool enabled,bool areaPolicy,std::wstring& error);
+    bool dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,V eye,std::wstring& error);
+    bool extendedReady() const noexcept {return bool(extendedMapSrv_);}
+    ID3D11ShaderResourceView* extendedMapSrv() const noexcept{return extendedMapSrv_.Get();}
+    ID3D11ShaderResourceView* extendedRadianceSrv() const noexcept{return extendedRadianceSrv_.Get();}
+    void resetExtended() noexcept;
     void reset() noexcept;
 private:
     struct alignas(16) Params {
@@ -79,6 +86,14 @@ private:
     std::array<uint32_t,513> adaptiveLightKey_{};
     bool adaptiveEnabled_=false,adaptiveMaskValid_=false,adaptiveBoundsPrepared_=false;
     uint32_t zeroTriangles_=0;
+    lumatrace2::Plan extendedPlan_;
+    Params extendedParams_{};
+    uint64_t lightGeneration_=0;
+    bool extendedConfigured_=false,extendedAreaPolicy_=false;
+    ComPtr<ID3D11Buffer> extendedMap_,extendedRadiance_,extendedWork_;
+    ComPtr<ID3D11ShaderResourceView> extendedMapSrv_,extendedRadianceSrv_,extendedWorkSrv_;
+    ComPtr<ID3D11UnorderedAccessView> extendedUav_;
+    ComPtr<ID3D11ComputeShader> extendedShader_;
 };
 
 } } // namespace m3d::lumatrace_gpu

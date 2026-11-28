@@ -19,6 +19,7 @@
 namespace m3d { namespace lumatrace_gpu {
 
 void Compute::reset() noexcept {
+    resetExtended();lightGeneration_=0;
     bvhBuffer_.Reset();orderBuffer_.Reset();radianceBuffer_.Reset();paramsBuffer_.Reset();
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
     probeSrv_.Reset();coarseSrv_.Reset();probeUav_.Reset();coarseUav_.Reset();
@@ -229,7 +230,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         context->CSSetShader(shader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
         context->CSSetShaderResources(0,8,srvs);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
         context->Dispatch((triangleCount_+63)/64,1,1);unbind();
-        radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;
+        radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;++lightGeneration_;
     }
     if(probes&&(!probeCacheValid_||fullKey!=probeKey_||probeAlbedoKey_!=albedo||probePreservedKey_!=preserved)){
         probeCacheValid_=false;
@@ -245,7 +246,70 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
             context->Dispatch((12u*5u*12u+63u)/64u,1,1);unbind();
         }
         probeKey_=fullKey;probeAlbedoKey_=albedo;probePreservedKey_=preserved;probeCacheValid_=true;
-    }return true;
+    }
+    if(extendedReady())extendedParams_=p;
+    return true;
+}
+void Compute::resetExtended() noexcept {
+    extendedPlan_=lumatrace2::Plan{};
+    extendedMapSrv_.Reset();extendedRadianceSrv_.Reset();extendedWorkSrv_.Reset();
+    extendedMap_.Reset();extendedRadiance_.Reset();extendedWork_.Reset();
+    extendedUav_.Reset();extendedShader_.Reset();extendedConfigured_=false;extendedAreaPolicy_=false;
+}
+bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,
+                                bool enabled,bool areaPolicy,std::wstring& error){
+    if(!enabled){if(extendedConfigured_)resetExtended();return true;}
+    if(extendedConfigured_&&extendedAreaPolicy_==areaPolicy)return true;
+    resetExtended();extendedAreaPolicy_=areaPolicy;
+    auto fail=[&](){resetExtended();error=L"Allocation ou préparation LumaTrace2 impossible.";return false;};
+    if(!extendedPlan_.build(scene,cpu,areaPolicy))return fail();
+    if(extendedPlan_.valid.empty()){extendedConfigured_=true;return true;}
+    const UINT samples=UINT(extendedPlan_.valid.size()),triangles=UINT(extendedPlan_.map.size());
+    if(!makeStructuredBuffer(device,extendedPlan_.map.data(),triangles,4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,extendedMap_)||
+       !makeStructuredBuffer(device,nullptr,samples,16,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,D3D11_USAGE_DEFAULT,extendedRadiance_)||
+       !makeStructuredBuffer(device,nullptr,lumatrace2::budget,sizeof(lumatrace2::Work),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,extendedWork_)||
+       !makeSrv(device,extendedMap_.Get(),triangles,extendedMapSrv_)||
+       !makeSrv(device,extendedRadiance_.Get(),samples,extendedRadianceSrv_)||
+       !makeSrv(device,extendedWork_.Get(),lumatrace2::budget,extendedWorkSrv_))return fail();
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_UNKNOWN;ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Buffer.NumElements=samples;
+    if(FAILED(device->CreateUnorderedAccessView(extendedRadiance_.Get(),&ud,&extendedUav_)))return fail();
+    ComPtr<ID3DBlob> code,diagnostics;
+    if(FAILED(D3DCompile(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
+            "m3d_lumatrace2",nullptr,nullptr,"CSShadeSelectedPoints","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics)))return fail();
+    if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&extendedShader_)))return fail();
+    extendedConfigured_=true;return true;
+}
+bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
+                               ID3D11ShaderResourceView* indices,V eye,std::wstring& error){
+    if(!extendedReady())return true;
+    extendedPlan_.schedule(eye,lightGeneration_);
+    if(!extendedPlan_.mapDirty&&extendedPlan_.work.empty())return true;
+    // Detach raster views before UAV writes or descriptor updates. Immediate-context order makes publication safe.
+    ID3D11ShaderResourceView* none[4]{};context->PSSetShaderResources(30,4,none);
+    if(!extendedPlan_.work.empty()){
+        Params p=extendedParams_;p.geometryLayout[2]=uint32_t(extendedPlan_.work.size());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
+            // A failed submission must not publish CPU-marked valid samples.
+            resetExtended();error=L"Upload constantes LumaTrace2 impossible.";return false;
+        }
+        std::memcpy(mapped.pData,&p,sizeof(p));context->Unmap(paramsBuffer_.Get(),0);
+        D3D11_BOX range{};range.right=UINT(extendedPlan_.work.size()*sizeof(lumatrace2::Work));range.bottom=range.back=1;
+        context->UpdateSubresource(extendedWork_.Get(),0,&range,extendedPlan_.work.data(),0,0);
+        ID3D11Buffer* constants[]={paramsBuffer_.Get()};
+        ID3D11ShaderResourceView* srvs[9]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,extendedWorkSrv_.Get()};
+        ID3D11UnorderedAccessView* uavs[]={extendedUav_.Get()};
+        context->CSSetShader(extendedShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
+        context->CSSetShaderResources(0,9,srvs);context->CSSetUnorderedAccessViews(3,1,uavs,nullptr);
+        context->Dispatch((UINT(extendedPlan_.work.size())+63)/64,1,1);
+        ID3D11ShaderResourceView* clear[9]{};ID3D11UnorderedAccessView* clearU=nullptr;
+        context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,9,clear);context->CSSetShader(nullptr,nullptr,0);
+    }
+    if(extendedPlan_.mapDirty){
+        context->UpdateSubresource(extendedMap_.Get(),0,nullptr,extendedPlan_.map.data(),0,0);
+        extendedPlan_.mapDirty=false;
+    }
+    return true;
 }
 } } // namespace m3d::lumatrace_gpu
 

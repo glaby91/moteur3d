@@ -92,6 +92,19 @@ float3 directAtHit(uint id,float3 p,float3 n){
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));float3 sum=0;
  [loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,p,n,Lights[i],Colors[i]);Radiance[id]=float4(sum,1);}
+// Dedicated registers: t3 remains DirectRadiance for GI.
+StructuredBuffer<uint2> ExtendedWork : register(t8);
+RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
+[numthreads(64,1,1)] void CSShadeSelectedPoints(uint3 tid:SV_DispatchThreadID){
+ if(tid.x>=GeometryLayout.z)return;
+ uint2 item=ExtendedWork[tid.x];uint id=item.x>>2u,corner=item.x&3u;
+ if(id>=Counts.x||corner>=3u)return;
+ if(GeometryLayout.y!=0u){uint group=id>>8,word=group>>5;
+  if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){ExtendedRadiance[item.y]=float4(0,0,0,1);return;}}
+ Vertex a=loadVertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
+ [loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,a.p,n,Lights[i],Colors[i]);
+ ExtendedRadiance[item.y]=float4(sum,1);
+}
 [numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){
  uint id=tid.x;uint nx=ProbeDims.x,ny=ProbeDims.y,nz=ProbeDims.z;if(id>=nx*ny*nz)return;
  uint3 cell=uint3(id%nx,(id/nx)%ny,id/(nx*ny));float3 uv=(float3(cell)+.5)/float3(nx,ny,nz);

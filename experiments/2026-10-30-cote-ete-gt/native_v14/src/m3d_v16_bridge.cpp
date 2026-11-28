@@ -873,6 +873,26 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
         }
         else {result.error="Unsupported V16 geometry: "+meshId;return result;}
         object.triangleCount=int(render.obj.size())-object.firstTriangle;
+        // Explicit instance value overrides the optional manifest default.
+        const auto authored=j.contains("lumaTraceSamples")?j.value("lumaTraceSamples"):source.manifest.value("lumaTraceDefaultSamples");
+        auto parseLuma=[](const QJsonValue& v,uint8_t& n){
+            if(v.isUndefined()||v.isNull())return true;
+            if(!v.isDouble())return false;
+            const double q=v.toDouble();if(!std::isfinite(q)||q<0||q>4||std::floor(q)!=q)return false;
+            n=uint8_t(q);return true;
+        };
+        uint8_t level=255;
+        if(!parseLuma(authored,level)){result.error="Invalid lumaTraceSamples: "+object.id;return result;}
+        render.lumaTraceSamples.resize(render.obj.size(),level);
+        if(j.contains("lumaTraceTriangleSamples")){
+            const auto values=j.value("lumaTraceTriangleSamples");
+            if(!values.isArray()||values.toArray().size()!=object.triangleCount){result.error="Invalid lumaTraceTriangleSamples length: "+object.id;return result;}
+            const auto array=values.toArray();
+            for(int k=0;k<object.triangleCount;++k){uint8_t value=level;
+                if(!parseLuma(array[k],value)){result.error="Invalid triangle LumaTrace sample value: "+object.id;return result;}
+                render.lumaTraceSamples[size_t(object.firstTriangle)+size_t(k)]=value;
+            }
+        }
         result.runtime.objects.push_back(object);
         ++completedInstances;
         // Every progress tick corresponds to an actual generated instance.

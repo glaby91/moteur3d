@@ -650,8 +650,16 @@ public:
         const float clear[4]={cb.sky[0],cb.sky[1],cb.sky[2],1.f};
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
+        const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
+        const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
+        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,lumaCpuScene_,lt2&&std::strcmp(lt2,"1")==0,
+            lt2Policy&&std::strcmp(lt2Policy,"1")==0,error))return false;
+        if(!lumaBvh)lumaTraceCompute_.resetExtended();
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
             albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error))return false;
+        if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error))return false;
+        const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
+        cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=lt2Ready&&indicesSrv_?1.f:0.f;
         const bool adaptiveEnabled=lumaBvh&&lumaTraceCompute_.adaptiveEnabled();
         if(adaptiveEnabled){
             cb.padding[0]=1.f;
@@ -736,6 +744,10 @@ public:
                 escEnabled&&!escGpu&&!escDirect&&!escProjected?escColorSrv_.Get():nullptr,escEnabled&&!escGpu&&!escDirect&&!escProjected?escMetaSrv_.Get():nullptr,
                 (escGpu||escProjected)?(escBuilt?escBuild_.view():escPacketSrv_.Get()):nullptr};
             context_->PSSetShaderResources(0,14,srvs);
+            ID3D11ShaderResourceView* lt2Srvs[4]={lt2Ready?lumaTraceCompute_.extendedMapSrv():nullptr,
+                lt2Ready?lumaTraceCompute_.extendedRadianceSrv():nullptr,
+                lt2Ready?verticesSrv_.Get():nullptr,lt2Ready?indicesSrv_.Get():nullptr};
+            context_->PSSetShaderResources(30,4,lt2Srvs);
             if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);
