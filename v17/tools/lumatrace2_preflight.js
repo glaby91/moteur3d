@@ -22,32 +22,45 @@ function runSimulation(){
  let p=2;for(let i=0;i<2000;i++){p=stable((100+Math.sin(i)*3)**2,p);assert(p===2,"hysteresis 100 m");}
  // Pass 3: independent JS mirror of the native scheduler. Each sample carries the epoch as an oracle.
  class Model{
-  constructor(items){this.items=items;this.valid=[];this.state=[];this.generation=0;this.hasValid=false;this.eyeKnown=false;this.hasAuto=false;this.lastEye=0;this.cursor=0;this.pending=true;this.work=[];this.map=new Map();
-   let offset=0;for(const [id,a,x,order] of items){if(a===1)continue;const count=a===0?3:a-1;let mask=0;for(let k=0;k<count;k++)mask|=1<<order[k];this.map.set(id,this.state.length);this.state.push({id,a,x,order,offset,count,mask,fade:[0,0,0],level:1,active:0,weights:0});offset+=count;this.hasAuto||=a===0;}this.valid=new Uint32Array(offset);
+  constructor(items){this.valid=[];this.state=[];this.generation=0;this.hasValid=false;this.eyeKnown=false;this.hasAuto=false;this.lastEye=0;this.pending=true;this.work=[];this.map=new Map();this.jobs=[];this.jobCursor=0;this.fadeQueue=[];this.queueReady=false;this.selectionVisits=0;this.fadeVisits=0;
+   let offset=0;for(const [id,a,x,order] of items){if(a===1)continue;const count=a===0?3:a-1;let mask=0;for(let k=0;k<count;k++)mask|=1<<order[k];this.map.set(id,this.state.length);this.state.push({id,a,x,order,offset,count,mask,fade:[0,0,0],level:1,active:0,weights:0});offset+=count;this.hasAuto||=a===0;}this.valid=new Uint32Array(offset);this.fadeQueued=new Uint8Array(this.state.length);
   }
-  schedule(eye,generation,budget,zero){this.work=[];const changed=this.generation!==generation,moved=this.hasAuto&&(!this.eyeKnown||this.lastEye!==eye),defer=changed&&this.generation!==0;
-   if(changed){if(this.hasValid){this.valid.fill(0);for(const c of this.state)c.fade.fill(0);}this.hasValid=false;this.generation=generation;this.cursor=0;}
-   if(!changed&&!moved&&!this.pending)return;
-   if(!this.state.length){this.pending=false;return;}
-   if(moved)for(const c of this.state)if(c.a===0)c.level=this.eyeKnown?stable((c.x-eye)**2,c.level):level((c.x-eye)**2);
-   this.eyeKnown=true;this.lastEye=eye;this.pending=defer;
-   let ci=this.cursor,next=ci,deferred=false;
-   for(let j=0;j<this.state.length;j++,ci=ci+1===this.state.length?0:ci+1){const c=this.state[ci];let active=0,weights=0;
-    if(zero(c.id)){c.fade.fill(0);c.active=0;c.weights=0;continue;}
-    const target=(c.a===0?c.level:c.a)-1;
-    for(let k=0;k<c.count;k++){const corner=c.order[k],bit=1<<corner,slot=c.offset+pop(c.mask&(bit-1));
-     if(k<target&&this.valid[slot]!==generation&&!defer){if(this.work.length<budget){assert(!this.valid[slot],"duplicate/old generation");this.work.push(slot);this.valid[slot]=generation;this.hasValid=true;}else{this.pending=true;if(!deferred){next=ci;deferred=true;}}}
-     let fade=c.fade[corner];if(this.valid[slot]!==generation)fade=0;else if(k<target){if(fade<8)fade++;if(fade<8)this.pending=true;}else if(fade){fade--;if(fade)this.pending=true;}c.fade[corner]=fade;
-     if(this.valid[slot]===generation&&fade){active|=bit;weights|=fade<<(corner*8);}
-    }c.active=active;c.weights=weights;
-   }this.cursor=next;
+  target(c){return (c.a===0?c.level:c.a)-1;}
+  slot(c,k){return c.offset+pop(c.mask&((1<<k)-1));}
+  addFade(ci){if(!this.fadeQueued[ci]){this.fadeQueued[ci]=1;this.fadeQueue.push(ci);}}
+  schedule(eye,generation,budget,zero){this.work=[];this.selectionVisits=this.fadeVisits=0;
+   const changed=this.generation!==generation,moved=this.hasAuto&&(!this.eyeKnown||this.lastEye!==eye),defer=changed&&this.generation!==0;
+   if(!changed&&!moved&&!this.pending&&this.queueReady)return;
+   if(!this.state.length){this.pending=false;this.queueReady=true;return;}
+   if(changed){if(this.hasValid){this.valid.fill(0);for(const c of this.state)c.fade.fill(0);}this.hasValid=false;this.generation=generation;}
+   if(changed||moved||!this.queueReady){
+    this.jobs=[];this.jobCursor=0;this.fadeQueue=[];this.fadeQueued.fill(0);
+    for(let ci=0;ci<this.state.length;ci++){const c=this.state[ci];this.selectionVisits++;
+     if(c.a===0&&moved)c.level=this.eyeKnown?stable((c.x-eye)**2,c.level):level((c.x-eye)**2);
+     if(changed){c.active=0;c.weights=0;}
+     if(zero(c.id)){c.fade.fill(0);c.active=0;c.weights=0;continue;}
+     let missing=false,transition=false;
+     for(let k=0;k<c.count;k++){const corner=c.order[k],si=this.slot(c,corner),desired=k<this.target(c);if(desired&&!this.valid[si])missing=true;const goal=desired&&this.valid[si]?8:0;transition||=c.fade[corner]!==goal;}
+     if(missing)this.jobs.push(ci);if(transition)this.addFade(ci);
+    }this.queueReady=true;this.eyeKnown=true;this.lastEye=eye;
+   }
+   if(!defer)while(this.jobCursor<this.jobs.length&&this.work.length<budget){
+    const ci=this.jobs[this.jobCursor],c=this.state[ci];let complete=true;
+    for(let k=0;k<this.target(c);k++){const corner=c.order[k],si=this.slot(c,corner);if(this.valid[si])continue;
+     if(this.work.length>=budget){complete=false;break;}assert(!this.valid[si],"duplicate/old generation");this.work.push(si);this.valid[si]=generation;this.hasValid=true;this.addFade(ci);}
+    if(complete)this.jobCursor++;else break;
+   }
+   let kept=0;for(let j=0;j<this.fadeQueue.length;j++){const ci=this.fadeQueue[j],c=this.state[ci];this.fadeVisits++;let active=0,weights=0,transition=false;
+    for(let k=0;k<c.count;k++){const corner=c.order[k],si=this.slot(c,corner),goal=k<this.target(c)&&this.valid[si]?8:0;let f=c.fade[corner];if(f<goal)f++;else if(f>goal)f--;c.fade[corner]=f;transition||=f!==goal;if(this.valid[si]&&f){active|=1<<corner;weights|=f<<(corner*8);}}
+    c.active=active;c.weights=weights;if(transition)this.fadeQueue[kept++]=ci;else this.fadeQueued[ci]=0;
+   }this.fadeQueue.length=kept;this.pending=this.jobCursor<this.jobs.length||this.fadeQueue.length!==0;
   }
-  audit(generation,budget,zero){assert(this.work.length<=budget,"work budget");assert(new Set(this.work).size===this.work.length,"duplicate batch");for(const c of this.state){assert((c.active&~c.mask)===0,"active subset");if(zero(c.id))assert(!c.active,"zero group");for(let k=0;k<3;k++){const f=(c.weights>>>(k*8))&255;assert(f<=8,"fade range");if(c.active&(1<<k)){const slot=c.offset+pop(c.mask&((1<<k)-1));assert(this.valid[slot]===generation&&f>0,"stale sample visible");}}}}
+  audit(generation,budget,zero){assert(this.work.length<=budget,"work budget");assert(new Set(this.work).size===this.work.length,"duplicate batch");assert(new Set(this.fadeQueue).size===this.fadeQueue.length,"duplicate fade entry");for(const c of this.state){assert((c.active&~c.mask)===0,"active subset");if(zero(c.id))assert(!c.active,"zero group");for(let k=0;k<3;k++){const f=(c.weights>>>(k*8))&255;assert(f<=8,"fade range");if(c.active&(1<<k)){const slot=this.slot(c,k);assert(this.valid[slot]===generation&&f>0,"stale sample visible");}}if(!this.pending&&!zero(c.id)){assert(pop(c.active)===this.target(c),"settled target");for(let k=0;k<this.target(c);k++)assert(c.fade[c.order[k]]===8,"settled fade");}}}
  }
  const items=[];for(let i=0;i<8192;i++)items.push([i,i%5,Math.floor(rnd()*200)-100,[i%3,(i+1)%3,(i+2)%3]]);
  const model=new Model(items),zero=id=>((id>>>8)%5===0),noZero=()=>false;
- let frames=0,submitted=0,settledCounts={};
- function step(eye,gen,mask=zero){model.schedule(eye,gen,512,mask);model.audit(gen,512,mask);frames++;submitted+=model.work.length;return model.work.length;}
+ let frames=0,submitted=0,settledCounts={},selectionVisits=0,fadeVisits=0,stationaryScans=0,lastEye=null,lastEpoch=null;
+ function step(eye,gen,mask=zero){model.schedule(eye,gen,512,mask);model.audit(gen,512,mask);frames++;submitted+=model.work.length;selectionVisits+=model.selectionVisits;fadeVisits+=model.fadeVisits;if(eye===lastEye&&gen===lastEpoch){stationaryScans+=model.selectionVisits;assert(model.selectionVisits===0,'stationary scan');}lastEye=eye;lastEpoch=gen;return model.work.length;}
  function drain(eye,gen,mask=zero){let n=0;do{step(eye,gen,mask);n++;assert(n<200,"nonconvergence");}while(model.pending);return n;}
  settledCounts.far=drain(1000,1);assert(step(1000,1)===0,"warm stationary");
  settledCounts.near=drain(0,1);settledCounts.return=drain(1000,1);
@@ -80,6 +93,23 @@ function runSimulation(){
   assert(acc===scenario.find(x=>x.distance_m===d).extra*30,"full population sweep");
   timings.push({distance_m:d,repetitions:30,candidates,elapsed_ms:Date.now()-t0,checksum:acc});
  }
- return {pass2:{policyCases,abiCases,hysteresisOscillations:2000},pass3:{triangles:items.length,candidates:model.state.length,frames,submitted,settledCounts},pass4:{interpolationCases,maxError,edgeError},pass5:{scene:"V17.634",bin,N,automatic,forced,candidates,maxSamples,scenario,gpuBytes,timings,scope:"Real measured area population; synthetic common depths; CPU JavaScript sweep only; not native C++/HLSL or FPS"}};
+ // Full-sized interpreted queue benchmark: exact population, common synthetic depths, no light-group cull.
+ const coldQueue=[];
+ for(const scenarioRow of scenario){
+  const d=scenarioRow.distance_m,targets=new Uint8Array(candidates),done=new Uint8Array(candidates),fades=new Uint8Array(candidates*3),queued=new Uint8Array(candidates),jobs=new Uint32Array(candidates),fadeIds=new Uint32Array(candidates);
+  let jobsN=0,head=0,fadeN=0,frames=0,submitted=0,jobVisits=0,fadeVisits=0,buildVisits=0;
+  const t0=Date.now();
+  for(let i=0;i<candidates;i++){targets[i]=i<automatic?level(d*d)-1:3;buildVisits++;if(targets[i])jobs[jobsN++]=i;}
+  while(head<jobsN||fadeN){let work=0;frames++;
+   while(head<jobsN&&work<512){const id=jobs[head];jobVisits++;while(done[id]<targets[id]&&work<512){done[id]++;work++;submitted++;if(!queued[id]){queued[id]=1;fadeIds[fadeN++]=id;}}if(done[id]===targets[id])head++;else break;}
+   let kept=0;for(let j=0;j<fadeN;j++){const id=fadeIds[j];fadeVisits++;let unfinished=false;for(let k=0;k<done[id];k++){const slot=id*3+k;if(fades[slot]<8)fades[slot]++;unfinished||=fades[slot]<8;}if(unfinished)fadeIds[kept++]=id;else queued[id]=0;}
+   fadeN=kept;
+  }
+  assert(submitted===scenarioRow.extra,"cold queue sample count");
+  for(let i=0;i<candidates;i++){assert(done[i]===targets[i],"cold queue convergence");for(let k=0;k<targets[i];k++)assert(fades[i*3+k]===8,"cold fade convergence");}
+  const oldVisits=frames*candidates;
+  coldQueue.push({distance_m:d,frames,submitted,buildVisits,jobVisits,fadeVisits,oldFullScanVisits:oldVisits,newVisits:buildVisits+jobVisits+fadeVisits,visitReductionPct:100*(1-(buildVisits+jobVisits+fadeVisits)/oldVisits),elapsed_ms:Date.now()-t0});
+ }
+ return {pass2:{policyCases,abiCases,hysteresisOscillations:2000},pass3:{triangles:items.length,candidates:model.state.length,frames,submitted,settledCounts,selectionVisits,fadeVisits,stationaryScans},pass4:{interpolationCases,maxError,edgeError},pass5:{scene:"V17.634",bin,N,automatic,forced,candidates,maxSamples,scenario,gpuBytes,timings,coldQueue,scope:"Real measured area population; synthetic common depths; CPU JavaScript sweep only; not native C++/HLSL or FPS"}};
 }
 console.log(JSON.stringify(runSimulation(),null,2));

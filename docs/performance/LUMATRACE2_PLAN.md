@@ -1,6 +1,6 @@
 # LumaTrace 2 — preflight / compilation HOLD
 
-Base G01–G03 B build 13: `9aad3cc7981ab1073bc64313ad5bb23f1d49e375`. Implementation snapshot: `c45a1c0e2da65fcbea13ceb2955412ba7fafb52e`.
+Base G01–G03 B build 13: `9aad3cc7981ab1073bc64313ad5bb23f1d49e375`. Implementation snapshot: `f07a19c32f9b566a6d72594555df8ba1afebb63d`.
 **No C++/HLSL compilation authorized. No workflow dispatch, no merge.** LT1 remains default.
 
 ## Steps and checks
@@ -16,7 +16,7 @@ Base G01–G03 B build 13: `9aad3cc7981ab1073bc64313ad5bb23f1d49e375`. Implement
 ## Open verification / deliberately deferred
 - Native C++ linkage and shader compile, exact indexed raster visuals, runtime resource debugging, HD620 cold/steady timings, raster bandwidth, actual per-light BVH ray counts, actual camera trajectory, scene-authored policy by object (Porsche ID not identified in previous benchmark).
 - Cross-triangle mutualization is deliberately disabled: source triangle ID is excluded in existing occlusion traversal; equal position/normal alone does not prove equal visibility. No unsafe deduplication. Adjacent triangles with equal edge endpoint samples are continuous; mixed levels cannot guarantee perfect continuity when a mode-1 triangle must remain constant. Visual test required before any smoothing or cross-triangle reuse. 
-- Scheduler scans compact candidates on camera moves or pending work; state buffer upload only when changed; no new Z instance or hierarchy. Raster PS position reads are an optimization candidate, not measured. 
+- Scheduler scans compact candidates only on camera moves or light epoch changes. At stationary convergence the persistent job queue and short fade queue eliminate full rescans. State buffer upload only when changed; no new Z instance or hierarchy. Raster PS position reads are an optimization candidate, not measured. 
 - Preflight tests are independent JS models and source checks, not a native build or runtime validation.
 
 ## Commit trace
@@ -25,3 +25,5 @@ Base G01–G03 B build 13: `9aad3cc7981ab1073bc64313ad5bb23f1d49e375`. Implement
 - 5634b20: fix nested setter, no-light culling, budget, telemetry, idle convergence.
 - c45a1c0: stable light epoch deferral and scheduler optimization.
 - This commit: five-pass executable preflight and results; compilation hold.
+
+- f07a19c: persistent work queue optimization. Final offline five-pass rerun: see JSON. Static camera cold convergence benchmark compares candidate visit counts against full rescans; interpreted timings are not native timings.
