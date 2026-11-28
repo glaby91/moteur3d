@@ -23,6 +23,7 @@ void Compute::reset() noexcept {
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
     probeSrv_.Reset();coarseSrv_.Reset();probeUav_.Reset();coarseUav_.Reset();
     probeTexture_.Reset();coarseTexture_.Reset();probeShader_.Reset();probeCacheValid_=false;
+    probeAlbedoKey_=probePreservedKey_=nullptr;
     triangleCount_=nodeCount_=orderCount_=0;
     sceneIdentity_=sceneRevision_=0;
     radianceCacheValid_=false;
@@ -196,7 +197,18 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         }
         p.geometryLayout[1]=1u;std::memcpy(p.adaptiveZero,zeroMask_.data(),sizeof(p.adaptiveZero));
     }
-    std::array<uint32_t,sizeof(Params)/sizeof(uint32_t)> key{};std::memcpy(key.data(),&p,sizeof(p));
+    // CSShadeTriangles reads only Counts, Lights, Colors, GeometryLayout
+    // and AdaptiveZero. The sun, probe dimensions and texture layers belong
+    // to the GI probe cache, not to local-light barycenter visibility.
+    Params local{};
+    std::memcpy(local.counts,p.counts,sizeof(local.counts));
+    std::memcpy(local.lights,p.lights,sizeof(local.lights));
+    std::memcpy(local.colors,p.colors,sizeof(local.colors));
+    std::memcpy(local.geometryLayout,p.geometryLayout,sizeof(local.geometryLayout));
+    std::memcpy(local.adaptiveZero,p.adaptiveZero,sizeof(local.adaptiveZero));
+    CacheKey localKey{},fullKey{};
+    std::memcpy(localKey.data(),&local,sizeof(local));
+    std::memcpy(fullKey.data(),&p,sizeof(p));
     auto upload=[&](const Params& params){
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
@@ -209,7 +221,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         context->CSSetSamplers(0,1,sm);context->CSSetShader(nullptr,nullptr,0);
     };
     ID3D11Buffer* constants[]={paramsBuffer_.Get()};
-    if(!radianceCacheValid_||key!=radianceKey_){
+    if(!radianceCacheValid_||localKey!=radianceKey_){
         if(!upload(p))return false;
         ID3D11ShaderResourceView* noRadiance[]={nullptr};context->PSSetShaderResources(7,1,noRadiance);
         ID3D11ShaderResourceView* srvs[8]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices};
@@ -217,9 +229,10 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         context->CSSetShader(shader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
         context->CSSetShaderResources(0,8,srvs);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
         context->Dispatch((triangleCount_+63)/64,1,1);unbind();
-        radianceKey_=key;radianceCacheValid_=true;probeCacheValid_=false;
+        radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;
     }
-    if(probes&&!probeCacheValid_){
+    if(probes&&(!probeCacheValid_||fullKey!=probeKey_||probeAlbedoKey_!=albedo||probePreservedKey_!=preserved)){
+        probeCacheValid_=false;
         ID3D11ShaderResourceView* noProbes[2]{};context->PSSetShaderResources(4,2,noProbes);
         for(uint32_t mode=0;mode<2;++mode){
             p.probeDims[3]=mode;if(!upload(p)){unbind();return false;}
@@ -231,7 +244,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
             context->CSSetUnorderedAccessViews(0,3,uavs,nullptr);
             context->Dispatch((12u*5u*12u+63u)/64u,1,1);unbind();
         }
-        probeCacheValid_=true;
+        probeKey_=fullKey;probeAlbedoKey_=albedo;probePreservedKey_=preserved;probeCacheValid_=true;
     }return true;
 }
 } } // namespace m3d::lumatrace_gpu

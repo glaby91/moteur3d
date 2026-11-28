@@ -11,11 +11,7 @@
 #include <vector>
 namespace m3d::surface_continuity {
 inline constexpr uint32_t lumaVertexStride=36;
-inline constexpr uint32_t lumaLightingStride=40; // float4 center + 3 uint2 visibility masks
-inline V linearLightColor(V rgb){
-    auto linear=[](float v){v=clampf(v/255.f,0.f,1.f);return v<=.04045f?v/12.92f:std::pow((v+.055f)/1.055f,2.4f);};
-    return {linear(rgb.x),linear(rgb.y),linear(rgb.z)};
-}
+inline constexpr uint32_t lumaLightingStride=16; // float4 radiance, one barycenter
 template<class Append> void forEachLumaLight(const Scene& scene,Append append){
     for(const Light& l:pointLights)append(l,1.f);
     for(const Light& l:scene.lights)if(l.exterior)append(l,lampFactor);

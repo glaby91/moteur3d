@@ -819,8 +819,9 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                     const auto n=authoredNormals[vi].toArray();
                     if(n.size()!=3||!n[0].isDouble()||!n[1].isDouble()||!n[2].isDouble()){result.error="Invalid mesh normal: "+meshId;return result;}
                     const V value=v3(authoredNormals[vi],{INF,INF,INF});
-                    if(!finite3(value)||length(value)<1e-8f||!std::isfinite(length(value))){result.error="Nonfinite or zero mesh normal: "+meshId;return result;}
-                    normals.push_back(norm(value));
+                    const double nl=std::hypot(double(value.x),double(value.y),double(value.z));
+                    if(!finite3(value)||!std::isfinite(nl)||nl<=0.){result.error="Nonfinite or zero mesh normal: "+meshId;return result;}
+                    normals.push_back({float(value.x/nl),float(value.y/nl),float(value.z/nl)});
                 }
                 if(!texcoords.isEmpty()){
                     const auto uv=texcoords[vi].toArray();
@@ -837,8 +838,10 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                 return {pos.x+x*cs+z*sn,pos.y+y,pos.z-x*sn+z*cs};
             };
             auto transformNormal=[&](V n)->V{
-                const V q{n.x/size.x,n.y/size.y,n.z/size.z};
-                return norm({q.x*cs+q.z*sn,q.y,-q.x*sn+q.z*cs});
+                const double x=double(n.x)/size.x,y=double(n.y)/size.y,z=double(n.z)/size.z;
+                const double rx=x*cs+z*sn,rz=-x*sn+z*cs;
+                const double l=std::hypot(rx,y,rz);
+                return std::isfinite(l)&&l>0.?V{float(rx/l),float(y/l),float(rz/l)}:n;
             };
             for(const auto& face:faces){
                 const auto ids=face.toArray();

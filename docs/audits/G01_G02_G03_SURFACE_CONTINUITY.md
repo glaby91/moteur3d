@@ -1,28 +1,22 @@
-# G01–G03 — corrections globales, branche de validation
+# G01–G03 B — LumaTrace 1 : un seul barycentre
 
-Base : V17.031 master e3420a4 (Escargot 008B). Ne pas fusionner avant tests de non-régression. Aucun changement de scène ni de code du planificateur Escargot.
+Base officielle V17.031 master e3420a4, Escargot 008B. Révision B remplace l'essai systématique des trois sommets de la révision A (73688db). Pas de modification de scène, de BVH ni du planificateur Escargot.
 
-## G01
-- Correctif d'ABI : sommets LumaTrace de 36 octets (et non 32) dans le lecteur ByteAddressBuffer. Décodage UNORM10 vers [-1,1] par VS dédié, distinct des sommets transparents en float.
-- Diffuse locale par fragment avec atténuation et Lambert continus ; visibilité par lumière échantillonnée aux trois sommets, interpolée en coordonnées barycentriques. Masques 64 lumières, même ordre compute/raster, centre de triangle conservé pour les sondes GI existantes. L'ancienne limite de 64 lumières diffuses n'est pas levée ici (G04).
-- Les ombres ne sont pas désactivées. Cette interpolation est approximative : un obstacle fin entre les sommets peut rester sous-échantillonné ; le coût compute du recalcul des masques au changement lumineux doit être mesuré. Buffer 40 octets/triangle au lieu de 16. Pas de rayon par pixel.
-- Les transparents gardent leur éclairage historique hors radiance opaque. Les chemins CPU/Compute/DX11/Vulkan calculent déjà le diffus local par point ou fragment.
+## G01 — corrections fondamentales
+- Lecture brute 36 octets par sommet, offsets vérifiés en C++, VS spécifique décodant UNORM10 signé. Les sommets transparents restent dans leur format float.
+- Un seul point d'évaluation du diffus local par triangle (barycentre), moyenne normalisée des normales, repli sur normale géométrique en cas d'annulation. Retour au tampon float4 de 16 octets. Aucun masque par sommet, aucune interpolation barycentrique de visibilité, aucune boucle diffuse LumaTrace par pixel.
+- Les sondes GI existantes restent inchangées dans leur principe. Le spéculaire raster historique est conservé. Rejet des lumières d'énergie nulle avant rayons.
+- Clés de cache séparées : paramètres du diffus local uniquement pour la radiance ; paramètres solaires, sondes et couches pour GI. Les changements d'intensité locale, y compris ceux du jour/nuit, invalident toujours la radiance : pas de cache de visibilité séparé introduit.
+- Limite de 64 lumières du compute conservée, pas d'ajout de rayons. LumaTrace 2 (affinage sélectif des sommets et partage d'arêtes) reste un futur projet séparé. Aucun lissage inter-triangles actif : risque de fuite lumineuse.
 
 ## G02
-- Normales optionnelles de maillage (`normals`, une par sommet, duplication des sommets pour arêtes dures). Transformation inverse-transposée sous échelle non uniforme puis rotation. Aucun lissage automatique d'anciens assets.
-- Test de dégénérescence UV relatif, repère tangent orthogonal, signe de bitangente issu du produit géométrique dans CPU, Compute, DX11 et Vulkan ; gain normal map 1,25 cohérent.
-- Ne modifie pas les géométries des scènes publiées.
+- Normales optionnelles par sommet, inverse-transposée calculée en double avant normalisation, anciennes scènes sans normales inchangées.
+- Repères tangents relatifs et gradients explicites conservés pour CPU, Compute, DX11 et Vulkan. DX11 : gradients calculés avant clip/discard.
+- La moyenne des normales ne résout pas la variation de radiance de deux faces coplanaires éclairées différemment.
 
 ## G03
-- Ordre déterministe par groupe de triangles transparents connectés par arête exacte, coplanaires, de même matériau et orientation, puis profondeur du centre du groupe et identifiant stable.
-- Les groupes sont construits au chargement, pas à chaque image. Pas de modification de l'alpha, des états profondeur ou des couches Escargot. Le tri raster reste approximatif pour les surfaces qui se croisent : OIT non implémentée. CPU et Compute conservent leur ordre d'intersection par rayon.
+- Groupes coplanaires connectés et tri déterministe par centre conservés. Les cas de vitres décalées ou croisées restent approximatifs ; résolution par recouvrement de plans/OIT non implémentée. Pas de modification du blend ou d'Escargot.
 
-## Tests à exécuter avant promotion
-1. WARP et GPU physique : lecture de plusieurs sommets, normales opposées, indexé/non-indexé.
-2. Quad à deux diagonales, lampe proche au centre/coin, poteau et obstacle : vérifier continuité du diffus hors discontinuité d'ombre réelle ; comparer CPU et rendu LumaTrace, coût de mise à jour à l'heure fixe et jour/nuit.
-3. Maillage importé avec normales et UV miroirs ; échelle non uniforme et zoom, quatre backends ; anciens assets inchangés hors correction d'éclairage.
-4. Vitrages coplanaires, superposés, inclinés et caméra mobile ; comparer avec capture Escargot 008B et Z Reflect, conserver le rendu de l'eau.
-5. Compilations Windows/Linux/macOS, tests existants, profil HD620 720p mouvement/fixe et RAM. Aucun résultat natif n'est revendiqué avant exécution.
-
-## Précontrôles
-Le script `node v17/tests/g01_g02_g03_preflight.mjs` modélise le layout compact, les masques de visibilité et la continuité de la diagonale, les tangentes/UV miroirs, la transformation inverse-transposée et le tri déterministe. Les gradients de texture sont calculés hors des branches de matériaux ; le shader des sommets transparents reste distinct du chemin compact LumaTrace. Aucun test natif exécuté à ce stade.
+## Validation
+- Précontrôle `node v17/tests/g01_g02_g03_preflight.mjs` : modèles indépendants, pas une exécution native.
+- Compiler et comparer ultérieurement Windows, Linux et macOS, rendu fixe/mouvement sur HD620 et changement d'heure. Vérifier normals/ABI, ombres locales, textures et vitrages. Ne pas promouvoir sur master sans ces contrôles.

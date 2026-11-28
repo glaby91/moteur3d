@@ -67,7 +67,10 @@ private:
     ComPtr<ID3D11Texture3D> probeTexture_,coarseTexture_;
     V origin_{},span_{1,1,1};
     ComPtr<ID3D11ComputeShader> shader_,probeShader_;
-    std::array<uint32_t,sizeof(Params)/sizeof(uint32_t)> radianceKey_{};
+    using CacheKey=std::array<uint32_t,sizeof(Params)/sizeof(uint32_t)>;
+    CacheKey radianceKey_{},probeKey_{};
+    ID3D11ShaderResourceView* probeAlbedoKey_=nullptr;
+    ID3D11ShaderResourceView* probePreservedKey_=nullptr;
     uint32_t triangleCount_=0,nodeCount_=0,orderCount_=0;
     uint64_t sceneIdentity_=0,sceneRevision_=0;
     bool radianceCacheValid_=false,probeCacheValid_=false;

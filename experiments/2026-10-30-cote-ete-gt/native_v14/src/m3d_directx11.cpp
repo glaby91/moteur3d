@@ -190,7 +190,6 @@ struct FrameConstants {
     float zClip[4]; // inward plane, zero outside secondary passes
     float zPlaneIds[4]; // slot IDs + 1, count, secondary flag
     float zEye[2][4],zForward[2][4],zRight[2][4],zUp[2][4];
-    float lumaLightLinear[64][4]; // same ordered light list as compute visibility masks
 };
 
 // Independent sky constants avoid disturbing the existing PBR/shadow shader layout.
@@ -584,21 +583,11 @@ public:
             // Preserve the original first-256 selection and summation order.
             if(dxLightReferenceCount>=256)return;
             ++dxLightReferenceCount;
-            if(!lumaBvh&&dxR001&&!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
+            if(dxR001&&!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
             const uint32_t i=cb.lightCount++;
             cb.lightPositionRadius[i][0]=l.p.x;cb.lightPositionRadius[i][1]=l.p.y;cb.lightPositionRadius[i][2]=l.p.z;cb.lightPositionRadius[i][3]=l.radius;
             cb.lightColorIntensity[i][0]=l.color.x/255.f;cb.lightColorIntensity[i][1]=l.color.y/255.f;cb.lightColorIntensity[i][2]=l.color.z/255.f;cb.lightColorIntensity[i][3]=l.intensity*scale;
         };
-        if(lumaBvh){
-            surface_continuity::forEachLumaLight(scene,[&](const Light& l,float scale){
-                const uint32_t at=cb.lightCount;
-                appendLight(l,scale);
-                if(cb.lightCount>at && at<64){
-                    const V rgb=surface_continuity::linearLightColor(l.color);
-                    cb.lumaLightLinear[at][0]=rgb.x;cb.lumaLightLinear[at][1]=rgb.y;cb.lumaLightLinear[at][2]=rgb.z;
-                }
-            });
-        }else{
         for(const Light& l:pointLights)appendLight(l,1.f);
         for(const Light& l:scene.lights){
             // Cornice lights and the five pairs of plaza globes are electric:
@@ -608,7 +597,6 @@ public:
                           ||(l.p.y>6.f&&l.p.y<9.f&&l.p.z>18.f);
             const float factor=(l.exterior||exteriorFixture)?lampFactor:sceneLightScale;
             appendLight(l,factor);
-        }
         }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         HRESULT hr=context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped);
@@ -1980,14 +1968,10 @@ private:
             size_t geometryStride=sizeof(GpuVertex);
             if(lumaTrace){
                 packedLumaVertices.resize(geometryVertices.size());
-                std::vector<uint8_t> corners(geometryVertices.size(),0);
-                if(useStaticGeometry){
-                    for(size_t i=0;i<prepared.indices.size();++i)corners[prepared.indices[i]]=uint8_t(i%3u);
-                }else for(size_t i=0;i<corners.size();++i)corners[i]=uint8_t(i%3u);
                 for(size_t i=0;i<geometryVertices.size();++i){
                     const GpuVertex& source=geometryVertices[i];GpuVertexLuma& packed=packedLumaVertices[i];
                     std::copy(std::begin(source.p),std::end(source.p),std::begin(packed.p));
-                    packed.normalPacked=packLumaNormal(source.n)|(uint32_t(corners[i])<<30u);
+                    packed.normalPacked=packLumaNormal(source.n);
                     std::copy(std::begin(source.uv),std::end(source.uv),std::begin(packed.uv));
                     packed.material=source.material;packed.primitiveId=source.primitiveId;packed.receiverId=source.receiverId;
                 }
