@@ -49,6 +49,7 @@ public:
     bool extendedReady() const noexcept {return bool(extendedMapSrv_);}
     ID3D11ShaderResourceView* extendedMapSrv() const noexcept{return extendedMapSrv_.Get();}
     ID3D11ShaderResourceView* extendedRadianceSrv() const noexcept{return extendedRadianceSrv_.Get();}
+    ID3D11ShaderResourceView* extendedStateSrv() const noexcept{return extendedStateSrv_.Get();}
     void resetExtended() noexcept;
     void reset() noexcept;
 private:
@@ -90,8 +91,8 @@ private:
     Params extendedParams_{};
     uint64_t lightGeneration_=0;
     bool extendedConfigured_=false,extendedAreaPolicy_=false;
-    ComPtr<ID3D11Buffer> extendedMap_,extendedRadiance_,extendedWork_;
-    ComPtr<ID3D11ShaderResourceView> extendedMapSrv_,extendedRadianceSrv_,extendedWorkSrv_;
+    ComPtr<ID3D11Buffer> extendedMap_,extendedRadiance_,extendedWork_,extendedState_;
+    ComPtr<ID3D11ShaderResourceView> extendedMapSrv_,extendedRadianceSrv_,extendedWorkSrv_,extendedStateSrv_;
     ComPtr<ID3D11UnorderedAccessView> extendedUav_;
     ComPtr<ID3D11ComputeShader> extendedShader_;
 };

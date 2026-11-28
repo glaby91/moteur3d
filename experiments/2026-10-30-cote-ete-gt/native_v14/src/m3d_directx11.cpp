@@ -59,6 +59,8 @@ std::atomic<uint64_t> gpuQualityBits{defaultQualityBits};
 // -1 = legacy environment-driven benchmark; GUI sets 0 at idle, 1 only on motion.
 // A single atomic snapshot per submitted frame avoids UI/worker environment races.
 std::atomic<int> peripheralOverride{-1};
+// -1 preserves command-line/environment benchmark mode; GUI uses atomic override.
+std::atomic<int> lumaTrace2Override{-1};
 // Opt-in: keep all reference benchmarks and pre-existing renders pixel-exact.
 std::atomic<bool> hybridLighting{false};
 // Separate, independently reversible display-referred highlight compression.
@@ -651,8 +653,11 @@ public:
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
         const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
+        const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
+        const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
+        if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[5]{};context_->PSSetShaderResources(30,5,clearLt2);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
-        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,lumaCpuScene_,lt2&&std::strcmp(lt2,"1")==0,
+        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,lumaCpuScene_,lt2Enabled,
             lt2Policy&&std::strcmp(lt2Policy,"1")==0,error))return false;
         if(!lumaBvh)lumaTraceCompute_.resetExtended();
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
@@ -744,10 +749,11 @@ public:
                 escEnabled&&!escGpu&&!escDirect&&!escProjected?escColorSrv_.Get():nullptr,escEnabled&&!escGpu&&!escDirect&&!escProjected?escMetaSrv_.Get():nullptr,
                 (escGpu||escProjected)?(escBuilt?escBuild_.view():escPacketSrv_.Get()):nullptr};
             context_->PSSetShaderResources(0,14,srvs);
-            ID3D11ShaderResourceView* lt2Srvs[4]={lt2Ready?lumaTraceCompute_.extendedMapSrv():nullptr,
+            ID3D11ShaderResourceView* lt2Srvs[5]={lt2Ready?lumaTraceCompute_.extendedMapSrv():nullptr,
                 lt2Ready?lumaTraceCompute_.extendedRadianceSrv():nullptr,
-                lt2Ready?verticesSrv_.Get():nullptr,lt2Ready?indicesSrv_.Get():nullptr};
-            context_->PSSetShaderResources(30,4,lt2Srvs);
+                lt2Ready?verticesSrv_.Get():nullptr,lt2Ready?indicesSrv_.Get():nullptr,
+                lt2Ready?lumaTraceCompute_.extendedStateSrv():nullptr};
+            context_->PSSetShaderResources(30,5,lt2Srvs);
             if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);
@@ -2552,6 +2558,7 @@ std::filesystem::path rasterGiCachePath(){
     return giFilePath;
 }
 void setRasterPeripheralMultiresOverride(int mode){
+void setLumaTrace2Enabled(bool enabled){lumaTrace2Override.store(enabled?1:0,std::memory_order_relaxed);}
     peripheralOverride.store(std::clamp(mode,-1,1),std::memory_order_release);
 }
 void setRasterCloudTimeScale(float x){
@@ -2667,6 +2674,7 @@ void setRasterGiCachePath(const std::filesystem::path&){}
 bool rasterGiCacheLoaded(){return false;}
 std::filesystem::path rasterGiCachePath(){return {};}
 void setRasterPeripheralMultiresOverride(int){}
+void setLumaTrace2Enabled(bool){}
 void setRasterCloudTimeScale(float){}
 void setRasterCloudsEnabled(bool){}
 bool setRasterQualitySettings(const RasterQualitySettings&,std::wstring& error){error=L"DirectX 11 indisponible sur cet OS.";return false;}

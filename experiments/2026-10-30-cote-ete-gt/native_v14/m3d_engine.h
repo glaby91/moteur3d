@@ -243,6 +243,8 @@ bool setRasterQualitySettings(const RasterQualitySettings& settings,std::wstring
 //  0: force native full resolution; 1: enable experimental peripheral mode.
 // The GUI changes this atomic frame setting when the camera starts/stops moving.
 void setRasterPeripheralMultiresOverride(int mode);
+// Opt-in, atomically applied by the DX11 render worker; other backends are unchanged.
+void setLumaTrace2Enabled(bool enabled);
 // GUI animation scale: 0=frozen, 24=normal sky, 240=accelerated 24h cycle.
 // Headless benchmarks retain 1 for deterministic pixel parity.
 void setRasterCloudTimeScale(float scale);

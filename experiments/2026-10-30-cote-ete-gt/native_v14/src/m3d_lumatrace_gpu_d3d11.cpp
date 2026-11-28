@@ -252,8 +252,8 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
 }
 void Compute::resetExtended() noexcept {
     extendedPlan_=lumatrace2::Plan{};
-    extendedMapSrv_.Reset();extendedRadianceSrv_.Reset();extendedWorkSrv_.Reset();
-    extendedMap_.Reset();extendedRadiance_.Reset();extendedWork_.Reset();
+    extendedMapSrv_.Reset();extendedRadianceSrv_.Reset();extendedWorkSrv_.Reset();extendedStateSrv_.Reset();
+    extendedMap_.Reset();extendedRadiance_.Reset();extendedWork_.Reset();extendedState_.Reset();
     extendedUav_.Reset();extendedShader_.Reset();extendedConfigured_=false;extendedAreaPolicy_=false;
 }
 bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,
@@ -265,10 +265,12 @@ bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const Lu
     if(!extendedPlan_.build(scene,cpu,areaPolicy))return fail();
     if(extendedPlan_.valid.empty()){extendedConfigured_=true;return true;}
     const UINT samples=UINT(extendedPlan_.valid.size()),triangles=UINT(extendedPlan_.map.size());
-    if(!makeStructuredBuffer(device,extendedPlan_.map.data(),triangles,4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,extendedMap_)||
+    if(!makeStructuredBuffer(device,extendedPlan_.map.data(),triangles,4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_IMMUTABLE,extendedMap_)||
+       !makeStructuredBuffer(device,extendedPlan_.states.data(),extendedPlan_.states.size(),sizeof(lumatrace2::RasterState),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,extendedState_)||
        !makeStructuredBuffer(device,nullptr,samples,16,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,D3D11_USAGE_DEFAULT,extendedRadiance_)||
        !makeStructuredBuffer(device,nullptr,lumatrace2::budget,sizeof(lumatrace2::Work),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,extendedWork_)||
        !makeSrv(device,extendedMap_.Get(),triangles,extendedMapSrv_)||
+       !makeSrv(device,extendedState_.Get(),UINT(extendedPlan_.states.size()),extendedStateSrv_)||
        !makeSrv(device,extendedRadiance_.Get(),samples,extendedRadianceSrv_)||
        !makeSrv(device,extendedWork_.Get(),lumatrace2::budget,extendedWorkSrv_))return fail();
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_UNKNOWN;ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Buffer.NumElements=samples;
@@ -283,9 +285,9 @@ bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResource
                                ID3D11ShaderResourceView* indices,V eye,std::wstring& error){
     if(!extendedReady())return true;
     extendedPlan_.schedule(eye,lightGeneration_);
-    if(!extendedPlan_.mapDirty&&extendedPlan_.work.empty())return true;
+    if(!extendedPlan_.stateDirty&&extendedPlan_.work.empty())return true;
     // Detach raster views before UAV writes or descriptor updates. Immediate-context order makes publication safe.
-    ID3D11ShaderResourceView* none[4]{};context->PSSetShaderResources(30,4,none);
+    ID3D11ShaderResourceView* none[5]{};context->PSSetShaderResources(30,5,none);
     if(!extendedPlan_.work.empty()){
         Params p=extendedParams_;p.geometryLayout[2]=uint32_t(extendedPlan_.work.size());
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -305,9 +307,9 @@ bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResource
         ID3D11ShaderResourceView* clear[9]{};ID3D11UnorderedAccessView* clearU=nullptr;
         context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,9,clear);context->CSSetShader(nullptr,nullptr,0);
     }
-    if(extendedPlan_.mapDirty){
-        context->UpdateSubresource(extendedMap_.Get(),0,nullptr,extendedPlan_.map.data(),0,0);
-        extendedPlan_.mapDirty=false;
+    if(extendedPlan_.stateDirty){
+        context->UpdateSubresource(extendedState_.Get(),0,nullptr,extendedPlan_.states.data(),0,0);
+        extendedPlan_.stateDirty=false;
     }
     return true;
 }

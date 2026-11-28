@@ -12,12 +12,14 @@ namespace m3d::lumatrace2 {
 constexpr uint32_t offsetMask=(1u<<26)-1u;
 constexpr uint32_t budget=4096; // work items, NOT a guaranteed GPU time budget
 struct Work {uint32_t token,slot;};
+struct RasterState {uint32_t descriptor,weights;};
+static_assert(sizeof(RasterState)==8);
 static_assert(sizeof(Work)==8);
 struct Candidate {
     V center{};
     uint32_t id=0,offset=0;
     uint8_t stored=0,authored=1,level=1;
-    std::array<uint8_t,3> order{};
+    std::array<uint8_t,3> order{},fade{};
 };
 inline unsigned pop(uint32_t x){return (x&1u)+((x>>1)&1u)+((x>>2)&1u);}
 inline uint32_t descriptor(uint32_t offset,uint32_t stored,uint32_t active){
@@ -52,11 +54,12 @@ inline uint8_t authoredLevel(uint8_t n,const Obj& o,bool areaPolicy){
 }
 class Plan {
 public:
-    std::vector<uint32_t> map;
+    std::vector<uint32_t> map; // immutable triangle -> candidate+1 (zero sentinel)
+    std::vector<RasterState> states;
     std::vector<Candidate> candidates;
     std::vector<uint8_t> valid;
     std::vector<Work> work;
-    bool mapDirty=false;
+    bool stateDirty=false;
     bool pending=false;
     uint32_t cursor=0;
     V lastEye{};
@@ -78,39 +81,46 @@ public:
             const unsigned count=authored==0?3u:unsigned(authored-1);
             for(unsigned k=0;k<count;++k)c.stored|=uint8_t(1u<<c.order[k]);
             if(slots+count>uint64_t(offsetMask)+1u)return false;
-            c.offset=uint32_t(slots);slots+=count;map[id]=descriptor(c.offset,c.stored,0);
-            candidates.push_back(c);
+            c.offset=uint32_t(slots);slots+=count;map[id]=uint32_t(candidates.size()+1);
+            states.push_back({descriptor(c.offset,c.stored,0),0});candidates.push_back(c);
         }
         if(candidates.empty()){map.clear();return true;}
-        valid.assign(size_t(slots),0);work.reserve(budget);mapDirty=true;pending=true;return true;
+        valid.assign(size_t(slots),0);work.reserve(budget);stateDirty=true;pending=true;return true;
     }
     void schedule(V eye,uint64_t lightGeneration){
         work.clear();
         const bool changed=generation!=lightGeneration;
         const bool moved=!eyeKnown||eye.x!=lastEye.x||eye.y!=lastEye.y||eye.z!=lastEye.z;
-        if(changed){std::fill(valid.begin(),valid.end(),uint8_t(0));generation=lightGeneration;cursor=0;}
+        if(changed){std::fill(valid.begin(),valid.end(),uint8_t(0));for(auto& c:candidates)c.fade.fill(0);generation=lightGeneration;cursor=0;}
         if(!changed&&!moved&&!pending)return;
         if(candidates.empty()){pending=false;return;}
-        if(moved)cursor=0;
-        for(auto& c:candidates)if(c.authored==0)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));else c.level=c.authored;
+        if(moved)for(auto& c:candidates)if(c.authored==0)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
         eyeKnown=true;lastEye=eye;pending=false;
-        // Round-robin budget; no full-scene BVH pass and no GPU readback.
+        uint32_t nextCursor=cursor;bool deferred=false;
+        // Round-robin budget; camera moves never reset the radiance cache.
         for(size_t j=0;j<candidates.size();++j){
-            auto& c=candidates[(size_t(cursor)+j)%candidates.size()];
-            uint32_t active=0;
-            for(unsigned k=0;k<unsigned(c.level-1);++k){
+            const uint32_t ci=uint32_t((size_t(cursor)+j)%candidates.size());auto& c=candidates[ci];
+            uint32_t active=0,weights=0;
+            const unsigned count=c.authored==0?3u:unsigned(c.authored-1);
+            const unsigned target=unsigned((c.authored==0?c.level:c.authored)-1);
+            for(unsigned k=0;k<count;++k){
                 const uint32_t corner=c.order[k],bit=1u<<corner;
                 const uint32_t slot=c.offset+pop(c.stored&(bit-1u));
-                if(!valid[slot]){
+                if(k<target&&!valid[slot]){
                     if(work.size()<budget){work.push_back({(c.id<<2u)|corner,slot});valid[slot]=1;}
-                    else pending=true;
+                    else {pending=true;if(!deferred){nextCursor=ci;deferred=true;}}
                 }
-                if(valid[slot])active|=bit;
+                auto& fade=c.fade[corner];
+                // Eight submitted frames to fade in/out; invalid light epochs never display stale values.
+                if(!valid[slot])fade=0;
+                else if(k<target){if(fade<8)++fade;if(fade<8)pending=true;}
+                else if(fade){--fade;if(fade)pending=true;}
+                if(valid[slot]&&fade){active|=bit;weights|=uint32_t(fade)<<(corner*8u);}
             }
-            const uint32_t value=descriptor(c.offset,c.stored,active);
-            if(map[c.id]!=value){map[c.id]=value;mapDirty=true;}
+            const RasterState value{descriptor(c.offset,c.stored,active),weights};
+            if(states[ci].descriptor!=value.descriptor||states[ci].weights!=value.weights){states[ci]=value;stateDirty=true;}
         }
-        cursor=(cursor+1u)%uint32_t(candidates.size());
+        cursor=nextCursor;
     }
 };
 } // namespace m3d::lumatrace2

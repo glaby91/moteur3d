@@ -2824,6 +2824,21 @@ private:
 #else
         escargotBox_->setEnabled(false);
 #endif
+        auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 — luminosité multipoint (expérimental)"));
+        lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
+        lt2Box->setToolTip(QStringLiteral("Éclairage diffus uniquement : sélecteur de scène 0/1/2/3/4. Mode 0 automatique par distance. Aucun changement de géométrie."));
+#ifdef _WIN32
+        lt2Box->setChecked(qEnvironmentVariableIntValue("M3D_V17_LUMATRACE2")==1);
+        m3d::setLumaTrace2Enabled(lt2Box->isChecked());
+        connect(lt2Box,&QCheckBox::toggled,this,[this](bool checked){
+            m3d::setLumaTrace2Enabled(checked);
+            if(!backendBox_||backendBox_->currentIndex()!=6)return;
+            renderSerial_->fetch_add(1);requestRender();
+        });
+#else
+        lt2Box->setEnabled(false);
+#endif
+        form->addRow(lt2Box);
         form->addRow(escargotBox_);
         connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
             if(!backendBox_||backendBox_->currentIndex()!=6)return;
