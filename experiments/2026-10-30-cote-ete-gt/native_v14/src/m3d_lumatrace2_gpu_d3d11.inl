@@ -1,0 +1,85 @@
+// Implementation of Compute's extended diffuse-light path. Included once by m3d_lumatrace_gpu_d3d11.cpp inside m3d::lumatrace_gpu.
+void Compute::resetExtended() noexcept {
+    extendedPlan_=lumatrace2::Plan{};
+    extendedMapSrv_.Reset();extendedRadianceSrv_.Reset();extendedWorkSrv_.Reset();extendedStateSrv_.Reset();
+    extendedMap_.Reset();extendedRadiance_.Reset();extendedWork_.Reset();extendedState_.Reset();
+    extendedUav_.Reset();extendedShader_.Reset();extendedConfigured_=false;extendedAreaPolicy_=false;
+}
+bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,
+                                bool enabled,bool areaPolicy,std::wstring& error){
+    if(!enabled){if(extendedConfigured_)resetExtended();return true;}
+    if(extendedConfigured_&&extendedAreaPolicy_==areaPolicy)return true;
+    resetExtended();extendedAreaPolicy_=areaPolicy;
+    auto fail=[&](){resetExtended();error=L"Allocation ou préparation LumaTrace2 impossible.";return false;};
+    if(!extendedPlan_.build(scene,cpu,areaPolicy))return fail();
+    if(extendedPlan_.valid.empty()){extendedConfigured_=true;return true;}
+    if(!allocateExtendedResources(device))return fail();
+    extendedConfigured_=true;return true;
+}
+bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
+                               ID3D11ShaderResourceView* indices,V eye,std::wstring& error){
+    if(!extendedReady())return true;
+    const uint32_t limit=extendedWorkBudget();
+    extendedPlan_.schedule(eye,lightGeneration_,limit,adaptiveEnabled_?zeroMask_.data():nullptr);
+    if(!extendedPlan_.stateDirty&&extendedPlan_.work.empty())return true;
+    // Detach raster views before UAV writes or descriptor updates. Immediate-context order makes publication safe.
+    ID3D11ShaderResourceView* none[5]{};context->PSSetShaderResources(30,5,none);
+    if(!extendedPlan_.work.empty()&&!submitExtendedWork(context,vertices,indices,error))return false;
+    publishExtendedState(context);
+    return true;
+}
+
+// Resource setup, scheduling, GPU dispatch and publication are separate phases.
+bool Compute::allocateExtendedResources(ID3D11Device* device){
+    const UINT samples=UINT(extendedPlan_.valid.size()),triangles=UINT(extendedPlan_.map.size());
+    if(!makeStructuredBuffer(device,extendedPlan_.map.data(),triangles,4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_IMMUTABLE,extendedMap_)||
+       !makeStructuredBuffer(device,extendedPlan_.states.data(),extendedPlan_.states.size(),sizeof(lumatrace2::RasterState),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,extendedState_)||
+       !makeStructuredBuffer(device,nullptr,samples,16,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,D3D11_USAGE_DEFAULT,extendedRadiance_)||
+       !makeStructuredBuffer(device,nullptr,lumatrace2::budget,sizeof(lumatrace2::Work),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,extendedWork_)||
+       !makeSrv(device,extendedMap_.Get(),triangles,extendedMapSrv_)||
+       !makeSrv(device,extendedState_.Get(),UINT(extendedPlan_.states.size()),extendedStateSrv_)||
+       !makeSrv(device,extendedRadiance_.Get(),samples,extendedRadianceSrv_)||
+       !makeSrv(device,extendedWork_.Get(),lumatrace2::budget,extendedWorkSrv_))return false;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_UNKNOWN;ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Buffer.NumElements=samples;
+    if(FAILED(device->CreateUnorderedAccessView(extendedRadiance_.Get(),&ud,&extendedUav_)))return false;
+    ComPtr<ID3DBlob> code,diagnostics;
+    if(FAILED(D3DCompile(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
+            "m3d_lumatrace2",nullptr,nullptr,"CSShadeSelectedPoints","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics)))return false;
+    if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&extendedShader_)))return false;
+    return true;
+}
+uint32_t Compute::extendedWorkBudget(){
+    uint32_t limit=lumatrace2::defaultBudget;
+    if(const char* value=std::getenv("M3D_V17_LUMATRACE2_BUDGET")){
+        char* end=nullptr;const long parsed=std::strtol(value,&end,10);
+        if(end!=value&&*end=='\0'&&parsed>=64&&parsed<=long(lumatrace2::budget))limit=uint32_t(parsed);
+    }
+    return limit;
+}
+bool Compute::submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
+                                 ID3D11ShaderResourceView* indices,std::wstring& error){
+        Params p=extendedParams_;p.geometryLayout[2]=uint32_t(extendedPlan_.work.size());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
+            // A failed submission must not publish CPU-marked valid samples.
+            resetExtended();error=L"Upload constantes LumaTrace2 impossible.";return false;
+        }
+        std::memcpy(mapped.pData,&p,sizeof(p));context->Unmap(paramsBuffer_.Get(),0);
+        D3D11_BOX range{};range.right=UINT(extendedPlan_.work.size()*sizeof(lumatrace2::Work));range.bottom=range.back=1;
+        context->UpdateSubresource(extendedWork_.Get(),0,&range,extendedPlan_.work.data(),0,0);
+        ID3D11Buffer* constants[]={paramsBuffer_.Get()};
+        ID3D11ShaderResourceView* srvs[9]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,extendedWorkSrv_.Get()};
+        ID3D11UnorderedAccessView* uavs[]={extendedUav_.Get()};
+        context->CSSetShader(extendedShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
+        context->CSSetShaderResources(0,9,srvs);context->CSSetUnorderedAccessViews(3,1,uavs,nullptr);
+        context->Dispatch((UINT(extendedPlan_.work.size())+63)/64,1,1);
+        ID3D11ShaderResourceView* clear[9]{};ID3D11UnorderedAccessView* clearU=nullptr;
+        context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,9,clear);context->CSSetShader(nullptr,nullptr,0);
+    return true;
+}
+void Compute::publishExtendedState(ID3D11DeviceContext* context){
+    if(extendedPlan_.stateDirty){
+        context->UpdateSubresource(extendedState_.Get(),0,nullptr,extendedPlan_.states.data(),0,0);
+        extendedPlan_.stateDirty=false;
+    }
+}

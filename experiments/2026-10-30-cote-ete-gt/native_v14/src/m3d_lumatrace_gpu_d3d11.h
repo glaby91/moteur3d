@@ -90,6 +90,11 @@ private:
     std::array<uint32_t,513> adaptiveLightKey_{};
     bool adaptiveEnabled_=false,adaptiveMaskValid_=false,adaptiveBoundsPrepared_=false;
     uint32_t zeroTriangles_=0;
+    bool allocateExtendedResources(ID3D11Device* device);
+    static uint32_t extendedWorkBudget();
+    bool submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
+                            ID3D11ShaderResourceView* indices,std::wstring& error);
+    void publishExtendedState(ID3D11DeviceContext* context);
     lumatrace2::Plan extendedPlan_;
     Params extendedParams_{};
     uint64_t lightGeneration_=0;
