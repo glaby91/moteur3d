@@ -1,0 +1,27 @@
+# LumaTrace 2 — preflight / compilation HOLD
+
+Base G01–G03 B build 13: `9aad3cc7981ab1073bc64313ad5bb23f1d49e375`. Implementation snapshot: `c45a1c0e2da65fcbea13ceb2955412ba7fafb52e`.
+**No C++/HLSL compilation authorized. No workflow dispatch, no merge.** LT1 remains default.
+
+## Steps and checks
+1. Author schema: optional manifest `lumaTraceDefaultSamples`, instance `lumaTraceSamples`, exact-length `lumaTraceTriangleSamples` array (null inherits). 0 auto; 1..4 forced, absent legacy 1. Values validated. No BVH or mesh changes.
+2. Compact CPU remap: immutable triangle-to-candidate index, canonical corner order, 26-bit radiance offset + masks; separate mutable 8-byte candidate state. Transparent triangles excluded by existing compact remap.
+3. GPU resources: dedicated CS t8/u3, PS t30..34. Existing t3 GI radiance and indexed 36-byte stream preserved. GPU buffers only when enabled and samples exist. Immediate-context publication after compute; SRVs detached before updates.
+4. Work scheduling: squared distance 100/50/20 m, 5% hysteresis, explicit values absolute. Conservative existing no-light group mask, 512 points/frame default (64..4096 via env). Forced triangles bypass distance. Cache by light generation; no camera invalidation. One-frame deferral after light epoch changes prevents repeated stale work. Continuous lighting changes may temporarily show barycenter only. Eight submitted-frame fade in/out; idle GUI drains pending work. Budget is a work count, not a measured millisecond guarantee.
+5. Raster: virtual three-region barycentric interpolation, center exact; missing corners use center, weighted fade. No per-pixel BVH ray. Degenerate triangle returns center. PS reconstruction uses actual indexed/nonindexed raw position stream. No optical or GI algorithm changes.
+6. GUI checkbox LumaTrace 2 (experimental, Windows LT backend only), atomic toggle. CLI/startup `M3D_V17_LUMATRACE2=1`. Optional `M3D_V17_LUMATRACE2_AREA_POLICY=1` assigns policy C only to unspecified triangles: <.01 m² forced 1; .01..1 m² auto; >=1 m² forced 4. Explicit authored values always win. Old scene unchanged, policy C opt-in. To match prior test also set `M3D_V17_LUMA_ADAPTIVE=1`.
+7. Five offline passes: structural comparison, policy/ABI, scheduler/cache, interpolation, full measured population count and interpreted sweep. See `docs/performance/LUMATRACE2_PREFLIGHT.json` and executable JS model.
+8. Hold gate: no native compile or WARP/HD620 run for this implementation until owner approval. Raw previous reference: run 46192368651, V17.634, exact measured population. ZIP for positions could not be retrieved in this session; modeled distances are synthetic, not actual camera trajectories.
+
+## Open verification / deliberately deferred
+- Native C++ linkage and shader compile, exact indexed raster visuals, runtime resource debugging, HD620 cold/steady timings, raster bandwidth, actual per-light BVH ray counts, actual camera trajectory, scene-authored policy by object (Porsche ID not identified in previous benchmark).
+- Cross-triangle mutualization is deliberately disabled: source triangle ID is excluded in existing occlusion traversal; equal position/normal alone does not prove equal visibility. No unsafe deduplication. Adjacent triangles with equal edge endpoint samples are continuous; mixed levels cannot guarantee perfect continuity when a mode-1 triangle must remain constant. Visual test required before any smoothing or cross-triangle reuse. 
+- Scheduler scans compact candidates on camera moves or pending work; state buffer upload only when changed; no new Z instance or hierarchy. Raster PS position reads are an optimization candidate, not measured. 
+- Preflight tests are independent JS models and source checks, not a native build or runtime validation.
+
+## Commit trace
+- 7143ba9: schema, tables, scheduling, GPU and raster implementation.
+- 3f8d05c: compact mutable state, fade and GUI.
+- 5634b20: fix nested setter, no-light culling, budget, telemetry, idle convergence.
+- c45a1c0: stable light epoch deferral and scheduler optimization.
+- This commit: five-pass executable preflight and results; compilation hold.
