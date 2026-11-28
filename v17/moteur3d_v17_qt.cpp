@@ -143,7 +143,7 @@ public:
         if(!enabled)update();
     }
     bool nativePresentation()const{return nativePresentation_;}
-    void setImage(QImage im){image_=std::move(im);paintPending_=true;scheduleQtPaint();}
+    void setImage(QImage im){image_=std::move(im);paintPending_=!image_.isNull();scheduleQtPaint();}
     void enableSkyCompositing(bool enabled){
         skyCompositing_=enabled;
         if(!enabled)skyImage_=QImage{};
@@ -352,7 +352,7 @@ public:
             view->setWindowTitle(QStringLiteral("CSE WARP — rendu dédié — backend %1")
                 .arg(i+1));
             view->installEventFilter(this);
-            view->onPresented([this]{recordImagePresented();});
+            view->onPresented([this,view]{if(view==canvas_&&!view->nativePresentation())recordImagePresented();});
             backendWindows_[size_t(i)]=view;
         }
         canvas_=backendWindows_[4];
@@ -604,12 +604,7 @@ public:
                 :outcome.error);
             if(exploring_ && outcome.error.isEmpty() &&
                (outcome.directPresented||!outcome.image.isNull())){
-                if(frameClock_.isValid()){
-                    const qint64 frameMs=frameClock_.elapsed();
-                    if(frameMs>0)renderTimeLabel_->setText(
-                        QStringLiteral("%1 ms · %2 FPS")
-                            .arg(frameMs).arg(1000.0/double(frameMs),0,'f',1));
-                }
+                updateExplorationRenderTime();
             } else if(exploring_ && !outcome.error.isEmpty()){
                 stopExploration();
             }
@@ -1032,7 +1027,6 @@ private:
     double dayNightOriginHour_=14.75;
     bool applyingDayNightTick_=false;
     qint64 lastDayNightRenderMs_=-5000;
-    QElapsedTimer frameClock_;
     QElapsedTimer motionClock_;
     QSet<int> keysDown_;
     QPoint previousMouse_;
@@ -1047,6 +1041,7 @@ private:
     QElapsedTimer lastMouseLookMotion_;
     QAction* immersiveAction_=nullptr;
     double fpsFiltered_=0.0;
+    double presentIntervalFilteredMs_=0.0;
     float scopeBaseFov_=65.f,scopeBlend_=0.f;
     // Exact anomaly/replayed camera is kept until the next walking input.
     // This does not disable or persistently alter the user's collision mode.
@@ -1410,7 +1405,6 @@ private:
         }
         poolLadderMotion_={};
         motionClock_.start();
-        frameClock_.invalidate();
         lastMouseLookMotion_.invalidate();
         if(explorationButton_)explorationButton_->setText(QStringLiteral("Arrêter exploration"));
         updateCameraHud();
@@ -1453,7 +1447,7 @@ private:
             // Never reuse stale feet from before camera teleportation.
             const bool wantsCrouch=keysDown_.contains(Qt::Key_Control);
             if(walkingCollisionSyncPending_ && length(move)<=.01f && !wantsCrouch && !jumpRequested_){
-                if(!watcher_.isRunning()){frameClock_.start();requestRender();}
+                if(!watcher_.isRunning()){requestRender();}
                 return;
             }
             if(walkingCollisionSyncPending_){
@@ -1476,7 +1470,7 @@ private:
                     freeCamera_.eye=walk::eye(walkingState_);
                     updateLook();
                 }
-                if(!watcher_.isRunning()){frameClock_.start();requestRender();}
+                if(!watcher_.isRunning()){requestRender();}
                 return;
             }
             const V currentFeet=walkingState_.feet;
@@ -1490,7 +1484,7 @@ private:
                 walkingState_.feet={p.x,p.y,p.z};
                 freeCamera_.eye=walk::eye(walkingState_);
                 updateLook();
-                if(!watcher_.isRunning()){frameClock_.start();requestRender();}
+                if(!watcher_.isRunning()){requestRender();}
                 return;
             }
             walk::setCrouched(runtime_->renderScene,walkingState_,wantsCrouch);
@@ -1529,7 +1523,7 @@ private:
         }
         // Avoid queued stale frames. CPU draw/readback is still a V17-1
         // limitation and cannot yet guarantee the 25 ms target.
-        if(!watcher_.isRunning()){frameClock_.start();requestRender();}
+        if(!watcher_.isRunning()){requestRender();}
     }
     static bool supportsExplorationBackend(int index){
         // HLSL compute is available for slower full-quality camera exploration
@@ -3942,6 +3936,11 @@ private:
         const QRect explorationRenderGeometry=canvas_?canvas_->geometry():QRect{};
         outputBackendIndex_=index;
         canvas_=backendWindows_[size_t(index)];
+        if(backendChanged&&exploring_){
+            resetPacing();
+            canvas_->setFpsOverlay(0.0,true);
+            updateExplorationRenderTime();
+        }
         // Keep the native status overlay owned and stacked with the renderer
         // HWND, not with the controls window on the other side of the screen.
         if(nativeRendererOverlay_&&nativeRendererOverlay_->parentWidget()!=canvas_)
@@ -3992,7 +3991,20 @@ private:
         lastPresentMs_=-1;
         lastCompletedRenderMs_=0.0;
         fpsFiltered_=0.0;
+        presentIntervalFilteredMs_=0.0;
         pacingClock_.restart();
+    }
+    void updateExplorationRenderTime(){
+        if(!exploring_||!renderTimeLabel_)return;
+        const QString cadence=fpsFiltered_>0.0
+            ?QStringLiteral("%1 FPS").arg(fpsFiltered_,0,'f',1)
+            :QStringLiteral("FPS —");
+        renderTimeLabel_->setText(QStringLiteral("%1 · rendu %2 ms")
+            .arg(cadence).arg(lastCompletedRenderMs_,0,'f',1));
+        renderTimeLabel_->setToolTip(QStringLiteral(
+            "Cadence lissée des notifications de présentation (Qt ou swapchain). "
+            "Ne mesure pas directement le balayage de l'écran ni le temps GPU. "
+            "Rendu : durée rapportée par le moteur, distincte de la cadence."));
     }
     void recordImagePresented(){
         if(!pacingClock_.isValid())pacingClock_.start();
@@ -4008,12 +4020,14 @@ private:
             pacingSamples_.push_back(sample);
             const double interval=lastPresentMs_>=0?double(ms-lastPresentMs_):0.0;
             if(interval>=1.0){
-                const double fps=1000.0/interval;
-                fpsFiltered_=fpsFiltered_==0.0?fps:(fpsFiltered_*.72+fps*.28);
+                presentIntervalFilteredMs_=presentIntervalFilteredMs_==0.0
+                    ?interval:(presentIntervalFilteredMs_*.72+interval*.28);
+                fpsFiltered_=1000.0/presentIntervalFilteredMs_;
                 canvas_->setFpsOverlay(fpsFiltered_,true);
                 if(nativeFpsLabel_)nativeFpsLabel_->setText(
                     QStringLiteral("%1 FPS").arg(fpsFiltered_,0,'f',1));
             }
+            updateExplorationRenderTime();
         }
         lastPresentMs_=ms;
     }
