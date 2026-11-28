@@ -1,4 +1,10 @@
 // Diagnostic only: exact production shader/BVH4 versus three additional vertex samples.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "src/m3d_lumatrace_shader.h"
 #include "src/m3d_lumatrace_adaptive.h"
 #include "src/m3d_surface_continuity.h"
@@ -23,6 +29,10 @@
 #include <algorithm>
 #include <limits>
 #include <cstddef>
+#include <string>
+#if defined(min) || defined(max)
+#error Windows min/max macros must not be enabled for the LumaTrace benchmark.
+#endif
 
 namespace m3d::luma_ab {
 using Microsoft::WRL::ComPtr;
