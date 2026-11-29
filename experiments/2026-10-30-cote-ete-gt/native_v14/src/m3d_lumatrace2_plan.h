@@ -25,11 +25,14 @@ public:
     lumatrace_adaptive::Mask lastZeroMask{};
     bool lastMaskPresent=false;
     uint64_t generation=0;
-    bool p4Policy=false;
+    bool p4Policy=false,p6Policy=false,keepActiveReference=false;
     uint32_t cachedSlots=0,activeSlots=0,desiredSlots=0; // unique shared slots, not triangles or rays
     std::array<uint32_t,5> requestedHigher{}; // active triangle requests, not ray counts
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy,uint64_t bvhNodes){
         *this=Plan{};p4Policy=areaPolicy;
+        // Reference P4 stays default until native quality comparison.
+        p6Policy=areaPolicy&&optIn("M3D_V17_LUMATRACE2_P6");
+        keepActiveReference=optIn("M3D_V17_LUMATRACE2_KEEP_ACTIVE_REFERENCE");
         if(cpu.objectToTriangle.size()!=scene.obj.size()||cpu.triangleCount>maxTriangles||
            scene.lumaTraceSamples.size()>scene.obj.size())return false;
         uint64_t slots=0,count=0;uint32_t expected=0;
@@ -57,7 +60,7 @@ public:
             const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
             const uint8_t authored=authoredLevel(value,o,areaPolicy);if(authored==1)continue;
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
-            c.areaBand=areaPolicy?p4AreaBand(o):0;
+            c.areaBand=areaPolicy?(p6Policy?p6AreaBand(o):p4AreaBand(o)):0;
             c.lightHint=localLightHint(scene,o);
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
             const unsigned n=authored==0?3u:unsigned(authored-1);
@@ -101,7 +104,10 @@ public:
         for(const auto& w:work)if(w.slot>=tokens.size()||tokens[w.slot]!=w.token||(w.token>>2u)>=map.size()||(w.token&3u)>=3u)return false;
         return true;
     }
-    static unsigned target(const Candidate& c){return unsigned((c.authored==0?c.level:c.authored)-1);}
+    static unsigned target(const Candidate& c){
+        const unsigned level=c.authored==0?c.level:c.authored;
+        return level>=1u&&level<=4u?level-1u:0u;
+    }
     uint32_t weight(uint32_t si) const{return sampleStates[si]>>sampleOwnerBits;}
     void clearDirty(){stateDirty=false;dirtyBegin=missingSlot;dirtyEnd=0;}
 private:
@@ -147,7 +153,7 @@ private:
     uint32_t goalWeight(uint32_t si) const {
         // P4 displays only the union of currently requested shared samples.
         // Retain valid radiance for camera return; legacy mode stays unchanged.
-        return valid[si]&&(!p4Policy||desired[si])?8u:0u;
+        return valid[si]&&(!p4Policy||keepActiveReference||desired[si])?8u:0u;
     }
     void setWeight(uint32_t si,uint32_t w){
         const uint32_t before=weight(si);
@@ -173,7 +179,8 @@ private:
             auto& c=candidates[ci];++selectionVisits;
             if(c.authored==0&&moved){
                 // Light priority orders pending jobs, never promotes P4 LOD.
-                c.level=p4Policy?p4Level(c.areaBand,distance2(c.center,eye),c.level,eyeKnown)
+                c.level=p4Policy?(p6Policy?p6Level(c.areaBand,distance2(c.center,eye),c.level,eyeKnown)
+                    :p4Level(c.areaBand,distance2(c.center,eye),c.level,eyeKnown))
                     :(eyeKnown?stableLevel(priorityDistance2(c,eye),c.level):distanceLevel(priorityDistance2(c,eye)));
             }
             const uint32_t group=c.id>>8u;
@@ -182,6 +189,8 @@ private:
             if(extra>0&&extra<=3)++requestedHigher[extra+1];
             for(unsigned k=0;k<extra;++k){
                 const uint32_t si=states[ci].slots[c.order[k]];
+                // Layout is validated at configuration; never index a missing slot.
+                if(si>=desired.size())continue;
                 if(!desired[si]){desired[si]=1;++desiredSlots;if(!valid[si])jobs.push_back(si);}
             }
         }

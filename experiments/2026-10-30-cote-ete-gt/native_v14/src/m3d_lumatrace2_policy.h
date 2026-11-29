@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
 namespace m3d::lumatrace2 {
 // Compact raster descriptor: offset (26 bits), stored corners (3), currently valid/active corners (3).
@@ -95,6 +97,27 @@ inline uint8_t p4Level(uint8_t band,float d2,uint8_t previous,bool known){
     const float cutoff=band==1?15.f:60.f;
     const float threshold=cutoff*(known?(previous==2?1.05f:.95f):1.f);
     return d2<threshold*threshold?2:1;
+}
+// LT2.009 P6 candidate: keep the MASTER's large surfaces eligible.
+ // Finite cutoffs for the densely remeshed 0.25–2 m² range.
+inline uint8_t p6AreaBand(const Obj& o){
+    const float area=.5f*length(cross(o.b-o.a,o.c-o.a));
+    if(!std::isfinite(area)||area<=.25f)return 0;
+    if(area<=.5f)return 1;
+    if(area<=1.f)return 2;
+    if(area<=2.f)return 3;
+    return 4;
+}
+inline uint8_t p6Level(uint8_t band,float d2,uint8_t previous,bool known){
+    if(!std::isfinite(d2)||d2<0.f||band==0||band>4)return 1;
+    if(band==4)return 2;
+    const float cutoff=band==1?10.f:(band==2?30.f:45.f);
+    const float threshold=cutoff*(known?(previous==2?1.05f:.95f):1.f);
+    return d2<threshold*threshold?2:1;
+}
+inline bool optIn(const char* key){
+    const char* value=std::getenv(key);
+    return value&&std::strcmp(value,"1")==0;
 }
 inline uint8_t authoredLevel(uint8_t n,const Obj& o,bool areaPolicy){
     if(!areaPolicy)return n<=4?n:1; // explicit legacy/manual A/B

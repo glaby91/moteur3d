@@ -463,13 +463,13 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "P4 cache validity decoupled from display weight, shared demand and slot telemetry; skip unused quad classification.",
+      "description": "P6 experimental area/distance LOD A/B; P4 default until measured, LT2.008 cache reference switch, guarded LOD target.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu"
