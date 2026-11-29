@@ -65,7 +65,7 @@ struct SharedEdge {uint64_t hash;uint32_t local;uint8_t corner;};
 // even when a face has opted out of LT2. No cross-group or partial-policy joins.
 inline void joinSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
                             const std::vector<uint32_t>& map,const std::vector<Candidate>& candidates,
-                            std::vector<uint32_t>& parents,std::vector<uint32_t>& quadLinks){
+                            std::vector<uint32_t>& parents,std::vector<uint32_t>& quadLinks,bool useQuad=true){
     std::vector<const Obj*> group;group.reserve(lumatrace_adaptive::groupSize);
     std::vector<SharedEdge> edges;edges.reserve(lumatrace_adaptive::groupSize*3u);
     uint32_t first=0;
@@ -92,7 +92,7 @@ inline void joinSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
                    compatibleEdge(*group[a.local],a.corner,*group[b.local],b.corner)){
                     uniteSlots(parents,originalSlot(candidates[ma-1],a.corner),originalSlot(candidates[mb-1],(b.corner+1)%3));
                     uniteSlots(parents,originalSlot(candidates[ma-1],(a.corner+1)%3),originalSlot(candidates[mb-1],b.corner));
-                    if(rectangularPair(*group[a.local],a.corner,*group[b.local],b.corner)){
+                    if(useQuad&&rectangularPair(*group[a.local],a.corner,*group[b.local],b.corner)){
                         recordQuad(quadLinks,ma-1,mb-1,(a.corner+2)%3,(b.corner+2)%3);
                         recordQuad(quadLinks,mb-1,ma-1,(b.corner+2)%3,(a.corner+2)%3);
                     }
@@ -115,7 +115,7 @@ inline void joinSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
 struct GlobalEdge {uint64_t hash;size_t objectIndex;uint8_t corner;};
 inline void joinGlobalSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
                                  const std::vector<uint32_t>& map,const std::vector<Candidate>& candidates,
-                                 std::vector<uint32_t>& parents,std::vector<uint32_t>& quadLinks){
+                                 std::vector<uint32_t>& parents,std::vector<uint32_t>& quadLinks,bool useQuad=true){
     std::vector<GlobalEdge> edges;
     edges.reserve(size_t(cpu.triangleCount)*3u);
     for(size_t i=0;i<scene.obj.size();++i){
@@ -145,7 +145,7 @@ inline void joinGlobalSharedEdges(const Scene& scene,const LumaTraceCpuScene& cp
                compatibleEdge(oa,a.corner,ob,b.corner)){
                 uniteSlots(parents,originalSlot(candidates[ma-1],a.corner),originalSlot(candidates[mb-1],(b.corner+1)%3));
                 uniteSlots(parents,originalSlot(candidates[ma-1],(a.corner+1)%3),originalSlot(candidates[mb-1],b.corner));
-                if(rectangularPair(oa,a.corner,ob,b.corner)){
+                if(useQuad&&rectangularPair(oa,a.corner,ob,b.corner)){
                     recordQuad(quadLinks,ma-1,mb-1,(a.corner+2)%3,(b.corner+2)%3);
                     recordQuad(quadLinks,mb-1,ma-1,(b.corner+2)%3,(a.corner+2)%3);
                 }

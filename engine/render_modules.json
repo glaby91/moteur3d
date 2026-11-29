@@ -240,7 +240,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "019",
+      "revision": "020",
       "engines": [
         "v16",
         "v17"
@@ -283,7 +283,7 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v16",
         "v17"
@@ -449,7 +449,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v17"
       ],
@@ -463,13 +463,13 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "P4 area/distance LOD, independent shared corner capacity, center-preserving reconstruction and requested level counts.",
+      "description": "P4 cache validity decoupled from display weight, shared demand and slot telemetry; skip unused quad classification.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu"

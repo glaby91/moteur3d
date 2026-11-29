@@ -1182,6 +1182,9 @@ public:
                 nativeStats->lumaTrace2Enabled=lt2Ready;nativeStats->lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
                 nativeStats->lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;nativeStats->lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
                 nativeStats->lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
+                nativeStats->lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;
+                nativeStats->lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
+                nativeStats->lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
                 nativeStats->lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
                 nativeStats->lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
@@ -1246,6 +1249,9 @@ public:
         slot.submitted.lumaTrace2Enabled=lt2Ready;slot.submitted.lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
         slot.submitted.lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;slot.submitted.lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
         slot.submitted.lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
+        slot.submitted.lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;
+        slot.submitted.lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
+        slot.submitted.lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
         slot.submitted.lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
         slot.submitted.lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;

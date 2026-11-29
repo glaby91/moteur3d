@@ -26,6 +26,7 @@ public:
     bool lastMaskPresent=false;
     uint64_t generation=0;
     bool p4Policy=false;
+    uint32_t cachedSlots=0,activeSlots=0,desiredSlots=0; // unique shared slots, not triangles or rays
     std::array<uint32_t,5> requestedHigher{}; // active triangle requests, not ray counts
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy,uint64_t bvhNodes){
         *this=Plan{};p4Policy=areaPolicy;
@@ -94,7 +95,8 @@ public:
         return true;
     }
     bool validUpload() const {
-        if(work.size()>budget||jobCursor>jobs.size()||jobs.size()>valid.size()||fadeQueue.size()>valid.size())return false;
+        if(work.size()>budget||jobCursor>jobs.size()||jobs.size()>valid.size()||fadeQueue.size()>valid.size()||
+           activeSlots>cachedSlots||cachedSlots>valid.size()||desiredSlots>valid.size())return false;
         if(stateDirty&&(dirtyBegin>=dirtyEnd||dirtyEnd>sampleStates.size()||uint64_t(dirtyEnd)*4u>maxResourceBytes))return false;
         for(const auto& w:work)if(w.slot>=tokens.size()||tokens[w.slot]!=w.token||(w.token>>2u)>=map.size()||(w.token&3u)>=3u)return false;
         return true;
@@ -107,8 +109,8 @@ private:
         std::vector<uint32_t> parents(n),dense(n,missingSlot);
         std::iota(parents.begin(),parents.end(),0u);
         std::vector<uint32_t> quadLinks(candidates.size(),missingSlot);
-        if(globalSharing)joinGlobalSharedEdges(scene,cpu,map,candidates,parents,quadLinks);
-        else joinSharedEdges(scene,cpu,map,candidates,parents,quadLinks);
+        if(globalSharing)joinGlobalSharedEdges(scene,cpu,map,candidates,parents,quadLinks,useQuad);
+        else joinSharedEdges(scene,cpu,map,candidates,parents,quadLinks,useQuad);
         states.reserve(candidates.size());tokens.reserve(n);sampleStates.reserve(n);
         for(const auto& c:candidates){
             RasterState state{{missingSlot,missingSlot,missingSlot,0u}};
@@ -142,7 +144,15 @@ private:
             b[3]=quadFlag|(opp<<24u)|a[own];
         }
     }
+    uint32_t goalWeight(uint32_t si) const {
+        // P4 displays only the union of currently requested shared samples.
+        // Retain valid radiance for camera return; legacy mode stays unchanged.
+        return valid[si]&&(!p4Policy||desired[si])?8u:0u;
+    }
     void setWeight(uint32_t si,uint32_t w){
+        const uint32_t before=weight(si);
+        if(!before&&w)++activeSlots;
+        else if(before&&!w)--activeSlots;
         const uint32_t next=(sampleStates[si]&sampleOwnerMask)|(w<<sampleOwnerBits);
         if(next!=sampleStates[si]){
             sampleStates[si]=next;stateDirty=true;
@@ -152,10 +162,10 @@ private:
     void queueFade(uint32_t si){if(!fadeQueued[si]){fadeQueued[si]=1;fadeQueue.push_back(si);}}
     void invalidateLighting(uint64_t lightGeneration){
         if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(uint32_t i=0;i<valid.size();++i)setWeight(i,0);}
-        hasValid=false;generation=lightGeneration;
+        hasValid=false;cachedSlots=0;generation=lightGeneration;
     }
     void rebuildSelection(V eye,bool moved,const lumatrace_adaptive::Mask* zeroMask){
-        jobs.clear();jobCursor=0;fadeQueue.clear();requestedHigher.fill(0);
+        jobs.clear();jobCursor=0;fadeQueue.clear();requestedHigher.fill(0);desiredSlots=0;
         std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
         std::fill(desired.begin(),desired.end(),uint8_t(0));
         // Union of requests: global aliases avoid duplicate work; light-aware LOD can request additional samples.
@@ -172,7 +182,7 @@ private:
             if(extra>0&&extra<=3)++requestedHigher[extra+1];
             for(unsigned k=0;k<extra;++k){
                 const uint32_t si=states[ci].slots[c.order[k]];
-                if(!desired[si]){desired[si]=1;if(!valid[si])jobs.push_back(si);}
+                if(!desired[si]){desired[si]=1;++desiredSlots;if(!valid[si])jobs.push_back(si);}
             }
         }
         // In-place priority buckets: no new per-slot allocation or GPU work.
@@ -181,7 +191,7 @@ private:
         std::partition(jobs.begin(),middle,[&](uint32_t si){return withinPriorityBand(si,400.f);});
         std::partition(middle,jobs.end(),[&](uint32_t si){return withinPriorityBand(si,10000.f);});
         for(uint32_t si=0;si<valid.size();++si)
-            if(weight(si)!=(valid[si]?8u:0u))queueFade(si);
+            if(weight(si)!=goalWeight(si))queueFade(si);
         queueReady=true;eyeKnown=true;lastEye=eye;
         lastMaskPresent=zeroMask!=nullptr;if(zeroMask)lastZeroMask=*zeroMask;
     }
@@ -189,15 +199,15 @@ private:
         while(jobCursor<jobs.size()&&work.size()<workLimit){
             const uint32_t si=jobs[jobCursor++];
             if(valid[si])continue;
-            work.push_back({tokens[si],si});valid[si]=1;hasValid=true;queueFade(si);
+            work.push_back({tokens[si],si});valid[si]=1;++cachedSlots;hasValid=true;queueFade(si);
         }
     }
     void advanceTransitions(){
         size_t kept=0;
         for(size_t j=0;j<fadeQueue.size();++j){
             const uint32_t si=fadeQueue[j];++fadeVisits;
-            // A completed shared sample remains useful when camera LOD changes.
-            const uint32_t goal=valid[si]?8u:0u;
+            // Display weight and cache validity are independent in P4.
+            const uint32_t goal=goalWeight(si);
             uint32_t w=weight(si);if(w<goal)++w;else if(w>goal)--w;
             setWeight(si,w);
             if(w!=goal)fadeQueue[kept++]=si;else fadeQueued[si]=0;
