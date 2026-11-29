@@ -79,6 +79,7 @@ function Send-Lt2Archive([string]$Path) {
     } finally {$headers.Clear();$token=$null}
 }
 function New-Lt2Archive([string]$PerformanceDirectory,[string]$CaptureDirectory,[switch]$All,[switch]$IsSmoke,[int]$PerformanceExit,[int]$CaptureExit) {
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $session=([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff'))+'-'+[guid]::NewGuid().ToString('N')
     $zip=Join-Path (Split-Path -Parent $PerformanceDirectory) "lt2-$session.zip"
@@ -129,14 +130,26 @@ function New-Lt2Archive([string]$PerformanceDirectory,[string]$CaptureDirectory,
         }
         $manifest.receivedImages=$manifest.images.Count
         $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding UTF8
-        [IO.Compression.ZipFile]::CreateFromDirectory($staging,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
+        # Explicit forward-slash entry names, independent of .NET/Windows.
+        $writer=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach($f in Get-ChildItem -LiteralPath $staging -File -Recurse){
+                $relative=$f.FullName.Substring($staging.Length+1).Replace('\','/')
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($writer,$f.FullName,$relative,[IO.Compression.CompressionLevel]::Optimal)
+            }
+        } finally {$writer.Dispose()}
         $check=[IO.Compression.ZipFile]::OpenRead($zip)
         try {
             $actual=@($check.Entries | Where-Object {$_.Name})
             if($actual.Count -ne ($manifest.files.Count+1) -or !$check.GetEntry('manifest.json')){throw 'ZIP validation failed.'}
             foreach($f in $manifest.files){
                 $entry=$check.GetEntry($f.path)
-                if(!$entry -or $entry.Length -ne $f.size){throw 'ZIP member validation failed.'}
+                if(!$entry -or $entry.Length -ne $f.size){throw ("ZIP member validation failed: "+$f.path)}
+                $stream=$entry.Open()
+                $hash=[Security.Cryptography.SHA256]::Create()
+                try {$digest=([BitConverter]::ToString($hash.ComputeHash($stream))).Replace('-','').ToLowerInvariant()}
+                finally {$stream.Dispose();$hash.Dispose()}
+                if($digest -ne $f.sha256){throw ("ZIP SHA256 mismatch: "+$f.path)}
             }
         } finally {$check.Dispose()}
         Write-Host "Local complete ZIP: $zip"
