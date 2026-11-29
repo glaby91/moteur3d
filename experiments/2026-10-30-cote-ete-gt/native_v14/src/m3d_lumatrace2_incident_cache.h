@@ -16,7 +16,7 @@ struct IncidentReceiver {
 inline bool incidentReceiverEligible(const Scene& scene,size_t i){
     const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
     // Preserve explicit author opt-out, and only attach implicit area-level 1.
-    if(value==1||value>4&&value!=255)return false;
+    if(value==1||(value>4&&value!=255))return false;
     const auto& o=scene.obj[i];
     return o.kind==Kind::Triangle&&safePosition(o.a)&&safePosition(o.b)&&safePosition(o.c)&&
         safeNormalValue(o.n0)&&safeNormalValue(o.n1)&&safeNormalValue(o.n2)&&p4AreaBand(o)==0;

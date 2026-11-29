@@ -115,6 +115,8 @@ public:
         for(uint32_t i=0;i<map.size();++i){const uint32_t m=map[i];if(m&&(m>candidates.size()||candidates[m-1].id!=i))return false;}
         for(size_t i=0;i<candidates.size();++i){const auto& c=candidates[i];if(c.id>=map.size()||map[c.id]!=i+1)return false;
             for(unsigned k=0;k<3;++k){const uint32_t s=states[i].slots[k];if(c.stored&(1u<<k)){if(s>=valid.size()||(sampleStates[s]&sampleOwnerMask)>=map.size())return false;}else if(s!=missingSlot)return false;}
+            if(i>=candidates.size()-incidentReceivers&&
+               (c.authored!=1||pop(c.stored)<2u||states[i].slots[3]!=0u))return false;
             const uint32_t q=states[i].slots[3];
             if(q){const uint32_t s=q&quadSlotMask,own=(q>>24u)&3u;
                 if((q&0xfc000000u)!=quadFlag||own>=3u||c.stored!=7u||s>=valid.size()||
@@ -123,7 +125,8 @@ public:
             }
         }
         for(size_t s=0;s<tokens.size();++s){const uint32_t id=tokens[s]>>2u,k=tokens[s]&3u;
-            if(id>=map.size()||k>=3u||!map[id]||states[map[id]-1].slots[k]!=s||sampleStates[s]!=id)return false;}
+            if(id>=map.size()||k>=3u||!map[id]||map[id]>candidates.size()-incidentReceivers||
+               states[map[id]-1].slots[k]!=s||sampleStates[s]!=id)return false;}
         return true;
     }
     bool validUpload() const {
