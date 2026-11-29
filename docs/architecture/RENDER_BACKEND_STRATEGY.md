@@ -13,3 +13,5 @@ Comparer même MASTER et paramètres identiques, puis profils compilés. Audit P
 
 ## LumaTrace 3 — anticipation temporelle
 R&D déjà engagée : préparation partielle des images N+1 et N+2 à partir de l'historique N-2/N-1. N prioritaire, N+2 moins préparée que N+1, présentation selon la pose réelle. [Suivi #103](https://github.com/glaby91/moteur3d/issues/103) · [Travaux historiques](https://github.com/glaby91/moteur3d/blob/bb13d1b86538254e895e527f8d678c3a803890fb/experiments/2026-10-29-v92-workers-4k-target/README.md). Ne pas confondre pré-calcul, reprojection et simple génération d'images. La qualité, la latence et le coût total doivent être mesurés avant intégration. Aucun gain natif démontré à ce jour.
+
+**Objectif LT3 précisé : 100–200 FPS présentés sur machine récente, en intercalant des images intermédiaires entre deux vraies images N et N+1.** Corriger le moins possible la candidate N+1, privilégier le frame pacing et la latence, distinguer cadence de calcul réelle et cadence de présentation. [Spécification LT3](LUMATRACE3_TEMPORAL_PRESENTATION.md). Objectif non mesuré.
