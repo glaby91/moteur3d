@@ -1,8 +1,16 @@
 {
   "schema": 1,
   "archiveProtocol": 1,
-  "default": "lighting-ref-001",
+  "default": "lighting-fast-002",
   "scripts": [
+    {
+      "id": "lighting-fast-002",
+      "label": "Eclairage triangles - rapide CPU / DX11 jour-nuit (4 PNG)",
+      "args": [],
+      "ref": "8bef8f98f8420861567039946d2603d65480216a",
+      "path": "v17/tools/lighting_reference_fast.ps1",
+      "blob": "4d4e6e034cf4a7cb2c59a0bd574f925239fe8bf0"
+    },
     {
       "id": "lighting-ref-001",
       "label": "Eclairage triangles - CPU / DX11 jour-nuit (8 PNG)",
