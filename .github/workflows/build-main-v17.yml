@@ -2,7 +2,7 @@ name: CSE WARP V17 — LumaTrace 2 Windows x64
 run-name: CSE WARP V17.032 LT2.006 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
-  # Authorized LT2.006 retry: independent Z Material revision checks and PHOTO-006 metadata gate.
+  # Authorized LT2.006 retry: restore PHOTO-006 script and run syntax checks before compilation.
   push:
     branches: ['experiment/v17-lumatrace2-006']
     paths: ['.github/workflows/build-main-v17.yml']
@@ -45,6 +45,20 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node v17/tools/lumatrace2_006_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate PowerShell benchmark syntax and dispatch
+        shell: pwsh
+        run: |
+          foreach ($file in @("v17/tools/route30.ps1","v17/tools/lt2_campaign.ps1","v17/tools/lt2_photo_six.ps1")) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$parseErrors)
+            foreach ($e in $parseErrors) {
+              Write-Host ("{0}:{1}:{2} {3}" -f $file,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$e.Message)
+            }
+            if ($parseErrors.Count) { throw "PowerShell syntax validation failed: $file" }
+          }
+          . (Resolve-Path "v17/tools/route30.ps1").Path
+          if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
       - name: Four Z Material preflight checks
         shell: pwsh
         run: python v17/materials/test_zmaterial.py
