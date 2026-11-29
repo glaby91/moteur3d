@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "archiveProtocol": 1,
+  "default": "stable-full",
+  "scripts": [
+    {
+      "id": "stable-full",
+      "label": "Campagne stable - complete (64 cas + 8 PNG)",
+      "args": [],
+      "ref": "d3f868fd7e8151ed081237fd479a1fc7411df66b",
+      "path": "v17/tools/native_campaign.ps1",
+      "blob": "01ae0fb6bb0135a9d90a0df8d3d560e702bb9173"
+    },
+    {
+      "id": "stable-perf",
+      "label": "Campagne stable - performances (64 cas)",
+      "args": [
+        "-NoCapture"
+      ],
+      "ref": "d3f868fd7e8151ed081237fd479a1fc7411df66b",
+      "path": "v17/tools/native_campaign.ps1",
+      "blob": "01ae0fb6bb0135a9d90a0df8d3d560e702bb9173"
+    },
+    {
+      "id": "stable-all",
+      "label": "Campagne stable - complete + 32 PNG",
+      "args": [
+        "-AllCaptures"
+      ],
+      "ref": "d3f868fd7e8151ed081237fd479a1fc7411df66b",
+      "path": "v17/tools/native_campaign.ps1",
+      "blob": "01ae0fb6bb0135a9d90a0df8d3d560e702bb9173"
+    }
+  ]
+}
