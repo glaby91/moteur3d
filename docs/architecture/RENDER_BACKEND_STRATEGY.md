@@ -10,3 +10,6 @@ Comparer même MASTER et paramètres identiques, puis profils compilés. Audit P
 
 ## Escargot Optics — #102
 Étudier extraction du module de reflets existant pour permettre son usage sur plusieurs backends, sans transformer automatiquement DX11/Vulkan en LumaTrace. Interfaces communes pour données optiques, sélection, budgets et composition, exécution native GPU lorsque possible. Vulkan prioritaire pour étude de portage ; DX11, LT, CPU/Compute à évaluer. Éviter transferts inter-API par image. Modes OFF/ON, fallback explicite, aucune activation par défaut sans A/B. Ne pas confondre Object008B et recherche rayons/matrices #94. Faisabilité, performances et qualité à démontrer.
+
+## LumaTrace 3 — anticipation temporelle
+R&D déjà engagée : préparation partielle des images N+1 et N+2 à partir de l'historique N-2/N-1. N prioritaire, N+2 moins préparée que N+1, présentation selon la pose réelle. [Suivi #103](https://github.com/glaby91/moteur3d/issues/103) · [Travaux historiques](https://github.com/glaby91/moteur3d/blob/bb13d1b86538254e895e527f8d678c3a803890fb/experiments/2026-10-29-v92-workers-4k-target/README.md). Ne pas confondre pré-calcul, reprojection et simple génération d'images. La qualité, la latence et le coût total doivent être mesurés avant intégration. Aucun gain natif démontré à ce jour.

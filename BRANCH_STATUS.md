@@ -10,6 +10,7 @@ La référence stable reste V17.031 ; aucune fusion des codes expérimentaux.
 |---|---|---|
 | Z Scene Compiler 001 BETA + LT2.007 | [V17.033 Build 31](https://github.com/glaby91/moteur3d/actions/runs/46308068019) | CI Windows réussie ; validation réelle en attente |
 | LT2.008 | [#99](https://github.com/glaby91/moteur3d/issues/99) | Code préparé, non compilé ; prochaine révision après analyse des résultats |
+| LumaTrace 3 — anticipation N+1/N+2 | [#103](https://github.com/glaby91/moteur3d/issues/103) | R&D déjà engagée ; prototypes historiques, intégration native à démontrer |
 | Multiscène | [#98](https://github.com/glaby91/moteur3d/issues/98) | MASTER éditable, variantes par backend |
 | Générateur MASTER → profils | [#100](https://github.com/glaby91/moteur3d/issues/100) | Priorité active, génération automatique depuis une seule source |
 | Parité Vulkan / DX11 | [#101](https://github.com/glaby91/moteur3d/issues/101) | Haute valeur ajoutée : qualité équivalente, performances préservées |
