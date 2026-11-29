@@ -1,14 +1,6 @@
 name: CSE WARP V17 — LumaTrace 2 Windows x64
-run-name: CSE WARP V17.031 LT2.004 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.031 LT2.005 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
-  push:
-    branches: ['preflight/v17-lumatrace2-quad']
-    paths:
-      - 'v17/**'
-      - 'v16/**'
-      - 'engine/**'
-      - 'experiments/2026-10-30-cote-ete-gt/native_v14/**'
-      - '.github/workflows/build-main-v17.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -192,8 +184,29 @@ jobs:
       - name: Build Windows application and local benchmark tools
         shell: pwsh
         run: |
-          cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 v17_escargot_profile v17_escargot_explore_smoke --parallel 4
+          cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 v17_escargot_profile v17_escargot_explore_smoke v17_lt2_campaign --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: DX11 and LumaTrace 1 vs 2 actual WARP campaign
+        shell: pwsh
+        timeout-minutes: 18
+        env:
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_lt2_campaign.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
+          $cap = & $exe.FullName --photo-capabilities
+          if ($LASTEXITCODE -ne 0 -or ($cap -join " ") -notmatch "LT2\.005 PHOTO-006 protocol 1") { throw "Missing PHOTO-006 capability" }
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2-campaign-results" --smoke
+          if ($LASTEXITCODE) { throw "LT2 campaign failed ($LASTEXITCODE)" }
+      - name: Publish LT2 campaign diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: LT2-WARP-campaign
+          path: lt2-campaign-results/
+          if-no-files-found: warn
       - name: Assemble engine-only validation package
         shell: pwsh
         run: |
@@ -203,12 +216,16 @@ jobs:
           $parseErrors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/route30.ps1").Path, [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2_campaign.ps1").Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2_photo_six.ps1").Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
           . (Resolve-Path "v17/tools/route30.ps1").Path
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
           @{ productVersion = "17.031"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe")
+          $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_lt2_campaign.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
             if (!$f) { throw "Missing compiled binary $name" }
@@ -223,7 +240,7 @@ jobs:
           $bench = Get-ChildItem build-zreflect -Recurse -File -Filter cse_warp_v17_bench.ico | Select-Object -First 1
           if (!$bench) { throw "Missing benchmark icon" }
           Copy-Item $bench.FullName $dist
-          foreach ($name in @("route30.ps1","LANCER_PARCOURS_30S.bat","LANCER_LUMATRACE_01_AB.bat","LANCER_LUMATRACE_01_PISCINE.bat")) { Copy-Item "v17/tools/$name" $dist }
+          foreach ($name in @("route30.ps1","LANCER_PARCOURS_30S.bat","LANCER_LUMATRACE_01_AB.bat","LANCER_LUMATRACE_01_PISCINE.bat","lt2_campaign.ps1","lt2_photo_six.ps1","LANCER_LUMATRACE_2_TEST.bat")) { Copy-Item "v17/tools/$name" $dist }
           Copy-Item "v17/config/zreflect-scene-V17.629.json" $dist
           @'
           @echo off
@@ -359,12 +376,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.031-LT2.004-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.031-LT2.005-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.031-LT2.004-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.031-LT2.005-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error

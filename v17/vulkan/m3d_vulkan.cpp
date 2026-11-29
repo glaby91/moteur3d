@@ -2211,6 +2211,9 @@ public:
                 ++submittedFrames_;
             stats=Stats{};
             stats.gpu=true;stats.gpuDrawCalls=drawCalls;
+            stats.rasterMsaaActual=uint32_t(msaaSamples_);stats.rasterMsaaRequested=msaaSetting_;
+            stats.rasterAnisotropyActual=features_.samplerAnisotropy?std::min(8.f,props_.limits.maxSamplerAnisotropy):1.f;
+            stats.rasterPresentMode=acquiredIndex<0?4u:swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?1u:swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?2u:3u;
             stats.geometryPreparationEnabled=staticGeometryPrepared_;
             stats.geometrySourceVertices=sourceVertexCount_;stats.geometryUniqueVertices=uniqueVertexCount_;
             stats.geometryIndexCount=indexCount_;stats.geometryVertexBytes=uint64_t(vertexCount_)*sizeof(Vertex);
