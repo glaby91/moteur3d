@@ -22,6 +22,7 @@ struct Result {
     QString renderer;
     QString error;
     double milliseconds=0.0;
+    m3d::Stats telemetryStats{};
     bool gpu=false;
     bool skyCompositing=false;
     bool directPresented=false;

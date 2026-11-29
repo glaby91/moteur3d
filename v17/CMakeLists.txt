@@ -187,7 +187,7 @@ target_include_directories(moteur3d_v17 PRIVATE
 target_link_libraries(moteur3d_v17 PRIVATE moteur3d_v16_core Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Multimedia)
 if(WIN32)
     # About dialog queries the DXGI primary adapter name without changing device selection.
-    target_link_libraries(moteur3d_v17 PRIVATE dxgi xaudio2)
+    target_link_libraries(moteur3d_v17 PRIVATE dxgi xaudio2 crypt32)
 endif()
 target_compile_definitions(moteur3d_v17 PRIVATE CSE_WARP_BUILD_NUMBER=${V17_BUILD_NUMBER})
 if(MSVC)
