@@ -28,6 +28,7 @@ static_assert(sizeof(Work)==8);
 struct Candidate {
     V center{};
     uint32_t id=0,offset=0;
+    float lightHint=0.f; // scheduling only; never changes radiance
     uint8_t stored=0,authored=1,level=1;
     std::array<uint8_t,3> order{},fade{};
 };
@@ -36,6 +37,22 @@ inline uint32_t descriptor(uint32_t offset,uint32_t stored,uint32_t active){
     return offset|(stored<<26)|(active<<29);
 }
 inline float distance2(V a,V b){V d=a-b;return d.x*d.x+d.y*d.y+d.z*d.z;}
+// Bounded light priority, computed once while building the optional plan.
+inline float localLightHint(const Scene& scene,V p){
+    float hint=0.f;
+    const size_t n=std::min<size_t>(scene.lights.size(),64u);
+    for(size_t i=0;i<n;++i){
+        const auto& l=scene.lights[i];
+        if(!finitePosition(l.p)||!std::isfinite(l.radius)||!std::isfinite(l.intensity)||l.radius<=0.f||l.intensity<=0.f)continue;
+        const float r2=l.radius*l.radius,d2=distance2(p,l.p);
+        if(std::isfinite(r2)&&std::isfinite(d2)&&d2<r2)hint=std::max(hint,1.f-d2/r2);
+    }
+    return hint;
+}
+inline float priorityDistance2(const Candidate& c,V eye){
+    const float d2=distance2(c.center,eye);
+    return std::isfinite(d2)&&d2>=0.f?d2/(1.f+3.f*c.lightHint):1.e30f;
+}
 inline uint8_t distanceLevel(float d2){
     if(!std::isfinite(d2)||d2<0.f||d2>=10000.f)return 1;
     if(d2>=2500.f)return 2;

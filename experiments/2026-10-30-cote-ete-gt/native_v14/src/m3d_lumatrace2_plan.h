@@ -22,6 +22,8 @@ public:
     bool queueReady=false,eyeKnown=false,hasAuto=false,hasValid=false;
     uint32_t selectionVisits=0,fadeVisits=0;
     V lastEye{};
+    lumatrace_adaptive::Mask lastZeroMask{};
+    bool lastMaskPresent=false;
     uint64_t generation=0;
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy,uint64_t bvhNodes){
         *this=Plan{};
@@ -52,6 +54,7 @@ public:
             const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
             const uint8_t authored=authoredLevel(value,o,areaPolicy);if(authored==1)continue;
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
+            c.lightHint=localLightHint(scene,c.center);
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
             const unsigned n=authored==0?3u:unsigned(authored-1);
             for(unsigned k=0;k<n;++k)c.stored|=uint8_t(1u<<c.order[k]);
@@ -154,9 +157,15 @@ private:
                 if(!desired[si]){desired[si]=1;if(!valid[si])jobs.push_back(si);}
             }
         }
+        // In-place priority buckets: no new per-slot allocation or GPU work.
+        auto near=[&](uint32_t si,float d2){const auto ci=map[tokens[si]>>2u]-1u;return priorityDistance2(candidates[ci],eye)<d2;};
+        auto middle=std::partition(jobs.begin(),jobs.end(),[&](uint32_t si){return near(si,2500.f);});
+        std::partition(jobs.begin(),middle,[&](uint32_t si){return near(si,400.f);});
+        std::partition(middle,jobs.end(),[&](uint32_t si){return near(si,10000.f);});
         for(uint32_t si=0;si<valid.size();++si)
             if(weight(si)!=(desired[si]&&valid[si]?8u:0u))queueFade(si);
         queueReady=true;eyeKnown=true;lastEye=eye;
+        lastMaskPresent=zeroMask!=nullptr;if(zeroMask)lastZeroMask=*zeroMask;
     }
     void collectWork(uint32_t workLimit){
         while(jobCursor<jobs.size()&&work.size()<workLimit){
@@ -180,12 +189,15 @@ public:
     void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const lumatrace_adaptive::Mask* zeroMask){
         workLimit=std::clamp(workLimit,64u,budget);work.clear();selectionVisits=fadeVisits=0;
         const bool changed=generation!=lightGeneration;
-        const bool moved=hasAuto&&(!eyeKnown||eye.x!=lastEye.x||eye.y!=lastEye.y||eye.z!=lastEye.z);
+        // Accumulate displacement from the last selection, not the previous frame.
+        // Fixed-quality candidates also benefit from priority refresh when moving.
+        const bool moved=!eyeKnown||distance2(eye,lastEye)>=.0625f;
+        const bool maskChanged=(zeroMask!=nullptr)!=lastMaskPresent||(zeroMask&&*zeroMask!=lastZeroMask);
         const bool deferEpoch=changed&&generation!=0;
-        if(!changed&&!moved&&!pending&&queueReady)return;
+        if(!changed&&!moved&&!maskChanged&&!pending&&queueReady)return;
         if(candidates.empty()){pending=false;queueReady=true;return;}
         if(changed)invalidateLighting(lightGeneration);
-        if(changed||moved||!queueReady)rebuildSelection(eye,moved,zeroMask);
+        if(changed||moved||maskChanged||!queueReady)rebuildSelection(eye,moved,zeroMask);
         if(!deferEpoch)collectWork(workLimit);
         advanceTransitions();
         pending=jobCursor<jobs.size()||!fadeQueue.empty();

@@ -36,6 +36,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node v17/tools/lumatrace2_quad_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_005_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Four Z Material preflight checks
         shell: pwsh
         run: python v17/materials/test_zmaterial.py
