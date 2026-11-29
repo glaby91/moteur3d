@@ -38,13 +38,18 @@ inline uint32_t descriptor(uint32_t offset,uint32_t stored,uint32_t active){
 }
 inline float distance2(V a,V b){V d=a-b;return d.x*d.x+d.y*d.y+d.z*d.z;}
 // Bounded light priority, computed once while building the optional plan.
-inline float localLightHint(const Scene& scene,V p){
+inline float localLightHint(const Scene& scene,const Obj& o){
+    // A conservative triangle AABB tests the whole surface, not just its
+    // barycenter. A localized light can otherwise be missed by the scheduler.
+    const V lower{std::min({o.a.x,o.b.x,o.c.x}),std::min({o.a.y,o.b.y,o.c.y}),std::min({o.a.z,o.b.z,o.c.z})};
+    const V upper{std::max({o.a.x,o.b.x,o.c.x}),std::max({o.a.y,o.b.y,o.c.y}),std::max({o.a.z,o.b.z,o.c.z})};
     float hint=0.f;
     const size_t n=std::min<size_t>(scene.lights.size(),64u);
     for(size_t i=0;i<n;++i){
         const auto& l=scene.lights[i];
         if(!finitePosition(l.p)||!std::isfinite(l.radius)||!std::isfinite(l.intensity)||l.radius<=0.f||l.intensity<=0.f)continue;
-        const float r2=l.radius*l.radius,d2=distance2(p,l.p);
+        const V nearest{std::clamp(l.p.x,lower.x,upper.x),std::clamp(l.p.y,lower.y,upper.y),std::clamp(l.p.z,lower.z,upper.z)};
+        const float r2=l.radius*l.radius,d2=distance2(nearest,l.p);
         if(std::isfinite(r2)&&std::isfinite(d2)&&d2<r2)hint=std::max(hint,1.f-d2/r2);
     }
     return hint;

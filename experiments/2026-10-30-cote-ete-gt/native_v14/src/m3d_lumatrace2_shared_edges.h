@@ -109,4 +109,49 @@ inline void joinSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
     }
     if(!group.empty())process();
 }
+// Exact cross-group topology; all opaque edges participate in manifold
+// classification, including authored opt-outs. The optional global pass is
+// bounded by the caller; the legacy group-local pass remains a low-memory fallback.
+struct GlobalEdge {uint64_t hash;size_t objectIndex;uint8_t corner;};
+inline void joinGlobalSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
+                                 const std::vector<uint32_t>& map,const std::vector<Candidate>& candidates,
+                                 std::vector<uint32_t>& parents,std::vector<uint32_t>& quadLinks){
+    std::vector<GlobalEdge> edges;
+    edges.reserve(size_t(cpu.triangleCount)*3u);
+    for(size_t i=0;i<scene.obj.size();++i){
+        if(cpu.objectToTriangle[i]==missingSlot)continue;
+        const Obj& o=scene.obj[i];
+        if(o.kind!=Kind::Triangle||!finitePosition(o.a)||!finitePosition(o.b)||!finitePosition(o.c))continue;
+        for(unsigned k=0;k<3;++k){
+            const V a=cornerPosition(o,k),b=cornerPosition(o,(k+1)%3);
+            if(!equalV(a,b))edges.push_back({edgeHash(a,b),i,uint8_t(k)});
+        }
+    }
+    std::sort(edges.begin(),edges.end(),[](const GlobalEdge& a,const GlobalEdge& b){
+        if(a.hash!=b.hash)return a.hash<b.hash;
+        if(a.objectIndex!=b.objectIndex)return a.objectIndex<b.objectIndex;
+        return a.corner<b.corner;
+    });
+    for(size_t i=0;i<edges.size();){
+        size_t j=i+1;
+        while(j<edges.size()&&edges[j].hash==edges[i].hash)++j;
+        // Hash collisions, duplicated geometry and nonmanifold edges are
+        // deliberately conservative: never join an ambiguous bucket.
+        if(j-i==2){
+            const auto& a=edges[i];const auto& b=edges[i+1];
+            const uint32_t ma=map[cpu.objectToTriangle[a.objectIndex]],mb=map[cpu.objectToTriangle[b.objectIndex]];
+            const Obj& oa=scene.obj[a.objectIndex];const Obj& ob=scene.obj[b.objectIndex];
+            if(a.objectIndex!=b.objectIndex&&ma&&mb&&candidates[ma-1].stored==7u&&candidates[mb-1].stored==7u&&
+               compatibleEdge(oa,a.corner,ob,b.corner)){
+                uniteSlots(parents,originalSlot(candidates[ma-1],a.corner),originalSlot(candidates[mb-1],(b.corner+1)%3));
+                uniteSlots(parents,originalSlot(candidates[ma-1],(a.corner+1)%3),originalSlot(candidates[mb-1],b.corner));
+                if(rectangularPair(oa,a.corner,ob,b.corner)){
+                    recordQuad(quadLinks,ma-1,mb-1,(a.corner+2)%3,(b.corner+2)%3);
+                    recordQuad(quadLinks,mb-1,ma-1,(b.corner+2)%3,(a.corner+2)%3);
+                }
+            }
+        }
+        i=j;
+    }
+}
 } // namespace m3d::lumatrace2

@@ -65,7 +65,10 @@ bool occluded(float3 o,float3 d,float maxT,uint source){
  return false;}
 float3 light(uint source,float3 p,float3 n,float4 l,float4 c){
  if(c.a==0.0||all(c.rgb==0.0))return 0;
- float3 dv=l.xyz-p;float d=length(dv),radius=max(l.w,.05);if(d<1.e-4||d>=radius)return 0;
+ float3 dv=l.xyz-p;float radius=max(l.w,.05);float d2=dot(dv,dv);
+ // Conservative broad rejection before sqrt/BVH; retain original exact test.
+ if(d2>radius*radius*1.000001)return 0;
+ float d=length(dv);if(d<1.e-4||d>=radius)return 0;
  float3 dir=dv/d;float ndl=saturate(dot(n,dir));if(ndl<=0||occluded(p+n*.018,dir,max(.001,d-.035),source))return 0;
  float edge=saturate(1-d/radius);return c.rgb*(c.a*edge*edge*ndl*.27);}
 float3 sunlight(uint source,float3 p,float3 n){

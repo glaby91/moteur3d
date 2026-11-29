@@ -54,7 +54,7 @@ public:
             const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
             const uint8_t authored=authoredLevel(value,o,areaPolicy);if(authored==1)continue;
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
-            c.lightHint=localLightHint(scene,c.center);
+            c.lightHint=localLightHint(scene,o);
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
             const unsigned n=authored==0?3u:unsigned(authored-1);
             for(unsigned k=0;k<n;++k)c.stored|=uint8_t(1u<<c.order[k]);
@@ -63,7 +63,11 @@ public:
         }
         if(offset!=slots||candidates.size()!=count)return false;
         if(candidates.empty()){map.clear();return true;}
-        buildSlots(scene,cpu,size_t(slots));
+        const uint64_t baseBytes=cpuBytes(cpu.triangleCount,count,slots,bvhNodes);
+        const uint64_t globalScratch=uint64_t(cpu.triangleCount)*3u*sizeof(GlobalEdge);
+        // Preserve the existing hard CPU limit and fall back to LT2.005
+        // topology on low-memory scenes. No GPU allocation grows.
+        buildSlots(scene,cpu,size_t(slots),globalScratch<=cpuPlanLimit-baseBytes);
         const size_t n=tokens.size();
         valid.assign(n,0);desired.assign(n,0);fadeQueued.assign(n,0);
         work.reserve(budget);jobs.reserve(n);fadeQueue.reserve(n);
@@ -74,11 +78,11 @@ public:
            desired.size()!=valid.size()||fadeQueued.size()!=valid.size())return false;
         for(uint32_t i=0;i<map.size();++i){const uint32_t m=map[i];if(m&&(m>candidates.size()||candidates[m-1].id!=i))return false;}
         for(size_t i=0;i<candidates.size();++i){const auto& c=candidates[i];if(c.id>=map.size()||map[c.id]!=i+1)return false;
-            for(unsigned k=0;k<3;++k){const uint32_t s=states[i].slots[k];if(c.stored&(1u<<k)){if(s>=valid.size()||((sampleStates[s]&sampleOwnerMask)>>8u)!=(c.id>>8u))return false;}else if(s!=missingSlot)return false;}
+            for(unsigned k=0;k<3;++k){const uint32_t s=states[i].slots[k];if(c.stored&(1u<<k)){if(s>=valid.size()||(sampleStates[s]&sampleOwnerMask)>=map.size())return false;}else if(s!=missingSlot)return false;}
             const uint32_t q=states[i].slots[3];
             if(q){const uint32_t s=q&quadSlotMask,own=(q>>24u)&3u;
                 if((q&0xfc000000u)!=quadFlag||own>=3u||c.stored!=7u||s>=valid.size()||
-                   ((sampleStates[s]&sampleOwnerMask)>>8u)!=(c.id>>8u))return false;
+                   (sampleStates[s]&sampleOwnerMask)>=map.size())return false;
                 if(s==states[i].slots[0]||s==states[i].slots[1]||s==states[i].slots[2])return false;
             }
         }
@@ -96,11 +100,12 @@ public:
     uint32_t weight(uint32_t si) const{return sampleStates[si]>>sampleOwnerBits;}
     void clearDirty(){stateDirty=false;dirtyBegin=missingSlot;dirtyEnd=0;}
 private:
-    void buildSlots(const Scene& scene,const LumaTraceCpuScene& cpu,size_t n){
+    void buildSlots(const Scene& scene,const LumaTraceCpuScene& cpu,size_t n,bool globalSharing){
         std::vector<uint32_t> parents(n),dense(n,missingSlot);
         std::iota(parents.begin(),parents.end(),0u);
         std::vector<uint32_t> quadLinks(candidates.size(),missingSlot);
-        joinSharedEdges(scene,cpu,map,candidates,parents,quadLinks);
+        if(globalSharing)joinGlobalSharedEdges(scene,cpu,map,candidates,parents,quadLinks);
+        else joinSharedEdges(scene,cpu,map,candidates,parents,quadLinks);
         states.reserve(candidates.size());tokens.reserve(n);sampleStates.reserve(n);
         for(const auto& c:candidates){
             RasterState state{{missingSlot,missingSlot,missingSlot,0u}};
@@ -149,7 +154,7 @@ private:
         // Union of original per-triangle requests: never more work than LT2.002.
         for(uint32_t ci=0;ci<candidates.size();++ci){
             auto& c=candidates[ci];++selectionVisits;
-            if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
+            if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(priorityDistance2(c,eye),c.level):distanceLevel(priorityDistance2(c,eye));
             const uint32_t group=c.id>>8u;
             if(zeroMask&&group<lumatrace_adaptive::maxGroups&&((*zeroMask)[group>>5u]&(1u<<(group&31u))))continue;
             for(unsigned k=0;k<target(c);++k){
@@ -163,7 +168,7 @@ private:
         std::partition(jobs.begin(),middle,[&](uint32_t si){return withinPriorityBand(si,400.f);});
         std::partition(middle,jobs.end(),[&](uint32_t si){return withinPriorityBand(si,10000.f);});
         for(uint32_t si=0;si<valid.size();++si)
-            if(weight(si)!=(desired[si]&&valid[si]?8u:0u))queueFade(si);
+            if(weight(si)!=(valid[si]?8u:0u))queueFade(si);
         queueReady=true;eyeKnown=true;lastEye=eye;
         lastMaskPresent=zeroMask!=nullptr;if(zeroMask)lastZeroMask=*zeroMask;
     }
@@ -178,7 +183,8 @@ private:
         size_t kept=0;
         for(size_t j=0;j<fadeQueue.size();++j){
             const uint32_t si=fadeQueue[j];++fadeVisits;
-            const uint32_t goal=desired[si]&&valid[si]?8u:0u;
+            // A completed shared sample remains useful when camera LOD changes.
+            const uint32_t goal=valid[si]?8u:0u;
             uint32_t w=weight(si);if(w<goal)++w;else if(w>goal)--w;
             setWeight(si,w);
             if(w!=goal)fadeQueue[kept++]=si;else fadeQueued[si]=0;
