@@ -1,5 +1,5 @@
 name: CSE WARP V17 — LumaTrace 2 Windows x64
-run-name: CSE WARP V17.031 LT2.002 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.031 LT2.003 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   push:
     branches: ['experiment/v17-lumatrace2-build']

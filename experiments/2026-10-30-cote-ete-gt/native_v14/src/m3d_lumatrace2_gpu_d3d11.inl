@@ -90,7 +90,12 @@ bool Compute::submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResour
 }
 void Compute::publishExtendedState(ID3D11DeviceContext* context){
     if(extendedPlan_.stateDirty){
-        context->UpdateSubresource(extendedState_.Get(),0,nullptr,extendedPlan_.states.data(),0,0);
-        extendedPlan_.stateDirty=false;
+        const uint32_t first=extendedPlan_.dirtyFirst,last=extendedPlan_.dirtyLast;
+        if(first<last&&last<=extendedPlan_.states.size()){
+            D3D11_BOX range{};range.left=UINT(first*sizeof(lumatrace2::RasterState));range.right=UINT(last*sizeof(lumatrace2::RasterState));
+            range.bottom=range.back=1;
+            context->UpdateSubresource(extendedState_.Get(),0,&range,extendedPlan_.states.data()+first,0,0);
+        }
+        extendedPlan_.stateDirty=false;extendedPlan_.dirtyFirst=lumatrace2::noSlot;extendedPlan_.dirtyLast=0;
     }
 }

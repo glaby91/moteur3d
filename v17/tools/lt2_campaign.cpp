@@ -140,7 +140,7 @@ int main(int argc,char** argv){
     if(revision.isEmpty())return 4;
     const int width=smoke?320:1280,height=smoke?180:720,tex=smoke?256:2048;
     QJsonObject metadata{{"type","benchmark_start"},{"engine",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
-        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","002"},{"campaign_revision","002"},{"expected_cases",smoke?5:96},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
+        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","003"},{"campaign_revision","002"},{"expected_cases",smoke?5:96},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
         {"scene",revision},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
         {"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke}};
     if(!append(summaries,metadata))return 3;
