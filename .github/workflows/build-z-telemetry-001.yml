@@ -30,8 +30,14 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          cache: true
-      - name: Install Vulkan 1.3 SDK
+          modules: qtmultimedia
+          cache: false
+      - name: Verify Qt Multimedia installation
+        shell: pwsh
+        run: |
+          $config = Join-Path $env:QT_ROOT_DIR 'lib/cmake/Qt6Multimedia/Qt6MultimediaConfig.cmake'
+          if (!(Test-Path $config)) { throw "Qt Multimedia installation incomplete: $config" }
+      - name: Install Vulkan SDK (Vulkan 1.3 shader target)
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
           vulkan_version: '1.4.309.0'
