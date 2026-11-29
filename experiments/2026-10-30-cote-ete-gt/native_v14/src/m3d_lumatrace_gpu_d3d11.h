@@ -54,6 +54,15 @@ public:
     uint32_t extendedSubmitted() const noexcept {return uint32_t(extendedPlan_.work.size());}
     uint32_t extendedCapacity() const noexcept {return uint32_t(extendedPlan_.valid.size());}
     uint32_t extendedCandidateCount() const noexcept {return uint32_t(extendedPlan_.states.size());}
+    std::array<uint32_t,5> extendedLevelCounts() const noexcept {
+        std::array<uint32_t,5> counts{};
+        if(!extendedReady())return counts;
+        counts[0]=adaptiveEnabled_?std::min(zeroTriangles_,triangleCount_):0u;
+        uint32_t remaining=triangleCount_-counts[0];
+        for(unsigned k=2;k<=4;++k){counts[k]=std::min(remaining,extendedPlan_.requestedHigher[k]);remaining-=counts[k];}
+        counts[1]=remaining;
+        return counts;
+    }
     ID3D11ShaderResourceView* extendedMapSrv() const noexcept{return extendedMapSrv_.Get();}
     ID3D11ShaderResourceView* extendedRadianceSrv() const noexcept{return extendedRadianceSrv_.Get();}
     ID3D11ShaderResourceView* extendedStateSrv() const noexcept{return extendedStateSrv_.Get();}

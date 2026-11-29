@@ -240,7 +240,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v16",
         "v17"
@@ -283,13 +283,13 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "011",
+      "revision": "012",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "DX11 GPU direct triangle radiance and two-pass spatial probe GI (restored from LumaTrace-008), supports indexed geometry. LT2.006: indexed local sources and extended sampling.",
+      "description": "DX11 GPU direct triangle radiance and two-pass spatial probe GI (restored from LumaTrace-008), supports indexed geometry. LT2.006: indexed local sources and extended sampling. LT2.007: requested LOD counters.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive"
@@ -449,7 +449,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v17"
       ],
@@ -463,13 +463,13 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "Experimental LT2 shared sample topology, light-aware scheduling and bounded GPU extension.",
+      "description": "P4 area/distance LOD, independent shared corner capacity, center-preserving reconstruction and requested level counts.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu"

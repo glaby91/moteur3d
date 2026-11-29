@@ -661,7 +661,7 @@ public:
         if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[6]{};context_->PSSetShaderResources(30,6,clearLt2);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
         if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled,
-            lt2Policy&&std::strcmp(lt2Policy,"1")==0,error))return false;
+            (!lt2Policy||std::strcmp(lt2Policy,"0")!=0),error))return false;
         if(!lumaBvh)lumaTraceCompute_.resetExtended();
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
             albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error))return false;
@@ -1181,6 +1181,7 @@ public:
                 nativeStats->lumaAdaptiveEnabled=adaptiveEnabled;
                 nativeStats->lumaTrace2Enabled=lt2Ready;nativeStats->lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
                 nativeStats->lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;nativeStats->lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
+                nativeStats->lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
                 nativeStats->lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
                 nativeStats->lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
@@ -1244,6 +1245,7 @@ public:
         slot.submitted.lumaAdaptiveEnabled=adaptiveEnabled;
         slot.submitted.lumaTrace2Enabled=lt2Ready;slot.submitted.lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
         slot.submitted.lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;slot.submitted.lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
+        slot.submitted.lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
         slot.submitted.lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
         slot.submitted.lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;

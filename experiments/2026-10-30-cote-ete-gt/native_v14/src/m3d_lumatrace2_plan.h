@@ -25,8 +25,10 @@ public:
     lumatrace_adaptive::Mask lastZeroMask{};
     bool lastMaskPresent=false;
     uint64_t generation=0;
+    bool p4Policy=false;
+    std::array<uint32_t,5> requestedHigher{}; // active triangle requests, not ray counts
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy,uint64_t bvhNodes){
-        *this=Plan{};
+        *this=Plan{};p4Policy=areaPolicy;
         if(cpu.objectToTriangle.size()!=scene.obj.size()||cpu.triangleCount>maxTriangles||
            scene.lumaTraceSamples.size()>scene.obj.size())return false;
         uint64_t slots=0,count=0;uint32_t expected=0;
@@ -54,6 +56,7 @@ public:
             const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
             const uint8_t authored=authoredLevel(value,o,areaPolicy);if(authored==1)continue;
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
+            c.areaBand=areaPolicy?p4AreaBand(o):0;
             c.lightHint=localLightHint(scene,o);
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
             const unsigned n=authored==0?3u:unsigned(authored-1);
@@ -67,7 +70,7 @@ public:
         const uint64_t globalScratch=uint64_t(cpu.triangleCount)*3u*sizeof(GlobalEdge);
         // Preserve the existing hard CPU limit and fall back to LT2.005
         // topology on low-memory scenes. No GPU allocation grows.
-        buildSlots(scene,cpu,size_t(slots),globalScratch<=cpuPlanLimit-baseBytes);
+        buildSlots(scene,cpu,size_t(slots),globalScratch<=cpuPlanLimit-baseBytes,!areaPolicy);
         const size_t n=tokens.size();
         valid.assign(n,0);desired.assign(n,0);fadeQueued.assign(n,0);
         work.reserve(budget);jobs.reserve(n);fadeQueue.reserve(n);
@@ -100,7 +103,7 @@ public:
     uint32_t weight(uint32_t si) const{return sampleStates[si]>>sampleOwnerBits;}
     void clearDirty(){stateDirty=false;dirtyBegin=missingSlot;dirtyEnd=0;}
 private:
-    void buildSlots(const Scene& scene,const LumaTraceCpuScene& cpu,size_t n,bool globalSharing){
+    void buildSlots(const Scene& scene,const LumaTraceCpuScene& cpu,size_t n,bool globalSharing,bool useQuad){
         std::vector<uint32_t> parents(n),dense(n,missingSlot);
         std::iota(parents.begin(),parents.end(),0u);
         std::vector<uint32_t> quadLinks(candidates.size(),missingSlot);
@@ -120,6 +123,10 @@ private:
             }
             states.push_back(state);
         }
+        // P4 uses the existing center-preserving cubic shader, including
+        // shared edges. A rectangle with uncomputed corners must not ignore
+        // its two evaluated centers. Legacy explicit A/B retains quad links.
+        if(!useQuad)return;
         // Resolve both halves after the canonical slot aliases are assigned.
         // Only reciprocal, unique pairs get the fourth sample; no new samples.
         for(uint32_t i=0;i<quadLinks.size();++i){
@@ -148,16 +155,22 @@ private:
         hasValid=false;generation=lightGeneration;
     }
     void rebuildSelection(V eye,bool moved,const lumatrace_adaptive::Mask* zeroMask){
-        jobs.clear();jobCursor=0;fadeQueue.clear();
+        jobs.clear();jobCursor=0;fadeQueue.clear();requestedHigher.fill(0);
         std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
         std::fill(desired.begin(),desired.end(),uint8_t(0));
         // Union of requests: global aliases avoid duplicate work; light-aware LOD can request additional samples.
         for(uint32_t ci=0;ci<candidates.size();++ci){
             auto& c=candidates[ci];++selectionVisits;
-            if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(priorityDistance2(c,eye),c.level):distanceLevel(priorityDistance2(c,eye));
+            if(c.authored==0&&moved){
+                // Light priority orders pending jobs, never promotes P4 LOD.
+                c.level=p4Policy?p4Level(c.areaBand,distance2(c.center,eye),c.level,eyeKnown)
+                    :(eyeKnown?stableLevel(priorityDistance2(c,eye),c.level):distanceLevel(priorityDistance2(c,eye)));
+            }
             const uint32_t group=c.id>>8u;
             if(zeroMask&&group<lumatrace_adaptive::maxGroups&&((*zeroMask)[group>>5u]&(1u<<(group&31u))))continue;
-            for(unsigned k=0;k<target(c);++k){
+            const unsigned extra=target(c);
+            if(extra>0&&extra<=3)++requestedHigher[extra+1];
+            for(unsigned k=0;k<extra;++k){
                 const uint32_t si=states[ci].slots[c.order[k]];
                 if(!desired[si]){desired[si]=1;if(!valid[si])jobs.push_back(si);}
             }

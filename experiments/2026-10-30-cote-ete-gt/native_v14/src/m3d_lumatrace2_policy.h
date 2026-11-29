@@ -29,7 +29,7 @@ struct Candidate {
     V center{};
     uint32_t id=0,offset=0;
     float lightHint=0.f; // scheduling only; never changes radiance
-    uint8_t stored=0,authored=1,level=1;
+    uint8_t stored=0,authored=1,level=1,areaBand=0;
     std::array<uint8_t,3> order{},fade{};
 };
 inline unsigned pop(uint32_t x){return (x&1u)+((x>>1)&1u)+((x>>2)&1u);}
@@ -79,10 +79,27 @@ inline std::array<uint8_t,3> cornerOrder(const std::array<V,3>& v,V center){
     int b=(a+1)%3,c=(a+2)%3;if(better(distance2(v[a],v[c]),c,distance2(v[a],v[b]),b))std::swap(b,c);
     return {uint8_t(a),uint8_t(b),uint8_t(c)};
 }
+// P4 native LOD: allocation (three aliasable corners) is independent of
+// the requested number of evaluations (center plus at most one corner).
+// Area boundaries are inclusive on the lower band; distance in world metres.
+inline uint8_t p4AreaBand(const Obj& o){
+    const float area=.5f*length(cross(o.b-o.a,o.c-o.a));
+    if(!std::isfinite(area)||area<=.25f)return 0;
+    if(area<=.5f)return 1;
+    if(area<=1.f)return 2;
+    return 3;
+}
+inline uint8_t p4Level(uint8_t band,float d2,uint8_t previous,bool known){
+    if(!std::isfinite(d2)||d2<0.f||band==0||band>3)return 1;
+    if(band==3)return 2;
+    const float cutoff=band==1?15.f:60.f;
+    const float threshold=cutoff*(known?(previous==2?1.05f:.95f):1.f);
+    return d2<threshold*threshold?2:1;
+}
 inline uint8_t authoredLevel(uint8_t n,const Obj& o,bool areaPolicy){
-    if(n<=4)return n;
-    if(!areaPolicy)return 1;
-    const V q=cross(o.b-o.a,o.c-o.a);const float area=.5f*length(q);
-    return !std::isfinite(area)||area<.01f?1:area>=1.f?4:0;
+    if(!areaPolicy)return n<=4?n:1; // explicit legacy/manual A/B
+    // Authored 1 opts out; authored 0,2,3,4 and default obey native P4.
+    // 0 is never a request to remove center illumination.
+    return n==1||p4AreaBand(o)==0?1:0;
 }
 } // namespace m3d::lumatrace2

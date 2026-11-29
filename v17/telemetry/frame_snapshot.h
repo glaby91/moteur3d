@@ -116,6 +116,8 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
     d.insert("lt2_submitted",double(t.lumaTrace2Submitted));d.insert("lt2_capacity",double(t.lumaTrace2Capacity));
+    if(t.lumaTrace2Enabled)for(int level=0;level<5;++level)
+        d.insert(QStringLiteral("lt2_level_%1").arg(level),double(t.lumaTrace2Levels[size_t(level)]));
     d.insert("msaa_requested",context.msaa);d.insert("anisotropy_requested",context.anisotropy);
     if(t.rasterMsaaActual){d.insert("msaa_actual",int(t.rasterMsaaActual));d.insert("backend_msaa_requested",int(t.rasterMsaaRequested));}
     if(t.rasterAnisotropyActual>0)d.insert("anisotropy_actual",double(t.rasterAnisotropyActual));
