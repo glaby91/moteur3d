@@ -10,10 +10,13 @@
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
+#include <memory>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSettings>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTimer>
@@ -68,6 +71,14 @@ class Session {
     std::condition_variable cv_;
     std::deque<QByteArray> queue_;
     std::thread writer_;
+    std::unique_ptr<QLockFile> lock_;
+    bool acquireLock(){
+        if(lock_&&lock_->isLocked())return true;
+        if(!QDir().mkpath(root()))return false;
+        lock_=std::make_unique<QLockFile>(QDir(root()).filePath(QStringLiteral("writer.lock")));
+        lock_->setStaleLockTime(0); // never steal a live long-running session
+        if(!lock_->tryLock(0)){lock_.reset();return false;}return true;
+    }
     bool stopping_=false,enabled_=false;
     std::atomic<unsigned> dropped_{0},diskErrors_{0};
     QString id_;
@@ -123,7 +134,7 @@ class Session {
     }
     struct Http {int status=0;QByteArray body;};
     Http http(QNetworkAccessManager& manager,const QByteArray& method,const QString& path,const QByteArray& body,int timeout){
-        QNetworkRequest req{QUrl(QStringLiteral("https://api.github.com/repos/glaby91/moteur3d-telemetry/")+path)};
+        QNetworkRequest req{QUrl(QStringLiteral("https://api.github.com/repos/glaby91/moteur3d-telemetry")+(path.isEmpty()?QString():QStringLiteral("/")+path))};
         req.setRawHeader("Authorization","Bearer "+token_);
         req.setRawHeader("Accept","application/vnd.github+json");
         req.setRawHeader("X-GitHub-Api-Version","2022-11-28");
@@ -144,16 +155,18 @@ public:
     bool enabled()const{return enabled_;}
     bool hasToken()const{return !token_.isEmpty();}
     bool setToken(const QString& value){token_=value.trimmed().toUtf8();return saveToken(token_);}
-    void start(QJsonObject info){
-        if(enabled_)return;
+    bool start(QJsonObject info){
+        if(enabled_)return true;
+        if(!acquireLock())return false;
         id_=QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMddTHHmmsszzz"))+QStringLiteral("-")+QUuid::createUuid().toString(QUuid::WithoutBraces);
         dropped_=diskErrors_=0;stopping_=false;clock_.restart();bucketStart_=0;
         frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=0;last_={};
         writer_=std::thread([this,id=id_]{writeLoop(id);});enabled_=true;
-        info.insert("type","start");info.insert("schema",1);info.insert("utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));push(info);
+        info.insert("type","start");info.insert("schema",1);info.insert("utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));push(info);return true;
     }
     void record(double renderMs,bool gpuValid,double gpuMs,QJsonObject detail){
         if(!enabled_)return;
+        if(frames_&&(last_.value("backend")!=detail.value("backend")||last_.value("scene")!=detail.value("scene")))flushBucket();
         ++frames_;sum_+=renderMs;worst_=std::max(worst_,renderMs);
         if(gpuValid){++gpuCount_;gpuSum_+=gpuMs;}
         last_=std::move(detail);
@@ -161,6 +174,7 @@ public:
         if(clock_.elapsed()-bucketStart_>=1000)flushBucket();
     }
     void presented(){if(enabled_)++presents_;}
+    void tick(){if(enabled_&&clock_.elapsed()-bucketStart_>=1000)flushBucket();}
     void event(const QString& type,QJsonObject data={}){data.insert("type",type);push(data);}
     void stop(){
         if(!enabled_)return;
@@ -172,12 +186,14 @@ public:
     // Invoked after GUI shutdown only, except explicit test() above. One global
     // deadline, retry pending files next exit. Never delete without confirmed bytes.
     int uploadPending(){
-        if(!hasToken())return 0;
+        if(!hasToken()||!acquireLock())return 0;
         QNetworkAccessManager m;QElapsedTimer deadline;deadline.start();
         QDir dir(root());int sent=0;
         for(const auto& fi:dir.entryInfoList(QStringList{QStringLiteral("*.jsonl")},QDir::Files,QDir::Name)){
             if(deadline.elapsed()>=8000)break;
             if(fi.isSymLink()||fi.size()<=0||fi.size()>partLimit)continue;
+            // Only our generated session names, never arbitrary files or URL paths.
+            if(!QRegularExpression(QStringLiteral("^[0-9]{8}T[0-9]{9}-[0-9a-f-]{36}-[0-9]{5}\\.jsonl$")).match(fi.fileName()).hasMatch())continue;
             QFile f(fi.absoluteFilePath());if(!f.open(QIODevice::ReadOnly))continue;
             const auto bytes=f.readAll();f.close();if(bytes.size()!=fi.size())continue;
             const QString path=QStringLiteral("contents/sessions/")+fi.fileName();

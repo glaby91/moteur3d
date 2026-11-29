@@ -23,6 +23,8 @@ struct Result {
     QString error;
     double milliseconds=0.0;
     m3d::Stats telemetryStats{};
+    int telemetryWidth=0,telemetryHeight=0;
+    float telemetryHour=0,telemetryShadowHour=0;
     bool gpu=false;
     bool skyCompositing=false;
     bool directPresented=false;

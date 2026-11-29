@@ -469,7 +469,11 @@ public:
             const auto outcome=watcher_.result();
             if(cse::telemetry::session().enabled()){
                 const auto& t=outcome.telemetryStats;
-                QJsonObject d{{"backend",outcome.backendIndex},{"renderer",outcome.renderer.left(512)},
+                QJsonObject d{{"backend",outcome.backendIndex},
+                    {"width",outcome.telemetryWidth},{"height",outcome.telemetryHeight},
+                    {"hour",double(outcome.telemetryHour)},{"shadow_hour",double(outcome.telemetryShadowHour)},
+                    {"eye_x",double(outcome.cameraPose.eye.x)},{"eye_y",double(outcome.cameraPose.eye.y)},{"eye_z",double(outcome.cameraPose.eye.z)},
+                    {"target_x",double(outcome.cameraPose.target.x)},{"target_y",double(outcome.cameraPose.target.y)},{"target_z",double(outcome.cameraPose.target.z)},{"fov",double(outcome.cameraPose.fov)},
                     {"scene",sceneRevisionLabel_?sceneRevisionLabel_->text():QString()},
                     {"direct",outcome.directPresented},{"draw_calls",double(t.gpuDrawCalls)},
                     {"rays",double(t.rays)},{"primary_samples",double(t.primarySamples)},
@@ -2571,7 +2575,7 @@ private:
         auto* telemetryEnable=telemetryMenu->addAction(QStringLiteral("Activer la collecte locale et l'envoi a la fermeture"));
         telemetryEnable->setCheckable(true);
         auto startTelemetry=[this]{
-            cse::telemetry::session().start(QJsonObject{
+            return cse::telemetry::session().start(QJsonObject{
                 {"version",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},{"build",QStringLiteral(CSE_WARP_CI_BUILD)},
                 {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"os",QSysInfo::prettyProductName()},
                 {"architecture",QSysInfo::currentCpuArchitecture()},
@@ -2580,10 +2584,17 @@ private:
         // Opt-in only. Do not collect in CI/smoke without a saved user preference.
         const bool telemetryWanted=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
         telemetryEnable->setChecked(telemetryWanted);
-        if(telemetryWanted)startTelemetry();
-        connect(telemetryEnable,&QAction::toggled,this,[startTelemetry](bool on){
+        if(telemetryWanted&&!startTelemetry())telemetryEnable->setChecked(false);
+        auto* telemetryTick=new QTimer(this);
+        connect(telemetryTick,&QTimer::timeout,this,[]{cse::telemetry::session().tick();});
+        telemetryTick->start(1000);
+        connect(telemetryEnable,&QAction::toggled,this,[this,startTelemetry,telemetryEnable](bool on){
+            if(on&&!startTelemetry()){
+                const QSignalBlocker block(telemetryEnable);telemetryEnable->setChecked(false);
+                QMessageBox::warning(this,QStringLiteral("Z Telemetry"),QStringLiteral("Journal indisponible ou utilise par un autre moteur."));return;
+            }
             cse::telemetry::prefs().setValue(QStringLiteral("enabled"),on);
-            if(on)startTelemetry();else cse::telemetry::session().stop();
+            if(!on)cse::telemetry::session().stop();
         });
         auto* telemetryToken=telemetryMenu->addAction(QStringLiteral("Configurer le jeton GitHub…"));
         connect(telemetryToken,&QAction::triggered,this,[this]{
@@ -4433,6 +4444,8 @@ int main(int argc,char** argv){
     if(!icon.isNull())app.setWindowIcon(icon);
 
     const LaunchOptions options=parseLaunchOptions(argc,argv);
+    int exitCode=0;
+    {
     V17Window window(options.scenePath,options.textureResolution,options.fallbackScenePath);
     runSmokeChecks(window,options);
 
@@ -4441,7 +4454,8 @@ int main(int argc,char** argv){
     const bool smokeRun=options.switchSmoke||options.repeatSmoke||options.walkingSmoke||
         options.scopeSmoke||options.immersiveSmoke||options.nativeUiSmoke;
     Q_UNUSED(smokeRun);
-    const int exitCode=app.exec();
+    exitCode=app.exec();
+    } // all render workers and native windows destroyed before network upload
     const bool send=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
     cse::telemetry::session().stop();
     if(send)cse::telemetry::session().uploadPending();

@@ -82,6 +82,8 @@ struct RenderWork {
 void initializeResult(const Request& request,Result& result){
     result.requestStamp=request.requestStamp;
     result.cameraPose=request.cameraPose;
+    result.telemetryWidth=request.width;result.telemetryHeight=request.height;
+    result.telemetryHour=request.renderHour;result.telemetryShadowHour=request.shadowHour;
     result.generation=request.generation;
     result.backendIndex=request.backend;
     result.nativeWindowDetails=request.nativeWindowDetails;
