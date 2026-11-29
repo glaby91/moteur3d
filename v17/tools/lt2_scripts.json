@@ -1,8 +1,16 @@
 {
   "schema": 1,
   "archiveProtocol": 1,
-  "default": "lighting-fast-002",
+  "default": "lt2-photo-006",
   "scripts": [
+    {
+      "id": "lt2-photo-006",
+      "label": "LT2.003 - Photos 6 positions jour/nuit (12 PNG, prochain build)",
+      "args": [],
+      "ref": "e77e1296e6a860ce87b75a369c73227f61057a82",
+      "path": "v17/tools/lt2_photo_six.ps1",
+      "blob": "97d2d3a1ce79559bab1c2ca653e964b6ce19c8dc"
+    },
     {
       "id": "lighting-fast-002",
       "label": "Eclairage triangles - rapide CPU / DX11 jour-nuit (4 PNG)",
