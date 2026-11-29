@@ -1,5 +1,6 @@
 #pragma once
 #include "m3d_lumatrace2_shared_edges.h"
+#include "m3d_lumatrace2_limits.h"
 #include <algorithm>
 #include <numeric>
 #include <vector>
@@ -22,12 +23,13 @@ public:
     uint32_t selectionVisits=0,fadeVisits=0;
     V lastEye{};
     uint64_t generation=0;
-    bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy){
+    bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy,uint64_t bvhNodes){
         *this=Plan{};
         if(cpu.objectToTriangle.size()!=scene.obj.size()||cpu.triangleCount>maxTriangles||
            scene.lumaTraceSamples.size()>scene.obj.size())return false;
-        map.assign(cpu.triangleCount,0);
-        uint64_t slots=0;uint32_t expected=0;
+        uint64_t slots=0,count=0;uint32_t expected=0;
+        if(bvhNodes>cpuPlanLimit)return false;
+        // Count and validate before allocating the large extension vectors.
         for(size_t i=0;i<scene.obj.size();++i){
             const uint32_t id=cpu.objectToTriangle[i];if(id==missingSlot)continue;
             if(id>=cpu.triangleCount||id!=expected++)return false;
@@ -35,23 +37,51 @@ public:
             const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
             if(value>4&&value!=255)return false;
             const uint8_t authored=authoredLevel(value,o,areaPolicy);if(authored==1)continue;
-            if(!finitePosition(o.a)||!finitePosition(o.b)||!finitePosition(o.c))return false;
+            if(o.kind!=Kind::Triangle||!safePosition(o.a)||!safePosition(o.b)||!safePosition(o.c)||
+               !safeNormalValue(o.n0)||!safeNormalValue(o.n1)||!safeNormalValue(o.n2))return false;
+            slots+=authored==0?3u:unsigned(authored-1);++count;
+            if(slots>maxSlots||cpuBytes(cpu.triangleCount,count,slots,bvhNodes)>cpuPlanLimit)return false;
+        }
+        if(expected!=cpu.triangleCount)return false;
+        if(count==0)return true;
+        map.assign(cpu.triangleCount,0);candidates.reserve(size_t(count));
+        uint32_t offset=0;
+        for(size_t i=0;i<scene.obj.size();++i){
+            const uint32_t id=cpu.objectToTriangle[i];if(id==missingSlot)continue;
+            const auto& o=scene.obj[i];
+            const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
+            const uint8_t authored=authoredLevel(value,o,areaPolicy);if(authored==1)continue;
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
-            if(!finitePosition(c.center))return false;
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
             const unsigned n=authored==0?3u:unsigned(authored-1);
             for(unsigned k=0;k<n;++k)c.stored|=uint8_t(1u<<c.order[k]);
-            if(slots+n>uint64_t(offsetMask)+1u)return false;
-            c.offset=uint32_t(slots);slots+=n;map[id]=uint32_t(candidates.size()+1);
+            c.offset=offset;offset+=n;map[id]=uint32_t(candidates.size()+1);
             candidates.push_back(c);hasAuto=hasAuto||authored==0;
         }
-        if(expected!=cpu.triangleCount)return false;
+        if(offset!=slots||candidates.size()!=count)return false;
         if(candidates.empty()){map.clear();return true;}
         buildSlots(scene,cpu,size_t(slots));
         const size_t n=tokens.size();
         valid.assign(n,0);desired.assign(n,0);fadeQueued.assign(n,0);
-        work.reserve(budget);jobs.reserve(n);fadeQueue.reserve(std::min(n,size_t(budget)*8));
+        work.reserve(budget);jobs.reserve(n);fadeQueue.reserve(n);
         pending=true;return true;
+    }
+    bool validateLayout() const {
+        if(states.size()!=candidates.size()||tokens.size()!=valid.size()||sampleStates.size()!=valid.size()||
+           desired.size()!=valid.size()||fadeQueued.size()!=valid.size())return false;
+        for(uint32_t i=0;i<map.size();++i){const uint32_t m=map[i];if(m&&(m>candidates.size()||candidates[m-1].id!=i))return false;}
+        for(size_t i=0;i<candidates.size();++i){const auto& c=candidates[i];if(c.id>=map.size()||map[c.id]!=i+1)return false;
+            for(unsigned k=0;k<3;++k){const uint32_t s=states[i].slots[k];if(c.stored&(1u<<k)){if(s>=valid.size()||(sampleStates[s]&sampleOwnerMask)>>8u!=c.id>>8u)return false;}else if(s!=missingSlot)return false;}
+        }
+        for(size_t s=0;s<tokens.size();++s){const uint32_t id=tokens[s]>>2u,k=tokens[s]&3u;
+            if(id>=map.size()||k>=3u||!map[id]||states[map[id]-1].slots[k]!=s||sampleStates[s]!=id)return false;}
+        return true;
+    }
+    bool validUpload() const {
+        if(work.size()>budget||jobCursor>jobs.size()||jobs.size()>valid.size()||fadeQueue.size()>valid.size())return false;
+        if(stateDirty&&(dirtyBegin>=dirtyEnd||dirtyEnd>sampleStates.size()||uint64_t(dirtyEnd)*4u>maxResourceBytes))return false;
+        for(const auto& w:work)if(w.slot>=tokens.size()||tokens[w.slot]!=w.token||(w.token>>2u)>=map.size()||(w.token&3u)>=3u)return false;
+        return true;
     }
     static unsigned target(const Candidate& c){return unsigned((c.authored==0?c.level:c.authored)-1);}
     uint32_t weight(uint32_t si) const{return sampleStates[si]>>sampleOwnerBits;}
@@ -61,7 +91,7 @@ private:
         std::vector<uint32_t> parents(n),dense(n,missingSlot);
         std::iota(parents.begin(),parents.end(),0u);
         joinSharedEdges(scene,cpu,map,candidates,parents);
-        states.reserve(candidates.size());
+        states.reserve(candidates.size());tokens.reserve(n);sampleStates.reserve(n);
         for(const auto& c:candidates){
             RasterState state{{missingSlot,missingSlot,missingSlot,0u}};
             for(unsigned k=0;k<3;++k)if(c.stored&(1u<<k)){

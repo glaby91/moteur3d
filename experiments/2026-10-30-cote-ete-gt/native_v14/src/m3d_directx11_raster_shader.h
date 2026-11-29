@@ -51,9 +51,16 @@ ByteAddressBuffer lt2Vertices : register(t32);
 Buffer<uint> lt2Indices : register(t33);
 StructuredBuffer<uint4> lt2State : register(t34);
 StructuredBuffer<uint> lt2SampleState : register(t35);
-float3 lt2Position(uint id){uint index=padding.z>.5?lt2Indices[id]:id;uint off=index*36u;return asfloat(lt2Vertices.Load3(off));}
+bool lt2Position(uint id,out float3 p){
+ uint index=id,bytes=0;p=0;
+ if(padding.z>.5){uint count;lt2Indices.GetDimensions(count);if(id>=count)return false;index=lt2Indices[id];}
+ lt2Vertices.GetDimensions(bytes);
+ if(bytes<36u||index>(bytes-36u)/36u)return false;
+ p=asfloat(lt2Vertices.Load3(index*36u));return all(isfinite(p));
+}
 bool lt2Barycentric(uint id,float3 world,out float3 bary){
- float3 a=lt2Position(id*3u),b=lt2Position(id*3u+1u),c=lt2Position(id*3u+2u);
+ float3 a,b,c;
+ if(id>=4000000u||!lt2Position(id*3u,a)||!lt2Position(id*3u+1u,b)||!lt2Position(id*3u+2u,c)){bary=0;return false;}
  float3 e0=b-a,e1=c-a,q=world-a;
  float aa=dot(e0,e0),ab=dot(e0,e1),bb=dot(e1,e1),qa=dot(q,e0),qb=dot(q,e1),den=aa*bb-ab*ab;
  if(!isfinite(den)||den<=1.e-7*aa*bb||den<=0){bary=0;return false;}
@@ -74,21 +81,30 @@ float3 lt2Interpolate(float3 bary,float3 center,float3 v0,float3 v1,float3 v2){
 }
 float3 lt2Diffuse(uint id,float3 world,float3 center){
  [branch]if(padding.y<.5)return center;
- uint candidate=lt2Map[id];if(candidate==0u)return center;
+ uint mapCount,mapStride,stateCount,stateStride,sampleCount,sampleStride,radCount,radStride,baseCount,baseStride;
+ lt2Map.GetDimensions(mapCount,mapStride);lt2State.GetDimensions(stateCount,stateStride);
+ lt2SampleState.GetDimensions(sampleCount,sampleStride);lt2Radiance.GetDimensions(radCount,radStride);
+ lumaTriangleRadiance.GetDimensions(baseCount,baseStride);
+ if(id>=mapCount||id>=baseCount||!all(isfinite(center)))return all(isfinite(center))?center:float3(0,0,0);
+ uint candidate=lt2Map[id];if(candidate==0u||candidate>stateCount)return center;
  uint4 slots=lt2State[candidate-1u];
  float3 values[3]={center,center,center};
  [unroll]for(uint k=0;k<3;++k){
   uint si=slots[k];if(si==0xffffffffu)continue;
+  if(si>=sampleCount||si>=radCount)return center;
   uint state=lt2SampleState[si],owner=state&0x003fffffu,w=state>>22u;
+  if(owner>=baseCount||w>8u)return center;
   float3 base=owner==id?center:lumaTriangleRadiance[owner].rgb;
+  if(!all(isfinite(base)))return center;
   // Do not read uninitialized radiance. Both incident faces use the same
   // fallback and fade, even when their own centers or distance levels differ.
-  [branch]if(w>0u)base=lerp(base,lt2Radiance[si].rgb,float(min(w,8u))*.125);
+  [branch]if(w>0u){float3 sample=lt2Radiance[si].rgb;if(!all(isfinite(sample)))return center;base=lerp(base,sample,float(w)*.125);}
   values[k]=base;
  }
  if(all(values[0]==center)&&all(values[1]==center)&&all(values[2]==center))return center;
  float3 bary;if(!lt2Barycentric(id,world,bary))return center;
- return lt2Interpolate(bary,center,values[0],values[1],values[2]);
+ float3 result=lt2Interpolate(bary,center,values[0],values[1],values[2]);
+ return all(isfinite(result))?result:center;
 }
 Texture2DArray<float4> escProjected : register(t8);
 Texture2D<float4> zReflection0 : register(t9);

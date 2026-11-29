@@ -105,7 +105,7 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){ExtendedRadiance[item.y]=float4(0,0,0,1);return;}}
  Vertex a=loadVertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
  [loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,a.p,n,Lights[i],Colors[i]);
- ExtendedRadiance[item.y]=float4(sum,1);
+ ExtendedRadiance[item.y]=float4(all(isfinite(sum))?sum:float3(0,0,0),1);
 }
 [numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){
  uint id=tid.x;uint nx=ProbeDims.x,ny=ProbeDims.y,nz=ProbeDims.z;if(id>=nx*ny*nz)return;

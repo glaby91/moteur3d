@@ -95,6 +95,7 @@ private:
     bool adaptiveEnabled_=false,adaptiveMaskValid_=false,adaptiveBoundsPrepared_=false;
     uint32_t zeroTriangles_=0;
     bool allocateExtendedResources(ID3D11Device* device);
+    bool fallbackExtended(ID3D11Device* device,ID3D11DeviceContext* context,bool areaPolicy,const wchar_t* reason,std::wstring& error);
     static uint32_t extendedWorkBudget();
     bool submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
                             ID3D11ShaderResourceView* indices,std::wstring& error);

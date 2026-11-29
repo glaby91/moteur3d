@@ -6,6 +6,7 @@
 
 
 #include <d3dcompiler.h>
+#include <dxgi1_4.h>
 #include <algorithm>
 #include <cstring>
 #include <cmath>

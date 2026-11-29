@@ -5,34 +5,66 @@ void Compute::resetExtended() noexcept {
     extendedMap_.Reset();extendedRadiance_.Reset();extendedWork_.Reset();extendedState_.Reset();extendedSampleState_.Reset();
     extendedUav_.Reset();extendedShader_.Reset();extendedConfigured_=false;extendedAreaPolicy_=false;
 }
+namespace {
+uint64_t extendedGpuCap(ID3D11Device* device){
+    ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIAdapter3> adapter3;
+    if(!device||FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi.GetAddressOf())))||
+       FAILED(dxgi->GetAdapter(adapter.GetAddressOf()))||FAILED(adapter.As(&adapter3)))return lumatrace2::unknownGpuLimit;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if(FAILED(adapter3->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)))return lumatrace2::unknownGpuLimit;
+    return lumatrace2::gpuCap(info.Budget>info.CurrentUsage?info.Budget-info.CurrentUsage:0u);
+}
+}
+bool Compute::fallbackExtended(ID3D11Device* device,ID3D11DeviceContext* context,bool areaPolicy,const wchar_t* reason,std::wstring& error){
+    if(context){ID3D11ShaderResourceView* clear[6]{};context->PSSetShaderResources(30,6,clear);}
+    resetExtended();extendedConfigured_=true;extendedAreaPolicy_=areaPolicy;
+    // Sticky until scene/device reset or deliberate user toggle; no retry storm.
+    OutputDebugStringW(reason);OutputDebugStringW(L" — LT2 disabled; LT1 fallback.\n");
+    if(!device||FAILED(device->GetDeviceRemovedReason())){error=reason;return false;}
+    return true;
+}
 bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceBvh4& bvh,const LumaTraceCpuScene& cpu,
                                 bool enabled,bool areaPolicy,std::wstring& error){
     if(!enabled){if(extendedConfigured_)resetExtended();return true;}
     if(extendedConfigured_&&extendedAreaPolicy_==areaPolicy)return true;
     resetExtended();extendedAreaPolicy_=areaPolicy;
-    auto fail=[&](){resetExtended();error=L"Allocation ou préparation LumaTrace2 impossible.";return false;};
+    auto fail=[&](const wchar_t* reason){return fallbackExtended(device,nullptr,areaPolicy,reason,error);};
     try {
-        if(!extendedPlan_.build(scene,cpu,areaPolicy))return fail();
-        if(!extendedPlan_.valid.empty()&&!lumatrace2::checkTraversalCapacity(bvh,cpu)){
-            resetExtended();error=L"LumaTrace2 : BVH4 invalide ou pile HLSL de 60 entrées insuffisante.";return false;
-        }
-    }catch(const std::bad_alloc&){return fail();}catch(const std::length_error&){return fail();}
+        if(!extendedPlan_.build(scene,cpu,areaPolicy,bvh.nodes.size())||!extendedPlan_.validateLayout())
+            return fail(L"LumaTrace2: invalid layout, numeric input or CPU budget exceeded.");
+        if(!extendedPlan_.valid.empty()&&!lumatrace2::checkTraversalCapacity(bvh,cpu))
+            return fail(L"LumaTrace2: invalid BVH4 or 60-entry stack exceeded.");
+    }catch(const std::bad_alloc&){return fail(L"LumaTrace2: CPU allocation failed.");}
+     catch(const std::length_error&){return fail(L"LumaTrace2: CPU vector limit exceeded.");}
     if(extendedPlan_.valid.empty()){extendedConfigured_=true;return true;}
-    if(!allocateExtendedResources(device))return fail();
+    if(!lumatrace2::gpuFits(extendedPlan_.map.size(),extendedPlan_.states.size(),extendedPlan_.valid.size(),extendedGpuCap(device)))
+        return fail(L"LumaTrace2: GPU memory budget exceeded.");
+    if(!allocateExtendedResources(device))return fail(L"LumaTrace2: GPU allocation or extension shader failed.");
     extendedConfigured_=true;return true;
 }
 bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
                                ID3D11ShaderResourceView* indices,V eye,std::wstring& error){
     if(!extendedReady())return true;
+    auto fail=[&](const wchar_t* reason){
+        ComPtr<ID3D11Device> device;if(context)context->GetDevice(device.GetAddressOf());
+        return fallbackExtended(device.Get(),context,extendedAreaPolicy_,reason,error);
+    };
+    if(!context||!vertices||!lumatrace2::finitePosition(eye))return fail(L"LumaTrace2: invalid dispatch input.");
     const uint32_t limit=extendedWorkBudget();
+    if(extendedParams_.counts[3]>64u)return fail(L"LumaTrace2: light count overflow.");
+    for(uint32_t i=0;i<extendedParams_.counts[3];++i)
+        for(unsigned k=0;k<4;++k)if(!std::isfinite(extendedParams_.lights[i][k])||!std::isfinite(extendedParams_.colors[i][k]))
+            return fail(L"LumaTrace2: nonfinite light parameters.");
     try {
         extendedPlan_.schedule(eye,lightGeneration_,limit,adaptiveEnabled_?&zeroMask_:nullptr);
-    }catch(const std::bad_alloc&){resetExtended();error=L"LumaTrace2 : mémoire de planification insuffisante.";return false;}
-     catch(const std::length_error&){resetExtended();error=L"LumaTrace2 : taille de file invalide.";return false;}
+    }catch(const std::bad_alloc&){return fail(L"LumaTrace2: scheduling allocation failed.");}
+     catch(const std::length_error&){return fail(L"LumaTrace2: scheduling vector limit exceeded.");}
+    if(!extendedPlan_.validUpload())return fail(L"LumaTrace2: invalid upload bounds.");
     if(!extendedPlan_.stateDirty&&extendedPlan_.work.empty())return true;
-    // Detach raster views before UAV writes or descriptor updates. Immediate-context order makes publication safe.
     ID3D11ShaderResourceView* none[6]{};context->PSSetShaderResources(30,6,none);
-    if(!extendedPlan_.work.empty()&&!submitExtendedWork(context,vertices,indices,error))return false;
+    if(!extendedPlan_.work.empty()&&!submitExtendedWork(context,vertices,indices,error)){
+        error.clear();return fail(L"LumaTrace2: work submission failed.");
+    }
     publishExtendedState(context);
     return true;
 }
@@ -70,12 +102,12 @@ uint32_t Compute::extendedWorkBudget(){
 }
 bool Compute::submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
                                  ID3D11ShaderResourceView* indices,std::wstring& error){
-        if(extendedPlan_.work.size()>lumatrace2::budget){resetExtended();error=L"LumaTrace2 : dépassement du buffer de travail.";return false;}
+        if(extendedPlan_.work.size()>lumatrace2::budget){error=L"LumaTrace2 : dépassement du buffer de travail.";return false;}
         Params p=extendedParams_;p.geometryLayout[2]=uint32_t(extendedPlan_.work.size());
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
             // A failed submission must not publish CPU-marked valid samples.
-            resetExtended();error=L"Upload constantes LumaTrace2 impossible.";return false;
+            error=L"Upload constantes LumaTrace2 impossible.";return false;
         }
         std::memcpy(mapped.pData,&p,sizeof(p));context->Unmap(paramsBuffer_.Get(),0);
         D3D11_BOX range{};range.right=UINT(extendedPlan_.work.size()*sizeof(lumatrace2::Work));range.bottom=range.back=1;
