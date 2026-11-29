@@ -76,6 +76,36 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         if(request.directPresent)result.ok=m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
         else result.ok=m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(!result.ok)return result; // Never silently switch to per-pixel BVH4.
+        result.escargotTelemetry.available=true;
+        result.escargotTelemetry.catalogue=m.catalogue;
+        result.escargotTelemetry.patches=m.patches;
+        result.escargotTelemetry.visible=m.visible;
+        result.escargotTelemetry.water=m.water;
+        result.escargotTelemetry.rays=m.rays;
+        result.escargotTelemetry.receivers=m.receivers;
+        result.escargotTelemetry.curved=m.curved;
+        result.escargotTelemetry.deferred=m.deferred;
+        result.escargotTelemetry.sources=m.sources;
+        result.escargotTelemetry.triangles=m.triangles;
+        result.escargotTelemetry.submittedTriangles=m.submittedTriangles;
+        result.escargotTelemetry.omitted=m.omitted;
+        result.escargotTelemetry.mini=m.mini;
+        result.escargotTelemetry.lightingSamples=m.lightingSamples;
+        result.escargotTelemetry.reused=m.reused;
+        result.escargotTelemetry.totalMs=m.totalMs;
+        result.escargotTelemetry.receiverMs=m.receiverMs;
+        result.escargotTelemetry.discoverMs=m.discoverMs;
+        result.escargotTelemetry.rankMs=m.rankMs;
+        result.escargotTelemetry.cullMs=m.cullMs;
+        result.escargotTelemetry.sortMs=m.sortMs;
+        result.escargotTelemetry.emitMs=m.emitMs;
+        result.escargotTelemetry.testedObjects=m.testedObjects;
+        result.escargotTelemetry.testedTriangles=m.testedTriangles;
+        result.escargotTelemetry.lockedKept=m.lockedKept;
+        result.escargotTelemetry.lockedLost=m.lockedLost;
+        result.escargotTelemetry.indexVisits=m.indexVisits;
+        result.escargotTelemetry.distanceExcluded=m.distanceExcluded;
+        result.escargotTelemetry.budgetCutoffs=m.budgetCutoffs;
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
         result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         result.renderer=(adaptive?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 008 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):gpuResident?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 007 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 006 Resident — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"))

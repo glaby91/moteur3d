@@ -8,3 +8,5 @@ Preflight 5 passes (static and independent JS models, not native C++): integrati
 
 ## Z Telemetry 002
 Schema 2: configurable snapshot fields, prefix selectors and 250–10000 ms intervals; default all at 1000 ms. Core timing and identity always retained. First completed frame per window provides snapshot; per-window percentiles use up to first 4096 observations. Extra counters from Stats; GPU timing only if valid; generic zero counters may be uninstrumented. Config in private repository config/telemetry-plan.json fetched at close within existing network deadline; validated local cache takes effect next session. Declarative data only, no remote code execution. No native build performed. About displays module manifest revisions CPU/BVH4, GPU, Escargot and Telemetry. CI build identity verified.
+
+Additional planner metrics: all 29 existing projected Escargot Metrics fields are forwarded through V17 results, no changes to shared V16 Stats ABI. Worker wall duration separate from reported render duration, shadow construction and exact requested sample/bounce/AA/denoise options. No added GPU synchronization. No compile yet.

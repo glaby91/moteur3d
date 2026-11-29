@@ -16,6 +16,38 @@
 
 namespace cse::v17render {
 
+struct EscargotTelemetry {
+    bool available=false;
+    uint32_t catalogue{};
+    uint32_t patches{};
+    uint32_t visible{};
+    uint32_t water{};
+    uint32_t rays{};
+    uint32_t receivers{};
+    uint32_t curved{};
+    uint32_t deferred{};
+    uint32_t sources{};
+    uint32_t triangles{};
+    uint32_t submittedTriangles{};
+    uint32_t omitted{};
+    uint32_t mini{};
+    uint32_t lightingSamples{};
+    bool reused{};
+    double totalMs{};
+    double receiverMs{};
+    double discoverMs{};
+    double rankMs{};
+    double cullMs{};
+    double sortMs{};
+    double emitMs{};
+    uint64_t testedObjects{};
+    uint64_t testedTriangles{};
+    uint32_t lockedKept{};
+    uint32_t lockedLost{};
+    uint32_t indexVisits{};
+    uint32_t distanceExcluded{};
+    uint32_t budgetCutoffs{};
+};
 struct Result {
     QImage image;
     m3d::v16::CameraPreset cameraPose;
@@ -23,6 +55,10 @@ struct Result {
     QString error;
     double milliseconds=0.0;
     m3d::Stats telemetryStats{};
+    EscargotTelemetry escargotTelemetry{};
+    double telemetryWallMs=0,telemetryShadowBuildMs=0;
+    bool telemetryEscargot=false,telemetryEdgeAA=false,telemetryProgressive=false,telemetryDenoise=false;
+    unsigned telemetrySamples=1,telemetryBounces=0;
     int telemetryWidth=0,telemetryHeight=0;
     float telemetryHour=0,telemetryShadowHour=0;
     bool gpu=false;
@@ -80,6 +116,7 @@ struct BackendResult {
     double milliseconds=0.0;
     std::vector<uint32_t> pixels;
     m3d::Stats stats;
+    EscargotTelemetry escargotTelemetry{};
     std::wstring reason;
     QString nativeFailure;
     bool ok=false;

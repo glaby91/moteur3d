@@ -91,7 +91,7 @@ class Session {
     QElapsedTimer clock_;
     qint64 bucketStart_=0;
     unsigned frames_=0,presents_=0,slow_=0;
-    double sum_=0,worst_=0,gpuSum_=0;
+    double sum_=0,worst_=0,gpuSum_=0,wallSum_=0;
     unsigned gpuCount_=0;
     QJsonObject last_;
     QStringList selectors_{QStringLiteral("*")};
@@ -165,10 +165,11 @@ class Session {
         b.insert("frames",int(frames_));b.insert("present_notifications",int(presents_));
         b.insert("slow_frames",int(slow_));b.insert("mean_render_ms",frames_?QJsonValue(sum_/frames_):QJsonValue());
         b.insert("max_render_ms",worst_);b.insert("mean_gpu_ms",gpuCount_?QJsonValue(gpuSum_/gpuCount_):QJsonValue());
+        b.insert("mean_worker_ms",frames_?QJsonValue(wallSum_/frames_):QJsonValue());
         b.insert("render_p50_ms",quantile(timings_,.50));b.insert("render_p95_ms",quantile(timings_,.95));b.insert("render_p99_ms",quantile(timings_,.99));
         b.insert("present_p95_ms",quantile(presentTimes_,.95));b.insert("present_p99_ms",quantile(presentTimes_,.99));
         b.insert("render_percentile_samples",int(timings_.size()));b.insert("present_percentile_samples",int(presentTimes_.size()));
-        push(b);frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=0;timings_.clear();presentTimes_.clear();bucketStart_=clock_.elapsed();
+        push(b);frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=wallSum_=0;timings_.clear();presentTimes_.clear();bucketStart_=clock_.elapsed();
     }
     struct Http {int status=0;QByteArray body;};
     Http http(QNetworkAccessManager& manager,const QByteArray& method,const QString& path,const QByteArray& body,int timeout){
@@ -198,21 +199,21 @@ public:
         if(!acquireLock())return false;
         id_=QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMddTHHmmsszzz"))+QStringLiteral("-")+QUuid::createUuid().toString(QUuid::WithoutBraces);
         dropped_=diskErrors_=0;stopping_=false;clock_.restart();bucketStart_=0;
-        frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=0;last_={};
+        frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=wallSum_=0;last_={};
         timings_.clear();presentTimes_.clear();timings_.reserve(4096);presentTimes_.reserve(4096);lastPresentAt_=-1;
         selectors_=QStringList{QStringLiteral("*")};intervalMs_=1000;loadPlan();
         writer_=std::thread([this,id=id_]{writeLoop(id);});enabled_=true;
         info.insert("type","start");info.insert("schema",2);info.insert("interval_ms",intervalMs_);info.insert("fields",QJsonArray::fromStringList(selectors_));info.insert("utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));push(info);return true;
     }
     template<class Snapshot>
-    void record(double renderMs,bool gpuValid,double gpuMs,int backend,const QString& scene,Snapshot snapshot){
+    void record(double renderMs,double workerMs,bool gpuValid,double gpuMs,int backend,const QString& scene,Snapshot snapshot){
         if(!enabled_)return;
         if(last_.value("backend").toInt(-1)!=backend||last_.value("scene").toString()!=scene){flushBucket();lastPresentAt_=-1;last_={};}
         if(!frames_)last_=filter(snapshot());
-        ++frames_;sum_+=renderMs;worst_=std::max(worst_,renderMs);
+        ++frames_;sum_+=renderMs;wallSum_+=workerMs;worst_=std::max(worst_,renderMs);
         if(timings_.size()<4096&&std::isfinite(renderMs))timings_.push_back(renderMs);
         if(gpuValid){++gpuCount_;gpuSum_+=gpuMs;}
-        if(renderMs>=100.0){++slow_;if(renderMs>=250.0)event(QStringLiteral("slow_frame"),QJsonObject{{"backend",backend},{"render_ms",renderMs}});}
+        if(renderMs>=100.0){++slow_;if(renderMs>=250.0)event(QStringLiteral("slow_frame"),QJsonObject{{"backend",backend},{"render_ms",renderMs},{"worker_ms",workerMs}});}
     }
     void presented(){if(enabled_){++presents_;const auto now=clock_.elapsed();if(lastPresentAt_>=0&&presentTimes_.size()<4096)presentTimes_.push_back(double(now-lastPresentAt_));lastPresentAt_=now;}}
     void tick(){if(enabled_&&clock_.elapsed()-bucketStart_>=intervalMs_)flushBucket();}

@@ -473,7 +473,7 @@ public:
                     cse::telemetry::session().event("render_error",QJsonObject{{"backend",outcome.backendIndex},{"native_failure",!outcome.nativeFailure.isEmpty()}});
                 }else if(outcome.generation==renderSerial_->load()&&!sceneLoading_&&outcome.backendIndex==backendBox_->currentIndex()){
                     const QString scene=sceneRevisionLabel_?sceneRevisionLabel_->text():QString();
-                    cse::telemetry::session().record(outcome.milliseconds,t.gpuTimingValid,t.gpuTotalMs,outcome.backendIndex,scene,[&]{
+                    cse::telemetry::session().record(outcome.milliseconds,outcome.telemetryWallMs,t.gpuTimingValid,t.gpuTotalMs,outcome.backendIndex,scene,[&]{
                 QJsonObject d{{"backend",outcome.backendIndex},
                     {"width",outcome.telemetryWidth},{"height",outcome.telemetryHeight},
                     {"hour",double(outcome.telemetryHour)},{"shadow_hour",double(outcome.telemetryShadowHour)},
@@ -541,7 +541,42 @@ public:
                         d.insert("msaa",int(quality.msaaSamples));d.insert("anisotropy",int(quality.anisotropy));d.insert("texture_resolution",textureResolution_);
                         d.insert("system_ram_percent",systemMemoryLoadPercent());d.insert("queued_requests",double(pacingQueued_));d.insert("rejected_frames",double(pacingRejected_));
                         if(runtime_){d.insert("scene_triangles",double(runtime_->renderScene.obj.size()));d.insert("scene_materials",double(runtime_->renderScene.mat.size()));d.insert("scene_lights",double(runtime_->renderScene.lights.size()));}
-                        d.insert("escargot_selected",escargotSelected());
+                        d.insert("escargot_selected",outcome.telemetryEscargot);
+                        d.insert("edge_aa",outcome.telemetryEdgeAA);d.insert("progressive",outcome.telemetryProgressive);d.insert("denoise",outcome.telemetryDenoise);
+                        d.insert("samples",int(outcome.telemetrySamples));d.insert("bounces",int(outcome.telemetryBounces));
+                        d.insert("worker_ms",outcome.telemetryWallMs);d.insert("shadow_build_ms",outcome.telemetryShadowBuildMs);
+                        const auto& e=outcome.escargotTelemetry;d.insert("escargot_plan_valid",e.available);
+                        if(e.available){
+                            d.insert("escargot_plan_catalogue",double(e.catalogue));
+                            d.insert("escargot_plan_patches",double(e.patches));
+                            d.insert("escargot_plan_visible",double(e.visible));
+                            d.insert("escargot_plan_water",double(e.water));
+                            d.insert("escargot_plan_rays",double(e.rays));
+                            d.insert("escargot_plan_receivers",double(e.receivers));
+                            d.insert("escargot_plan_curved",double(e.curved));
+                            d.insert("escargot_plan_deferred",double(e.deferred));
+                            d.insert("escargot_plan_sources",double(e.sources));
+                            d.insert("escargot_plan_triangles",double(e.triangles));
+                            d.insert("escargot_plan_submitted_triangles",double(e.submittedTriangles));
+                            d.insert("escargot_plan_omitted",double(e.omitted));
+                            d.insert("escargot_plan_mini",double(e.mini));
+                            d.insert("escargot_plan_lighting_samples",double(e.lightingSamples));
+                            d.insert("escargot_plan_reused",e.reused);
+                            d.insert("escargot_plan_total_ms",double(e.totalMs));
+                            d.insert("escargot_plan_receiver_ms",double(e.receiverMs));
+                            d.insert("escargot_plan_discover_ms",double(e.discoverMs));
+                            d.insert("escargot_plan_rank_ms",double(e.rankMs));
+                            d.insert("escargot_plan_cull_ms",double(e.cullMs));
+                            d.insert("escargot_plan_sort_ms",double(e.sortMs));
+                            d.insert("escargot_plan_emit_ms",double(e.emitMs));
+                            d.insert("escargot_plan_tested_objects",double(e.testedObjects));
+                            d.insert("escargot_plan_tested_triangles",double(e.testedTriangles));
+                            d.insert("escargot_plan_locked_kept",double(e.lockedKept));
+                            d.insert("escargot_plan_locked_lost",double(e.lockedLost));
+                            d.insert("escargot_plan_index_visits",double(e.indexVisits));
+                            d.insert("escargot_plan_distance_excluded",double(e.distanceExcluded));
+                            d.insert("escargot_plan_budget_cutoffs",double(e.budgetCutoffs));
+                        }
                         d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
                         return d;
                     });

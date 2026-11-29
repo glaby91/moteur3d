@@ -84,6 +84,9 @@ void initializeResult(const Request& request,Result& result){
     result.cameraPose=request.cameraPose;
     result.telemetryWidth=request.width;result.telemetryHeight=request.height;
     result.telemetryHour=request.renderHour;result.telemetryShadowHour=request.shadowHour;
+    result.telemetryEscargot=request.escargot;result.telemetryEdgeAA=request.edgeAA;
+    result.telemetryProgressive=request.progressive;result.telemetryDenoise=request.denoise||request.denoiseDirect;
+    result.telemetrySamples=request.sampleCount;result.telemetryBounces=request.maxBounces;
     result.generation=request.generation;
     result.backendIndex=request.backend;
     result.nativeWindowDetails=request.nativeWindowDetails;
@@ -123,7 +126,7 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
             result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
             return false;
         }
-        if(work.lumaTrace)backend=renderLumaTrace(request,camera,*shadow);
+        if(work.lumaTrace){backend=renderLumaTrace(request,camera,*shadow);result.escargotTelemetry=backend.escargotTelemetry;}
         else if(work.vulkan)backend=renderVulkanRaster(request,camera,*shadow);
         else backend=renderD3D11Raster(request,camera,*shadow);
 
@@ -211,7 +214,7 @@ bool renderCpuFallback(const Request& request,const m3d::Camera& camera,
 }
 
 Result finalizeResult(const Request& request,Result result,RenderWork& work){
-    result.telemetryStats=work.stats;
+    result.telemetryStats=work.stats;result.telemetryShadowBuildMs=work.shadowBuildMs;
     result.milliseconds=work.stats.ms+work.shadowBuildMs;
     result.zReflectActive=work.stats.zReflectActive;
     result.zReflectTotal=work.stats.zReflectTotal;result.zReflectDeferred=work.stats.zReflectDeferred;
@@ -246,7 +249,7 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
 
 } // namespace
 
-Result execute(const Request& request){
+static Result executeImpl(const Request& request){
     Result result;
     initializeResult(request,result);
     if(!validateRequest(request,result))return result;
@@ -259,5 +262,11 @@ Result execute(const Request& request){
     if(!renderGpuBackend(request,camera,result,work))return result;
     if(!renderCpuFallback(request,camera,result,work))return result;
     return finalizeResult(request,std::move(result),work);
+}
+Result execute(const Request& request){
+    const auto start=std::chrono::steady_clock::now();
+    auto result=executeImpl(request);
+    result.telemetryWallMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    return result;
 }
 } // namespace cse::v17render
