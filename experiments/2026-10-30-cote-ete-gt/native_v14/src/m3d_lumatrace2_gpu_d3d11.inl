@@ -32,6 +32,9 @@ bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const Lu
     try {
         if(!extendedPlan_.build(scene,cpu,areaPolicy,bvh.nodes.size())||!extendedPlan_.validateLayout())
             return fail(L"LumaTrace2: invalid layout, numeric input or CPU budget exceeded.");
+        if(!extendedPlan_.valid.empty()&&!adaptiveBoundsPrepared_){
+            adaptiveBounds_=lumatrace_adaptive::prepare(scene,cpu);adaptiveBoundsPrepared_=true;
+        }
         if(!extendedPlan_.valid.empty()&&!lumatrace2::checkTraversalCapacity(bvh,cpu))
             return fail(L"LumaTrace2: invalid BVH4 or 60-entry stack exceeded.");
     }catch(const std::bad_alloc&){return fail(L"LumaTrace2: CPU allocation failed.");}
@@ -51,7 +54,7 @@ bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResource
     };
     if(!context||!vertices||!lumatrace2::finitePosition(eye))return fail(L"LumaTrace2: invalid dispatch input.");
     const uint32_t limit=extendedWorkBudget();
-    if(extendedParams_.counts[3]>64u)return fail(L"LumaTrace2: light count overflow.");
+    if(extendedParams_.counts[3]>lumatrace_adaptive::maxLocalLights)return fail(L"LumaTrace2: light count overflow.");
     for(uint32_t i=0;i<extendedParams_.counts[3];++i)
         for(unsigned k=0;k<4;++k)if(!std::isfinite(extendedParams_.lights[i][k])||!std::isfinite(extendedParams_.colors[i][k]))
             return fail(L"LumaTrace2: nonfinite light parameters.");
@@ -113,13 +116,13 @@ bool Compute::submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResour
         D3D11_BOX range{};range.right=UINT(extendedPlan_.work.size()*sizeof(lumatrace2::Work));range.bottom=range.back=1;
         context->UpdateSubresource(extendedWork_.Get(),0,&range,extendedPlan_.work.data(),0,0);
         ID3D11Buffer* constants[]={paramsBuffer_.Get()};
-        ID3D11ShaderResourceView* srvs[9]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,extendedWorkSrv_.Get()};
+        ID3D11ShaderResourceView* srvs[10]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,extendedWorkSrv_.Get(),p.geometryLayout[3]?lightIndexSrv_.Get():nullptr};
         ID3D11UnorderedAccessView* uavs[]={extendedUav_.Get()};
         context->CSSetShader(extendedShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-        context->CSSetShaderResources(0,9,srvs);context->CSSetUnorderedAccessViews(3,1,uavs,nullptr);
+        context->CSSetShaderResources(0,10,srvs);context->CSSetUnorderedAccessViews(3,1,uavs,nullptr);
         context->Dispatch((UINT(extendedPlan_.work.size())+63)/64,1,1);
-        ID3D11ShaderResourceView* clear[9]{};ID3D11UnorderedAccessView* clearU=nullptr;
-        context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,9,clear);context->CSSetShader(nullptr,nullptr,0);
+        ID3D11ShaderResourceView* clear[10]{};ID3D11UnorderedAccessView* clearU=nullptr;
+        context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,10,clear);context->CSSetShader(nullptr,nullptr,0);
     return true;
 }
 void Compute::publishExtendedState(ID3D11DeviceContext* context){

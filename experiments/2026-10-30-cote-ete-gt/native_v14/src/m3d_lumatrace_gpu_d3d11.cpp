@@ -31,6 +31,7 @@ void Compute::reset() noexcept {
     sceneIdentity_=sceneRevision_=0;
     radianceCacheValid_=false;
     adaptiveBounds_.clear();zeroMask_.fill(0);zeroTriangles_=0;
+    lightIndexBuffer_.Reset();lightIndexSrv_.Reset();lightIndexReady_=false;lightOverflowReported_=false;
     adaptiveEnabled_=adaptiveMaskValid_=adaptiveBoundsPrepared_=false;
 }
 
@@ -57,6 +58,22 @@ bool Compute::makeSrv(ID3D11Device* device,ID3D11Buffer* buffer,UINT count,
     desc.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
     desc.Buffer.NumElements=count;
     return SUCCEEDED(device->CreateShaderResourceView(buffer,&desc,&output));
+}
+
+bool Compute::updateLightIndex(ID3D11DeviceContext* context,const std::vector<lumatrace_adaptive::LightMask>& masks){
+    if(!context||masks.empty()||masks.size()>lumatrace_adaptive::maxGroups||
+       masks.size()!=(triangleCount_+lumatrace_adaptive::groupSize-1)/lumatrace_adaptive::groupSize)return false;
+    const UINT count=UINT(masks.size()*lumatrace_adaptive::lightMaskWords);
+    if(lightIndexBuffer_&&lightIndexSrv_){
+        context->UpdateSubresource(lightIndexBuffer_.Get(),0,nullptr,masks.data(),0,0);
+        return true;
+    }
+    ComPtr<ID3D11Device> device;context->GetDevice(device.GetAddressOf());
+    if(!makeStructuredBuffer(device.Get(),masks.data(),count,sizeof(uint32_t),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,lightIndexBuffer_)||
+       !makeSrv(device.Get(),lightIndexBuffer_.Get(),count,lightIndexSrv_)){
+        lightIndexBuffer_.Reset();lightIndexSrv_.Reset();return false;
+    }
+    return true;
 }
 
 bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
@@ -176,29 +193,51 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
     p.sunColor[3]=daylight*.88f;
     for(auto& row:p.preservedLayers)std::fill(std::begin(row),std::end(row),0xffffffffu);
     for(size_t m=0;m<layers.size();++m)if(layers[m]>=0)p.preservedLayers[m>>2][m&3]=uint32_t(layers[m]);
+    const uint32_t lightCap=extendedReady()?lumatrace_adaptive::maxLocalLights:64u;
     auto append=[&](const Light& light,float scale){
-        if(p.counts[3]>=64)return;const uint32_t i=p.counts[3]++;
+        if(p.counts[3]>=lightCap){
+            if(extendedReady()&&!lightOverflowReported_){
+                OutputDebugStringW(L"LumaTrace2: 256-source raster-compatible limit reached.\n");
+                lightOverflowReported_=true;
+            }
+            return;
+        }
+        const uint32_t i=p.counts[3]++;
         p.lights[i][0]=light.p.x;p.lights[i][1]=light.p.y;p.lights[i][2]=light.p.z;p.lights[i][3]=light.radius;
         p.colors[i][0]=linear(light.color.x);p.colors[i][1]=linear(light.color.y);p.colors[i][2]=linear(light.color.z);
         p.colors[i][3]=light.intensity*scale;
     };
     surface_continuity::forEachLumaLight(scene,append);
-    adaptiveEnabled_=adaptive&&!adaptiveBounds_.empty();
+    adaptiveEnabled_=(adaptive||extendedReady())&&!adaptiveBounds_.empty();
+    const bool requestIndex=extendedReady()&&adaptiveEnabled_;
     if(adaptiveEnabled_){
         // Only light position/radius and on/off state affect the group mask.
-        // The original ordered light list, including its 64-entry cap, is preserved.
-        std::array<uint32_t,513> maskKey{};maskKey[0]=p.counts[3];
+        // Preserve original summation order; LT1 retains its historical cap.
+        LightIndexKey maskKey{};maskKey[0]=p.counts[3]|(requestIndex?0x80000000u:0u);
         std::memcpy(maskKey.data()+1,p.lights,sizeof(p.lights));
         for(uint32_t i=0;i<p.counts[3];++i){
             const auto& c=p.colors[i];bool finite=true;
             for(float x:c)finite=finite&&std::isfinite(x);
-            maskKey[257+i]=finite?((c[3]!=0.f&&(c[0]!=0.f||c[1]!=0.f||c[2]!=0.f))?1u:0u):2u;
+            maskKey[1+4*lumatrace_adaptive::maxLocalLights+i]=finite?((c[3]!=0.f&&(c[0]!=0.f||c[1]!=0.f||c[2]!=0.f))?1u:0u):2u;
         }
         if(!adaptiveMaskValid_||maskKey!=adaptiveLightKey_){
-            zeroTriangles_=lumatrace_adaptive::classify(adaptiveBounds_,triangleCount_,p.lights,p.colors,p.counts[3],zeroMask_);
+            lightIndexReady_=false;
+            if(requestIndex){
+                try {
+                    std::vector<lumatrace_adaptive::LightMask> masks;
+                    zeroTriangles_=lumatrace_adaptive::classify(adaptiveBounds_,triangleCount_,p.lights,p.colors,p.counts[3],zeroMask_,&masks);
+                    lightIndexReady_=updateLightIndex(context,masks);
+                }catch(const std::bad_alloc&){lightIndexReady_=false;}
+                 catch(const std::length_error&){lightIndexReady_=false;}
+            }
+            // Allocation failure degrades to complete light scanning, never to
+            // a truncated or stale index.
+            if(!lightIndexReady_)
+                zeroTriangles_=lumatrace_adaptive::classify(adaptiveBounds_,triangleCount_,p.lights,p.colors,p.counts[3],zeroMask_);
             adaptiveLightKey_=maskKey;adaptiveMaskValid_=true;
         }
         p.geometryLayout[1]=1u;std::memcpy(p.adaptiveZero,zeroMask_.data(),sizeof(p.adaptiveZero));
+        p.geometryLayout[3]=requestIndex&&lightIndexReady_?1u:0u;
     }
     // CSShadeTriangles reads only Counts, Lights, Colors, GeometryLayout
     // and AdaptiveZero. The sun, probe dimensions and texture layers belong
@@ -219,18 +258,18 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         std::memcpy(mapped.pData,&params,sizeof(params));context->Unmap(paramsBuffer_.Get(),0);return true;
     };
     auto unbind=[&](){
-        ID3D11ShaderResourceView* ns[8]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
-        context->CSSetUnorderedAccessViews(0,3,nu,nullptr);context->CSSetShaderResources(0,8,ns);
+        ID3D11ShaderResourceView* ns[10]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
+        context->CSSetUnorderedAccessViews(0,3,nu,nullptr);context->CSSetShaderResources(0,10,ns);
         context->CSSetSamplers(0,1,sm);context->CSSetShader(nullptr,nullptr,0);
     };
     ID3D11Buffer* constants[]={paramsBuffer_.Get()};
     if(!radianceCacheValid_||localKey!=radianceKey_){
         if(!upload(p))return false;
         ID3D11ShaderResourceView* noRadiance[]={nullptr};context->PSSetShaderResources(7,1,noRadiance);
-        ID3D11ShaderResourceView* srvs[8]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices};
+        ID3D11ShaderResourceView* srvs[10]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,nullptr,p.geometryLayout[3]?lightIndexSrv_.Get():nullptr};
         ID3D11UnorderedAccessView* uavs[]={radianceUav_.Get()};
         context->CSSetShader(shader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-        context->CSSetShaderResources(0,8,srvs);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
+        context->CSSetShaderResources(0,10,srvs);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
         context->Dispatch((triangleCount_+63)/64,1,1);unbind();
         radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;++lightGeneration_;
     }

@@ -63,14 +63,14 @@ public:
 private:
     struct alignas(16) Params {
         uint32_t counts[4];
-        float lights[64][4],colors[64][4];
+        float lights[lumatrace_adaptive::maxLocalLights][4],colors[lumatrace_adaptive::maxLocalLights][4];
         uint32_t probeDims[4];
         float probeOrigin[4],probeSpan[4],sunDirection[4],sunColor[4];
         uint32_t preservedLayers[64][4];
         uint32_t geometryLayout[4];
         uint32_t adaptiveZero[512];
     };
-    static_assert(sizeof(Params)==5232,"LumaTrace HLSL constant packing");
+    static_assert(sizeof(Params)==11376 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
 
     bool makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
                               UINT stride,UINT bind,D3D11_USAGE usage,
@@ -92,7 +92,12 @@ private:
     bool radianceCacheValid_=false,probeCacheValid_=false;
     std::vector<lumatrace_adaptive::Bounds> adaptiveBounds_;
     lumatrace_adaptive::Mask zeroMask_{};
-    std::array<uint32_t,513> adaptiveLightKey_{};
+    using LightIndexKey=std::array<uint32_t,1+5*lumatrace_adaptive::maxLocalLights>;
+    LightIndexKey adaptiveLightKey_{};
+    ComPtr<ID3D11Buffer> lightIndexBuffer_;
+    ComPtr<ID3D11ShaderResourceView> lightIndexSrv_;
+    bool lightIndexReady_=false,lightOverflowReported_=false;
+    bool updateLightIndex(ID3D11DeviceContext* context,const std::vector<lumatrace_adaptive::LightMask>& masks);
     bool adaptiveEnabled_=false,adaptiveMaskValid_=false,adaptiveBoundsPrepared_=false;
     uint32_t zeroTriangles_=0;
     bool allocateExtendedResources(ID3D11Device* device);

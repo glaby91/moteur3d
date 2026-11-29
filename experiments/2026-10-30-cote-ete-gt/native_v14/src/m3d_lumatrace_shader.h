@@ -11,8 +11,8 @@ float3 safeNormal(float3 n,float3 fallback){
 ByteAddressBuffer V : register(t0);
 cbuffer Params : register(b0) {
  uint4 Counts;
- float4 Lights[64];
- float4 Colors[64];
+ float4 Lights[256];
+ float4 Colors[256];
  uint4 ProbeDims;
  float4 ProbeOrigin;
  float4 ProbeSpan;
@@ -71,6 +71,26 @@ float3 light(uint source,float3 p,float3 n,float4 l,float4 c){
  float d=length(dv);if(d<1.e-4||d>=radius)return 0;
  float3 dir=dv/d;float ndl=saturate(dot(n,dir));if(ndl<=0||occluded(p+n*.018,dir,max(.001,d-.035),source))return 0;
  float edge=saturate(1-d/radius);return c.rgb*(c.a*edge*edge*ndl*.27);}
+// Each group has eight uint words. Enumerate set bits in original
+// ascending light order. Non-indexed mode is the exact full-list fallback.
+StructuredBuffer<uint> GroupLightIndex : register(t9);
+float3 localLightsAt(uint id,float3 p,float3 n){
+ float3 sum=0;uint count=min(Counts.w,256u);
+ [branch]if(GeometryLayout.w!=0u){
+  uint baseWord=(id>>8u)*8u;
+  [loop]for(uint word=0;word<(count+31u)/32u;++word){
+   uint bits=GroupLightIndex[baseWord+word];
+   [loop]while(bits!=0u){
+    uint i=word*32u+(uint)firstbitlow(bits);
+    bits=bits&(bits-1u);
+    if(i<count)sum+=light(id,p,n,Lights[i],Colors[i]);
+   }
+  }
+ }else{
+  [loop]for(uint i=0;i<count;++i)sum+=light(id,p,n,Lights[i],Colors[i]);
+ }
+ return sum;
+}
 float3 sunlight(uint source,float3 p,float3 n){
  if(SunColor.a<=0)return 0;float3 dir=SunDirection.xyz;float q=dot(dir,dir);if(q<1.e-8)return 0;dir*=rsqrt(q);
  float ndl=saturate(dot(n,dir));if(ndl<=0||occluded(p+n*.018,dir,1.e20,source))return 0;return SunColor.rgb*(SunColor.a*ndl);}
@@ -87,14 +107,14 @@ float3 albedoAtHit(uint id,float u,float v){
      PreservedAlbedo.SampleLevel(WrapSampler,float3(uv,(float)layer),0).rgb;
  return saturate(color);}
 float3 directAtHit(uint id,float3 p,float3 n){
- float3 sum=sunlight(id,p,n);[loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,p,n,Lights[i],Colors[i]);return sum;}
+ return sunlight(id,p,n)+localLightsAt(id,p,n);}
 [numthreads(64,1,1)] void CSShadeTriangles(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
  if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=float4(0,0,0,1);return;}}
  Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));float3 sum=0;
- [loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,p,n,Lights[i],Colors[i]);Radiance[id]=float4(sum,1);}
+ sum=localLightsAt(id,p,n);Radiance[id]=float4(sum,1);}
 // Dedicated registers: t3 remains DirectRadiance for GI.
 StructuredBuffer<uint2> ExtendedWork : register(t8);
 RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
@@ -107,7 +127,7 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
  if(GeometryLayout.y!=0u){uint group=id>>8,word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){ExtendedRadiance[item.y]=float4(0,0,0,1);return;}}
  Vertex a=loadVertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
- [loop]for(uint i=0;i<min(Counts.w,64u);++i)sum+=light(id,a.p,n,Lights[i],Colors[i]);
+ sum=localLightsAt(id,a.p,n);
  ExtendedRadiance[item.y]=float4(all(isfinite(sum))?sum:float3(0,0,0),1);
 }
 [numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){
