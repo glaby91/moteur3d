@@ -1185,6 +1185,7 @@ public:
                 nativeStats->lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;
                 nativeStats->lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
                 nativeStats->lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
+                nativeStats->lumaTrace2IncidentReceivers=lt2Ready?lumaTraceCompute_.extendedIncidentReceivers():0;
                 nativeStats->lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
                 nativeStats->lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
@@ -1252,6 +1253,7 @@ public:
         slot.submitted.lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;
         slot.submitted.lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
         slot.submitted.lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
+        slot.submitted.lumaTrace2IncidentReceivers=lt2Ready?lumaTraceCompute_.extendedIncidentReceivers():0;
         slot.submitted.lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
         slot.submitted.lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;

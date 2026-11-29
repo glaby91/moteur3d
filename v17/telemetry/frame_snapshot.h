@@ -119,6 +119,7 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("lt2_cached_slots",double(t.lumaTrace2Cached));
     d.insert("lt2_active_slots",double(t.lumaTrace2Active));
     d.insert("lt2_desired_slots",double(t.lumaTrace2Desired));
+    d.insert("lt2_incident_receivers",double(t.lumaTrace2IncidentReceivers));
     if(t.lumaTrace2Enabled)for(int level=0;level<5;++level)
         d.insert(QStringLiteral("lt2_level_%1").arg(level),double(t.lumaTrace2Levels[size_t(level)]));
     d.insert("msaa_requested",context.msaa);d.insert("anisotropy_requested",context.anisotropy);

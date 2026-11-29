@@ -469,7 +469,7 @@
         "v17"
       ],
       "optional": true,
-      "description": "P6 experimental area/distance LOD A/B; P4 default until measured, LT2.008 cache reference switch, guarded LOD target.",
+      "description": "LT2.009: bounded passive incident-radiance cache across compatible edges, cache and P6 A/B, receiver telemetry.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu"

@@ -1,6 +1,7 @@
 #pragma once
 #include "m3d_lumatrace2_shared_edges.h"
 #include "m3d_lumatrace2_limits.h"
+#include "m3d_lumatrace2_incident_cache.h"
 #include <algorithm>
 #include <numeric>
 #include <vector>
@@ -26,9 +27,10 @@ public:
     bool lastMaskPresent=false;
     uint64_t generation=0;
     bool p4Policy=false,p6Policy=false,keepActiveReference=false;
+    uint32_t incidentReceivers=0;
     uint32_t cachedSlots=0,activeSlots=0,desiredSlots=0; // unique shared slots, not triangles or rays
     std::array<uint32_t,5> requestedHigher{}; // active triangle requests, not ray counts
-    bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy,uint64_t bvhNodes){
+    bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy,uint64_t bvhNodes,uint64_t gpuBudget=maxGpuPlan){
         *this=Plan{};p4Policy=areaPolicy;
         // Reference P4 stays default until native quality comparison.
         p6Policy=areaPolicy&&optIn("M3D_V17_LUMATRACE2_P6");
@@ -75,13 +77,40 @@ public:
         // Preserve the existing hard CPU limit and fall back to LT2.005
         // topology on low-memory scenes. No GPU allocation grows.
         buildSlots(scene,cpu,size_t(slots),globalScratch<=cpuPlanLimit-baseBytes,!areaPolicy);
+        // Attach only one-ring implicit level-1 receivers to existing donor slots.
+        // Keep authored opt-outs and all ambiguous seams untouched. Charge the
+        // topology scratch, link storage and transient vector reserve to the cap.
+        if(areaPolicy&&!optIn("M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE")){
+            const uint64_t receiverScratch=uint64_t(maxIncidentReceivers)*
+                (3u*sizeof(IncidentLink)+sizeof(IncidentReceiver));
+            const uint64_t reservePeak=count*(sizeof(Candidate)+sizeof(RasterState));
+            const uint64_t overhead=globalScratch+receiverScratch+reservePeak;
+            if(overhead<=cpuPlanLimit-baseBytes){
+                const uint64_t free=cpuPlanLimit-baseBytes-overhead;
+                const uint64_t per=sizeof(Candidate)+sizeof(RasterState)+sizeof(uint32_t);
+                const uint64_t gpuBase=gpuBytes(cpu.triangleCount,count,tokens.size());
+                const uint64_t gpuRoom=gpuBudget>gpuBase?(gpuBudget-gpuBase)/sizeof(RasterState):0u;
+                const uint32_t limit=uint32_t(std::min({uint64_t(maxIncidentReceivers),free/per,gpuRoom,uint64_t(cpu.triangleCount)-count}));
+                const auto receivers=collectIncidentReceivers(scene,cpu,map,states,tokens.size(),limit);
+                if(!receivers.empty()){
+                    candidates.reserve(candidates.size()+receivers.size());
+                    states.reserve(states.size()+receivers.size());
+                    for(const auto& r:receivers){
+                        Candidate c;c.id=r.id;c.authored=1;c.level=1;
+                        for(unsigned k=0;k<3;++k)if(r.state.slots[k]!=missingSlot)c.stored|=uint8_t(1u<<k);
+                        map[c.id]=uint32_t(candidates.size()+1);
+                        candidates.push_back(c);states.push_back(r.state);++incidentReceivers;
+                    }
+                }
+            }
+        }
         const size_t n=tokens.size();
         valid.assign(n,0);desired.assign(n,0);fadeQueued.assign(n,0);
         work.reserve(budget);jobs.reserve(n);fadeQueue.reserve(n);
         pending=true;return true;
     }
     bool validateLayout() const {
-        if(states.size()!=candidates.size()||tokens.size()!=valid.size()||sampleStates.size()!=valid.size()||
+        if(incidentReceivers>candidates.size()||states.size()!=candidates.size()||tokens.size()!=valid.size()||sampleStates.size()!=valid.size()||
            desired.size()!=valid.size()||fadeQueued.size()!=valid.size())return false;
         for(uint32_t i=0;i<map.size();++i){const uint32_t m=map[i];if(m&&(m>candidates.size()||candidates[m-1].id!=i))return false;}
         for(size_t i=0;i<candidates.size();++i){const auto& c=candidates[i];if(c.id>=map.size()||map[c.id]!=i+1)return false;
@@ -175,7 +204,8 @@ private:
         std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
         std::fill(desired.begin(),desired.end(),uint8_t(0));
         // Union of requests: global aliases avoid duplicate work; light-aware LOD can request additional samples.
-        for(uint32_t ci=0;ci<candidates.size();++ci){
+        // Receivers appended after donors; they never create work or LOD requests.
+        for(uint32_t ci=0;ci<candidates.size()-incidentReceivers;++ci){
             auto& c=candidates[ci];++selectionVisits;
             if(c.authored==0&&moved){
                 // Light priority orders pending jobs, never promotes P4 LOD.

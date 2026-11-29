@@ -29,8 +29,9 @@ bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const Lu
     if(extendedConfigured_&&extendedAreaPolicy_==areaPolicy)return true;
     resetExtended();extendedAreaPolicy_=areaPolicy;
     auto fail=[&](const wchar_t* reason){return fallbackExtended(device,nullptr,areaPolicy,reason,error);};
+    const uint64_t gpuBudget=extendedGpuCap(device);
     try {
-        if(!extendedPlan_.build(scene,cpu,areaPolicy,bvh.nodes.size())||!extendedPlan_.validateLayout())
+        if(!extendedPlan_.build(scene,cpu,areaPolicy,bvh.nodes.size(),gpuBudget)||!extendedPlan_.validateLayout())
             return fail(L"LumaTrace2: invalid layout, numeric input or CPU budget exceeded.");
         if(!extendedPlan_.valid.empty()&&!adaptiveBoundsPrepared_){
             adaptiveBounds_=lumatrace_adaptive::prepare(scene,cpu);adaptiveBoundsPrepared_=true;
@@ -40,7 +41,7 @@ bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const Lu
     }catch(const std::bad_alloc&){return fail(L"LumaTrace2: CPU allocation failed.");}
      catch(const std::length_error&){return fail(L"LumaTrace2: CPU vector limit exceeded.");}
     if(extendedPlan_.valid.empty()){extendedConfigured_=true;return true;}
-    if(!lumatrace2::gpuFits(extendedPlan_.map.size(),extendedPlan_.states.size(),extendedPlan_.valid.size(),extendedGpuCap(device)))
+    if(!lumatrace2::gpuFits(extendedPlan_.map.size(),extendedPlan_.states.size(),extendedPlan_.valid.size(),gpuBudget))
         return fail(L"LumaTrace2: GPU memory budget exceeded.");
     if(!allocateExtendedResources(device))return fail(L"LumaTrace2: GPU allocation or extension shader failed.");
     extendedConfigured_=true;return true;

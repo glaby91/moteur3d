@@ -65,7 +65,7 @@ struct Stats { EscargotProfile escProfile{}; uint64_t rays=0,tests=0,aabb=0,node
     bool lumaAdaptiveEnabled=false;
     bool lumaTrace2Enabled=false,lumaTrace2Pending=false;
     uint32_t lumaTrace2Submitted=0,lumaTrace2Capacity=0;
-    uint32_t lumaTrace2Cached=0,lumaTrace2Active=0,lumaTrace2Desired=0;
+    uint32_t lumaTrace2Cached=0,lumaTrace2Active=0,lumaTrace2Desired=0,lumaTrace2IncidentReceivers=0;
     std::array<uint32_t,5> lumaTrace2Levels{}; // requested LOD, not unique samples or rays
     uint64_t lumaAdaptiveZeroTriangles=0,lumaAdaptiveTriangleCount=0;
     // Hardware D3D11 timestamp results, independent of the CPU-side Map wait.

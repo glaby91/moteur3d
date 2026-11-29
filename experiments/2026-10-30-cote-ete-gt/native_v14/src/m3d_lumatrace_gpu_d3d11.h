@@ -56,6 +56,7 @@ public:
     uint32_t extendedCached() const noexcept {return extendedPlan_.cachedSlots;}
     uint32_t extendedActive() const noexcept {return extendedPlan_.activeSlots;}
     uint32_t extendedDesired() const noexcept {return extendedPlan_.desiredSlots;}
+    uint32_t extendedIncidentReceivers() const noexcept {return extendedPlan_.incidentReceivers;}
     uint32_t extendedCandidateCount() const noexcept {return uint32_t(extendedPlan_.states.size());}
     std::array<uint32_t,5> extendedLevelCounts() const noexcept {
         std::array<uint32_t,5> counts{};
