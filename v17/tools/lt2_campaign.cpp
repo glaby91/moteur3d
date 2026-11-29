@@ -10,6 +10,8 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QSysInfo>
+#include <QRegularExpression>
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -129,20 +131,24 @@ int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
     QCoreApplication::setApplicationName(QStringLiteral("CSE WARP Beta X V%1").arg(CSE_WARP_PRODUCT_VERSION));
     const auto args=app.arguments();
-    if(args.size()<3){qCritical()<<"Usage: v17_lt2_campaign scene.json output [--smoke] [--native] [--upload]";return 2;}
+    if(args.size()==2&&args[1]==QStringLiteral("--photo-capabilities")){
+        std::puts("LT2.003 PHOTO-006 protocol 1");return 0;
+    }
+    if(args.size()<3){qCritical()<<"Usage: v17_lt2_campaign scene.json output [--smoke] [--native] [--upload] [--photo-six]";return 2;}
     const bool smoke=args.contains("--smoke"),native=args.contains("--native"),send=args.contains("--upload");
-    if(smoke&&native)return 2;
+    const bool photo=args.contains(QStringLiteral("--photo-six"));
+    if((smoke&&native)||(photo&&(smoke||native||send)))return 2;
     QDir out(args[2]);if(!QDir().mkpath(out.absolutePath()))return 3;
     QFile frames(out.filePath("frames.jsonl")),summaries(out.filePath("summary.jsonl"));
     if(!frames.open(QIODevice::WriteOnly|QIODevice::NewOnly)||!summaries.open(QIODevice::WriteOnly|QIODevice::NewOnly))return 3;
     QFile sf(args[1]);if(!sf.open(QIODevice::ReadOnly))return 4;
     const QString revision=QJsonDocument::fromJson(sf.readAll()).object().value("revision").toString();sf.close();
     if(revision.isEmpty())return 4;
-    const int width=smoke?320:1280,height=smoke?180:720,tex=smoke?256:2048;
+    const int width=smoke?320:photo?960:1280,height=smoke?180:photo?540:720,tex=smoke?256:photo?1024:2048;
     QJsonObject metadata{{"type","benchmark_start"},{"engine",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
-        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","003"},{"campaign_revision","002"},{"expected_cases",smoke?5:96},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
+        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","003"},{"campaign_revision",photo?"photo-006":"002"},{"expected_cases",photo?12:smoke?5:96},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
         {"scene",revision},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
-        {"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke}};
+        {"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke},{"photo_only",photo},{"lt2_work_budget",512}};
     if(!append(summaries,metadata))return 3;
     auto& telemetry=cse::telemetry::session();SessionGuard session{telemetry};
     if(send){session.active=telemetry.start(metadata);if(!session.active){qCritical()<<"Close the other telemetry-enabled engine before running this campaign.";return 5;}}
@@ -170,14 +176,36 @@ int main(int argc,char** argv){
     m3d::setRasterHybridLightingEnabled(true);
     auto quality=m3d::rasterQualityProfile(m3d::RasterQualityProfile::High);quality.msaaSamples=1;quality.anisotropy=8;quality.dynamicLod=false;
     std::wstring error;if(!m3d::setRasterQualitySettings(quality,error))return 10;
-    const QStringList ids=smoke?QStringList{"v7_pool_fresco"}:QStringList{"v7_pool_fresco","v4_face","v7_curtain_wall_detail","v8_stair_first_landing"};
+    QStringList ids=smoke?QStringList{"v7_pool_fresco"}:QStringList{"v7_pool_fresco","v4_face","v7_curtain_wall_detail","v8_stair_first_landing"};
+    if(photo){
+        ids.prepend(QStringLiteral("v4_place"));
+        QString sixth;
+        for(const auto& camera:req.scene->cameras){
+            if(ids.contains(camera.id)||camera.id.isEmpty())continue;
+            if(!QRegularExpression(QStringLiteral("^[A-Za-z0-9_-]+$")).match(camera.id).hasMatch())continue;
+            if(sixth.isEmpty())sixth=camera.id;
+            if(camera.id.contains(QStringLiteral("spot"),Qt::CaseInsensitive)||
+               camera.id.contains(QStringLiteral("pillar"),Qt::CaseInsensitive)||
+               camera.id.contains(QStringLiteral("column"),Qt::CaseInsensitive)||
+               camera.id.contains(QStringLiteral("floor"),Qt::CaseInsensitive)||
+               camera.id.contains(QStringLiteral("monument"),Qt::CaseInsensitive)){
+                sixth=camera.id;break;
+            }
+        }
+        if(sixth.isEmpty()){qCritical()<<"PHOTO-006 requires six distinct camera presets";return 11;}
+        ids.append(sixth);
+        for(const auto& id:ids)if(std::none_of(req.scene->cameras.begin(),req.scene->cameras.end(),[&](const auto& cam){return cam.id==id;})){
+            qCritical()<<"Missing photo camera:"<<id;return 11;
+        }
+        qInfo().noquote()<<"PHOTO-006 cameras:"<<ids.join(", ");
+    }
     const std::vector<float> hours=smoke?std::vector<float>{14.75f}:std::vector<float>{14.75f,23.f};
     int completed=0,failed=0;
     // WARP CI has no guaranteed Vulkan ICD; the hardware campaign includes it.
-    const std::vector<int> backends=smoke?std::vector<int>{4,6}:std::vector<int>{4,5,6};
-    const int expected=smoke?5:96;
+    const std::vector<int> backends=photo?std::vector<int>{6}:smoke?std::vector<int>{4,6}:std::vector<int>{4,5,6};
+    const int expected=photo?12:smoke?5:96;
     for(int backend:backends){
-        const std::vector<Case> configs=backend==6?std::vector<Case>{{false,false,6},{false,true,6},{true,false,6},{true,true,6}}:std::vector<Case>{{false,false,backend}};
+        const std::vector<Case> configs=photo?std::vector<Case>{{true,false,6}}:backend==6?std::vector<Case>{{false,false,6},{false,true,6},{true,false,6},{true,true,6}}:std::vector<Case>{{false,false,backend}};
         // Keep each renderer configuration active across all hours and cameras.
         // In particular do not reset LT2 sample buffers by toggling LT1/LT2 per view.
         for(Case config:configs){
@@ -188,9 +216,9 @@ int main(int argc,char** argv){
                 for(const auto& id:ids){
                     const auto& cameras=req.scene->cameras;
                     auto it=std::find_if(cameras.begin(),cameras.end(),[&](const auto& x){return x.id==id;});if(it==cameras.end())return 11;
-                    for(const auto& phase:(smoke?QStringList{"static"}:QStringList{"static","moving"})){
+                    for(const auto& phase:((smoke||photo)?QStringList{"static"}:QStringList{"static","moving"})){
                         qInfo()<<"Case"<<completed+failed+1<<"/"<<expected;
-                        if(runCase(req,shadow,config,*it,phase,revision,tex,int(quality.anisotropy),smoke?2:8,smoke?3:32,frames,summaries,out,telemetry,session.active))++completed;
+                        if(runCase(req,shadow,config,*it,phase,revision,tex,int(quality.anisotropy),photo?8:smoke?2:8,photo?24:smoke?3:32,frames,summaries,out,telemetry,session.active))++completed;
                         else {++failed;qWarning()<<"Failed case; continuing with next configuration.";}
                     }
                 }
