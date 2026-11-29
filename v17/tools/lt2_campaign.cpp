@@ -177,14 +177,17 @@ int main(int argc,char** argv){
     const std::vector<int> backends=smoke?std::vector<int>{4,6}:std::vector<int>{4,5,6};
     const int expected=smoke?5:96;
     for(int backend:backends){
-        const std::vector<Case> configs=backend==6?std::vector<Case>{{false,false,6},{true,false,6},{false,true,6},{true,true,6}}:std::vector<Case>{{false,false,backend}};
-        for(float hour:hours){
-            req.renderHour=hour;req.shadowHour=hour;m3d::updateLighting(hour);
-            m3d::Stats st;auto shadow=m3d::buildShadow(req.scene->renderScene,st);
-            for(const auto& id:ids){
-                const auto& cameras=req.scene->cameras;
-                auto it=std::find_if(cameras.begin(),cameras.end(),[&](const auto& x){return x.id==id;});if(it==cameras.end())return 11;
-                for(Case config:configs){
+        const std::vector<Case> configs=backend==6?std::vector<Case>{{false,false,6},{false,true,6},{true,false,6},{true,true,6}}:std::vector<Case>{{false,false,backend}};
+        // Keep each renderer configuration active across all hours and cameras.
+        // In particular do not reset LT2 sample buffers by toggling LT1/LT2 per view.
+        for(Case config:configs){
+            qInfo().noquote()<<"=== Configuration:"<<caseName(config)<<"===";
+            for(float hour:hours){
+                req.renderHour=hour;req.shadowHour=hour;m3d::updateLighting(hour);
+                m3d::Stats st;auto shadow=m3d::buildShadow(req.scene->renderScene,st);
+                for(const auto& id:ids){
+                    const auto& cameras=req.scene->cameras;
+                    auto it=std::find_if(cameras.begin(),cameras.end(),[&](const auto& x){return x.id==id;});if(it==cameras.end())return 11;
                     for(const auto& phase:(smoke?QStringList{"static"}:QStringList{"static","moving"})){
                         qInfo()<<"Case"<<completed+failed+1<<"/"<<expected;
                         if(runCase(req,shadow,config,*it,phase,revision,tex,int(quality.anisotropy),smoke?2:8,smoke?3:32,frames,summaries,out,telemetry,session.active))++completed;
