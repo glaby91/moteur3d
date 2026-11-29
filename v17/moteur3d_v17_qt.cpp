@@ -469,6 +469,11 @@ public:
             const auto outcome=watcher_.result();
             if(cse::telemetry::session().enabled()){
                 const auto& t=outcome.telemetryStats;
+                if(!outcome.error.isEmpty()||!outcome.nativeFailure.isEmpty()){
+                    cse::telemetry::session().event("render_error",QJsonObject{{"backend",outcome.backendIndex},{"native_failure",!outcome.nativeFailure.isEmpty()}});
+                }else if(outcome.generation==renderSerial_->load()&&!sceneLoading_&&outcome.backendIndex==backendBox_->currentIndex()){
+                    const QString scene=sceneRevisionLabel_?sceneRevisionLabel_->text():QString();
+                    cse::telemetry::session().record(outcome.milliseconds,t.gpuTimingValid,t.gpuTotalMs,outcome.backendIndex,scene,[&]{
                 QJsonObject d{{"backend",outcome.backendIndex},
                     {"width",outcome.telemetryWidth},{"height",outcome.telemetryHeight},
                     {"hour",double(outcome.telemetryHour)},{"shadow_hour",double(outcome.telemetryShadowHour)},
@@ -483,11 +488,64 @@ public:
                     {"escargot_gpu_valid",t.escProfile.gpuValid},
                     {"escargot_optical_ms",t.escProfile.opticalGpuMs},
                     {"escargot_vertices",double(t.escProfile.residentSubmittedVertices)}};
-                if(!outcome.error.isEmpty()||!outcome.nativeFailure.isEmpty()){
-                    // Avoid paths, device/window handles and arbitrary diagnostic text.
-                    cse::telemetry::session().event("render_error",QJsonObject{{"backend",outcome.backendIndex},{"native_failure",!outcome.nativeFailure.isEmpty()}});
-                }else if(outcome.generation==renderSerial_->load()&&!sceneLoading_&&outcome.backendIndex==backendBox_->currentIndex())
-                    cse::telemetry::session().record(outcome.milliseconds,t.gpuTimingValid,t.gpuTotalMs,std::move(d));
+
+                        d.insert("tests",double(t.tests));
+                        d.insert("aabb",double(t.aabb));
+                        d.insert("hits",double(t.hits));
+                        d.insert("sky",double(t.sky));
+                        d.insert("texels",double(t.texels));
+                        d.insert("depth_reads",double(t.depthReads));
+                        d.insert("shadow_rays",double(t.shadowRays));
+                        d.insert("simd_ray_packets",double(t.simdRayPackets));
+                        d.insert("simd_triangle_packets",double(t.simdTrianglePackets));
+                        d.insert("simd_texture_samples",double(t.simdTextureSamples));
+                        d.insert("simd_light_batches",double(t.simdLightBatches));
+                        d.insert("post_ms",double(t.postMs));
+                        d.insert("shadow_ms",double(t.shadowMs));
+                        d.insert("gpu_box_instances",double(t.gpuBoxInstances));
+                        d.insert("gpu_ellipse_instances",double(t.gpuEllipseInstances));
+                        d.insert("gpu_foliage_instances",double(t.gpuFoliageInstances));
+                        d.insert("luma_adaptive_zero_triangles",double(t.lumaAdaptiveZeroTriangles));
+                        d.insert("luma_adaptive_triangle_count",double(t.lumaAdaptiveTriangleCount));
+                        d.insert("cpu_pixel_convert_ms",double(t.cpuPixelConvertMs));
+                        d.insert("geometry_source_vertices",double(t.geometrySourceVertices));
+                        d.insert("geometry_unique_vertices",double(t.geometryUniqueVertices));
+                        d.insert("geometry_index_count",double(t.geometryIndexCount));
+                        d.insert("geometry_vertex_bytes",double(t.geometryVertexBytes));
+                        d.insert("geometry_index_bytes",double(t.geometryIndexBytes));
+                        d.insert("geometry_prepare_ms",double(t.geometryPrepareMs));
+                        d.insert("geometry_upload_ms",double(t.geometryUploadMs));
+                        d.insert("threads",double(t.threads));
+                        d.insert("dx_light_reference_count",double(t.dxLightReferenceCount));
+                        d.insert("dx_light_submitted_count",double(t.dxLightSubmittedCount));
+                        d.insert("planar_reflection_rendered",t.planarReflectionRendered);
+                        d.insert("luma_probe_lighting_enabled",t.lumaProbeLightingEnabled);
+                        d.insert("luma_adaptive_enabled",t.lumaAdaptiveEnabled);
+                        d.insert("geometry_preparation_enabled",t.geometryPreparationEnabled);
+                        d.insert("avx2",t.avx2);
+                        d.insert("dx_r001_enabled",t.dxR001Enabled);
+                        d.insert("escargot_map_ms",double(t.escProfile.mapMs));
+                        d.insert("escargot_allocation_ms",double(t.escProfile.allocationMs));
+                        d.insert("escargot_upload_ms",double(t.escProfile.uploadMs));
+                        d.insert("escargot_optical_submit_ms",double(t.escProfile.opticalSubmitMs));
+                        d.insert("escargot_wait_ms",double(t.escProfile.waitMs));
+                        d.insert("escargot_upload_bytes",double(t.escProfile.uploadBytes));
+                        d.insert("escargot_layer_pixels",double(t.escProfile.layerPixels));
+                        d.insert("escargot_scissor_pixels",double(t.escProfile.scissorPixels));
+                        d.insert("escargot_resident_geometry_bytes",double(t.escProfile.residentGeometryBytes));
+                        d.insert("escargot_draws",double(t.escProfile.draws));
+                        d.insert("escargot_cache_hit",t.escProfile.cacheHit);d.insert("escargot_completed",t.escProfile.completed);
+                        if(t.gpuTimingValid){d.insert("gpu_draw_ms",t.gpuDrawMs);d.insert("gpu_transfer_ms",t.gpuTransferMs);d.insert("gpu_total_ms",t.gpuTotalMs);}
+                        if(t.escProfile.gpuValid){d.insert("escargot_gpu_total_ms",t.escProfile.gpuTotalMs);d.insert("escargot_gpu_compute_ms",t.escProfile.computeGpuMs);d.insert("escargot_gpu_main_ms",t.escProfile.mainGpuMs);d.insert("escargot_gpu_copy_ms",t.escProfile.copyGpuMs);}
+                        const auto quality=rasterQualitySettings();
+                        d.insert("msaa",int(quality.msaaSamples));d.insert("anisotropy",int(quality.anisotropy));d.insert("texture_resolution",textureResolution_);
+                        d.insert("system_ram_percent",systemMemoryLoadPercent());d.insert("queued_requests",double(pacingQueued_));d.insert("rejected_frames",double(pacingRejected_));
+                        if(runtime_){d.insert("scene_triangles",double(runtime_->renderScene.obj.size()));d.insert("scene_materials",double(runtime_->renderScene.mat.size()));d.insert("scene_lights",double(runtime_->renderScene.lights.size()));}
+                        d.insert("escargot_selected",escargotSelected());
+                        d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
+                        return d;
+                    });
+                }
             }
             if(sceneLoading_)return;
             // A previous scene may finish after the user has opened a new one.
@@ -1131,7 +1189,7 @@ private:
         QFile f(QCoreApplication::applicationDirPath()+QStringLiteral("/REVISION.txt"));
         return f.open(QIODevice::ReadOnly|QIODevice::Text)
             ?QString::fromUtf8(f.readAll()).trimmed().left(12)
-            :QStringLiteral("développement local");
+            :QString::fromLatin1(CSE_WARP_GIT_SHA).left(12);
     }
     static QJsonObject sceneCameraReport(const v16::CameraPreset& pose,
         const QString& manifest,const QString& title,const QString& image,
@@ -2579,7 +2637,10 @@ private:
                 {"version",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},{"build",QStringLiteral(CSE_WARP_CI_BUILD)},
                 {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"os",QSysInfo::prettyProductName()},
                 {"architecture",QSysInfo::currentCpuArchitecture()},
-                {"gpu",gpuAdapterLabel()},{"scene",sceneRevisionLabel_?sceneRevisionLabel_->text():QString()}});
+                {"gpu",gpuAdapterLabel()},{"scene",sceneRevisionLabel_?sceneRevisionLabel_->text():QString()},
+                {"telemetry_revision",QStringLiteral(CSE_WARP_TELEMETRY_REVISION)},{"qt",QString::fromLatin1(qVersion())},{"logical_cores",QThread::idealThreadCount()},
+                {"lumatrace_cpu",QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)},{"lumatrace_gpu",QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU)},
+                {"dx11",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"vulkan",QStringLiteral(CSE_WARP_COMPONENT_VULKAN)},{"escargot",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)}});
         };
         // Opt-in only. Do not collect in CI/smoke without a saved user preference.
         const bool telemetryWanted=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
@@ -2587,7 +2648,7 @@ private:
         if(telemetryWanted&&!startTelemetry())telemetryEnable->setChecked(false);
         auto* telemetryTick=new QTimer(this);
         connect(telemetryTick,&QTimer::timeout,this,[]{cse::telemetry::session().tick();});
-        telemetryTick->start(1000);
+        telemetryTick->start(250);
         connect(telemetryEnable,&QAction::toggled,this,[this,startTelemetry,telemetryEnable](bool on){
             if(on&&!startTelemetry()){
                 const QSignalBlocker block(telemetryEnable);telemetryEnable->setChecked(false);
@@ -2637,6 +2698,7 @@ private:
                 "Z-prepass GPU : %11 | Rejet de volume des lampes : %12\\n"
                 "Build GitHub Actions : %13\\nScène : %14\\n"
                 "Composants : PBR-%15, CPU-%16, DX11-%17, Vulkan-%18\\n"
+                "LumaTrace CPU/BVH4-%19 ; GPU-%20 ; Z Escargot-%21 ; Z Telemetry-%22\n"
                 "HUD caméra / rapports d'anomalies PNG+JSON / restauration : disponibles")
                 .arg(CSE_WARP_PRODUCT_VERSION)
                 .arg(revision).arg(compileDate).arg(QSysInfo::prettyProductName())
@@ -2648,7 +2710,9 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_PBR))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_CPU_LIGHTING))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11))
-                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN));
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION));
             QMessageBox message(this);
             message.setWindowTitle(QStringLiteral("À propos de CSE WARP V%1").arg(CSE_WARP_PRODUCT_VERSION));
             message.setIcon(QMessageBox::Information);
@@ -2662,7 +2726,8 @@ private:
                 "<b>Raster :</b> Z-prepass %6, rejet des lumières hors portée %7.</p>"
                 "<p><b>Configuration :</b> Qt %8 ; MSAA %9x ; PBR %10 px.</p>"
                 "<p><b>Build GitHub Actions :</b> %11<br/><b>Scène :</b> %12</p>"
-                "<p><b>Révisions moteur :</b> PBR-%13 ; CPU-%14 ; DX11-%15 ; Vulkan-%16</p>")
+                "<p><b>Révisions moteur :</b> PBR-%13 ; CPU-%14 ; DX11-%15 ; Vulkan-%16</p>"
+                "<p><b>LumaTrace :</b> CPU/BVH4-%17 ; GPU-%18<br/><b>Z Escargot :</b> %19<br/><b>Z Telemetry :</b> %20</p>")
                 .arg(CSE_WARP_PRODUCT_VERSION).arg(revision.toHtmlEscaped())
                 .arg(compileDate.toHtmlEscaped()).arg(gpu.toHtmlEscaped())
                 .arg(backend.toHtmlEscaped())
@@ -2674,7 +2739,9 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_PBR))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_CPU_LIGHTING))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11))
-                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN)));
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION)));
             auto* copy=message.addButton(QStringLiteral("Copier les informations système"),QMessageBox::ActionRole);
             message.addButton(QMessageBox::Ok);
             message.exec();

@@ -16,6 +16,7 @@ m3d_render_module_revision("${V17_MODULE_MANIFEST}" d3d11_raster V17_COMPONENT_D
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" vulkan_raster V17_COMPONENT_VULKAN)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_cpu V17_COMPONENT_LUMATRACE)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_gpu_compute V17_COMPONENT_LUMATRACE_GPU)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_escargot V17_COMPONENT_ESCARGOT)
 if(V17_BUILD_NUMBER LESS 10)
     set(V17_BUILD_PADDED "00${V17_BUILD_NUMBER}")
 elseif(V17_BUILD_NUMBER LESS 100)

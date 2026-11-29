@@ -10,6 +10,11 @@
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
+#include <QSaveFile>
+#include <QStringList>
+#include <vector>
+#include <cmath>
 #include <QLockFile>
 #include <memory>
 #include <QNetworkAccessManager>
@@ -89,6 +94,36 @@ class Session {
     double sum_=0,worst_=0,gpuSum_=0;
     unsigned gpuCount_=0;
     QJsonObject last_;
+    QStringList selectors_{QStringLiteral("*")};
+    int intervalMs_=1000;
+    std::vector<double> timings_,presentTimes_;
+    qint64 lastPresentAt_=-1;
+    static bool validPlan(const QJsonObject& p){
+        if(p.value("schema").toInt()!=2||!p.value("fields").isArray())return false;
+        auto a=p.value("fields").toArray();if(a.size()>256)return false;
+        for(const auto& v:a)if(!v.isString()||v.toString().isEmpty()||!QRegularExpression(QStringLiteral("^[A-Za-z0-9_]{0,96}\\*?$")).match(v.toString()).hasMatch())return false;
+        int n=p.value("interval_ms").toInt(-1);return n>=250&&n<=10000;
+    }
+    void loadPlan(){
+        QFile f(QDir(root()).filePath(QStringLiteral("plan.json")));
+        if(!f.open(QIODevice::ReadOnly)||f.size()>32768)return;
+        auto p=QJsonDocument::fromJson(f.readAll()).object();if(!validPlan(p))return;
+        selectors_.clear();for(const auto& v:p.value("fields").toArray())selectors_.append(v.toString());
+        intervalMs_=p.value("interval_ms").toInt();
+    }
+    bool wanted(const QString& key)const{
+        if(key==QStringLiteral("backend")||key==QStringLiteral("scene"))return true;
+        for(const auto& s:selectors_)if(s==QStringLiteral("*")||s==key||(s.endsWith(QLatin1Char('*'))&&key.startsWith(s.chopped(1))))return true;
+        return false;
+    }
+    QJsonObject filter(const QJsonObject& d)const{
+        QJsonObject out;for(auto it=d.begin();it!=d.end();++it)if(wanted(it.key()))out.insert(it.key(),it.value());return out;
+    }
+    static QJsonValue quantile(std::vector<double>& v,double q){
+        if(v.empty())return QJsonValue(QJsonValue::Null);
+        const size_t n=size_t(std::ceil(q*double(v.size())))-1;
+        std::nth_element(v.begin(),v.begin()+n,v.end());return QJsonValue(v[n]);
+    }
     void writeLoop(QString id){
         if(!QDir().mkpath(root())){++diskErrors_;return;}
         QDir dir(root()); qint64 used=0;
@@ -125,12 +160,15 @@ class Session {
         queue_.push_back(std::move(line));l.unlock();cv_.notify_one();
     }
     void flushBucket(){
-        if(!frames_&&!presents_)return;
+        if(!frames_&&!presents_){bucketStart_=clock_.elapsed();lastPresentAt_=-1;return;}
         QJsonObject b=last_;b.insert("type","sample");b.insert("interval_ms",double(clock_.elapsed()-bucketStart_));
         b.insert("frames",int(frames_));b.insert("present_notifications",int(presents_));
         b.insert("slow_frames",int(slow_));b.insert("mean_render_ms",frames_?QJsonValue(sum_/frames_):QJsonValue());
         b.insert("max_render_ms",worst_);b.insert("mean_gpu_ms",gpuCount_?QJsonValue(gpuSum_/gpuCount_):QJsonValue());
-        push(b);frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=0;bucketStart_=clock_.elapsed();
+        b.insert("render_p50_ms",quantile(timings_,.50));b.insert("render_p95_ms",quantile(timings_,.95));b.insert("render_p99_ms",quantile(timings_,.99));
+        b.insert("present_p95_ms",quantile(presentTimes_,.95));b.insert("present_p99_ms",quantile(presentTimes_,.99));
+        b.insert("render_percentile_samples",int(timings_.size()));b.insert("present_percentile_samples",int(presentTimes_.size()));
+        push(b);frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=0;timings_.clear();presentTimes_.clear();bucketStart_=clock_.elapsed();
     }
     struct Http {int status=0;QByteArray body;};
     Http http(QNetworkAccessManager& manager,const QByteArray& method,const QString& path,const QByteArray& body,int timeout){
@@ -161,20 +199,23 @@ public:
         id_=QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMddTHHmmsszzz"))+QStringLiteral("-")+QUuid::createUuid().toString(QUuid::WithoutBraces);
         dropped_=diskErrors_=0;stopping_=false;clock_.restart();bucketStart_=0;
         frames_=presents_=slow_=gpuCount_=0;sum_=worst_=gpuSum_=0;last_={};
+        timings_.clear();presentTimes_.clear();timings_.reserve(4096);presentTimes_.reserve(4096);lastPresentAt_=-1;
+        selectors_=QStringList{QStringLiteral("*")};intervalMs_=1000;loadPlan();
         writer_=std::thread([this,id=id_]{writeLoop(id);});enabled_=true;
-        info.insert("type","start");info.insert("schema",1);info.insert("utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));push(info);return true;
+        info.insert("type","start");info.insert("schema",2);info.insert("interval_ms",intervalMs_);info.insert("fields",QJsonArray::fromStringList(selectors_));info.insert("utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));push(info);return true;
     }
-    void record(double renderMs,bool gpuValid,double gpuMs,QJsonObject detail){
+    template<class Snapshot>
+    void record(double renderMs,bool gpuValid,double gpuMs,int backend,const QString& scene,Snapshot snapshot){
         if(!enabled_)return;
-        if(frames_&&(last_.value("backend")!=detail.value("backend")||last_.value("scene")!=detail.value("scene")))flushBucket();
+        if(last_.value("backend").toInt(-1)!=backend||last_.value("scene").toString()!=scene){flushBucket();lastPresentAt_=-1;last_={};}
+        if(!frames_)last_=filter(snapshot());
         ++frames_;sum_+=renderMs;worst_=std::max(worst_,renderMs);
+        if(timings_.size()<4096&&std::isfinite(renderMs))timings_.push_back(renderMs);
         if(gpuValid){++gpuCount_;gpuSum_+=gpuMs;}
-        last_=std::move(detail);
-        if(renderMs>=100.0)++slow_;
-        if(clock_.elapsed()-bucketStart_>=1000)flushBucket();
+        if(renderMs>=100.0){++slow_;if(renderMs>=250.0)event(QStringLiteral("slow_frame"),QJsonObject{{"backend",backend},{"render_ms",renderMs}});}
     }
-    void presented(){if(enabled_)++presents_;}
-    void tick(){if(enabled_&&clock_.elapsed()-bucketStart_>=1000)flushBucket();}
+    void presented(){if(enabled_){++presents_;const auto now=clock_.elapsed();if(lastPresentAt_>=0&&presentTimes_.size()<4096)presentTimes_.push_back(double(now-lastPresentAt_));lastPresentAt_=now;}}
+    void tick(){if(enabled_&&clock_.elapsed()-bucketStart_>=intervalMs_)flushBucket();}
     void event(const QString& type,QJsonObject data={}){data.insert("type",type);push(data);}
     void stop(){
         if(!enabled_)return;
@@ -207,6 +248,17 @@ public:
             }
             if(!ok)break;
             if(QFile::remove(fi.absoluteFilePath()))++sent;
+        }
+        if(deadline.elapsed()<6500){
+            auto plan=http(m,"GET",QStringLiteral("contents/config/telemetry-plan.json?ref=main"),{},int(8000-deadline.elapsed()));
+            if(plan.status==200){
+                const auto o=QJsonDocument::fromJson(plan.body).object();
+                const auto bytes=QByteArray::fromBase64(o.value("content").toString().toLatin1());
+                if(bytes.size()<=32768&&validPlan(QJsonDocument::fromJson(bytes).object())){
+                    QSaveFile f(QDir(root()).filePath(QStringLiteral("plan.json")));
+                    if(f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size())f.commit();
+                }
+            }
         }
         return sent;
     }

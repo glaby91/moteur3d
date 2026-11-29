@@ -51,8 +51,13 @@ jobs:
           cmake -S v17 -B build-z-telemetry -G "Visual Studio 17 2022" -A x64
           -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
           -DM3D_REQUIRE_VULKAN=ON
-          -DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER
-          -DV17_GIT_SHA=$env:GITHUB_SHA
+          -DV17_CI_BUILD_NUMBER=${{ github.run_number }}
+          -DV17_GIT_SHA=${{ github.sha }}
+      - name: Verify build identity
+        shell: pwsh
+        run: |
+          $text = Get-Content build-z-telemetry/v17_build_info.h -Raw
+          if (!$text.Contains('"${{ github.run_number }}"') -or !$text.Contains('"${{ github.sha }}"')) { throw "Build identity unresolved" }
       - name: Compile V17 application and shared engine
         run: cmake --build build-z-telemetry --config Release --target moteur3d_v17 --parallel 4
       - name: Assemble engine-only package; scene downloads at startup
@@ -65,6 +70,7 @@ jobs:
           if (-not $exe -or -not $core) { throw "The LumaTrace executable or V16 engine DLL is missing" }
           Copy-Item $exe.FullName (Join-Path $base "moteur3d_v17.exe") -Force
           Copy-Item $core.FullName (Join-Path $base "moteur3d_v16_core.dll") -Force
+          Set-Content -Path (Join-Path $base "REVISION.txt") -Value "${{ github.sha }}" -Encoding ascii
           $audioSource = Join-Path $exe.DirectoryName "audio"
           if (!(Test-Path (Join-Path $audioSource "pripyat_radio.wav"))) { throw "The bundled radio WAV is missing" }
           New-Item -ItemType Directory -Force (Join-Path $base "audio") | Out-Null
