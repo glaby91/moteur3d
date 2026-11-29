@@ -709,3 +709,16 @@ target_link_libraries(v17_escargot_object_global PRIVATE moteur3d_v16_core Qt6::
 add_executable(v17_escargot_object_multilayer EXCLUDE_FROM_ALL tools/escargot_object_multilayer.cpp)
 target_include_directories(v17_escargot_object_multilayer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 target_link_libraries(v17_escargot_object_multilayer PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+
+# Stable native comparison tool; independent of the experimental LT2 renderer.
+if(WIN32)
+    add_executable(v17_native_campaign EXCLUDE_FROM_ALL tools/native_campaign.cpp moteur3d_v17_render_lumatrace.cpp moteur3d_v17_render_d3d11.cpp moteur3d_v17_render_vulkan.cpp)
+    target_include_directories(v17_native_campaign PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_native_campaign PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui Qt6::Network user32 dxgi crypt32)
+    if(TARGET v17_vulkan_spirv)
+        add_dependencies(v17_native_campaign v17_vulkan_spirv)
+    endif()
+    if(MSVC)
+        target_compile_options(v17_native_campaign PRIVATE /O2 /EHsc /utf-8)
+    endif()
+endif()

@@ -1131,6 +1131,7 @@ public:
             if(nativeStats){
                 *nativeStats={};nativeStats->escProfile=escProfile;
                 nativeStats->gpu=true;
+                nativeStats->rasterMsaaActual=sampleCount_;nativeStats->rasterMsaaRequested=quality.msaaSamples;nativeStats->rasterAnisotropyActual=float(samplerAnisotropy_);nativeStats->rasterPresentMode=syncInterval?6u:5u;
                 nativeStats->threads=0;
                 nativeStats->readbackBufferCount=0;
                 nativeStats->gpuDrawCalls=drawCalls;
@@ -1192,6 +1193,7 @@ public:
         frameProfile.finish(escProfile);
         slot.submitted={};slot.submitted.escProfile=escProfile;
         slot.submitted.gpu=true;slot.submitted.threads=0;
+        slot.submitted.rasterMsaaActual=sampleCount_;slot.submitted.rasterMsaaRequested=quality.msaaSamples;slot.submitted.rasterAnisotropyActual=float(samplerAnisotropy_);slot.submitted.rasterPresentMode=4;
         slot.submitted.readbackBufferCount=depth;
         slot.submitted.gpuDrawCalls=drawCalls;
         slot.submitted.dxR001Enabled=dxR001;

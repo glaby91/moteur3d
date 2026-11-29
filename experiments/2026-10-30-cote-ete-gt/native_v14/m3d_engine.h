@@ -78,6 +78,8 @@ struct Stats { EscargotProfile escProfile{}; uint64_t rays=0,tests=0,aabb=0,node
     double geometryPrepareMs=0.,geometryUploadMs=0.;
     bool geometryPreparationEnabled=false;
     bool gpuTimingValid=false;
+    uint32_t rasterMsaaActual=0,rasterMsaaRequested=0,rasterPresentMode=0;
+    float rasterAnisotropyActual=0.f;
     unsigned threads=1; bool avx2=false,gpu=false;
     // Number of actual primary BVH queries before pixel reconstruction.
     uint64_t primarySamples=0;

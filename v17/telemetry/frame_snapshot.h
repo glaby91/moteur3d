@@ -114,6 +114,10 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_plan_budget_cutoffs",double(e.budgetCutoffs));
     }
     d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
+    d.insert("msaa_requested",context.msaa);d.insert("anisotropy_requested",context.anisotropy);
+    if(t.rasterMsaaActual){d.insert("msaa_actual",int(t.rasterMsaaActual));d.insert("backend_msaa_requested",int(t.rasterMsaaRequested));}
+    if(t.rasterAnisotropyActual>0)d.insert("anisotropy_actual",double(t.rasterAnisotropyActual));
+    if(t.rasterPresentMode)d.insert("present_mode_code",int(t.rasterPresentMode));
     return d;
 }
 }

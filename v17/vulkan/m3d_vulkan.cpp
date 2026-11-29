@@ -2237,6 +2237,9 @@ public:
                 ++submittedFrames_;
             stats=Stats{};
             stats.gpu=true;stats.gpuDrawCalls=drawCalls;
+            stats.rasterMsaaActual=uint32_t(msaaSamples_);stats.rasterMsaaRequested=msaaSetting_;
+            stats.rasterAnisotropyActual=features_.samplerAnisotropy?std::min(8.f,props_.limits.maxSamplerAnisotropy):1.f;
+            stats.rasterPresentMode=acquiredIndex<0?4u:swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?1u:swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?2u:3u;
 #ifdef __ANDROID__
             stats.androidRenderWidth=uint32_t(w);stats.androidRenderHeight=uint32_t(h);
             stats.androidSurfaceWidth=acquiredIndex>=0?swapExtent_.width:0;
