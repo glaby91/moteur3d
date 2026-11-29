@@ -628,6 +628,7 @@ public:
                 QFile f(scenePath);QString revision;
                 if(f.open(QIODevice::ReadOnly))revision=QJsonDocument::fromJson(f.readAll()).object().value("revision").toString();
                 if(!sceneUpdateChecker_)sceneUpdateChecker_=new V17SceneUpdateChecker(this);
+                ensureSceneUpdateTimer(); // also retry when startup has no local scene
                 sceneUpdateChecker_->checkAtStartup(scenePath,revision,this,
                     [this,scenePath](const QString& updated){
                         setProperty("v17.pendingSceneUpdatePath",updated);openScene(updated,scenePath);
@@ -940,6 +941,14 @@ public:
         }
     }
 
+    void ensureSceneUpdateTimer(){
+        if(sceneUpdateTimer_)return;
+        sceneUpdateTimer_=new QTimer(this);
+        sceneUpdateTimer_->setInterval(30*60*1000);
+        connect(sceneUpdateTimer_,&QTimer::timeout,this,[this]{checkForLatestScene();});
+        sceneUpdateTimer_->start();
+    }
+
     void checkForLatestScene(){
         const bool civicScene=scenePath_.contains(QStringLiteral("benchmark-civic/scene.json"),
                                                   Qt::CaseInsensitive) ||
@@ -947,12 +956,7 @@ public:
                                 Qt::CaseInsensitive);
         if(!scenePath_.isEmpty()&&!civicScene)return;
         if(!sceneUpdateChecker_)sceneUpdateChecker_=new V17SceneUpdateChecker(this);
-        if(!sceneUpdateTimer_){
-            sceneUpdateTimer_=new QTimer(this);
-            sceneUpdateTimer_->setInterval(30*60*1000);
-            connect(sceneUpdateTimer_,&QTimer::timeout,this,[this]{checkForLatestScene();});
-            sceneUpdateTimer_->start();
-        }
+        ensureSceneUpdateTimer();
         sceneUpdateChecker_->checkAtStartup(civicScene?scenePath_:QString{},
             civicScene?sceneRevision_:QString{},this,
             [this](const QString& updatedPath){

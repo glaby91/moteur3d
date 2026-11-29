@@ -47,6 +47,9 @@ public:
         integrate_=std::move(integrate);
         keepLocal_=std::move(keepLocal);
         currentRevision_=isCivicScene?currentRevision.trimmed():QString{};
+        // A missing, unreadable or malformed local revision is not a valid
+        // installed reference scene. It must not block a valid remote offer.
+        if(revisionNumber(currentRevision_)<0)currentRevision_.clear();
         checking_=true;
         setStatus(QStringLiteral("Vérification de la scène de référence…"));
         QNetworkRequest request(QUrl(QStringLiteral(
@@ -150,8 +153,7 @@ public:
                    manifest.value(QStringLiteral("scene")).toString()!=
                        QStringLiteral("benchmark-civic/scene.json") ||
                    tag!=QStringLiteral("scene-reflect-%1").arg(latest) ||
-                   revisionNumber(latest)<0 ||
-                   (!currentRevision_.isEmpty() && revisionNumber(currentRevision_)<0)){
+                   revisionNumber(latest)<0){
                     setStatus(currentRevision_.isEmpty()
                         ? QStringLiteral("Manifeste GitHub invalide ; aucune scène civique locale.")
                         : QStringLiteral("Manifeste GitHub invalide ; la scène locale est conservée."));
@@ -249,6 +251,7 @@ private:
         QNetworkRequest request{QUrl(latestArchiveUrl_)};
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                              QNetworkRequest::NoLessSafeRedirectPolicy);
+        request.setTransferTimeout(30000); // inactivity timeout, not total download duration
         auto* reply=network_->get(request);
         connect(reply,&QNetworkReply::readyRead,this,[this,reply]{
             if(archiveFile_ && archiveFile_->isOpen()){
