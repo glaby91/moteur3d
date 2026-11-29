@@ -35,6 +35,7 @@ jobs:
           node v17/tools/lumatrace2_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node v17/tools/lumatrace2_overflow_preflight.js
+          node v17/tools/lumatrace2_003_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Four Z Material preflight checks
         shell: pwsh

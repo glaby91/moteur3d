@@ -1,0 +1,15 @@
+{
+  "scope": "Independent model, not C++/HLSL or GPU execution",
+  "edgeCases": 50000,
+  "edgeError": 0,
+  "triangles": 32768,
+  "oldSlots": 98304,
+  "sharedSlots": 16641,
+  "epochs": 5,
+  "frames": 240,
+  "totalDispatch": 83205,
+  "peakWork": 512,
+  "fadeChecks": 6654480,
+  "dirtyChecks": 240,
+  "priorityChecks": 300000
+}
