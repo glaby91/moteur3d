@@ -151,7 +151,7 @@ private:
         jobs.clear();jobCursor=0;fadeQueue.clear();
         std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
         std::fill(desired.begin(),desired.end(),uint8_t(0));
-        // Union of original per-triangle requests: never more work than LT2.002.
+        // Union of requests: global aliases avoid duplicate work; light-aware LOD can request additional samples.
         for(uint32_t ci=0;ci<candidates.size();++ci){
             auto& c=candidates[ci];++selectionVisits;
             if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(priorityDistance2(c,eye),c.level):distanceLevel(priorityDistance2(c,eye));

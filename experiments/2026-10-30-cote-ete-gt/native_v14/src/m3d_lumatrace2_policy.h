@@ -44,7 +44,7 @@ inline float localLightHint(const Scene& scene,const Obj& o){
     const V lower{std::min({o.a.x,o.b.x,o.c.x}),std::min({o.a.y,o.b.y,o.c.y}),std::min({o.a.z,o.b.z,o.c.z})};
     const V upper{std::max({o.a.x,o.b.x,o.c.x}),std::max({o.a.y,o.b.y,o.c.y}),std::max({o.a.z,o.b.z,o.c.z})};
     float hint=0.f;
-    const size_t n=std::min<size_t>(scene.lights.size(),64u);
+    const size_t n=std::min<size_t>(scene.lights.size(),256u);
     for(size_t i=0;i<n;++i){
         const auto& l=scene.lights[i];
         if(!finitePosition(l.p)||!std::isfinite(l.radius)||!std::isfinite(l.intensity)||l.radius<=0.f||l.intensity<=0.f)continue;

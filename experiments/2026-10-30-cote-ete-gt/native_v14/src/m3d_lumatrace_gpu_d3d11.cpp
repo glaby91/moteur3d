@@ -278,11 +278,11 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         ID3D11ShaderResourceView* noProbes[2]{};context->PSSetShaderResources(4,2,noProbes);
         for(uint32_t mode=0;mode<2;++mode){
             p.probeDims[3]=mode;if(!upload(p)){unbind();return false;}
-            ID3D11ShaderResourceView* srvs[8]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),
-                radianceSrv_.Get(),albedo,preserved?preserved:albedo,mode?coarseSrv_.Get():nullptr,indices};
+            ID3D11ShaderResourceView* srvs[10]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),
+                radianceSrv_.Get(),albedo,preserved?preserved:albedo,mode?coarseSrv_.Get():nullptr,indices,nullptr,p.geometryLayout[3]?lightIndexSrv_.Get():nullptr};
             ID3D11UnorderedAccessView* uavs[3]={nullptr,mode?probeUav_.Get():nullptr,mode?nullptr:coarseUav_.Get()};
             context->CSSetShader(probeShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-            context->CSSetSamplers(0,1,&sampler);context->CSSetShaderResources(0,8,srvs);
+            context->CSSetSamplers(0,1,&sampler);context->CSSetShaderResources(0,10,srvs);
             context->CSSetUnorderedAccessViews(0,3,uavs,nullptr);
             context->Dispatch((12u*5u*12u+63u)/64u,1,1);unbind();
         }
