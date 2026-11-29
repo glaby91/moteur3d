@@ -192,7 +192,10 @@ struct FrameConstants {
     float zClip[4]; // inward plane, zero outside secondary passes
     float zPlaneIds[4]; // slot IDs + 1, count, secondary flag
     float zEye[2][4],zForward[2][4],zRight[2][4],zUp[2][4];
+    uint32_t lt2Bounds[4]; // triangle, candidate, sample, packed vertex counts
+    uint32_t lt2IndexBounds[4]; // index count, reserved
 };
+static_assert(sizeof(FrameConstants)%16==0 && sizeof(FrameConstants)<=65536,"DX11 frame constant buffer limits");
 
 // Independent sky constants avoid disturbing the existing PBR/shadow shader layout.
 struct CloudConstants {
@@ -665,6 +668,13 @@ public:
         if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error))return false;
         const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
         cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=lt2Ready&&indicesSrv_?1.f:0.f;
+        if(lt2Ready){
+            cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
+            cb.lt2Bounds[1]=lumaTraceCompute_.extendedCandidateCount();
+            cb.lt2Bounds[2]=lumaTraceCompute_.extendedCapacity();
+            cb.lt2Bounds[3]=vertexCount_;
+            cb.lt2IndexBounds[0]=indexCount_;
+        }
         const bool adaptiveEnabled=lumaBvh&&lumaTraceCompute_.adaptiveEnabled();
         if(adaptiveEnabled){
             cb.padding[0]=1.f;

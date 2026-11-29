@@ -53,6 +53,7 @@ public:
     bool extendedPending() const noexcept {return extendedReady()&&extendedPlan_.pending;}
     uint32_t extendedSubmitted() const noexcept {return uint32_t(extendedPlan_.work.size());}
     uint32_t extendedCapacity() const noexcept {return uint32_t(extendedPlan_.valid.size());}
+    uint32_t extendedCandidateCount() const noexcept {return uint32_t(extendedPlan_.states.size());}
     ID3D11ShaderResourceView* extendedMapSrv() const noexcept{return extendedMapSrv_.Get();}
     ID3D11ShaderResourceView* extendedRadianceSrv() const noexcept{return extendedRadianceSrv_.Get();}
     ID3D11ShaderResourceView* extendedStateSrv() const noexcept{return extendedStateSrv_.Get();}

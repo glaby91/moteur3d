@@ -36,6 +36,8 @@ cbuffer Frame : register(b0) {
     float4 zClip;
     float4 zPlaneIds;
     float4 zEye[2],zForward[2],zRight[2],zUp[2];
+    uint4 lt2Bounds;
+    uint4 lt2IndexBounds;
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
@@ -52,10 +54,9 @@ Buffer<uint> lt2Indices : register(t33);
 StructuredBuffer<uint4> lt2State : register(t34);
 StructuredBuffer<uint> lt2SampleState : register(t35);
 bool lt2Position(uint id,out float3 p){
- uint index=id,bytes=0;p=0;
- if(padding.z>.5){uint count;lt2Indices.GetDimensions(count);if(id>=count)return false;index=lt2Indices[id];}
- lt2Vertices.GetDimensions(bytes);
- if(bytes<36u||index>(bytes-36u)/36u)return false;
+ uint index=id;p=0;
+ if(padding.z>.5){if(id>=lt2IndexBounds.x)return false;index=lt2Indices[id];}
+ if(index>=lt2Bounds.w||index>=12000000u)return false;
  p=asfloat(lt2Vertices.Load3(index*36u));return all(isfinite(p));
 }
 bool lt2Barycentric(uint id,float3 world,out float3 bary){
@@ -82,31 +83,34 @@ float3 lt2Interpolate(float3 bary,float3 center,float3 v0,float3 v1,float3 v2){
  float3 lo=min(center,min(v0,min(v1,v2))),hi=max(center,max(v0,max(v1,v2)));
  return clamp(cornerBlend+bubble*(center-mean),lo,hi);
 }
+bool lt2Corner(uint id,uint si,float3 center,out float3 value){
+ value=center;
+ if(si==0xffffffffu)return true;
+ if(si>=lt2Bounds.z)return false;
+ uint state=lt2SampleState[si],owner=state&0x003fffffu,w=state>>22u;
+ if(owner>=lt2Bounds.x||w>8u)return false;
+ float3 base=owner==id?center:lumaTriangleRadiance[owner].rgb;
+ if(!all(isfinite(base)))return false;
+ [branch]if(w>0u){
+  float3 sampleValue=lt2Radiance[si].rgb;
+  if(!all(isfinite(sampleValue)))return false;
+  base=lerp(base,sampleValue,float(w)*.125);
+ }
+ value=base;return all(isfinite(value));
+}
 float3 lt2Diffuse(uint id,float3 world,float3 center){
  [branch]if(padding.y<.5)return center;
- uint mapCount,mapStride,stateCount,stateStride,sampleCount,sampleStride,radCount,radStride,baseCount,baseStride;
- lt2Map.GetDimensions(mapCount,mapStride);lt2State.GetDimensions(stateCount,stateStride);
- lt2SampleState.GetDimensions(sampleCount,sampleStride);lt2Radiance.GetDimensions(radCount,radStride);
- lumaTriangleRadiance.GetDimensions(baseCount,baseStride);
- if(id>=mapCount||id>=baseCount||!all(isfinite(center)))return all(isfinite(center))?center:float3(0,0,0);
- uint candidate=lt2Map[id];if(candidate==0u||candidate>stateCount)return center;
+ if(!all(isfinite(center)))return float3(0,0,0);
+ if(id>=lt2Bounds.x)return center;
+ uint candidate=lt2Map[id];if(candidate==0u||candidate>lt2Bounds.y)return center;
  uint4 slots=lt2State[candidate-1u];
- float3 values[3]={center,center,center};
- [unroll]for(uint k=0;k<3;++k){
-  uint si=slots[k];if(si==0xffffffffu)continue;
-  if(si>=sampleCount||si>=radCount)return center;
-  uint state=lt2SampleState[si],owner=state&0x003fffffu,w=state>>22u;
-  if(owner>=baseCount||w>8u)return center;
-  float3 base=owner==id?center:lumaTriangleRadiance[owner].rgb;
-  if(!all(isfinite(base)))return center;
-  // Do not read uninitialized radiance. Both incident faces use the same
-  // fallback and fade, even when their own centers or distance levels differ.
-  [branch]if(w>0u){float3 sampleValue=lt2Radiance[si].rgb;if(!all(isfinite(sampleValue)))return center;base=lerp(base,sampleValue,float(w)*.125);}
-  values[k]=base;
- }
- if(all(values[0]==center)&&all(values[1]==center)&&all(values[2]==center))return center;
+ float3 v0=0,v1=0,v2=0;
+ if(!lt2Corner(id,slots.x,center,v0))return center;
+ if(!lt2Corner(id,slots.y,center,v1))return center;
+ if(!lt2Corner(id,slots.z,center,v2))return center;
+ if(all(v0==center)&&all(v1==center)&&all(v2==center))return center;
  float3 bary;if(!lt2Barycentric(id,world,bary))return center;
- float3 result=lt2Interpolate(bary,center,values[0],values[1],values[2]);
+ float3 result=lt2Interpolate(bary,center,v0,v1,v2);
  return all(isfinite(result))?result:center;
 }
 Texture2DArray<float4> escProjected : register(t8);
