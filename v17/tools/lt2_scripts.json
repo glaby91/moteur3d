@@ -7,9 +7,9 @@
       "id": "campaign-002-zip",
       "label": "Campagne 002 - complete (96 cas + 12 PNG)",
       "args": [],
-      "ref": "0878a0aaf0b9f21657868ffff4e742f237e038d3",
+      "ref": "115ace8f58757ba001444cccb0d243edbd4c2cc5",
       "path": "v17/tools/lt2_campaign.ps1",
-      "blob": "a4550e892701c76a77954a8bdbf5a8d90dcbd0f0"
+      "blob": "68a93c024cff2c68e5c4a508b1bbc83e247d55a7"
     },
     {
       "id": "campaign-002-perf",
@@ -17,9 +17,9 @@
       "args": [
         "-NoCapture"
       ],
-      "ref": "0878a0aaf0b9f21657868ffff4e742f237e038d3",
+      "ref": "115ace8f58757ba001444cccb0d243edbd4c2cc5",
       "path": "v17/tools/lt2_campaign.ps1",
-      "blob": "a4550e892701c76a77954a8bdbf5a8d90dcbd0f0"
+      "blob": "68a93c024cff2c68e5c4a508b1bbc83e247d55a7"
     },
     {
       "id": "campaign-002-all",
@@ -27,9 +27,9 @@
       "args": [
         "-AllCaptures"
       ],
-      "ref": "0878a0aaf0b9f21657868ffff4e742f237e038d3",
+      "ref": "115ace8f58757ba001444cccb0d243edbd4c2cc5",
       "path": "v17/tools/lt2_campaign.ps1",
-      "blob": "a4550e892701c76a77954a8bdbf5a8d90dcbd0f0"
+      "blob": "68a93c024cff2c68e5c4a508b1bbc83e247d55a7"
     }
   ]
 }
