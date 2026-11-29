@@ -132,7 +132,7 @@ int main(int argc,char** argv){
     QCoreApplication::setApplicationName(QStringLiteral("CSE WARP Beta X V%1").arg(CSE_WARP_PRODUCT_VERSION));
     const auto args=app.arguments();
     if(args.size()==2&&args[1]==QStringLiteral("--photo-capabilities")){
-        std::puts("LT2.005 PHOTO-006 protocol 1");return 0;
+        std::puts("LT2.006 PHOTO-006 protocol 1");return 0;
     }
     if(args.size()<3){qCritical()<<"Usage: v17_lt2_campaign scene.json output [--smoke] [--native] [--upload] [--photo-six|--photo-all]";return 2;}
     const bool smoke=args.contains("--smoke"),native=args.contains("--native"),send=args.contains("--upload");
@@ -148,7 +148,7 @@ int main(int argc,char** argv){
     if(revision.isEmpty())return 4;
     const int width=smoke?320:photo?960:1280,height=smoke?180:photo?540:720,tex=smoke?256:photo?1024:2048;
     QJsonObject metadata{{"type","benchmark_start"},{"engine",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
-        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","005"},{"campaign_revision",photo?"photo-006":"002"},{"expected_cases",photoAll?36:photo?12:smoke?5:96},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
+        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","006"},{"campaign_revision",photo?"photo-006":"002"},{"expected_cases",photoAll?36:photo?12:smoke?5:96},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
         {"scene",revision},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
         {"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke},{"photo_only",photo},{"lt2_work_budget",512}};
     if(!append(summaries,metadata))return 3;

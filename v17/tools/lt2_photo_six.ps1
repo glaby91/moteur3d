@@ -160,7 +160,7 @@ function New-Lt2Archive([string]$PerformanceDirectory,[string]$CaptureDirectory,
 }
 
 try {
-    Write-Host '=== CSE WARP - LT2.005 PHOTO-006 (12 static PNGs) ==='
+    Write-Host '=== CSE WARP - LT2.006 PHOTO-006 (12 static PNGs) ==='
     $out=Join-Path $packageRoot ('benchmark-results\lt2-'+(Get-Date -Format yyyyMMdd-HHmmssfff))
     New-Item -ItemType Directory -Force $out | Out-Null
     Start-Transcript -Path (Join-Path $out 'launcher.log') -Force | Out-Null
@@ -168,11 +168,11 @@ try {
     Write-Host "Package: $packageRoot"
     Write-Host "Results: $out"
     $exe=Join-Path $packageRoot 'v17_lt2_campaign.exe'
-    if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'v17_lt2_campaign.exe missing. Extract the LT2.005 PHOTO-006 package.'}
+    if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'v17_lt2_campaign.exe missing. Extract the LT2.006 PHOTO-006 package.'}
     $env:PATH="$packageRoot;$env:PATH"
     $env:QT_PLUGIN_PATH=$packageRoot
     $capability=& $exe '--photo-capabilities'
-    if($LASTEXITCODE -ne 0 -or ($capability -join ' ') -notmatch 'LT2\.005 PHOTO-006 protocol 1'){throw 'Requires the next LT2.005 build with PHOTO-006. Old benchmark not launched.'}
+    if($LASTEXITCODE -ne 0 -or ($capability -join ' ') -notmatch 'LT2\.006 PHOTO-006 protocol 1'){throw 'Requires the next LT2.006 build with PHOTO-006. Old benchmark not launched.'}
     if(!$Scene){
         Write-Host '[1/3] Resolve latest published scene (download if absent)...'
         if(!(Test-Path -LiteralPath (Join-Path $packageRoot 'route30.ps1'))){throw 'route30.ps1 missing from the package.'}
