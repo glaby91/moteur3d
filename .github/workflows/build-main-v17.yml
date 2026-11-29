@@ -1,8 +1,8 @@
 name: CSE WARP V17 — LumaTrace 2 Windows x64
-run-name: CSE WARP V17.031 LT2.003 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.031 LT2.004 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   push:
-    branches: ['preflight/v17-lumatrace2-shared-edges']
+    branches: ['preflight/v17-lumatrace2-quad']
     paths:
       - 'v17/**'
       - 'v16/**'
@@ -41,6 +41,8 @@ jobs:
           node v17/tools/lumatrace2_shared_overflow.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node v17/tools/lumatrace2_sm4_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_quad_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Four Z Material preflight checks
         shell: pwsh
@@ -260,6 +262,8 @@ jobs:
           Copy-Item "docs/performance/LUMATRACE2_SHARED_EDGES.md" $dist
           Copy-Item "docs/performance/LUMATRACE2_SHARED_OVERFLOW.md" $dist
           Copy-Item "docs/performance/LUMATRACE2_SHARED_OVERFLOW.json" $dist
+          Copy-Item "docs/performance/LUMATRACE2_QUAD.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_QUAD_PREFLIGHT.json" $dist
           @'
           @echo off
           cd /d "%~dp0"
@@ -355,12 +359,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.031-LT2.003-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.031-LT2.004-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.031-LT2.003-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.031-LT2.004-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error
