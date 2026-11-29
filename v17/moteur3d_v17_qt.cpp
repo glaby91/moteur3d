@@ -1,4 +1,8 @@
 #include "v17_build_info.h"
+#include "telemetry/z_telemetry.h"
+#include "telemetry/frame_snapshot.h"
+#include <QInputDialog>
+#include <QLineEdit>
 #include "m3d_engine.h"
 #include "src/m3d_walk_controller.h"
 #include "exploration_motion.h"
@@ -464,6 +468,7 @@ public:
                 return;
             }
             const auto outcome=watcher_.result();
+            collectTelemetry(outcome);
             if(sceneLoading_)return;
             // A previous scene may finish after the user has opened a new one.
             // Never show its image or overwrite the current status bar.
@@ -609,7 +614,7 @@ public:
                 stopExploration();
             }
             if(pending_){pending_=false;requestRender();}
-            else if(!sceneLoading_ && runtime_ && (exploring_ || (outcome.lumaTrace2Pending && outcome.error.isEmpty() && completedBackend==6)))requestRender();
+            else if(!sceneLoading_ && runtime_ && (exploring_ || (outcome.lumaTrace2Pending && outcome.error.isEmpty() && outcome.backendIndex==6 && backendBox_->currentIndex()==6)))requestRender();
         });
         // Return from the constructor immediately. The first scene is built
         // on a worker after show(), so Windows always shows the main window.
@@ -623,6 +628,7 @@ public:
                 QFile f(scenePath);QString revision;
                 if(f.open(QIODevice::ReadOnly))revision=QJsonDocument::fromJson(f.readAll()).object().value("revision").toString();
                 if(!sceneUpdateChecker_)sceneUpdateChecker_=new V17SceneUpdateChecker(this);
+                ensureSceneUpdateTimer(); // also retry when startup has no local scene
                 sceneUpdateChecker_->checkAtStartup(scenePath,revision,this,
                     [this,scenePath](const QString& updated){
                         setProperty("v17.pendingSceneUpdatePath",updated);openScene(updated,scenePath);
@@ -935,6 +941,14 @@ public:
         }
     }
 
+    void ensureSceneUpdateTimer(){
+        if(sceneUpdateTimer_)return;
+        sceneUpdateTimer_=new QTimer(this);
+        sceneUpdateTimer_->setInterval(30*60*1000);
+        connect(sceneUpdateTimer_,&QTimer::timeout,this,[this]{checkForLatestScene();});
+        sceneUpdateTimer_->start();
+    }
+
     void checkForLatestScene(){
         const bool civicScene=scenePath_.contains(QStringLiteral("benchmark-civic/scene.json"),
                                                   Qt::CaseInsensitive) ||
@@ -942,12 +956,7 @@ public:
                                 Qt::CaseInsensitive);
         if(!scenePath_.isEmpty()&&!civicScene)return;
         if(!sceneUpdateChecker_)sceneUpdateChecker_=new V17SceneUpdateChecker(this);
-        if(!sceneUpdateTimer_){
-            sceneUpdateTimer_=new QTimer(this);
-            sceneUpdateTimer_->setInterval(30*60*1000);
-            connect(sceneUpdateTimer_,&QTimer::timeout,this,[this]{checkForLatestScene();});
-            sceneUpdateTimer_->start();
-        }
+        ensureSceneUpdateTimer();
         sceneUpdateChecker_->checkAtStartup(civicScene?scenePath_:QString{},
             civicScene?sceneRevision_:QString{},this,
             [this](const QString& updatedPath){
@@ -1106,7 +1115,7 @@ private:
         QFile f(QCoreApplication::applicationDirPath()+QStringLiteral("/REVISION.txt"));
         return f.open(QIODevice::ReadOnly|QIODevice::Text)
             ?QString::fromUtf8(f.readAll()).trimmed().left(12)
-            :QStringLiteral("développement local");
+            :QString::fromLatin1(CSE_WARP_GIT_SHA).left(12);
     }
     static QJsonObject sceneCameraReport(const v16::CameraPreset& pose,
         const QString& manifest,const QString& title,const QString& image,
@@ -2346,6 +2355,50 @@ private:
         canvas_->setFocus();
     }
 
+    void createTelemetryMenu(){
+        auto* telemetryMenu=menuBar()->addMenu(QStringLiteral("Z Telemetry"));
+        auto* telemetryEnable=telemetryMenu->addAction(QStringLiteral("Activer la collecte locale et l'envoi a la fermeture"));
+        telemetryEnable->setCheckable(true);
+        auto startTelemetry=[this]{
+            return cse::telemetry::session().start(QJsonObject{
+                {"version",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},{"build",QStringLiteral(CSE_WARP_CI_BUILD)},
+                {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"os",QSysInfo::prettyProductName()},
+                {"architecture",QSysInfo::currentCpuArchitecture()},
+                {"gpu",gpuAdapterLabel()},{"scene",sceneRevisionLabel_?sceneRevisionLabel_->text():QString()},
+                {"telemetry_revision",QStringLiteral(CSE_WARP_TELEMETRY_REVISION)},{"qt",QString::fromLatin1(qVersion())},{"logical_cores",QThread::idealThreadCount()},
+                {"lumatrace_cpu",QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)},{"lumatrace_gpu",QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU)},
+                {"dx11",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"vulkan",QStringLiteral(CSE_WARP_COMPONENT_VULKAN)},{"escargot",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)}});
+        };
+        // Opt-in only. Do not collect in CI/smoke without a saved user preference.
+        const bool telemetryWanted=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
+        telemetryEnable->setChecked(telemetryWanted);
+        if(telemetryWanted&&!startTelemetry())telemetryEnable->setChecked(false);
+        auto* telemetryTick=new QTimer(this);
+        connect(telemetryTick,&QTimer::timeout,this,[]{cse::telemetry::session().tick();});
+        telemetryTick->start(250);
+        connect(telemetryEnable,&QAction::toggled,this,[this,startTelemetry,telemetryEnable](bool on){
+            if(on&&!startTelemetry()){
+                const QSignalBlocker block(telemetryEnable);telemetryEnable->setChecked(false);
+                QMessageBox::warning(this,QStringLiteral("Z Telemetry"),QStringLiteral("Journal indisponible ou utilise par un autre moteur."));return;
+            }
+            cse::telemetry::prefs().setValue(QStringLiteral("enabled"),on);
+            if(!on)cse::telemetry::session().stop();
+        });
+        auto* telemetryToken=telemetryMenu->addAction(QStringLiteral("Configurer le jeton GitHub…"));
+        connect(telemetryToken,&QAction::triggered,this,[this]{
+            bool ok=false;const auto token=QInputDialog::getText(this,QStringLiteral("Z Telemetry"),
+                QStringLiteral("Jeton limite au depot telemetry (vide pour effacer)"),QLineEdit::Password,QString(),&ok);
+            if(!ok)return;
+            const bool stored=cse::telemetry::session().setToken(token);
+            QMessageBox::information(this,QStringLiteral("Z Telemetry"),stored?QStringLiteral("Identifiant protege enregistre."):QStringLiteral("Identifiant disponible pour cette session uniquement; stockage protege indisponible."));
+        });
+        auto* telemetryTest=telemetryMenu->addAction(QStringLiteral("Tester la connexion (requete reseau)"));
+        connect(telemetryTest,&QAction::triggered,this,[this]{
+            if(exploring_||watcher_.isRunning()){QMessageBox::information(this,QStringLiteral("Z Telemetry"),QStringLiteral("Arretez le rendu avant le test."));return;}
+            const int code=cse::telemetry::session().test();
+            QMessageBox::information(this,QStringLiteral("Z Telemetry"),QStringLiteral("Lecture du depot : HTTP %1 (200 = accessible; ecriture a confirmer a la fermeture)").arg(code));
+        });
+    }
     void createMenusAndToolbar(){
         auto* file=menuBar()->addMenu(QStringLiteral("Fichier"));
         auto* captureAction=file->addAction(QStringLiteral("Capturer une anomalie (PNG + caméra JSON)…"));
@@ -2546,6 +2599,7 @@ private:
                 QMessageBox::critical(this,QStringLiteral("Benchmark"),QStringLiteral("Impossible d'ouvrir la fenêtre de benchmark."));
         });
         toolsMenu->menuAction()->setVisible(false);
+        createTelemetryMenu();
         auto* helpMenu=menuBar()->addMenu(QStringLiteral("Aide"));
         auto* aboutAction=helpMenu->addAction(
             QStringLiteral("À propos de CSE WARP V%1…").arg(CSE_WARP_PRODUCT_VERSION));
@@ -2573,6 +2627,7 @@ private:
                 "Z-prepass GPU : %11 | Rejet de volume des lampes : %12\\n"
                 "Build GitHub Actions : %13\\nScène : %14\\n"
                 "Composants : PBR-%15, CPU-%16, DX11-%17, Vulkan-%18\\n"
+                "LumaTrace CPU/BVH4-%19 ; GPU-%20 ; Z Escargot-%21 ; Z Telemetry-%22\n"
                 "HUD caméra / rapports d'anomalies PNG+JSON / restauration : disponibles")
                 .arg(CSE_WARP_PRODUCT_VERSION)
                 .arg(revision).arg(compileDate).arg(QSysInfo::prettyProductName())
@@ -2584,7 +2639,9 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_PBR))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_CPU_LIGHTING))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11))
-                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN));
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION));
             QMessageBox message(this);
             message.setWindowTitle(QStringLiteral("À propos de CSE WARP V%1").arg(CSE_WARP_PRODUCT_VERSION));
             message.setIcon(QMessageBox::Information);
@@ -2598,7 +2655,8 @@ private:
                 "<b>Raster :</b> Z-prepass %6, rejet des lumières hors portée %7.</p>"
                 "<p><b>Configuration :</b> Qt %8 ; MSAA %9x ; PBR %10 px.</p>"
                 "<p><b>Build GitHub Actions :</b> %11<br/><b>Scène :</b> %12</p>"
-                "<p><b>Révisions moteur :</b> PBR-%13 ; CPU-%14 ; DX11-%15 ; Vulkan-%16</p>")
+                "<p><b>Révisions moteur :</b> PBR-%13 ; CPU-%14 ; DX11-%15 ; Vulkan-%16</p>"
+                "<p><b>LumaTrace :</b> CPU/BVH4-%17 ; GPU-%18<br/><b>Z Escargot :</b> %19<br/><b>Z Telemetry :</b> %20</p>")
                 .arg(CSE_WARP_PRODUCT_VERSION).arg(revision.toHtmlEscaped())
                 .arg(compileDate.toHtmlEscaped()).arg(gpu.toHtmlEscaped())
                 .arg(backend.toHtmlEscaped())
@@ -2610,7 +2668,9 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_PBR))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_CPU_LIGHTING))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11))
-                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN)));
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION)));
             auto* copy=message.addButton(QStringLiteral("Copier les informations système"),QMessageBox::ActionRole);
             message.addButton(QMessageBox::Ok);
             message.exec();
@@ -4006,7 +4066,29 @@ private:
             "Ne mesure pas directement le balayage de l'écran ni le temps GPU. "
             "Rendu : durée rapportée par le moteur, distincte de la cadence."));
     }
+    void collectTelemetry(const Result& outcome){
+        auto& telemetry=cse::telemetry::session();
+        if(!telemetry.enabled())return;
+        if(!outcome.error.isEmpty()||!outcome.nativeFailure.isEmpty()){
+            telemetry.event("render_error",QJsonObject{{"backend",outcome.backendIndex},{"native_failure",!outcome.nativeFailure.isEmpty()}});
+            return;
+        }
+        if(outcome.generation!=renderSerial_->load()||sceneLoading_||outcome.backendIndex!=backendBox_->currentIndex())return;
+        if(!outcome.directPresented&&outcome.image.isNull())return;
+        const auto& t=outcome.telemetryStats;
+        const QString scene=sceneRevisionLabel_?sceneRevisionLabel_->text():QString();
+        telemetry.record(outcome.milliseconds,outcome.telemetryWallMs,t.gpuTimingValid,t.gpuTotalMs,outcome.backendIndex,scene,[&]{
+            cse::telemetry::SnapshotContext context;
+            const auto quality=rasterQualitySettings();
+            context.msaa=int(quality.msaaSamples);context.anisotropy=int(quality.anisotropy);
+            context.textureResolution=textureResolution_;context.ramPercent=systemMemoryLoadPercent();
+            context.queued=pacingQueued_;context.rejected=pacingRejected_;
+            if(runtime_){context.sceneValid=true;context.triangles=runtime_->renderScene.obj.size();context.materials=runtime_->renderScene.mat.size();context.lights=runtime_->renderScene.lights.size();}
+            return cse::telemetry::frameSnapshot(outcome,scene,context);
+        });
+    }
     void recordImagePresented(){
+        cse::telemetry::session().presented();
         if(!pacingClock_.isValid())pacingClock_.start();
         const qint64 ms=pacingClock_.elapsed();
         if(exploring_){
@@ -4396,6 +4478,8 @@ int main(int argc,char** argv){
     if(!icon.isNull())app.setWindowIcon(icon);
 
     const LaunchOptions options=parseLaunchOptions(argc,argv);
+    int exitCode=0;
+    {
     V17Window window(options.scenePath,options.textureResolution,options.fallbackScenePath);
     runSmokeChecks(window,options);
 
@@ -4404,5 +4488,10 @@ int main(int argc,char** argv){
     const bool smokeRun=options.switchSmoke||options.repeatSmoke||options.walkingSmoke||
         options.scopeSmoke||options.immersiveSmoke||options.nativeUiSmoke;
     Q_UNUSED(smokeRun);
-    return app.exec();
+    exitCode=app.exec();
+    } // all render workers and native windows destroyed before network upload
+    const bool send=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
+    cse::telemetry::session().stop();
+    if(send)cse::telemetry::session().uploadPending();
+    return exitCode;
 }
