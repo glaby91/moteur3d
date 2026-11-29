@@ -59,8 +59,11 @@ bool lt2Position(uint id,out float3 p){
  p=asfloat(lt2Vertices.Load3(index*36u));return all(isfinite(p));
 }
 bool lt2Barycentric(uint id,float3 world,out float3 bary){
- float3 a,b,c;
- if(id>=4000000u||!lt2Position(id*3u,a)||!lt2Position(id*3u+1u,b)||!lt2Position(id*3u+2u,c)){bary=0;return false;}
+ float3 a=0,b=0,c=0;
+ if(id>=4000000u){bary=0;return false;}
+ if(!lt2Position(id*3u,a)){bary=0;return false;}
+ if(!lt2Position(id*3u+1u,b)){bary=0;return false;}
+ if(!lt2Position(id*3u+2u,c)){bary=0;return false;}
  float3 e0=b-a,e1=c-a,q=world-a;
  float aa=dot(e0,e0),ab=dot(e0,e1),bb=dot(e1,e1),qa=dot(q,e0),qb=dot(q,e1),den=aa*bb-ab*ab;
  if(!isfinite(den)||den<=1.e-7*aa*bb||den<=0){bary=0;return false;}
@@ -98,7 +101,7 @@ float3 lt2Diffuse(uint id,float3 world,float3 center){
   if(!all(isfinite(base)))return center;
   // Do not read uninitialized radiance. Both incident faces use the same
   // fallback and fade, even when their own centers or distance levels differ.
-  [branch]if(w>0u){float3 sample=lt2Radiance[si].rgb;if(!all(isfinite(sample)))return center;base=lerp(base,sample,float(w)*.125);}
+  [branch]if(w>0u){float3 sampleValue=lt2Radiance[si].rgb;if(!all(isfinite(sampleValue)))return center;base=lerp(base,sampleValue,float(w)*.125);}
   values[k]=base;
  }
  if(all(values[0]==center)&&all(values[1]==center)&&all(values[2]==center))return center;

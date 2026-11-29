@@ -71,7 +71,7 @@ public:
            desired.size()!=valid.size()||fadeQueued.size()!=valid.size())return false;
         for(uint32_t i=0;i<map.size();++i){const uint32_t m=map[i];if(m&&(m>candidates.size()||candidates[m-1].id!=i))return false;}
         for(size_t i=0;i<candidates.size();++i){const auto& c=candidates[i];if(c.id>=map.size()||map[c.id]!=i+1)return false;
-            for(unsigned k=0;k<3;++k){const uint32_t s=states[i].slots[k];if(c.stored&(1u<<k)){if(s>=valid.size()||(sampleStates[s]&sampleOwnerMask)>>8u!=c.id>>8u)return false;}else if(s!=missingSlot)return false;}
+            for(unsigned k=0;k<3;++k){const uint32_t s=states[i].slots[k];if(c.stored&(1u<<k)){if(s>=valid.size()||((sampleStates[s]&sampleOwnerMask)>>8u)!=(c.id>>8u))return false;}else if(s!=missingSlot)return false;}
         }
         for(size_t s=0;s<tokens.size();++s){const uint32_t id=tokens[s]>>2u,k=tokens[s]&3u;
             if(id>=map.size()||k>=3u||!map[id]||states[map[id]-1].slots[k]!=s||sampleStates[s]!=id)return false;}
