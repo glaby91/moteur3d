@@ -1,8 +1,16 @@
 {
   "schema": 1,
   "archiveProtocol": 1,
-  "default": "campaign-002-zip",
+  "default": "lighting-ref-001",
   "scripts": [
+    {
+      "id": "lighting-ref-001",
+      "label": "Eclairage triangles - CPU / DX11 jour-nuit (8 PNG)",
+      "args": [],
+      "ref": "3bf730664dfacfa8408f94899348d2b939dcfa02",
+      "path": "v17/tools/lighting_reference.ps1",
+      "blob": "752f44926fd0923412035d1612416fedab2bc6ae"
+    },
     {
       "id": "campaign-002-zip",
       "label": "Campagne 002 - complete (96 cas + 12 PNG)",
