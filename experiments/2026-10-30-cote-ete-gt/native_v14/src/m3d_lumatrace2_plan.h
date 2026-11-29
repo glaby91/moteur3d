@@ -72,6 +72,12 @@ public:
         for(uint32_t i=0;i<map.size();++i){const uint32_t m=map[i];if(m&&(m>candidates.size()||candidates[m-1].id!=i))return false;}
         for(size_t i=0;i<candidates.size();++i){const auto& c=candidates[i];if(c.id>=map.size()||map[c.id]!=i+1)return false;
             for(unsigned k=0;k<3;++k){const uint32_t s=states[i].slots[k];if(c.stored&(1u<<k)){if(s>=valid.size()||((sampleStates[s]&sampleOwnerMask)>>8u)!=(c.id>>8u))return false;}else if(s!=missingSlot)return false;}
+            const uint32_t q=states[i].slots[3];
+            if(q){const uint32_t s=q&quadSlotMask,own=(q>>24u)&3u;
+                if((q&0xfc000000u)!=quadFlag||own>=3u||c.stored!=7u||s>=valid.size()||
+                   ((sampleStates[s]&sampleOwnerMask)>>8u)!=(c.id>>8u))return false;
+                if(s==states[i].slots[0]||s==states[i].slots[1]||s==states[i].slots[2])return false;
+            }
         }
         for(size_t s=0;s<tokens.size();++s){const uint32_t id=tokens[s]>>2u,k=tokens[s]&3u;
             if(id>=map.size()||k>=3u||!map[id]||states[map[id]-1].slots[k]!=s||sampleStates[s]!=id)return false;}
@@ -90,7 +96,8 @@ private:
     void buildSlots(const Scene& scene,const LumaTraceCpuScene& cpu,size_t n){
         std::vector<uint32_t> parents(n),dense(n,missingSlot);
         std::iota(parents.begin(),parents.end(),0u);
-        joinSharedEdges(scene,cpu,map,candidates,parents);
+        std::vector<uint32_t> quadLinks(candidates.size(),missingSlot);
+        joinSharedEdges(scene,cpu,map,candidates,parents,quadLinks);
         states.reserve(candidates.size());tokens.reserve(n);sampleStates.reserve(n);
         for(const auto& c:candidates){
             RasterState state{{missingSlot,missingSlot,missingSlot,0u}};
@@ -104,6 +111,20 @@ private:
                 state.slots[k]=si;
             }
             states.push_back(state);
+        }
+        // Resolve both halves after the canonical slot aliases are assigned.
+        // Only reciprocal, unique pairs get the fourth sample; no new samples.
+        for(uint32_t i=0;i<quadLinks.size();++i){
+            const uint32_t link=quadLinks[i];if(link==missingSlot||link==ambiguousQuad)continue;
+            const uint32_t other=link&sampleOwnerMask,own=(link>>22u)&3u,opp=(link>>24u)&3u;
+            if(other<=i||other>=states.size()||own>=3u||opp>=3u)continue;
+            const uint32_t reciprocal=i|(opp<<22u)|(own<<24u);
+            if(quadLinks[other]!=reciprocal)continue;
+            auto& a=states[i].slots;auto& b=states[other].slots;
+            if(a[(own+1)%3]!=b[(opp+2)%3]||a[(own+2)%3]!=b[(opp+1)%3]||
+               a[own]>=tokens.size()||b[opp]>=tokens.size()||a[own]==b[opp])continue;
+            a[3]=quadFlag|(own<<24u)|b[opp];
+            b[3]=quadFlag|(opp<<24u)|a[own];
         }
     }
     void setWeight(uint32_t si,uint32_t w){

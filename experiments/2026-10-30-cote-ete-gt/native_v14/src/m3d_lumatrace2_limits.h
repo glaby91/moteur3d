@@ -20,7 +20,7 @@ constexpr uint64_t gpuBytes(uint64_t t,uint64_t c,uint64_t s){
 // traversal validation scratch, and 2 MiB of small bookkeeping/headroom.
 // Allocator/driver overhead and the existing engine are separate.
 constexpr uint64_t cpuBytes(uint64_t t,uint64_t c,uint64_t s,uint64_t nodes){
-    return t*4u+c*(sizeof(Candidate)+sizeof(RasterState))+s*27u+nodes+
+    return t*4u+c*(sizeof(Candidate)+sizeof(RasterState)+sizeof(uint32_t))+s*27u+nodes+
         uint64_t(budget)*sizeof(Work)+2u*MiB;
 }
 constexpr bool gpuFits(uint64_t t,uint64_t c,uint64_t s,uint64_t cap){

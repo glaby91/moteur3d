@@ -98,6 +98,14 @@ bool lt2Corner(uint id,uint si,float3 center,out float3 value){
  }
  value=base;return all(isfinite(value));
 }
+// The fourth corner belongs to the other half of the same rectangle.
+// Each half uses its own opposite vertex as origin; the reciprocal ordering
+// gives the same bilinear function and gradient across the old diagonal.
+float3 lt2Quad(float3 bary,uint own,float3 v0,float3 v1,float3 v2,float3 v3){
+ if(own==0u)return lerp(lerp(v0,v1,bary.y),lerp(v2,v3,bary.y),bary.z);
+ if(own==1u)return lerp(lerp(v1,v2,bary.z),lerp(v0,v3,bary.z),bary.x);
+ return lerp(lerp(v2,v0,bary.x),lerp(v1,v3,bary.x),bary.y);
+}
 float3 lt2Diffuse(uint id,float3 world,float3 center){
  [branch]if(padding.y<.5)return center;
  if(!all(isfinite(center)))return float3(0,0,0);
@@ -108,6 +116,14 @@ float3 lt2Diffuse(uint id,float3 world,float3 center){
  if(!lt2Corner(id,slots.x,center,v0))return center;
  if(!lt2Corner(id,slots.y,center,v1))return center;
  if(!lt2Corner(id,slots.z,center,v2))return center;
+ [branch]if((slots.w&0x80000000u)!=0u){
+  uint own=(slots.w>>24u)&3u,si=slots.w&0x00ffffffu;
+  if((slots.w&0xfc000000u)!=0x80000000u||own>=3u||si>=lt2Bounds.z)return center;
+  float3 v3=0,bary=0;
+  if(!lt2Corner(id,si,center,v3)||!lt2Barycentric(id,world,bary))return center;
+  float3 quadResult=lt2Quad(bary,own,v0,v1,v2,v3);
+  return all(isfinite(quadResult))?quadResult:center;
+ }
  if(all(v0==center)&&all(v1==center)&&all(v2==center))return center;
  float3 bary;if(!lt2Barycentric(id,world,bary))return center;
  float3 result=lt2Interpolate(bary,center,v0,v1,v2);

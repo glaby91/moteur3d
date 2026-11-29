@@ -40,13 +40,32 @@ inline void uniteSlots(std::vector<uint32_t>& parents,uint32_t i,uint32_t j){
 inline uint32_t originalSlot(const Candidate& c,unsigned k){
     return c.offset+pop(c.stored&((1u<<k)-1u));
 }
+// Pair only exact shared-edge, flat-normal rectangles. Ambiguous pairs stay
+// on LT2.003. Candidate links are transient; packed raster slot is 24-bit.
+constexpr uint32_t quadFlag=0x80000000u,quadSlotMask=0x00ffffffu;
+constexpr uint32_t ambiguousQuad=0xfffffffeu;
+static_assert(uint64_t(maxTriangles)*3u<=uint64_t(quadSlotMask)+1u);
+inline bool rectangularPair(const Obj& a,unsigned i,const Obj& b,unsigned j){
+    const V A=cornerPosition(a,(i+2)%3),B=cornerPosition(a,i),C=cornerPosition(a,(i+1)%3);
+    const V D=cornerPosition(b,(j+2)%3),n=cornerNormal(a,i);
+    for(unsigned k=0;k<3;++k)
+        if(!equalV(cornerNormal(a,k),n)||!equalV(cornerNormal(b,k),n))return false;
+    const V u=B-A,v=C-A,delta=(D-B)-(C-A);
+    const float lu=length(u),lv=length(v),scale=std::max(lu,lv);
+    if(!std::isfinite(scale)||lu<=1.e-4f||lv<=1.e-4f)return false;
+    return length(delta)<=scale*1.e-4f&&std::abs(dot(u,v))<=1.e-4f*lu*lv;
+}
+inline void recordQuad(std::vector<uint32_t>& links,uint32_t a,uint32_t b,unsigned oa,unsigned ob){
+    const uint32_t packed=b|(oa<<22u)|(ob<<24u);
+    links[a]=links[a]==missingSlot?packed:ambiguousQuad;
+}
 struct SharedEdge {uint64_t hash;uint32_t local;uint8_t corner;};
 // Keep each shared sample inside one conservative adaptive-light group.
 // All opaque edges in that group count for the two-face manifold check,
 // even when a face has opted out of LT2. No cross-group or partial-policy joins.
 inline void joinSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
                             const std::vector<uint32_t>& map,const std::vector<Candidate>& candidates,
-                            std::vector<uint32_t>& parents){
+                            std::vector<uint32_t>& parents,std::vector<uint32_t>& quadLinks){
     std::vector<const Obj*> group;group.reserve(lumatrace_adaptive::groupSize);
     std::vector<SharedEdge> edges;edges.reserve(lumatrace_adaptive::groupSize*3u);
     uint32_t first=0;
@@ -73,6 +92,10 @@ inline void joinSharedEdges(const Scene& scene,const LumaTraceCpuScene& cpu,
                    compatibleEdge(*group[a.local],a.corner,*group[b.local],b.corner)){
                     uniteSlots(parents,originalSlot(candidates[ma-1],a.corner),originalSlot(candidates[mb-1],(b.corner+1)%3));
                     uniteSlots(parents,originalSlot(candidates[ma-1],(a.corner+1)%3),originalSlot(candidates[mb-1],b.corner));
+                    if(rectangularPair(*group[a.local],a.corner,*group[b.local],b.corner)){
+                        recordQuad(quadLinks,ma-1,mb-1,(a.corner+2)%3,(b.corner+2)%3);
+                        recordQuad(quadLinks,mb-1,ma-1,(b.corner+2)%3,(a.corner+2)%3);
+                    }
                 }
             }
             i=j;
