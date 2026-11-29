@@ -1,0 +1,12 @@
+# Z Scene Generator — spécification et périmètre
+
+Priorité demandée : le générateur offline, pas le logiciel d'édition. L'éditeur autonome du MASTER est différé. [#100](https://github.com/glaby91/moteur3d/issues/100).
+
+MASTER est une source éditable indépendante de la machine/backend, qui conserve primitives, instances, hiérarchie, matériaux, textures, éclairages, caméras, collisions, UV, normales et métadonnées. Ne pas modifier le MASTER lors de la compilation. Objectifs indicatifs 10M triangles éditables, 50M sectorisés ; limites réelles à mesurer. MASTER intégral accessible même très lent, sous réserve des ressources disponibles.
+
+Entrée unique MASTER + configuration versionnée ; sortie DX11, Vulkan, LT, puis CPU/Compute. DX12 futur. Raster doit préserver les primitives et instances et réduire le maillage uniquement lorsque nécessaire. LT reçoit un remaillage local conforme, piloté par aire, longueur d'arête, protections sémantiques et budget. P4 reste un budget de lumière distinct. V17.636 BETA est une référence de comparaison, pas une entrée du générateur définitif. Le packager 001 BETA accepte encore deux sources : ne pas le présenter comme générateur automatique.
+
+Contrats : nombre maximal de triangles actifs développés en instances, mémoire RAM/VRAM, erreur de géométrie, qualité, limites natives. Compter séparément triangles stockés, soumis et visibles. Refuser explicitement un budget impossible sans suppression silencieuse. Préserver les identifiants, liens, données inconnues, matériaux, UV, normales, winding, collisions et sources optiques ; interdire les transformations non maîtrisées. Tester déterminisme, bords partagés, limites des formats, overflow, qualité et mémoire de pic. Hash des dépendances, recompilation incrémentale par objet/secteur lorsque possible, invalidation BVH/Z Reflect/caches ; publication atomique. Ne pas régénérer les profils inchangés.
+
+Plan : audit des contrats, algorithmes génériques et tests de géométrie, CLI, validation sur V17.634, puis intégration au moteur et comparaison séquentielle MASTER/COMPILED. Le changement de backend devra charger exclusivement son profil après libération des ressources précédentes. Prototype actuel exige un redémarrage ; changement dynamique à développer. Les profils identiques peuvent partager une représentation physique. Pas de chargement simultané par défaut. 
+Validation avec ZSCENE PHOTO 001. Pas de régression Raster induite par les besoins LT. Pas de compilation moteur ou fusion sans accord.

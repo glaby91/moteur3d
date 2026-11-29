@@ -7,6 +7,24 @@ CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu,
 
 **Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Télécharger les quatre versions](#distributions-v17031--quatre-plateformes) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
 
+## Chantiers en cours — 29 novembre 2026
+
+La référence stable reste V17.031 ; aucune fusion des codes expérimentaux.
+
+**Philosophie de rendu : DX11 et Vulkan doivent fournir une qualité graphique équivalente à réglages comparables. LumaTrace est le backend le plus poussé, libre de dépasser les deux en qualité et en vitesse.** L'innovation LT doit privilégier les approximations crédibles et économes, sans limitation artificielle au niveau du Raster.
+
+| Chantier | Référence | État |
+|---|---|---|
+| Z Scene Compiler 001 BETA + LT2.007 | [V17.033 Build 31](https://github.com/glaby91/moteur3d/actions/runs/46308068019) | CI Windows réussie ; validation réelle en attente |
+| LT2.008 | [#99](https://github.com/glaby91/moteur3d/issues/99) | Code préparé, non compilé ; prochaine révision après analyse des résultats |
+| Multiscène | [#98](https://github.com/glaby91/moteur3d/issues/98) | MASTER éditable, variantes par backend |
+| Générateur MASTER → profils | [#100](https://github.com/glaby91/moteur3d/issues/100) | Priorité active, génération automatique depuis une seule source |
+| Parité Vulkan / DX11 | [#101](https://github.com/glaby91/moteur3d/issues/101) | Haute valeur ajoutée : qualité équivalente, performances préservées |
+| Z Escargot Optics | [#102](https://github.com/glaby91/moteur3d/issues/102) | Étude des reflets multi-backends |
+| Éditeur graphique du MASTER | Différé | Non réalisé ; hors périmètre immédiat |
+
+[Registre de reprise](docs/roadmap/2026-11-29_ZSCENE_LT2.md) · [Spécification du générateur](docs/architecture/Z_SCENE_GENERATOR.md) · [Philosophie des backends](docs/architecture/RENDER_BACKEND_STRATEGY.md).
+
 ## Distributions V17.031 — quatre plateformes
 
 Packages compilés sur les branches correctives avant leur intégration dans `master`. Les sources et workflows des quatre OS sont désormais réunis sur la branche principale ; les builds de la fusion doivent être revalidés. Les artefacts Actions ci-dessous restent liés à leurs commits d'origine et ont une rétention limitée.
