@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "telemetry/escargot_snapshot.h"
 #ifdef _WIN32
 #include "escargot/gpu_packet.h"
 #include "escargot/runtime.h"
@@ -76,6 +77,7 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         if(request.directPresent)result.ok=m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
         else result.ok=m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(!result.ok)return result; // Never silently switch to per-pixel BVH4.
+        result.escargotTelemetry=cse::telemetry::projectedMetrics(m);
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
         result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         result.renderer=(adaptive?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 008 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):gpuResident?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 007 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 006 Resident — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"))

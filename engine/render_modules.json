@@ -446,6 +446,20 @@
       "sources": [
         "v17/escargot/debug.h"
       ]
+    },
+    {
+      "id": "z_telemetry",
+      "revision": "002",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Opt-in local telemetry, configurable snapshots and deferred private repository transfer",
+      "sources": [
+        "v17/telemetry/z_telemetry.h",
+        "v17/telemetry/frame_snapshot.h",
+        "v17/telemetry/escargot_snapshot.h"
+      ]
     }
   ]
 }
