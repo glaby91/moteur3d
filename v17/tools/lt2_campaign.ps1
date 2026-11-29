@@ -16,7 +16,7 @@ function Resolve-Lt2Scene([string]$PackageDirectory,[string]$StageDirectory) {
 }
 
 try {
-    Write-Host '=== CSE WARP - LumaTrace 2 test ==='
+    Write-Host '=== CSE WARP - DX11 / Vulkan / LumaTrace 1+2 comparative test ==='
     $out=Join-Path $packageRoot ('benchmark-results\lt2-'+(Get-Date -Format yyyyMMdd-HHmmssfff))
     New-Item -ItemType Directory -Force $out | Out-Null
     Start-Transcript -Path (Join-Path $out 'launcher.log') -Force | Out-Null
@@ -24,7 +24,7 @@ try {
     Write-Host "Package: $packageRoot"
     Write-Host "Results: $out"
     $exe=Join-Path $packageRoot 'v17_lt2_campaign.exe'
-    if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'v17_lt2_campaign.exe missing. Extract the complete LT2 Build 23 package.'}
+    if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'v17_lt2_campaign.exe missing. Extract the complete current LT2 package (campaign 002).'}
     if(!$Scene){
         Write-Host '[1/3] Resolve latest published scene (download if absent)...'
         if(!(Test-Path -LiteralPath (Join-Path $packageRoot 'route30.ps1'))){throw 'route30.ps1 missing from the package.'}

@@ -18,7 +18,8 @@
 
 using namespace cse::v17render;
 namespace {
-struct Case { bool lt2,escargot; };
+struct Case { bool lt2,escargot; int backend=6; };
+QString caseName(Case c){if(c.backend==4)return QStringLiteral("DX11");if(c.backend==5)return QStringLiteral("Vulkan");return QStringLiteral("LT%1_Escargot_%2").arg(c.lt2?2:1).arg(c.escargot?QStringLiteral("on"):QStringLiteral("off"));}
 QString adapterLabel(){
     IDXGIFactory1* f=nullptr; IDXGIAdapter1* a=nullptr; QString name;
     if(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))){
@@ -42,26 +43,28 @@ struct SessionGuard {
 };
 struct WindowGuard {
     HWND hwnd=nullptr;
-    ~WindowGuard(){m3d::releaseDirectX11NativeForCurrentThread();if(hwnd)DestroyWindow(hwnd);}
+    ~WindowGuard(){m3d::releaseVulkanDirectForCurrentThread();m3d::releaseVulkanPreviewForCurrentThread();m3d::releaseDirectX11NativeForCurrentThread();if(hwnd)DestroyWindow(hwnd);}
 };
 bool pump(){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return false;TranslateMessage(&msg);DispatchMessageW(&msg);}return true;}
 QJsonObject caseInfo(Case c,const QString& id,float hour,const QString& phase,bool native){
-    return {{"lt2_requested",c.lt2},{"escargot_requested",c.escargot},{"camera",id},{"hour",double(hour)},{"phase",phase},{"native",native}};
+    return {{"backend",c.backend},{"configuration",caseName(c)},{"lt2_requested",c.lt2},{"escargot_requested",c.escargot},{"camera",id},{"hour",double(hour)},{"phase",phase},{"native",native}};
 }
 bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::CameraPreset& pose,Result& result){
     const auto camera=m3d::v16::makeCamera(pose,req.width,req.height);
     QElapsedTimer clock;clock.start();
-    auto b=renderLumaTrace(req,camera,shadow);
+    auto b=c.backend==4?renderD3D11Raster(req,camera,shadow):c.backend==5?renderVulkanRaster(req,camera,shadow):renderLumaTrace(req,camera,shadow);
     result.telemetryWallMs=clock.nsecsElapsed()/1e6;result.milliseconds=b.stats.ms;
     result.telemetryStats=b.stats;result.escargotTelemetry=b.escargotTelemetry;
-    result.renderer=b.renderer;result.backendIndex=6;result.telemetryEscargot=c.escargot;
+    result.renderer=b.renderer;result.backendIndex=c.backend;result.telemetryEscargot=c.escargot;
     result.telemetryWidth=req.width;result.telemetryHeight=req.height;result.cameraPose=pose;
     result.telemetryHour=req.renderHour;result.telemetryShadowHour=req.renderHour;
     result.directPresented=req.directPresent&&b.ok&&!b.nativeFallback;
-    if(!b.ok||b.nativeFallback||!b.nativeFailure.isEmpty()||b.stats.lumaTrace2Enabled!=c.lt2||
+    if(!b.ok||!b.stats.gpu||b.nativeFallback||!b.nativeFailure.isEmpty()||b.stats.lumaTrace2Enabled!=c.lt2||b.stats.rasterMsaaActual!=1||
        (c.escargot&&(!b.renderer.contains(QStringLiteral("Object 008"))||b.stats.zReflectActive!=0))||
-       (!c.escargot&&(b.stats.zReflectActive!=0||b.stats.zReflectEnabled))||
-       (req.directPresent&&b.stats.readbackBufferCount!=0))return false;
+       (c.backend==6&&!c.escargot&&(b.stats.zReflectActive!=0||b.stats.zReflectEnabled))||
+       (req.directPresent&&b.stats.readbackBufferCount!=0)){
+        qWarning()<<"Renderer rejected:"<<caseName(c)<<"native fallback:"<<b.nativeFallback<<"MSAA actual:"<<b.stats.rasterMsaaActual<<"reason:"<<QString::fromStdWString(b.reason)<<b.nativeFailure;return false;
+    }
     if(!req.directPresent){
         if(b.pixels.size()!=size_t(req.width)*size_t(req.height))return false;
         result.image=QImage(reinterpret_cast<const uchar*>(b.pixels.data()),req.width,req.height,req.width*4,QImage::Format_RGB32).copy();
@@ -69,10 +72,11 @@ bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::
     return true;
 }
 bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::CameraPreset& origin,
-             const QString& phase,const QString& revision,int warmup,int count,QFile& frames,QFile& summaries,QDir out,
+             const QString& phase,const QString& revision,int tex,int anisotropy,int warmup,int count,QFile& frames,QFile& summaries,QDir out,
              cse::telemetry::Session& telemetry,bool send){
     m3d::setLumaTrace2Enabled(c.lt2);
-    req.escargot=c.escargot;
+    req.backend=c.backend;req.escargot=c.escargot;
+    qInfo().noquote()<<caseName(c)<<origin.id<<req.renderHour<<phase;
     std::vector<double> times,reported;unsigned pending=0;uint64_t submitted=0;
     Result result;
     const auto info=caseInfo(c,origin.id,req.renderHour,phase,req.directPresent);
@@ -92,7 +96,7 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
         }
         cse::telemetry::SnapshotContext ctx;ctx.sceneValid=true;
         ctx.triangles=req.scene->renderScene.obj.size();ctx.materials=req.scene->renderScene.mat.size();ctx.lights=req.scene->renderScene.lights.size();
-        ctx.msaa=1;ctx.textureResolution=0;
+        ctx.msaa=1;ctx.textureResolution=tex;ctx.anisotropy=anisotropy;
         last=cse::telemetry::frameSnapshot(result,revision,ctx);
         for(auto it=info.begin();it!=info.end();++it)last.insert(it.key(),it.value());
         last.insert("type","benchmark_frame");last.insert("frame",i);last.insert("warmup",i<0);
@@ -112,7 +116,7 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     summary.insert("throughput_fps",sum>0?1000.*count/sum:0.);summary.insert("pending_frames",int(pending));
     summary.insert("total_submitted",double(submitted));
     if(!result.image.isNull()){
-        const QString filename=QStringLiteral("%1_%2_%3_%4_%5.png").arg(origin.id).arg(req.renderHour).arg(c.lt2?2:1).arg(c.escargot?1:0).arg(phase);
+        const QString filename=QStringLiteral("%1_%2_%3_%4.png").arg(origin.id).arg(req.renderHour).arg(caseName(c)).arg(phase);
         if(!result.image.save(out.filePath(filename)))return false;
         summary.insert("capture",filename);
     }
@@ -136,7 +140,7 @@ int main(int argc,char** argv){
     if(revision.isEmpty())return 4;
     const int width=smoke?320:1280,height=smoke?180:720,tex=smoke?256:2048;
     QJsonObject metadata{{"type","benchmark_start"},{"engine",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
-        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","002"},
+        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision","002"},{"campaign_revision","002"},{"expected_cases",smoke?5:96},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
         {"scene",revision},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
         {"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke}};
     if(!append(summaries,metadata))return 3;
@@ -148,6 +152,7 @@ int main(int argc,char** argv){
     option("M3D_V17_ZREFLECT","0");option("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF","1");
     option("CSE_WARP_ESCARGOT_PROFILE","0");option("CSE_WARP_DX_BENCH_PRESENT_INTERVAL","0");
     option("M3D_V17_STATIC_GEOMETRY_PREP","1");
+    option("CSE_WARP_VK_MSAA","1");option("CSE_WARP_VK_BENCH_PRESENT_MODE","IMMEDIATE");
     auto loaded=m3d::v16::loadScene(args[1]);if(!loaded)return 6;
     auto built=m3d::v16::buildRuntime(loaded.scene,tex);if(!built)return 7;
     Request req;req.scene=std::make_shared<m3d::v16::Runtime>(std::move(built.runtime));
@@ -163,27 +168,35 @@ int main(int argc,char** argv){
     }
     m3d::setRasterPeripheralMultiresOverride(0);m3d::setRasterCloudsEnabled(false);
     m3d::setRasterHybridLightingEnabled(true);
-    auto quality=m3d::rasterQualityProfile(m3d::RasterQualityProfile::High);quality.msaaSamples=1;quality.dynamicLod=false;
+    auto quality=m3d::rasterQualityProfile(m3d::RasterQualityProfile::High);quality.msaaSamples=1;quality.anisotropy=8;quality.dynamicLod=false;
     std::wstring error;if(!m3d::setRasterQualitySettings(quality,error))return 10;
     const QStringList ids=smoke?QStringList{"v7_pool_fresco"}:QStringList{"v7_pool_fresco","v4_face","v7_curtain_wall_detail","v8_stair_first_landing"};
     const std::vector<float> hours=smoke?std::vector<float>{14.75f}:std::vector<float>{14.75f,23.f};
-    int completed=0;
-    for(float hour:hours){
-        req.renderHour=hour;req.shadowHour=hour;m3d::updateLighting(hour);
-        m3d::Stats st;auto shadow=m3d::buildShadow(req.scene->renderScene,st);
-        for(const auto& id:ids){
-            const auto& cameras=req.scene->cameras;
-            auto it=std::find_if(cameras.begin(),cameras.end(),[&](const auto& x){return x.id==id;});if(it==cameras.end())return 11;
-            for(Case c:{Case{false,false},Case{true,false},Case{false,true},Case{true,true}}){
-                for(const auto& phase:(smoke?QStringList{"static"}:QStringList{"static","moving"})){
-                    if(!runCase(req,shadow,c,*it,phase,revision,smoke?2:8,smoke?3:32,frames,summaries,out,telemetry,session.active))return 12;
-                    ++completed;
+    int completed=0,failed=0;
+    // WARP CI has no guaranteed Vulkan ICD; the hardware campaign includes it.
+    const std::vector<int> backends=smoke?std::vector<int>{4,6}:std::vector<int>{4,5,6};
+    const int expected=smoke?5:96;
+    for(int backend:backends){
+        const std::vector<Case> configs=backend==6?std::vector<Case>{{false,false,6},{true,false,6},{false,true,6},{true,true,6}}:std::vector<Case>{{false,false,backend}};
+        for(float hour:hours){
+            req.renderHour=hour;req.shadowHour=hour;m3d::updateLighting(hour);
+            m3d::Stats st;auto shadow=m3d::buildShadow(req.scene->renderScene,st);
+            for(const auto& id:ids){
+                const auto& cameras=req.scene->cameras;
+                auto it=std::find_if(cameras.begin(),cameras.end(),[&](const auto& x){return x.id==id;});if(it==cameras.end())return 11;
+                for(Case config:configs){
+                    for(const auto& phase:(smoke?QStringList{"static"}:QStringList{"static","moving"})){
+                        qInfo()<<"Case"<<completed+failed+1<<"/"<<expected;
+                        if(runCase(req,shadow,config,*it,phase,revision,tex,int(quality.anisotropy),smoke?2:8,smoke?3:32,frames,summaries,out,telemetry,session.active))++completed;
+                        else {++failed;qWarning()<<"Failed case; continuing with next configuration.";}
+                    }
                 }
             }
         }
+        m3d::releaseVulkanDirectForCurrentThread();m3d::releaseVulkanPreviewForCurrentThread();m3d::releaseDirectX11NativeForCurrentThread();
     }
-    QJsonObject end{{"type","benchmark_end"},{"completed_cases",completed},{"expected_cases",smoke?4:64},{"scene",revision}};
+    QJsonObject end{{"type","benchmark_end"},{"completed_cases",completed},{"failed_cases",failed},{"expected_cases",expected},{"scene",revision}};
     if(!append(summaries,end))return 13;
     if(session.active)telemetry.event("benchmark_end",end);
-    return completed==(smoke?4:64)?0:14;
+    return completed==expected&&failed==0?0:14;
 }

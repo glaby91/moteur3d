@@ -186,7 +186,7 @@ jobs:
         run: |
           cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 v17_escargot_profile v17_escargot_explore_smoke v17_lt2_campaign --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: LumaTrace 1 vs 2 actual WARP campaign
+      - name: DX11 and LumaTrace 1 vs 2 actual WARP campaign
         shell: pwsh
         timeout-minutes: 18
         env:

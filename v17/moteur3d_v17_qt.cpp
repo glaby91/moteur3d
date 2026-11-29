@@ -1735,6 +1735,7 @@ private:
     QComboBox* qualityBox_=nullptr;
     QComboBox* rasterPresetBox_=nullptr;
     QComboBox* rasterMsaaBox_=nullptr;
+    QLabel* vulkanQualityNote_=nullptr;
     QComboBox* rasterAnisoBox_=nullptr;
     QComboBox* rasterLodBox_=nullptr;
     QCheckBox* rasterCullBox_=nullptr;
@@ -2947,6 +2948,10 @@ private:
         for(int v:{1,2,4,8,16})
             rasterAnisoBox_->addItem(QStringLiteral("Anisotropie %1×").arg(v),v);
         rasterForm->addRow(QStringLiteral("Textures PBR"),rasterAnisoBox_);
+        vulkanQualityNote_=new QLabel(QStringLiteral("Vulkan : les valeurs de cette liste sont des réglages DX11/LumaTrace. MSAA Vulkan 2× par défaut (1/2/4 via CSE_WARP_VK_MSAA, selon GPU), jamais 8× ; anisotropie maximale 8×. Les valeurs effectives sont mesurées par Z Telemetry."));
+        vulkanQualityNote_->setWordWrap(true);rasterForm->addRow(vulkanQualityNote_);
+        vulkanQualityNote_->setVisible(backendBox_->currentIndex()==5);
+        connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),vulkanQualityNote_,[this](int index){vulkanQualityNote_->setVisible(index==5);});
         rasterLodBox_=new QComboBox;
         for(int v:{50,60,75,85,100,125,150,180,200})
             rasterLodBox_->addItem(QStringLiteral("Qualité LOD %1 %").arg(v),v);
