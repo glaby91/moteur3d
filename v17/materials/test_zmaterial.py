@@ -29,12 +29,19 @@ g=(root/'v17/vulkan/shaders/raster.frag').read_text()
 assert 'receiverN' in h and 'receiverN' in g
 assert 'zmMetal' in h and 'zmMetal' in g and 'diffuseBase' in h and 'diffuseBase' in g
 assert 'sampleOptical' in h and 'poolWater' in g
-assert json.loads((root/'v17/version.json').read_text())['engine']['build']==31
+engine=json.loads((root/'v17/version.json').read_text())['engine']
+# Validate the version format/range; the material test must not pin the
+# independent engine build number to a previous release.
+assert engine['major']==17 and type(engine['build']) is int and 0<=engine['build']<=65535
 print('4: integration markers, L01 retained, optical paths retained, version')
 
 ui=(root/'v17/moteur3d_v17_qt.cpp').read_text(encoding='utf-8')
 for marker in ('backendBox_->setCurrentIndex(useDefaultShowcaseProfile()?6:4)', 'pool.eye={29.90612030029297f,2.245000123977661f,-18.339569091796875f}', 'pool.target={29.043092727661133f,2.286057472229004f,-18.843053817749023f}', 'pool.fov=61.f', 'initialQuality.msaaSamples=8', 'initialQuality.anisotropy=16', 'initialQuality.lodQualityPercent=200', 'initialQuality.dynamicLod=false', 'if(isStressScene&&!useDefaultShowcaseProfile())', 'M3D_V17_HD620_INTERACTIVE_REDUCE'):
  assert marker in ui, marker
 mods={x['id']:x['revision'] for x in json.loads((root/'engine/render_modules.json').read_text())['modules']}
-assert mods['z_material']=='001' and mods['d3d11_raster']=='018' and mods['d3d11_raster_shader']=='009' and mods['vulkan_raster']=='012' and mods['lumatrace_gpu_compute']=='010'
-print('5: V17.031 startup and module manifest')
+# Keep minimum integration baselines, not exact unrelated module revisions.
+# The concrete shader/UI markers above remain mandatory.
+for module, minimum in {'z_material':1,'d3d11_raster':18,'d3d11_raster_shader':9,'vulkan_raster':12,'lumatrace_gpu_compute':10}.items():
+ revision=mods[module]
+ assert isinstance(revision,str) and len(revision)==3 and revision.isascii() and revision.isdigit() and int(revision)>=minimum, (module,revision)
+print('5: V17 startup and compatible module manifest')

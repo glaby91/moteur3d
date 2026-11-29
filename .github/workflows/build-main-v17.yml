@@ -2,7 +2,7 @@ name: CSE WARP V17 — LumaTrace 2 Windows x64
 run-name: CSE WARP V17.032 LT2.006 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
-  # Authorized LT2.006 A/B validation; ordinary code changes do not trigger this workflow.
+  # Authorized LT2.006 retry: independent Z Material revision checks and PHOTO-006 metadata gate.
   push:
     branches: ['experiment/v17-lumatrace2-006']
     paths: ['.github/workflows/build-main-v17.yml']
