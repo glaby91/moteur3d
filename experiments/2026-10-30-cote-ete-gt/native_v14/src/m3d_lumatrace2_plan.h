@@ -1,41 +1,35 @@
 #pragma once
-#include "m3d_lumatrace2_policy.h"
-#include "m3d_lumatrace_adaptive.h"
+#include "m3d_lumatrace2_shared_edges.h"
 #include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdint>
-#include <limits>
+#include <numeric>
 #include <vector>
 
 namespace m3d::lumatrace2 {
 static_assert(maxTriangles<=lumatrace_adaptive::maxGroups*lumatrace_adaptive::groupSize);
 class Plan {
 public:
-    std::vector<uint32_t> map; // immutable triangle -> candidate+1 (zero sentinel)
-    std::vector<RasterState> states;
+    std::vector<uint32_t> map;
+    std::vector<RasterState> states; // immutable aliases
     std::vector<Candidate> candidates;
-    std::vector<uint8_t> valid;
+    std::vector<uint32_t> sampleStates,tokens; // owner triangle + fade, canonical work token
+    std::vector<uint8_t> valid,desired,fadeQueued;
     std::vector<Work> work;
-    bool stateDirty=false;
-    bool pending=false;
+    bool stateDirty=false,pending=false;
+    uint32_t dirtyBegin=missingSlot,dirtyEnd=0;
     std::vector<uint32_t> jobs,fadeQueue;
-    std::vector<uint8_t> fadeQueued;
     size_t jobCursor=0;
-    bool queueReady=false;
+    bool queueReady=false,eyeKnown=false,hasAuto=false,hasValid=false;
     uint32_t selectionVisits=0,fadeVisits=0;
     V lastEye{};
-    bool eyeKnown=false,hasAuto=false,hasValid=false;
     uint64_t generation=0;
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,bool areaPolicy){
         *this=Plan{};
-        if(cpu.objectToTriangle.size()!=scene.obj.size()||cpu.triangleCount>maxTriangles)return false;
-        if(scene.lumaTraceSamples.size()>scene.obj.size())return false;
+        if(cpu.objectToTriangle.size()!=scene.obj.size()||cpu.triangleCount>maxTriangles||
+           scene.lumaTraceSamples.size()>scene.obj.size())return false;
         map.assign(cpu.triangleCount,0);
         uint64_t slots=0;uint32_t expected=0;
         for(size_t i=0;i<scene.obj.size();++i){
-            const uint32_t id=cpu.objectToTriangle[i];if(id==0xffffffffu)continue;
-            // Existing opaque remap is strictly monotonic; reject duplicates, gaps or corrupt IDs.
+            const uint32_t id=cpu.objectToTriangle[i];if(id==missingSlot)continue;
             if(id>=cpu.triangleCount||id!=expected++)return false;
             const auto& o=scene.obj[i];
             const uint8_t value=i<scene.lumaTraceSamples.size()?scene.lumaTraceSamples[i]:255;
@@ -45,78 +39,89 @@ public:
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
             if(!finitePosition(c.center))return false;
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
-            const unsigned count=authored==0?3u:unsigned(authored-1);
-            for(unsigned k=0;k<count;++k)c.stored|=uint8_t(1u<<c.order[k]);
-            if(slots+count>uint64_t(offsetMask)+1u)return false;
-            c.offset=uint32_t(slots);slots+=count;map[id]=uint32_t(candidates.size()+1);
-            states.push_back({descriptor(c.offset,c.stored,0),0});candidates.push_back(c);hasAuto=hasAuto||authored==0;
+            const unsigned n=authored==0?3u:unsigned(authored-1);
+            for(unsigned k=0;k<n;++k)c.stored|=uint8_t(1u<<c.order[k]);
+            if(slots+n>uint64_t(offsetMask)+1u)return false;
+            c.offset=uint32_t(slots);slots+=n;map[id]=uint32_t(candidates.size()+1);
+            candidates.push_back(c);hasAuto=hasAuto||authored==0;
         }
         if(expected!=cpu.triangleCount)return false;
         if(candidates.empty()){map.clear();return true;}
-        valid.assign(size_t(slots),0);work.reserve(budget);fadeQueued.assign(candidates.size(),0);
-        jobs.reserve(candidates.size());fadeQueue.reserve(std::min<size_t>(candidates.size(),size_t(budget)*8));
-        stateDirty=true;pending=true;return true;
+        buildSlots(scene,cpu,size_t(slots));
+        const size_t n=tokens.size();
+        valid.assign(n,0);desired.assign(n,0);fadeQueued.assign(n,0);
+        work.reserve(budget);jobs.reserve(n);fadeQueue.reserve(std::min(n,size_t(budget)*8));
+        pending=true;return true;
     }
     static unsigned target(const Candidate& c){return unsigned((c.authored==0?c.level:c.authored)-1);}
-    static unsigned count(const Candidate& c){return c.authored==0?3u:unsigned(c.authored-1);}
-    static uint32_t slot(const Candidate& c,uint32_t corner){return c.offset+pop(c.stored&((1u<<corner)-1u));}
-    void publish(uint32_t ci,uint32_t active,uint32_t weights){
-        const auto& c=candidates[ci];const RasterState value{descriptor(c.offset,c.stored,active),weights};
-        if(states[ci].descriptor!=value.descriptor||states[ci].weights!=weights){states[ci]=value;stateDirty=true;}
-    }
-    void queueFade(uint32_t ci){if(!fadeQueued[ci]){fadeQueued[ci]=1;fadeQueue.push_back(ci);}}
-    // Internal phases: call only through schedule(), which owns the ordering.
+    uint32_t weight(uint32_t si) const{return sampleStates[si]>>sampleOwnerBits;}
+    void clearDirty(){stateDirty=false;dirtyBegin=missingSlot;dirtyEnd=0;}
 private:
-    void invalidateLighting(uint64_t lightGeneration){
-            if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(auto& c:candidates)c.fade.fill(0);}
-            hasValid=false;generation=lightGeneration;
-    }
-    void rebuildSelection(V eye,bool changed,bool moved,const lumatrace_adaptive::Mask* zeroMask){
-            jobs.clear();jobCursor=0;fadeQueue.clear();std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
-            for(uint32_t ci=0;ci<candidates.size();++ci){
-                auto& c=candidates[ci];++selectionVisits;
-                if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
-                const uint32_t group=c.id>>8u;
-                if(changed)publish(ci,0,0);
-                if(zeroMask&&group<lumatrace_adaptive::maxGroups&&((*zeroMask)[group>>5u]&(1u<<(group&31u)))){c.fade.fill(0);publish(ci,0,0);continue;}
-                bool missing=false,transition=false;
-                for(unsigned k=0;k<count(c);++k){
-                    const uint32_t corner=c.order[k],si=slot(c,corner);
-                    const bool desired=k<target(c);
-                    if(desired&&!valid[si])missing=true;
-                    const uint8_t goal=desired&&valid[si]?8u:0u;
-                    transition=transition||c.fade[corner]!=goal;
+    void buildSlots(const Scene& scene,const LumaTraceCpuScene& cpu,size_t n){
+        std::vector<uint32_t> parents(n),dense(n,missingSlot);
+        std::iota(parents.begin(),parents.end(),0u);
+        joinSharedEdges(scene,cpu,map,candidates,parents);
+        states.reserve(candidates.size());
+        for(const auto& c:candidates){
+            RasterState state{{missingSlot,missingSlot,missingSlot,0u}};
+            for(unsigned k=0;k<3;++k)if(c.stored&(1u<<k)){
+                const uint32_t root=rootSlot(parents,originalSlot(c,k));
+                uint32_t& si=dense[root];
+                if(si==missingSlot){
+                    si=uint32_t(tokens.size());tokens.push_back((c.id<<2u)|k);
+                    sampleStates.push_back(c.id); // shared fallback, weight zero
                 }
-                if(missing)jobs.push_back(ci);
-                if(transition)queueFade(ci);
+                state.slots[k]=si;
             }
-            queueReady=true;eyeKnown=true;lastEye=eye;
+            states.push_back(state);
+        }
+    }
+    void setWeight(uint32_t si,uint32_t w){
+        const uint32_t next=(sampleStates[si]&sampleOwnerMask)|(w<<sampleOwnerBits);
+        if(next!=sampleStates[si]){
+            sampleStates[si]=next;stateDirty=true;
+            dirtyBegin=std::min(dirtyBegin,si);dirtyEnd=std::max(dirtyEnd,si+1u);
+        }
+    }
+    void queueFade(uint32_t si){if(!fadeQueued[si]){fadeQueued[si]=1;fadeQueue.push_back(si);}}
+    void invalidateLighting(uint64_t lightGeneration){
+        if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(uint32_t i=0;i<valid.size();++i)setWeight(i,0);}
+        hasValid=false;generation=lightGeneration;
+    }
+    void rebuildSelection(V eye,bool moved,const lumatrace_adaptive::Mask* zeroMask){
+        jobs.clear();jobCursor=0;fadeQueue.clear();
+        std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
+        std::fill(desired.begin(),desired.end(),uint8_t(0));
+        // Union of original per-triangle requests: never more work than LT2.002.
+        for(uint32_t ci=0;ci<candidates.size();++ci){
+            auto& c=candidates[ci];++selectionVisits;
+            if(c.authored==0&&moved)c.level=eyeKnown?stableLevel(distance2(c.center,eye),c.level):distanceLevel(distance2(c.center,eye));
+            const uint32_t group=c.id>>8u;
+            if(zeroMask&&group<lumatrace_adaptive::maxGroups&&((*zeroMask)[group>>5u]&(1u<<(group&31u))))continue;
+            for(unsigned k=0;k<target(c);++k){
+                const uint32_t si=states[ci].slots[c.order[k]];
+                if(!desired[si]){desired[si]=1;if(!valid[si])jobs.push_back(si);}
+            }
+        }
+        for(uint32_t si=0;si<valid.size();++si)
+            if(weight(si)!=(desired[si]&&valid[si]?8u:0u))queueFade(si);
+        queueReady=true;eyeKnown=true;lastEye=eye;
     }
     void collectWork(uint32_t workLimit){
         while(jobCursor<jobs.size()&&work.size()<workLimit){
-            const uint32_t ci=jobs[jobCursor];auto& c=candidates[ci];bool complete=true;
-            for(unsigned k=0;k<target(c);++k){
-                const uint32_t corner=c.order[k],si=slot(c,corner);if(valid[si])continue;
-                if(work.size()>=workLimit){complete=false;break;}
-                work.push_back({(c.id<<2u)|corner,si});valid[si]=1;hasValid=true;queueFade(ci);
-            }
-            if(complete)++jobCursor;else break;
+            const uint32_t si=jobs[jobCursor++];
+            if(valid[si])continue;
+            work.push_back({tokens[si],si});valid[si]=1;hasValid=true;queueFade(si);
         }
     }
     void advanceTransitions(){
         size_t kept=0;
         for(size_t j=0;j<fadeQueue.size();++j){
-            const uint32_t ci=fadeQueue[j];auto& c=candidates[ci];++fadeVisits;
-            uint32_t active=0,weights=0;bool transition=false;
-            for(unsigned k=0;k<count(c);++k){
-                const uint32_t corner=c.order[k],si=slot(c,corner);auto& fade=c.fade[corner];
-                const uint8_t goal=k<target(c)&&valid[si]?8u:0u;
-                if(fade<goal)++fade;else if(fade>goal)--fade;
-                transition=transition||fade!=goal;
-                if(valid[si]&&fade){active|=1u<<corner;weights|=uint32_t(fade)<<(corner*8u);}
-            }
-            publish(ci,active,weights);
-            if(transition)fadeQueue[kept++]=ci;else fadeQueued[ci]=0;
+            const uint32_t si=fadeQueue[j];++fadeVisits;
+            const uint32_t goal=desired[si]&&valid[si]?8u:0u;
+            uint32_t w=weight(si);if(w<goal)++w;else if(w>goal)--w;
+            setWeight(si,w);
+            if(w!=goal)fadeQueue[kept++]=si;else fadeQueued[si]=0;
         }
         fadeQueue.resize(kept);
     }
@@ -129,10 +134,7 @@ public:
         if(!changed&&!moved&&!pending&&queueReady)return;
         if(candidates.empty()){pending=false;queueReady=true;return;}
         if(changed)invalidateLighting(lightGeneration);
-        // Rebuild only on actual camera/lighting changes; no scene or Z instance hierarchy.
-        if(changed||moved||!queueReady)rebuildSelection(eye,changed,moved,zeroMask);
-        // One stable frame after an epoch change before publishing new samples.
-        // At a stationary camera, process only the pending jobs and the short fade queue.
+        if(changed||moved||!queueReady)rebuildSelection(eye,moved,zeroMask);
         if(!deferEpoch)collectWork(workLimit);
         advanceTransitions();
         pending=jobCursor<jobs.size()||!fadeQueue.empty();

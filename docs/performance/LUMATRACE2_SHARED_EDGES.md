@@ -1,0 +1,15 @@
+# LT2.003 candidate — continuity of coplanar shared edges (NO BUILD)
+
+Base: LT2.002 `81a5d6f59354498695ba10a9193526b90597386b`. No native engine compilation, no shader compilation and no user validation. Five internal passes: topology/policy, edge interpolation, scheduling and epochs, synthetic grids/memory, ABI and source integration. Reproduce the independent model with `node v17/tools/lumatrace2_shared_edges_preflight.js`. Results: [JSON](LUMATRACE2_SHARED_EDGES_PREFLIGHT.json).
+
+## Change
+The cubic interpolation of LT2.002 preserves the triangle centroid but local fades used different centroid baselines and separate vertex samples on each side. For the eligible opaque same-material coplanar pair with exact reversed edge and identical endpoint normals, LT2 now aliases the corner samples and uses a common fallback centroid, common validity and common fade. A unique sample is requested if any incident candidate requests it. No additional light/BVH ray is submitted beyond the original requested sample union, and the 512 default / 4096 maximum budget is unchanged. Compute HLSL, original center sampling, probes, BVH, general shadow system, Escargot, scene and workflows unchanged.
+
+## Deliberate limitations
+- Only fully reserved 3-corner candidates within one 256-triangle adaptive lighting group are joined. Explicit 1/2/3-point triangles, hard edges, different materials/normals, mismatched positions, reversed facing and ambiguous/nonmanifold edges within the group remain independent. No cross-group, T-junction or global nonmanifold resolution; this is a conservative first iteration.
+- Shared corners use the representative triangle centroid even when the sample is not active, so the eligible edge is continuous during cold start and fade. This is an approximation: it can change the local distribution relative to LT1, including distant automatic candidates; it does not create additional rays. Real shadows are not globally blurred or modified, but a physical shadow boundary crossing an interpolated triangle still requires native visual validation.
+- Extra immutable aliases and one per-sample state SRV t35; memory can increase on meshes with little sharing. Additional PS reads and selection scans may cost time. Stationary settled path still skips scheduling. The synthetic benchmark does not predict FPS.
+- Geometry, material, and light generation invalidation follow the existing LT2 lifecycle. A dispatch upload failure resets all extension resources instead of publishing marked-valid samples. No ABI change to the compute Work token.
+
+## Required native validation before promotion
+Compile only after explicit approval. Compare LT1/LT2.002/LT2.003 on the exact V17.634 night bench camera (0.75h), then flat wall, hard corner, shadow boundary, day/night, far/near and group boundary; with adaptive cull, indexed/nonindexed and Escargot on/off. Measure GPU/CPU timings, unique sample counts, VRAM and image error; confirm L01/L02 and no loss of lighting. Keep master and current LT2.002 branch unchanged.

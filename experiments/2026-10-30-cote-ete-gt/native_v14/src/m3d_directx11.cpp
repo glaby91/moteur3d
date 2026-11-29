@@ -655,7 +655,7 @@ public:
         const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
         const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
         const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
-        if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[5]{};context_->PSSetShaderResources(30,5,clearLt2);}
+        if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[6]{};context_->PSSetShaderResources(30,6,clearLt2);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
         if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled,
             lt2Policy&&std::strcmp(lt2Policy,"1")==0,error))return false;
@@ -749,11 +749,12 @@ public:
                 escEnabled&&!escGpu&&!escDirect&&!escProjected?escColorSrv_.Get():nullptr,escEnabled&&!escGpu&&!escDirect&&!escProjected?escMetaSrv_.Get():nullptr,
                 (escGpu||escProjected)?(escBuilt?escBuild_.view():escPacketSrv_.Get()):nullptr};
             context_->PSSetShaderResources(0,14,srvs);
-            ID3D11ShaderResourceView* lt2Srvs[5]={lt2Ready?lumaTraceCompute_.extendedMapSrv():nullptr,
+            ID3D11ShaderResourceView* lt2Srvs[6]={lt2Ready?lumaTraceCompute_.extendedMapSrv():nullptr,
                 lt2Ready?lumaTraceCompute_.extendedRadianceSrv():nullptr,
                 lt2Ready?verticesSrv_.Get():nullptr,lt2Ready?indicesSrv_.Get():nullptr,
-                lt2Ready?lumaTraceCompute_.extendedStateSrv():nullptr};
-            context_->PSSetShaderResources(30,5,lt2Srvs);
+                lt2Ready?lumaTraceCompute_.extendedStateSrv():nullptr,
+                lt2Ready?lumaTraceCompute_.extendedSampleStateSrv():nullptr};
+            context_->PSSetShaderResources(30,6,lt2Srvs);
             if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);

@@ -1,0 +1,116 @@
+{
+  "pass1": {
+    "cases": 10,
+    "positiveUnique": 4,
+    "barriers": 9
+  },
+  "pass2": {
+    "edgeCases": 100000,
+    "oldMeanGap": 0.6653246709800721,
+    "newMeanGap": 0,
+    "maxGap": 0,
+    "centerErr": 8.881784197001252e-16
+  },
+  "pass3": {
+    "epochs": 50,
+    "selectionChanges": 200,
+    "frames": 1852,
+    "submitted": 22291,
+    "legacyRequests": 69919,
+    "peak": 64,
+    "stale": 0,
+    "duplicate": 0
+  },
+  "pass4": {
+    "grid": [
+      {
+        "n": 8,
+        "triangles": 128,
+        "oldPoints": 384,
+        "newPoints": 81,
+        "savingsPct": 78.90625,
+        "oldBytes": 7680,
+        "newBytes": 4180,
+        "jsMs": 2
+      },
+      {
+        "n": 16,
+        "triangles": 512,
+        "oldPoints": 1536,
+        "newPoints": 306,
+        "savingsPct": 80.078125,
+        "oldBytes": 30720,
+        "newBytes": 16360,
+        "jsMs": 8
+      },
+      {
+        "n": 32,
+        "triangles": 2048,
+        "oldPoints": 6144,
+        "newPoints": 1320,
+        "savingsPct": 78.515625,
+        "oldBytes": 122880,
+        "newBytes": 67360,
+        "jsMs": 34
+      },
+      {
+        "n": 64,
+        "triangles": 8192,
+        "oldPoints": 24576,
+        "newPoints": 6240,
+        "savingsPct": 74.609375,
+        "oldBytes": 491520,
+        "newBytes": 288640,
+        "jsMs": 119
+      },
+      {
+        "n": 128,
+        "triangles": 32768,
+        "oldPoints": 98304,
+        "newPoints": 33024,
+        "savingsPct": 66.40625,
+        "oldBytes": 1966080,
+        "newBytes": 1315840,
+        "jsMs": 504
+      }
+    ],
+    "scope": "synthetic coplanar grids, not scene or GPU timing"
+  },
+  "pass5": {
+    "packing": 36,
+    "slotMax": 12000000,
+    "workMax": 4096,
+    "byteMax": 240000000,
+    "shaderRegister": 35,
+    "staticChecks": [
+      {
+        "name": "unique work",
+        "ok": true
+      },
+      {
+        "name": "conservative topology",
+        "ok": true
+      },
+      {
+        "name": "GPU state ABI",
+        "ok": true
+      },
+      {
+        "name": "binding lifecycle",
+        "ok": true
+      },
+      {
+        "name": "shader ABI and guard",
+        "ok": true
+      },
+      {
+        "name": "packed constants",
+        "ok": true
+      },
+      {
+        "name": "no workflow/compute shader modification",
+        "ok": true
+      }
+    ]
+  }
+}

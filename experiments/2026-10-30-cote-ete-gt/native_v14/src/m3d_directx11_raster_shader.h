@@ -49,9 +49,9 @@ StructuredBuffer<uint> lt2Map : register(t30);
 StructuredBuffer<float4> lt2Radiance : register(t31);
 ByteAddressBuffer lt2Vertices : register(t32);
 Buffer<uint> lt2Indices : register(t33);
-StructuredBuffer<uint2> lt2State : register(t34);
+StructuredBuffer<uint4> lt2State : register(t34);
+StructuredBuffer<uint> lt2SampleState : register(t35);
 float3 lt2Position(uint id){uint index=padding.z>.5?lt2Indices[id]:id;uint off=index*36u;return asfloat(lt2Vertices.Load3(off));}
-uint lt2Pop(uint v){return (v&1u)+((v>>1u)&1u)+((v>>2u)&1u);}
 bool lt2Barycentric(uint id,float3 world,out float3 bary){
  float3 a=lt2Position(id*3u),b=lt2Position(id*3u+1u),c=lt2Position(id*3u+2u);
  float3 e0=b-a,e1=c-a,q=world-a;
@@ -75,13 +75,19 @@ float3 lt2Interpolate(float3 bary,float3 center,float3 v0,float3 v1,float3 v2){
 float3 lt2Diffuse(uint id,float3 world,float3 center){
  [branch]if(padding.y<.5)return center;
  uint candidate=lt2Map[id];if(candidate==0u)return center;
- uint2 state=lt2State[candidate-1u];uint desc=state.x,active=desc>>29u;
- [branch]if(active==0u)return center;
- uint offset=desc&0x03ffffffu,stored=(desc>>26u)&7u;
- if((active&~stored)!=0u)return center;
- float3 bary;if(!lt2Barycentric(id,world,bary))return center;
+ uint4 slots=lt2State[candidate-1u];
  float3 values[3]={center,center,center};
- [unroll]for(uint k=0;k<3;++k){uint bit=1u<<k;if((active&bit)!=0u)values[k]=lerp(center,lt2Radiance[offset+lt2Pop(stored&(bit-1u))].rgb,float((state.y>>(k*8u))&255u)*.125);}
+ [unroll]for(uint k=0;k<3;++k){
+  uint si=slots[k];if(si==0xffffffffu)continue;
+  uint state=lt2SampleState[si],owner=state&0x003fffffu,w=state>>22u;
+  float3 base=owner==id?center:lumaTriangleRadiance[owner].rgb;
+  // Do not read uninitialized radiance. Both incident faces use the same
+  // fallback and fade, even when their own centers or distance levels differ.
+  [branch]if(w>0u)base=lerp(base,lt2Radiance[si].rgb,float(min(w,8u))*.125);
+  values[k]=base;
+ }
+ if(all(values[0]==center)&&all(values[1]==center)&&all(values[2]==center))return center;
+ float3 bary;if(!lt2Barycentric(id,world,bary))return center;
  return lt2Interpolate(bary,center,values[0],values[1],values[2]);
 }
 Texture2DArray<float4> escProjected : register(t8);

@@ -18,8 +18,12 @@ static_assert(uint64_t(maxTriangles)*3u<=uint64_t(offsetMask)+1u);
 static_assert(uint64_t(maxTriangles)*3u*16u<=0xffffffffull);
 inline bool finitePosition(V v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
 struct Work {uint32_t token,slot;};
-struct RasterState {uint32_t descriptor,weights;};
-static_assert(sizeof(RasterState)==8);
+// Immutable per-candidate corner aliases (fourth word reserved).
+struct RasterState {std::array<uint32_t,4> slots;};
+constexpr uint32_t sampleOwnerBits=22u;
+constexpr uint32_t sampleOwnerMask=(1u<<sampleOwnerBits)-1u;
+static_assert(maxTriangles<=sampleOwnerMask+1u);
+static_assert(sizeof(RasterState)==16);
 static_assert(sizeof(Work)==8);
 struct Candidate {
     V center{};
