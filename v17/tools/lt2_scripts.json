@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "archiveProtocol": 1,
+  "default": "campaign-002-zip",
+  "scripts": [
+    {
+      "id": "campaign-002-zip",
+      "label": "Campagne 002 - complete (96 cas + 12 PNG)",
+      "args": [],
+      "ref": "0878a0aaf0b9f21657868ffff4e742f237e038d3",
+      "path": "v17/tools/lt2_campaign.ps1",
+      "blob": "a4550e892701c76a77954a8bdbf5a8d90dcbd0f0"
+    },
+    {
+      "id": "campaign-002-perf",
+      "label": "Campagne 002 - performances uniquement (96 cas)",
+      "args": [
+        "-NoCapture"
+      ],
+      "ref": "0878a0aaf0b9f21657868ffff4e742f237e038d3",
+      "path": "v17/tools/lt2_campaign.ps1",
+      "blob": "a4550e892701c76a77954a8bdbf5a8d90dcbd0f0"
+    },
+    {
+      "id": "campaign-002-all",
+      "label": "Campagne 002 - complete + 48 PNG (4 zones)",
+      "args": [
+        "-AllCaptures"
+      ],
+      "ref": "0878a0aaf0b9f21657868ffff4e742f237e038d3",
+      "path": "v17/tools/lt2_campaign.ps1",
+      "blob": "a4550e892701c76a77954a8bdbf5a8d90dcbd0f0"
+    }
+  ]
+}
