@@ -158,10 +158,10 @@ private:
             }
         }
         // In-place priority buckets: no new per-slot allocation or GPU work.
-        auto near=[&](uint32_t si,float d2){const auto ci=map[tokens[si]>>2u]-1u;return priorityDistance2(candidates[ci],eye)<d2;};
-        auto middle=std::partition(jobs.begin(),jobs.end(),[&](uint32_t si){return near(si,2500.f);});
-        std::partition(jobs.begin(),middle,[&](uint32_t si){return near(si,400.f);});
-        std::partition(middle,jobs.end(),[&](uint32_t si){return near(si,10000.f);});
+        auto withinPriorityBand=[&](uint32_t si,float d2){const auto ci=map[tokens[si]>>2u]-1u;return priorityDistance2(candidates[ci],eye)<d2;};
+        auto middle=std::partition(jobs.begin(),jobs.end(),[&](uint32_t si){return withinPriorityBand(si,2500.f);});
+        std::partition(jobs.begin(),middle,[&](uint32_t si){return withinPriorityBand(si,400.f);});
+        std::partition(middle,jobs.end(),[&](uint32_t si){return withinPriorityBand(si,10000.f);});
         for(uint32_t si=0;si<valid.size();++si)
             if(weight(si)!=(desired[si]&&valid[si]?8u:0u))queueFade(si);
         queueReady=true;eyeKnown=true;lastEye=eye;
