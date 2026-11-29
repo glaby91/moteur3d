@@ -39,76 +39,111 @@ function Get-Lt2UploadCredential {
         [Array]::Clear($cipher,0,$cipher.Length)
     }
 }
-function Send-Lt2CaptureFile([string]$Path,[string]$RemotePath,[hashtable]$Headers) {
-    if($RemotePath -notmatch '^captures/[0-9A-Za-z_-]+/[0-9A-Za-z_.-]+$'){throw 'Invalid capture destination.'}
-    $bytes=[IO.File]::ReadAllBytes($Path)
-    if($bytes.Length -gt 10MB -or !$bytes.Length){throw 'Invalid capture file size.'}
-    $uri='https://api.github.com/repos/glaby91/moteur3d-telemetry/contents/'+$RemotePath
-    $body=@{message='LT2 visual comparison [skip ci]';branch='main';content=[Convert]::ToBase64String($bytes)} | ConvertTo-Json -Compress
-    for($attempt=1;$attempt -le 3;$attempt++){
-        try {
-            $response=Invoke-RestMethod -Method Put -Uri $uri -Headers $Headers -Body $body -ContentType 'application/json' -TimeoutSec 30 -MaximumRedirection 0 -ErrorAction Stop
-            if($response.content.path -ne $RemotePath){throw 'Unexpected upload response.'}
-            return
-        } catch {
-            # Do not print HTTP request details or authentication headers.
-            if($attempt -eq 3){throw ('GitHub upload failed: '+[IO.Path]::GetFileName($Path))}
-            Start-Sleep -Seconds (2*$attempt)
-        }
-    }
-}
-function Publish-Lt2Captures([string]$CaptureDirectory,[string]$PerformanceDirectory,[switch]$All,[switch]$IsSmoke) {
-    $summary=Join-Path $CaptureDirectory 'summary.jsonl'
-    if(!(Test-Path -LiteralPath $summary)){throw 'Capture summary is missing.'}
-    $rows=@(Get-Content -LiteralPath $summary -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json })
-    $start=$rows | Where-Object type -eq 'benchmark_start' | Select-Object -First 1
-    $end=$rows | Where-Object type -eq 'benchmark_end' | Select-Object -Last 1
-    if(!$start -or !$end -or $start.native -ne $false){throw 'Capture pass metadata incomplete or not offscreen.'}
-    $selected=@($rows | Where-Object {
-        $_.type -eq 'benchmark_case' -and $_.phase -eq 'static' -and $_.capture -and
-        ($All -or $_.camera -eq 'v7_pool_fresco')
-    })
-    $expected=if($IsSmoke){5}elseif($All){48}else{12}
-    if(!$selected.Count){throw 'No eligible PNG capture generated.'}
-    $session=([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff'))+'-'+[guid]::NewGuid().ToString('N')
-    $manifest=[ordered]@{
-        schema=1; captureSession=$session; mode='offscreen-preview'; performanceFolder=(Split-Path -Leaf $PerformanceDirectory)
-        engine=$start.engine; build=$start.build; commit=$start.commit; scene=$start.scene
-        width=$start.width; height=$start.height; expectedImages=$expected
-        renderedCases=$end.completed_cases; failedCases=$end.failed_cases; images=@()
-    }
-    foreach($row in $selected){
-        $name=[string]$row.capture
-        if($name -notmatch '^[0-9A-Za-z_.-]+\.png$' -or [IO.Path]::GetFileName($name) -ne $name){throw 'Invalid generated capture filename.'}
-        $file=Join-Path $CaptureDirectory $name
-        if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing PNG: $name"}
-        $manifest.images+= [ordered]@{
-            file=$name;camera=$row.camera;hour=$row.hour;configuration=$row.configuration
-            msaa=$row.msaa_actual;anisotropy=$row.anisotropy_actual
-            lt2Pending=$row.lt2_pending;sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-    }
-    $manifestPath=Join-Path $CaptureDirectory 'capture-manifest.json'
-    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+# LT2-ARCHIVE-PROTOCOL: 1
+function Send-Lt2Archive([string]$Path) {
+    $name=[IO.Path]::GetFileName($Path)
+    if($name -notmatch '^lt2-[0-9]{8}T[0-9]{9}-[a-f0-9]{32}\.zip$'){throw 'Invalid archive name.'}
+    $size=(Get-Item -LiteralPath $Path).Length
+    if($size -le 0 -or $size -gt 75MB){throw 'Archive exceeds 75 MiB upload guard. ZIP retained locally.'}
     $token=Get-Lt2UploadCredential
-    $headers=@{Authorization=('Bearer '+$token);Accept='application/vnd.github+json';'User-Agent'='CSE-WARP-LT2-Captures';'X-GitHub-Api-Version'='2022-11-28'}
+    $headers=@{Authorization=('Bearer '+$token);Accept='application/vnd.github+json';'User-Agent'='CSE-WARP-LT2-Archive';'X-GitHub-Api-Version'='2022-11-28'}
     try {
         try {$target=Invoke-RestMethod -Uri 'https://api.github.com/repos/glaby91/moteur3d-telemetry' -Headers $headers -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop}
         catch {throw 'Cannot verify private telemetry repository.'}
-        if($target.full_name -ne 'glaby91/moteur3d-telemetry' -or $target.private -ne $true){throw 'Capture upload refused: destination not verified private.'}
-        $sent=0
-        foreach($item in $manifest.images){
-            Write-Host ("Uploading capture {0}/{1}: {2}" -f ($sent+1),$selected.Count,$item.file)
-            Send-Lt2CaptureFile (Join-Path $CaptureDirectory $item.file) ("captures/$session/"+$item.file) $headers
-            $sent++
+        if($target.full_name -ne 'glaby91/moteur3d-telemetry' -or $target.private -ne $true){throw 'Upload refused: destination not verified private.'}
+        $uri='https://api.github.com/repos/glaby91/moteur3d-telemetry/contents/archives/'+$name
+        $bytes=[IO.File]::ReadAllBytes($Path)
+        $body=@{message='LT2 complete benchmark ZIP';branch='main';content=[Convert]::ToBase64String($bytes)} | ConvertTo-Json -Compress
+        for($attempt=1;$attempt -le 3;$attempt++){
+            try {
+                $response=Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -Body $body -ContentType 'application/json' -TimeoutSec 180 -MaximumRedirection 0 -ErrorAction Stop
+                if($response.content.path -ne "archives/$name"){throw 'Unexpected upload response.'}
+                Write-Host "GitHub archive: archives/$name"
+                return
+            } catch {
+                try {
+                    $existing=Invoke-RestMethod -Uri ($uri+'?ref=main') -Headers $headers -TimeoutSec 30 -MaximumRedirection 0 -ErrorAction Stop
+                    $prefix=[Text.Encoding]::ASCII.GetBytes(('blob '+$bytes.Length+[char]0))
+                    $hash=[Security.Cryptography.SHA1]::Create()
+                    try {
+                        [void]$hash.TransformBlock($prefix,0,$prefix.Length,$prefix,0)
+                        [void]$hash.TransformFinalBlock($bytes,0,$bytes.Length)
+                        $sha=([BitConverter]::ToString($hash.Hash)).Replace('-','').ToLowerInvariant()
+                    } finally {$hash.Dispose()}
+                    if($existing.sha -eq $sha -and $existing.size -eq $bytes.Length){Write-Host "GitHub archive confirmed: archives/$name";return}
+                } catch { }
+                if($attempt -eq 3){throw 'GitHub ZIP upload failed. Local ZIP retained for retry.'}
+                Start-Sleep -Seconds (2*$attempt)
+            }
         }
-        Send-Lt2CaptureFile $manifestPath "captures/$session/capture-manifest.json" $headers
-        Write-Host "GitHub visual comparison: $sent PNG(s) in captures/$session"
+    } finally {$headers.Clear();$token=$null}
+}
+function New-Lt2Archive([string]$PerformanceDirectory,[string]$CaptureDirectory,[switch]$All,[switch]$IsSmoke,[int]$PerformanceExit,[int]$CaptureExit) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $session=([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff'))+'-'+[guid]::NewGuid().ToString('N')
+    $zip=Join-Path (Split-Path -Parent $PerformanceDirectory) "lt2-$session.zip"
+    $staging=Join-Path ([IO.Path]::GetTempPath()) ('lt2-archive-'+[guid]::NewGuid())
+    try {
+        $perf=Join-Path $staging 'performance'
+        $visual=Join-Path $staging 'visual'
+        New-Item -ItemType Directory -Force $perf,$visual | Out-Null
+        $manifest=[ordered]@{schema=2;archiveSession=$session;performanceExit=$PerformanceExit;captureExit=$CaptureExit;images=@();expectedImages=0;files=@()}
+        foreach($name in @('frames.jsonl','summary.jsonl','SCENE_VERSION.json')){
+            $file=Join-Path $PerformanceDirectory $name
+            if(Test-Path -LiteralPath $file -PathType Leaf){Copy-Item -LiteralPath $file -Destination $perf}
+        }
+        $perfSummary=Join-Path $perf 'summary.jsonl'
+        if(Test-Path -LiteralPath $perfSummary){
+            $p=@(Get-Content -LiteralPath $perfSummary -Encoding UTF8 | ForEach-Object {$_ | ConvertFrom-Json})
+            $pstart=$p | Where-Object type -eq 'benchmark_start' | Select-Object -First 1
+            $pend=$p | Where-Object type -eq 'benchmark_end' | Select-Object -Last 1
+            if($pstart){$manifest.engine=$pstart.engine;$manifest.build=$pstart.build;$manifest.commit=$pstart.commit;$manifest.scene=$pstart.scene;$manifest.width=$pstart.width;$manifest.height=$pstart.height;$manifest.performanceMode=$pstart.native}
+            if($pend){$manifest.completedCases=$pend.completed_cases;$manifest.expectedCases=$pend.expected_cases;$manifest.failedCases=$pend.failed_cases}
+        }
+        if($CaptureDirectory){
+            $manifest.expectedImages=if($IsSmoke){5}elseif($All){48}else{12}
+            $summary=Join-Path $CaptureDirectory 'summary.jsonl'
+            if(Test-Path -LiteralPath $summary -PathType Leaf){
+                $rows=@(Get-Content -LiteralPath $summary -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json })
+                $start=$rows | Where-Object type -eq 'benchmark_start' | Select-Object -First 1
+                $end=$rows | Where-Object type -eq 'benchmark_end' | Select-Object -Last 1
+                if($start -and $start.native -eq $false){
+                    $manifest.captureMode='offscreen-preview'
+                    if($end){$manifest.captureCases=$end.completed_cases;$manifest.captureFailedCases=$end.failed_cases}
+                    Copy-Item -LiteralPath $summary -Destination $visual
+                    $selected=@($rows | Where-Object {$_.type -eq 'benchmark_case' -and $_.phase -eq 'static' -and $_.capture -and ($All -or $_.camera -eq 'v7_pool_fresco')})
+                    foreach($row in $selected){
+                        $name=[string]$row.capture
+                        if($name -notmatch '^[0-9A-Za-z_.-]+\.png$' -or [IO.Path]::GetFileName($name) -ne $name){throw 'Invalid generated capture filename.'}
+                        $file=Join-Path $CaptureDirectory $name
+                        if(!(Test-Path -LiteralPath $file -PathType Leaf)){Write-Warning "Missing capture: $name";continue}
+                        Copy-Item -LiteralPath $file -Destination $visual
+                        $manifest.images+= [ordered]@{file="visual/$name";camera=$row.camera;hour=$row.hour;configuration=$row.configuration;msaa=$row.msaa_actual;anisotropy=$row.anisotropy_actual;lt2Pending=$row.lt2_pending}
+                    }
+                }
+            }
+        }
+        # Allowlisted generated data only. No registry, credential or transcript.
+        foreach($f in Get-ChildItem -LiteralPath $staging -File -Recurse){
+            $manifest.files+= [ordered]@{path=$f.FullName.Substring($staging.Length+1).Replace('\','/');size=$f.Length;sha256=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+        }
+        $manifest.receivedImages=$manifest.images.Count
+        $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding UTF8
+        [IO.Compression.ZipFile]::CreateFromDirectory($staging,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
+        $check=[IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            $actual=@($check.Entries | Where-Object {$_.Name})
+            if($actual.Count -ne ($manifest.files.Count+1) -or !$check.GetEntry('manifest.json')){throw 'ZIP validation failed.'}
+            foreach($f in $manifest.files){
+                $entry=$check.GetEntry($f.path)
+                if(!$entry -or $entry.Length -ne $f.size){throw 'ZIP member validation failed.'}
+            }
+        } finally {$check.Dispose()}
+        Write-Host "Local complete ZIP: $zip"
+        return [pscustomobject]@{Path=$zip;Complete=($manifest.receivedImages -eq $manifest.expectedImages)}
     } finally {
-        $headers.Clear()
-        $token=$null
+        if(Test-Path -LiteralPath $staging){Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue}
     }
-    if($selected.Count -ne $expected){throw "Partial image comparison: $($selected.Count)/$expected captures. Local results retained."}
 }
 
 try {
@@ -133,7 +168,7 @@ try {
     if(!(Test-Path -LiteralPath $Scene -PathType Leaf)){throw 'scene.json is missing.'}
     $env:PATH="$packageRoot;$env:PATH"
     $env:QT_PLUGIN_PATH=$packageRoot
-    $flags=@('--upload')
+    $flags=@() # Single final ZIP upload; no separate campaign JSONL transfer.
     if($Smoke){$flags+='--smoke'}elseif(!$Preview){$flags+='--native'}
     Write-Host "[2/3] Start rendering: $($flags -join ' ')"
     Write-Host 'The first scene load and shader initialization may take some time.'
@@ -142,9 +177,10 @@ try {
     $code=$LASTEXITCODE
     Write-Host "[3/3] Engine exit code: $code"
     Write-Host "Results: $out"
-    if($code -ne 0){$exitCode=$code;throw "LT2 campaign failed: $code; partial local results kept."}
-    Write-Host 'Campaign completed. Check the GitHub telemetry transfer message above.'
-    if(!$NoCapture){
+    $captureDirectory=$null
+    $captureCode=0
+    if($code -ne 0){$exitCode=$code;Write-Warning "Performance pass failed: $code. Archiving partial results."}
+    if(!$NoCapture -and $code -eq 0){
         $captureDirectory=$out
         if(!$Preview -and !$Smoke){
             $captureDirectory=Join-Path $out 'visual-comparison'
@@ -152,11 +188,13 @@ try {
             Write-Host '[Visual] Separate offscreen rendering pass. Not included in native timings.'
             & $exe $Scene $captureDirectory
             $captureCode=$LASTEXITCODE
-            if($captureCode -ne 0){Write-Warning "Capture pass exit code $captureCode. Attempting to publish valid partial results."}
-        }else{$captureCode=0}
-        Publish-Lt2Captures $captureDirectory $out -All:$AllCaptures -IsSmoke:$Smoke
-        if($captureCode -ne 0){throw "Capture pass incomplete: $captureCode"}
+            if($captureCode -ne 0){Write-Warning "Capture pass exit code $captureCode; partial results will be archived."}
+        }
     }
+    $archive=New-Lt2Archive $out $captureDirectory -All:$AllCaptures -IsSmoke:$Smoke -PerformanceExit $code -CaptureExit $captureCode
+    Send-Lt2Archive $archive.Path
+    if($captureCode -ne 0 -or !$archive.Complete){if($exitCode -eq 0){$exitCode=1};Write-Warning 'Incomplete comparison; ZIP contains available results.'}
+    Write-Host "Completed. ZIP: $($archive.Path)"
 } catch {
     if($exitCode -eq 0){$exitCode=1}
     Write-Host ('ERROR: '+$_.Exception.Message) -ForegroundColor Red
