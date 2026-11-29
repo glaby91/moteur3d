@@ -35,6 +35,7 @@ jobs:
           node v17/tools/lumatrace2_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node v17/tools/lumatrace2_overflow_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node v17/tools/lumatrace2_003_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Four Z Material preflight checks
@@ -197,6 +198,8 @@ jobs:
           $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
+          $cap = & $exe.FullName --photo-capabilities
+          if ($LASTEXITCODE -ne 0 -or ($cap -join " ") -notmatch "LT2\.003 PHOTO-006 protocol 1") { throw "Missing PHOTO-006 capability" }
           & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2-campaign-results" --smoke
           if ($LASTEXITCODE) { throw "LT2 campaign failed ($LASTEXITCODE)" }
       - name: Publish LT2 campaign diagnostics
@@ -216,6 +219,8 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/route30.ps1").Path, [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2_campaign.ps1").Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2_photo_six.ps1").Path, [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
           . (Resolve-Path "v17/tools/route30.ps1").Path
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
@@ -237,7 +242,7 @@ jobs:
           $bench = Get-ChildItem build-zreflect -Recurse -File -Filter cse_warp_v17_bench.ico | Select-Object -First 1
           if (!$bench) { throw "Missing benchmark icon" }
           Copy-Item $bench.FullName $dist
-          foreach ($name in @("route30.ps1","LANCER_PARCOURS_30S.bat","LANCER_LUMATRACE_01_AB.bat","LANCER_LUMATRACE_01_PISCINE.bat","lt2_campaign.ps1","LANCER_LUMATRACE_2_TEST.bat")) { Copy-Item "v17/tools/$name" $dist }
+          foreach ($name in @("route30.ps1","LANCER_PARCOURS_30S.bat","LANCER_LUMATRACE_01_AB.bat","LANCER_LUMATRACE_01_PISCINE.bat","lt2_campaign.ps1","lt2_photo_six.ps1","LANCER_LUMATRACE_2_TEST.bat")) { Copy-Item "v17/tools/$name" $dist }
           Copy-Item "v17/config/zreflect-scene-V17.629.json" $dist
           @'
           @echo off
