@@ -7,6 +7,8 @@
 #include <devpkey.h>
 #include <metrics_discovery_api.h>
 #include "analysis.hpp"
+#include "gpu_detection.hpp"
+#include "calibration_workload.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -34,18 +36,25 @@ uint32_t number(const wchar_t* x,uint32_t lo,uint32_t hi){
  wchar_t* e=nullptr;errno=0;auto n=std::wcstoul(x,&e,10);
  if(errno||!e||e==x||*e||n<lo||n>hi)throw std::runtime_error("invalid numeric option");return uint32_t(n);
 }
-struct Opt{fs::path out,stop;uint32_t parent=0,pid=0,period=100,window=2000,seconds=1800,adapter=UINT32_MAX,sets=12;bool list=false;std::string focus;};
+struct Opt{fs::path out,stop;uint32_t parent=0,pid=0,period=100,window=2000,seconds=1800,adapter=UINT32_MAX,sets=12,gpu=UINT32_MAX;bool list=false,detect=false,calibration=false,shaderCheck=false,workloadSmoke=false;std::string focus;};
 Opt parse(int argc,wchar_t**argv){Opt o;for(int i=1;i<argc;++i){std::wstring a=argv[i];
  if(a==L"--list"){o.list=true;continue;}
+ if(a==L"--detect"){o.detect=true;continue;}
+ if(a==L"--calibrate"){o.calibration=true;continue;}
+ if(a==L"--shader-check"){o.shaderCheck=true;continue;}
+ if(a==L"--workload-smoke"){o.workloadSmoke=true;continue;}
  if(i+1>=argc)throw std::runtime_error("missing option value");
  auto v=argv[++i];if(a==L"--out")o.out=v;else if(a==L"--stop-file")o.stop=v;
  else if(a==L"--parent")o.parent=number(v,1,UINT32_MAX);else if(a==L"--pid")o.pid=number(v,1,UINT32_MAX);
  else if(a==L"--period-ms")o.period=number(v,20,1000);else if(a==L"--window-ms")o.window=number(v,500,30000);
  else if(a==L"--seconds")o.seconds=number(v,1,14400);else if(a==L"--adapter")o.adapter=number(v,0,63);
  else if(a==L"--sets")o.sets=number(v,1,zgpu::maxSets);
- else if(a==L"--set"){std::wstring w=v;if(w.empty()||w.size()>128||std::any_of(w.begin(),w.end(),[](wchar_t c){return c<32||c>126;}))throw std::runtime_error("invalid metric set name");o.focus.assign(w.begin(),w.end());}
+ else if(a==L"--gpu")o.gpu=number(v,0,63);
+ else if(a==L"--set"){std::wstring w=v;if(w.empty()||w.size()>128||std::any_of(w.begin(),w.end(),[](wchar_t c){return c<32||c>126;}))throw std::runtime_error("invalid metric set name");for(wchar_t c:w)o.focus.push_back(static_cast<char>(c));}
  else throw std::runtime_error("unknown option");
- }if(o.out.empty()||o.window<o.period*4)throw std::runtime_error("--out required; group window must be >=4 periods");return o;}
+ }if(o.shaderCheck||o.workloadSmoke)return o;
+ if(o.out.empty()||o.window<o.period*4)throw std::runtime_error("--out required; group window must be >=4 periods");
+ if(o.calibration&&(o.pid||!o.focus.empty()||o.list||o.detect))throw std::runtime_error("Calibration is an independent whole-adapter workload");return o;}
 struct Handle{HANDLE h=nullptr;~Handle(){if(h)CloseHandle(h);}};
 HMODULE driver(){
  if(auto h=LoadLibraryExW(L"igdmd64.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32))return h;
@@ -72,14 +81,14 @@ struct Device{
  CloseLegacy closeLegacy=nullptr;
  uint32_t deviceId=0;std::string name;bool legacy=false;
  ~Device(){if(adapter&&modern)adapter->CloseMetricsDevice(modern);else if(dev&&closeLegacy)closeLegacy(dev);if(group)group->Close();if(dll)FreeLibrary(dll);}
- void open(uint32_t requested){
+ void open(uint32_t requested,const zgpu::GpuAdapter& selected){
   dll=driver();if(!dll)throw std::runtime_error("Intel igdmd64.dll unavailable in installed driver");
   auto fn=reinterpret_cast<OpenGroup>(GetProcAddress(dll,"OpenAdapterGroup"));
   if(fn&&fn(&group)==md::CC_OK&&group){
    auto p=group->GetParams();if(!p||p->Version.MajorNumber!=1||p->Version.MinorNumber<6||p->AdapterCount>64)throw std::runtime_error("unsupported adapter API");
    for(uint32_t i=0;i<p->AdapterCount;++i){auto a=group->GetAdapter(i);auto v=a?a->GetParams():nullptr;if(!v||v->VendorId!=0x8086)continue;
     std::cout<<"Intel adapter "<<i<<" "<<str(v->ShortName)<<" device 0x"<<std::hex<<v->DeviceId<<std::dec<<"\n";
-    if(!adapter&&(requested==UINT32_MAX||requested==i)){adapter=a;deviceId=v->DeviceId;name=str(v->ShortName);}
+    if(!adapter&&(requested==UINT32_MAX||requested==i)&&v->DeviceId==selected.deviceId&&v->SystemId.Type==md::ADAPTER_ID_TYPE_LUID&&v->SystemId.Luid.LowPart==selected.luid.LowPart&&v->SystemId.Luid.HighPart==selected.luid.HighPart){adapter=a;deviceId=v->DeviceId;name=str(v->ShortName);}
    }
    if(!adapter||adapter->OpenMetricsDevice(&modern)!=md::CC_OK||!modern)throw std::runtime_error("cannot open selected Intel adapter");
    dev=modern;
@@ -92,6 +101,7 @@ struct Device{
    auto p=raw->GetParams();
    if(!p||p->Version.MajorNumber!=1||p->Version.MinorNumber<1){closeLegacy(raw);throw std::runtime_error("MDAPI >=1.1 required");}
    dev=static_cast<md::IMetricsDevice_1_1*>(raw);legacy=true;name=str(p->DeviceName);
+   auto pci=dev->GetGlobalSymbolValueByName("PciDeviceId");if(!pci||pci->ValueType!=md::VALUE_TYPE_UINT32||pci->ValueUInt32!=selected.deviceId)throw std::runtime_error("Legacy MDAPI adapter cannot be matched");deviceId=selected.deviceId;
   }
   auto p=dev->GetParams();
   if(!p||p->Version.MajorNumber!=1||p->Version.MinorNumber<1||p->ConcurrentGroupsCount>256)throw std::runtime_error("unsupported MDAPI version");
@@ -136,7 +146,83 @@ void printValue(std::ostream& o,const md::TTypedValue_1_0& v){switch(v.ValueType
  case md::VALUE_TYPE_UINT32:o<<v.ValueUInt32;break;case md::VALUE_TYPE_UINT64:o<<v.ValueUInt64;break;
  case md::VALUE_TYPE_FLOAT:if(std::isfinite(v.ValueFloat))o<<v.ValueFloat;break;case md::VALUE_TYPE_BOOL:o<<(v.ValueBool?1:0);break;default:break;}}
 struct Stream{md::IConcurrentGroup_1_0* g=nullptr;md::TCompletionCode close(){if(!g)return md::CC_OK;auto p=g;g=nullptr;return p->CloseIoStream();}~Stream(){close();}};
+int runCalibration(const Opt& o,const zgpu::GpuAdapter& gpu,std::vector<Set>& sets,std::ostream& meta,std::ostream& events,Clock::time_point runBegin){
+ std::ofstream phases(o.out/"calibration_phases.csv"),metrics(o.out/"calibration_metrics.csv");
+ if(!phases||!metrics)throw std::runtime_error("calibration output unavailable");
+ phases<<"phase,set,status,completed_batches,valid_intervals,rejected_intervals,covered_ms,measurement_ms,coverage,period_ns\n";
+ metrics<<"phase,set,metric,unit,slice,subslice,module,count,weighted_mean,max,per_second_if_count,covered_ms,coverage,signal\n";
+ phases<<std::setprecision(10);metrics<<std::setprecision(12);
+ meta<<"measurement_scope,whole_adapter_synthetic_calibration\n";meta.flush();
+ Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
+ const auto cpuStart=ownCpu100ns();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-runBegin).count();};
+ auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(zgpu::calibrationDeadlineSeconds)*1000;};
+ zgpu::CalibrationWorkload load(gpu);
+ unsigned passed=0,attempted=0;uint64_t totalReports=0;
+ for(const auto& phase:zgpu::calibrationPlan){
+  if(stop()){phases<<phase.name<<','<<phase.set<<",deadline_or_stop,0,0,0,0,0,0,0\n";continue;}
+  auto it=std::find_if(sets.begin(),sets.end(),[&](const Set&s){return s.name==phase.set;});
+  if(it==sets.end()){phases<<phase.name<<','<<phase.set<<",set_unavailable,0,0,0,0,0,0,0\n";continue;}
+  auto& s=*it;++attempted;
+  size_t timeIndex=s.metrics.size(),clockIndex=s.metrics.size();
+  for(size_t j=0;j<s.metrics.size();++j){if(s.metrics[j].name=="GpuTime"&&s.metrics[j].unit=="ns")timeIndex=j;if(s.metrics[j].name=="GpuCoreClocks"&&s.metrics[j].unit=="cycles")clockIndex=j;}
+  if(timeIndex==s.metrics.size()||clockIndex==s.metrics.size()){phases<<phase.name<<','<<phase.set<<",timebase_unavailable,0,0,0,0,0,0,0\n";continue;}
+  std::cout<<"Calibration: "<<phase.name<<" / "<<phase.set<<std::endl;
+  load.start(phase.load);
+  std::this_thread::sleep_for(std::chrono::milliseconds(zgpu::calibrationWarmupMs));
+  uint32_t period=20000000u,buffer=2u*1024u*1024u;
+  auto rc=s.group->OpenIoStream(s.set,0,&period,&buffer);
+  if(rc!=md::CC_OK){load.finish();phases<<phase.name<<','<<phase.set<<",open_failed,0,0,0,0,0,0,"<<period<<'\n';events<<ms()<<','<<attempted<<",calibration_open_failed,"<<int(rc)<<','<<phase.name<<'\n';continue;}
+  Stream stream{s.group};
+  if(period<10000u||period>500000000u){auto closed=stream.close();load.finish();phases<<phase.name<<','<<phase.set<<",period_unavailable,0,0,0,0,0,0,"<<period<<'\n';if(closed!=md::CC_OK)throw std::runtime_error("Calibration close failed");continue;}
+  const uint32_t cols=uint32_t(s.metrics.size())+s.info;
+  std::vector<uint8_t> raw(size_t(zgpu::maxReports)*s.stride);
+  std::vector<md::TTypedValue_1_0> vals(size_t(zgpu::maxReports)*cols);
+  std::vector<zgpu::CalibrationStat> stat(s.metrics.size());
+  std::vector<bool> percentUnits;for(const auto&m:s.metrics)percentUnits.push_back(zgpu::percent(m.unit));
+  const auto begin=Clock::now(),end=begin+std::chrono::milliseconds(zgpu::calibrationWindowMs);
+  bool first=true,ioError=false;uint64_t good=0,bad=0;double covered=0;
+  while(!stop()&&!load.failed()&&Clock::now()<end){
+   uint32_t n=zgpu::maxReports;
+   rc=s.group->ReadIoStream(&n,reinterpret_cast<char*>(raw.data()),0);
+   if((rc!=md::CC_OK&&rc!=md::CC_READ_PENDING&&rc!=md::CC_TRY_AGAIN)||n>zgpu::maxReports){ioError=true;break;}
+   if(!n){std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;}
+   uint32_t count=0;rc=s.set->CalculateMetrics(raw.data(),n*s.stride,vals.data(),uint32_t(vals.size()*sizeof(vals[0])),&count,false);
+   if(rc!=md::CC_OK||count>n){ioError=true;break;}
+   for(uint32_t row=0;row<count;++row){
+    if(first){first=false;continue;}
+    const auto* v=vals.data()+size_t(row)*cols;const auto ns=value(v[timeIndex]),cycles=value(v[clockIndex]);
+    if(!zgpu::validInterval(ns,cycles)||ns>double(period)*2.1){++bad;continue;}
+    ++good;covered+=ns;
+    for(size_t j=0;j<stat.size();++j)stat[j].add(value(v[j]),ns,cycles,percentUnits[j]);
+   }
+   if(n<zgpu::maxReports)std::this_thread::sleep_for(std::chrono::milliseconds(8));
+  }
+  const double wall=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+  const auto closed=stream.close();load.finish();
+  if(closed!=md::CC_OK)throw std::runtime_error("Calibration stream close failed");
+  const auto batches=load.count();const double coverage=wall>0?covered/(wall*1e6):0;
+  const bool enough=wall>=2000&&coverage>=.65&&coverage<=1.15&&good>=10;
+  const bool ok=enough&&!ioError&&!load.failed()&&(phase.load==zgpu::Load::Idle||batches>0);
+  const char* status=ok?"ok":load.failed()?"workload_failed":ioError?"io_error":"insufficient_coverage_or_work";
+  if(ok)++passed;totalReports+=good;
+  phases<<phase.name<<','<<phase.set<<','<<status<<','<<batches<<','<<good<<','<<bad<<','<<covered/1e6<<','<<wall<<','<<coverage<<','<<period<<'\n';
+  for(size_t j=0;j<stat.size();++j){
+   auto& m=s.metrics[j];auto& a=stat[j];if(!a.count)continue;
+   metrics<<phase.name<<','<<phase.set<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<','<<a.count<<',';
+   if(std::isfinite(a.mean()))metrics<<a.mean();metrics<<','<<a.peak<<',';
+   const bool countUnit=m.unit=="bytes"||m.unit=="messages"||m.unit=="pixels"||m.unit=="threads"||m.unit=="texels"||m.unit=="cycles";
+   if(countUnit&&std::isfinite(a.rate()))metrics<<a.rate();
+   metrics<<','<<double(a.duration)/1e6<<','<<coverage<<','<<zgpu::csv(zgpu::signal(m.name))<<'\n';
+  }
+  phases.flush();metrics.flush();events.flush();
+  if(!phases||!metrics)throw std::runtime_error("Calibration disk write failed");
+  if(load.failed())break;
+ }
+ meta<<"calibration_phases_passed,"<<passed<<"\ncalibration_phases_planned,"<<zgpu::calibrationPlan.size()<<"\ncalibration_valid_intervals,"<<totalReports<<"\ncollector_elapsed_ms,"<<ms()<<"\ncollector_cpu_ms,"<<(ownCpu100ns()-cpuStart)/10000.0<<"\n";
+ meta.flush();return passed==zgpu::calibrationPlan.size()?0:4;
+}
 int run(const Opt& o){
+ const auto runBegin=Clock::now();
  fs::create_directories(o.out);if(fs::exists(o.out/"session.csv"))throw std::runtime_error("output session already exists");
  std::ofstream meta(o.out/"session.csv"),inventory(o.out/"inventory.csv"),samples(o.out/"samples.csv"),windows(o.out/"windows.csv"),events(o.out/"events.csv");
  if(!meta||!inventory||!samples||!windows||!events)throw std::runtime_error("cannot open output files");
@@ -144,12 +230,19 @@ int run(const Opt& o){
  samples<<"host_read_ms,window_id,group,set,report_id,metric,value,unit,slice,subslice,module\n";
  windows<<"host_end_ms,window_id,group,set,metric,unit,slice,subslice,module,count,mean,max,observed_mean_level,signal\n";
  events<<"host_ms,window_id,event,code,detail\n";samples<<std::setprecision(9);windows<<std::setprecision(12);
- Device d;d.open(o.adapter);auto p=d.dev->GetParams();
+ auto gpus=zgpu::detectGpus();zgpu::writeGpuInventory(o.out,gpus);
+ if(o.detect)return gpus.empty()?3:0;
+ const auto& gpu=zgpu::chooseGpu(gpus,o.gpu);
+ meta<<"dxgi_index,"<<gpu.index<<"\nvendor,"<<zgpu::vendorName(gpu.vendor())<<"\nprovider,"<<zgpu::providerName(gpu.vendor())<<"\nmodel,"<<zgpu::csv(zgpu::utf8(gpu.name))<<"\n";
+ meta.flush();
+ if(!zgpu::providerAvailable(gpu.vendor())){meta<<"end_reason,provider_not_implemented\n";std::cerr<<"GPU detected; hardware counter provider not implemented for "<<zgpu::vendorName(gpu.vendor())<<"\n";return 6;}
+ Device d;d.open(o.adapter,gpu);auto p=d.dev->GetParams();
  meta<<"adapter,"<<zgpu::csv(d.name)<<"\ndevice_id,"<<d.deviceId<<"\nlegacy_default_adapter,"<<d.legacy<<"\napi,"<<p->Version.MajorNumber<<'.'<<p->Version.MinorNumber<<'.'<<p->Version.BuildNumber<<"\n";
  for(const char* key:{"EuCoresTotalCount","EuSlicesTotalCount","EuSubslicesTotalCount","SamplersTotalCount","PciDeviceId"}){if(auto v=d.dev->GetGlobalSymbolValueByName(key)){meta<<key<<',';printValue(meta,*v);meta<<'\n';}}
  meta.flush();auto sets=enumerate(d,inventory);inventory.flush();
  std::cout<<"MDAPI stream sets: "<<sets.size()<<"\n";
  if(o.list)return sets.empty()?3:0;
+ if(o.calibration){if(d.legacy&&std::count_if(gpus.begin(),gpus.end(),[&](const zgpu::GpuAdapter& x){return x.vendorId==gpu.vendorId&&x.deviceId==gpu.deviceId;})!=1)throw std::runtime_error("Ambiguous legacy GPU");return runCalibration(o,gpu,sets,meta,events,runBegin);}
  if(!o.focus.empty())sets.erase(std::remove_if(sets.begin(),sets.end(),[&](const Set&s){return s.name!=o.focus&&s.groupName+"/"+s.name!=o.focus;}),sets.end());
  // Greedy coverage: prioritize new physical-module metrics, avoid cycling
  // dozens of near-identical sets; inventory still records every exposed set.
@@ -240,4 +333,9 @@ int run(const Opt& o){
  meta<<"decoded_reports,"<<decoded<<"\nusable_windows,"<<usable<<"\nend_reason,"<<(limit?"size_limit":stop()?"stop_or_timeout":"all_streams_unavailable")<<"\n";
  meta.flush();return decoded?0:4;
 }
-int wmain(int argc,wchar_t** argv){SetConsoleCtrlHandler(ctrl,TRUE);try{return run(parse(argc,argv));}catch(const std::exception& e){std::cerr<<"Z GPU Analyzer: "<<e.what()<<'\n';return 2;}}
+int wmain(int argc,wchar_t** argv){SetConsoleCtrlHandler(ctrl,TRUE);try{
+ auto o=parse(argc,argv);
+ if(o.shaderCheck){zgpu::checkWorkloadShaders();std::cout<<"8 HLSL entry points compiled\n";return 0;}
+ if(o.workloadSmoke){zgpu::CalibrationWorkload w(zgpu::GpuAdapter{},true);for(auto mode:{zgpu::Load::ComputeAlu,zgpu::Load::PixelAlu,zgpu::Load::TextureHot,zgpu::Load::TextureCold,zgpu::Load::MemoryRead,zgpu::Load::MemoryWrite,zgpu::Load::Raster}){w.start(mode);auto deadline=Clock::now()+std::chrono::seconds(3);while(!w.count()&&!w.failed()&&Clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));w.finish();if(!w.count()||w.failed())throw std::runtime_error("Software workload smoke failed");}std::cout<<"7 D3D11 software workloads completed (not hardware metrics)\n";return 0;}
+ return run(o);
+ }catch(const std::exception& e){std::cerr<<"Z GPU Analyzer: "<<e.what()<<'\n';return 2;}}

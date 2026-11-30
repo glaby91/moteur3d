@@ -1,10 +1,14 @@
 #include "analysis.hpp"
+#include "calibration_plan.hpp"
+#include "gpu_detection.hpp"
 #include <iostream>
 #include <random>
 #include <stdexcept>
 using namespace zgpu;
 void check(bool x){if(!x)throw std::runtime_error("failed");}
 int main(){
+ check(vendorFor(0x8086)==Vendor::Intel);check(vendorFor(0x10de)==Vendor::Nvidia);check(vendorFor(0x1002)==Vendor::Amd);check(vendorFor(0x1234)==Vendor::Other);check(!providerAvailable(Vendor::Nvidia)&&!providerAvailable(Vendor::Amd));
+ check(calibrationPlan.size()==13);check(validInterval(1000000,1000000));check(!validInterval(0,1));check(!validInterval(1,10000000));CalibrationStat q;q.add(20,1000,1000,true);q.add(80,3000,3000,true);q.add(200,1000,1000,true);check(q.count==2&&q.mean()==65&&q.peak==80);
  check(subslice("SamplerBusySubslice0")==0);check(location("Sampler02OutputReady","").ss==2);check(location("Sampler01InputAvailable","Slice0 Subslice1 Input Available").slice==0);check(location("PSThread00ReadyForDispatch","").ss==0);check(location("NonPSThread02ReadyForDispatch","").ss==2);check(location("ThreadHeader01ReadyPort0","").ss==1);check(location("Pass02","").ss==-1);check(location("Sampler12InputAvailable","").slice==1);check(location("Sampler12InputAvailable","").ss==2);check(location("Sampler02OutputReady","Slice1 Subslice0").slice==1);check(location("Sampler02OutputReady","Slice1 Subslice0").ss==0);check(subslice("EuActive")==-1);check(subslice("SubsliceCount")==-1);check(subslice("Subslice999999999")==-1);check(indexed("subslice2","slice")==-1);
  check(module("SamplerBusy")=="sampler");check(std::string(signal("Sampler00InputAvailable"))=="availability (high=available)");check(std::string(signal("PSThread01ReadyForDispatch"))=="readiness (not stall)");check(std::string(signal("EuStall"))=="stall (observed)");check(module("ThreadDispatcher")=="dispatcher");check(module("L3Read")=="cache");
  check(std::string(level(99,"%"))=="high");check(std::string(level(999,"events"))=="n/a");check(std::string(level(101,"%"))=="n/a");

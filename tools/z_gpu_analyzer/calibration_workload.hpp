@@ -1,5 +1,6 @@
 #pragma once
 #include "calibration_plan.hpp"
+#include "gpu_detection.hpp"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
@@ -93,7 +94,7 @@ class CalibrationWorkload {
  ComPtr<ID3D11Query> fence;
  std::atomic<bool> stopFlag{false},failedFlag{false};
  std::atomic<uint64_t> batches{0};
- std::thread worker;uint32_t seed=1;
+ std::thread worker;uint32_t seed=1;bool smoke=false;
  static constexpr uint32_t elements=2097152u;
  void cs(ComPtr<ID3D11ComputeShader>& shader,const char* name){
   auto b=compileWorkload(name,"cs_5_0");checkHR(dev->CreateComputeShader(b->GetBufferPointer(),b->GetBufferSize(),nullptr,&shader),name);
@@ -133,15 +134,15 @@ class CalibrationWorkload {
   if(mode==Load::ComputeAlu||mode==Load::MemoryRead||mode==Load::MemoryWrite){
    ctx->CSSetConstantBuffers(0,1,&cb);ctx->CSSetUnorderedAccessViews(0,1,&u,nullptr);ctx->CSSetShaderResources(0,1,&srv);
    ctx->CSSetShader(mode==Load::ComputeAlu?aluCS.Get():mode==Load::MemoryRead?readCS.Get():writeCS.Get(),nullptr,0);
-   ctx->Dispatch(mode==Load::MemoryWrite?8192:mode==Load::MemoryRead?1024:256,1,1);
+   ctx->Dispatch(smoke?1u:mode==Load::MemoryWrite?8192u:mode==Load::MemoryRead?1024u:256u,1,1);
   }else{
    auto rt=target.Get();ctx->OMSetRenderTargets(1,&rt,nullptr);ctx->OMSetDepthStencilState(depthState.Get(),0);ctx->RSSetState(rasterState.Get());
-   D3D11_VIEWPORT vp{0,0,1024,1024,0,1};ctx->RSSetViewports(1,&vp);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+   const float dim=smoke?64.f:1024.f;D3D11_VIEWPORT vp{0,0,dim,dim,0,1};ctx->RSSetViewports(1,&vp);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
    ctx->VSSetShader(mode==Load::Raster?rasterVS.Get():fullVS.Get(),nullptr,0);
    ctx->PSSetConstantBuffers(0,1,&cb);auto tv=textureView.Get();auto sm=sampler.Get();ctx->PSSetShaderResources(1,1,&tv);ctx->PSSetSamplers(0,1,&sm);
    ctx->PSSetShader(mode==Load::PixelAlu?aluPS.Get():mode==Load::Raster?rasterPS.Get():texturePS.Get(),nullptr,0);
    // One small dispatch/draw outstanding at a time: no runaway command queue.
-   ctx->Draw(mode==Load::Raster?65536u*3u:3u,0);
+   ctx->Draw(mode==Load::Raster?(smoke?256u:65536u)*3u:3u,0);
   }
   ctx->End(fence.Get());ctx->Flush();
   auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(750);
@@ -151,16 +152,16 @@ class CalibrationWorkload {
   }
  }
 public:
- explicit CalibrationWorkload(uint32_t pci,bool software=false){
+ explicit CalibrationWorkload(const GpuAdapter& selected,bool software=false):smoke(software){
   ComPtr<IDXGIAdapter> adapter;
   if(!software){
    ComPtr<IDXGIFactory1> factory;checkHR(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"DXGI factory");
    unsigned matches=0;
    for(UINT i=0;;++i){ComPtr<IDXGIAdapter1>a;auto hr=factory->EnumAdapters1(i,&a);if(hr==DXGI_ERROR_NOT_FOUND)break;checkHR(hr,"enumerate adapter");
     DXGI_ADAPTER_DESC1 d{};checkHR(a->GetDesc1(&d),"adapter description");
-    if(d.VendorId==0x8086&&d.DeviceId==pci&&!(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)){checkHR(a.As(&adapter),"adapter cast");++matches;}
+    if(d.VendorId==selected.vendorId&&d.DeviceId==selected.deviceId&&sameLuid(d.AdapterLuid,selected.luid)&&!(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)){checkHR(a.As(&adapter),"adapter cast");++matches;}
    }
-   if(matches!=1)throw std::runtime_error("Calibration requires one unambiguous DXGI Intel adapter matching MDAPI PCI device");
+   if(matches!=1)throw std::runtime_error("Calibration requires the selected DXGI hardware adapter");
   }
   D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0,actual{};
   checkHR(D3D11CreateDevice(adapter.Get(),software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,&level,1,D3D11_SDK_VERSION,&dev,&actual,&ctx),"D3D11 device");
