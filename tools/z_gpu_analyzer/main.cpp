@@ -108,7 +108,7 @@ struct Device{
  }
 };
 struct Metric{std::string name,unit,desc,module;int slice=-1,ss=-1;unsigned hw=0;};
-struct Set{md::IConcurrentGroup_1_1* group=nullptr;md::IMetricSet_1_1* set=nullptr;std::string groupName,name;std::vector<Metric> metrics;uint32_t stride=0,info=0;};
+struct Set{md::IConcurrentGroup_1_1* group=nullptr;md::IMetricSet_1_1* set=nullptr;std::string groupName,name;std::vector<Metric> metrics;uint32_t stride=0,info=0;bool kblTimeLayout=false;};
 std::vector<Set> enumerate(Device& d,std::ostream& out){
  std::vector<Set> sets;uint32_t inventoryEntries=0,inventorySets=0;out<<"group,set,metric,unit,hw_unit,slice,subslice,module,description,stream_eligible\n";
  auto p=d.dev->GetParams();for(uint32_t g=0;g<p->ConcurrentGroupsCount;++g){
@@ -123,6 +123,9 @@ std::vector<Set> enumerate(Device& d,std::ostream& out){
    if(sp->MetricsCount>zgpu::maxMetrics||sp->MetricsCount>65536u-inventoryEntries)continue;
    inventoryEntries+=sp->MetricsCount;
    Set v;v.group=group;v.set=s;v.groupName=str(gp->SymbolName);v.name=str(sp->SymbolName);v.stride=sp->RawReportSize;v.info=sp->InformationCount;
+   // Intel KBL OA format: QueryBeginTime is raw timestamp dword at offset 4.
+   // Restrict raw-clock diagnostics to verified Kaby Lake GT2 device and 256-byte reports.
+   if(d.deviceId==0x5916&&v.stride==256){for(uint32_t k=0;k<v.info;++k){auto in=s->GetInformation(k);auto ip=in?in->GetParams():nullptr;if(ip&&str(ip->SymbolName)=="QueryBeginTime"&&ip->InfoType==md::INFORMATION_TYPE_TIMESTAMP&&str(ip->InfoUnits)=="ns")v.kblTimeLayout=true;}}
    for(uint32_t j=0;j<sp->MetricsCount;++j){auto m=s->GetMetric(j);auto mp=m?m->GetParams():nullptr;Metric x;
     if(mp){x.name=str(mp->SymbolName);x.unit=str(mp->MetricResultUnits);x.desc=str(mp->LongName);x.hw=unsigned(mp->HwUnitType);
      // A generic HW_UNIT_SUBSLICE alone is NOT an individual physical index.
@@ -146,17 +149,18 @@ void printValue(std::ostream& o,const md::TTypedValue_1_0& v){switch(v.ValueType
  case md::VALUE_TYPE_UINT32:o<<v.ValueUInt32;break;case md::VALUE_TYPE_UINT64:o<<v.ValueUInt64;break;
  case md::VALUE_TYPE_FLOAT:if(std::isfinite(v.ValueFloat))o<<v.ValueFloat;break;case md::VALUE_TYPE_BOOL:o<<(v.ValueBool?1:0);break;default:break;}}
 struct Stream{md::IConcurrentGroup_1_0* g=nullptr;md::TCompletionCode close(){if(!g)return md::CC_OK;auto p=g;g=nullptr;return p->CloseIoStream();}~Stream(){close();}};
-int runCalibration(const Opt& o,const zgpu::GpuAdapter& gpu,std::vector<Set>& sets,std::ostream& meta,std::ostream& events,Clock::time_point runBegin){
+int runCalibration(const Opt& o,const zgpu::GpuAdapter& gpu,std::vector<Set>& sets,std::ostream& meta,std::ostream& events,Clock::time_point runBegin,double timestampHz){
  std::ofstream phases(o.out/"calibration_phases.csv"),metrics(o.out/"calibration_metrics.csv");
  if(!phases||!metrics)throw std::runtime_error("calibration output unavailable");
- phases<<"phase,set,status,completed_batches,valid_intervals,rejected_intervals,covered_ms,measurement_ms,coverage,period_ns\n";
- metrics<<"phase,set,metric,unit,slice,subslice,module,count,weighted_mean,max,per_second_if_count,covered_ms,coverage,signal\n";
+ phases<<"phase,set,status,completed_batches,valid_intervals,rejected_intervals,covered_ms,measurement_ms,coverage,period_ns,completed_commands,d3d_gpu_ms_including_warmup_and_drain,raw_reports,raw_clock_coverage,raw_clock_large_gaps,first_half_coverage,second_half_coverage\n";
+ metrics<<"phase,set,metric,unit,slice,subslice,module,count,weighted_mean,max,per_second_if_count,covered_ms,coverage,signal,first_half_mean,second_half_mean,first_half_count,second_half_count\n";
  phases<<std::setprecision(10);metrics<<std::setprecision(12);
  meta<<"measurement_scope,whole_adapter_synthetic_calibration\n";meta.flush();
  Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
  const auto cpuStart=ownCpu100ns();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-runBegin).count();};
  auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(zgpu::calibrationDeadlineSeconds)*1000;};
  zgpu::CalibrationWorkload load(gpu);
+ meta<<"calibration_schema,3\nfine_timer_active,"<<load.fineTimer()<<"\ngpu_timestamp_hz,"<<timestampHz<<"\n";meta.flush();
  unsigned passed=0,attempted=0;uint64_t totalReports=0;
  for(const auto& phase:zgpu::calibrationPlan){
   if(stop()){phases<<phase.name<<','<<phase.set<<",deadline_or_stop,0,0,0,0,0,0,0\n";continue;}
@@ -177,23 +181,27 @@ int runCalibration(const Opt& o,const zgpu::GpuAdapter& gpu,std::vector<Set>& se
   const uint32_t cols=uint32_t(s.metrics.size())+s.info;
   std::vector<uint8_t> raw(size_t(zgpu::maxReports)*s.stride);
   std::vector<md::TTypedValue_1_0> vals(size_t(zgpu::maxReports)*cols);
-  std::vector<zgpu::CalibrationStat> stat(s.metrics.size());
+  std::vector<zgpu::CalibrationStat> stat(s.metrics.size()),halfA(s.metrics.size()),halfB(s.metrics.size());
   std::vector<bool> percentUnits;for(const auto&m:s.metrics)percentUnits.push_back(zgpu::percent(m.unit));
   const auto begin=Clock::now(),end=begin+std::chrono::milliseconds(zgpu::calibrationWindowMs);
-  bool first=true,ioError=false;uint64_t good=0,bad=0;double covered=0;
+  bool first=true,ioError=false;uint64_t good=0,bad=0;double covered=0,coveredA=0,coveredB=0;
+  zgpu::RawClockCoverage rawClock;const bool rawSupported=s.kblTimeLayout&&timestampHz>=1000000&&timestampHz<=100000000;
+  const uint64_t maxRawGap=rawSupported?uint64_t(timestampHz*.1):0;
   while(!stop()&&!load.failed()&&Clock::now()<end){
    uint32_t n=zgpu::maxReports;
    rc=s.group->ReadIoStream(&n,reinterpret_cast<char*>(raw.data()),0);
    if((rc!=md::CC_OK&&rc!=md::CC_READ_PENDING&&rc!=md::CC_TRY_AGAIN)||n>zgpu::maxReports){ioError=true;break;}
    if(!n){std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;}
+   if(rawSupported){for(uint32_t row=0;row<n;++row){uint32_t stamp=0;std::memcpy(&stamp,raw.data()+size_t(row)*s.stride+4,sizeof(stamp));rawClock.add(stamp,maxRawGap);}}
+   const bool firstHalf=Clock::now()<begin+std::chrono::milliseconds(zgpu::calibrationWindowMs/2);
    uint32_t count=0;rc=s.set->CalculateMetrics(raw.data(),n*s.stride,vals.data(),uint32_t(vals.size()*sizeof(vals[0])),&count,false);
    if(rc!=md::CC_OK||count>n){ioError=true;break;}
    for(uint32_t row=0;row<count;++row){
     if(first){first=false;continue;}
     const auto* v=vals.data()+size_t(row)*cols;const auto ns=value(v[timeIndex]),cycles=value(v[clockIndex]);
     if(!zgpu::validInterval(ns,cycles)||ns>double(period)*2.1){++bad;continue;}
-    ++good;covered+=ns;
-    for(size_t j=0;j<stat.size();++j)stat[j].add(value(v[j]),ns,cycles,percentUnits[j]);
+    ++good;covered+=ns;if(firstHalf)coveredA+=ns;else coveredB+=ns;
+    for(size_t j=0;j<stat.size();++j){const auto x=value(v[j]);stat[j].add(x,ns,cycles,percentUnits[j]);(firstHalf?halfA[j]:halfB[j]).add(x,ns,cycles,percentUnits[j]);}
    }
    if(n<zgpu::maxReports)std::this_thread::sleep_for(std::chrono::milliseconds(8));
   }
@@ -201,18 +209,25 @@ int runCalibration(const Opt& o,const zgpu::GpuAdapter& gpu,std::vector<Set>& se
   const auto closed=stream.close();load.finish();
   if(closed!=md::CC_OK)throw std::runtime_error("Calibration stream close failed");
   const auto batches=load.count();const double coverage=wall>0?covered/(wall*1e6):0;
-  const bool enough=wall>=2000&&coverage>=.65&&coverage<=1.15&&good>=10;
+  const double halfWall=zgpu::calibrationWindowMs*.5;
+  const double aCoverage=coveredA/(halfWall*1e6),bCoverage=coveredB/(halfWall*1e6);
+  const bool enough=wall>=2000&&zgpu::coverageOk(coverage)&&good>=10;
+  const bool rawContinuous=rawSupported&&zgpu::coverageOk(rawClock.ns(timestampHz)/(wall*1e6))&&!rawClock.largeGaps;
+  // Never substitute raw-clock continuity or D3D timing for missing decoded metric intervals.
   const bool ok=enough&&!ioError&&!load.failed()&&(phase.load==zgpu::Load::Idle||batches>0);
-  const char* status=ok?"ok":load.failed()?"workload_failed":ioError?"io_error":"insufficient_coverage_or_work";
+  const char* status=ok?"ok":load.failed()?"workload_failed":ioError?"io_error":rawContinuous?"raw_stream_present_decoded_coverage_low":"insufficient_coverage_or_work";
   if(ok)++passed;totalReports+=good;
-  phases<<phase.name<<','<<phase.set<<','<<status<<','<<batches<<','<<good<<','<<bad<<','<<covered/1e6<<','<<wall<<','<<coverage<<','<<period<<'\n';
+  phases<<phase.name<<','<<phase.set<<','<<status<<','<<batches<<','<<good<<','<<bad<<','<<covered/1e6<<','<<wall<<','<<coverage<<','<<period<<','<<load.commandCount()<<',';
+  if(load.measuredGpuMs()>=0)phases<<load.measuredGpuMs();phases<<','<<rawClock.reports<<',';
+  if(rawSupported)phases<<rawClock.ns(timestampHz)/(wall*1e6);phases<<','<<rawClock.largeGaps<<','<<aCoverage<<','<<bCoverage<<'\n';
   for(size_t j=0;j<stat.size();++j){
    auto& m=s.metrics[j];auto& a=stat[j];if(!a.count)continue;
    metrics<<phase.name<<','<<phase.set<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<','<<a.count<<',';
    if(std::isfinite(a.mean()))metrics<<a.mean();metrics<<','<<a.peak<<',';
    const bool countUnit=m.unit=="bytes"||m.unit=="messages"||m.unit=="pixels"||m.unit=="threads"||m.unit=="texels"||m.unit=="cycles";
    if(countUnit&&std::isfinite(a.rate()))metrics<<a.rate();
-   metrics<<','<<double(a.duration)/1e6<<','<<coverage<<','<<zgpu::csv(zgpu::signal(m.name))<<'\n';
+   metrics<<','<<double(a.duration)/1e6<<','<<coverage<<','<<zgpu::csv(zgpu::signal(m.name))<<',';
+   if(halfA[j].count)metrics<<halfA[j].mean();metrics<<',';if(halfB[j].count)metrics<<halfB[j].mean();metrics<<','<<halfA[j].count<<','<<halfB[j].count<<'\n';
   }
   phases.flush();metrics.flush();events.flush();
   if(!phases||!metrics)throw std::runtime_error("Calibration disk write failed");
@@ -242,7 +257,7 @@ int run(const Opt& o){
  meta.flush();auto sets=enumerate(d,inventory);inventory.flush();
  std::cout<<"MDAPI stream sets: "<<sets.size()<<"\n";
  if(o.list)return sets.empty()?3:0;
- if(o.calibration){if(d.legacy&&std::count_if(gpus.begin(),gpus.end(),[&](const zgpu::GpuAdapter& x){return x.vendorId==gpu.vendorId&&x.deviceId==gpu.deviceId;})!=1)throw std::runtime_error("Ambiguous legacy GPU");return runCalibration(o,gpu,sets,meta,events,runBegin);}
+ if(o.calibration){if(d.legacy&&std::count_if(gpus.begin(),gpus.end(),[&](const zgpu::GpuAdapter& x){return x.vendorId==gpu.vendorId&&x.deviceId==gpu.deviceId;})!=1)throw std::runtime_error("Ambiguous legacy GPU");double hz=0;if(auto t=d.dev->GetGlobalSymbolValueByName("GpuTimestampFrequency"))hz=value(*t);return runCalibration(o,gpu,sets,meta,events,runBegin,hz);}
  if(!o.focus.empty())sets.erase(std::remove_if(sets.begin(),sets.end(),[&](const Set&s){return s.name!=o.focus&&s.groupName+"/"+s.name!=o.focus;}),sets.end());
  // Greedy coverage: prioritize new physical-module metrics, avoid cycling
  // dozens of near-identical sets; inventory still records every exposed set.

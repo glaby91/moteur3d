@@ -22,6 +22,14 @@ inline constexpr std::array<Phase,13> calibrationPlan{{
  {"raster_pipeline","RenderPipeProfile",Load::Raster}
 }};
 inline constexpr uint32_t calibrationWindowMs=2500,calibrationWarmupMs=180,calibrationDeadlineSeconds=47;
+// Bound work between fences. Pixel ALU was the longest operation in 002.
+constexpr unsigned commandsPerBatch(Load load,bool smoke){return smoke?1u:load==Load::Idle?0u:load==Load::PixelAlu?2u:4u;}
+struct RawClockCoverage {
+ uint32_t previous=0;bool seen=false;uint64_t ticks=0,largeGaps=0,reports=0;
+ void add(uint32_t timestamp,uint64_t maxGap){++reports;if(seen){const uint32_t delta=timestamp-previous;if(delta<=maxGap)ticks+=delta;else ++largeGaps;}previous=timestamp;seen=true;}
+ double ns(double hz)const{return hz>0?double(ticks)*1e9/hz:0;}
+};
+inline bool coverageOk(double fraction){return std::isfinite(fraction)&&fraction>=.65&&fraction<=1.15;}
 static_assert(calibrationPlan.size()*(calibrationWindowMs+calibrationWarmupMs)<calibrationDeadlineSeconds*1000u);
 inline bool validInterval(double ns,double clocks){
  return std::isfinite(ns)&&std::isfinite(clocks)&&ns>0&&ns<=1000000000.0&&clocks>=0&&clocks<=4000000000.0&&clocks<=4*ns+10000;
