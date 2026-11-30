@@ -14,7 +14,16 @@ constexpr const char* providerName(Vendor v){
 constexpr bool providerAvailable(Vendor v){return v==Vendor::Intel;}
 }
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
+#if defined(min) || defined(max)
+#error Windows min/max macros must not leak into GPU detection consumers
+#endif
 #include <dxgi.h>
 #include <wrl/client.h>
 #include <vector>
