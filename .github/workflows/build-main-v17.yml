@@ -1,10 +1,10 @@
-name: CSE WARP V17 — LumaTrace 2 Windows x64
-run-name: CSE WARP V17.032 LT2.006 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+name: CSE WARP V17 — Z Scene Compiler 001 Windows x64
+run-name: CSE WARP V17.034 LT2.009 ZSCENE001 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
-  # Authorized LT2.006 retry: restore PHOTO-006 script and run syntax checks before compilation.
+  # Authorized LT2.009 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: ['experiment/v17-lumatrace2-006']
+    branches: ['experiment/v17-lumatrace2-009']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
 permissions:
@@ -44,6 +44,16 @@ jobs:
           node v17/tools/lumatrace2_005_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node v17/tools/lumatrace2_006_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_007_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_008_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_009_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_009_incident_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m py_compile tools/z_scene_compiler/z_scene_compiler.py tools/z_scene_compiler/z_scene_benchmark.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Validate PowerShell benchmark syntax and dispatch
         shell: pwsh
@@ -220,15 +230,23 @@ jobs:
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
           $cap = & $exe.FullName --photo-capabilities
-          if ($LASTEXITCODE -ne 0 -or ($cap -join " ") -notmatch "LT2\.006 PHOTO-006 protocol 1") { throw "Missing PHOTO-006 capability" }
+          if ($LASTEXITCODE -ne 0 -or ($cap -join " ") -notmatch "LT2\.009 PHOTO-006 protocol 1") { throw "Missing PHOTO-006 capability" }
+          $zcap = & $exe.FullName --zscene-capabilities
+          if ($LASTEXITCODE -ne 0 -or ($zcap -join " ").Trim() -ne "ZSCENE PHOTO 001") { throw "Missing ZSCENE PHOTO 001 capability" }
           & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2-campaign-results" --smoke
           if ($LASTEXITCODE) { throw "LT2 campaign failed ($LASTEXITCODE)" }
+          $env:M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE = '1'
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2-cache-off-results" --smoke
+          if ($LASTEXITCODE) { throw "LT2 cache-off campaign failed ($LASTEXITCODE)" }
+          Remove-Item Env:M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE
       - name: Publish LT2 campaign diagnostics
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: LT2-WARP-campaign
-          path: lt2-campaign-results/
+          path: |
+            lt2-campaign-results/
+            lt2-cache-off-results/
           if-no-files-found: warn
       - name: Assemble engine-only validation package
         shell: pwsh
@@ -247,7 +265,7 @@ jobs:
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          @{ productVersion = "17.032"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @{ productVersion = "17.034"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_lt2_campaign.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
@@ -296,7 +314,37 @@ jobs:
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_SANS_ZMATERIAL.bat" -Encoding ascii
           Copy-Item README.md "$dist/README.md"
+          New-Item -ItemType Directory -Force "$dist/tools/z_scene_compiler" | Out-Null
+          Copy-Item "tools/z_scene_compiler/*" "$dist/tools/z_scene_compiler/" -Recurse
+          Copy-Item "docs/architecture/Z_SCENE_COMPILER_001.md" $dist
+          @'
+          @echo off
+          cd /d "%~dp0"
+          if not exist "scene-profiles\Z_SCENE_SET.json" (
+            echo Extract the four ZScene001 archives into scene-profiles first.
+            pause
+            exit /b 2
+          )
+          python tools\z_scene_compiler\z_scene_benchmark.py --exe v17_lt2_campaign.exe --scene-set scene-profiles --out "benchmark-zscene-%RANDOM%-%RANDOM%" --views 100
+          set "RC=%ERRORLEVEL%"
+          pause
+          exit /b %RC%
+          '@ | Set-Content "$dist/LANCER_ZSCENE_BENCHMARK.bat" -Encoding ascii
+          @'
+          @echo off
+          cd /d "%~dp0"
+          if not exist "scene-profiles\Z_SCENE_SET.json" (
+            echo Extract the four ZScene001 archives into scene-profiles first.
+            pause
+            exit /b 2
+          )
+          set "PROFILE=%~1"
+          if "%PROFILE%"=="" set "PROFILE=auto"
+          start "" "moteur3d_v17.exe" --scene-set "scene-profiles" --profile "%PROFILE%"
+          '@ | Set-Content "$dist/LANCER_ZSCENE.bat" -Encoding ascii
           Copy-Item "docs/performance/LUMATRACE2_PLAN.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_009*.md" $dist
+          Copy-Item "v17/tools/LANCER_LT2009_CACHE_AB.bat" "$dist/LANCER_LT2009_CACHE_AB.bat"
           Copy-Item "docs/performance/LUMATRACE2_MODULES.md" $dist
           Copy-Item "docs/performance/LUMATRACE2_OVERFLOW.md" $dist
           Copy-Item "docs/performance/LUMATRACE2_SHARED_EDGES.md" $dist
@@ -399,12 +447,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.032-LT2.006-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.034-LT2.009-ZSCENE001-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.032-LT2.006-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.034-LT2.009-ZSCENE001-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error

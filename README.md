@@ -848,3 +848,10 @@ Objectif historique HD620 : 40–45 FPS (budget ~25–22,2 ms par image), non ac
 
 ### V17.026 — correctif matériaux émissifs DX11/LumaTrace
 Les déclarations d'émission de la scène sont désormais transmises au shader raster partagé. [Rapport et tests](v17/docs/DX11_EMISSION_V17026.md). R001 reste actif ; cette note décrit l'état à la V17.026, supersédé par les évolutions V17.028 à V17.031.
+
+
+## Z Scene Compiler 001 — branche expérimentale
+
+Scène MASTER éditable V17.634, profils DX11/Vulkan (géométrie originale) et LT (V17.636 beta remaillée). [Architecture](docs/architecture/Z_SCENE_COMPILER_001.md) · [Utilisation et limites](tools/z_scene_compiler/README.md) · [Suivi #98](https://github.com/glaby91/moteur3d/issues/98).
+
+Démarrage explicite : `moteur3d_v17.exe --scene-set <répertoire> --profile master|dx11|vulkan|lt|auto`. Le profil compilé est verrouillé jusqu'au redémarrage. Mode MASTER intégral sans plafond de simplification. Benchmark ZSCENE PHOTO 001, 1080p, jusqu'à 100 positions, jour/nuit, MASTER / COMPILED, max 10 archives de 90 Mo. Validation native requise, aucun changement de master avant approbation.

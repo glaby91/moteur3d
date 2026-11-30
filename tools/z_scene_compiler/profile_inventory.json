@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "sourceRevision": "V17.634",
+  "sourceArchiveSha256": "f975639311e5b5d48ae996ac1f4f986994b232befb29617290f51bdf2bfbb703",
+  "sourceManifestSHA256": "4526dc01fcbc48c280fd8a825269067dff1de0e5411ea151811b98c7eef0ff01",
+  "profiles": [
+    {
+      "profile": "master",
+      "triangles": 1329441,
+      "objects": 5466,
+      "bytes": 53949490,
+      "sha256": "ca87322e1bfe7ce15d8b84fb2378fa8a903381f6f69f00ba715e66eb1a5b1628"
+    },
+    {
+      "profile": "dx11",
+      "triangles": 1329441,
+      "objects": 5466,
+      "bytes": 53948809,
+      "sha256": "19b5ce82315b4a9ad7b1f4259d60f489fd734005fddb5332258ae1ec3826eeed"
+    },
+    {
+      "profile": "vulkan",
+      "triangles": 1329441,
+      "objects": 5466,
+      "bytes": 53949492,
+      "sha256": "b266dc5c1dcecf8e7b44588fdc996675cb81451c6f09dad922a0ada4720aaf4d"
+    },
+    {
+      "profile": "lt",
+      "triangles": 1641779,
+      "objects": 5466,
+      "bytes": 58458613,
+      "sha256": "163a4839397dc64d742c443044191e9ebb19c2c698d65c56127c99d3ea739d60"
+    }
+  ],
+  "nativeValidation": false
+}
