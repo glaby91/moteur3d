@@ -67,6 +67,16 @@ try{
   if($report -notmatch 'Sampler00InputAvailable'){throw 'HTML lacks fixture counter'}
  }finally{$zip.Dispose()}
  Write-Host 'PASS: standalone start, mutually exclusive retry, stop, HTML, archive, no upload (synthetic fixture only).'
+ & $ps -NoProfile -ExecutionPolicy Bypass -File $script -Action Calibrate -NoUpload
+ if($LASTEXITCODE -ne 0){throw 'Automatic calibration controller failed'}
+ $json=@(Get-ChildItem (Join-Path $data 'archives') -File -Filter 'zgpu-*.json')
+ if($json.Count -ne 1){throw 'Expected one calibration JSON'}
+ $summary=Get-Content -LiteralPath $json[0].FullName -Raw -Encoding UTF8|ConvertFrom-Json
+ if($summary.manifest.action -ne 'Calibrate' -or $summary.gpu[0].vendor -ne 'Intel' -or $summary.phases[0].status -ne 'ok' -or $summary.metrics[0].metric -ne 'EuActive'){throw 'Calibration JSON missing data'}
+ if(Test-Path -LiteralPath ($json[0].FullName+'.uploaded')){throw 'Unexpected fixture upload'}
+ & $ps -NoProfile -ExecutionPolicy Bypass -File $script -Action Detect -NoUpload
+ if($LASTEXITCODE -ne 0){throw 'Detection controller failed'}
+ Write-Host 'PASS: automatic calibration and detection JSON export (synthetic fixture only).'
 }finally{
  foreach($proc in @($p,$r)){if($proc){if(!$proc.HasExited){$proc.Kill();$proc.WaitForExit(5000)|Out-Null};$proc.Dispose()}}
  $env:LOCALAPPDATA=$old

@@ -1,6 +1,6 @@
 #requires -version 5.1
 param(
- [ValidateSet('Start','Stop','List','RetryUpload')][string]$Action='Start',
+ [ValidateSet('Start','Stop','List','RetryUpload','Calibrate','Detect')][string]$Action='Start',
  [ValidateRange(1,14400)][int]$Seconds=1800,
  [ValidateRange(20,1000)][int]$PeriodMs=100,
  [ValidateRange(500,30000)][int]$WindowMs=2000,
@@ -9,6 +9,7 @@ param(
  [ValidateRange(0,2147483647)][int]$ParentPid=0,
  [ValidateRange(0,2147483647)][int]$TargetPid=0,
  [ValidateRange(-1,63)][int]$Adapter=-1,
+ [ValidateRange(-1,63)][int]$Gpu=-1,
  [switch]$AllowGlobalFallback,[switch]$NoUpload
 )
 $ErrorActionPreference='Stop'
@@ -45,7 +46,7 @@ function Get-ZGpuUploadCredential {
 # ZGPU-ARCHIVE-PROTOCOL: 1
 function Send-ZGpuArchive([string]$Path) {
     $name=[IO.Path]::GetFileName($Path)
-    if($name -notmatch '^zgpu-[0-9]{8}T[0-9]{9}-[a-f0-9]{32}\.zip$'){throw 'Invalid archive name.'}
+    if($name -notmatch '^zgpu-[0-9]{8}T[0-9]{9}-[a-f0-9]{32}\.(zip|json)$'){throw 'Invalid archive name.'}
     $size=(Get-Item -LiteralPath $Path).Length
     if($size -le 0 -or $size -gt 70MB){throw 'Archive exceeds 70 MiB upload guard. ZIP retained locally.'}
     $token=Get-ZGpuUploadCredential
@@ -100,10 +101,30 @@ function Request-Stop {
  [IO.File]::WriteAllText((Join-Path $dir 'stop.request'),'stop')
  Write-Host 'Arret demande. Les fichiers seront fermes avant tout envoi.'
 }
-function Publish-Archive([string]$Path) {
+function Publish-One([string]$Path) {
  if(Test-Path -LiteralPath ($Path+'.uploaded')){return}
  Send-ZGpuArchive $Path
  [IO.File]::WriteAllText(($Path+'.uploaded'),[DateTime]::UtcNow.ToString('o'))
+}
+function Publish-Archive([string]$Path) {
+ Publish-One $Path
+ $json=[IO.Path]::ChangeExtension($Path,'.json')
+ if(Test-Path -LiteralPath $json -PathType Leaf){Publish-One $json}
+}
+function Read-Table([string]$Path){
+ if(Test-Path -LiteralPath $Path -PathType Leaf){Import-Csv -LiteralPath $Path}
+}
+function Write-CalibrationSummary([string]$Directory,[string]$Destination,$Manifest){
+ $c=Join-Path $Directory 'adapter'
+ $summary=[ordered]@{
+  schema=2;manifest=$Manifest
+  gpu=@(Read-Table (Join-Path $c 'gpu_inventory.csv'))
+  metadata=@(Read-Table (Join-Path $c 'session.csv'))
+  phases=@(Read-Table (Join-Path $c 'calibration_phases.csv'))
+  metrics=@(Read-Table (Join-Path $c 'calibration_metrics.csv'))
+ }
+ $json=$summary|ConvertTo-Json -Depth 7
+ [IO.File]::WriteAllText($Destination,$json,[Text.UTF8Encoding]::new($false))
 }
 function New-Report([string]$Dir) {
  $path=Join-Path $Dir 'windows.csv'
@@ -162,10 +183,17 @@ try{
   if($ParentPid){$argsList+=@('--parent',[string]$ParentPid)}
   if($FilterPid){$argsList+=@('--pid',[string]$FilterPid)}
   if($Adapter -ge 0){$argsList+=@('--adapter',[string]$Adapter)}
+  if($Gpu -ge 0){$argsList+=@('--gpu',[string]$Gpu)}
   if($MetricSet){$argsList+=@('--set',$MetricSet)}
   if($Action -eq 'List'){$argsList+='--list'}
+  if($Action -eq 'Detect'){$argsList+='--detect'}
+  if($Action -eq 'Calibrate'){$argsList+='--calibrate'}
   & $exe @argsList | Out-Host
   return $LASTEXITCODE
+ }
+ if($Action -eq 'Calibrate'){
+  if($TargetPid -or $MetricSet){throw 'Calibration requires whole-adapter mode; close other GPU applications for a clean test.'}
+  Write-Host 'Automatic GPU calibration: idle, ALU, samplers, memory, raster. Target under 60 s excluding upload.'
  }
  $scope=if($TargetPid){'pid-filter'}else{'adapter'}
  $capture=Join-Path $dir $scope
@@ -180,17 +208,23 @@ try{
  foreach($captureDir in @(Get-ChildItem -LiteralPath $dir -Directory)){
   try{New-Report $captureDir.FullName}catch{Write-Warning 'Rapport HTML indisponible; CSV conserves.'}
  }
- $summary=@{schema=1;session=$id;action=$Action;scope=$scope;collectorExit=$result;measurementCompleted=($result -eq 0 -and $Action -eq 'Start');endUtc=[DateTime]::UtcNow.ToString('o')}
+ $summary=@{schema=1;session=$id;action=$Action;scope=$scope;collectorExit=$result;measurementCompleted=($result -eq 0 -and ($Action -eq 'Start' -or $Action -eq 'Calibrate'));endUtc=[DateTime]::UtcNow.ToString('o')}
  $summary|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dir 'manifest.json') -Encoding UTF8
  if(Test-Path -LiteralPath $stopFile){Remove-Item -LiteralPath $stopFile}
  # A diagnostic inventory is useful even if the driver exposes no usable stream.
  # It is labelled failed/inventory-only, never misrepresented as a GPU capture.
- $nonempty=@(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'inventory.csv'|Where-Object {$_.Length -gt 100})
+ $nonempty=@(Get-ChildItem -LiteralPath $dir -Recurse -File|Where-Object {($_.Name -eq 'inventory.csv' -or $_.Name -eq 'gpu_inventory.csv') -and $_.Length -gt 100})
  if($nonempty.Count){
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $name='zgpu-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff')+'-'+$id+'.zip'
   $zip=Join-Path $archives $name
-  [IO.Compression.ZipFile]::CreateFromDirectory($dir,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
+  if($Action -eq 'Calibrate' -or $Action -eq 'Detect'){
+   Write-CalibrationSummary $dir (Join-Path $dir 'calibration_summary.json') $summary
+   Copy-Item -LiteralPath (Join-Path $dir 'calibration_summary.json') -Destination ([IO.Path]::ChangeExtension($zip,'.json'))
+  }
+  $pending=$zip+'.tmp'
+  [IO.Compression.ZipFile]::CreateFromDirectory($dir,$pending,[IO.Compression.CompressionLevel]::Optimal,$false)
+  Move-Item -LiteralPath $pending -Destination $zip
   Write-Host "Archive locale : $zip"
   if(!$NoUpload){try{Publish-Archive $zip}catch{Write-Warning 'Envoi GitHub non confirme; ZIP conserve. Utilisez RetryUpload.';if($result -eq 0){$result=5}}}
  }else{Write-Warning 'Aucun inventaire materiel exploitable; aucun ZIP envoye.'}
