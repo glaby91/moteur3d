@@ -44,9 +44,13 @@ bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const Lum
     D3D11_TEXTURE2D_DESC td{};td.Width=td.Height=lumatrace15::side;td.MipLevels=1;td.ArraySize=charts;
     td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_DEFAULT;
     td.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+    D3D11_SHADER_RESOURCE_VIEW_DESC atlasView{};atlasView.Format=td.Format;atlasView.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    atlasView.Texture2DArray.MipLevels=1;atlasView.Texture2DArray.ArraySize=charts;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC atlasWrite{};atlasWrite.Format=td.Format;atlasWrite.ViewDimension=D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+    atlasWrite.Texture2DArray.ArraySize=charts;
     if(FAILED(device->CreateTexture2D(&td,nullptr,&surfaceAtlas_))||
-       FAILED(device->CreateShaderResourceView(surfaceAtlas_.Get(),nullptr,&surfaceAtlasSrv_))||
-       FAILED(device->CreateUnorderedAccessView(surfaceAtlas_.Get(),nullptr,&surfaceAtlasUav_)))
+       FAILED(device->CreateShaderResourceView(surfaceAtlas_.Get(),&atlasView,&surfaceAtlasSrv_))||
+       FAILED(device->CreateUnorderedAccessView(surfaceAtlas_.Get(),&atlasWrite,&surfaceAtlasUav_)))
         return fallback(L"LT2 V15: atlas allocation failed");
     auto compile=[&](const char* entry,ComPtr<ID3D11ComputeShader>& out){
         ComPtr<ID3DBlob> code,diag;
@@ -104,7 +108,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         ID3D11ShaderResourceView* srvs[15]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,nullptr,nullptr,
             surfaceMapSrv_.Get(),surfaceChartsSrv_.Get(),surfaceJobsSrv_.Get(),nullptr,nullptr};
         context->CSSetShaderResources(0,15,srvs);
-        ID3D11UnorderedAccessView* nullUav=nullptr;ID3D11ShaderResourceView* nullSrv=nullptr;
+        ID3D11UnorderedAccessView* nullUav=nullptr;
         if(surfacePlan_.visibility){
             ID3D11UnorderedAccessView* vis=surfaceVisibilityUav_.Get();
             context->CSSetUnorderedAccessViews(4,1,&vis,nullptr);

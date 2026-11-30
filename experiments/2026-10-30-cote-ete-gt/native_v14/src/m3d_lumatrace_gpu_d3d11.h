@@ -6,6 +6,7 @@
 #include "m3d_lumatrace_adaptive.h"
 #include "m3d_lumatrace2_plan.h"
 #include "m3d_lumatrace2_safety.h"
+#include "m3d_lumatrace15_plan.h"
 #include <new>
 #include <stdexcept>
 
@@ -34,7 +35,8 @@ public:
     bool dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertexStream,
                   ID3D11ShaderResourceView* indices,const Scene& scene,ID3D11ShaderResourceView* albedo,
                   ID3D11ShaderResourceView* preserved,ID3D11SamplerState* sampler,
-                  const std::array<int32_t,256>& layers,bool probes,bool adaptive,std::wstring& error);
+                  const std::array<int32_t,256>& layers,bool probes,bool adaptive,std::wstring& error,
+                  const LumaTraceCpuScene* cpu=nullptr,const LumaTraceBvh4* bvh=nullptr);
     const lumatrace_adaptive::Mask& zeroMask() const noexcept { return zeroMask_; }
     uint32_t zeroTriangles() const noexcept { return zeroTriangles_; }
     uint32_t triangleCount() const noexcept { return triangleCount_; }
@@ -73,6 +75,20 @@ public:
     ID3D11ShaderResourceView* extendedRadianceSrv() const noexcept{return extendedRadianceSrv_.Get();}
     ID3D11ShaderResourceView* extendedStateSrv() const noexcept{return extendedStateSrv_.Get();}
     ID3D11ShaderResourceView* extendedSampleStateSrv() const noexcept{return extendedSampleStateSrv_.Get();}
+    bool configureSurface(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,const LumaTraceBvh4& bvh,bool enabled,std::wstring& error);
+    bool surfaceReady() const noexcept {return bool(surfaceMapSrv_)&&bool(surfaceAtlasSrv_);}
+    uint32_t surfaceChartCount() const noexcept {return surfaceReady()?uint32_t(surfacePlan_.charts.size()):0u;}
+    uint32_t surfaceMapped() const noexcept {return surfaceReady()?surfacePlan_.mapped:0u;}
+    uint32_t surfaceVisibilityCells() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.visibility:0u;}
+    uint32_t surfaceLightJobs() const noexcept {return surfaceReady()?uint32_t(surfacePlan_.jobs.size()):0u;}
+    uint64_t surfaceRayCap() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.rayCap:0u;}
+    uint64_t surfaceBudgetChecks() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.budgetChecks:0u;}
+    uint64_t surfaceBlockerChecks() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.blockerChecks:0u;}
+    bool surfaceUpdated() const noexcept {return surfaceReady()&&surfaceUpdated_;}
+    ID3D11ShaderResourceView* surfaceMapSrv() const noexcept{return surfaceMapSrv_.Get();}
+    ID3D11ShaderResourceView* surfaceChartsSrv() const noexcept{return surfaceChartsSrv_.Get();}
+    ID3D11ShaderResourceView* surfaceAtlasSrv() const noexcept{return surfaceAtlasSrv_.Get();}
+    void resetSurface() noexcept;
     void resetExtended() noexcept;
     void reset() noexcept;
 private:
@@ -84,8 +100,9 @@ private:
         uint32_t preservedLayers[64][4];
         uint32_t geometryLayout[4];
         uint32_t adaptiveZero[512];
+        uint32_t surfaceControls[4];
     };
-    static_assert(sizeof(Params)==11376 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
+    static_assert(sizeof(Params)==11392 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
 
     bool makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
                               UINT stride,UINT bind,D3D11_USAGE usage,
@@ -121,6 +138,16 @@ private:
     bool submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
                             ID3D11ShaderResourceView* indices,std::wstring& error);
     void publishExtendedState(ID3D11DeviceContext* context);
+    bool dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,
+                         const Scene& scene,const LumaTraceCpuScene* cpu,const LumaTraceBvh4* bvh,Params& p,std::wstring& error);
+    lumatrace15::Plan surfacePlan_;
+    CacheKey surfaceKey_{};
+    bool surfaceConfigured_=false,surfaceCacheValid_=false,surfaceUpdated_=false;
+    ComPtr<ID3D11Buffer> surfaceMap_,surfaceCharts_,surfaceJobs_,surfaceVisibility_;
+    ComPtr<ID3D11Texture2D> surfaceAtlas_;
+    ComPtr<ID3D11ShaderResourceView> surfaceMapSrv_,surfaceChartsSrv_,surfaceJobsSrv_,surfaceVisibilitySrv_,surfaceAtlasSrv_;
+    ComPtr<ID3D11UnorderedAccessView> surfaceVisibilityUav_,surfaceAtlasUav_;
+    ComPtr<ID3D11ComputeShader> surfaceVisShader_,surfaceAtlasShader_;
     lumatrace2::Plan extendedPlan_;
     Params extendedParams_{};
     uint64_t lightGeneration_=0;
