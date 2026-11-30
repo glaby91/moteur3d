@@ -21,6 +21,7 @@ cbuffer Params : register(b0) {
  uint4 PreservedLayers[64];
  uint4 GeometryLayout;
  uint4 AdaptiveZero[128];
+ uint4 SurfaceControls; // charts, jobs, visibility cells, reserved
 };
 
 Buffer<uint> VertexIndices : register(t7);
@@ -108,7 +109,79 @@ float3 albedoAtHit(uint id,float u,float v){
  return saturate(color);}
 float3 directAtHit(uint id,float3 p,float3 n){
  return sunlight(id,p,n)+localLightsAt(id,p,n);}
+// V15: shared light field, with a separate bounded visibility grid for each
+// chart/light. The atlas is a Texture2DArray, never a per-triangle interpolant.
+struct SurfaceChart {float4 originK,u,v,normal,crop;uint4 range;};
+struct SurfaceJob {float4 crop;uint4 info;};
+StructuredBuffer<uint> SurfaceMap : register(t10);
+StructuredBuffer<SurfaceChart> SurfaceCharts : register(t11);
+StructuredBuffer<SurfaceJob> SurfaceJobs : register(t12);
+StructuredBuffer<float> SurfaceVisibility : register(t13);
+Texture2DArray<float4> SurfaceAtlas : register(t14);
+RWStructuredBuffer<float> SurfaceVisibilityOut : register(u4);
+RWTexture2DArray<float4> SurfaceAtlasOut : register(u5);
+float3 surfacePoint(SurfaceChart c,float2 uv){return c.originK.xyz+c.u.xyz*uv.x+c.v.xyz*uv.y;}
+float2 surfaceUV(SurfaceChart c,float3 p){float3 d=p-c.originK.xyz;return float2(dot(d,c.u.xyz),dot(d,c.v.xyz));}
+float3 surfaceEnergy(float3 p,float3 n,uint l){
+ float3 dv=Lights[l].xyz-p;float r=max(.05,Lights[l].w);float d2=dot(dv,dv);
+ if(d2>=r*r||d2<1.e-8)return 0;
+ float d=sqrt(d2),edge=saturate(1-d/r);
+ return Colors[l].rgb*(Colors[l].a*edge*edge*saturate(dot(n,dv/d))*.27);
+}
+[numthreads(64,1,1)] void CSBuildSurfaceVisibility(uint3 tid:SV_DispatchThreadID){
+ if(tid.y>=SurfaceControls.y)return;
+ SurfaceJob j=SurfaceJobs[tid.y];uint n=j.info.z;
+ if(n==0||n>33||tid.x>=n*n||j.info.y>=SurfaceControls.x||j.info.x>=Counts.w)return;
+ uint slot=j.info.w+tid.x;if(slot>=SurfaceControls.z)return;
+ SurfaceChart c=SurfaceCharts[j.info.y];float2 uv;
+ if(n==1)uv=clamp(surfaceUV(c,Lights[j.info.x].xyz),j.crop.xy,j.crop.zw);
+ else uv=lerp(j.crop.xy,j.crop.zw,(float2(tid.x%n,tid.x/n)+.5)/float(n));
+ float3 p=surfacePoint(c,uv),dv=Lights[j.info.x].xyz-p;float d=length(dv);
+ float visible=0;
+ if(d>=1.e-4&&dot(c.normal.xyz,dv)>0)
+  visible=occluded(p+c.normal.xyz*.018,dv/d,max(.001,d-.035),0xffffffffu)?0.0:1.0;
+ SurfaceVisibilityOut[slot]=visible;
+}
+float surfaceVis(SurfaceJob j,float2 uv){
+ uint n=j.info.z;if(n==0)return 1;
+ if(n>33||j.info.w+n*n>SurfaceControls.z)return 0;
+ if(n==1)return SurfaceVisibility[j.info.w];
+ float2 f=clamp((uv-j.crop.xy)/max(j.crop.zw-j.crop.xy,1.e-8)*float(n)-.5,0.0,float(n-1));
+ uint2 a=(uint2)floor(f),b=min(a+1,n-1);float2 w=frac(f);uint i=j.info.w;
+ float r0=lerp(SurfaceVisibility[i+a.y*n+a.x],SurfaceVisibility[i+a.y*n+b.x],w.x);
+ float r1=lerp(SurfaceVisibility[i+b.y*n+a.x],SurfaceVisibility[i+b.y*n+b.x],w.x);
+ return lerp(r0,r1,w.y);
+}
+[numthreads(64,1,1)] void CSBuildSurfaceAtlas(uint3 tid:SV_DispatchThreadID){
+ if(tid.y>=SurfaceControls.x||tid.x>=1089u)return;
+ SurfaceChart c=SurfaceCharts[tid.y];uint2 xy=uint2(tid.x%33u,tid.x/33u);uint k=(uint)c.originK.w;
+ float3 sum=0;
+ if(k>=2&&k<=33&&all(xy<k)&&c.range.x+c.range.y<=SurfaceControls.y){
+  float2 uv=lerp(c.crop.xy,c.crop.zw,float2(xy)/float(k-1));
+  float3 p=surfacePoint(c,uv);
+  [loop]for(uint q=0;q<c.range.y;++q){
+   SurfaceJob j=SurfaceJobs[c.range.x+q];
+   if(j.info.x<Counts.w)sum+=surfaceEnergy(p,c.normal.xyz,j.info.x)*surfaceVis(j,uv);
+  }
+ }
+ SurfaceAtlasOut[uint3(xy,tid.y)]=float4(all(isfinite(sum))?max(sum,0):0,1);
+}
+float3 surfaceAtHit(uint id,float3 p){
+ [branch]if(SurfaceControls.x>0&&id<Counts.x){
+  uint m=SurfaceMap[id];
+  if(m>0&&m<=SurfaceControls.x){
+   SurfaceChart c=SurfaceCharts[m-1];float k=c.originK.w;
+   if(k<2)return 0;
+   float2 uv=surfaceUV(c,p);
+   if(any(uv<c.crop.xy)||any(uv>c.crop.zw))return 0;
+   uv=saturate((uv-c.crop.xy)/max(c.crop.zw-c.crop.xy,1.e-8));
+   return SurfaceAtlas.SampleLevel(WrapSampler,float3((uv*(k-1)+.5)/33.0,float(m-1)),0).rgb;
+  }
+ }
+ return DirectRadiance[id].rgb;
+}
 [numthreads(64,1,1)] void CSShadeTriangles(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
+ [branch]if(SurfaceControls.x>0&&SurfaceMap[id]>0){Radiance[id]=float4(0,0,0,1);return;}
  if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=float4(0,0,0,1);return;}}
  Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
@@ -150,7 +223,7 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
   float3 p=origin+d*t,n=normalAtHit(hit,u,v,d);float facing=saturate(dot(n,-d));if(facing<=0)continue;
   // The raster shader lights surfaces with ambient fill, lamps and sun.
   // Record the hit surface's outgoing energy and its receiver zone.
-  float3 irradiance=DirectRadiance[hit].rgb+sunlight(hit,p,n)+float3(.24,.24,.24);
+  float3 irradiance=surfaceAtHit(hit,p)+sunlight(hit,p,n)+float3(.24,.24,.24);
   if(max(irradiance.x,max(irradiance.y,irradiance.z))<=1.e-5)continue;
   sum+=albedoAtHit(hit,u,v)*irradiance*facing;++hits;
  }
