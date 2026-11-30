@@ -137,6 +137,23 @@ Texture2D<float4> escMeta : register(t12);
 StructuredBuffer<float4> escPacket : register(t13);
 SamplerState wrapSampler : register(s0);
 SamplerState probeSampler : register(s1);
+// V15 shares the same world-space chart and interpolation with GI.
+struct SurfaceChart {float4 originK,u,v,normal,crop;uint4 range;};
+StructuredBuffer<uint> surfaceMap : register(t36);
+StructuredBuffer<SurfaceChart> surfaceCharts : register(t37);
+Texture2DArray<float4> surfaceAtlas : register(t38);
+float3 surfaceDiffuse(uint id,float3 world){
+ if(id>=lt2Bounds.x)return 0;
+ uint chart=surfaceMap[id];
+ if(chart==0||chart>lt2IndexBounds.y)return lumaTriangleRadiance[id].rgb;
+ SurfaceChart c=surfaceCharts[chart-1];float k=c.originK.w;
+ if(k<2)return 0;
+ float3 d=world-c.originK.xyz;
+ float2 uv=float2(dot(d,c.u.xyz),dot(d,c.v.xyz));
+ if(any(uv<c.crop.xy)||any(uv>c.crop.zw))return 0;
+ uv=saturate((uv-c.crop.xy)/max(c.crop.zw-c.crop.xy,1.e-8));
+ return surfaceAtlas.SampleLevel(probeSampler,float3((uv*(k-1)+.5)/33.0,float(chart-1)),0).rgb;
+}
 struct VSIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
 struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; nointerpolation uint receiverId:TEXCOORD4; };
 VSOut VSMain(VSIn i) {
@@ -155,7 +172,7 @@ VSOut VSMain(VSIn i) {
     if(i.primitiveId!=0xffffffffu && (i.primitiveId&0x80000000u)!=0u){o.opticalId=(i.primitiveId&0x7fffffffu)+1u;o.primitiveId=0xffffffffu;}
     // The pixel shader already skips local radiance for the sentinel.
     // Preserve all other LumaTrace lighting controls and all draw calls.
-    [branch] if(padding.x>.5 && o.primitiveId!=0xffffffffu){
+    [branch] if(padding.x>.5 && lt2IndexBounds.y==0u && o.primitiveId!=0xffffffffu){
         uint group=o.primitiveId>>8;uint word=group>>5;
         if((adaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u)o.primitiveId=0xffffffffu;
     }
@@ -577,8 +594,10 @@ inline constexpr char kShaderPart2[] = R"(
     float environmentEnergy=ambientEnergy;
     float3 color = diffuseBase*(ambientEnergy+sunEnergy)
                  + base*materialGlow[i.mat].rgb*materialGlow[i.mat].a;
-    [branch] if(peripheralControls.w>.5 && i.primitiveId!=0xffffffffu)
-        color+=diffuseBase*lt2Diffuse(i.primitiveId,i.world,lumaTriangleRadiance[i.primitiveId].rgb);
+    [branch] if(peripheralControls.w>.5 && i.primitiveId!=0xffffffffu){
+        [branch] if(lt2IndexBounds.y>0u)color+=diffuseBase*surfaceDiffuse(i.primitiveId,i.world);
+        else color+=diffuseBase*lt2Diffuse(i.primitiveId,i.world,lumaTriangleRadiance[i.primitiveId].rgb);
+    }
     color += materialEmission[i.mat].rgb * max(materialEmission[i.mat].a,0.0);
     // The old warm (28,13,4) constant tinted *every* night material brown.
     // Keep a tiny near-neutral floor instead; actual lamps add local warmth.

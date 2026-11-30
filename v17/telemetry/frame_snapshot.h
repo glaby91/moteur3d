@@ -115,6 +115,10 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     }
     d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
+    d.insert("lt15_enabled",t.lumaTrace15Enabled);d.insert("lt15_updated",t.lumaTrace15Updated);
+    d.insert("lt15_charts",double(t.lumaTrace15Charts));d.insert("lt15_mapped",double(t.lumaTrace15Mapped));
+    d.insert("lt15_visibility_cells",double(t.lumaTrace15VisibilityCells));d.insert("lt15_light_jobs",double(t.lumaTrace15LightJobs));
+    d.insert("lt15_ray_cap",double(t.lumaTrace15RayCap));d.insert("lt15_budget_checks",double(t.lumaTrace15BudgetChecks));d.insert("lt15_blocker_checks",double(t.lumaTrace15BlockerChecks));
     d.insert("lt2_screen_active",t.lumaTrace2ScreenActive);d.insert("lt2_applied_budget",double(t.lumaTrace2AppliedBudget));
     d.insert("lt2_submitted",double(t.lumaTrace2Submitted));d.insert("lt2_capacity",double(t.lumaTrace2Capacity));
     d.insert("lt2_cached_slots",double(t.lumaTrace2Cached));

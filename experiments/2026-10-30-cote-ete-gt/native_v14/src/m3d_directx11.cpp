@@ -659,16 +659,22 @@ public:
         const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
         const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
         if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[6]{};context_->PSSetShaderResources(30,6,clearLt2);}
+        const char* v15Opt=std::getenv("M3D_V17_LUMATRACE2_V15");
+        const bool v15Requested=lt2Enabled&&(!v15Opt||std::strcmp(v15Opt,"0")!=0);
+        if(!lumaBvh||!v15Requested){ID3D11ShaderResourceView* clearSurface[3]{};context_->PSSetShaderResources(36,3,clearSurface);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
-        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled,
+        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled&&!v15Requested,
             (!lt2Policy||std::strcmp(lt2Policy,"0")!=0),error))return false;
-        if(!lumaBvh)lumaTraceCompute_.resetExtended();
+        if(lumaBvh&&!lumaTraceCompute_.configureSurface(device_.Get(),scene,lumaCpuScene_,*lumaBvh,v15Requested,error))return false;
+        if(!lumaBvh){lumaTraceCompute_.resetExtended();lumaTraceCompute_.resetSurface();}
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
-            albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error))return false;
+            albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error,&lumaCpuScene_,lumaBvh))return false;
         const lumatrace2::ScreenView lt2010View{cam.eye,cam.f,cam.r,cam.u,cam.tanHalf,cam.aspect,sun.y,w,h};
         // The plan snapshots the opt-in at scene configuration, not per frame/triangle.
         if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error,&lt2010View))return false;
         const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
+        const bool surfaceReady=lumaBvh&&lumaTraceCompute_.surfaceReady();
+        if(surfaceReady){cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();cb.lt2IndexBounds[1]=lumaTraceCompute_.surfaceChartCount();}
         cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=lt2Ready&&indicesSrv_?1.f:0.f;
         if(lt2Ready){
             cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
@@ -767,6 +773,8 @@ public:
                 lt2Ready?lumaTraceCompute_.extendedStateSrv():nullptr,
                 lt2Ready?lumaTraceCompute_.extendedSampleStateSrv():nullptr};
             context_->PSSetShaderResources(30,6,lt2Srvs);
+            ID3D11ShaderResourceView* surfaceSrvs[3]={surfaceReady?lumaTraceCompute_.surfaceMapSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceChartsSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceAtlasSrv():nullptr};
+            context_->PSSetShaderResources(36,3,surfaceSrvs);
             if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);
@@ -1181,7 +1189,7 @@ public:
                 nativeStats->zReflectTotal=zTotal;nativeStats->zReflectSelectUs=zSelectUs;nativeStats->zReflectSubmitMs=reflectSubmitMs;nativeStats->zReflectGpuMs=reflectionGpuSum;nativeStats->zReflectGpuSamples=reflectionGpuSamples;nativeStats->zReflectEnabled=zEnabled;
                 nativeStats->lumaProbeLightingEnabled=lumaBvh&&hybrid;
                 nativeStats->lumaAdaptiveEnabled=adaptiveEnabled;
-                nativeStats->lumaTrace2Enabled=lt2Ready;nativeStats->lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
+                nativeStats->lumaTrace2Enabled=lt2Ready||surfaceReady;nativeStats->lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
                 nativeStats->lumaTrace2ScreenActive=lt2Ready&&lumaTraceCompute_.extendedScreenActive();nativeStats->lumaTrace2AppliedBudget=lt2Ready?lumaTraceCompute_.extendedAppliedBudget():0u;
                 nativeStats->lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;nativeStats->lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
                 nativeStats->lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
@@ -1189,6 +1197,11 @@ public:
                 nativeStats->lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
                 nativeStats->lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
                 nativeStats->lumaTrace2IncidentReceivers=lt2Ready?lumaTraceCompute_.extendedIncidentReceivers():0;
+                nativeStats->lumaTrace15Enabled=surfaceReady;nativeStats->lumaTrace15Updated=surfaceReady&&lumaTraceCompute_.surfaceUpdated();
+                nativeStats->lumaTrace15Charts=surfaceReady?lumaTraceCompute_.surfaceChartCount():0;nativeStats->lumaTrace15Mapped=surfaceReady?lumaTraceCompute_.surfaceMapped():0;
+                nativeStats->lumaTrace15VisibilityCells=surfaceReady?lumaTraceCompute_.surfaceVisibilityCells():0;nativeStats->lumaTrace15LightJobs=surfaceReady?lumaTraceCompute_.surfaceLightJobs():0;
+                nativeStats->lumaTrace15RayCap=surfaceReady?lumaTraceCompute_.surfaceRayCap():0;nativeStats->lumaTrace15BudgetChecks=surfaceReady?lumaTraceCompute_.surfaceBudgetChecks():0;
+                nativeStats->lumaTrace15BlockerChecks=surfaceReady?lumaTraceCompute_.surfaceBlockerChecks():0;
                 nativeStats->lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
                 nativeStats->lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
@@ -1250,7 +1263,7 @@ public:
                 slot.submitted.zReflectTotal=zTotal;slot.submitted.zReflectSelectUs=zSelectUs;slot.submitted.zReflectSubmitMs=reflectSubmitMs;slot.submitted.zReflectEnabled=zEnabled;
         slot.submitted.lumaProbeLightingEnabled=lumaBvh&&hybrid;
         slot.submitted.lumaAdaptiveEnabled=adaptiveEnabled;
-        slot.submitted.lumaTrace2Enabled=lt2Ready;slot.submitted.lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
+        slot.submitted.lumaTrace2Enabled=lt2Ready||surfaceReady;slot.submitted.lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
                 slot.submitted.lumaTrace2ScreenActive=lt2Ready&&lumaTraceCompute_.extendedScreenActive();slot.submitted.lumaTrace2AppliedBudget=lt2Ready?lumaTraceCompute_.extendedAppliedBudget():0u;
         slot.submitted.lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;slot.submitted.lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
         slot.submitted.lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
@@ -1258,6 +1271,11 @@ public:
         slot.submitted.lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
         slot.submitted.lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
         slot.submitted.lumaTrace2IncidentReceivers=lt2Ready?lumaTraceCompute_.extendedIncidentReceivers():0;
+        slot.submitted.lumaTrace15Enabled=surfaceReady;slot.submitted.lumaTrace15Updated=surfaceReady&&lumaTraceCompute_.surfaceUpdated();
+        slot.submitted.lumaTrace15Charts=surfaceReady?lumaTraceCompute_.surfaceChartCount():0;slot.submitted.lumaTrace15Mapped=surfaceReady?lumaTraceCompute_.surfaceMapped():0;
+        slot.submitted.lumaTrace15VisibilityCells=surfaceReady?lumaTraceCompute_.surfaceVisibilityCells():0;slot.submitted.lumaTrace15LightJobs=surfaceReady?lumaTraceCompute_.surfaceLightJobs():0;
+        slot.submitted.lumaTrace15RayCap=surfaceReady?lumaTraceCompute_.surfaceRayCap():0;slot.submitted.lumaTrace15BudgetChecks=surfaceReady?lumaTraceCompute_.surfaceBudgetChecks():0;
+        slot.submitted.lumaTrace15BlockerChecks=surfaceReady?lumaTraceCompute_.surfaceBlockerChecks():0;
         slot.submitted.lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
         slot.submitted.lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;

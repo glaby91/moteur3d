@@ -65,6 +65,9 @@ struct Stats { EscargotProfile escProfile{}; uint64_t rays=0,tests=0,aabb=0,node
     bool lumaAdaptiveEnabled=false;
     bool lumaTrace2Enabled=false,lumaTrace2Pending=false,lumaTrace2ScreenActive=false;
     uint32_t lumaTrace2AppliedBudget=0;
+    bool lumaTrace15Enabled=false,lumaTrace15Updated=false;
+    uint32_t lumaTrace15Charts=0,lumaTrace15Mapped=0,lumaTrace15VisibilityCells=0,lumaTrace15LightJobs=0;
+    uint64_t lumaTrace15RayCap=0,lumaTrace15BudgetChecks=0,lumaTrace15BlockerChecks=0;
     uint32_t lumaTrace2Submitted=0,lumaTrace2Capacity=0;
     uint32_t lumaTrace2Cached=0,lumaTrace2Active=0,lumaTrace2Desired=0,lumaTrace2IncidentReceivers=0;
     std::array<uint32_t,5> lumaTrace2Levels{}; // requested LOD, not unique samples or rays
