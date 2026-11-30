@@ -1,5 +1,5 @@
 name: Z GPU Analyzer 001 - standalone Windows x64
-run-name: Z GPU Analyzer 001 - encoding fix - ${{ github.ref_name }} (${{ github.run_number }})
+run-name: Z GPU Analyzer 001 - lifecycle fix - ${{ github.ref_name }} (${{ github.run_number }})
 on:
   push:
     branches: ['experiment/z-gpu-analyzer']
