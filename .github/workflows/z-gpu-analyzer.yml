@@ -1,5 +1,5 @@
-name: Z GPU Analyzer 001 — standalone Windows x64
-run-name: Z GPU Analyzer 001 — ${{ github.ref_name }} (${{ github.run_number }})
+name: Z GPU Analyzer 001 - standalone Windows x64
+run-name: Z GPU Analyzer 001 - encoding fix - ${{ github.ref_name }} (${{ github.run_number }})
 on:
   push:
     branches: ['experiment/z-gpu-analyzer']
@@ -40,9 +40,11 @@ jobs:
         shell: powershell
         run: |
           foreach ($file in @('Z_GPU_ANALYZER.ps1','test_control.ps1')) {
+            $path=(Resolve-Path "tools/z_gpu_analyzer/$file").Path
+            if ([IO.File]::ReadAllBytes($path) | Where-Object { $_ -gt 127 } | Select-Object -First 1) { throw "Non-ASCII script: $file (Windows PowerShell 5.1 compatibility)" }
             $tokens=$null; $errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "tools/z_gpu_analyzer/$file").Path,[ref]$tokens,[ref]$errors)
-            if ($errors.Count) { throw ($errors | Out-String) }
+            if ($errors.Count) { throw "$file : $($errors | Out-String)" }
           }
       - name: Validate arguments and synthetic start-stop archive lifecycle
         shell: powershell
