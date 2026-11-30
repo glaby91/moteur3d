@@ -96,7 +96,7 @@ class CalibrationWorkload {
  std::atomic<bool> stopFlag{false},failedFlag{false};
  std::atomic<uint64_t> batches{0},commands{0};
  ComPtr<ID3D11Query> gpuBegin,gpuEnd,gpuDisjoint;
- uint64_t gpuTicks=0;double gpuMeasuredMs=0;bool gpuTimingValid=false;
+ uint64_t gpuTicks=0;double gpuMeasuredMs=0;bool gpuTimingValid=false,timingSupported=false;
  bool timerRaised=false;
  std::thread worker;uint32_t seed=1;bool smoke=false;
  static constexpr uint32_t elements=2097152u;
@@ -130,8 +130,9 @@ class CalibrationWorkload {
   D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;checkHR(dev->CreateRasterizerState(&rd,&rasterState),"raster state");
   D3D11_DEPTH_STENCIL_DESC dd{};dd.DepthEnable=FALSE;dd.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;dd.DepthFunc=D3D11_COMPARISON_ALWAYS;checkHR(dev->CreateDepthStencilState(&dd,&depthState),"depth state");
   D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};checkHR(dev->CreateQuery(&q,&fence),"event query");
-  q.Query=D3D11_QUERY_TIMESTAMP;checkHR(dev->CreateQuery(&q,&gpuBegin),"GPU begin timestamp");checkHR(dev->CreateQuery(&q,&gpuEnd),"GPU end timestamp");
-  q.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;checkHR(dev->CreateQuery(&q,&gpuDisjoint),"GPU disjoint query");
+  q.Query=D3D11_QUERY_TIMESTAMP;const auto first=dev->CreateQuery(&q,&gpuBegin);const auto last=dev->CreateQuery(&q,&gpuEnd);
+  q.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;const auto disjoint=dev->CreateQuery(&q,&gpuDisjoint);
+  timingSupported=SUCCEEDED(first)&&SUCCEEDED(last)&&SUCCEEDED(disjoint);
  }
  void submit(Load mode){
   const uint32_t p[4]={seed++,mode==Load::TextureCold?1u:0u,0,0};
@@ -161,12 +162,12 @@ class CalibrationWorkload {
  }
  bool batch(Load mode){
   const unsigned n=commandsPerBatch(mode,smoke);
-  ctx->End(gpuBegin.Get());
+  if(timingSupported)ctx->End(gpuBegin.Get());
   for(unsigned i=0;i<n;++i)submit(mode);
-  ctx->End(gpuEnd.Get());
+  if(timingSupported)ctx->End(gpuEnd.Get());
   if(!waitFence())return false;
   UINT64 begin=0,end=0;
-  if(ctx->GetData(gpuBegin.Get(),&begin,sizeof(begin),D3D11_ASYNC_GETDATA_DONOTFLUSH)==S_OK&&
+  if(timingSupported&&ctx->GetData(gpuBegin.Get(),&begin,sizeof(begin),D3D11_ASYNC_GETDATA_DONOTFLUSH)==S_OK&&
      ctx->GetData(gpuEnd.Get(),&end,sizeof(end),D3D11_ASYNC_GETDATA_DONOTFLUSH)==S_OK&&end>=begin&&end-begin<=UINT64_MAX-gpuTicks){gpuTicks+=end-begin;}
   else gpuTimingValid=false;
   commands.fetch_add(n);
@@ -196,10 +197,10 @@ public:
   if(mode==Load::Idle)return;
   worker=std::thread([this,mode]{
    try{
-    gpuTimingValid=true;ctx->Begin(gpuDisjoint.Get());
+    gpuTimingValid=timingSupported;if(timingSupported)ctx->Begin(gpuDisjoint.Get());
     while(!stopFlag.load()){if(!batch(mode)){failedFlag.store(true);break;}++batches;}
-    ctx->End(gpuDisjoint.Get());
-    if(!failedFlag.load()&&waitFence()){
+    if(timingSupported)ctx->End(gpuDisjoint.Get());
+    if(timingSupported&&!failedFlag.load()&&waitFence()){
      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT t{};
      if(ctx->GetData(gpuDisjoint.Get(),&t,sizeof(t),D3D11_ASYNC_GETDATA_DONOTFLUSH)==S_OK&&!t.Disjoint&&t.Frequency&&gpuTimingValid)gpuMeasuredMs=double(gpuTicks)*1000.0/double(t.Frequency);
      else gpuTimingValid=false;
@@ -213,6 +214,7 @@ public:
  uint64_t commandCount()const{return commands.load();}
  double measuredGpuMs()const{return gpuTimingValid?gpuMeasuredMs:-1;}
  bool fineTimer()const{return timerRaised;}
+ bool hasGpuTiming()const{return timingSupported;}
  bool failed()const{return failedFlag.load();}
 };
 }

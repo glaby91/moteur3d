@@ -23,7 +23,7 @@ inline constexpr std::array<Phase,13> calibrationPlan{{
 }};
 inline constexpr uint32_t calibrationWindowMs=2500,calibrationWarmupMs=180,calibrationDeadlineSeconds=47;
 // Bound work between fences. Pixel ALU was the longest operation in 002.
-constexpr unsigned commandsPerBatch(Load load,bool smoke){return smoke?1u:load==Load::Idle?0u:load==Load::PixelAlu?2u:4u;}
+constexpr unsigned commandsPerBatch(Load load,bool smoke){return load==Load::Idle?0u:smoke||load==Load::PixelAlu?2u:4u;}
 struct RawClockCoverage {
  uint32_t previous=0;bool seen=false;uint64_t ticks=0,largeGaps=0,reports=0;
  void add(uint32_t timestamp,uint64_t maxGap){++reports;if(seen){const uint32_t delta=timestamp-previous;if(delta<=maxGap)ticks+=delta;else ++largeGaps;}previous=timestamp;seen=true;}

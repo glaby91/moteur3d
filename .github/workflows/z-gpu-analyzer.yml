@@ -1,5 +1,5 @@
-name: Z GPU Analyzer 002 - automatic GPU calibration
-run-name: Z GPU Analyzer 002 - Windows header fix - ${{ github.ref_name }} (${{ github.run_number }})
+name: Z GPU Analyzer 003 - automatic GPU calibration
+run-name: Z GPU Analyzer 003 - bounded queue and coverage - ${{ github.ref_name }} (${{ github.run_number }})
 on:
   push:
     branches: ['experiment/z-gpu-analyzer']
@@ -67,9 +67,9 @@ jobs:
           Copy-Item "build-zgpu/Release/ZGpuAnalyzer.exe" $dest
           foreach ($name in @('Z_GPU_ANALYZER.bat','Z_GPU_ANALYZER.ps1','README.md','AUDIT_001.md')) { Copy-Item "tools/z_gpu_analyzer/$name" $dest }
           Copy-Item "tools/z_gpu_analyzer/vendor/LICENSE.md" "$dest/INTEL_LICENSE.md"
-          @{version="002";sourceCommit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;hardwareValidated=$false} | ConvertTo-Json | Set-Content "$dest/BUILD_INFO.json" -Encoding UTF8
+          @{version="003";sourceCommit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;hardwareValidated=$false} | ConvertTo-Json | Set-Content "$dest/BUILD_INFO.json" -Encoding UTF8
       - uses: actions/upload-artifact@v6
         with:
-          name: Z-GPU-Analyzer-002-Windows-x64
+          name: Z-GPU-Analyzer-003-Windows-x64
           path: dist/
           if-no-files-found: error

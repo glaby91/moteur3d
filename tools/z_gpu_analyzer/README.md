@@ -1,4 +1,4 @@
-# Z GPU Analyzer 002 — calibration automatique Windows x64
+# Z GPU Analyzer 003 — calibration automatique Windows x64
 
 Double-cliquer **Z_GPU_ANALYZER.bat** : detection DXGI puis calibration automatique des compteurs sur le GPU selectionne. Fermer WARP et les autres applications GPU avant cette calibration. 13 phases de 2,5 s mesure + 180 ms warmup, budget interne de 47 s depuis entree du collecteur. Le temps de fermeture, initialisation du pilote, compression et transmission GitHub n'est pas garanti par ce budget; un pilote bloque peut exceder la cible <60 s. Aucun changement dans le moteur ni dans les shaders de WARP.
 
@@ -10,7 +10,9 @@ DXGI enumere les cartes physiques, constructeur PCI, modele, memoire dediee/part
 
 ## Calibration
 
-13 fenetres : repos RenderBasic, compute ALU ComputeExtended, pixel ALU RenderBasic, texture chaude/froide Sampler, texture froide RenderBasic, memoire lecture MemoryReads, cache ComputeL3Cache, banques L3 L3_1, memoire ecriture MemoryWrites, raster RasterizerAndPixelBackend, dispatch TDL_1 et pipeline RenderPipeProfile. Noms verifies sur les inventaires reels HD620 du 30/11/2026. Charges DirectX11 hors ecran, buffers 32 Mio lecture/32 Mio ecriture, texture 16 Mio, cible 4 Mio, une commande a la fois et fence. Elles ciblent des modules, mais ne les isolent pas physiquement. Aucun overclock, aucune limite materielle absolue supposee.
+13 fenetres : repos RenderBasic, compute ALU ComputeExtended, pixel ALU RenderBasic, texture chaude/froide Sampler, texture froide RenderBasic, memoire lecture MemoryReads, cache ComputeL3Cache, banques L3 L3_1, memoire ecriture MemoryWrites, raster RasterizerAndPixelBackend, dispatch TDL_1 et pipeline RenderPipeProfile. Noms verifies sur les inventaires reels HD620 du 30/11/2026. Charges DirectX11 hors ecran, buffers 32 Mio lecture/32 Mio ecriture, texture 16 Mio, cible 4 Mio, lots bornes de 2 a 4 commandes puis fence, resolution Windows 1 ms demandee et restauree. Elles ciblent des modules, mais ne les isolent pas physiquement. Aucun overclock, aucune limite materielle absolue supposee.
+
+V003 : les mesures D3D11 timestamp/disjoint donnent la duree GPU des lots (warmup et vidage inclus), sans la confondre avec la couverture MDAPI. Le diagnostic d'horloge brute OA est limite au HD620 0x5916, format 256 octets et information QueryBeginTime disponible. Il n'est jamais substitue aux intervalles decodes. Les moyennes des deux demi-fenetres sont exportees avec leur couverture pour controler la stabilite. La version 002 a termine en 35,9 s mais seulement 2/13 phases ont atteint la couverture requise; la synchronisation a chaque commande et le timer Windows etaient des causes possibles, pas encore confirmees.
 
 Chaque phase possede son propre set OA, rejette les deltas invalides et premier intervalle, moyenne ponderee par cycles (percent) ou duree (autres), taux par seconde seulement pour unites de comptage connues. Couverture temporelle enregistree, phase valide seulement si 65-115 % de couverture, >=10 intervalles et >=2 s, travail termine sauf repos. Les valeurs sont des plafonds observes pour ces microcharges et conditions, pas des limites a ne jamais depasser. Pas de valeur substituee pour un compteur absent; echec ou incomplet clairement indique.
 

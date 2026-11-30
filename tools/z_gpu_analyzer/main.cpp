@@ -125,7 +125,7 @@ std::vector<Set> enumerate(Device& d,std::ostream& out){
    Set v;v.group=group;v.set=s;v.groupName=str(gp->SymbolName);v.name=str(sp->SymbolName);v.stride=sp->RawReportSize;v.info=sp->InformationCount;
    // Intel KBL OA format: QueryBeginTime is raw timestamp dword at offset 4.
    // Restrict raw-clock diagnostics to verified Kaby Lake GT2 device and 256-byte reports.
-   if(d.deviceId==0x5916&&v.stride==256){for(uint32_t k=0;k<v.info;++k){auto in=s->GetInformation(k);auto ip=in?in->GetParams():nullptr;if(ip&&str(ip->SymbolName)=="QueryBeginTime"&&ip->InfoType==md::INFORMATION_TYPE_TIMESTAMP&&str(ip->InfoUnits)=="ns")v.kblTimeLayout=true;}}
+   if(stream&&d.deviceId==0x5916&&v.stride==256){for(uint32_t k=0;k<v.info;++k){auto in=s->GetInformation(k);auto ip=in?in->GetParams():nullptr;if(ip&&str(ip->SymbolName)=="QueryBeginTime"&&ip->InfoType==md::INFORMATION_TYPE_TIMESTAMP&&str(ip->InfoUnits)=="ns")v.kblTimeLayout=true;}}
    for(uint32_t j=0;j<sp->MetricsCount;++j){auto m=s->GetMetric(j);auto mp=m?m->GetParams():nullptr;Metric x;
     if(mp){x.name=str(mp->SymbolName);x.unit=str(mp->MetricResultUnits);x.desc=str(mp->LongName);x.hw=unsigned(mp->HwUnitType);
      // A generic HW_UNIT_SUBSLICE alone is NOT an individual physical index.
@@ -160,7 +160,7 @@ int runCalibration(const Opt& o,const zgpu::GpuAdapter& gpu,std::vector<Set>& se
  const auto cpuStart=ownCpu100ns();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-runBegin).count();};
  auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(zgpu::calibrationDeadlineSeconds)*1000;};
  zgpu::CalibrationWorkload load(gpu);
- meta<<"calibration_schema,3\nfine_timer_active,"<<load.fineTimer()<<"\ngpu_timestamp_hz,"<<timestampHz<<"\n";meta.flush();
+ meta<<"calibration_schema,3\nfine_timer_active,"<<load.fineTimer()<<"\nd3d_timestamp_queries_available,"<<load.hasGpuTiming()<<"\ngpu_timestamp_hz,"<<timestampHz<<"\n";meta.flush();
  unsigned passed=0,attempted=0;uint64_t totalReports=0;
  for(const auto& phase:zgpu::calibrationPlan){
   if(stop()){phases<<phase.name<<','<<phase.set<<",deadline_or_stop,0,0,0,0,0,0,0\n";continue;}
@@ -351,6 +351,6 @@ int run(const Opt& o){
 int wmain(int argc,wchar_t** argv){SetConsoleCtrlHandler(ctrl,TRUE);try{
  auto o=parse(argc,argv);
  if(o.shaderCheck){zgpu::checkWorkloadShaders();std::cout<<"8 HLSL entry points compiled\n";return 0;}
- if(o.workloadSmoke){zgpu::CalibrationWorkload w(zgpu::GpuAdapter{},true);for(auto mode:{zgpu::Load::ComputeAlu,zgpu::Load::PixelAlu,zgpu::Load::TextureHot,zgpu::Load::TextureCold,zgpu::Load::MemoryRead,zgpu::Load::MemoryWrite,zgpu::Load::Raster}){w.start(mode);auto deadline=Clock::now()+std::chrono::seconds(3);while(!w.count()&&!w.failed()&&Clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));w.finish();if(!w.count()||w.failed())throw std::runtime_error("Software workload smoke failed");}std::cout<<"7 D3D11 software workloads completed (not hardware metrics)\n";return 0;}
+ if(o.workloadSmoke){zgpu::CalibrationWorkload w(zgpu::GpuAdapter{},true);for(auto mode:{zgpu::Load::ComputeAlu,zgpu::Load::PixelAlu,zgpu::Load::TextureHot,zgpu::Load::TextureCold,zgpu::Load::MemoryRead,zgpu::Load::MemoryWrite,zgpu::Load::Raster}){w.start(mode);auto deadline=Clock::now()+std::chrono::seconds(3);while(!w.count()&&!w.failed()&&Clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));w.finish();if(!w.count()||w.failed()||w.commandCount()!=w.count()*zgpu::commandsPerBatch(mode,true))throw std::runtime_error("Software workload smoke failed");}std::cout<<"7 D3D11 software workloads completed (not hardware metrics)\n";return 0;}
  return run(o);
  }catch(const std::exception& e){std::cerr<<"Z GPU Analyzer: "<<e.what()<<'\n';return 2;}}

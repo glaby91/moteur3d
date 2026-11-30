@@ -117,7 +117,7 @@ function Read-Table([string]$Path){
 function Write-CalibrationSummary([string]$Directory,[string]$Destination,$Manifest){
  $c=Join-Path $Directory 'adapter'
  $summary=[ordered]@{
-  schema=2;manifest=$Manifest
+  schema=3;manifest=$Manifest
   gpu=@(Read-Table (Join-Path $c 'gpu_inventory.csv'))
   metadata=@(Read-Table (Join-Path $c 'session.csv'))
   phases=@(Read-Table (Join-Path $c 'calibration_phases.csv'))
