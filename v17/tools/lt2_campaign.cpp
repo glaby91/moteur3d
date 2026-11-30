@@ -136,6 +136,7 @@ int main(int argc,char** argv){
     if(args.size()==2&&args[1]==QStringLiteral("--photo-capabilities")){
         std::puts("LT2.010 PHOTO-006 protocol 1");return 0;
     }
+    if(args.size()==2&&args[1]==QStringLiteral("--lt15-capabilities")){std::puts("LT2 V15 A/B protocol 1");return 0;}
     if(args.size()==2&&args[1]==QStringLiteral("--zscene-capabilities")){std::puts("ZSCENE PHOTO 001");return 0;}
     if(args.size()<3){qCritical()<<"Usage: v17_lt2_campaign scene.json output [--smoke] [--native] [--upload] [--photo-six|--photo-all]";return 2;}
     const bool smoke=args.contains("--smoke"),native=args.contains("--native"),send=args.contains("--upload");

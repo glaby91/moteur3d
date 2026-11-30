@@ -1,10 +1,10 @@
-name: CSE WARP V17 — Z Scene Compiler 001 Windows x64
-run-name: CSE WARP V17.035 LT2.010 ZSCENE001 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+name: CSE WARP V17 — LumaTrace 2 V15 Windows x64
+run-name: CSE WARP V17.036 LT2 V15 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: ['experiment/v17-lumatrace2-010']
+    branches: ['experiment/v17-lumatrace2-v15']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
 permissions:
@@ -124,12 +124,12 @@ jobs:
       - name: Compile and test native diagnostic
         shell: pwsh
         run: |
-          cmake --build build-zreflect --config Release --target v17_zmaterial_smoke cse_scene_precompiler v17_zreflect_catalog_smoke v17_zreflect_index_smoke v17_csp001_smoke v17_zreflect_warp_ab v17_dx11_r001_smoke v17_dx11_r001_warp_ab v17_dx11_emission_smoke v17_dx11_emission_warp_ab v17_atmosphere_smoke v17_atmosphere_warp_ab v17_vulkan_gpu_smoke --parallel 4
+          cmake --build build-zreflect --config Release --target v17_lt15_plan_smoke v17_zmaterial_smoke cse_scene_precompiler v17_zreflect_catalog_smoke v17_zreflect_index_smoke v17_csp001_smoke v17_zreflect_warp_ab v17_dx11_r001_smoke v17_dx11_r001_warp_ab v17_dx11_emission_smoke v17_dx11_emission_warp_ab v17_atmosphere_smoke v17_atmosphere_warp_ab v17_vulkan_gpu_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $core = Get-ChildItem build-zreflect -Recurse -Filter moteur3d_v16_core.dll | Select-Object -First 1
           if (!$core) { throw "Missing shared engine DLL" }
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
-          ctest --test-dir build-zreflect -C Release -R "^(v17_zmaterial_runtime|v17_zreflect_catalog_filter|v17_zreflect_spatial_60000|v17_csp001_roundtrip_visibility|v17_dx11_r001_five_checks|v17_dx11_emission_five_checks|v17_atmosphere_math)$" --verbose --output-on-failure --no-tests=error
+          ctest --test-dir build-zreflect -C Release -R "^(v17_lt15_plan_checks|v17_zmaterial_runtime|v17_zreflect_catalog_filter|v17_zreflect_spatial_60000|v17_csp001_roundtrip_visibility|v17_dx11_r001_five_checks|v17_dx11_emission_five_checks|v17_atmosphere_math)$" --verbose --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify published optical catalogue and cache
         shell: pwsh
@@ -187,6 +187,7 @@ jobs:
         env:
           M3D_V16_FORCE_WARP: '1'
           M3D_V17_LUMATRACE2: '1'
+          M3D_V17_LUMATRACE2_V15: '0'
           M3D_V17_LUMATRACE2_AREA_POLICY: '1'
           M3D_V17_LUMA_ADAPTIVE: '1'
         run: |
@@ -247,6 +248,8 @@ jobs:
             & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2010-smoke/$mode" --lt2010-case $mode --smoke
             if ($LASTEXITCODE) { throw "LT2.010 smoke failed: $mode ($LASTEXITCODE)" }
           }
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt15-smoke" --lt2010-case lt15 --smoke
+          if ($LASTEXITCODE) { throw "LT2 V15 real-scene day/night smoke failed ($LASTEXITCODE)" }
       - name: Publish LT2 campaign diagnostics
         if: always()
         uses: actions/upload-artifact@v6
@@ -256,6 +259,7 @@ jobs:
             lt2-campaign-results/
             lt2-cache-off-results/
             lt2010-smoke/
+            lt15-smoke/
           if-no-files-found: warn
       - name: Assemble engine-only validation package
         shell: pwsh
@@ -274,7 +278,7 @@ jobs:
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          @{ productVersion = "17.035"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @{ productVersion = "17.036"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_lt2_campaign.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
@@ -357,6 +361,7 @@ jobs:
           Copy-Item "v17/tools/LANCER_LT2010_AB.bat" $dist
           Copy-Item "v17/tools/lt2010_ab.ps1" $dist
           Copy-Item "docs/performance/LUMATRACE2_010*.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_V15_NATIVE.md" $dist
           $tokens=$null;$parseErrors=$null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2010_ab.ps1").Path,[ref]$tokens,[ref]$parseErrors)
           if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
@@ -371,6 +376,7 @@ jobs:
           @echo off
           cd /d "%~dp0"
           set "M3D_V17_LUMATRACE2=1"
+          set "M3D_V17_LUMATRACE2_V15=1"
           set "M3D_V17_LUMATRACE2_AREA_POLICY=1"
           set "M3D_V17_LUMA_ADAPTIVE=1"
           start "" "moteur3d_v17.exe"
@@ -462,12 +468,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.035-LT2.010-ZSCENE001-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.036-LT2-V15-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.035-LT2.010-ZSCENE001-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.036-LT2-V15-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error
