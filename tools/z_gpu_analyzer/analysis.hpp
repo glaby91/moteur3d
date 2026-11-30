@@ -51,6 +51,16 @@ inline std::string module(const std::string& name){
  if(has(n,"eu")||has(n,"alu")||has(n,"fpu"))return "execution";
  return "other";
 }
+// Interpret the direction of named driver signals without asserting causality.
+inline const char* signal(const std::string& symbol){
+ auto n=lower(symbol);
+ if(has(n,"inputavailable")||has(n,"availability"))return "availability (high=available)";
+ if(has(n,"outputready")||has(n,"readyfordispatch")||has(n,"threadheader"))return "readiness (not stall)";
+ if(has(n,"stall"))return "stall (observed)";
+ if(has(n,"busy")||has(n,"active"))return "activity (observed)";
+ if(has(n,"bandwidth")||has(n,"throughput"))return "throughput";
+ return "raw metric";
+}
 // Only report an observed percentage, not a diagnosis of physical saturation.
 inline bool percent(const std::string& u){auto s=lower(u);return s=="%"||s=="percent"||s=="percentage";}
 inline const char* level(double x,const std::string& unit){

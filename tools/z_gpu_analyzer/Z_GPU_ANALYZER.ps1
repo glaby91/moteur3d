@@ -124,7 +124,7 @@ function New-Report([string]$Dir) {
   if(!$visible.Count){continue}
   $title=[Net.WebUtility]::HtmlEncode([string]$key)
   $sections.Add("<h2>$title — fenêtre $latest</h2>")
-  $sections.Add(($visible|Select-Object host_end_ms,slice,subslice,module,metric,unit,count,mean,max,observed_mean_level|ConvertTo-Html -Fragment|Out-String))
+  $sections.Add(($visible|Select-Object host_end_ms,slice,subslice,module,metric,unit,count,mean,max,observed_mean_level,signal|ConvertTo-Html -Fragment|Out-String))
  }
  $body='<h1>Z GPU Analyzer — mesures locales</h1><p>Dernière fenêtre de chaque groupe; groupes non simultanés. Une valeur élevée ne signifie pas automatiquement une saturation. Slice/SubSlice -1 : agrégée ou inconnue. Les compteurs de disponibilité élevés indiquent une disponibilité, pas une surcharge.</p>'+($sections -join '')
  $head='<meta charset="utf-8"><style>body{font:15px Segoe UI,sans-serif;background:#141a22;color:#e4e9ef;margin:28px}h2{color:#8ed1fc;font-size:18px}table{border-collapse:collapse;width:100%;margin-bottom:20px}td,th{padding:7px;border-bottom:1px solid #394758;text-align:left}th{background:#263442}p{max-width:1000px}</style>'

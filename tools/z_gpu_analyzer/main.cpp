@@ -142,7 +142,7 @@ int run(const Opt& o){
  if(!meta||!inventory||!samples||!windows||!events)throw std::runtime_error("cannot open output files");
  meta<<"key,value\nschema,1\nsource,Intel MDAPI\nrequested_period_ms,"<<o.period<<"\nrequested_window_ms,"<<o.window<<"\nrequested_pid,"<<o.pid<<"\n";
  samples<<"host_read_ms,window_id,group,set,report_id,metric,value,unit,slice,subslice,module\n";
- windows<<"host_end_ms,window_id,group,set,metric,unit,slice,subslice,module,count,mean,max,observed_mean_level\n";
+ windows<<"host_end_ms,window_id,group,set,metric,unit,slice,subslice,module,count,mean,max,observed_mean_level,signal\n";
  events<<"host_ms,window_id,event,code,detail\n";samples<<std::setprecision(9);windows<<std::setprecision(12);
  Device d;d.open(o.adapter);auto p=d.dev->GetParams();
  meta<<"adapter,"<<zgpu::csv(d.name)<<"\ndevice_id,"<<d.deviceId<<"\nlegacy_default_adapter,"<<d.legacy<<"\napi,"<<p->Version.MajorNumber<<'.'<<p->Version.MinorNumber<<'.'<<p->Version.BuildNumber<<"\n";
@@ -168,7 +168,7 @@ int run(const Opt& o){
  Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
  const auto cpuStart=ownCpu100ns();auto start=Clock::now();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();};
  auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(o.seconds)*1000;};
- uint64_t id=0,decoded=0;unsigned usable=0;bool limit=false;std::vector<bool> rejected(sets.size());
+ uint64_t id=0,decoded=0;unsigned usable=0;bool limit=false;std::vector<bool> rejected(sets.size());std::vector<unsigned> emptyWindows(sets.size());
  while(!stop()&&!limit){
   bool opened=false;
   for(size_t si=0;si<sets.size()&&!stop()&&!limit;++si){
@@ -205,6 +205,9 @@ int run(const Opt& o){
     for(uint32_t row=0;row<count;++row){
      // Avoid cross-window/stream startup deltas; the driver retains a previous report.
      if(first){first=false;continue;}
+     bool valid=false;
+     for(size_t j=0;j<s.metrics.size();++j)if(std::isfinite(value(vals[size_t(row)*cols+j]))){valid=true;break;}
+     if(!valid){events<<now<<','<<id<<",no_numeric_metrics,0,\n";continue;}
      ++decoded;++nDecoded;
      const auto prefix=std::to_string(now)+groupPrefix+std::to_string(decoded)+",";
      for(size_t j=0;j<s.metrics.size();++j){const auto& v=vals[size_t(row)*cols+j];double x=value(v);if(!std::isfinite(x))continue;
@@ -215,20 +218,21 @@ int run(const Opt& o){
    }
    auto closed=stream.close();
    if(closed!=md::CC_OK){events<<ms()<<','<<id<<",close_failed,"<<int(closed)<<",\n";throw std::runtime_error("MDAPI stream close failed");}
-   if(nDecoded)++usable;
+   if(nDecoded){++usable;emptyWindows[si]=0;}
+   else if(++emptyWindows[si]>=2){events<<ms()<<','<<id<<",no_data_set_disabled,0,\n";rejected[si]=true;}
    const auto now=ms();std::cout<<"\n["<<s.name<<"] "<<nDecoded<<" reports; other metric sets not simultaneous\n";
    std::map<std::pair<int,int>,std::vector<size_t>> display;
    for(size_t j=0;j<s.metrics.size();++j){auto& m=s.metrics[j];auto& a=stats[j];if(!a.n)continue;
-    auto mean=a.mean();windows<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<','<<a.n<<','<<mean<<','<<a.maximum<<','<<zgpu::level(mean,m.unit)<<'\n';
+    auto mean=a.mean();windows<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<','<<a.n<<','<<mean<<','<<a.maximum<<','<<zgpu::level(mean,m.unit)<<','<<zgpu::csv(zgpu::signal(m.name))<<'\n';
     if(m.ss>=0||(m.module!="other"&&zgpu::percent(m.unit)))display[{m.slice,m.ss}].push_back(j);
    }
    for(auto& entry:display){auto [slice,ss]=entry.first;
     std::cout<<(ss>=0?"Slice"+(slice>=0?std::to_string(slice):"?")+"/SS"+std::to_string(ss):"Global / aggregate")<<"\n";
     for(size_t j:entry.second){const auto& metric=s.metrics[j];double v=stats[j].mean();
-     std::cout<<"  "<<metric.module<<" | "<<metric.name<<" : "<<std::fixed<<std::setprecision(1)<<v<<" "<<metric.unit<<" ["<<zgpu::level(v,metric.unit)<<"]\n";
+     std::cout<<"  "<<metric.module<<" | "<<metric.name<<" : "<<std::fixed<<std::setprecision(1)<<v<<" "<<metric.unit<<" ["<<zgpu::level(v,metric.unit)<<"; "<<zgpu::signal(metric.name)<<"]\n";
     }
    }
-   samples.flush();windows.flush();events.flush();if(!samples||!windows||!events)throw std::runtime_error("disk write failure");
+   std::cout.flush();samples.flush();windows.flush();events.flush();if(!samples||!windows||!events)throw std::runtime_error("disk write failure");
   }
   if(!opened)break;
  }

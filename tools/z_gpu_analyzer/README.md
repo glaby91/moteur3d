@@ -23,3 +23,5 @@ Mémoire de décodage bornée (128 rapports, 2048 champs, 4096 octets brut/rappo
 CMake indépendant : `cmake -S tools/z_gpu_analyzer -B build-zgpu -A x64`, puis `cmake --build build-zgpu --config Release`, `ctest --test-dir build-zgpu -C Release --output-on-failure`. Le workflow dédié ne compile pas WARP; le menu est un patch séparé, sans dépendance au pipeline graphique. Les tests de modèle n'exigent pas de GPU.
 
 Optimisations : chaînes CSV pré-calculées par fenêtre, numéro de rapport monotone, lecture par lots avec rattrapage borné, inventaire borné à 1024 sets/65536 champs, rapport HTML traité en flux, coût CPU propre et durée enregistrés, mutex commun acquisition/envoi. Le runtime C++ est lié statiquement sous MSVC.
+
+Deux fenêtres vides consécutives désactivent un set. Un rapport sans aucune valeur numérique n'est pas compté comme une capture. Les indications disponibilité/ready/stall/activity sont distinctes; l'inventaire et les valeurs brutes restent la référence.

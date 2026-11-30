@@ -6,7 +6,7 @@ using namespace zgpu;
 void check(bool x){if(!x)throw std::runtime_error("failed");}
 int main(){
  check(subslice("SamplerBusySubslice0")==0);check(location("Sampler02OutputReady","").ss==2);check(location("Sampler01InputAvailable","Slice0 Subslice1 Input Available").slice==0);check(location("PSThread00ReadyForDispatch","").ss==0);check(location("NonPSThread02ReadyForDispatch","").ss==2);check(location("ThreadHeader01ReadyPort0","").ss==1);check(location("Pass02","").ss==-1);check(location("Sampler12InputAvailable","").slice==1);check(location("Sampler12InputAvailable","").ss==2);check(location("Sampler02OutputReady","Slice1 Subslice0").slice==1);check(location("Sampler02OutputReady","Slice1 Subslice0").ss==0);check(subslice("EuActive")==-1);check(subslice("SubsliceCount")==-1);check(subslice("Subslice999999999")==-1);check(indexed("subslice2","slice")==-1);
- check(module("SamplerBusy")=="sampler");check(module("ThreadDispatcher")=="dispatcher");check(module("L3Read")=="cache");
+ check(module("SamplerBusy")=="sampler");check(std::string(signal("Sampler00InputAvailable"))=="availability (high=available)");check(std::string(signal("PSThread01ReadyForDispatch"))=="readiness (not stall)");check(std::string(signal("EuStall"))=="stall (observed)");check(module("ThreadDispatcher")=="dispatcher");check(module("L3Read")=="cache");
  check(std::string(level(99,"%"))=="high");check(std::string(level(999,"events"))=="n/a");check(std::string(level(101,"%"))=="n/a");
  check(csv("a,\"b")=="\"a,\"\"b\"");
  check(validShape(1,0,256));check(!validShape(2048,1,256));check(!validShape(UINT32_MAX,1,256));check(!validShape(1,0,4097));
