@@ -21,6 +21,7 @@
 #include <iterator>
 #include <cerrno>
 #include <set>
+#include <map>
 namespace fs=std::filesystem;
 namespace md=MetricsDiscovery;
 using Clock=std::chrono::steady_clock;
@@ -28,6 +29,7 @@ static volatile LONG interrupted=0;
 BOOL WINAPI ctrl(DWORD code){if(code==CTRL_C_EVENT||code==CTRL_BREAK_EVENT){InterlockedExchange(&interrupted,1);return TRUE;}return FALSE;}
 std::string str(const char* x){return x?x:"";}
 uint32_t number(const wchar_t* x,uint32_t lo,uint32_t hi){
+ if(!x||!*x||std::any_of(x,x+std::wcslen(x),[](wchar_t c){return c<L'0'||c>L'9';}))throw std::runtime_error("invalid numeric option");
  wchar_t* e=nullptr;errno=0;auto n=std::wcstoul(x,&e,10);
  if(errno||!e||e==x||*e||n<lo||n>hi)throw std::runtime_error("invalid numeric option");return uint32_t(n);
 }
@@ -205,9 +207,16 @@ int run(const Opt& o){
    if(closed!=md::CC_OK){events<<ms()<<','<<id<<",close_failed,"<<int(closed)<<",\n";throw std::runtime_error("MDAPI stream close failed");}
    if(nDecoded)++usable;
    const auto now=ms();std::cout<<"\n["<<s.name<<"] "<<nDecoded<<" reports; other metric sets not simultaneous\n";
+   std::map<std::pair<int,int>,std::vector<size_t>> display;
    for(size_t j=0;j<s.metrics.size();++j){auto& m=s.metrics[j];auto& a=stats[j];if(!a.n)continue;
     auto mean=a.mean();windows<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<','<<a.n<<','<<mean<<','<<a.maximum<<','<<zgpu::level(mean,m.unit)<<'\n';
-    if(m.ss>=0||(m.module!="other"&&zgpu::percent(m.unit)))std::cout<<(m.ss>=0?"Slice"+(m.slice>=0?std::to_string(m.slice):"?")+"/SS"+std::to_string(m.ss):"global/aggregate")<<" "<<m.name<<" "<<std::fixed<<std::setprecision(1)<<mean<<" "<<m.unit<<" "<<zgpu::level(mean,m.unit)<<"\n";
+    if(m.ss>=0||(m.module!="other"&&zgpu::percent(m.unit)))display[{m.slice,m.ss}].push_back(j);
+   }
+   for(auto& entry:display){auto [slice,ss]=entry.first;
+    std::cout<<(ss>=0?"Slice"+(slice>=0?std::to_string(slice):"?")+"/SS"+std::to_string(ss):"Global / aggregate")<<"\n";
+    for(size_t j:entry.second){const auto& metric=s.metrics[j];double v=stats[j].mean();
+     std::cout<<"  "<<metric.module<<" | "<<metric.name<<" : "<<std::fixed<<std::setprecision(1)<<v<<" "<<metric.unit<<" ["<<zgpu::level(v,metric.unit)<<"]\n";
+    }
    }
    samples.flush();windows.flush();events.flush();if(!samples||!windows||!events)throw std::runtime_error("disk write failure");
   }

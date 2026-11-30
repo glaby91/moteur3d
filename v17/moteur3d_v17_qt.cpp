@@ -2601,6 +2601,51 @@ private:
         });
         toolsMenu->menuAction()->setVisible(false);
         createTelemetryMenu();
+#if defined(_WIN32)
+        // External control only: Z GPU Analyzer owns its MDAPI connection,
+        // output and upload. No GPU hooks or collector dependencies in WARP.
+        auto* zgpuMenu=menuBar()->addMenu(QStringLiteral("Z GPU Analyzer"));
+        auto launchZgpu=[this](bool start){
+            const auto dir=QCoreApplication::applicationDirPath();
+            const QStringList candidates{
+                dir+QStringLiteral("/tools/z_gpu_analyzer/Z_GPU_ANALYZER.ps1"),
+                dir+QStringLiteral("/z_gpu_analyzer/Z_GPU_ANALYZER.ps1"),
+                dir+QStringLiteral("/Z_GPU_ANALYZER.ps1")
+            };
+            QString script;
+            for(const auto& candidate:candidates)if(QFileInfo::exists(candidate)){script=candidate;break;}
+            if(script.isEmpty()){
+                QMessageBox::information(this,QStringLiteral("Z GPU Analyzer"),
+                    QStringLiteral("Installez le package autonome dans le dossier z_gpu_analyzer à côté du moteur."));
+                return;
+            }
+            const auto pid=QString::number(QCoreApplication::applicationPid());
+            const QString powershell=QDir(qEnvironmentVariable("SystemRoot")).filePath(
+                QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+            if(!QFileInfo::exists(powershell)){
+                QMessageBox::warning(this,QStringLiteral("Z GPU Analyzer"),QStringLiteral("Windows PowerShell indisponible."));
+                return;
+            }
+            QStringList args{QStringLiteral("-NoProfile"),QStringLiteral("-ExecutionPolicy"),QStringLiteral("Bypass"),
+                QStringLiteral("-File"),script,QStringLiteral("-Action"),
+                start?QStringLiteral("Start"):QStringLiteral("Stop"),QStringLiteral("-ParentPid"),pid};
+            if(start)args<<QStringLiteral("-TargetPid")<<pid<<QStringLiteral("-AllowGlobalFallback");
+            QProcess launcher;launcher.setProgram(powershell);launcher.setArguments(args);
+            launcher.setWorkingDirectory(QFileInfo(script).absolutePath());
+            launcher.setCreateProcessArgumentsModifier([start](QProcess::CreateProcessArguments* a){
+                if(start){a->flags &= ~DETACHED_PROCESS;a->flags |= CREATE_NEW_CONSOLE;
+                    a->startupInfo->dwFlags &= ~STARTF_USESHOWWINDOW;}
+                else {a->flags &= ~CREATE_NEW_CONSOLE;a->flags |= CREATE_NO_WINDOW;}
+            });
+            if(!launcher.startDetached())
+                QMessageBox::warning(this,QStringLiteral("Z GPU Analyzer"),QStringLiteral("Impossible de lancer l'outil externe."));
+            else statusBar()->showMessage(start?QStringLiteral("Demande de démarrage Z GPU Analyzer"):QStringLiteral("Demande d'arrêt Z GPU Analyzer"),4000);
+        };
+        auto* zgpuStart=zgpuMenu->addAction(QStringLiteral("Démarrer l'acquisition GPU"));
+        auto* zgpuStop=zgpuMenu->addAction(QStringLiteral("Arrêter et exporter"));
+        connect(zgpuStart,&QAction::triggered,this,[launchZgpu]{launchZgpu(true);});
+        connect(zgpuStop,&QAction::triggered,this,[launchZgpu]{launchZgpu(false);});
+#endif
         auto* helpMenu=menuBar()->addMenu(QStringLiteral("Aide"));
         auto* aboutAction=helpMenu->addAction(
             QStringLiteral("À propos de CSE WARP V%1…").arg(CSE_WARP_PRODUCT_VERSION));
