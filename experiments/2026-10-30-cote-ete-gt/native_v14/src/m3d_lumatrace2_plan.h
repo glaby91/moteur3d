@@ -25,7 +25,8 @@ public:
     uint32_t selectionVisits=0,fadeVisits=0;
     V lastEye{};
     ScreenView lastScreen{};
-    bool lastScreenPresent=false,screenEnabled=false;
+    bool lastScreenPresent=false,screenEnabled=false,screenActive=false;
+    uint32_t appliedScreenBudget=0;
     unsigned lastSkyBand=3u;
     lumatrace_adaptive::Mask lastZeroMask{};
     bool lastMaskPresent=false;
@@ -305,12 +306,14 @@ public:
     void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const lumatrace_adaptive::Mask* zeroMask,const ScreenView* screen=nullptr){
         if(!screenEnabled||!screen||!validScreen(*screen))screen=nullptr;
         workLimit=std::clamp(workLimit,64u,budget);work.clear();selectionVisits=fadeVisits=0;
+        screenActive=screen!=nullptr;
         const bool changed=generation!=lightGeneration;
         // Accumulate displacement from the last selection, not the previous frame.
         // Fixed-quality candidates also benefit from priority refresh when moving.
         const bool moved=!eyeKnown||distance2(eye,lastEye)>=.0625f;
         const bool maskChanged=(zeroMask!=nullptr)!=lastMaskPresent||(zeroMask&&*zeroMask!=lastZeroMask);
         const unsigned band=screen?stableSkyBand(screen->sunElevation,lastSkyBand):3u;
+        appliedScreenBudget=screen?screenWorkBudget(workLimit,band):workLimit;
         const bool viewChanged=(screen!=nullptr)!=lastScreenPresent||(screen&&(screenChanged(*screen,lastScreen)||band!=lastSkyBand));
         // Reordering cannot affect a drained queue. Avoid scanning the scene on idle rotation.
         const bool rankChanged=viewChanged&&jobCursor<jobs.size();
@@ -319,7 +322,7 @@ public:
         if(candidates.empty()){pending=false;queueReady=true;return;}
         if(changed)invalidateLighting(lightGeneration);
         if(changed||moved||maskChanged||rankChanged||!queueReady)rebuildSelection(eye,moved,zeroMask,screen,band);
-        if(screen)workLimit=screenWorkBudget(workLimit,band);
+        workLimit=appliedScreenBudget;
         if(!deferEpoch)collectWork(workLimit);
         advanceTransitions();
         pending=jobCursor<jobs.size()||!fadeQueue.empty();

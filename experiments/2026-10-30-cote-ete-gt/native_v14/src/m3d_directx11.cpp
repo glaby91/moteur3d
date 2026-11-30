@@ -1182,6 +1182,7 @@ public:
                 nativeStats->lumaProbeLightingEnabled=lumaBvh&&hybrid;
                 nativeStats->lumaAdaptiveEnabled=adaptiveEnabled;
                 nativeStats->lumaTrace2Enabled=lt2Ready;nativeStats->lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
+                nativeStats->lumaTrace2ScreenActive=lt2Ready&&lumaTraceCompute_.extendedScreenActive();nativeStats->lumaTrace2AppliedBudget=lt2Ready?lumaTraceCompute_.extendedAppliedBudget():0u;
                 nativeStats->lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;nativeStats->lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
                 nativeStats->lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
                 nativeStats->lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;
@@ -1250,6 +1251,7 @@ public:
         slot.submitted.lumaProbeLightingEnabled=lumaBvh&&hybrid;
         slot.submitted.lumaAdaptiveEnabled=adaptiveEnabled;
         slot.submitted.lumaTrace2Enabled=lt2Ready;slot.submitted.lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
+                slot.submitted.lumaTrace2ScreenActive=lt2Ready&&lumaTraceCompute_.extendedScreenActive();slot.submitted.lumaTrace2AppliedBudget=lt2Ready?lumaTraceCompute_.extendedAppliedBudget():0u;
         slot.submitted.lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;slot.submitted.lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
         slot.submitted.lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
         slot.submitted.lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;

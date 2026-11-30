@@ -51,6 +51,8 @@ public:
     bool dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,V eye,std::wstring& error,const lumatrace2::ScreenView* screen=nullptr);
     bool extendedReady() const noexcept {return bool(extendedMapSrv_);}
     bool extendedPending() const noexcept {return extendedReady()&&extendedPlan_.pending;}
+    bool extendedScreenActive() const noexcept {return extendedReady()&&extendedPlan_.screenActive;}
+    uint32_t extendedAppliedBudget() const noexcept {return extendedReady()?extendedPlan_.appliedScreenBudget:0u;}
     uint32_t extendedSubmitted() const noexcept {return uint32_t(extendedPlan_.work.size());}
     uint32_t extendedCapacity() const noexcept {return uint32_t(extendedPlan_.valid.size());}
     uint32_t extendedCached() const noexcept {return extendedPlan_.cachedSlots;}
