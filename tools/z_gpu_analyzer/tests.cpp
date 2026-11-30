@@ -5,7 +5,7 @@
 using namespace zgpu;
 void check(bool x){if(!x)throw std::runtime_error("failed");}
 int main(){
- check(subslice("SamplerBusySubslice0")==0);check(subslice("SamplerSs2")==2);check(subslice("EuActive")==-1);check(subslice("SubsliceCount")==-1);check(subslice("SS999999999")==-1);
+ check(subslice("SamplerBusySubslice0")==0);check(location("Sampler02OutputReady","").ss==2);check(location("Sampler01InputAvailable","Slice0 Subslice1 Input Available").slice==0);check(location("PSThread00ReadyForDispatch","").ss==0);check(location("NonPSThread02ReadyForDispatch","").ss==2);check(location("ThreadHeader01ReadyPort0","").ss==1);check(location("Pass02","").ss==-1);check(subslice("EuActive")==-1);check(subslice("SubsliceCount")==-1);check(subslice("Subslice999999999")==-1);check(indexed("subslice2","slice")==-1);
  check(module("SamplerBusy")=="sampler");check(module("ThreadDispatcher")=="dispatcher");check(module("L3Read")=="cache");
  check(std::string(level(99,"%"))=="high");check(std::string(level(999,"events"))=="n/a");check(std::string(level(101,"%"))=="n/a");
  check(csv("a,\"b")=="\"a,\"\"b\"");

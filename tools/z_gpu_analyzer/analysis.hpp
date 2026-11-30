@@ -10,24 +10,40 @@ inline constexpr uint32_t maxMetrics=2048,maxReports=128,maxSets=128,maxRawBytes
 inline std::string lower(std::string s){for(char& c:s)if(c>='A'&&c<='Z')c=char(c+32);return s;}
 inline bool has(const std::string& s,const char* q){return s.find(q)!=std::string::npos;}
 inline std::string csv(const std::string& s){std::string r="\"";for(char c:s){if(c=='"')r+='"';r+=c;}return r+'"';}
-inline int subslice(const std::string& s){
- const auto n=lower(s);
- for(const std::string key:{"subslice","sub_slice","ss"}){
-  size_t p=0;while((p=n.find(key,p))!=std::string::npos){
-   size_t e=p+key.size();p=e;
-   while(e<n.size()&&(n[e]=='_'||n[e]==' '||n[e]=='['))++e;
-   if(e<n.size()&&n[e]>='0'&&n[e]<='9'){
-    unsigned v=0;while(e<n.size()&&n[e]>='0'&&n[e]<='9'){v=v*10+unsigned(n[e++]-'0');if(v>63)return -1;}
-    return int(v);
-   }
+inline int indexed(const std::string& s,const std::string& key){
+ auto n=lower(s);size_t p=0;
+ while((p=n.find(key,p))!=std::string::npos){
+  size_t e=p+key.size();p=e;
+  if(key=="slice"&&e>=8&&n.substr(e-8,8)=="subslice")continue;
+  while(e<n.size()&&(n[e]=='_'||n[e]==' '||n[e]=='['))++e;
+  if(e<n.size()&&n[e]>='0'&&n[e]<='9'){
+   unsigned v=0;while(e<n.size()&&n[e]>='0'&&n[e]<='9'){v=v*10+unsigned(n[e++]-'0');if(v>63)return -1;}
+   return int(v);
   }
  }
  return -1;
 }
+inline int subslice(const std::string& s){int i=indexed(s,"subslice");return i>=0?i:indexed(s,"sub_slice");}
+struct Location{int slice=-1,ss=-1;};
+inline Location location(const std::string& symbol,const std::string& label){
+ Location r{indexed(label,"slice"),subslice(label)};
+ if(r.ss>=0)return r;
+ r={indexed(symbol,"slice"),subslice(symbol)};if(r.ss>=0)return r;
+ // Gen9 published symbol forms: Sampler01InputAvailable,
+ // PSThread02ReadyForDispatch, NonPSThread00..., ThreadHeader01...
+ const auto n=lower(symbol);
+ for(const std::string key:{"sampler","psthread","nonpsthread","threadheader"}){
+  if(n.rfind(key,0)!=0)continue;size_t p=key.size();
+  if(p+2<n.size()&&n[p]>='0'&&n[p]<='9'&&n[p+1]>='0'&&n[p+1]<='9'&&
+     ((n[p+2]>='a'&&n[p+2]<='z')))
+   return {n[p]-'0',n[p+1]-'0'};
+ }
+ return {};
+}
 inline std::string module(const std::string& name){
  auto n=lower(name);
  if(has(n,"sampler"))return "sampler";
- if(has(n,"dispatcher")||has(n,"dispatch")||has(n,"threadstall"))return "dispatcher";
+ if(has(n,"dispatcher")||has(n,"dispatch")||has(n,"threadstall")||has(n,"threadheader")||has(n,"psthread"))return "dispatcher";
  if(has(n,"l3")||has(n,"cache"))return "cache";
  if(has(n,"bandwidth")||has(n,"memory")||has(n,"dram"))return "memory";
  if(has(n,"raster")||has(n,"pixelbackend")||has(n,"depth")||has(n,"ztest"))return "raster";

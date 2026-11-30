@@ -18,6 +18,9 @@
 #include <cwchar>
 #include <cstdlib>
 #include <sstream>
+#include <iterator>
+#include <cerrno>
+#include <set>
 namespace fs=std::filesystem;
 namespace md=MetricsDiscovery;
 using Clock=std::chrono::steady_clock;
@@ -28,7 +31,7 @@ uint32_t number(const wchar_t* x,uint32_t lo,uint32_t hi){
  wchar_t* e=nullptr;errno=0;auto n=std::wcstoul(x,&e,10);
  if(errno||!e||e==x||*e||n<lo||n>hi)throw std::runtime_error("invalid numeric option");return uint32_t(n);
 }
-struct Opt{fs::path out,stop;uint32_t parent=0,pid=0,period=100,window=2000,seconds=1800,adapter=UINT32_MAX;bool list=false;};
+struct Opt{fs::path out,stop;uint32_t parent=0,pid=0,period=100,window=2000,seconds=1800,adapter=UINT32_MAX,sets=12;bool list=false;std::string focus;};
 Opt parse(int argc,wchar_t**argv){Opt o;for(int i=1;i<argc;++i){std::wstring a=argv[i];
  if(a==L"--list"){o.list=true;continue;}
  if(i+1>=argc)throw std::runtime_error("missing option value");
@@ -36,6 +39,8 @@ Opt parse(int argc,wchar_t**argv){Opt o;for(int i=1;i<argc;++i){std::wstring a=a
  else if(a==L"--parent")o.parent=number(v,1,UINT32_MAX);else if(a==L"--pid")o.pid=number(v,1,UINT32_MAX);
  else if(a==L"--period-ms")o.period=number(v,20,1000);else if(a==L"--window-ms")o.window=number(v,500,30000);
  else if(a==L"--seconds")o.seconds=number(v,1,14400);else if(a==L"--adapter")o.adapter=number(v,0,63);
+ else if(a==L"--sets")o.sets=number(v,1,zgpu::maxSets);
+ else if(a==L"--set"){std::wstring w=v;if(w.empty()||w.size()>128||std::any_of(w.begin(),w.end(),[](wchar_t c){return c<32||c>126;}))throw std::runtime_error("invalid metric set name");o.focus.assign(w.begin(),w.end());}
  else throw std::runtime_error("unknown option");
  }if(o.out.empty()||o.window<o.period*4)throw std::runtime_error("--out required; group window must be >=4 periods");return o;}
 struct Handle{HANDLE h=nullptr;~Handle(){if(h)CloseHandle(h);}};
@@ -89,25 +94,26 @@ struct Device{
   if(!p||p->Version.MajorNumber!=1||p->Version.MinorNumber<1||p->ConcurrentGroupsCount>256)throw std::runtime_error("unsupported MDAPI version");
  }
 };
-struct Metric{std::string name,unit,desc,module;int ss=-1;unsigned hw=0;};
+struct Metric{std::string name,unit,desc,module;int slice=-1,ss=-1;unsigned hw=0;};
 struct Set{md::IConcurrentGroup_1_1* group=nullptr;md::IMetricSet_1_1* set=nullptr;std::string groupName,name;std::vector<Metric> metrics;uint32_t stride=0,info=0;};
 std::vector<Set> enumerate(Device& d,std::ostream& out){
- std::vector<Set> sets;out<<"group,set,metric,unit,hw_unit,subslice,module,description,stream_eligible\n";
+ std::vector<Set> sets;out<<"group,set,metric,unit,hw_unit,slice,subslice,module,description,stream_eligible\n";
  auto p=d.dev->GetParams();for(uint32_t g=0;g<p->ConcurrentGroupsCount;++g){
   auto group=d.dev->GetConcurrentGroup(g);auto gp=group?group->GetParams():nullptr;if(!gp||gp->MetricSetsCount>4096)continue;
   for(uint32_t i=0;i<gp->MetricSetsCount;++i){
    auto s=group->GetMetricSet(i);auto sp=s?s->GetParams():nullptr;if(!sp)continue;
    bool stream=(gp->MeasurementTypeMask&md::MEASUREMENT_TYPE_SNAPSHOT_IO)&&(sp->ApiMask&md::API_TYPE_IOSTREAM);
    if(stream&&s->SetApiFiltering(md::API_TYPE_IOSTREAM)!=md::CC_OK)stream=false;
-   sp=s->GetParams();if(!sp||!zgpu::validShape(sp->MetricsCount,sp->InformationCount,sp->RawReportSize)&&stream)continue;
+   sp=s->GetParams();if(!sp||(stream&&!zgpu::validShape(sp->MetricsCount,sp->InformationCount,sp->RawReportSize)))continue;
    if(sp->MetricsCount>zgpu::maxMetrics)continue;
    Set v;v.group=group;v.set=s;v.groupName=str(gp->SymbolName);v.name=str(sp->SymbolName);v.stride=sp->RawReportSize;v.info=sp->InformationCount;
    for(uint32_t j=0;j<sp->MetricsCount;++j){auto m=s->GetMetric(j);auto mp=m?m->GetParams():nullptr;Metric x;
     if(mp){x.name=str(mp->SymbolName);x.unit=str(mp->MetricResultUnits);x.desc=str(mp->LongName);x.hw=unsigned(mp->HwUnitType);
      // A generic HW_UNIT_SUBSLICE alone is NOT an individual physical index.
-     x.ss=zgpu::subslice(x.name);x.module=zgpu::module(x.name);}
+     if(mp->HwUnitType==md::HW_UNIT_SUBSLICE||mp->HwUnitType==md::HW_UNIT_SUBSLICE_BANK){auto loc=zgpu::location(x.name,str(mp->ShortName));x.slice=loc.slice;x.ss=loc.ss;}
+     x.module=zgpu::module(x.name+" "+str(mp->GroupName));}
     else x.name="unavailable_"+std::to_string(j);
-    out<<zgpu::csv(v.groupName)<<','<<zgpu::csv(v.name)<<','<<zgpu::csv(x.name)<<','<<zgpu::csv(x.unit)<<','<<x.hw<<','<<x.ss<<','<<zgpu::csv(x.module)<<','<<zgpu::csv(x.desc)<<','<<stream<<'\n';
+    out<<zgpu::csv(v.groupName)<<','<<zgpu::csv(v.name)<<','<<zgpu::csv(x.name)<<','<<zgpu::csv(x.unit)<<','<<x.hw<<','<<x.slice<<','<<x.ss<<','<<zgpu::csv(x.module)<<','<<zgpu::csv(x.desc)<<','<<stream<<'\n';
     v.metrics.push_back(std::move(x));
    }
    if(stream&&sets.size()<zgpu::maxSets)sets.push_back(std::move(v));
@@ -123,14 +129,14 @@ double value(const md::TTypedValue_1_0& v){switch(v.ValueType){
 void printValue(std::ostream& o,const md::TTypedValue_1_0& v){switch(v.ValueType){
  case md::VALUE_TYPE_UINT32:o<<v.ValueUInt32;break;case md::VALUE_TYPE_UINT64:o<<v.ValueUInt64;break;
  case md::VALUE_TYPE_FLOAT:if(std::isfinite(v.ValueFloat))o<<v.ValueFloat;break;case md::VALUE_TYPE_BOOL:o<<(v.ValueBool?1:0);break;default:break;}}
-struct Stream{md::IConcurrentGroup_1_0* g=nullptr;~Stream(){if(g)g->CloseIoStream();}};
+struct Stream{md::IConcurrentGroup_1_0* g=nullptr;md::TCompletionCode close(){if(!g)return md::CC_OK;auto p=g;g=nullptr;return p->CloseIoStream();}~Stream(){close();}};
 int run(const Opt& o){
  fs::create_directories(o.out);if(fs::exists(o.out/"session.csv"))throw std::runtime_error("output session already exists");
  std::ofstream meta(o.out/"session.csv"),inventory(o.out/"inventory.csv"),samples(o.out/"samples.csv"),windows(o.out/"windows.csv"),events(o.out/"events.csv");
  if(!meta||!inventory||!samples||!windows||!events)throw std::runtime_error("cannot open output files");
  meta<<"key,value\nschema,1\nsource,Intel MDAPI\nrequested_period_ms,"<<o.period<<"\nrequested_window_ms,"<<o.window<<"\nrequested_pid,"<<o.pid<<"\n";
- samples<<"host_read_ms,window_id,group,set,report_in_batch,metric,value,unit,subslice,module\n";
- windows<<"host_end_ms,window_id,group,set,metric,unit,subslice,module,count,mean,max,observed_mean_level\n";
+ samples<<"host_read_ms,window_id,group,set,report_in_batch,metric,value,unit,slice,subslice,module\n";
+ windows<<"host_end_ms,window_id,group,set,metric,unit,slice,subslice,module,count,mean,max,observed_mean_level\n";
  events<<"host_ms,window_id,event,code,detail\n";samples<<std::setprecision(9);windows<<std::setprecision(12);
  Device d;d.open(o.adapter);auto p=d.dev->GetParams();
  meta<<"adapter,"<<zgpu::csv(d.name)<<"\ndevice_id,"<<d.deviceId<<"\nlegacy_default_adapter,"<<d.legacy<<"\napi,"<<p->Version.MajorNumber<<'.'<<p->Version.MinorNumber<<'.'<<p->Version.BuildNumber<<"\n";
@@ -138,7 +144,21 @@ int run(const Opt& o){
  meta.flush();auto sets=enumerate(d,inventory);inventory.flush();
  std::cout<<"MDAPI stream sets: "<<sets.size()<<"\n";
  if(o.list)return sets.empty()?3:0;
- if(sets.empty())throw std::runtime_error("no exposed periodic hardware metric set");
+ if(!o.focus.empty())sets.erase(std::remove_if(sets.begin(),sets.end(),[&](const Set&s){return s.name!=o.focus&&s.groupName+"/"+s.name!=o.focus;}),sets.end());
+ // Greedy coverage: prioritize new physical-module metrics, avoid cycling
+ // dozens of near-identical sets; inventory still records every exposed set.
+ if(o.focus.empty()&&sets.size()>o.sets){
+  std::set<std::string> seen;std::vector<Set> picked;
+  while(picked.size()<o.sets&&!sets.empty()){
+   auto score=[&](const Set& s){uint64_t n=0;for(auto&m:s.metrics)if(!seen.count(m.name))n+=m.ss>=0?30:m.module!="other"?3:1;return n;};
+   auto best=std::max_element(sets.begin(),sets.end(),[&](const Set&a,const Set&b){return score(a)<score(b);});
+   if(!score(*best)&&!picked.empty())break;
+   for(auto&m:best->metrics)seen.insert(m.name);picked.push_back(std::move(*best));sets.erase(best);
+  }sets=std::move(picked);
+ }
+ if(sets.empty())throw std::runtime_error("no exposed periodic hardware metric set matching request");
+ meta<<"selected_sets,"<<sets.size()<<"\nmeasurement_scope,"<<(o.pid?"driver_pid_filter_requested":"whole_adapter")<<"\n";
+ for(auto&s:sets)meta<<"selected_set,"<<zgpu::csv(s.groupName+"/"+s.name)<<'\n';meta.flush();
  Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
  auto start=Clock::now();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();};
  auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(o.seconds)*1000;};
@@ -151,20 +171,22 @@ int run(const Opt& o){
    if(rc!=md::CC_OK){events<<ms()<<','<<id<<",open_failed,"<<int(rc)<<','<<zgpu::csv(s.name)<<'\n';rejected[si]=true;continue;}
    Stream stream{s.group};opened=true;
    events<<ms()<<','<<id<<",open,0,"<<zgpu::csv(s.name+" period_ns="+std::to_string(period)+" buffer="+std::to_string(buffer))<<'\n';
-   if(!period||period>1000000000u){rejected[si]=true;continue;}
+   if(period<10000u||period>1000000000u){events<<ms()<<','<<id<<",unsupported_negotiated_period,0,\n";rejected[si]=true;continue;}
+   const auto poll=std::chrono::milliseconds(std::clamp(period/1000000u*16u,1u,100u));
    const uint32_t cols=uint32_t(s.metrics.size())+s.info;
    std::vector<uint8_t> raw(size_t(zgpu::maxReports)*s.stride);
    std::vector<md::TTypedValue_1_0> vals(size_t(zgpu::maxReports)*cols);
    std::vector<zgpu::Mean> stats(s.metrics.size());auto end=Clock::now()+std::chrono::milliseconds(o.window);
    bool first=true;uint64_t nDecoded=0;
    while(!stop()&&Clock::now()<end&&!limit){
-    auto wait=s.group->WaitForReports(std::min(100u,o.period));
-    if(wait!=md::CC_OK&&wait!=md::CC_WAIT_TIMEOUT&&wait!=md::CC_READ_PENDING&&wait!=md::CC_TRY_AGAIN){events<<ms()<<','<<id<<",wait_failed,"<<int(wait)<<",\n";rejected[si]=true;break;}
-    if(wait!=md::CC_OK)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // Poll in bounded batches; avoids driver-specific blocking WaitForReports
+    // and limits shutdown latency while the driver itself remains responsive.
+    std::this_thread::sleep_for(poll);
     uint32_t n=zgpu::maxReports;
     rc=s.group->ReadIoStream(&n,reinterpret_cast<char*>(raw.data()),0);
     if((rc!=md::CC_OK&&rc!=md::CC_READ_PENDING&&rc!=md::CC_TRY_AGAIN)||n>zgpu::maxReports){events<<ms()<<','<<id<<",read_failed,"<<int(rc)<<",\n";rejected[si]=true;break;}
     if(!n)continue;
+    if(n==zgpu::maxReports)events<<ms()<<','<<id<<",full_batch_possible_backlog,0,\n";
     uint32_t count=0;rc=s.set->CalculateMetrics(raw.data(),n*s.stride,vals.data(),uint32_t(vals.size()*sizeof(vals[0])),&count,false);
     if(rc!=md::CC_OK||count>n){events<<ms()<<','<<id<<",decode_failed,"<<int(rc)<<",\n";rejected[si]=true;break;}
     const auto now=ms();
@@ -174,16 +196,18 @@ int run(const Opt& o){
      ++decoded;++nDecoded;
      for(size_t j=0;j<s.metrics.size();++j){auto& m=s.metrics[j];const auto& v=vals[size_t(row)*cols+j];double x=value(v);if(!std::isfinite(x))continue;
       stats[j].add(x);samples<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<row<<','<<zgpu::csv(m.name)<<',';
-      printValue(samples,v);samples<<','<<zgpu::csv(m.unit)<<','<<m.ss<<','<<m.module<<'\n';
+      printValue(samples,v);samples<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<'\n';
      }
     }
     if(!samples||samples.tellp()>=std::streamoff(48ull*1024*1024)){limit=true;events<<ms()<<','<<id<<",local_size_limit,0,\n";}
    }
+   auto closed=stream.close();
+   if(closed!=md::CC_OK){events<<ms()<<','<<id<<",close_failed,"<<int(closed)<<",\n";throw std::runtime_error("MDAPI stream close failed");}
    if(nDecoded)++usable;
    const auto now=ms();std::cout<<"\n["<<s.name<<"] "<<nDecoded<<" reports; other metric sets not simultaneous\n";
    for(size_t j=0;j<s.metrics.size();++j){auto& m=s.metrics[j];auto& a=stats[j];if(!a.n)continue;
-    auto mean=a.mean();windows<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.ss<<','<<m.module<<','<<a.n<<','<<mean<<','<<a.maximum<<','<<zgpu::level(mean,m.unit)<<'\n';
-    if(m.ss>=0||(m.module!="other"&&zgpu::percent(m.unit)))std::cout<<(m.ss>=0?"SS"+std::to_string(m.ss):"global")<<" "<<m.name<<" "<<std::fixed<<std::setprecision(1)<<mean<<" "<<m.unit<<" "<<zgpu::level(mean,m.unit)<<"\n";
+    auto mean=a.mean();windows<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<','<<a.n<<','<<mean<<','<<a.maximum<<','<<zgpu::level(mean,m.unit)<<'\n';
+    if(m.ss>=0||(m.module!="other"&&zgpu::percent(m.unit)))std::cout<<(m.ss>=0?"Slice"+(m.slice>=0?std::to_string(m.slice):"?")+"/SS"+std::to_string(m.ss):"global/aggregate")<<" "<<m.name<<" "<<std::fixed<<std::setprecision(1)<<mean<<" "<<m.unit<<" "<<zgpu::level(mean,m.unit)<<"\n";
    }
    samples.flush();windows.flush();events.flush();if(!samples||!windows||!events)throw std::runtime_error("disk write failure");
   }
