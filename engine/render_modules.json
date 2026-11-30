@@ -187,7 +187,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v16",
         "v17"
@@ -240,7 +240,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "020",
+      "revision": "021",
       "engines": [
         "v16",
         "v17"
@@ -283,7 +283,7 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v16",
         "v17"
@@ -449,7 +449,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v17"
       ],
@@ -463,7 +463,7 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v16",
         "v17"
@@ -482,7 +482,9 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_safety.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_gpu_d3d11.inl",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_authoring.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_screen.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_screen.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace15_plan.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace15_gpu_d3d11.inl"
       ]
     }
   ]

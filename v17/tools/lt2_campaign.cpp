@@ -20,8 +20,8 @@
 
 using namespace cse::v17render;
 namespace {
-struct Case { bool lt2,escargot; int backend=6; bool screen=false; };
-QString caseName(Case c){if(c.backend==4)return QStringLiteral("DX11");if(c.backend==5)return QStringLiteral("Vulkan");if(c.screen)return QStringLiteral("LT2010_Escargot_off");return QStringLiteral("LT%1_Escargot_%2").arg(c.lt2?2:1).arg(c.escargot?QStringLiteral("on"):QStringLiteral("off"));}
+struct Case { bool lt2,escargot; int backend=6; bool screen=false; bool surface=false; };
+QString caseName(Case c){if(c.surface)return QStringLiteral("LT2_V15");if(c.backend==4)return QStringLiteral("DX11");if(c.backend==5)return QStringLiteral("Vulkan");if(c.screen)return QStringLiteral("LT2010_Escargot_off");return QStringLiteral("LT%1_Escargot_%2").arg(c.lt2?2:1).arg(c.escargot?QStringLiteral("on"):QStringLiteral("off"));}
 QString adapterLabel(){
     IDXGIFactory1* f=nullptr; IDXGIAdapter1* a=nullptr; QString name;
     if(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))){
@@ -49,7 +49,7 @@ struct WindowGuard {
 };
 bool pump(){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return false;TranslateMessage(&msg);DispatchMessageW(&msg);}return true;}
 QJsonObject caseInfo(Case c,const QString& id,float hour,const QString& phase,bool native){
-    return {{"backend",c.backend},{"configuration",caseName(c)},{"lt2_requested",c.lt2},{"lt2_screen_requested",c.screen},{"escargot_requested",c.escargot},{"camera",id},{"hour",double(hour)},{"phase",phase},{"native",native}};
+    return {{"backend",c.backend},{"configuration",caseName(c)},{"lt2_requested",c.lt2},{"lt2_screen_requested",c.screen},{"lt15_requested",c.surface},{"escargot_requested",c.escargot},{"camera",id},{"hour",double(hour)},{"phase",phase},{"native",native}};
 }
 bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::CameraPreset& pose,Result& result){
     const auto camera=m3d::v16::makeCamera(pose,req.width,req.height);
@@ -61,7 +61,8 @@ bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::
     result.telemetryWidth=req.width;result.telemetryHeight=req.height;result.cameraPose=pose;
     result.telemetryHour=req.renderHour;result.telemetryShadowHour=req.renderHour;
     result.directPresented=req.directPresent&&b.ok&&!b.nativeFallback;
-    if(!b.ok||!b.stats.gpu||b.nativeFallback||!b.nativeFailure.isEmpty()||b.stats.lumaTrace2Enabled!=c.lt2||b.stats.lumaTrace2ScreenActive!=c.screen||b.stats.rasterMsaaActual!=1||
+    if(!b.ok||!b.stats.gpu||b.nativeFallback||!b.nativeFailure.isEmpty()||b.stats.lumaTrace2Enabled!=c.lt2||b.stats.lumaTrace2ScreenActive!=c.screen||b.stats.lumaTrace15Enabled!=c.surface||
+       (c.surface&&(!b.stats.lumaTrace15Charts||!b.stats.lumaTrace15Mapped||b.stats.lumaTrace15VisibilityCells>b.stats.lumaTrace15RayCap))||b.stats.rasterMsaaActual!=1||
        (c.escargot&&(!b.renderer.contains(QStringLiteral("Object 008"))||b.stats.zReflectActive!=0))||
        (c.backend==6&&!c.escargot&&(b.stats.zReflectActive!=0||b.stats.zReflectEnabled))||
        (req.directPresent&&b.stats.readbackBufferCount!=0)){
@@ -76,6 +77,7 @@ bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::
 bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::CameraPreset& origin,
              const QString& phase,const QString& revision,int tex,int anisotropy,int warmup,int count,QFile& frames,QFile& summaries,QDir out,
              cse::telemetry::Session& telemetry,bool send){
+    option("M3D_V17_LUMATRACE2_V15",c.surface?"1":"0");
     m3d::setLumaTrace2Enabled(c.lt2);
     req.backend=c.backend;req.escargot=c.escargot;
     qInfo().noquote()<<caseName(c)<<origin.id<<req.renderHour<<phase;
@@ -148,7 +150,8 @@ int main(int argc,char** argv){
         if(mode010=="dx11")selected010={false,false,4,false};
         else if(mode010=="lt1")selected010={false,false,6,false};
         else if(mode010=="lt2009")selected010={true,false,6,false};
-        else if(mode010=="lt2010")selected010={true,false,6,true};else return 2;
+        else if(mode010=="lt2010")selected010={true,false,6,true};
+        else if(mode010=="lt15")selected010={true,false,6,false,true};else return 2;
         option("M3D_V17_LUMATRACE2_SCREEN_010",selected010.screen?"1":"0");
         option("M3D_V17_LUMATRACE2_P6","0");option("M3D_V17_LUMATRACE2_KEEP_ACTIVE_REFERENCE","0");
         option("M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE","0");
@@ -175,9 +178,9 @@ int main(int argc,char** argv){
     const QString revision=QJsonDocument::fromJson(sf.readAll()).object().value("revision").toString();sf.close();
     if(revision.isEmpty())return 4;
     const int width=smoke?320:(scenePhoto||compare010)?1920:photo?960:1280,height=smoke?180:(scenePhoto||compare010)?1080:photo?540:720,tex=smoke?256:(scenePhoto||compare010)?2048:photo?1024:2048;
-    const int expected=compare010?(smoke?1:native?24:12):scenePhoto?requestedViews*2:photoAll?36:photo?12:smoke?5:96;
+    const int expected=compare010?(smoke?(selected010.surface?2:1):native?24:12):scenePhoto?requestedViews*2:photoAll?36:photo?12:smoke?5:96;
     QJsonObject metadata{{"type","benchmark_start"},{"engine",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
-        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision",compare010&&!selected010.screen?"009":"010"},{"lt2010_mode",mode010},{"lt2_screen_requested",selected010.screen},{"campaign_revision",compare010?"lt2010-ab-001":scenePhoto?"zscene-photo-001":photo?"photo-006":"002"},{"expected_cases",expected},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
+        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision",selected010.surface?"V15":compare010&&!selected010.screen?"009":"010"},{"lt2010_mode",mode010},{"lt2_screen_requested",selected010.screen},{"campaign_revision",compare010?"lt2010-ab-001":scenePhoto?"zscene-photo-001":photo?"photo-006":"002"},{"expected_cases",expected},{"msaa_requested",1},{"anisotropy_requested",8},{"vk_msaa_env","1"},{"vk_present_requested","IMMEDIATE"},
         {"scene",revision},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
         {"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke},{"photo_only",photo},{"lt2_work_budget",512},
         {"lt2_p6_requested",qgetenv("M3D_V17_LUMATRACE2_P6")==QByteArray("1")},
@@ -257,7 +260,7 @@ int main(int argc,char** argv){
         }
         qInfo().noquote()<<"PHOTO-006 cameras:"<<ids.join(", ");
     }
-    const std::vector<float> hours=smoke?std::vector<float>{14.75f}:std::vector<float>{14.75f,23.f};
+    const std::vector<float> hours=smoke&&!selected010.surface?std::vector<float>{14.75f}:std::vector<float>{14.75f,23.f};
     int completed=0,failed=0;
     // WARP CI has no guaranteed Vulkan ICD; the hardware campaign includes it.
     const std::vector<int> backends=compare010?std::vector<int>{selected010.backend}:scenePhoto?std::vector<int>{selectedBackend}:photoAll?std::vector<int>{4,5,6}:photo?std::vector<int>{6}:smoke?std::vector<int>{4,6}:std::vector<int>{4,5,6};

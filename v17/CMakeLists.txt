@@ -102,6 +102,9 @@ add_executable(v17_dx11_emission_smoke tests/dx11_emission_smoke.cpp)
 add_test(NAME v17_dx11_emission_five_checks COMMAND v17_dx11_emission_smoke)
 add_executable(v17_dx11_r001_smoke tests/dx11_r001_smoke.cpp)
 add_test(NAME v17_dx11_r001_five_checks COMMAND v17_dx11_r001_smoke)
+add_executable(v17_lt15_plan_smoke tests/lt15_plan_smoke.cpp)
+target_include_directories(v17_lt15_plan_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+add_test(NAME v17_lt15_plan_checks COMMAND v17_lt15_plan_smoke)
 
 # No GPU or Windows runtime required to verify exact 2x2 sample budget.
 add_executable(v17_primary_quarter_smoke "tests/primary_quarter_smoke.cpp")
