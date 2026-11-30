@@ -1,0 +1,19 @@
+#include "analysis.hpp"
+#include <iostream>
+#include <random>
+#include <stdexcept>
+using namespace zgpu;
+void check(bool x){if(!x)throw std::runtime_error("failed");}
+int main(){
+ check(subslice("SamplerBusySubslice0")==0);check(subslice("SamplerSs2")==2);check(subslice("EuActive")==-1);check(subslice("SubsliceCount")==-1);check(subslice("SS999999999")==-1);
+ check(module("SamplerBusy")=="sampler");check(module("ThreadDispatcher")=="dispatcher");check(module("L3Read")=="cache");
+ check(std::string(level(99,"%"))=="high");check(std::string(level(999,"events"))=="n/a");check(std::string(level(101,"%"))=="n/a");
+ check(csv("a,\"b")=="\"a,\"\"b\"");
+ check(validShape(1,0,256));check(!validShape(2048,1,256));check(!validShape(UINT32_MAX,1,256));check(!validShape(1,0,4097));
+ std::mt19937 gen(620);uint64_t assertions=0;
+ for(unsigned i=0;i<100000;++i){auto a=gen()%4096,b=gen()%4096,c=gen()%8192;check(validShape(a,b,c)==(a>0&&uint64_t(a)+b<=2048&&c>0&&c<=4096));++assertions;
+  Mean m;double x=gen()%100,y=gen()%100;m.add(x);m.add(y);m.add(std::numeric_limits<double>::quiet_NaN());check(m.n==2&&m.mean()==(x+y)/2&&m.maximum==std::max(x,y));++assertions;
+  auto ss=gen()%64;check(subslice("Sampler_SubSlice_"+std::to_string(ss))==int(ss));++assertions;
+ }
+ std::cout<<assertions<<" deterministic assertions passed\n";
+}

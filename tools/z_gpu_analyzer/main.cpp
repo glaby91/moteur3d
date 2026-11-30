@@ -1,0 +1,195 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <setupapi.h>
+#include <initguid.h>
+#include <devguid.h>
+#include <devpkey.h>
+#include <metrics_discovery_api.h>
+#include "analysis.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iomanip>
+#include <chrono>
+#include <thread>
+#include <memory>
+#include <stdexcept>
+#include <cwchar>
+#include <cstdlib>
+#include <sstream>
+namespace fs=std::filesystem;
+namespace md=MetricsDiscovery;
+using Clock=std::chrono::steady_clock;
+static volatile LONG interrupted=0;
+BOOL WINAPI ctrl(DWORD code){if(code==CTRL_C_EVENT||code==CTRL_BREAK_EVENT){InterlockedExchange(&interrupted,1);return TRUE;}return FALSE;}
+std::string str(const char* x){return x?x:"";}
+uint32_t number(const wchar_t* x,uint32_t lo,uint32_t hi){
+ wchar_t* e=nullptr;errno=0;auto n=std::wcstoul(x,&e,10);
+ if(errno||!e||e==x||*e||n<lo||n>hi)throw std::runtime_error("invalid numeric option");return uint32_t(n);
+}
+struct Opt{fs::path out,stop;uint32_t parent=0,pid=0,period=100,window=2000,seconds=1800,adapter=UINT32_MAX;bool list=false;};
+Opt parse(int argc,wchar_t**argv){Opt o;for(int i=1;i<argc;++i){std::wstring a=argv[i];
+ if(a==L"--list"){o.list=true;continue;}
+ if(i+1>=argc)throw std::runtime_error("missing option value");
+ auto v=argv[++i];if(a==L"--out")o.out=v;else if(a==L"--stop-file")o.stop=v;
+ else if(a==L"--parent")o.parent=number(v,1,UINT32_MAX);else if(a==L"--pid")o.pid=number(v,1,UINT32_MAX);
+ else if(a==L"--period-ms")o.period=number(v,20,1000);else if(a==L"--window-ms")o.window=number(v,500,30000);
+ else if(a==L"--seconds")o.seconds=number(v,1,14400);else if(a==L"--adapter")o.adapter=number(v,0,63);
+ else throw std::runtime_error("unknown option");
+ }if(o.out.empty()||o.window<o.period*4)throw std::runtime_error("--out required; group window must be >=4 periods");return o;}
+struct Handle{HANDLE h=nullptr;~Handle(){if(h)CloseHandle(h);}};
+HMODULE driver(){
+ if(auto h=LoadLibraryExW(L"igdmd64.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32))return h;
+ HDEVINFO devices=SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,nullptr,nullptr,DIGCF_PRESENT);
+ if(devices==INVALID_HANDLE_VALUE)return nullptr;
+ HMODULE h=nullptr;
+ for(DWORD i=0;!h;++i){SP_DEVINFO_DATA info{};info.cbSize=sizeof(info);if(!SetupDiEnumDeviceInfo(devices,i,&info))break;
+  wchar_t hw[2048]{},inf[1024]{},store[4096]{};DEVPROPTYPE type=0;
+  if(!SetupDiGetDevicePropertyW(devices,&info,&DEVPKEY_Device_HardwareIds,&type,reinterpret_cast<PBYTE>(hw),sizeof(hw),nullptr,0))continue;
+  if(_wcsnicmp(hw,L"PCI\\VEN_8086&DEV_",17)!=0)continue;
+  if(!SetupDiGetDevicePropertyW(devices,&info,&DEVPKEY_Device_DriverInfPath,&type,reinterpret_cast<PBYTE>(inf),sizeof(inf),nullptr,0))continue;
+  if(!SetupGetInfDriverStoreLocationW(inf,nullptr,nullptr,store,DWORD(std::size(store)),nullptr))continue;
+  auto path=fs::path(store).parent_path()/L"igdmd64.dll";
+  h=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+ }
+ SetupDiDestroyDeviceInfoList(devices);return h;
+}
+struct Device{
+ HMODULE dll=nullptr;md::IAdapterGroup_1_6* group=nullptr;md::IAdapter_1_6* adapter=nullptr;
+ md::IMetricsDevice_1_5* modern=nullptr;md::IMetricsDevice_1_1* dev=nullptr;
+ using OpenGroup=md::TCompletionCode(MD_STDCALL*)(md::IAdapterGroup_1_6**);
+ using OpenLegacy=md::TCompletionCode(MD_STDCALL*)(md::IMetricsDevice_1_0**);
+ using CloseLegacy=md::TCompletionCode(MD_STDCALL*)(md::IMetricsDevice_1_0*);
+ CloseLegacy closeLegacy=nullptr;
+ uint32_t deviceId=0;std::string name;bool legacy=false;
+ ~Device(){if(adapter&&modern)adapter->CloseMetricsDevice(modern);else if(dev&&closeLegacy)closeLegacy(dev);if(group)group->Close();if(dll)FreeLibrary(dll);}
+ void open(uint32_t requested){
+  dll=driver();if(!dll)throw std::runtime_error("Intel igdmd64.dll unavailable in installed driver");
+  auto fn=reinterpret_cast<OpenGroup>(GetProcAddress(dll,"OpenAdapterGroup"));
+  if(fn&&fn(&group)==md::CC_OK&&group){
+   auto p=group->GetParams();if(!p||p->Version.MajorNumber!=1||p->Version.MinorNumber<6||p->AdapterCount>64)throw std::runtime_error("unsupported adapter API");
+   for(uint32_t i=0;i<p->AdapterCount;++i){auto a=group->GetAdapter(i);auto v=a?a->GetParams():nullptr;if(!v||v->VendorId!=0x8086)continue;
+    std::cout<<"Intel adapter "<<i<<" "<<str(v->ShortName)<<" device 0x"<<std::hex<<v->DeviceId<<std::dec<<"\n";
+    if(!adapter&&(requested==UINT32_MAX||requested==i)){adapter=a;deviceId=v->DeviceId;name=str(v->ShortName);}
+   }
+   if(!adapter||adapter->OpenMetricsDevice(&modern)!=md::CC_OK||!modern)throw std::runtime_error("cannot open selected Intel adapter");
+   dev=modern;
+  }else{
+   if(requested!=UINT32_MAX)throw std::runtime_error("legacy API cannot select an adapter");
+   auto op=reinterpret_cast<OpenLegacy>(GetProcAddress(dll,"OpenMetricsDevice"));
+   closeLegacy=reinterpret_cast<CloseLegacy>(GetProcAddress(dll,"CloseMetricsDevice"));
+   md::IMetricsDevice_1_0* raw=nullptr;
+   if(!op||!closeLegacy||op(&raw)!=md::CC_OK||!raw)throw std::runtime_error("MDAPI open failed");
+   auto p=raw->GetParams();
+   if(!p||p->Version.MajorNumber!=1||p->Version.MinorNumber<1){closeLegacy(raw);throw std::runtime_error("MDAPI >=1.1 required");}
+   dev=static_cast<md::IMetricsDevice_1_1*>(raw);legacy=true;name=str(p->DeviceName);
+  }
+  auto p=dev->GetParams();
+  if(!p||p->Version.MajorNumber!=1||p->Version.MinorNumber<1||p->ConcurrentGroupsCount>256)throw std::runtime_error("unsupported MDAPI version");
+ }
+};
+struct Metric{std::string name,unit,desc,module;int ss=-1;unsigned hw=0;};
+struct Set{md::IConcurrentGroup_1_1* group=nullptr;md::IMetricSet_1_1* set=nullptr;std::string groupName,name;std::vector<Metric> metrics;uint32_t stride=0,info=0;};
+std::vector<Set> enumerate(Device& d,std::ostream& out){
+ std::vector<Set> sets;out<<"group,set,metric,unit,hw_unit,subslice,module,description,stream_eligible\n";
+ auto p=d.dev->GetParams();for(uint32_t g=0;g<p->ConcurrentGroupsCount;++g){
+  auto group=d.dev->GetConcurrentGroup(g);auto gp=group?group->GetParams():nullptr;if(!gp||gp->MetricSetsCount>4096)continue;
+  for(uint32_t i=0;i<gp->MetricSetsCount;++i){
+   auto s=group->GetMetricSet(i);auto sp=s?s->GetParams():nullptr;if(!sp)continue;
+   bool stream=(gp->MeasurementTypeMask&md::MEASUREMENT_TYPE_SNAPSHOT_IO)&&(sp->ApiMask&md::API_TYPE_IOSTREAM);
+   if(stream&&s->SetApiFiltering(md::API_TYPE_IOSTREAM)!=md::CC_OK)stream=false;
+   sp=s->GetParams();if(!sp||!zgpu::validShape(sp->MetricsCount,sp->InformationCount,sp->RawReportSize)&&stream)continue;
+   if(sp->MetricsCount>zgpu::maxMetrics)continue;
+   Set v;v.group=group;v.set=s;v.groupName=str(gp->SymbolName);v.name=str(sp->SymbolName);v.stride=sp->RawReportSize;v.info=sp->InformationCount;
+   for(uint32_t j=0;j<sp->MetricsCount;++j){auto m=s->GetMetric(j);auto mp=m?m->GetParams():nullptr;Metric x;
+    if(mp){x.name=str(mp->SymbolName);x.unit=str(mp->MetricResultUnits);x.desc=str(mp->LongName);x.hw=unsigned(mp->HwUnitType);
+     // A generic HW_UNIT_SUBSLICE alone is NOT an individual physical index.
+     x.ss=zgpu::subslice(x.name);x.module=zgpu::module(x.name);}
+    else x.name="unavailable_"+std::to_string(j);
+    out<<zgpu::csv(v.groupName)<<','<<zgpu::csv(v.name)<<','<<zgpu::csv(x.name)<<','<<zgpu::csv(x.unit)<<','<<x.hw<<','<<x.ss<<','<<zgpu::csv(x.module)<<','<<zgpu::csv(x.desc)<<','<<stream<<'\n';
+    v.metrics.push_back(std::move(x));
+   }
+   if(stream&&sets.size()<zgpu::maxSets)sets.push_back(std::move(v));
+  }
+ }
+ // Prefer sets exposing explicitly named subslices, then broad render overview.
+ auto rank=[](const Set& a){unsigned n=0;for(auto& m:a.metrics)n+=m.ss>=0?10: m.module!="other"?1:0;return n;};
+ std::stable_sort(sets.begin(),sets.end(),[&](const Set&a,const Set&b){return rank(a)>rank(b);});return sets;
+}
+double value(const md::TTypedValue_1_0& v){switch(v.ValueType){
+ case md::VALUE_TYPE_UINT32:return v.ValueUInt32;case md::VALUE_TYPE_UINT64:return double(v.ValueUInt64);
+ case md::VALUE_TYPE_FLOAT:return v.ValueFloat;case md::VALUE_TYPE_BOOL:return v.ValueBool?1:0;default:return std::numeric_limits<double>::quiet_NaN();}}
+void printValue(std::ostream& o,const md::TTypedValue_1_0& v){switch(v.ValueType){
+ case md::VALUE_TYPE_UINT32:o<<v.ValueUInt32;break;case md::VALUE_TYPE_UINT64:o<<v.ValueUInt64;break;
+ case md::VALUE_TYPE_FLOAT:if(std::isfinite(v.ValueFloat))o<<v.ValueFloat;break;case md::VALUE_TYPE_BOOL:o<<(v.ValueBool?1:0);break;default:break;}}
+struct Stream{md::IConcurrentGroup_1_0* g=nullptr;~Stream(){if(g)g->CloseIoStream();}};
+int run(const Opt& o){
+ fs::create_directories(o.out);if(fs::exists(o.out/"session.csv"))throw std::runtime_error("output session already exists");
+ std::ofstream meta(o.out/"session.csv"),inventory(o.out/"inventory.csv"),samples(o.out/"samples.csv"),windows(o.out/"windows.csv"),events(o.out/"events.csv");
+ if(!meta||!inventory||!samples||!windows||!events)throw std::runtime_error("cannot open output files");
+ meta<<"key,value\nschema,1\nsource,Intel MDAPI\nrequested_period_ms,"<<o.period<<"\nrequested_window_ms,"<<o.window<<"\nrequested_pid,"<<o.pid<<"\n";
+ samples<<"host_read_ms,window_id,group,set,report_in_batch,metric,value,unit,subslice,module\n";
+ windows<<"host_end_ms,window_id,group,set,metric,unit,subslice,module,count,mean,max,observed_mean_level\n";
+ events<<"host_ms,window_id,event,code,detail\n";samples<<std::setprecision(9);windows<<std::setprecision(12);
+ Device d;d.open(o.adapter);auto p=d.dev->GetParams();
+ meta<<"adapter,"<<zgpu::csv(d.name)<<"\ndevice_id,"<<d.deviceId<<"\nlegacy_default_adapter,"<<d.legacy<<"\napi,"<<p->Version.MajorNumber<<'.'<<p->Version.MinorNumber<<'.'<<p->Version.BuildNumber<<"\n";
+ for(const char* key:{"EuCoresTotalCount","EuSlicesTotalCount","EuSubslicesTotalCount","SamplersTotalCount","PciDeviceId"}){if(auto v=d.dev->GetGlobalSymbolValueByName(key)){meta<<key<<',';printValue(meta,*v);meta<<'\n';}}
+ meta.flush();auto sets=enumerate(d,inventory);inventory.flush();
+ std::cout<<"MDAPI stream sets: "<<sets.size()<<"\n";
+ if(o.list)return sets.empty()?3:0;
+ if(sets.empty())throw std::runtime_error("no exposed periodic hardware metric set");
+ Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
+ auto start=Clock::now();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();};
+ auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(o.seconds)*1000;};
+ uint64_t id=0,decoded=0;unsigned usable=0;bool limit=false;std::vector<bool> rejected(sets.size());
+ while(!stop()&&!limit){
+  bool opened=false;
+  for(size_t si=0;si<sets.size()&&!stop()&&!limit;++si){
+   if(rejected[si])continue;auto& s=sets[si];++id;uint32_t period=o.period*1000000u,buffer=2u*1024u*1024u;
+   auto rc=s.group->OpenIoStream(s.set,o.pid,&period,&buffer);
+   if(rc!=md::CC_OK){events<<ms()<<','<<id<<",open_failed,"<<int(rc)<<','<<zgpu::csv(s.name)<<'\n';rejected[si]=true;continue;}
+   Stream stream{s.group};opened=true;
+   events<<ms()<<','<<id<<",open,0,"<<zgpu::csv(s.name+" period_ns="+std::to_string(period)+" buffer="+std::to_string(buffer))<<'\n';
+   if(!period||period>1000000000u){rejected[si]=true;continue;}
+   const uint32_t cols=uint32_t(s.metrics.size())+s.info;
+   std::vector<uint8_t> raw(size_t(zgpu::maxReports)*s.stride);
+   std::vector<md::TTypedValue_1_0> vals(size_t(zgpu::maxReports)*cols);
+   std::vector<zgpu::Mean> stats(s.metrics.size());auto end=Clock::now()+std::chrono::milliseconds(o.window);
+   bool first=true;uint64_t nDecoded=0;
+   while(!stop()&&Clock::now()<end&&!limit){
+    auto wait=s.group->WaitForReports(std::min(100u,o.period));
+    if(wait!=md::CC_OK&&wait!=md::CC_WAIT_TIMEOUT&&wait!=md::CC_READ_PENDING&&wait!=md::CC_TRY_AGAIN){events<<ms()<<','<<id<<",wait_failed,"<<int(wait)<<",\n";rejected[si]=true;break;}
+    if(wait!=md::CC_OK)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    uint32_t n=zgpu::maxReports;
+    rc=s.group->ReadIoStream(&n,reinterpret_cast<char*>(raw.data()),0);
+    if((rc!=md::CC_OK&&rc!=md::CC_READ_PENDING&&rc!=md::CC_TRY_AGAIN)||n>zgpu::maxReports){events<<ms()<<','<<id<<",read_failed,"<<int(rc)<<",\n";rejected[si]=true;break;}
+    if(!n)continue;
+    uint32_t count=0;rc=s.set->CalculateMetrics(raw.data(),n*s.stride,vals.data(),uint32_t(vals.size()*sizeof(vals[0])),&count,false);
+    if(rc!=md::CC_OK||count>n){events<<ms()<<','<<id<<",decode_failed,"<<int(rc)<<",\n";rejected[si]=true;break;}
+    const auto now=ms();
+    for(uint32_t row=0;row<count;++row){
+     // Avoid cross-window/stream startup deltas; the driver retains a previous report.
+     if(first){first=false;continue;}
+     ++decoded;++nDecoded;
+     for(size_t j=0;j<s.metrics.size();++j){auto& m=s.metrics[j];const auto& v=vals[size_t(row)*cols+j];double x=value(v);if(!std::isfinite(x))continue;
+      stats[j].add(x);samples<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<row<<','<<zgpu::csv(m.name)<<',';
+      printValue(samples,v);samples<<','<<zgpu::csv(m.unit)<<','<<m.ss<<','<<m.module<<'\n';
+     }
+    }
+    if(!samples||samples.tellp()>=std::streamoff(48ull*1024*1024)){limit=true;events<<ms()<<','<<id<<",local_size_limit,0,\n";}
+   }
+   if(nDecoded)++usable;
+   const auto now=ms();std::cout<<"\n["<<s.name<<"] "<<nDecoded<<" reports; other metric sets not simultaneous\n";
+   for(size_t j=0;j<s.metrics.size();++j){auto& m=s.metrics[j];auto& a=stats[j];if(!a.n)continue;
+    auto mean=a.mean();windows<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.ss<<','<<m.module<<','<<a.n<<','<<mean<<','<<a.maximum<<','<<zgpu::level(mean,m.unit)<<'\n';
+    if(m.ss>=0||(m.module!="other"&&zgpu::percent(m.unit)))std::cout<<(m.ss>=0?"SS"+std::to_string(m.ss):"global")<<" "<<m.name<<" "<<std::fixed<<std::setprecision(1)<<mean<<" "<<m.unit<<" "<<zgpu::level(mean,m.unit)<<"\n";
+   }
+   samples.flush();windows.flush();events.flush();if(!samples||!windows||!events)throw std::runtime_error("disk write failure");
+  }
+  if(!opened)break;
+ }
+ meta<<"decoded_reports,"<<decoded<<"\nusable_windows,"<<usable<<"\nend_reason,"<<(limit?"size_limit":stop()?"stop_or_timeout":"all_streams_unavailable")<<"\n";
+ meta.flush();return decoded?0:4;
+}
+int wmain(int argc,wchar_t** argv){SetConsoleCtrlHandler(ctrl,TRUE);try{return run(parse(argc,argv));}catch(const std::exception& e){std::cerr<<"Z GPU Analyzer: "<<e.what()<<'\n';return 2;}}
