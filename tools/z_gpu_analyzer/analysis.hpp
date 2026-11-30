@@ -33,7 +33,8 @@ inline Location location(const std::string& symbol,const std::string& label){
  // PSThread02ReadyForDispatch, NonPSThread00..., ThreadHeader01...
  const auto n=lower(symbol);
  for(const std::string key:{"sampler","psthread","nonpsthread","threadheader"}){
-  if(n.rfind(key,0)!=0)continue;size_t p=key.size();
+  if(n.rfind(key,0)!=0)continue;
+  size_t p=key.size();
   if(p+2<n.size()&&n[p]>='0'&&n[p]<='9'&&n[p+1]>='0'&&n[p+1]<='9'&&
      ((n[p+2]>='a'&&n[p+2]<='z')))
    return {n[p]-'0',n[p+1]-'0'};
@@ -60,7 +61,7 @@ struct Mean{uint64_t n=0;long double sum=0;double maximum=-std::numeric_limits<d
  void add(double v){if(std::isfinite(v)){++n;sum+=v;maximum=std::max(maximum,v);}}
  double mean()const{return n?double(sum/n):std::numeric_limits<double>::quiet_NaN();}
 };
-inline bool validShape(uint32_t m,uint32_t info,uint32_t bytes){
+inline constexpr bool validShape(uint32_t m,uint32_t info,uint32_t bytes){
  return m&&m<=maxMetrics&&info<=maxMetrics-m&&bytes&&bytes<=maxRawBytes;
 }
 }

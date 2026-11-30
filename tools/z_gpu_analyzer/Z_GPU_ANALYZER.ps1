@@ -108,13 +108,21 @@ function Publish-Archive([string]$Path) {
 function New-Report([string]$Dir) {
  $path=Join-Path $Dir 'windows.csv'
  if(!(Test-Path -LiteralPath $path)){return}
- $rows=@(Import-Csv -LiteralPath $path)
+ $last=@{}
+ Import-Csv -LiteralPath $path | ForEach-Object {
+  $row=$_
+  if([int]$row.subslice -ge 0 -or $row.module -ne 'other'){
+   $key=$row.group+'/'+$row.set;$id=[long]$row.window_id
+   if(!$last.ContainsKey($key) -or $id -gt $last[$key].id){$last[$key]=@{id=$id;rows=(New-Object 'System.Collections.Generic.List[object]')}}
+   if($id -eq $last[$key].id){$last[$key].rows.Add($row)}
+  }
+ }
  $sections=New-Object 'System.Collections.Generic.List[string]'
- foreach($group in ($rows|Group-Object group,set)){
-  $latest=($group.Group|Measure-Object -Property window_id -Maximum).Maximum
-  $visible=@($group.Group|Where-Object {[double]$_.window_id -eq $latest -and ([int]$_.subslice -ge 0 -or $_.module -ne 'other')}|Sort-Object {[int]$_.slice},{[int]$_.subslice},module,metric)
+ foreach($key in ($last.Keys|Sort-Object)){
+  $latest=$last[$key].id
+  $visible=@($last[$key].rows|Sort-Object {[int]$_.slice},{[int]$_.subslice},module,metric)
   if(!$visible.Count){continue}
-  $title=[Net.WebUtility]::HtmlEncode([string]$group.Name)
+  $title=[Net.WebUtility]::HtmlEncode([string]$key)
   $sections.Add("<h2>$title — fenêtre $latest</h2>")
   $sections.Add(($visible|Select-Object host_end_ms,slice,subslice,module,metric,unit,count,mean,max,observed_mean_level|ConvertTo-Html -Fragment|Out-String))
  }
@@ -124,17 +132,22 @@ function New-Report([string]$Dir) {
 }
 if($Action -eq 'Stop'){Request-Stop;exit 0}
 if($Action -eq 'RetryUpload'){
- $failed=$false
- foreach($file in @(Get-ChildItem -LiteralPath $archives -File -Filter 'zgpu-*.zip')){
-  try{Publish-Archive $file.FullName}catch{$failed=$true;Write-Warning 'Envoi non confirme; ZIP conserve.'}
- }
+ $uploadMutex=[Threading.Mutex]::new($false,'Local\CSE_WARP_Z_GPU_ANALYZER_001')
+ $lock=$false;$failed=$false
+ try{
+  try{$lock=$uploadMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$lock=$true}
+  if(!$lock){throw 'Acquisition active : aucun envoi pendant la mesure.'}
+  foreach($file in @(Get-ChildItem -LiteralPath $archives -File -Filter 'zgpu-*.zip')){
+   try{Publish-Archive $file.FullName}catch{$failed=$true;Write-Warning 'Envoi non confirme; ZIP conserve.'}
+  }
+ }finally{if($lock){$uploadMutex.ReleaseMutex()};$uploadMutex.Dispose()}
  if($failed){exit 1};exit 0
 }
 $exe=Join-Path $root 'ZGpuAnalyzer.exe'
 if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Extraire le package complet Z GPU Analyzer.'}
 if($WindowMs -lt $PeriodMs*4){throw 'Fenetre trop courte: minimum quatre periodes.'}
 # Single acquisition per Windows session. Never overwrite another session.
-$mutex=New-Object System.Threading.Mutex($false,'Local\CSE_WARP_Z_GPU_ANALYZER_001')
+$mutex=[Threading.Mutex]::new($false,'Local\CSE_WARP_Z_GPU_ANALYZER_001')
 $owned=$false;$id=$null;$result=2
 try{
  try{$owned=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owned=$true}
@@ -162,6 +175,7 @@ try{
   $scope='adapter-fallback';$capture=Join-Path $dir $scope
   $result=Invoke-Collector $capture 0
  }
+ $a=Get-ActiveSession;if($a -and $a.id -eq $id){Remove-Item -LiteralPath $active -Force -ErrorAction SilentlyContinue}
  # No driver stream or network runs during local report generation.
  foreach($captureDir in @(Get-ChildItem -LiteralPath $dir -Directory)){
   try{New-Report $captureDir.FullName}catch{Write-Warning 'Rapport HTML indisponible; CSV conserves.'}

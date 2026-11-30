@@ -27,7 +27,8 @@ namespace md=MetricsDiscovery;
 using Clock=std::chrono::steady_clock;
 static volatile LONG interrupted=0;
 BOOL WINAPI ctrl(DWORD code){if(code==CTRL_C_EVENT||code==CTRL_BREAK_EVENT){InterlockedExchange(&interrupted,1);return TRUE;}return FALSE;}
-std::string str(const char* x){return x?x:"";}
+std::string str(const char* x){if(!x)return {};size_t n=0;while(n<2048&&x[n])++n;return std::string(x,n);}
+uint64_t ownCpu100ns(){FILETIME a{},b{},k{},u{};if(!GetProcessTimes(GetCurrentProcess(),&a,&b,&k,&u))return 0;auto q=[](FILETIME t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};return q(k)+q(u);}
 uint32_t number(const wchar_t* x,uint32_t lo,uint32_t hi){
  if(!x||!*x||std::any_of(x,x+std::wcslen(x),[](wchar_t c){return c<L'0'||c>L'9';}))throw std::runtime_error("invalid numeric option");
  wchar_t* e=nullptr;errno=0;auto n=std::wcstoul(x,&e,10);
@@ -99,15 +100,18 @@ struct Device{
 struct Metric{std::string name,unit,desc,module;int slice=-1,ss=-1;unsigned hw=0;};
 struct Set{md::IConcurrentGroup_1_1* group=nullptr;md::IMetricSet_1_1* set=nullptr;std::string groupName,name;std::vector<Metric> metrics;uint32_t stride=0,info=0;};
 std::vector<Set> enumerate(Device& d,std::ostream& out){
- std::vector<Set> sets;out<<"group,set,metric,unit,hw_unit,slice,subslice,module,description,stream_eligible\n";
+ std::vector<Set> sets;uint32_t inventoryEntries=0,inventorySets=0;out<<"group,set,metric,unit,hw_unit,slice,subslice,module,description,stream_eligible\n";
  auto p=d.dev->GetParams();for(uint32_t g=0;g<p->ConcurrentGroupsCount;++g){
   auto group=d.dev->GetConcurrentGroup(g);auto gp=group?group->GetParams():nullptr;if(!gp||gp->MetricSetsCount>4096)continue;
   for(uint32_t i=0;i<gp->MetricSetsCount;++i){
+   if(inventorySets>=1024||inventoryEntries>=65536){std::cerr<<"Inventory safety limit reached; remaining sets not inspected\n";return sets;}
+   ++inventorySets;
    auto s=group->GetMetricSet(i);auto sp=s?s->GetParams():nullptr;if(!sp)continue;
    bool stream=(gp->MeasurementTypeMask&md::MEASUREMENT_TYPE_SNAPSHOT_IO)&&(sp->ApiMask&md::API_TYPE_IOSTREAM);
    if(stream&&s->SetApiFiltering(md::API_TYPE_IOSTREAM)!=md::CC_OK)stream=false;
    sp=s->GetParams();if(!sp||(stream&&!zgpu::validShape(sp->MetricsCount,sp->InformationCount,sp->RawReportSize)))continue;
-   if(sp->MetricsCount>zgpu::maxMetrics)continue;
+   if(sp->MetricsCount>zgpu::maxMetrics||sp->MetricsCount>65536u-inventoryEntries)continue;
+   inventoryEntries+=sp->MetricsCount;
    Set v;v.group=group;v.set=s;v.groupName=str(gp->SymbolName);v.name=str(sp->SymbolName);v.stride=sp->RawReportSize;v.info=sp->InformationCount;
    for(uint32_t j=0;j<sp->MetricsCount;++j){auto m=s->GetMetric(j);auto mp=m?m->GetParams():nullptr;Metric x;
     if(mp){x.name=str(mp->SymbolName);x.unit=str(mp->MetricResultUnits);x.desc=str(mp->LongName);x.hw=unsigned(mp->HwUnitType);
@@ -137,7 +141,7 @@ int run(const Opt& o){
  std::ofstream meta(o.out/"session.csv"),inventory(o.out/"inventory.csv"),samples(o.out/"samples.csv"),windows(o.out/"windows.csv"),events(o.out/"events.csv");
  if(!meta||!inventory||!samples||!windows||!events)throw std::runtime_error("cannot open output files");
  meta<<"key,value\nschema,1\nsource,Intel MDAPI\nrequested_period_ms,"<<o.period<<"\nrequested_window_ms,"<<o.window<<"\nrequested_pid,"<<o.pid<<"\n";
- samples<<"host_read_ms,window_id,group,set,report_in_batch,metric,value,unit,slice,subslice,module\n";
+ samples<<"host_read_ms,window_id,group,set,report_id,metric,value,unit,slice,subslice,module\n";
  windows<<"host_end_ms,window_id,group,set,metric,unit,slice,subslice,module,count,mean,max,observed_mean_level\n";
  events<<"host_ms,window_id,event,code,detail\n";samples<<std::setprecision(9);windows<<std::setprecision(12);
  Device d;d.open(o.adapter);auto p=d.dev->GetParams();
@@ -162,7 +166,7 @@ int run(const Opt& o){
  meta<<"selected_sets,"<<sets.size()<<"\nmeasurement_scope,"<<(o.pid?"driver_pid_filter_requested":"whole_adapter")<<"\n";
  for(auto&s:sets)meta<<"selected_set,"<<zgpu::csv(s.groupName+"/"+s.name)<<'\n';meta.flush();
  Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
- auto start=Clock::now();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();};
+ const auto cpuStart=ownCpu100ns();auto start=Clock::now();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();};
  auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(o.seconds)*1000;};
  uint64_t id=0,decoded=0;unsigned usable=0;bool limit=false;std::vector<bool> rejected(sets.size());
  while(!stop()&&!limit){
@@ -174,21 +178,27 @@ int run(const Opt& o){
    Stream stream{s.group};opened=true;
    events<<ms()<<','<<id<<",open,0,"<<zgpu::csv(s.name+" period_ns="+std::to_string(period)+" buffer="+std::to_string(buffer))<<'\n';
    if(period<10000u||period>1000000000u){events<<ms()<<','<<id<<",unsupported_negotiated_period,0,\n";rejected[si]=true;continue;}
-   const auto poll=std::chrono::milliseconds(std::clamp(period/1000000u*16u,1u,100u));
+   const auto poll=std::chrono::milliseconds(std::clamp(period/1000000u*8u,1u,100u));
    const uint32_t cols=uint32_t(s.metrics.size())+s.info;
    std::vector<uint8_t> raw(size_t(zgpu::maxReports)*s.stride);
    std::vector<md::TTypedValue_1_0> vals(size_t(zgpu::maxReports)*cols);
-   std::vector<zgpu::Mean> stats(s.metrics.size());auto end=Clock::now()+std::chrono::milliseconds(o.window);
-   bool first=true;uint64_t nDecoded=0;
+   std::vector<zgpu::Mean> stats(s.metrics.size());
+   std::vector<std::string> metricNames,suffixes;metricNames.reserve(s.metrics.size());suffixes.reserve(s.metrics.size());
+   for(const auto&m:s.metrics){metricNames.push_back(zgpu::csv(m.name)+",");suffixes.push_back(","+zgpu::csv(m.unit)+","+std::to_string(m.slice)+","+std::to_string(m.ss)+","+m.module+"\n");}
+   const auto groupPrefix=","+std::to_string(id)+","+zgpu::csv(s.groupName)+","+zgpu::csv(s.name)+",";
+   const auto actualWindow=std::max<uint32_t>(o.window,4u*((period+999999u)/1000000u));
+   auto end=Clock::now()+std::chrono::milliseconds(actualWindow);
+   bool first=true;uint64_t nDecoded=0;unsigned drain=0;
    while(!stop()&&Clock::now()<end&&!limit){
     // Poll in bounded batches; avoids driver-specific blocking WaitForReports
     // and limits shutdown latency while the driver itself remains responsive.
-    std::this_thread::sleep_for(poll);
+    if(!drain)std::this_thread::sleep_for(poll);
+    else if(drain>=4){std::this_thread::sleep_for(std::chrono::milliseconds(1));drain=0;}
     uint32_t n=zgpu::maxReports;
     rc=s.group->ReadIoStream(&n,reinterpret_cast<char*>(raw.data()),0);
     if((rc!=md::CC_OK&&rc!=md::CC_READ_PENDING&&rc!=md::CC_TRY_AGAIN)||n>zgpu::maxReports){events<<ms()<<','<<id<<",read_failed,"<<int(rc)<<",\n";rejected[si]=true;break;}
-    if(!n)continue;
-    if(n==zgpu::maxReports)events<<ms()<<','<<id<<",full_batch_possible_backlog,0,\n";
+    if(!n){drain=0;continue;}
+    if(n==zgpu::maxReports){++drain;events<<ms()<<','<<id<<",full_batch_possible_backlog,0,\n";}else drain=0;
     uint32_t count=0;rc=s.set->CalculateMetrics(raw.data(),n*s.stride,vals.data(),uint32_t(vals.size()*sizeof(vals[0])),&count,false);
     if(rc!=md::CC_OK||count>n){events<<ms()<<','<<id<<",decode_failed,"<<int(rc)<<",\n";rejected[si]=true;break;}
     const auto now=ms();
@@ -196,12 +206,12 @@ int run(const Opt& o){
      // Avoid cross-window/stream startup deltas; the driver retains a previous report.
      if(first){first=false;continue;}
      ++decoded;++nDecoded;
-     for(size_t j=0;j<s.metrics.size();++j){auto& m=s.metrics[j];const auto& v=vals[size_t(row)*cols+j];double x=value(v);if(!std::isfinite(x))continue;
-      stats[j].add(x);samples<<now<<','<<id<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<row<<','<<zgpu::csv(m.name)<<',';
-      printValue(samples,v);samples<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','<<m.module<<'\n';
+     const auto prefix=std::to_string(now)+groupPrefix+std::to_string(decoded)+",";
+     for(size_t j=0;j<s.metrics.size();++j){const auto& v=vals[size_t(row)*cols+j];double x=value(v);if(!std::isfinite(x))continue;
+      stats[j].add(x);samples<<prefix<<metricNames[j];printValue(samples,v);samples<<suffixes[j];
      }
+     if(!samples||samples.tellp()>=std::streamoff(48ull*1024*1024)){limit=true;events<<ms()<<','<<id<<",local_size_limit,0,\n";break;}
     }
-    if(!samples||samples.tellp()>=std::streamoff(48ull*1024*1024)){limit=true;events<<ms()<<','<<id<<",local_size_limit,0,\n";}
    }
    auto closed=stream.close();
    if(closed!=md::CC_OK){events<<ms()<<','<<id<<",close_failed,"<<int(closed)<<",\n";throw std::runtime_error("MDAPI stream close failed");}
@@ -222,6 +232,7 @@ int run(const Opt& o){
   }
   if(!opened)break;
  }
+ const auto cpuEnd=ownCpu100ns();meta<<"collector_cpu_ms,"<<(cpuEnd>=cpuStart?(cpuEnd-cpuStart)/10000.0:0)<<"\ncollector_elapsed_ms,"<<ms()<<"\n";
  meta<<"decoded_reports,"<<decoded<<"\nusable_windows,"<<usable<<"\nend_reason,"<<(limit?"size_limit":stop()?"stop_or_timeout":"all_streams_unavailable")<<"\n";
  meta.flush();return decoded?0:4;
 }
