@@ -665,7 +665,9 @@ public:
         if(!lumaBvh)lumaTraceCompute_.resetExtended();
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
             albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error))return false;
-        if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error))return false;
+        const lumatrace2::ScreenView lt2010View{cam.eye,cam.f,cam.r,cam.u,cam.tanHalf,cam.aspect,sun.y,w,h};
+        const bool lt2010Screen=lumatrace2::optIn("M3D_V17_LUMATRACE2_SCREEN_010");
+        if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error,lt2010Screen?&lt2010View:nullptr))return false;
         const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
         cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=lt2Ready&&indicesSrv_?1.f:0.f;
         if(lt2Ready){

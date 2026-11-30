@@ -47,7 +47,7 @@ bool Compute::configureExtended(ID3D11Device* device,const Scene& scene,const Lu
     extendedConfigured_=true;return true;
 }
 bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
-                               ID3D11ShaderResourceView* indices,V eye,std::wstring& error){
+                               ID3D11ShaderResourceView* indices,V eye,std::wstring& error,const lumatrace2::ScreenView* screen){
     if(!extendedReady())return true;
     auto fail=[&](const wchar_t* reason){
         ComPtr<ID3D11Device> device;if(context)context->GetDevice(device.GetAddressOf());
@@ -60,7 +60,7 @@ bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResource
         for(unsigned k=0;k<4;++k)if(!std::isfinite(extendedParams_.lights[i][k])||!std::isfinite(extendedParams_.colors[i][k]))
             return fail(L"LumaTrace2: nonfinite light parameters.");
     try {
-        extendedPlan_.schedule(eye,lightGeneration_,limit,adaptiveEnabled_?&zeroMask_:nullptr);
+        extendedPlan_.schedule(eye,lightGeneration_,limit,adaptiveEnabled_?&zeroMask_:nullptr,screen);
     }catch(const std::bad_alloc&){return fail(L"LumaTrace2: scheduling allocation failed.");}
      catch(const std::length_error&){return fail(L"LumaTrace2: scheduling vector limit exceeded.");}
     if(!extendedPlan_.validUpload())return fail(L"LumaTrace2: invalid upload bounds.");

@@ -31,6 +31,7 @@ struct Candidate {
     V center{};
     uint32_t id=0,offset=0;
     float lightHint=0.f; // scheduling only; never changes radiance
+    float screenRadius=0.f; // conservative world-space sphere; not an occlusion test
     uint8_t stored=0,authored=1,level=1,areaBand=0;
     std::array<uint8_t,3> order{},fade{};
 };

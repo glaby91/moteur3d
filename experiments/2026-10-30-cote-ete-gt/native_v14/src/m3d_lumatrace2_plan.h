@@ -2,6 +2,7 @@
 #include "m3d_lumatrace2_shared_edges.h"
 #include "m3d_lumatrace2_limits.h"
 #include "m3d_lumatrace2_incident_cache.h"
+#include "m3d_lumatrace2_screen.h"
 #include <algorithm>
 #include <numeric>
 #include <vector>
@@ -23,6 +24,8 @@ public:
     bool queueReady=false,eyeKnown=false,hasAuto=false,hasValid=false;
     uint32_t selectionVisits=0,fadeVisits=0;
     V lastEye{};
+    ScreenView lastScreen{};
+    bool lastScreenPresent=false;
     lumatrace_adaptive::Mask lastZeroMask{};
     bool lastMaskPresent=false;
     uint64_t generation=0;
@@ -64,6 +67,7 @@ public:
             Candidate c;c.id=id;c.authored=authored;c.center=(o.a+o.b+o.c)*(1.f/3.f);
             c.areaBand=areaPolicy?(p6Policy?p6AreaBand(o):p4AreaBand(o)):0;
             c.lightHint=localLightHint(scene,o);
+            if(optIn("M3D_V17_LUMATRACE2_SCREEN_010"))c.screenRadius=std::sqrt(std::max({distance2(o.a,c.center),distance2(o.b,c.center),distance2(o.c,c.center)}));
             c.order=cornerOrder({o.a,o.b,o.c},c.center);
             const unsigned n=authored==0?3u:unsigned(authored-1);
             for(unsigned k=0;k<n;++k)c.stored|=uint8_t(1u<<c.order[k]);
@@ -202,7 +206,7 @@ private:
         if(hasValid){std::fill(valid.begin(),valid.end(),uint8_t(0));for(uint32_t i=0;i<valid.size();++i)setWeight(i,0);}
         hasValid=false;cachedSlots=0;generation=lightGeneration;
     }
-    void rebuildSelection(V eye,bool moved,const lumatrace_adaptive::Mask* zeroMask){
+    void rebuildSelection(V eye,bool moved,const lumatrace_adaptive::Mask* zeroMask,const ScreenView* screen){
         jobs.clear();jobCursor=0;fadeQueue.clear();requestedHigher.fill(0);desiredSlots=0;
         std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
         std::fill(desired.begin(),desired.end(),uint8_t(0));
@@ -219,12 +223,14 @@ private:
             const uint32_t group=c.id>>8u;
             if(zeroMask&&group<lumatrace_adaptive::maxGroups&&((*zeroMask)[group>>5u]&(1u<<(group&31u))))continue;
             const unsigned extra=target(c);
+            const uint8_t rank=screen&&extra?screenPriority(c,*screen):1u;
             if(extra>0&&extra<=3)++requestedHigher[extra+1];
             for(unsigned k=0;k<extra;++k){
                 const uint32_t si=states[ci].slots[c.order[k]];
                 // Layout is validated at configuration; never index a missing slot.
                 if(si>=desired.size())continue;
-                if(!desired[si]){desired[si]=1;++desiredSlots;if(!valid[si])jobs.push_back(si);}
+                if(!desired[si]){++desiredSlots;if(!valid[si])jobs.push_back(si);}
+                desired[si]=std::max(desired[si],rank); // union of alias requests, strongest view priority
             }
         }
         // In-place priority buckets: no new per-slot allocation or GPU work.
@@ -232,10 +238,19 @@ private:
         auto middle=std::partition(jobs.begin(),jobs.end(),[&](uint32_t si){return withinPriorityBand(si,2500.f);});
         std::partition(jobs.begin(),middle,[&](uint32_t si){return withinPriorityBand(si,400.f);});
         std::partition(middle,jobs.end(),[&](uint32_t si){return withinPriorityBand(si,10000.f);});
+        if(screen){
+            // Existing distance partitions are secondary to visibility priority.
+            // No allocation, extra tokens, or destructive off-screen eviction.
+            auto end=jobs.end();
+            for(uint8_t rank=1u;rank<5u;++rank){
+                end=std::partition(jobs.begin(),end,[&](uint32_t si){return desired[si]>rank;});
+            }
+        }
         for(uint32_t si=0;si<valid.size();++si)
             if(weight(si)!=goalWeight(si))queueFade(si);
         queueReady=true;eyeKnown=true;lastEye=eye;
         lastMaskPresent=zeroMask!=nullptr;if(zeroMask)lastZeroMask=*zeroMask;
+        lastScreenPresent=screen!=nullptr;if(screen)lastScreen=*screen;
     }
     void collectWork(uint32_t workLimit){
         while(jobCursor<jobs.size()&&work.size()<workLimit){
@@ -257,18 +272,21 @@ private:
         fadeQueue.resize(kept);
     }
 public:
-    void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const lumatrace_adaptive::Mask* zeroMask){
+    void schedule(V eye,uint64_t lightGeneration,uint32_t workLimit,const lumatrace_adaptive::Mask* zeroMask,const ScreenView* screen=nullptr){
+        if(!p4Policy||!screen||!validScreen(*screen))screen=nullptr;
         workLimit=std::clamp(workLimit,64u,budget);work.clear();selectionVisits=fadeVisits=0;
         const bool changed=generation!=lightGeneration;
         // Accumulate displacement from the last selection, not the previous frame.
         // Fixed-quality candidates also benefit from priority refresh when moving.
         const bool moved=!eyeKnown||distance2(eye,lastEye)>=.0625f;
         const bool maskChanged=(zeroMask!=nullptr)!=lastMaskPresent||(zeroMask&&*zeroMask!=lastZeroMask);
+        const bool viewChanged=(screen!=nullptr)!=lastScreenPresent||(screen&&screenChanged(*screen,lastScreen));
         const bool deferEpoch=changed&&generation!=0;
-        if(!changed&&!moved&&!maskChanged&&!pending&&queueReady)return;
+        if(!changed&&!moved&&!maskChanged&&!viewChanged&&!pending&&queueReady)return;
         if(candidates.empty()){pending=false;queueReady=true;return;}
         if(changed)invalidateLighting(lightGeneration);
-        if(changed||moved||maskChanged||!queueReady)rebuildSelection(eye,moved,zeroMask);
+        if(changed||moved||maskChanged||viewChanged||!queueReady)rebuildSelection(eye,moved,zeroMask,screen);
+        if(screen)workLimit=screenWorkBudget(workLimit,*screen);
         if(!deferEpoch)collectWork(workLimit);
         advanceTransitions();
         pending=jobCursor<jobs.size()||!fadeQueue.empty();

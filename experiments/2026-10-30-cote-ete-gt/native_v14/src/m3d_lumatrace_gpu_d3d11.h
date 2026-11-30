@@ -48,7 +48,7 @@ public:
     V probeOrigin() const noexcept { return origin_; }
     V probeInvSpan() const noexcept { return {1.f/span_.x,1.f/span_.y,1.f/span_.z}; }
     bool configureExtended(ID3D11Device* device,const Scene& scene,const LumaTraceBvh4& bvh,const LumaTraceCpuScene& cpu,bool enabled,bool areaPolicy,std::wstring& error);
-    bool dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,V eye,std::wstring& error);
+    bool dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,V eye,std::wstring& error,const lumatrace2::ScreenView* screen=nullptr);
     bool extendedReady() const noexcept {return bool(extendedMapSrv_);}
     bool extendedPending() const noexcept {return extendedReady()&&extendedPlan_.pending;}
     uint32_t extendedSubmitted() const noexcept {return uint32_t(extendedPlan_.work.size());}

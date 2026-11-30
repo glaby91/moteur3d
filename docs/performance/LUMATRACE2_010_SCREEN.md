@@ -1,0 +1,13 @@
+# LT2.010 A — Adaptive Screen Lighting (source only)
+
+Base: LT2.009 / V17.034 7a87d081245d014429b271684bdf54a5be3e8699. Enable at process startup with M3D_V17_LUMATRACE2_SCREEN_010=1 (LT2 and P4 enabled). Default is the 009 scheduler. No shader, scene, BVH4, topology, P4/P6 level or GPU buffer format changes. The candidate CPU structure grows; existing sizeof(Candidate) memory accounting includes this. The camera basis and conservative projected triangle sphere estimate visible screen coverage. Screen priority uses 64/512/4096 pixel thresholds and promotes locally lit candidates at night (solar elevation proxy and existing static lightHint; not measured luminance). Shared slot priority is maximum across requesting donors. Off-screen jobs are deferred, never deleted, preserving shared caches and potential secondary-view contributions. Passive receivers never create work. The same requested corner tokens eventually converge. Per-dispatch optional budget 512 -> 256 day / 384 twilight / 512 night; configured limit and 64 minimum are preserved. No frame-time or eventual total-work reduction claimed. View rotation, resolution, FOV and sky-band changes refresh ranking.
+
+## Five checks
+1. Method: same world-space slots, no scene or shader changes; opt-in.
+2. Numeric: near-plane conservative fallback, finite inputs, bounded dimensions, pixel thresholds, invalid view falls back to 009.
+3. Work: unique slot requests, maximum alias priority, unchanged token set, no passive receiver jobs, capped budget; no destructive off-screen eviction.
+4. Memory: Candidate sizeof included in existing CPU accounting; no new GPU bindings, work arrays or readback; uncompiled C++ review only.
+5. Model: {"checks":93033,"scope":"independent JS model only","budget512":{"day":256,"twilight":384,"night":512}}. Independent JS model; no native C++/GPU execution or visual/FPS proof.
+
+## Not yet implemented
+Actual Z-prepass per-object/32x32 tile visibility, occlusion, local luminance measurement, and variable world-space cache pitch (0.25–4m) are phase B. Current dispatch runs before the raster Z prepass; do not fake exact visibility or add synchronous GPU readback. Exact receiver/donor alias closure, secondary cameras, invalidation and performance need native A/B before disabling off-screen work. Base LT1 center-light compute unchanged. No version/package bump, no workflow change, no build launched. Future validation: same scene, DX11/LT1/LT2.009/LT2.010 A, 6 day/night positions, cold/warm GPU timers, CPU scheduling costs, total convergence, flicker and seams. Native performance and rendering not validated.
