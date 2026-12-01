@@ -117,6 +117,9 @@ jobs:
           cache: true
           stripdown: true
           install_swiftshader: false
+      - name: Validate actual render-module registry before configuration
+        shell: pwsh
+        run: cmake -P cmake/ValidateRenderModules.cmake
       - name: Configure diagnostic and application targets
         shell: pwsh
         run: |

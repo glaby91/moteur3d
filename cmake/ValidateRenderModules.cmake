@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.24)
+get_filename_component(_repo "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+include("${CMAKE_CURRENT_LIST_DIR}/RenderModules.cmake")
+m3d_validate_render_modules("${_repo}/engine/render_modules.json" "${_repo}")
+message(STATUS "Render-module registry validated")
