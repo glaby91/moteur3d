@@ -27,9 +27,9 @@ float visibility(vec3 p, vec3 receiverN) {
  vec3 d=p-f.shadowBase.xyz;
  vec3 L=f.shadowDirection.xyz;
  float scale=f.shadowUp.w/(2.0*max(0.1,f.shadowBase.w));
- vec2 sc=vec2(dot(d,f.shadowRight.xyz),dot(d,f.shadowUp.xyz))*scale+vec2(f.shadowUp.w*0.5-0.5);
+ vec2 sc=vec2(dot(d,f.shadowRight.xyz),dot(d,f.shadowUp.xyz))*scale+vec2(f.shadowDirection.w,f.shadowUp.w)*0.5-0.5;
  ivec2 center=ivec2(floor(sc+0.5));
- if(any(lessThan(center,ivec2(2))) || any(greaterThanEqual(center,ivec2(int(f.shadowUp.w)-2))))return 1.0;
+ if(any(lessThan(center,ivec2(2))) || any(greaterThanEqual(center,ivec2(f.shadowDirection.w,f.shadowUp.w)-ivec2(2))))return 1.0;
  float dscene=f.shadowRight.w-dot(d,L);
  // L01: same receiver-plane PCF as the DX11/LumaTrace raster shader.
  float receiverDot=dot(receiverN,L);

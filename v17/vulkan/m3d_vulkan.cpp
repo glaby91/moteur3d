@@ -237,7 +237,7 @@ class VulkanRaster final {
     }
     const float* shadowData_=nullptr;
     uint64_t shadowImmutableSerial_=0;
-    uint32_t shadowSize_=0;
+    uint32_t shadowSize_=0,shadowWidth_=0;
     std::string adapter_;
     bool bgraReadback_=false;
     bool srgbColorEnabled_=false;
@@ -1660,20 +1660,21 @@ class VulkanRaster final {
         // The supplied immutable ShadowMap already represents a quantized
         // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
         // without invalidating GPU shadow textures or draining the pipeline.
-        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&uint32_t(sh.size)==shadowSize_&&shadow_.image)return;
-        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&sh.d.data()==shadowData_&&uint32_t(sh.size)==shadowSize_&&shadow_.image)return;
-        const uint32_t size=(sh.size>0&&sh.size<=4096&&sh.d.size()==size_t(sh.size)*sh.size)?
-                             uint32_t(sh.size):1;
-        if(!shadow_.image||shadow_.width!=size){
+        const int requestedWidth=shadowWidth(sh);
+        const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
+                         sh.d.size()==size_t(requestedWidth)*sh.size;
+        const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image)return;
+        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&sh.d.data()==shadowData_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image)return;
+        if(!shadow_.image||shadow_.width!=width||shadow_.height!=height){
             free(shadow_);
-            shadow_=image(size,size,1,VK_FORMAT_R32_SFLOAT,
+            shadow_=image(width,height,1,VK_FORMAT_R32_SFLOAT,
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
         }
-        // A new upload starts from UNDEFINED, as all old content is overwritten.
         const float fallbackShadowDepth=1e9f;
-        uploadImage(shadow_,size==1?static_cast<const void*>(&fallbackShadowDepth):
-                    static_cast<const void*>(sh.d.data()),size_t(size)*size*sizeof(float));
-        shadowData_=sh.d.data();shadowSize_=uint32_t(sh.size);shadowImmutableSerial_=sh.immutableSerial;
+        uploadImage(shadow_,valid?static_cast<const void*>(sh.d.data()):static_cast<const void*>(&fallbackShadowDepth),
+                    size_t(width)*height*sizeof(float));
+        shadowData_=sh.d.data();shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
         updateDescriptors();
     }
     // No geometry generation, allocation or texture upload when a mutable
@@ -1911,9 +1912,9 @@ class VulkanRaster final {
         f.shadowRight[0]=shadows.right.x;f.shadowRight[1]=shadows.right.y;f.shadowRight[2]=shadows.right.z;
         f.shadowRight[3]=shadows.dist;
         f.shadowUp[0]=shadows.up.x;f.shadowUp[1]=shadows.up.y;f.shadowUp[2]=shadows.up.z;
-        f.shadowUp[3]=shadow_.width;
+        f.shadowUp[3]=shadow_.height;
         const V projection=norm(cross(shadows.up,shadows.right));
-        f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;
+        f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;f.shadowDirection[3]=float(shadow_.width);
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
         f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;
         f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;
@@ -2067,7 +2068,7 @@ public:
                 allocateSecondFrame();
                 const auto incoming=sceneKey(scene);
                 const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
-                const bool shadowModified=shadowSize_!=uint32_t(shadows.size) ||
+                const bool shadowModified=shadowSize_!=uint32_t(shadows.size)||shadowWidth_!=uint32_t(shadowWidth(shadows)) ||
                     (shadows.immutableSerial!=0?shadowImmutableSerial_!=shadows.immutableSerial:
                      (shadowImmutableSerial_!=0||shadowData_!=shadows.d.data()));
                 const bool resourceMutation=sceneModified||shadowModified||
