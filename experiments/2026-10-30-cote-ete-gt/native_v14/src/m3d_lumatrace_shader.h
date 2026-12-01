@@ -25,8 +25,10 @@ cbuffer Params : register(b0) {
 };
 
 Buffer<uint> VertexIndices : register(t7);
-float3 loadPosition(uint sourceIndex){uint id=GeometryLayout.x!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(id*36u));}
-Vertex loadVertex(uint sourceIndex){uint id=GeometryLayout.x!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*36u;Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);v.primitiveId=V.Load(byteOffset+28u);return v;}
+struct SharedRayTriangle {float3 a,b,c;};
+StructuredBuffer<SharedRayTriangle> SharedRayGeometry : register(t15);
+float3 loadPosition(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(id*36u));}
+Vertex loadVertex(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*36u;Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);v.primitiveId=V.Load(byteOffset+28u);return v;}
 StructuredBuffer<uint> Order : register(t1);
 StructuredBuffer<Node> Bvh : register(t2);
 StructuredBuffer<float4> DirectRadiance : register(t3);
@@ -44,8 +46,11 @@ static const uint kProbeTotalRayCount=kProbeCoarseRayCount+kProbeRefineRayCount;
 bool bounds(Node n,float3 o,float3 invD,float maxT,out float nearT){
  float3 a=(n.lo-o)*invD,b=(n.hi-o)*invD,lo=min(a,b),hi=max(a,b);
  nearT=max(max(lo.x,lo.y),max(lo.z,0));return min(min(hi.x,hi.y),min(hi.z,maxT))>=nearT;}
-bool triangleHit(uint id,float3 o,float3 d,float maxT,out float hitT,out float hitU,out float hitV){
- float3 a=loadPosition(id*3u),b=loadPosition(id*3u+1u),c=loadPosition(id*3u+2u);float3 e1=b-a,e2=c-a,p=cross(d,e2);
+bool triangleHit(uint id,uint slot,float3 o,float3 d,float maxT,out float hitT,out float hitU,out float hitV){
+ float3 a,b,c;
+ [branch]if((GeometryLayout.x&2u)!=0u){SharedRayTriangle t=SharedRayGeometry[slot];a=t.a;b=t.b;c=t.c;}
+ else{a=loadPosition(id*3u);b=loadPosition(id*3u+1u);c=loadPosition(id*3u+2u);}
+ float3 e1=b-a,e2=c-a,p=cross(d,e2);
  float det=dot(e1,p);if(abs(det)<1.e-8){hitT=0;hitU=0;hitV=0;return false;}float inv=rcp(det);float3 t=o-a;
  hitU=dot(t,p)*inv;if(hitU<0||hitU>1){hitT=0;hitV=0;return false;}float3 q=cross(t,e1);hitV=dot(d,q)*inv;
  if(hitV<0||hitU+hitV>1){hitT=0;return false;}hitT=dot(e2,q)*inv;return hitT>.015&&hitT<maxT;}
@@ -54,7 +59,7 @@ bool traceClosest(float3 o,float3 d,float maxT,uint source,out uint hitId,out fl
  uint stack[64];uint top=1;stack[0]=0;hitId=0xffffffff;hitT=maxT;hitU=0;hitV=0;
  [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,hitT,nt))continue;
   if(n.count){[loop]for(uint j=0;j<n.count;++j){uint id=Order[n.first+j];float t,u,v;
-   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,o,d,hitT,t,u,v)&&t>.20){hitId=id;hitT=t;hitU=u;hitV=v;}}}
+   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,n.first+j,o,d,hitT,t,u,v)&&t>.20){hitId=id;hitT=t;hitU=u;hitV=v;}}}
   else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
  return hitId!=0xffffffff;}
 bool occluded(float3 o,float3 d,float maxT,uint source){
@@ -62,7 +67,7 @@ bool occluded(float3 o,float3 d,float maxT,uint source){
  uint stack[64];uint top=1;stack[0]=0;
  [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,maxT,nt))continue;
   if(n.count){[loop]for(uint j=0;j<n.count;++j){uint id=Order[n.first+j];float t,u,v;
-   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,o,d,maxT,t,u,v))return true;}}
+   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,n.first+j,o,d,maxT,t,u,v))return true;}}
   else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
  return false;}
 float3 light(uint source,float3 p,float3 n,float4 l,float4 c){
@@ -96,14 +101,13 @@ float3 localLightsAt(uint id,float3 p,float3 n){
 float3 sunlight(uint source,float3 p,float3 n){
  if(SunColor.a<=0)return 0;float3 dir=SunDirection.xyz;float q=dot(dir,dir);if(q<1.e-8)return 0;dir*=rsqrt(q);
  float ndl=saturate(dot(n,dir));if(ndl<=0||occluded(p+n*.018,dir,1.e20,source))return 0;return SunColor.rgb*(SunColor.a*ndl);}
-float3 normalAtHit(uint id,float u,float v,float3 rayDirection){
+float3 normalAtHit(uint id,float u,float v,float3 rayDirection,out float2 uv,out uint material){
  Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);
+ uv=a.uv*(1-u-v)+b.uv*u+c.uv*v;material=min(a.material,255u);
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na*(1-u-v)+decodeNormal(b.normalPacked)*u+decodeNormal(c.normalPacked)*v,safeNormal(cross(b.p-a.p,c.p-a.p),na));
  return dot(n,rayDirection)>0?-n:n;}
-float3 albedoAtHit(uint id,float u,float v){
- Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);
- float2 uv=a.uv*(1-u-v)+b.uv*u+c.uv*v;uint material=min(a.material,255u);
+float3 albedoAtHit(float2 uv,uint material){
  uint layer=PreservedLayers[material>>2][material&3u];
  float3 color=layer==0xffffffffu?Albedo.SampleLevel(WrapSampler,float3(uv,(float)material),0).rgb:
      PreservedAlbedo.SampleLevel(WrapSampler,float3(uv,(float)layer),0).rgb;
@@ -157,8 +161,9 @@ float surfaceVis(SurfaceJob j,float2 uv){
  return lerp(r0,r1,w.y);
 }
 [numthreads(64,1,1)] void CSBuildSurfaceAtlas(uint3 tid:SV_DispatchThreadID){
- if(tid.y>=SurfaceControls.x||tid.x>=1089u)return;
- SurfaceChart c=SurfaceCharts[tid.y];uint2 xy=uint2(tid.x%33u,tid.x/33u);uint k=(uint)c.originK.w;
+ if(tid.y>=SurfaceControls.w||tid.x>=1089u)return;
+ uint chartId=SurfaceCharts[tid.y].range.z;if(chartId>=SurfaceControls.x)return;
+ SurfaceChart c=SurfaceCharts[chartId];uint2 xy=uint2(tid.x%33u,tid.x/33u);uint k=(uint)c.originK.w;
  // Both existing atlas readers reject k<2 before sampling this slice.
  // An active slice still receives its complete original 33x33 update.
  if(c.originK.w==0.0 && c.range.y==0u)return;
@@ -171,7 +176,7 @@ float surfaceVis(SurfaceJob j,float2 uv){
    if(j.info.x<Counts.w)sum+=surfaceEnergy(p,c.normal.xyz,j.info.x)*surfaceVis(j,uv);
   }
  }
- SurfaceAtlasOut[uint3(xy,tid.y)]=float4(all(isfinite(sum))?max(sum,0):0,1);
+ SurfaceAtlasOut[uint3(xy,chartId)]=float4(all(isfinite(sum))?max(sum,0):0,1);
 }
 float3 surfaceAtHit(uint id,float3 p){
  if(id>=Counts.x)return 0;
@@ -228,12 +233,12 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
   float r=sqrt(max(0,1-y*y));float phi=2*kPi*frac(rotation+sampleIndex*.61803398875);
   float3 d=float3(cos(phi)*r,y,sin(phi)*r);uint hit;float t,u,v;
   if(!traceClosest(origin,d,1.e20,0xffffffff,hit,t,u,v))continue;
-  float3 p=origin+d*t,n=normalAtHit(hit,u,v,d);float facing=saturate(dot(n,-d));if(facing<=0)continue;
+  float2 hitUV;uint hitMaterial;float3 p=origin+d*t,n=normalAtHit(hit,u,v,d,hitUV,hitMaterial);float facing=saturate(dot(n,-d));if(facing<=0)continue;
   // The raster shader lights surfaces with ambient fill, lamps and sun.
   // Record the hit surface's outgoing energy and its receiver zone.
   float3 irradiance=surfaceAtHit(hit,p)+sunlight(hit,p,n)+float3(.24,.24,.24);
   if(max(irradiance.x,max(irradiance.y,irradiance.z))<=1.e-5)continue;
-  sum+=albedoAtHit(hit,u,v)*irradiance*facing;++hits;
+  sum+=albedoAtHit(hitUV,hitMaterial)*irradiance*facing;++hits;
  }
  if(!refine){
   // Coarse estimate; alpha stores the lit-hit fraction for the refinement gate.

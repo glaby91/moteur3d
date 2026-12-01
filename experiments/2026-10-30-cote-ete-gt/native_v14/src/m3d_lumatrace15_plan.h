@@ -48,7 +48,7 @@ struct Plan {
     std::vector<Chart> charts;
     std::vector<ChartGPU> gpu;
     std::vector<JobGPU> jobs;
-    uint32_t visibility=0,mapped=0;
+    uint32_t visibility=0,mapped=0,activeAtlasCount=0;
     uint64_t rayCap=0,budgetChecks=0,blockerChecks=0;
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,uint64_t memory){
         *this=Plan{};
@@ -144,7 +144,7 @@ struct Plan {
         return false;
     }
     template<class P> bool schedule(const Scene& scene,const LumaTraceCpuScene& cpu,const LumaTraceBvh4& bvh,const P& p,float ambient){
-        gpu.clear();jobs.clear();visibility=0;rayCap=budgetChecks=blockerChecks=0;
+        gpu.clear();jobs.clear();visibility=activeAtlasCount=0;rayCap=budgetChecks=blockerChecks=0;
         if(!std::isfinite(ambient)||p.counts[3]>64)return false;
         ambient=std::clamp(ambient,0.f,1.f);gpu.reserve(charts.size());
         for(uint32_t ci=0;ci<charts.size();++ci){
@@ -201,6 +201,8 @@ struct Plan {
             }
             gpu.push_back(g);
         }
+        // range[2] is a dense active-slice list; range[0..1] keep their meaning.
+        for(uint32_t i=0;i<gpu.size();++i)if(gpu[i].range[1])gpu[activeAtlasCount++].range[2]=i;
         return visibility<=rayCap&&gpu.size()==charts.size();
     }
 };

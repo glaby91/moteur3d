@@ -26,6 +26,7 @@
 #include "m3d_escargot_raster_d3d11.h"
 #include "m3d_escargot_projected_d3d11.h"
 #include "m3d_escargot_pack_d3d11.h"
+#include "m3d_zmemory_light_grid_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -309,12 +310,12 @@ public:
     bool traceEscargotPaths(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotPathQuery>& q,std::vector<EscargotPathEvent>& events,EscargotPathTiming& timing,std::wstring& error){
         if(!ensureDevice(error)||!ensureScene(scene,error,&bvh))return false;
         if(!lumaTraceCompute_.prepare(device_.Get(),bvh,lumaCpuScene_,scene,false,error))return false;
-        return escTrace_.runPaths(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,events,timing,error);
+        return escTrace_.runPaths(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,events,timing,error,&rayGeometry_);
     }
     bool traceEscargot(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotRayQuery>& q,std::vector<EscargotRayHit>& hits,double& preparation,double& execution,std::wstring& error){
         if(!ensureDevice(error)||!ensureScene(scene,error,&bvh))return false;
         if(!lumaTraceCompute_.prepare(device_.Get(),bvh,lumaCpuScene_,scene,false,error))return false;
-        return escTrace_.run(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,hits,preparation,execution,error);
+        return escTrace_.run(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,hits,preparation,execution,error,&rayGeometry_);
     }
     bool render(const Scene& scene,const ShadowMap& shadows,const Camera& cam,int w,int h,
                 std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error) {
@@ -438,7 +439,9 @@ public:
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
         const bool adaptiveRequested=lumaBvh&&adaptiveEnv&&std::strcmp(adaptiveEnv,"1")==0;
         if(lumaBvh&&!lumaTraceCompute_.prepare(device_.Get(),*lumaBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
-        if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error))return false;
+        if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error,&rayGeometry_))return false;
+        const char* sharedOpt=std::getenv("M3D_V17_ZMEMORY_SHARED_RAYS");
+        if(lumaBvh)lumaTraceCompute_.setSharedRayGeometry(escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene)?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
         slot.cpuStarted=started;
@@ -602,6 +605,10 @@ public:
                           ||(l.p.y>6.f&&l.p.y<9.f&&l.p.z>18.f);
             const float factor=(l.exterior||exteriorFixture)?lampFactor:sceneLightScale;
             appendLight(l,factor);
+        }
+        const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
+        if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
+            cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         HRESULT hr=context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped);
@@ -777,6 +784,7 @@ public:
             context_->PSSetShaderResources(30,6,lt2Srvs);
             ID3D11ShaderResourceView* surfaceSrvs[3]={surfaceReady?lumaTraceCompute_.surfaceMapSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceChartsSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceAtlasSrv():nullptr};
             context_->PSSetShaderResources(36,3,surfaceSrvs);
+            ID3D11ShaderResourceView* lightGrid=cb.lt2IndexBounds[2]?zMemoryGrid_.view():nullptr;context_->PSSetShaderResources(39,1,&lightGrid);
             if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);
@@ -1761,7 +1769,7 @@ private:
         foliageInstances_.Reset();
         for(auto& buffer:foliageVertices_)buffer.Reset();
         foliageVertexCounts_.fill(0);foliage_.clear();foliageInstanceCount_=0;
-        lumaTraceCompute_.reset();escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
+        lumaTraceCompute_.reset();ID3D11ShaderResourceView* noGrid=nullptr;context_->PSSetShaderResources(39,1,&noGrid);zMemoryGrid_=zmemory::LightGridGpu{};rayGeometry_=escargot_gpu::SharedRayGeometry{};escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
         lumaCpuScene_={};
         if(lumaTrace&&!prepareLumaTraceCpuScene(scene,*lumaBvh,lumaCpuScene_,error))
             return false;
@@ -2500,6 +2508,8 @@ private:
     ComPtr<ID3D11ShaderResourceView> escPacketSrv_;
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
+    zmemory::LightGridGpu zMemoryGrid_;
+    escargot_gpu::SharedRayGeometry rayGeometry_;
     escargot_gpu::TraceBatch escTrace_;
     escargot_gpu::RasterOptics objectOptics_;
     escargot_gpu::ProjectedOptics projectedOptics_;

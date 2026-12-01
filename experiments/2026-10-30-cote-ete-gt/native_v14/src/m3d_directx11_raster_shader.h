@@ -47,6 +47,20 @@ Texture3D<float4> indirectProbes : register(t4);
 Texture3D<float4> indirectProbesNext : register(t5);
 Texture2DArray<float4> preservedAlbedo : register(t6);
 StructuredBuffer<float4> lumaTriangleRadiance : register(t7);
+StructuredBuffer<uint> zMemoryLightGrid : register(t39);
+bool zMemoryLightRange(float3 p,out uint first,out uint count){
+ first=0;count=lightCount;
+ const uint payload=4103u;
+ if(lt2IndexBounds.z==0u||lt2IndexBounds.w<payload||!all(isfinite(p))||any(abs(p)>1.e6))return false;
+ float3 inv=asfloat(uint3(zMemoryLightGrid[3],zMemoryLightGrid[4],zMemoryLightGrid[5]));
+ float3 q=floor(p*inv);if(!all(isfinite(q))||any(abs(q)>8000016.0))return false;
+ int3 c=int3(q)-asint(uint3(zMemoryLightGrid[0],zMemoryLightGrid[1],zMemoryLightGrid[2]));
+ if(any(c<0)||any(c>=16))return false;
+ uint cell=uint(c.x+16*(c.y+16*c.z));uint a=zMemoryLightGrid[6u+cell],b=zMemoryLightGrid[7u+cell];
+ uint total=zMemoryLightGrid[4102u];
+ if(b<a||b>total||total>1048576u||b-a>=lightCount*3u/4u||payload+(b+3u)/4u>lt2IndexBounds.w)return false;
+ first=a;count=b-a;return true;
+}
 StructuredBuffer<uint> lt2Map : register(t30);
 StructuredBuffer<float4> lt2Radiance : register(t31);
 ByteAddressBuffer lt2Vertices : register(t32);
@@ -635,7 +649,17 @@ inline constexpr char kShaderPart2[] = R"(
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
     if(peripheralControls.w<.5 || localSpecEligible) {
-    [loop] for (uint l = 0; l < lightCount; ++l) {
+    uint lightFirst,lightCandidates;
+    bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
+    uint cachedWord=0xffffffffu,packedIds=0u;
+    [loop] for (uint j = 0; j < lightCandidates; ++j) {
+        uint l=j;
+        if(indexed){
+            uint id=lightFirst+j,word=id>>2u;
+            if(word!=cachedWord){packedIds=zMemoryLightGrid[4103u+word];cachedWord=word;}
+            l=(packedIds>>((id&3u)*8u))&255u;
+            if(l>=lightCount)continue;
+        }
         float3 delta = lightPositionRadius[l].xyz - i.world;
         float radius = lightPositionRadius[l].w;
 #if defined(M3D_V17_LIGHT_AABB_CULL)

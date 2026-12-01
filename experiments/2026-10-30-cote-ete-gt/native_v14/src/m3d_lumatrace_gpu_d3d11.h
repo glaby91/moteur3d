@@ -44,6 +44,7 @@ public:
     // Nodes retain original Scene::order leaf ranges; the opaque remap is
     // deliberately not exposed as the optical primitive list.
     ID3D11ShaderResourceView* bvhSrv() const noexcept { return bvhSrv_.Get(); }
+    void setSharedRayGeometry(ID3D11ShaderResourceView* view) noexcept {sharedRaySrv_=view;}
     ID3D11ShaderResourceView* radianceSrv() const noexcept { return radianceSrv_.Get(); }
 
     ID3D11ShaderResourceView* probeSrv() const noexcept { return probeSrv_.Get(); }
@@ -113,6 +114,7 @@ private:
     bool makeSrv(ID3D11Device* device,ID3D11Buffer* buffer,UINT count,
                  ComPtr<ID3D11ShaderResourceView>& output);
     ComPtr<ID3D11Buffer> bvhBuffer_,orderBuffer_,radianceBuffer_,paramsBuffer_;
+    ComPtr<ID3D11ShaderResourceView> sharedRaySrv_;
     ComPtr<ID3D11ShaderResourceView> bvhSrv_,orderSrv_,radianceSrv_,probeSrv_,coarseSrv_;
     ComPtr<ID3D11UnorderedAccessView> radianceUav_,probeUav_,coarseUav_;
     ComPtr<ID3D11Texture3D> probeTexture_,coarseTexture_;

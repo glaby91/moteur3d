@@ -5,10 +5,10 @@ namespace m3d::escargot_gpu {
 // Original mesh UV/normal data and authored receiver permission. One upload
 // per immutable scene/permission revision, no full-frame CPU transfer.
 class RasterOptics {
-    struct Triangle {float a[4],b[4],c[4];};
+    SharedRayGeometry localGeometry_;
     struct Attributes {float n0[3];uint32_t material;float n1[3],opacity;float n2[3],pad;float uv01[4],uv2[4];};
-    static_assert(sizeof(Triangle)==48&&sizeof(Attributes)==80,"Raster optical ABI");
-    ComPtr<ID3D11Buffer> geom_,order_,attr_,eligible_,params_;
+    static_assert(sizeof(zmemory::RayTriangle)==36&&sizeof(Attributes)==80,"Raster optical ABI");
+    ComPtr<ID3D11Buffer> attr_,eligible_,params_;
     ComPtr<ID3D11ShaderResourceView> geomView_,orderView_,attrView_,eligibleView_;
     ID3D11Device* device_=nullptr;
     const Scene* source_=nullptr;uint64_t identity_=0,revision_=0;
@@ -23,21 +23,22 @@ class RasterOptics {
         return SUCCEEDED(d->CreateShaderResourceView(b.Get(),&view,v.ReleaseAndGetAddressOf()));
     }
 public:
-    bool prepare(ID3D11Device* d,ID3D11DeviceContext* ctx,const Scene& s,const LumaTraceBvh4& b,const std::vector<uint32_t>& receivers,std::wstring& error){
+    bool prepare(ID3D11Device* d,ID3D11DeviceContext* ctx,const Scene& s,const LumaTraceBvh4& b,const std::vector<uint32_t>& receivers,std::wstring& error,SharedRayGeometry* shared=nullptr){
         if(device_!=d){*this=RasterOptics{};device_=d;}
         if(s.obj.empty()||s.order.empty()||b.nodes.empty()||b.primitiveCount!=s.order.size()||s.obj.size()>2000000||receivers.empty()||receivers.size()>2000000){error=L"Invalid Object GPU geometry/catalogue";return false;}
-        if(!geomView_||!attrView_||!orderView_||!eligibleView_||source_!=&s||identity_!=s.gpuCacheIdentity||revision_!=s.gpuCacheRevision||receiverKey_!=receivers){
-            std::vector<Triangle> geom;std::vector<Attributes> attr;geom.reserve(s.obj.size());attr.reserve(s.obj.size());
+        SharedRayGeometry& geometry=shared?*shared:localGeometry_;
+        if(!geometry.prepare(d,s,error))return false;
+        geomView_=geometry.positions();orderView_=geometry.order();
+        if(!attrView_||!eligibleView_||source_!=&s||identity_!=s.gpuCacheIdentity||revision_!=s.gpuCacheRevision||receiverKey_!=receivers){
+            std::vector<Attributes> attr;attr.reserve(s.obj.size());
             for(const auto& o:s.obj){
                 if(o.kind!=Kind::Triangle||o.mat>=s.mat.size()||o.mat>=256){error=L"Object GPU requires triangles and valid raster materials";return false;}
                 const auto& m=s.mat[o.mat];bool water=m.surfaceAuthored?m.waterSurface:(m.waterSurface||m.name=="cse_pool_water");
                 float opacity=water?0.f:1.f-clampf(float(m.transmissionPercent)/100.f,0.f,1.f);
-                geom.push_back({{o.a.x,o.a.y,o.a.z,0},{o.b.x,o.b.y,o.b.z,0},{o.c.x,o.c.y,o.c.z,0}});
                 attr.push_back({{o.n0.x,o.n0.y,o.n0.z},o.mat,{o.n1.x,o.n1.y,o.n1.z},opacity,{o.n2.x,o.n2.y,o.n2.z},0,{o.uv0.x,o.uv0.y,o.uv1.x,o.uv1.y},{o.uv2.x,o.uv2.y,0,0}});
             }
-            geomView_.Reset();attrView_.Reset();orderView_.Reset();eligibleView_.Reset();
-            if(!make(d,geom.data(),geom.size(),48,geom_,geomView_)||!make(d,s.order.data(),s.order.size(),4,order_,orderView_)||
-               !make(d,attr.data(),attr.size(),80,attr_,attrView_)||!make(d,receivers.data(),receivers.size(),4,eligible_,eligibleView_)){
+            attrView_.Reset();eligibleView_.Reset();
+            if(!make(d,attr.data(),attr.size(),80,attr_,attrView_)||!make(d,receivers.data(),receivers.size(),4,eligible_,eligibleView_)){
                 error=L"Object GPU immutable buffers allocation";return false;}
             source_=&s;identity_=s.gpuCacheIdentity;revision_=s.gpuCacheRevision;receiverKey_=receivers;
         }

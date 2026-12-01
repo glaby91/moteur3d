@@ -98,6 +98,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         p.surfaceControls[0]=uint32_t(surfacePlan_.gpu.size());
         p.surfaceControls[1]=uint32_t(surfacePlan_.jobs.size());
         p.surfaceControls[2]=surfacePlan_.visibility;
+        p.surfaceControls[3]=surfacePlan_.activeAtlasCount;
         // Last frame's atlas and metadata must be unbound before updating.
         ID3D11ShaderResourceView* clearPS[3]{};context->PSSetShaderResources(36,3,clearPS);
         context->UpdateSubresource(surfaceCharts_.Get(),0,nullptr,surfacePlan_.gpu.data(),0,0);
@@ -114,6 +115,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         ID3D11ShaderResourceView* srvs[15]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,nullptr,nullptr,
             surfaceMapSrv_.Get(),surfaceChartsSrv_.Get(),surfaceJobsSrv_.Get(),nullptr,nullptr};
         context->CSSetShaderResources(0,15,srvs);
+        ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);
         ID3D11UnorderedAccessView* nullUav=nullptr;
         if(surfacePlan_.visibility){
             ID3D11UnorderedAccessView* vis=surfaceVisibilityUav_.Get();
@@ -128,15 +130,16 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         ID3D11ShaderResourceView* visSrv=surfaceVisibilitySrv_.Get();context->CSSetShaderResources(13,1,&visSrv);
         ID3D11UnorderedAccessView* atlas=surfaceAtlasUav_.Get();context->CSSetUnorderedAccessViews(5,1,&atlas,nullptr);
         context->CSSetShader(surfaceAtlasShader_.Get(),nullptr,0);
-        context->Dispatch((lumatrace15::side*lumatrace15::side+63)/64,UINT(surfacePlan_.charts.size()),1);
+        if(surfacePlan_.activeAtlasCount)context->Dispatch((lumatrace15::side*lumatrace15::side+63)/64,surfacePlan_.activeAtlasCount,1);
         context->CSSetUnorderedAccessViews(5,1,&nullUav,nullptr);
-        ID3D11ShaderResourceView* clearCS[15]{};context->CSSetShaderResources(0,15,clearCS);
+        ID3D11ShaderResourceView* clearCS[16]{};context->CSSetShaderResources(0,16,clearCS);
         context->CSSetShader(nullptr,nullptr,0);
         surfaceKey_=sk;surfaceCacheValid_=surfaceUpdated_=true;
     }else{
         p.surfaceControls[0]=uint32_t(surfacePlan_.gpu.size());
         p.surfaceControls[1]=uint32_t(surfacePlan_.jobs.size());
         p.surfaceControls[2]=surfacePlan_.visibility;
+        p.surfaceControls[3]=surfacePlan_.activeAtlasCount;
     }
     return true;
 }

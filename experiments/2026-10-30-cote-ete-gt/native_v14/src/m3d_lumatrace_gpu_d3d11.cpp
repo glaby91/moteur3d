@@ -21,7 +21,7 @@
 namespace m3d { namespace lumatrace_gpu {
 
 void Compute::reset() noexcept {
-    resetSurface();resetExtended();lightGeneration_=0;
+    resetSurface();resetExtended();lightGeneration_=0;sharedRaySrv_.Reset();
     bvhBuffer_.Reset();orderBuffer_.Reset();radianceBuffer_.Reset();paramsBuffer_.Reset();
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
     probeSrv_.Reset();coarseSrv_.Reset();probeUav_.Reset();coarseUav_.Reset();
@@ -195,7 +195,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
        !triangleCount_||(probes&&(!albedo||!sampler||!probeShader_))){
         error=L"Ressources compute LumaTrace non préparées.";return false;
     }
-    Params p{};p.geometryLayout[0]=indices?1u:0u;
+    Params p{};p.geometryLayout[0]=(indices?1u:0u)|(sharedRaySrv_?2u:0u);
     p.counts[0]=triangleCount_;p.counts[1]=orderCount_;p.counts[2]=nodeCount_;
     p.probeDims[0]=12;p.probeDims[1]=5;p.probeDims[2]=12;
     p.probeOrigin[0]=origin_.x;p.probeOrigin[1]=origin_.y;p.probeOrigin[2]=origin_.z;
@@ -273,8 +273,8 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         std::memcpy(mapped.pData,&params,sizeof(params));context->Unmap(paramsBuffer_.Get(),0);return true;
     };
     auto unbind=[&](){
-        ID3D11ShaderResourceView* ns[15]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
-        context->CSSetUnorderedAccessViews(0,3,nu,nullptr);context->CSSetShaderResources(0,15,ns);
+        ID3D11ShaderResourceView* ns[16]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
+        context->CSSetUnorderedAccessViews(0,3,nu,nullptr);context->CSSetShaderResources(0,16,ns);
         context->CSSetSamplers(0,1,sm);context->CSSetShader(nullptr,nullptr,0);
     };
     ID3D11Buffer* constants[]={paramsBuffer_.Get()};
@@ -284,7 +284,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         ID3D11ShaderResourceView* srvs[15]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,nullptr,p.geometryLayout[3]?lightIndexSrv_.Get():nullptr,surfaceReady()?surfaceMapSrv_.Get():nullptr,nullptr,nullptr,nullptr,nullptr};
         ID3D11UnorderedAccessView* uavs[]={radianceUav_.Get()};
         context->CSSetShader(shader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-        context->CSSetShaderResources(0,15,srvs);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
+        context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
         context->Dispatch((triangleCount_+63)/64,1,1);unbind();
         radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;++lightGeneration_;
     }
@@ -298,7 +298,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
                 surfaceReady()?surfaceMapSrv_.Get():nullptr,surfaceReady()?surfaceChartsSrv_.Get():nullptr,nullptr,nullptr,surfaceReady()?surfaceAtlasSrv_.Get():nullptr};
             ID3D11UnorderedAccessView* uavs[3]={nullptr,mode?probeUav_.Get():nullptr,mode?nullptr:coarseUav_.Get()};
             context->CSSetShader(probeShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-            context->CSSetSamplers(0,1,&sampler);context->CSSetShaderResources(0,15,srvs);
+            context->CSSetSamplers(0,1,&sampler);context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);
             context->CSSetUnorderedAccessViews(0,3,uavs,nullptr);
             context->Dispatch((12u*5u*12u+63u)/64u,1,1);unbind();
         }
