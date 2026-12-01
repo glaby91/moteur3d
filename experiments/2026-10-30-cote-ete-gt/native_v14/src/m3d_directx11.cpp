@@ -472,7 +472,7 @@ public:
         cb.shadowRight[0]=shadows.right.x;cb.shadowRight[1]=shadows.right.y;cb.shadowRight[2]=shadows.right.z;cb.shadowDist=shadows.dist;
         cb.shadowUp[0]=shadows.up.x;cb.shadowUp[1]=shadows.up.y;cb.shadowUp[2]=shadows.up.z;cb.shadowSize=float(shadows.size);
         const V projection=norm(cross(shadows.up,shadows.right));
-        cb.zShadowDirection[0]=projection.x;cb.zShadowDirection[1]=projection.y;cb.zShadowDirection[2]=projection.z;cb.zShadowDirection[3]=0.f;
+        cb.zShadowDirection[0]=projection.x;cb.zShadowDirection[1]=projection.y;cb.zShadowDirection[2]=projection.z;cb.zShadowDirection[3]=float(shadowWidth(shadows));
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
         cb.zShadowDualRight[0]=dr.x;cb.zShadowDualRight[1]=dr.y;cb.zShadowDualRight[2]=dr.z;
         cb.zShadowDualUp[0]=du.x;cb.zShadowDualUp[1]=du.y;cb.zShadowDualUp[2]=du.z;
@@ -1554,18 +1554,19 @@ private:
         return true;
     }
     bool ensureShadow(const ShadowMap& shadows,std::wstring& error) {
-        if(shadows.size<=0||shadows.d.size()<size_t(shadows.size)*shadows.size){error=L"Carte d’ombres invalide pour DirectX 11.";return false;}
-        if(!shadowTexture_||shadowSize_!=shadows.size){
+        const int width=shadowWidth(shadows);
+        if(shadows.size<=0||width<=0||width>4096||shadows.size>4096||shadows.d.size()!=size_t(width)*shadows.size){error=L"Carte d’ombres invalide pour DirectX 11.";return false;}
+        if(!shadowTexture_||shadowSize_!=shadows.size||shadowWidth_!=width){
             shadowTexture_.Reset();shadowSrv_.Reset();
             shadowUploadCache_.clear();shadowImmutableSerial_=0;
-            D3D11_TEXTURE2D_DESC td{};td.Width=UINT(shadows.size);td.Height=UINT(shadows.size);td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32_FLOAT;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_TEXTURE2D_DESC td{};td.Width=UINT(width);td.Height=UINT(shadows.size);td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32_FLOAT;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             if(FAILED(device_->CreateTexture2D(&td,nullptr,&shadowTexture_))||FAILED(device_->CreateShaderResourceView(shadowTexture_.Get(),nullptr,&shadowSrv_))){error=L"Création de la carte d’ombres DirectX 11 impossible.";return false;}
-            shadowSize_=shadows.size;
+            shadowSize_=shadows.size;shadowWidth_=width;
         }
         // Bitwise comparison, not an address or probabilistic hash: in-place
         // edits and allocator address reuse must never yield stale shadows.
         // The transform is uploaded separately through FrameConstants.
-        const size_t count=size_t(shadows.size)*shadows.size;
+        const size_t count=size_t(width)*shadows.size;
         const char* bypass=std::getenv("M3D_V17_DISABLE_SHADOW_UPLOAD_CACHE");
         const bool cacheEnabled=!(bypass&&std::strcmp(bypass,"1")==0);
         if(cacheEnabled&&shadows.immutableSerial!=0&&shadowImmutableSerial_==shadows.immutableSerial)return true;
@@ -1573,7 +1574,7 @@ private:
            std::memcmp(shadowUploadCache_.data(),shadows.d.data(),
                        count*sizeof(float))==0)return true;
         context_->UpdateSubresource(shadowTexture_.Get(),0,nullptr,
-                                    shadows.d.data(),UINT(shadows.size*sizeof(float)),0);
+                                    shadows.d.data(),UINT(width*sizeof(float)),0);
         ++shadowRevision_;
         shadowImmutableSerial_=cacheEnabled?shadows.immutableSerial:0;
         if(cacheEnabled&&shadows.immutableSerial==0)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
@@ -2632,7 +2633,7 @@ private:
     uint64_t loadedGiFileRevision_=0;
     int lowFrame_=-1,highFrame_=-1;
     float giHourMix_=0.f;
-    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
+    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0,shadowWidth_=0;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
     std::vector<zreflect::ActivePlane> zActive_;

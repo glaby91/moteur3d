@@ -55,7 +55,7 @@ public:
         Constants cb{};
         auto put=[](float* a,V v,float q){a[0]=v.x;a[1]=v.y;a[2]=v.z;a[3]=q;};
         put(cb.eye,cam.eye,0);put(cb.forward,cam.f,cam.aspect);put(cb.right,cam.r,cam.tanHalf);put(cb.up,cam.u,0);
-        put(cb.sun,norm(cross(sm.up,sm.right)),0);put(cb.shadowBase,sm.base,sm.span);put(cb.shadowRight,sm.right,sm.dist);put(cb.shadowUp,sm.up,0);
+        put(cb.sun,norm(cross(sm.up,sm.right)),float(shadowWidth(sm)));put(cb.shadowBase,sm.base,sm.span);put(cb.shadowRight,sm.right,sm.dist);put(cb.shadowUp,sm.up,0);
         cb.dimensions[0]=float(w);cb.dimensions[1]=float(h);cb.dimensions[2]=0;cb.dimensions[3]=0;
         cb.settings[0]=density;cb.settings[1]=daylight;cb.settings[2]=atmosphere::maxDistance;cb.settings[3]=float(sm.size);
         cb.lights=atmosphere::selectLights(scene,cam,daylight,lampFactor);

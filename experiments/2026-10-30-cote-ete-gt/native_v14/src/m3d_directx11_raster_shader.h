@@ -568,7 +568,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     [branch] if (materialDiffuse[i.mat].w != 0.0) {
     float3 shadowOffset = i.world - shadowBase;
     float shadowScale = shadowSize / (2.0 * shadowSpan);
-    float shadowCenter = shadowSize * 0.5 - 0.5;
+    float2 shadowCenter = float2(zShadowDirection.w,shadowSize) * 0.5 - 0.5;
     float2 shadowCoord = float2(dot(shadowOffset, shadowRight), dot(shadowOffset, shadowUp)) * shadowScale + shadowCenter;
     int2 shadowPixel = int2(floor(shadowCoord + 0.5));
     float3 shadowDirection = zShadowDirection.xyz;
@@ -584,7 +584,7 @@ float4 PSMain(VSOut i):SV_TARGET {
                       / (receiverDot * shadowScale);
         receiverBias = 0.005 + 0.000002 * abs(shadowDistance);
     }
-    if (shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(shadowSize) - 2 && shadowPixel.y < int(shadowSize) - 2) {
+    if (shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(zShadowDirection.w) - 2 && shadowPixel.y < int(shadowSize) - 2) {
         float visible = 0.0;
         float weightSum = 0.0;
         [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { )";
