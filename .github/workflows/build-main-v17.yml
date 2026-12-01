@@ -1,10 +1,10 @@
-name: CSE WARP V17 — LT MEMORY 003 Windows x64
-run-name: CSE WARP V17.036 LT MEMORY 003 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+name: CSE WARP V17 — LT MEMORY 004 Windows x64
+run-name: CSE WARP V17.036 LT MEMORY 004 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: ['experiment/v17-lt-memory-003']
+    branches: ['experiment/v17-lt-memory-004']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
 permissions:
@@ -124,12 +124,12 @@ jobs:
       - name: Compile and test native diagnostic
         shell: pwsh
         run: |
-          cmake --build build-zreflect --config Release --target v17_lt15_plan_smoke v17_zmemory_light_grid_smoke v17_zmemory_ray_pack_smoke v17_zmaterial_smoke cse_scene_precompiler v17_zreflect_catalog_smoke v17_zreflect_index_smoke v17_csp001_smoke v17_zreflect_warp_ab v17_dx11_r001_smoke v17_dx11_r001_warp_ab v17_dx11_emission_smoke v17_dx11_emission_warp_ab v17_atmosphere_smoke v17_atmosphere_warp_ab v17_vulkan_gpu_smoke --parallel 4
+          cmake --build build-zreflect --config Release --target v17_lt15_plan_smoke v17_zmemory_light_grid_smoke v17_zmemory_ray_pack_smoke v17_zmemory_vertex_smoke v17_zmaterial_smoke cse_scene_precompiler v17_zreflect_catalog_smoke v17_zreflect_index_smoke v17_csp001_smoke v17_zreflect_warp_ab v17_dx11_r001_smoke v17_dx11_r001_warp_ab v17_dx11_emission_smoke v17_dx11_emission_warp_ab v17_atmosphere_smoke v17_atmosphere_warp_ab v17_vulkan_gpu_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $core = Get-ChildItem build-zreflect -Recurse -Filter moteur3d_v16_core.dll | Select-Object -First 1
           if (!$core) { throw "Missing shared engine DLL" }
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
-          ctest --test-dir build-zreflect -C Release -R "^(v17_lt15_plan_checks|v17_zmemory_light_grid_checks|v17_zmemory_ray_pack_checks|v17_zmaterial_runtime|v17_zreflect_catalog_filter|v17_zreflect_spatial_60000|v17_csp001_roundtrip_visibility|v17_dx11_r001_five_checks|v17_dx11_emission_five_checks|v17_atmosphere_math)$" --verbose --output-on-failure --no-tests=error
+          ctest --test-dir build-zreflect -C Release -R "^(v17_lt15_plan_checks|v17_zmemory_light_grid_checks|v17_zmemory_ray_pack_checks|v17_zmemory_vertex_checks|v17_zmaterial_runtime|v17_zreflect_catalog_filter|v17_zreflect_spatial_60000|v17_csp001_roundtrip_visibility|v17_dx11_r001_five_checks|v17_dx11_emission_five_checks|v17_atmosphere_math)$" --verbose --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify published optical catalogue and cache
         shell: pwsh
@@ -250,13 +250,15 @@ jobs:
           }
           & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt15-smoke" --lt2010-case lt15 --smoke
           if ($LASTEXITCODE) { throw "LT2 V15 real-scene day/night smoke failed ($LASTEXITCODE)" }
-      - name: Z MEMORY 003 real-scene grid and texture A/B
+      - name: Z MEMORY 004 real-scene lossless geometry and depth parity
         shell: pwsh
         timeout-minutes: 12
         env:
           M3D_V16_FORCE_WARP: '1'
           M3D_V17_ZMEMORY_GRID: '0'
           M3D_V17_ZMEMORY_TEXTURES: '0'
+          M3D_V17_ZMEMORY_VERTEX_SPLIT: '0'
+          M3D_V17_ZMEMORY_DEPTH: '0'
         run: |
           $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_lt2_campaign.exe | Select-Object -First 1
           $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
@@ -264,6 +266,11 @@ jobs:
           $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
           & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/zmemory-reference" --lt2010-case lt15 --smoke
           if ($LASTEXITCODE) { throw "Z MEMORY reference failed ($LASTEXITCODE)" }
+          $optimizedFrames = @(Get-Content lt15-smoke/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
+          $referenceFrames = @(Get-Content zmemory-reference/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
+          if (!$optimizedFrames.Count -or !$referenceFrames.Count) { throw "Missing MEMORY 004 frame telemetry" }
+          if (@($optimizedFrames | Where-Object { $_.zmemory_split_vertices -le 0 -or $_.zmemory_depth_only_indices -le 0 }).Count) { throw "MEMORY 004 optimized path was not exercised" }
+          if (@($referenceFrames | Where-Object { $_.zmemory_split_vertices -ne 0 -or $_.zmemory_depth_only_indices -ne 0 }).Count) { throw "MEMORY 004 reference rollback failed" }
           $before = @(Get-ChildItem zmemory-reference -Recurse -File -Filter *.png)
           $after = @(Get-ChildItem lt15-smoke -Recurse -File -Filter *.png)
           if ($before.Count -ne 2 -or $after.Count -ne $before.Count) { throw "Z MEMORY parity: missing day/night images" }
@@ -475,6 +482,8 @@ jobs:
           & "v17/tools/clean_windows_package.ps1" -PackageRoot $dist
           $rootBats = @(Get-ChildItem -LiteralPath $dist -File -Filter '*.bat')
           if ($rootBats.Count -ne 1 -or $rootBats[0].Name -ne 'CSE_WARP.bat') { throw 'Launcher cleanup failed' }
+          if (@(Get-ChildItem "$dist/tools/launchers" -File -Filter '*.bat').Count -ne 19) { throw 'Missing archived launchers' }
+          Copy-Item "docs/performance/Z_MEMORY_004.md" $dist
       - name: Verify packaged application controls and scene loading
         shell: pwsh
         env:
@@ -499,12 +508,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.036-LT-MEMORY-003-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.036-LT-MEMORY-004-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.036-LT-MEMORY-003-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.036-LT-MEMORY-004-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error
