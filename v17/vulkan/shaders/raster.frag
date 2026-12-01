@@ -25,7 +25,7 @@ const float pi=3.14159265;
 float visibility(vec3 p, vec3 receiverN) {
  if(f.shadowUp.w<2.0) return 1.0;
  vec3 d=p-f.shadowBase.xyz;
- vec3 L=normalize(f.sun.xyz);
+ vec3 L=cross(f.shadowUp.xyz,f.shadowRight.xyz);
  float scale=f.shadowUp.w/(2.0*max(0.1,f.shadowBase.w));
  vec2 sc=vec2(dot(d,f.shadowRight.xyz),dot(d,f.shadowUp.xyz))*scale+vec2(f.shadowUp.w*0.5-0.5);
  ivec2 center=ivec2(floor(sc+0.5));
@@ -99,16 +99,16 @@ void main() {
 #ifdef CSE_WARP_VK_FAST_FRAGMENT
  // A back-facing surface has zero direct sun and zero solar specular;
  // its 9-tap shadow filter cannot change the output.
- float shade=ndotl>0.0?visibility(world,receiverN):1.0;
+ float shade=ndotl>0.0&&f.sun.w>0.0?visibility(world,receiverN):1.0;
 #else
- float shade=visibility(world,receiverN);
+ float shade=f.sun.w>0.0?visibility(world,receiverN):1.0;
 #endif
  float hemi=mix(0.75,1.1,clamp(n.y*0.5+0.5,0.0,1.0));
  float zmMetal=f.textureDetail[m].z;
  float zmDiffuse=f.textureDetail[m].w;
  vec3 diffuseBase=base*zmDiffuse;
  float environmentEnergy=(0.28+0.34*f.sun.w)*hemi;
- vec3 color=diffuseBase*(environmentEnergy+(0.56*ndotl)*shade);
+ vec3 color=diffuseBase*(environmentEnergy+(0.56*ndotl)*shade*f.sun.w);
 #ifdef CSE_WARP_VK_FAST_FRAGMENT
  // Specular is exactly zero for ndotl=0. Skip normalization, Fresnel and pow.
  if(ndotl>0.0) {
@@ -123,7 +123,7 @@ void main() {
  vec3 F=F0+(1.0-F0)*pow(1.0-vh,5.0);
  float a=rough*rough;
  float D=a*a/(pi*pow(max(0.0001,nh*nh*(a*a-1.0)+1.0),2.0));
- color+=F*D*ndotl*shade*0.24;
+ color+=F*D*ndotl*shade*0.24*f.sun.w;
 #ifdef CSE_WARP_VK_FAST_FRAGMENT
  }
 #endif

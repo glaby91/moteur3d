@@ -81,6 +81,7 @@ struct CpuShadowCache {
     std::weak_ptr<m3d::v16::Runtime> scene;
     std::shared_ptr<const m3d::ShadowMap> shadow;
     float hour=-1.0f;
+    uint64_t contentRevision=0;
 };
 
 struct Request {

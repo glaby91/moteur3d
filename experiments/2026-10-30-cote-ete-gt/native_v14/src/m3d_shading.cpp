@@ -1,8 +1,61 @@
 #include "m3d_engine.h"
+#include "m3d_zshadow.h"
 
 namespace m3d {
-ShadowMap buildShadow(const Scene&s,Stats&st){ShadowMap m;m.right=norm(cross({0,1,0},sun));m.up=cross(m.right,sun);m.d.resize(m.size*m.size);for(int y=0;y<m.size;y++){float vy=((y+.5f)/m.size-.5f)*2*m.span;for(int x=0;x<m.size;x++){float vx=((x+.5f)/m.size-.5f)*2*m.span;V o=m.base+sun*m.dist+m.right*vx+m.up*vy;Ray r{o,sun*-1};Hit h;closest(s,r,h,&st,false,-1,true);m.d[y*m.size+x]=h.t;}}m.min.assign(m.d.size(),INF);m.max.assign(m.d.size(),-INF);for(int y=0;y<m.size;y++)for(int x=0;x<m.size;x++){float lo=INF,hi=-INF;for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){float v=m.d[std::clamp(y+j,0,m.size-1)*m.size+std::clamp(x+i,0,m.size-1)];lo=std::min(lo,v);hi=std::max(hi,v);}m.min[y*m.size+x]=lo;m.max[y*m.size+x]=hi;}return m;}
-static float visibility(const ShadowMap&m,V p,Stats*st){V q=p-m.base;float fac=m.size/(2*m.span),center=m.size*.5f-.5f;int x=(int)std::lround(dot(q,m.right)*fac+center),y=(int)std::lround(dot(q,m.up)*fac+center);if(x<2||y<2||x>=m.size-2||y>=m.size-2)return 1;int ix=y*m.size+x;float td=m.dist-dot(q,sun),bias=.095f;if(st)st->depthReads++;if(td<=m.min[ix]+bias)return 1;if(st)st->depthReads++;if(td>m.max[ix]+bias)return .28f;float v=0;for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){if(st)st->depthReads++;v+=td<=m.d[(y+j)*m.size+x+i]+bias?1.f:0.f;}return .16f+.84f*v/25;}
+ShadowMap buildShadow(const Scene&s,Stats&st){return buildShadow(s,st,sun);}
+ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
+ ShadowMap m;zshadow::fit(m,s,projectionDirection);
+ const V light=zshadow::direction(m);
+ m.d.resize(size_t(m.size)*m.size);
+ for(int y=0;y<m.size;y++){
+  const float vy=((y+.5f)/m.size-.5f)*2*m.span;
+  for(int x=0;x<m.size;x++){
+   const float vx=((x+.5f)/m.size-.5f)*2*m.span;
+   Ray r{m.base+light*m.dist+m.right*vx+m.up*vy,light*-1};
+   Hit h;closest(s,r,h,&st,false,-1,true);m.d[size_t(y)*m.size+x]=h.t;
+  }
+ }
+ zshadow::stampThinTriangles(m,s,light);
+ // Legacy min/max retained for existing diagnostic consumers.
+ m.min.assign(m.d.size(),INF);m.max.assign(m.d.size(),-INF);
+ for(int y=0;y<m.size;y++)for(int x=0;x<m.size;x++){
+  float lo=INF,hi=-INF;
+  for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){
+   const float v=m.d[size_t(std::clamp(y+j,0,m.size-1))*m.size+std::clamp(x+i,0,m.size-1)];
+   lo=std::min(lo,v);hi=std::max(hi,v);
+  }
+  m.min[size_t(y)*m.size+x]=lo;m.max[size_t(y)*m.size+x]=hi;
+ }
+ return m;
+}
+static V shadowReceiverNormal(const Scene& s,const Hit& h){
+ if(h.id>=0){const Obj& o=s.obj[size_t(h.id)];
+  if(o.kind==Kind::Triangle)return cross(o.len2>0?o.center:o.b-o.a,o.len2>0?o.core:o.c-o.a);
+ }
+ return h.n;
+}
+static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
+ if(m.size<5||m.d.size()!=size_t(m.size)*m.size)return 1.f;
+ const V q=p-m.base,light=zshadow::direction(m);
+ const float scale=m.size/(2*m.span),center=m.size*.5f-.5f;
+ const float sx=dot(q,m.right)*scale+center,sy=dot(q,m.up)*scale+center;
+ if(!std::isfinite(sx)||!std::isfinite(sy)||sx<1.5f||sy<1.5f||sx>=m.size-2.5f||sy>=m.size-2.5f)return 1.f;
+ const int x=int(std::floor(sx+.5f)),y=int(std::floor(sy+.5f));
+ const float td=m.dist-dot(q,light),nd=dot(receiverN,light);
+ float rx=0.f,ry=0.f,bias=.095f;
+ if(std::abs(nd)>.05f*length(receiverN)){
+  rx=dot(receiverN,m.right)/(nd*scale);ry=dot(receiverN,m.up)/(nd*scale);
+  bias=.005f+.000002f*std::abs(td);
+ }
+ float visible=0.f,weight=0.f;
+ for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i){
+  const float dx=x+i-sx,dy=y+j-sy;
+  const float w=std::max(0.f,1.5f-std::abs(dx))*std::max(0.f,1.5f-std::abs(dy));
+  if(st)++st->depthReads;
+  visible+=w*(td+rx*dx+ry*dy<=m.d[size_t(y+j)*m.size+x+i]+bias?1.f:0.f);weight+=w;
+ }
+ return .16f+.84f*visible/std::max(weight,.0001f);
+}
 static V uvAt(const Scene&s,const Obj&o,V p,V n){
  if(o.kind==Kind::Triangle){
   const V e1=o.len2>0?o.center:o.b-o.a,e2=o.len2>0?o.core:o.c-o.a,q=p-o.a;
@@ -111,7 +164,7 @@ static bool pointLightVisible(const Scene& s,V p,V n,V direction,float distance,
  closest(s,shadow,blocker,&st,true,sourceObject,true,distance-.045f);
  return blocker.id==-1;
 }
-V shade(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&r,const Hit&h,Stats&st,bool fog,bool reflections){if(h.id==-1)return sky(r.d,fog,s.underwaterEnvironment);V p=h.p,n=h.n;int mi=h.id==-2?groundMaterial(s,p):h.mat;const std::string&mat=s.mat[mi].name;const bool carPaint=mat.rfind("sports",0)==0||mat=="carSilver"||mat=="carBlue"||mat=="carGreen"||mat=="classicBody";const bool raptureSurface=mat=="raptureStone"||mat=="raptureBronze"||mat=="raptureGlass";V uv;float footprint=1,worldFootprint=h.t*cam.pixelAngle;const Obj*o=h.id>=0?&s.obj[h.id]:nullptr;if(h.id==-2){uv={p.x*.34f,p.z*.34f,.34f};}else{uv=uvAt(s,*o,p,n);float slope=std::max(.16f,std::abs(dot(n,r.d)));worldFootprint=h.t*cam.pixelAngle/slope;footprint=float(albedoSize(s.mat[mi]))*worldFootprint*uv.z;}const Material&material=s.mat[mi];if(o&&!material.imageAlbedo&&!material.normalMip.empty())n=mappedNormal(material,*o,n,uv.x,uv.y,footprint,st);else if(!material.imageAlbedo)n=bumpNormal(mat,p,n,worldFootprint);V base=texSample(material,uv.x,uv.y,footprint,st);float roughness=material.imageAlbedo?material.imageAlbedoRoughness:(material.roughnessMip.empty()?.72f:clampf(sampleMipChain(material.roughnessMip,uv.x,uv.y,footprint,st).x/255.f,.08f,.98f));roughness=clampf(roughness*material.roughnessScale,.04f,.98f);float ndotl=std::max(0.f,dot(n,sun)),vis=daylight>.001f?visibility(sm,p+n*.025f,&st):1.f,direct=ndotl*vis*daylight,diffuseLevel=mat=="foam"?.60f+.30f*daylight+.24f*direct:mat=="orange"?.34f+.43f*daylight+.26f*direct:carPaint?.32f+.42f*daylight+.32f*direct:raptureSurface?.42f+.28f*daylight+.50f*direct:.30f+.44f*daylight+.56f*direct;// Generic daylight shading: a normal-facing sky model helps *any* scene
+V shade(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&r,const Hit&h,Stats&st,bool fog,bool reflections){if(h.id==-1)return sky(r.d,fog,s.underwaterEnvironment);V p=h.p,n=h.n;int mi=h.id==-2?groundMaterial(s,p):h.mat;const std::string&mat=s.mat[mi].name;const bool carPaint=mat.rfind("sports",0)==0||mat=="carSilver"||mat=="carBlue"||mat=="carGreen"||mat=="classicBody";const bool raptureSurface=mat=="raptureStone"||mat=="raptureBronze"||mat=="raptureGlass";V uv;float footprint=1,worldFootprint=h.t*cam.pixelAngle;const Obj*o=h.id>=0?&s.obj[h.id]:nullptr;if(h.id==-2){uv={p.x*.34f,p.z*.34f,.34f};}else{uv=uvAt(s,*o,p,n);float slope=std::max(.16f,std::abs(dot(n,r.d)));worldFootprint=h.t*cam.pixelAngle/slope;footprint=float(albedoSize(s.mat[mi]))*worldFootprint*uv.z;}const Material&material=s.mat[mi];if(o&&!material.imageAlbedo&&!material.normalMip.empty())n=mappedNormal(material,*o,n,uv.x,uv.y,footprint,st);else if(!material.imageAlbedo)n=bumpNormal(mat,p,n,worldFootprint);V base=texSample(material,uv.x,uv.y,footprint,st);float roughness=material.imageAlbedo?material.imageAlbedoRoughness:(material.roughnessMip.empty()?.72f:clampf(sampleMipChain(material.roughnessMip,uv.x,uv.y,footprint,st).x/255.f,.08f,.98f));roughness=clampf(roughness*material.roughnessScale,.04f,.98f);float ndotl=std::max(0.f,dot(n,sun)),vis=daylight>.001f?visibility(sm,p,shadowReceiverNormal(s,h),&st):1.f,direct=ndotl*vis*daylight,diffuseLevel=mat=="foam"?.60f+.30f*daylight+.24f*direct:mat=="orange"?.34f+.43f*daylight+.26f*direct:carPaint?.32f+.42f*daylight+.32f*direct:raptureSurface?.42f+.28f*daylight+.50f*direct:.30f+.44f*daylight+.56f*direct;// Generic daylight shading: a normal-facing sky model helps *any* scene
  // reveal relief in its own PBR normal maps without scene-name rules.
  if(!s.underwaterEnvironment){
    const float skyFacing=clampf(.5f+.5f*n.y,0.f,1.f);
@@ -215,7 +268,7 @@ static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const
  const V f0=V{f0Level,f0Level,f0Level}*(1.f-metallic)+base*metallic;
  auto evaluate=[&](V l,V radiance,float visibilityFactor){const float nl=std::max(0.f,dot(n,l));if(nl<=0.f||visibilityFactor<=0.f)return V{0,0,0};const V half=norm(view+l);const float nh=std::max(0.f,dot(n,half)),vh=std::max(0.f,dot(view,half));const V F=fresnelSchlick(f0,vh);const float D=ggxDistribution(nh,roughness),G=smithG1(nv,roughness)*smithG1(nl,roughness);const V spec=F*(D*G/(4.f*nv*nl+1e-6f));const V kd=oneMinus(F)*(1.f-metallic);const V diff=mul(kd,base)*(1.f/PI);return mul(diff+spec,radiance)*(nl*visibilityFactor);};
  V result{0,0,0};
- const float sunVis=daylight>.001f?visibility(sm,h.p+n*.025f,&st):1.f;
+ const float sunVis=daylight>.001f?visibility(sm,h.p,shadowReceiverNormal(s,h),&st):1.f;
  const V sunRadiance=rgbBytesToLinear(sunTint)*(2.8f*daylight);
  result=result+evaluate(norm(sun),sunRadiance,sunVis);
  auto addPoint=[&](const Light& light,float scale){V delta=light.p-h.p;const float d2=dot(delta,delta),radius2=light.radius*light.radius;if(d2<1e-5f||d2>=radius2)return;const float d=std::sqrt(d2);const V direction=delta/d;if(dot(n,direction)<=0.f||!pointLightVisible(s,h.p,n,direction,d,h.id,st))return;const float edge=1.f-d/light.radius;const V radiance=rgbBytesToLinear(light.color)*(light.intensity*scale*edge*edge*.45f);result=result+evaluate(direction,radiance,1.f);};

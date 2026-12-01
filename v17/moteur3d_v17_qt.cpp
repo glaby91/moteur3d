@@ -4268,16 +4268,12 @@ private:
             ?float(cse::weather::cycleHour(dayNightOriginHour_,
                               double(dayNightClock_.elapsed())/1000.0))
             :snapshot->daylightHour;
-        // Keep lighting smooth, but rebuild the expensive 1024² CPU shadow map
-        // only once per simulated hour during DirectX day/night. At 24h/6min,
-        // this cuts rebuild stalls from every 3.75s to every 15s without lowering map quality.
-        // Keep the high-cost CPU shadow map fixed while the sun animates. Rebuilding
-        // it during the cycle creates periodic multi-second stalls in both raster APIs.
-        // The map is invalidated once when the cycle stops so the final sun position
-        // receives a matching shadow.
+        // Z Shadow 001: deliberately lock a daylight projection during the
+        // animated cycle. Live sun/sky intensity and material lighting still
+        // follow renderHour. Manual time changes use deterministic 15-minute bins.
         const bool animatedDayNight=dayNightCycleBox_&&dayNightCycleBox_->isChecked();
-        const float shadowStepHours=animatedDayNight?24.f:.25f;
-        const float shadowHour=std::floor(renderHour/shadowStepHours)*shadowStepHours;
+        const float shadowHour=(animatedDayNight||renderHour<6.f||renderHour>=19.f)
+            ?12.5f:std::floor(renderHour*4.f)*.25f;
         auto preset=activeCameraPose();
         updateCameraHud();
         QSize renderSize=qualityBox_->currentData().toSize();

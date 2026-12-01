@@ -569,10 +569,11 @@ float4 PSMain(VSOut i):SV_TARGET {
     float shadowCenter = shadowSize * 0.5 - 0.5;
     float2 shadowCoord = float2(dot(shadowOffset, shadowRight), dot(shadowOffset, shadowUp)) * shadowScale + shadowCenter;
     int2 shadowPixel = int2(floor(shadowCoord + 0.5));
-    float shadowDistance = shadowDist - dot(shadowOffset, lightDir);
+    float3 shadowDirection = cross(shadowUp, shadowRight);
+    float shadowDistance = shadowDist - dot(shadowOffset, shadowDirection);
     // L01: compare every PCF tap at its own receiver-plane depth.
     // Geometric normal excludes the material normal map and water waves.
-    float receiverDot = dot(receiverN, lightDir);
+    float receiverDot = dot(receiverN, shadowDirection);
     float2 receiverSlope = float2(0.0, 0.0);
     float receiverBias = 0.095;
     // Preserve the legacy bias at grazing/degenerate triangles.
