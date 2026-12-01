@@ -148,8 +148,12 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
  // still see the general gpuCacheRevision invalidation.
  void markGpuParametersChanged(){++gpuParametersRevision;++gpuCacheRevision;}
 };
-struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{},dualRight{},dualUp{}; uint64_t immutableSerial=0; int width=0; };
+struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{},dualRight{},dualUp{}; uint64_t immutableSerial=0; int width=0;
+    std::vector<std::array<float,4>> edgeAtlas; uint32_t edgeAtlasHeight=0,edgeRequested=0,edgeRefined=0;
+};
 inline int shadowWidth(const ShadowMap& m){return m.width>0?m.width:m.size;}
+inline constexpr uint32_t shadowEdgeAtlasWidth=512u,shadowEdgeMaxCells=262144u;
+inline bool shadowEdgeReady(const ShadowMap& m){return m.edgeRefined>0&&m.edgeRefined<=shadowEdgeMaxCells&&m.edgeAtlasHeight>0&&m.edgeAtlas.size()==size_t(shadowEdgeAtlasWidth)*m.edgeAtlasHeight;}
 inline V shadowDualRight(const ShadowMap& m){return dot(m.dualRight,m.dualRight)>1e-8f?m.dualRight:m.right;}
 inline V shadowDualUp(const ShadowMap& m){return dot(m.dualUp,m.dualUp)>1e-8f?m.dualUp:m.up;}
 extern V sun,skyZenith,skyHorizon,sunTint;

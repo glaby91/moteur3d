@@ -1,5 +1,6 @@
 #include "m3d_engine.h"
 #include "m3d_zshadow.h"
+#include "m3d_zshadow004.h"
 
 namespace m3d {
 ShadowMap buildShadow(const Scene&s,Stats&st){return buildShadow(s,st,sun);}
@@ -16,7 +17,8 @@ ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
    Hit h;closest(s,r,h,&st,false,-1,true);m.d[size_t(y)*width+x]=h.t;
   }
  }
- // Z Shadow 003: exact BVH center samples, no per-triangle conservative expansion.
+ // Z Shadow 004: refine actual depth discontinuities with true subtexel samples.
+ zshadow004::build(m,s,st);
  // Z Shadow 002: current visibility consumers use d only.
  // Keep legacy members empty; no 25-tap extrema construction.
  return m;
@@ -41,6 +43,17 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
   rx=dot(receiverN,shadowDualRight(m))/(nd*scale);ry=dot(receiverN,shadowDualUp(m))/(nd*scale);
   bias=.005f+.000002f*std::abs(td);
  }
+ if(shadowEdgeReady(m)){
+  const int ix=int(std::floor(sx)),iy=int(std::floor(sy));
+  const float fx=sx-ix,fy=sy-iy;
+  float v=0.f;
+  for(int j=0;j<2;++j)for(int i=0;i<2;++i){
+   const float dx=ix+i-sx,dy=iy+j-sy;
+   v+=(i?fx:1.f-fx)*(j?fy:1.f-fy)*zshadow004::cell(m,ix+i,iy+j,td+rx*dx+ry*dy,rx,ry,bias,st);
+  }
+  return .16f+.84f*clampf(v,0.f,1.f);
+ }
+ // Manual/legacy maps and allocation failure use the original safe filter.
  float visible=0.f,weight=0.f;
  for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i){
   const float dx=x+i-sx,dy=y+j-sy;
