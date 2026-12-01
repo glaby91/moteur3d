@@ -88,7 +88,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
     };
     if(!context||!vertices||!cpu||!bvh)return fallback(L"LT2 V15: missing scene dispatch input");
     Params key{};key.counts[3]=p.counts[3];key.sunColor[3]=daylight;
-    std::memcpy(key.lights,p.lights,sizeof(p.lights));std::memcpy(key.colors,p.colors,sizeof(p.colors));
+    std::memcpy(key.lights,p.lights,sizeof(p.lights));std::memcpy(key.colors,p.colors,sizeof(p.colors));std::memcpy(key.cones,p.cones,sizeof(p.cones));
     CacheKey sk{};std::memcpy(sk.data(),&key,sizeof(key));
     if(!surfaceCacheValid_||sk!=surfaceKey_){
         try {

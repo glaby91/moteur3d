@@ -22,6 +22,7 @@ cbuffer Params : register(b0) {
  uint4 GeometryLayout;
  uint4 AdaptiveZero[128];
  uint4 SurfaceControls; // charts, jobs, visibility cells, reserved
+ float4 Cones[256];
 };
 
 Buffer<uint> VertexIndices : register(t7);
@@ -78,14 +79,15 @@ bool occluded(float3 o,float3 d,float maxT,uint source){
    if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,n.first+j,o,d,maxT,t,u,v))return true;}}
   else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
  return false;}
-float3 light(uint source,float3 p,float3 n,float4 l,float4 c){
+float beamFactor(float4 cone,float3 fromLight){return cone.w<0.0?1.0:saturate((dot(cone.xyz,fromLight)-cone.w)*4.0);}
+float3 light(uint source,float3 p,float3 n,float4 l,float4 c,float4 cone){
  if(c.a==0.0||all(c.rgb==0.0))return 0;
  float3 dv=l.xyz-p;float radius=max(l.w,.05);float d2=dot(dv,dv);
  // Conservative broad rejection before sqrt/BVH; retain original exact test.
  if(d2>radius*radius*1.000001)return 0;
  float d=length(dv);if(d<1.e-4||d>=radius)return 0;
- float3 dir=dv/d;float ndl=saturate(dot(n,dir));if(ndl<=0||occluded(p+n*.018,dir,max(.001,d-.035),source))return 0;
- float edge=saturate(1-d/radius);return c.rgb*(c.a*edge*edge*ndl*.27);}
+ float3 dir=dv/d;float beam=beamFactor(cone,-dir);float ndl=saturate(dot(n,dir));if(beam<=0||ndl<=0||occluded(p+n*.018,dir,max(.001,d-.035),source))return 0;
+ float edge=saturate(1-d/radius);return c.rgb*(c.a*edge*edge*ndl*.27*beam);}
 // Each group has eight uint words. Enumerate set bits in original
 // ascending light order. Non-indexed mode is the exact full-list fallback.
 StructuredBuffer<uint> GroupLightIndex : register(t9);
@@ -98,11 +100,11 @@ float3 localLightsAt(uint id,float3 p,float3 n){
    [loop]while(bits!=0u){
     uint i=word*32u+(uint)firstbitlow(bits);
     bits=bits&(bits-1u);
-    if(i<count)sum+=light(id,p,n,Lights[i],Colors[i]);
+    if(i<count)sum+=light(id,p,n,Lights[i],Colors[i],Cones[i]);
    }
   }
  }else{
-  [loop]for(uint i=0;i<count;++i)sum+=light(id,p,n,Lights[i],Colors[i]);
+  [loop]for(uint i=0;i<count;++i)sum+=light(id,p,n,Lights[i],Colors[i],Cones[i]);
  }
  return sum;
 }
@@ -140,7 +142,7 @@ float3 surfaceEnergy(float3 p,float3 n,uint l){
  float3 dv=Lights[l].xyz-p;float r=max(.05,Lights[l].w);float d2=dot(dv,dv);
  if(d2>=r*r||d2<1.e-8)return 0;
  float d=sqrt(d2),edge=saturate(1-d/r);
- return Colors[l].rgb*(Colors[l].a*edge*edge*saturate(dot(n,dv/d))*.27);
+ return Colors[l].rgb*(Colors[l].a*edge*edge*saturate(dot(n,dv/d))*.27*beamFactor(Cones[l],-dv/d));
 }
 [numthreads(64,1,1)] void CSBuildSurfaceVisibility(uint3 tid:SV_DispatchThreadID){
  if(tid.y>=SurfaceControls.y)return;
