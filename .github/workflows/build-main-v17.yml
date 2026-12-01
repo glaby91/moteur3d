@@ -1,10 +1,10 @@
-name: CSE WARP V17 — LT MEMORY 001 Windows x64
-run-name: CSE WARP V17.036 LT MEMORY 001 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+name: CSE WARP V17 — LT MEMORY 002 Windows x64
+run-name: CSE WARP V17.036 LT MEMORY 002 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: ['experiment/v17-lt-memory-001']
+    branches: ['experiment/v17-lt-memory-002']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
 permissions:
@@ -468,12 +468,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.036-LT-MEMORY-001-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.036-LT-MEMORY-002-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.036-LT-MEMORY-001-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.036-LT-MEMORY-002-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error

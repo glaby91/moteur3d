@@ -159,6 +159,9 @@ float surfaceVis(SurfaceJob j,float2 uv){
 [numthreads(64,1,1)] void CSBuildSurfaceAtlas(uint3 tid:SV_DispatchThreadID){
  if(tid.y>=SurfaceControls.x||tid.x>=1089u)return;
  SurfaceChart c=SurfaceCharts[tid.y];uint2 xy=uint2(tid.x%33u,tid.x/33u);uint k=(uint)c.originK.w;
+ // Both existing atlas readers reject k<2 before sampling this slice.
+ // An active slice still receives its complete original 33x33 update.
+ if(c.originK.w==0.0 && c.range.y==0u)return;
  float3 sum=0;
  if(k>=2&&k<=33&&all(xy<k)&&c.range.x<=SurfaceControls.y&&c.range.y<=SurfaceControls.y-c.range.x){
   float2 uv=lerp(c.crop.xy,c.crop.zw,float2(xy)/float(k-1));

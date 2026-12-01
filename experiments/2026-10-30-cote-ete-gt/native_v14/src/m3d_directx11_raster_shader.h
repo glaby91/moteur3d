@@ -684,7 +684,9 @@ inline constexpr char kShaderPart2[] = R"(
         // full-strength light pass. This prevents washed-out concrete.
         float3 position=saturate((i.world-probeOrigin.xyz)*probeInvSpan.xyz);
         float4 probe=indirectProbes.SampleLevel(probeSampler,position,0);
-        if(hybridControls.w>.5){
+        // LT binds the same probe SRV in both slots. Keep temporal blending
+        // for baked GI only; do not sample the identical volume twice.
+        if(hybridControls.w>.5 && hybridControls.w<=1.5){
             const float4 nextProbe=indirectProbesNext.SampleLevel(probeSampler,position,0);
             probe=lerp(probe,nextProbe,hybridControls.y);
         }
