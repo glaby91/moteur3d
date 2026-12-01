@@ -99,7 +99,7 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     uint64_t primarySamples=0;
     bool dxR001Enabled=false;
     uint32_t dxLightReferenceCount=0,dxLightSubmittedCount=0; };
-struct Light { V p; float radius,intensity; V color; bool exterior=false; };
+struct Light { V p; float radius,intensity; V color; bool exterior=false; V emissionDirection{}; float coneCos=-1.f; };
 struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPercent=0; float refractiveIndex=1.5f; float metallic=0.f, roughnessScale=1.f; std::vector<Level> mip,normalMip,roughnessMip;
     // Image albedo has no authored tangent normal or roughness map. CPU PBR
     // must not inherit the procedural surface recipe used to seed its mip chains.
@@ -155,6 +155,8 @@ extern V sun,skyZenith,skyHorizon,sunTint;
 extern float daylight,lampFactor,solarHour;
 // Z Light 001: modern scenes own their artificial sources.
 namespace zlight {
+// Omnidirectional legacy lights are unchanged. Directional sources use a soft edge.
+inline float angular(const Light& l,V fromLight){return l.coneCos<0.f?1.f:clampf((dot(l.emissionDirection,fromLight)-l.coneCos)*4.f,0.f,1.f);}
 inline float authoredScale(const Light& l) {
     return l.exterior ? lampFactor : .42f+.58f*(1.f-daylight);
 }
