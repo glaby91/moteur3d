@@ -68,7 +68,7 @@ struct alignas(16) Uniforms {
     float eye[4]{},forward[4]{},right[4]{},up[4]{},sunDir[4]{},sky[4]{};
     float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{},shadowDirection[4]{},shadowDualRight[4]{},shadowDualUp[4]{};
     float material[kMaxMaterials][4]{},emission[kMaxMaterials][4]{};
-    float lightPos[kLights][4]{},lightRgb[kLights][4]{},misc[4]{};
+    float lightPos[kLights][4]{},lightRgb[kLights][4]{},lightCone[kLights][4]{},misc[4]{};
     float textureDetail[kMaxMaterials][4]{}; // x = protected layer, -1 for auto
     float skyZenith[4]{},skyHorizon[4]{},skyWind[4]{},skyViewport[4]{};
     float giOrigin[4]{},giInvSpan[4]{},giInfo[4]{};
@@ -1955,6 +1955,7 @@ class VulkanRaster final {
             f.lightPos[j][3]=l.radius;
             f.lightRgb[j][0]=l.color.x/255.f;f.lightRgb[j][1]=l.color.y/255.f;
             f.lightRgb[j][2]=l.color.z/255.f;f.lightRgb[j][3]=l.intensity;
+            f.lightCone[j][0]=l.emissionDirection.x;f.lightCone[j][1]=l.emissionDirection.y;f.lightCone[j][2]=l.emissionDirection.z;f.lightCone[j][3]=l.coneCos;
         };
         zlight::forEach(scene,[&](const Light& l,float scale){
             Light scaled=l;scaled.intensity*=scale;addLight(scaled);

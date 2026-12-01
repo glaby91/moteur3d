@@ -8,7 +8,7 @@ layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
  vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 materialProps[256], emission[256];
- vec4 lightPos[64],lightRgb[64];
+ vec4 lightPos[64],lightRgb[64],lightCone[64];
  vec4 misc;
  vec4 textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport;
@@ -146,7 +146,9 @@ void main() {
    float radius=max(0.05,f.lightPos[i].w);
    float falloff=pow(clamp(1.0-dist/radius,0.0,1.0),2.0);
 #endif
-   color+=diffuseBase*f.lightRgb[i].rgb*f.lightRgb[i].a*falloff*max(0.0,dot(n,normalize(delta)))*0.38;
+   vec3 toLight=delta/max(dist,0.0001);
+   float beam=f.lightCone[i].w<0.0?1.0:clamp((dot(f.lightCone[i].xyz,-toLight)-f.lightCone[i].w)*4.0,0.0,1.0);
+   color+=diffuseBase*f.lightRgb[i].rgb*f.lightRgb[i].a*falloff*max(0.0,dot(n,toLight))*0.38*beam;
  }
  color+=f.emission[m].rgb*max(0.0,f.emission[m].a);
  if(f.giInfo.x>.5){
