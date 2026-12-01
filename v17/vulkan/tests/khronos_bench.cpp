@@ -79,7 +79,6 @@ m3d::Camera makeCamera(float elapsed,int w,int h,const std::string& motion){
 m3d::Scene makeScene(int cubes,int lights){
     m3d::Scene scene;
     scene.gpuCacheIdentity=0x43726838117ull;
-    scene.useLegacyWorldLights=false;
     scene.mat.resize(1);
     scene.mat[0].name="khronos_cube_silver";
     scene.mat[0].metallic=.35f;
@@ -229,7 +228,7 @@ int main(int argc,char** argv){
              <<" requested="<<w<<"x"<<h<<"\n";
     m3d::updateLighting(14.75f);
     // Scene-local lights are passed through Scene::lights; do not link to
-    // the unexported global pointLights symbol from the core DLL.
+    // internal lighting state from the core DLL.
     m3d::Scene scene=makeScene(cubes,lights);
     if(motion=="spin")addSpinningCube(scene,0.f); // intentionally rebuild each frame
     m3d::ShadowMap shadow{};

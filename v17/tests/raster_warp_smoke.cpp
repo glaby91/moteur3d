@@ -145,7 +145,7 @@ int main(int argc,char** argv){
     auto noLamps=runtime.renderScene;noLamps.lights.clear();
     const bool exteriorBeforeAdaptive=m3d::exteriorLightingEnabled();
     for(bool noLocal:{false,true}){
-        // Use the exported DLL API, never access the internal pointLights vector.
+        // Use the exported DLL API, never access internal lighting state.
         m3d::setExteriorLightingEnabled(exteriorBeforeAdaptive&&!noLocal);
         const auto& scene=noLocal?noLamps:runtime.renderScene;
         for(float hour:{14.75f,23.f}){

@@ -557,10 +557,6 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
     auto& render=result.runtime.renderScene;
     // Pavillon 01 has a real, bounded terrain mesh; never generate the old infinite ground plane.
     render.finiteGround=true;
-    // V16 only uses authored lights from its JSON scene. Older V14 demonstrations
-    // can keep their hardcoded legacy light rig without leaking lamps/cars
-    // into new architectural or material-test scenes.
-    render.useLegacyWorldLights=false;
     // Unique per-runtime token avoids re-uploading gigabytes of 2K mips
     // during camera movement. All later V16 editor material mutations increment
     // gpuCacheRevision; untracked legacy scenes still use a full content hash.
@@ -571,6 +567,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
     QHash<QString,QJsonObject> sets;
     QVector<QJsonObject> instanceDocs;
     QVector<QJsonObject> materialDocs;
+    QVector<QJsonObject> lightDocs;
     for(const auto& sector:source.sectors){
         auto accumulate=[&](const QString& kind,const QString& key,QHash<QString,QJsonObject>& target){
             for(const auto& file:sector.resources.value(kind)){
@@ -600,17 +597,62 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             if(std::isfinite(requestedHour) && requestedHour>=6.f && requestedHour<=19.f)
                 result.runtime.daylightHour=requestedHour;
             for(const auto& item:file.data.value("lights").toArray()){
-                const auto j=item.toObject();Light l;
-                l.p=v3(j.value("position"));l.radius=f(j.value("radius"),8.f);
-                l.intensity=f(j.value("intensity"),1.f);
-                l.color=v3(j.value("color"),{255,220,190});
-                l.exterior=j.value("group").toString()==QStringLiteral("exterior");
-                render.lights.push_back(l);
+                if(!item.isObject()){result.error="Invalid light entry";return result;}
+                lightDocs.append(item.toObject());
             }
         }
     }
     if(materialDocs.isEmpty()||meshes.isEmpty()||instanceDocs.isEmpty()){
         result.error="Missing meshes, instances or materials";return result;
+    }
+    // Z Light 001: resolve optional source owner against the complete scene.
+    // localOffset is in owner-local metres; yaw rotates it, size does not.
+    QHash<QString,QJsonObject> lightOwners;
+    for(const auto& o:instanceDocs)lightOwners.insert(o.value("id").toString(),o);
+    QSet<QString> lightIds;
+    auto readVector=[](const QJsonValue& v,V& out){
+        if(!v.isArray())return false;
+        const auto a=v.toArray();
+        if(a.size()!=3||!a[0].isDouble()||!a[1].isDouble()||!a[2].isDouble())return false;
+        out=v3(v);return finite3(out);
+    };
+    for(const auto& j:lightDocs){
+        const QString id=j.value("id").toString();
+        if(!id.isEmpty()&&lightIds.contains(id)){result.error="Duplicate light: "+id;return result;}
+        if(!id.isEmpty())lightIds.insert(id);
+        const auto ownerValue=j.value("owner");
+        const QString owner=ownerValue.toString();
+        if(j.contains("owner")&&(!ownerValue.isString()||owner.isEmpty())){result.error="Invalid light owner: "+id;return result;}
+        if(!owner.isEmpty()&&!lightOwners.contains(owner)){
+            qWarning()<<"Z Light: removed owner, source skipped"<<id<<owner;
+            continue;
+        }
+        Light l{};
+        if(!readVector(j.value("position"),l.p)){result.error="Invalid light position: "+id;return result;}
+        if(!owner.isEmpty()){
+            V offset{},p{};
+            const auto o=lightOwners.value(owner);
+            if(!readVector(j.value("localOffset"),offset)||!readVector(o.value("position"),p)){
+                result.error="Invalid attached light transform: "+id;return result;
+            }
+            const float angle=f(o.value("rotationY"))*PI/180.f;
+            const float c=std::cos(angle),s=std::sin(angle);
+            l.p=p+V{offset.x*c+offset.z*s,offset.y,-offset.x*s+offset.z*c};
+        }
+        l.radius=f(j.value("radius"),8.f);l.intensity=f(j.value("intensity"),1.f);
+        l.color={255,220,190};
+        if(j.contains("color")&&!readVector(j.value("color"),l.color)){
+            result.error="Invalid light color: "+id;return result;
+        }
+        const QString group=j.value("group").toString(QStringLiteral("interior"));
+        if(!finite3(l.p)||!std::isfinite(l.radius)||l.radius<=0.f||l.radius>10000.f||
+           !std::isfinite(l.intensity)||l.intensity<0.f||l.intensity>10000.f||
+           l.color.x<0.f||l.color.y<0.f||l.color.z<0.f||l.color.x>255.f||l.color.y>255.f||l.color.z>255.f||
+           (group!="interior"&&group!="exterior")){
+            result.error="Invalid light properties: "+id;return result;
+        }
+        l.exterior=group=="exterior";
+        render.lights.push_back(l);
     }
     // Select instance references before allocating textures. Preserve author order.
     if(!zmaterial::selectActive(materialDocs,instanceDocs,result.error))return result;

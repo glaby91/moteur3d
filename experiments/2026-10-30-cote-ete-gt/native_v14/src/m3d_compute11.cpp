@@ -171,7 +171,6 @@ uint64_t hashScene(const Scene& scene) {
   scalar(node.left);scalar(node.right);scalar(node.start);scalar(node.count);
  }
  if(!scene.order.empty())bytes(scene.order.data(),scene.order.size()*sizeof(scene.order[0]));
- scalar(scene.useLegacyWorldLights);
  for(const auto& l:scene.lights){
   scalar(l.p.x);scalar(l.p.y);scalar(l.p.z);
   scalar(l.radius);scalar(l.intensity);scalar(l.exterior);

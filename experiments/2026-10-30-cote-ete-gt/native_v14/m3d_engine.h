@@ -120,7 +120,7 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
 // Immutable, scene-authored optical patches. No GPU allocations per descriptor.
 struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bool leaf=true; };
 struct OpticalPlane { V normal{},lo{},hi{}; double offset=0,area=0; int side=0; bool forced=false; std::vector<uint32_t> triangles; };
-struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; bool useLegacyWorldLights=true; std::vector<Obj> obj; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
+struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::vector<Obj> obj; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
  // LumaTrace2 authoring: 0=automatic, 1..4=forced, 255=unspecified/legacy.
  std::vector<uint8_t> lumaTraceSamples;
  std::vector<OpticalPlane> opticalPlanes;
@@ -149,20 +149,17 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; bool u
 struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; };
 extern V sun,skyZenith,skyHorizon,sunTint;
 extern float daylight,lampFactor,solarHour;
-extern std::vector<Light> pointLights;
 // Z Light 001: modern scenes own their artificial sources.
 namespace zlight {
 inline float authoredScale(const Light& l) {
     return l.exterior ? lampFactor : .42f+.58f*(1.f-daylight);
 }
 template<class Append> inline void forEach(const Scene& scene,Append append) {
-    if(scene.useLegacyWorldLights)
-        for(const Light& l:pointLights)append(l,1.f);
     for(const Light& l:scene.lights)if(l.exterior)append(l,authoredScale(l));
     for(const Light& l:scene.lights)if(!l.exterior)append(l,authoredScale(l));
 }
 inline size_t sourceCount(const Scene& scene) {
-    return scene.lights.size()+(scene.useLegacyWorldLights?pointLights.size():0u);
+    return scene.lights.size();
 }
 }
 void updateLighting(float hour);
