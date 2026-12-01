@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "scene_runtime",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v16",
         "v17"
@@ -12,7 +12,8 @@
       "optional": false,
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_scene_v16.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_v16_bridge.cpp"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_v16_bridge.cpp",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
       ],
       "dependencies": [
         "z_material"
@@ -44,7 +45,7 @@
     },
     {
       "id": "cpu_shading",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
@@ -175,19 +176,20 @@
     },
     {
       "id": "d3d11_compute",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": false,
       "sources": [
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_compute11.cpp"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_compute11.cpp",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl"
       ]
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v16",
         "v17"
@@ -240,7 +242,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "018",
+      "revision": "022",
       "engines": [
         "v16",
         "v17"
@@ -255,7 +257,8 @@
         "lumatrace_gpu_compute",
         "zreflect_optical",
         "z_atmosphere",
-        "z_material"
+        "z_material",
+        "z_memory"
       ],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
@@ -283,13 +286,13 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "010",
+      "revision": "014",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "DX11 GPU direct triangle radiance and two-pass spatial probe GI (restored from LumaTrace-008), supports indexed geometry.",
+      "description": "GPU direct radiance, indexed lights, spatial GI, V15 surface atlas and MEMORY 004 geometry/cache integration.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive"
@@ -314,7 +317,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v16",
         "v17"
@@ -332,18 +335,19 @@
       ],
       "sources": [
         "v17/vulkan/m3d_vulkan.cpp",
-        "v17/vulkan/m3d_vulkan_stub.cpp"
+        "v17/vulkan/m3d_vulkan_stub.cpp",
+        "v17/vulkan/shaders/raster.frag"
       ]
     },
     {
       "id": "lumatrace_adaptive",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "Conservative 256-triangle group local-radiance budget 0/1; default off.",
+      "description": "Conservative group-level local light masks; indexed list automatically enabled for LT2.",
       "dependencies": [
         "lumatrace_cpu"
       ],
@@ -405,7 +409,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v17"
       ],
@@ -413,7 +417,8 @@
       "description": "Validated Object008B resident geometry reflections, global optical distance budget, adaptive viewports; Windows LumaTrace default; legacy alternatives retained",
       "dependencies": [
         "lumatrace_cpu",
-        "z_material"
+        "z_material",
+        "z_memory"
       ],
       "sources": [
         "v17/escargot/types.h",
@@ -449,7 +454,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "002",
+      "revision": "006",
       "engines": [
         "v17"
       ],
@@ -459,6 +464,128 @@
         "v17/telemetry/z_telemetry.h",
         "v17/telemetry/frame_snapshot.h",
         "v17/telemetry/escargot_snapshot.h"
+      ]
+    },
+    {
+      "id": "lumatrace2",
+      "revision": "015",
+      "engines": [
+        "v16",
+        "v17"
+      ],
+      "optional": true,
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained.",
+      "dependencies": [
+        "lumatrace_adaptive",
+        "lumatrace_cpu"
+      ],
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_policy.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_plan.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_shared_edges.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_limits.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_safety.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_gpu_d3d11.inl",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_authoring.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_screen.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace15_plan.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace15_gpu_d3d11.inl",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_incident_cache.h"
+      ]
+    },
+    {
+      "id": "z_memory",
+      "revision": "004",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Shared light grid, compact textures, exact position stream, split vertex layout, depth-only fetch and timestamp telemetry.",
+      "dependencies": [],
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_light_grid.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_light_grid_d3d11.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_ray_geometry_d3d11.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_ray_pack.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_timing_d3d11.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_vertex.h"
+      ]
+    },
+    {
+      "id": "z_gpu_analyzer",
+      "revision": "005",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Independent Intel MDAPI and NVIDIA NVML collector.",
+      "dependencies": [],
+      "sources": [
+        "tools/z_gpu_analyzer/Z_GPU_ANALYZER.ps1",
+        "tools/z_gpu_analyzer/analysis.hpp",
+        "tools/z_gpu_analyzer/calibration_plan.hpp",
+        "tools/z_gpu_analyzer/calibration_workload.hpp",
+        "tools/z_gpu_analyzer/gpu_detection.hpp",
+        "tools/z_gpu_analyzer/main.cpp",
+        "tools/z_gpu_analyzer/nvidia_nvml.hpp"
+      ]
+    },
+    {
+      "id": "v17_ui",
+      "revision": "001",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Preserved master UI and presentation cadence, LT2 V15 default, actual mode in render status.",
+      "dependencies": [
+        "lumatrace2",
+        "z_memory"
+      ],
+      "sources": [
+        "v17/moteur3d_v17_qt.cpp",
+        "v17/moteur3d_v17_render.cpp",
+        "v17/moteur3d_v17_render.h"
+      ]
+    },
+    {
+      "id": "native_benchmark",
+      "revision": "002",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Historical campaign plus short Intel/NVIDIA acquisition, explicit exit codes and diagnostic ZIPs.",
+      "dependencies": [
+        "z_gpu_analyzer",
+        "z_telemetry"
+      ],
+      "sources": [
+        "v17/tools/native_campaign.cpp",
+        "v17/tools/native_campaign.ps1",
+        "v17/tools/lt2_campaign.cpp",
+        "v17/tools/lt2010_ab.ps1",
+        "v17/tools/lt2_campaign.ps1",
+        "v17/tools/lt2_photo_six.ps1",
+        "v17/tools/crossgpu_benchmark.ps1",
+        "v17/tools/crossgpu_scene.ps1",
+        "v17/tools/crossgpu_child.ps1",
+        "v17/tools/clean_windows_package.ps1",
+        "v17/tools/LANCER_BENCHMARK_AUTO.bat"
+      ]
+    },
+    {
+      "id": "z_scene_compiler",
+      "revision": "001",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Separate immutable master and derived profile tooling.",
+      "dependencies": [],
+      "sources": [
+        "tools/z_scene_compiler/z_scene_compiler.py",
+        "tools/z_scene_compiler/z_scene_benchmark.py"
       ]
     }
   ]

@@ -1016,3 +1016,11 @@ Objectif historique HD620 : 40–45 FPS (budget ~25–22,2 ms par image), non ac
 
 ### V17.026 — correctif matériaux émissifs DX11/LumaTrace
 Les déclarations d'émission de la scène sont désormais transmises au shader raster partagé. [Rapport et tests](v17/docs/DX11_EMISSION_V17026.md). R001 reste actif ; cette note décrit l'état à la V17.026, supersédé par les évolutions V17.028 à V17.031.
+
+## V17.037 — LT2 V15 / MEMORY 004
+
+Windows : LT2 V15 est sélectionné par défaut dans LumaTrace ; décocher la case LT2 pour comparer à LT1. Les optimisations MEMORY 004 restent communes. Le lanceur unique CSE_WARP.bat conserve les outils historiques, le catalogue en ligne et les benchmarks rapides Intel (7) / NVIDIA (8). L'option 9 donne accès à GPU Analyzer 005 autonome. Le benchmark rapide résout la scène V17.634 dans un chemin local indépendant avant les mesures. Les ZIP de rendu et de compteurs sont conservés localement puis envoyés au dépôt privé configuré. Le catalogue historique conserve ses scénarios LT1. Les ports Linux/macOS/Android et les paramètres de présentation existants sont conservés.
+
+Référence matérielle build 40 : HD620, 1920×1080, 6/6 séquences, LT2 23,16 / 29,67 FPS sur deux séquences rapides. NVIDIA 930MX : capture NVML reçue, résultats FPS non validés. La nouvelle gestion des processus nécessite une validation Windows. Différences lumineuses résiduelles entre triangles connues ; aucune diffusion lumineuse supplémentaire ni modification de scène.
+
+Voir [intégration MEMORY 004](docs/performance/MASTER_MEMORY004_INTEGRATION.md).
