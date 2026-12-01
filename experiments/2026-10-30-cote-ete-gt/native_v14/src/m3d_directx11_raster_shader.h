@@ -43,6 +43,24 @@ cbuffer Frame : register(b0) {
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
+Texture2D<float4> shadowEdgeAtlas : register(t40);
+// Exact per-cell subdepths; two packed tile headers per atlas texel.
+// Four bilinear cells, two texture fetches per cell, never filter raw depths.
+float zShadow004Cell(int2 tap,float receiver,float2 slope,float bias){
+    uint tw=(uint(zShadowDirection.w)+3u)/4u,th=(uint(shadowSize)+3u)/4u;
+    uint tile=uint(tap.y/4)*tw+uint(tap.x/4);
+    uint h=tile>>1u;
+    float4 meta=shadowEdgeAtlas.Load(int3(int(h&511u),int(h>>9u),0));
+    uint comp=(tile&1u)*2u;
+    uint mask=uint(meta[comp+1u]),bit=1u<<uint((tap.y&3)*4+(tap.x&3));
+    [branch] if((mask&bit)!=0u){
+        uint index=((tw*th+1023u)/1024u)*512u+uint(meta[comp])+countbits(mask&(bit-1u));
+        float4 depths=shadowEdgeAtlas.Load(int3(int(index&511u),int(index>>9u),0));
+        float4 r=receiver+.25*float4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
+        return dot(step(r,depths+bias),float4(.25,.25,.25,.25));
+    }
+    return receiver<=shadowDepth.Load(int3(tap,0))+bias?1.0:0.0;
+}
 Texture2DArray<float> roughnessMap : register(t2);
 Texture2DArray<float4> normalMap : register(t3);
 Texture3D<float4> indirectProbes : register(t4);
@@ -585,6 +603,16 @@ float4 PSMain(VSOut i):SV_TARGET {
         receiverBias = 0.005 + 0.000002 * abs(shadowDistance);
     }
     if (shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(zShadowDirection.w) - 2 && shadowPixel.y < int(shadowSize) - 2) {
+        [branch] if(zShadowDualRight.w>.5){
+            int2 cell=int2(floor(shadowCoord));float2 f=shadowCoord-float2(cell);
+            float visible=0.0;
+            [unroll] for(int j=0;j<2;++j) [unroll] for(int k=0;k<2;++k){
+                int2 tap=cell+int2(k,j);float2 delta=float2(tap)-shadowCoord;
+                float weight=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y);
+                visible+=weight*zShadow004Cell(tap,shadowDistance+dot(receiverSlope,delta),receiverSlope,receiverBias);
+            }
+            shadowFactor=.16+.84*saturate(visible);
+        } else {
         float visible = 0.0;
         float weightSum = 0.0;
         [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { )";
@@ -599,6 +627,7 @@ inline constexpr char kShaderPart2[] = R"(
             weightSum += weight;
         }
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
+        }
     }
     }
     float4 diffuseTerms = materialDiffuse[i.mat];

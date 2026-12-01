@@ -475,6 +475,7 @@ public:
         cb.zShadowDirection[0]=projection.x;cb.zShadowDirection[1]=projection.y;cb.zShadowDirection[2]=projection.z;cb.zShadowDirection[3]=float(shadowWidth(shadows));
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
         cb.zShadowDualRight[0]=dr.x;cb.zShadowDualRight[1]=dr.y;cb.zShadowDualRight[2]=dr.z;
+        cb.zShadowDualRight[3]=shadowEdgeSrv_?1.f:0.f;
         cb.zShadowDualUp[0]=du.x;cb.zShadowDualUp[1]=du.y;cb.zShadowDualUp[2]=du.z;
         if(hybrid){
             const HourlyIrradiance ir=irradianceAt(solarHour);
@@ -800,6 +801,7 @@ public:
             ID3D11ShaderResourceView* surfaceSrvs[3]={surfaceReady?lumaTraceCompute_.surfaceMapSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceChartsSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceAtlasSrv():nullptr};
             context_->PSSetShaderResources(36,3,surfaceSrvs);
             ID3D11ShaderResourceView* lightGrid=cb.lt2IndexBounds[2]?zMemoryGrid_.view():nullptr;context_->PSSetShaderResources(39,1,&lightGrid);
+            ID3D11ShaderResourceView* shadowEdge=shadowEdgeSrv_.Get();context_->PSSetShaderResources(40,1,&shadowEdge);
             if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);
@@ -1558,7 +1560,7 @@ private:
         if(shadows.size<=0||width<=0||width>4096||shadows.size>4096||shadows.d.size()!=size_t(width)*shadows.size){error=L"Carte d’ombres invalide pour DirectX 11.";return false;}
         if(!shadowTexture_||shadowSize_!=shadows.size||shadowWidth_!=width){
             shadowTexture_.Reset();shadowSrv_.Reset();
-            shadowUploadCache_.clear();shadowImmutableSerial_=0;
+            shadowUploadCache_.clear();shadowEdgeUploadCache_.clear();shadowImmutableSerial_=0;
             D3D11_TEXTURE2D_DESC td{};td.Width=UINT(width);td.Height=UINT(shadows.size);td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32_FLOAT;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             if(FAILED(device_->CreateTexture2D(&td,nullptr,&shadowTexture_))||FAILED(device_->CreateShaderResourceView(shadowTexture_.Get(),nullptr,&shadowSrv_))){error=L"Création de la carte d’ombres DirectX 11 impossible.";return false;}
             shadowSize_=shadows.size;shadowWidth_=width;
@@ -1570,15 +1572,33 @@ private:
         const char* bypass=std::getenv("M3D_V17_DISABLE_SHADOW_UPLOAD_CACHE");
         const bool cacheEnabled=!(bypass&&std::strcmp(bypass,"1")==0);
         if(cacheEnabled&&shadows.immutableSerial!=0&&shadowImmutableSerial_==shadows.immutableSerial)return true;
-        if(cacheEnabled&&shadows.immutableSerial==0&&shadowUploadCache_.size()==count &&
-           std::memcmp(shadowUploadCache_.data(),shadows.d.data(),
-                       count*sizeof(float))==0)return true;
+        const bool edgeReady=shadowEdgeReady(shadows);
+        const bool sameEdge=!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
+            (shadowEdgeSrv_&&shadowEdgeUploadCache_.size()==shadows.edgeAtlas.size()&&
+             std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0);
+        if(cacheEnabled&&shadows.immutableSerial==0&&shadowUploadCache_.size()==count&&sameEdge&&
+           std::memcmp(shadowUploadCache_.data(),shadows.d.data(),count*sizeof(float))==0)return true;
+        ID3D11ShaderResourceView* emptyEdge=nullptr;context_->PSSetShaderResources(40,1,&emptyEdge);
+        shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
+        if(edgeReady){
+            D3D11_TEXTURE2D_DESC td{};td.Width=shadowEdgeAtlasWidth;td.Height=shadows.edgeAtlasHeight;
+            td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.SampleDesc.Count=1;
+            td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA init{};init.pSysMem=shadows.edgeAtlas.data();init.SysMemPitch=shadowEdgeAtlasWidth*sizeof(std::array<float,4>);
+            if(FAILED(device_->CreateTexture2D(&td,&init,&shadowEdgeTexture_))||
+               FAILED(device_->CreateShaderResourceView(shadowEdgeTexture_.Get(),nullptr,&shadowEdgeSrv_))){
+                shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
+                // Allocation failure preserves a valid center-depth map and its old filter.
+            }
+        }
         context_->UpdateSubresource(shadowTexture_.Get(),0,nullptr,
                                     shadows.d.data(),UINT(width*sizeof(float)),0);
         ++shadowRevision_;
         shadowImmutableSerial_=cacheEnabled?shadows.immutableSerial:0;
         if(cacheEnabled&&shadows.immutableSerial==0)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
         else std::vector<float>().swap(shadowUploadCache_);
+        if(cacheEnabled&&shadows.immutableSerial==0&&shadowEdgeSrv_)shadowEdgeUploadCache_=shadows.edgeAtlas;
+        else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
         return true;
     }
     bool ensureDevice(std::wstring& error) {
@@ -2633,7 +2653,7 @@ private:
     uint64_t loadedGiFileRevision_=0;
     int lowFrame_=-1,highFrame_=-1;
     float giHourMix_=0.f;
-    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0,shadowWidth_=0;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
+    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_,shadowEdgeTexture_;ComPtr<ID3D11ShaderResourceView> shadowEdgeSrv_;std::vector<std::array<float,4>> shadowEdgeUploadCache_;int shadowSize_=0,shadowWidth_=0;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
     std::vector<zreflect::ActivePlane> zActive_;
