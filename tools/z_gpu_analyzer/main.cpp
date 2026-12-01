@@ -9,6 +9,7 @@
 #include "analysis.hpp"
 #include "gpu_detection.hpp"
 #include "calibration_workload.hpp"
+#include "nvidia_nvml.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -24,6 +25,7 @@
 #include <cerrno>
 #include <set>
 #include <map>
+#include <string_view>
 namespace fs=std::filesystem;
 namespace md=MetricsDiscovery;
 using Clock=std::chrono::steady_clock;
@@ -236,12 +238,104 @@ int runCalibration(const Opt& o,const zgpu::GpuAdapter& gpu,std::vector<Set>& se
  meta<<"calibration_phases_passed,"<<passed<<"\ncalibration_phases_planned,"<<zgpu::calibrationPlan.size()<<"\ncalibration_valid_intervals,"<<totalReports<<"\ncollector_elapsed_ms,"<<ms()<<"\ncollector_cpu_ms,"<<(ownCpu100ns()-cpuStart)/10000.0<<"\n";
  meta.flush();return passed==zgpu::calibrationPlan.size()?0:4;
 }
+int runNvidia(const Opt&o,const zgpu::GpuAdapter&gpu,const std::vector<zgpu::GpuAdapter>&gpus,std::ostream& meta,std::ostream& inventory,std::ostream& samples,std::ostream& windows,std::ostream& events,Clock::time_point begin){
+ // NVML does not implement Intel metric sets or PID scoped collection.
+ meta<<"source,nvidia_nvml\nmeasurement_scope,whole_adapter\nnvml_semantics,driver_sampling_windows_not_instantaneous\n";
+ if(o.pid){meta<<"end_reason,pid_filter_not_supported\n";return 4;}
+ if(!o.focus.empty()&&o.focus!="NVML"&&o.focus!="NVIDIA/NVML"){meta<<"end_reason,metric_set_not_supported\n";return 4;}
+ zgpu::NvidiaNvml nv;
+ try{nv.open(gpu,gpus,meta);}catch(const std::exception&e){meta<<"end_reason,nvml_open_failed\n";events<<"0,0,nvml_open_failed,0,"<<zgpu::csv(e.what())<<'\n';std::cerr<<e.what()<<'\n';return 4;}
+ const auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-begin).count();};
+ const auto cpuStart=ownCpu100ns();
+ Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
+ const auto stopped=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop));};
+ const auto reading=nv.read();
+ for(size_t j=0;j<zgpu::nvMetrics.size();++j){const auto&m=zgpu::nvMetrics[j];inventory<<"NVIDIA,NVML,"<<m.name<<','<<m.unit<<",0,-1,-1,"<<m.module<<','<<zgpu::csv(m.signal)<<','<<std::isfinite(reading[j])<<'\n';}
+ inventory.flush();if(o.list)return 0;
+ const bool haveUtil=std::isfinite(reading[0]);
+ meta<<"gpu_utilization_initially_available,"<<haveUtil<<"\n";
+ using Stats=std::array<zgpu::NvStat,zgpu::nvMetrics.size()>;
+ Stats whole{};uint64_t report=0,usable=0;
+ const auto poll=[&](Stats&stat,uint64_t id){
+  const auto values=nv.read();const auto time=ms();++report;
+  bool any=false;
+  for(size_t j=0;j<values.size();++j){const auto&m=zgpu::nvMetrics[j];if(!zgpu::validNvValue(values[j],std::string_view(m.unit)=="percent"))continue;
+   stat[j].add(values[j],std::string_view(m.unit)=="percent");whole[j].add(values[j],std::string_view(m.unit)=="percent");any=true;
+   samples<<time<<','<<id<<",NVIDIA,NVML,"<<report<<','<<m.name<<','<<values[j]<<','<<m.unit<<",-1,-1,"<<m.module<<'\n';
+  }return any;
+ };
+ const auto waitUntil=[&](Clock::time_point end){while(!stopped()&&Clock::now()<end)std::this_thread::sleep_for(std::chrono::milliseconds(25));};
+ const auto flushWindow=[&](const Stats&stat,uint64_t id){
+  bool valid=false;
+  for(size_t j=0;j<stat.size();++j){const auto&a=stat[j];const auto&m=zgpu::nvMetrics[j];if(!a.count)continue;valid=true;
+   windows<<ms()<<','<<id<<",NVIDIA,NVML,"<<m.name<<','<<m.unit<<",-1,-1,"<<m.module<<','<<a.count<<','<<a.mean()<<','<<a.peak<<",n/a,"<<zgpu::csv(m.signal)<<'\n';
+  }
+  if(stat[0].count)std::cout<<"NVML GPU "<<stat[0].mean()<<" %; memory "<<(stat[1].count?std::to_string(stat[1].mean()):"unavailable")<<" %\n";
+  if(valid)++usable;samples.flush();windows.flush();
+  if(!samples||!windows)throw std::runtime_error("NVML output failed");
+ };
+ int result=4;
+ if(o.calibration){
+  // Eight distinct loads; NVIDIA has no Intel OA groups. Leave a full second
+  // for the rolling NVML utilization sample to settle at each transition.
+  constexpr std::array<zgpu::Phase,8> plan{{
+   {"idle","NVML",zgpu::Load::Idle},{"compute_alu","NVML",zgpu::Load::ComputeAlu},{"pixel_alu","NVML",zgpu::Load::PixelAlu},
+   {"texture_hot","NVML",zgpu::Load::TextureHot},{"texture_cold","NVML",zgpu::Load::TextureCold},
+   {"memory_read","NVML",zgpu::Load::MemoryRead},{"memory_write","NVML",zgpu::Load::MemoryWrite},{"raster","NVML",zgpu::Load::Raster}
+  }};
+  std::ofstream phases(o.out/"calibration_phases.csv"),metrics(o.out/"calibration_metrics.csv");
+  if(!phases||!metrics)throw std::runtime_error("NVML calibration output unavailable");
+  phases<<"phase,set,status,completed_batches,valid_intervals,measurement_ms,completed_commands,d3d_gpu_ms_including_warmup_and_drain,poll_count\n";
+  metrics<<"phase,set,metric,unit,slice,subslice,module,count,weighted_mean,max,signal\n";
+  phases<<std::setprecision(10);metrics<<std::setprecision(12);
+  meta<<"calibration_schema,4\ncalibration_mean_semantics,arithmetic_poll_mean\ncalibration_phases_planned,"<<plan.size()<<'\n';
+  zgpu::CalibrationWorkload load(gpu);
+  unsigned passed=0;uint64_t id=0;
+  const auto deadline=begin+std::chrono::seconds(47);
+  for(const auto&phase:plan){
+   ++id;if(stopped()||Clock::now()+std::chrono::seconds(4)>deadline||load.failed()){phases<<phase.name<<",NVML,deadline_stop_or_failure,0,0,0,0,,0\n";continue;}
+   std::cout<<"NVIDIA calibration: "<<phase.name<<std::endl;
+   load.start(phase.load);waitUntil(std::min(deadline,Clock::now()+std::chrono::seconds(1)));
+   const auto start=Clock::now(),end=std::min(deadline,start+std::chrono::seconds(3));
+   Stats stat{};uint64_t polls=0;
+   while(!stopped()&&!load.failed()&&Clock::now()<end){const auto next=Clock::now()+std::chrono::milliseconds(500);poll(stat,id);++polls;waitUntil(std::min(end,next));}
+   const double wall=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+   load.finish();
+   const bool ok=!load.failed()&&!stopped()&&wall>=2500&&stat[0].count>=4&&(phase.load==zgpu::Load::Idle||load.commandCount()>0);
+   if(ok)++passed;
+   phases<<phase.name<<",NVML,"<<(ok?"ok":load.failed()?"workload_failed":"insufficient_samples_or_work")<<','<<load.count()<<','<<stat[0].count<<','<<wall<<','<<load.commandCount()<<',';
+   if(load.measuredGpuMs()>=0)phases<<load.measuredGpuMs();phases<<','<<polls<<'\n';
+   for(size_t j=0;j<stat.size();++j){const auto&a=stat[j];const auto&m=zgpu::nvMetrics[j];if(a.count)metrics<<phase.name<<",NVML,"<<m.name<<','<<m.unit<<",-1,-1,"<<m.module<<','<<a.count<<','<<a.mean()<<','<<a.peak<<','<<zgpu::csv(m.signal)<<'\n';}
+   flushWindow(stat,id);phases.flush();metrics.flush();
+   if(!phases||!metrics)throw std::runtime_error("NVML calibration disk error");
+  }
+  meta<<"calibration_phases_passed,"<<passed<<'\n';result=passed==plan.size()?0:4;
+ }else{
+  const auto deadline=Clock::now()+std::chrono::seconds(o.seconds);
+  const auto interval=std::chrono::milliseconds(std::max(o.period,zgpu::nvPollFloorMs));
+  const auto length=std::chrono::milliseconds(std::max(o.window,4u*uint32_t(interval.count())));
+  meta<<"poll_interval_ms,"<<interval.count()<<"\n";
+  uint64_t id=0;
+  while(!stopped()&&Clock::now()<deadline){
+   Stats stat{};++id;auto end=std::min(deadline,Clock::now()+length);
+   while(!stopped()&&Clock::now()<end){auto next=Clock::now()+interval;poll(stat,id);waitUntil(std::min(end,next));}
+   flushWindow(stat,id);
+   if(samples.tellp()>=std::streamoff(48ull*1024*1024)){events<<ms()<<','<<id<<",local_size_limit,0,\n";break;}
+  }
+  result=whole[0].count?0:4;
+ }
+ std::ofstream summary(o.out/"nvml_summary.csv");
+ if(!summary)throw std::runtime_error("NVML summary unavailable");
+ summary<<"metric,unit,module,count,mean,max,signal\n";summary<<std::setprecision(12);
+ for(size_t j=0;j<whole.size();++j){const auto&a=whole[j];const auto&m=zgpu::nvMetrics[j];if(a.count)summary<<m.name<<','<<m.unit<<','<<m.module<<','<<a.count<<','<<a.mean()<<','<<a.peak<<','<<zgpu::csv(m.signal)<<'\n';}
+ meta<<"collector_elapsed_ms,"<<ms()<<"\ncollector_cpu_ms,"<<(ownCpu100ns()-cpuStart)/10000.0<<"\npolled_reports,"<<report<<"\nusable_windows,"<<usable<<"\nend_reason,"<<(result==0?"finished_or_stop":"incomplete_or_unavailable")<<"\n";meta.flush();return result;
+}
 int run(const Opt& o){
  const auto runBegin=Clock::now();
  fs::create_directories(o.out);if(fs::exists(o.out/"session.csv"))throw std::runtime_error("output session already exists");
  std::ofstream meta(o.out/"session.csv"),inventory(o.out/"inventory.csv"),samples(o.out/"samples.csv"),windows(o.out/"windows.csv"),events(o.out/"events.csv");
  if(!meta||!inventory||!samples||!windows||!events)throw std::runtime_error("cannot open output files");
- meta<<"key,value\nschema,1\nsource,Intel MDAPI\nrequested_period_ms,"<<o.period<<"\nrequested_window_ms,"<<o.window<<"\nrequested_pid,"<<o.pid<<"\n";
+ meta<<"key,value\nschema,1\nrequested_period_ms,"<<o.period<<"\nrequested_window_ms,"<<o.window<<"\nrequested_pid,"<<o.pid<<"\n";
  samples<<"host_read_ms,window_id,group,set,report_id,metric,value,unit,slice,subslice,module\n";
  windows<<"host_end_ms,window_id,group,set,metric,unit,slice,subslice,module,count,mean,max,observed_mean_level,signal\n";
  events<<"host_ms,window_id,event,code,detail\n";samples<<std::setprecision(9);windows<<std::setprecision(12);
@@ -251,6 +345,8 @@ int run(const Opt& o){
  meta<<"dxgi_index,"<<gpu.index<<"\nvendor,"<<zgpu::vendorName(gpu.vendor())<<"\nprovider,"<<zgpu::providerName(gpu.vendor())<<"\nmodel,"<<zgpu::csv(zgpu::utf8(gpu.name))<<"\n";
  meta.flush();
  if(!zgpu::providerAvailable(gpu.vendor())){meta<<"end_reason,provider_not_implemented\n";std::cerr<<"GPU detected; hardware counter provider not implemented for "<<zgpu::vendorName(gpu.vendor())<<"\n";return 6;}
+ if(gpu.vendor()==zgpu::Vendor::Nvidia)return runNvidia(o,gpu,gpus,meta,inventory,samples,windows,events,runBegin);
+ meta<<"source,Intel MDAPI\n";
  Device d;d.open(o.adapter,gpu);auto p=d.dev->GetParams();
  meta<<"adapter,"<<zgpu::csv(d.name)<<"\ndevice_id,"<<d.deviceId<<"\nlegacy_default_adapter,"<<d.legacy<<"\napi,"<<p->Version.MajorNumber<<'.'<<p->Version.MinorNumber<<'.'<<p->Version.BuildNumber<<"\n";
  for(const char* key:{"EuCoresTotalCount","EuSlicesTotalCount","EuSubslicesTotalCount","SamplersTotalCount","PciDeviceId"}){if(auto v=d.dev->GetGlobalSymbolValueByName(key)){meta<<key<<',';printValue(meta,*v);meta<<'\n';}}

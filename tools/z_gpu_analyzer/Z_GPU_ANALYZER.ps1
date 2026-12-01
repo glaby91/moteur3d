@@ -115,13 +115,14 @@ function Read-Table([string]$Path){
  if(Test-Path -LiteralPath $Path -PathType Leaf){Import-Csv -LiteralPath $Path}
 }
 function Write-CalibrationSummary([string]$Directory,[string]$Destination,$Manifest){
- $c=Join-Path $Directory 'adapter'
+ $c=Join-Path $Directory $Manifest.scope
  $summary=[ordered]@{
-  schema=3;manifest=$Manifest
+  schema=4;manifest=$Manifest
   gpu=@(Read-Table (Join-Path $c 'gpu_inventory.csv'))
   metadata=@(Read-Table (Join-Path $c 'session.csv'))
   phases=@(Read-Table (Join-Path $c 'calibration_phases.csv'))
   metrics=@(Read-Table (Join-Path $c 'calibration_metrics.csv'))
+  nvml=@(Read-Table (Join-Path $c 'nvml_summary.csv'))
  }
  $json=$summary|ConvertTo-Json -Depth 7
  [IO.File]::WriteAllText($Destination,$json,[Text.UTF8Encoding]::new($false))
@@ -218,7 +219,7 @@ try{
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $name='zgpu-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff')+'-'+$id+'.zip'
   $zip=Join-Path $archives $name
-  if($Action -eq 'Calibrate' -or $Action -eq 'Detect'){
+  if($Action -eq 'Calibrate' -or $Action -eq 'Detect' -or (Test-Path -LiteralPath (Join-Path (Join-Path $dir $scope) 'nvml_summary.csv'))){
    Write-CalibrationSummary $dir (Join-Path $dir 'calibration_summary.json') $summary
    Copy-Item -LiteralPath (Join-Path $dir 'calibration_summary.json') -Destination ([IO.Path]::ChangeExtension($zip,'.json'))
   }

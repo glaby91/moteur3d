@@ -1,13 +1,15 @@
 #include "analysis.hpp"
 #include "calibration_plan.hpp"
 #include "gpu_detection.hpp"
+#include "nvidia_nvml.hpp"
 #include <iostream>
 #include <random>
 #include <stdexcept>
 using namespace zgpu;
 void check(bool x){if(!x)throw std::runtime_error("failed");}
 int main(){
- check(vendorFor(0x8086)==Vendor::Intel);check(vendorFor(0x10de)==Vendor::Nvidia);check(vendorFor(0x1002)==Vendor::Amd);check(vendorFor(0x1234)==Vendor::Other);check(!providerAvailable(Vendor::Nvidia)&&!providerAvailable(Vendor::Amd));
+ check(vendorFor(0x8086)==Vendor::Intel);check(vendorFor(0x10de)==Vendor::Nvidia);check(vendorFor(0x1002)==Vendor::Amd);check(vendorFor(0x1234)==Vendor::Other);check(providerAvailable(Vendor::Nvidia)&&!providerAvailable(Vendor::Amd));
+ NvPciIdentity target{0x268410de,0x1234};check(uniqueNvMatch(target,{{0x268410de,0x1234},{0x268410de,0x9999}})==0);check(uniqueNvMatch(target,{{0x268410de,0},{0x268410de,0x1234}})==-1);check(uniqueNvMatch(target,{{0x123410de,0x1234}})==-1);NvStat nv;nv.add(20,true);nv.add(80,true);nv.add(101,true);nv.add(-1,true);check(nv.count==2&&nv.mean()==50&&nv.peak==80);
  check(commandsPerBatch(Load::Idle,false)==0&&commandsPerBatch(Load::PixelAlu,false)==2&&commandsPerBatch(Load::ComputeAlu,false)==4&&commandsPerBatch(Load::ComputeAlu,true)==2);
  RawClockCoverage raw;raw.add(UINT32_MAX-9,100);raw.add(10,100);check(raw.ticks==20&&raw.reports==2&&raw.largeGaps==0);raw.add(1000,100);check(raw.largeGaps==1&&raw.ticks==20);check(coverageOk(.9)&&!coverageOk(.05)&&!coverageOk(1.3));
  check(calibrationPlan.size()==13);check(validInterval(1000000,1000000));check(!validInterval(0,1));check(!validInterval(1,10000000));CalibrationStat q;q.add(20,1000,1000,true);q.add(80,3000,3000,true);q.add(200,1000,1000,true);check(q.count==2&&q.mean()==65&&q.peak==80);

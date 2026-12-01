@@ -1,12 +1,16 @@
-# Z GPU Analyzer 003 — calibration automatique Windows x64
+# Z GPU Analyzer 004 — calibration automatique Windows x64
 
-Double-cliquer **Z_GPU_ANALYZER.bat** : detection DXGI puis calibration automatique des compteurs sur le GPU selectionne. Fermer WARP et les autres applications GPU avant cette calibration. 13 phases de 2,5 s mesure + 180 ms warmup, budget interne de 47 s depuis entree du collecteur. Le temps de fermeture, initialisation du pilote, compression et transmission GitHub n'est pas garanti par ce budget; un pilote bloque peut exceder la cible <60 s. Aucun changement dans le moteur ni dans les shaders de WARP.
+Double-cliquer **Z_GPU_ANALYZER.bat** : detection DXGI puis calibration automatique des compteurs sur le GPU selectionne. Fermer WARP et les autres applications GPU avant cette calibration. Intel: 13 phases de 2,5 s mesure + 180 ms warmup; NVIDIA: 8 phases de 3 s + 1 s warmup, budget interne de 47 s depuis entree du collecteur. Le temps de fermeture, initialisation du pilote, compression et transmission GitHub n'est pas garanti par ce budget; un pilote bloque peut exceder la cible <60 s. Aucun changement dans le moteur ni dans les shaders de WARP.
 
 `Z_GPU_ANALYZER.bat capture` garde l'acquisition normale pendant une scene; `stop` depuis une seconde fenetre demande l'arret propre. `detect` inventorie les GPU; `list` inventorie les compteurs; `retry` renvoie les archives non confirmees. Le menu WARP existant demarre toujours la capture, pas une charge synthetique concurrente.
 
 ## Detection et extensions
 
-DXGI enumere les cartes physiques, constructeur PCI, modele, memoire dediee/partagee et provider. Intel 0x8086 => MDAPI, NVIDIA 0x10de => provider futur, AMD 0x1002/0x1022 => provider futur. Les autres cartes sont detectees sans pretendre lire leurs compteurs. Par defaut premier GPU physique DXGI; selection explicite en PowerShell `-Gpu N`. Le collecteur MDAPI et le device DX11 de calibration doivent correspondre au meme adaptateur (LUID + PCI); legacy MDAPI seulement si le PCI est identifie sans ambiguite. Pas d'utilisation silencieuse du mauvais GPU. Pas d'installation de pilote.
+DXGI enumere les cartes physiques, constructeur PCI, modele, memoire dediee/partagee et provider. Intel 0x8086 => MDAPI, NVIDIA 0x10de => NVML, AMD 0x1002/0x1022 => provider futur. Les autres cartes sont detectees sans pretendre lire leurs compteurs. Par defaut premier GPU physique DXGI; selection explicite en PowerShell `-Gpu N`. Le collecteur MDAPI et le device DX11 de calibration doivent correspondre au meme adaptateur (LUID + PCI); legacy MDAPI seulement si le PCI est identifie sans ambiguite. Pas d'utilisation silencieuse du mauvais GPU. Pas d'installation de pilote.
+
+## NVIDIA NVML
+
+Collecteur autonome en lecture seule, nvml.dll du pilote (System32 ou Program Files/NVIDIA Corporation/NVSMI). Aucun CUDA Toolkit requis. Correspondance PCI device/subsystem unique des deux inventaires; les cartes identiques ambigues sont refusees, pas choisies par index. Mesures GPU global, memoire active, VRAM, frequences, puissance, temperature, PCIe, video, ventilateur et P-state selon le pilote. Pas de compteurs SM/TMU/RT/Tensor/L2 detailles ni de filtrage PID (fallback global explicite possible). NVML utilise des fenetres glissantes internes: moyenne des lectures, pas couverture temporelle MDAPI; ne pas assimiler a l'occupation des SM. Les mesures de calibration ont 1 s warmup et 3 s observation; huit charges synthetiques DX11. Export JSON egalement en capture normale NVIDIA (nvml_summary.csv). La duree materielle et la compatibilite restent a valider. Reference NVML: https://docs.nvidia.com/deploy/nvml-api/latest/nvml-api-reference.html ; compteurs avances: https://developer.nvidia.com/nsight-perf-sdk/ .
 
 ## Calibration
 

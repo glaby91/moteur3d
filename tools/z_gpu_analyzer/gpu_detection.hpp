@@ -9,9 +9,9 @@ constexpr const char* vendorName(Vendor v){
  switch(v){case Vendor::Intel:return "Intel";case Vendor::Nvidia:return "NVIDIA";case Vendor::Amd:return "AMD";default:return "Other";}
 }
 constexpr const char* providerName(Vendor v){
- switch(v){case Vendor::Intel:return "intel_mdapi";case Vendor::Nvidia:return "nvidia_future";case Vendor::Amd:return "amd_future";default:return "unsupported";}
+ switch(v){case Vendor::Intel:return "intel_mdapi";case Vendor::Nvidia:return "nvidia_nvml";case Vendor::Amd:return "amd_future";default:return "unsupported";}
 }
-constexpr bool providerAvailable(Vendor v){return v==Vendor::Intel;}
+constexpr bool providerAvailable(Vendor v){return v==Vendor::Intel||v==Vendor::Nvidia;}
 }
 #ifdef _WIN32
 #ifndef NOMINMAX
