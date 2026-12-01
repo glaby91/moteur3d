@@ -5,6 +5,13 @@ namespace m3d::zshadow {
 // One immutable world-space map; current illumination is intentionally independent.
 inline V direction(const ShadowMap& m){return dot(m.projectionDirection,m.projectionDirection)>.5f?m.projectionDirection:norm(cross(m.up,m.right));}
 
+// Portable C++17 SWAR popcount: no hardware feature assumption.
+inline unsigned countBits(uint64_t x){
+    x=x-((x>>1)&UINT64_C(0x5555555555555555));
+    x=(x&UINT64_C(0x3333333333333333))+((x>>2)&UINT64_C(0x3333333333333333));
+    x=(x+(x>>4))&UINT64_C(0x0f0f0f0f0f0f0f0f);
+    return unsigned((x*UINT64_C(0x0101010101010101))>>56);
+}
 inline void fit(ShadowMap& m,const Scene& s,V light){
     light=norm(light);
     const V ref=std::abs(light.y)>.99f?V{0,0,1}:V{0,1,0};
@@ -29,10 +36,20 @@ inline void fit(ShadowMap& m,const Scene& s,V light){
         for(float y:ys){cy.push_back(y-margin);cy.push_back(y+margin);cy.push_back(y);}
         int best=-1;double bestDist=std::numeric_limits<double>::infinity();
         float bx=medX,by=medY;
-        for(float x:cx)for(float y:cy){
-            int count=0;
-            for(size_t i=0;i<xs.size();++i)
-                if(std::abs(xs[i]-x)<=margin+1e-4f&&std::abs(ys[i]-y)<=margin+1e-4f)++count;
+        // One bit per immutable focus point. Same candidates, inclusion
+        // predicates and tie-break, with no point loop inside the pair loop.
+        const auto masks=[&](const std::vector<float>& candidates,const std::vector<float>& points){
+            std::vector<uint64_t> out(candidates.size(),0);
+            for(size_t k=0;k<candidates.size();++k)
+                for(size_t i=0;i<points.size();++i)
+                    if(std::abs(points[i]-candidates[k])<=margin+1e-4f)
+                        out[k]|=uint64_t(1)<<i;
+            return out;
+        };
+        const auto xm=masks(cx,xs),ym=masks(cy,ys);
+        for(size_t ix=0;ix<cx.size();++ix)for(size_t iy=0;iy<cy.size();++iy){
+            const float x=cx[ix],y=cy[iy];
+            const int count=int(countBits(xm[ix]&ym[iy]));
             const double dx=double(x)-medX,dy=double(y)-medY,d=dx*dx+dy*dy;
             if(count>best||(count==best&&d<bestDist)){best=count;bestDist=d;bx=x;by=y;}
         }
@@ -85,6 +102,7 @@ inline void stamp(ShadowMap& m,P a,P b,P c){
     const double dx=((b.z-a.z)*(c.y-a.y)-(c.z-a.z)*(b.y-a.y))/area;
     const double dy=((b.x-a.x)*(c.z-a.z)-(c.x-a.x)*(b.z-a.z))/area;
     if(!std::isfinite(dx)||!std::isfinite(dy))return;
+    const double nearest=std::min({a.z,b.z,c.z});
     Poly tri;tri.n=3;tri.p[0]=a;tri.p[1]=b;tri.p[2]=c;
     const int ymin=firstCell(std::min({a.y,b.y,c.y}),m.size);
     const int ymax=lastCell(std::max({a.y,b.y,c.y}),m.size);
@@ -96,7 +114,7 @@ inline void stamp(ShadowMap& m,P a,P b,P c){
         for(int x=firstCell(lo,m.size);x<=lastCell(hi,m.size);++x){
             float& depth=m.d[size_t(y)*m.size+x];
             // Existing nearer coverage cannot be improved by this triangle.
-            if(double(depth)<=std::min({a.z,b.z,c.z}))continue;
+            if(double(depth)<=nearest)continue;
             const Poly cell=clip(clip(row,0,double(x)-.5,1.),0,double(x)+.5,-1.);
             if(!cell.n)continue;
             double far=a.z+dx*(x-a.x)+dy*(y-a.y);
