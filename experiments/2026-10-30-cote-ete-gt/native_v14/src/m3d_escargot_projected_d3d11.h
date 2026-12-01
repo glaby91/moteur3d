@@ -39,7 +39,7 @@ ProjOut VSResident(uint vertex:SV_VertexID,uint instance:SV_InstanceID){
         float3 delta=pos-shadowBase;float scale=shadowSize/(2*shadowSpan);
         int2 coord=int2(floor(float2(dot(delta,shadowRight),dot(delta,shadowUp))*scale+shadowSize*.5));
         if(all(coord>=0)&&all(coord<int2(shadowSize,shadowSize)))
-            shadow=shadowDist-dot(delta,cross(shadowUp,shadowRight))<=shadowDepth.Load(int3(coord,0))+.045?1:.22;
+            shadow=shadowDist-dot(delta,zShadowDirection.xyz)<=shadowDepth.Load(int3(coord,0))+.045?1:.22;
     }
     float day=materialDiffuse[o.mat].w;
     o.illum=.16+.34*day+.50*day*saturate(dot(normalize(n),lightDir))*shadow;

@@ -27,7 +27,7 @@ float sunVisible(float3 p){
  float2 xy=float2(dot(q,shadowRight.xyz),dot(q,shadowUp.xyz))*(settings.w/(2*max(.1,shadowBase.w)))+settings.w*.5-.5;
  int2 at=int2(round(xy));
  if(any(at<0)||any(at>=int(settings.w)))return 0;
- return shadowRight.w-dot(q,cross(shadowUp.xyz,shadowRight.xyz))<=shadowTex.Load(int3(at,0))+.12?1:0;
+ return shadowRight.w-dot(q,sun.xyz)<=shadowTex.Load(int3(at,0))+.12?1:0;
 }
 
 // Bruit compact dans l'espace monde : nul au bord de chaque cellule.

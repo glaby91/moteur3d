@@ -86,7 +86,7 @@ float3 opticalShade(uint mat,float2 uv,float3 pos,float3 n){
     float2 su=float2(dot(sd,shadowRight),dot(sd,shadowUp))/max(shadowSpan,.001)*.5+.5;
     float visibility=1;
     if(all(su>=0)&&all(su<=1)){
-        float dist=shadowDist-dot(sd,cross(shadowUp,shadowRight));
+        float dist=shadowDist-dot(sd,zShadowDirection.xyz);
         float stored=shadowDepth.SampleLevel(probeSampler,su,0);
         visibility=dist<=stored+.025?1:.16;
     }
