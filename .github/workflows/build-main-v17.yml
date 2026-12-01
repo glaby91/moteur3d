@@ -1,5 +1,5 @@
 name: CSE WARP V17 — Main Windows x64
-run-name: CSE WARP V17.037 Z SHADOW 002 CrossGPU — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.037 Z SHADOW 003 Z LIGHT 002 CrossGPU — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
@@ -224,7 +224,7 @@ jobs:
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report/lt2).Path
           if ($LASTEXITCODE) { throw "LT2 enabled WARP smoke failed" }
-      - name: Verify published scene V17.638 for Z Shadow 002
+      - name: Verify published scene V17.639 for Z Shadow 003 and Z Light 002
         shell: pwsh
         timeout-minutes: 32
         env:
@@ -232,8 +232,8 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "atmosphere-scene.zip"
           $root = Join-Path $env:RUNNER_TEMP "atmosphere-scene"
-          $source = "d68cd29cc3e3cdbf0370663ee0ade8e396f301ea"
-          $tag = "scene-reflect-V17.638"
+          $source = "9b9dc0f8034a7cef1b5fcde74ff4099829ba4cc2"
+          $tag = "scene-reflect-V17.639"
           $deadline = [DateTime]::UtcNow.AddMinutes(2)
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "X-GitHub-Api-Version" = "2022-11-28" }
           $release = $null
@@ -246,23 +246,26 @@ jobs:
             } catch { Write-Host "Scene publication not yet available: $($_.Exception.Message)" }
             Start-Sleep -Seconds 30
           } while ([DateTime]::UtcNow -lt $deadline)
-          if (!$release) { throw "V17.638 publication missing or not pinned to the authorized source commit" }
+          if (!$release) { throw "V17.639 publication missing or not pinned to the authorized source commit" }
           $base = "https://github.com/glaby91/moteur3d-scene/releases/download/$tag"
           $manifest = Join-Path $env:RUNNER_TEMP "zlight-scene-version.json"
           Invoke-WebRequest "$base/V17-scene.zip" -OutFile $zip
           Invoke-WebRequest "$base/SCENE_VERSION.json" -OutFile $manifest
           $zipDigest = $za[0].digest.Substring(7)
-          if ($zipDigest -ne "0d93616589ecaff7bf494ab13a14a040050a803d44e8858fffe5f63c076ce620" -or $ma[0].digest.Substring(7) -ne "34698c215848091b5818cb2ec8160b12c6b57238eb6f63f48cab8d0b28f44bde") { throw "Unexpected immutable scene release digests" }
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $zipDigest -or (Get-FileHash $manifest -Algorithm SHA256).Hash -ne $ma[0].digest.Substring(7)) { throw "Scene release digest mismatch" }
           Expand-Archive -LiteralPath $zip -DestinationPath $root
           $meta = Get-Content $manifest -Raw | ConvertFrom-Json
-          if ($meta.revision -ne "V17.638" -or $meta.sourceCommit -ne $source -or $meta.engineCommit -ne "088499c5c22af67f77fdcea228d6921e683f3a93" -or (Get-FileHash "$root/SCENE_VERSION.json").Hash -ne (Get-FileHash $manifest).Hash) { throw "Scene provenance mismatch" }
+          if ($meta.revision -ne "V17.639" -or $meta.sourceCommit -ne $source -or $meta.engineCommit -ne "63eb8d6f1c8bae95b4b48538b037b1d8b5efdd5c" -or (Get-FileHash "$root/SCENE_VERSION.json").Hash -ne (Get-FileHash $manifest).Hash) { throw "Scene provenance mismatch" }
           $scene = Join-Path $root "benchmark-civic/scene.json"
           $report = Get-Content "$root/benchmark-civic/reports/zlight001.json" -Raw | ConvertFrom-Json
           if ($report.afterAuthored -ne 103 -or $report.attached.Count -ne 32 -or $report.removedOrphanCornice.Count -ne 6) { throw "Z Light migration report mismatch" }
           $truck = Get-Content "$root/benchmark-civic/reports/truck-normals-v638.json" -Raw | ConvertFrom-Json
           if ($truck.before -ne 38994 -or $truck.after -ne 29650 -or $truck.flipped -ne 86 -or $truck.duplicatesRemoved -ne 9344) { throw "Truck geometry report mismatch" }
-          @{revision="V17.638";zipDigest=$zipDigest;sceneDigest=(Get-FileHash $scene).Hash;sourceCommit=$source} | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP "zlight-scene-pin.json") -Encoding utf8
+          $fixtures=Get-Content "$root/benchmark-civic/reports/zlight002.json" -Raw | ConvertFrom-Json
+          if ($fixtures.physicalLuminaires -ne 8 -or $fixtures.fixtureObjects -ne 16 -or $fixtures.sourcesAdded -ne 0 -or $fixtures.sourcesRemoved -ne 0 -or $fixtures.lights.Count -ne 8) { throw "Z Light 002 fixture report mismatch" }
+          $sceneDoc=Get-Content $scene -Raw | ConvertFrom-Json
+          if (!(@($sceneDoc.sectors | ForEach-Object {$_.instances}) -contains 'instances/v639-ceiling-luminaires.json')) { throw "Missing physical luminaire resources" }
+          @{revision="V17.639";zipDigest=$zipDigest;sceneDigest=(Get-FileHash $scene).Hash;sourceCommit=$source} | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP "zlight-scene-pin.json") -Encoding utf8
       - name: Z Atmosphere 002 — controles grain additif et deplacement sur scene reelle WARP
         if: inputs.validation_mode == 'full'
         shell: pwsh
@@ -437,7 +440,7 @@ jobs:
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          @{ productVersion = "17.037"; zShadowRevision = "002"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @{ productVersion = "17.037"; zShadowRevision = "003"; zLightRevision = "002"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_lt2_campaign.exe","v17_native_campaign.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
@@ -615,10 +618,10 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$dist/$script").Path,[ref]$tokens,[ref]$errors)
             if($errors.Count){throw ($errors|Out-String)}
           }
-          Copy-Item "$env:RUNNER_TEMP/atmosphere-scene.zip" "$dist/V17.638-scene.zip"
+          Copy-Item "$env:RUNNER_TEMP/atmosphere-scene.zip" "$dist/V17.639-scene.zip"
           Copy-Item "$env:RUNNER_TEMP/zlight-scene-pin.json" "$dist/zlight-scene-pin.json"
           $pin=Get-Content "$dist/zlight-scene-pin.json" -Raw|ConvertFrom-Json
-          if((Get-FileHash "$dist/V17.638-scene.zip").Hash -ne $pin.zipDigest){throw 'Pinned scene ZIP digest mismatch'}
+          if((Get-FileHash "$dist/V17.639-scene.zip").Hash -ne $pin.zipDigest){throw 'Pinned scene ZIP digest mismatch'}
           Copy-Item "v17/tools/benchmark_scripts.json" $dist
           Copy-Item "docs/performance/CROSSGPU_QUICK_001.md" $dist
           & "v17/tools/clean_windows_package.ps1" -PackageRoot $dist
@@ -698,7 +701,7 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.037-ZSHADOW-002-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.037-ZSHADOW-003-ZLIGHT-002-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Record validation mode in build summary
@@ -710,6 +713,6 @@ jobs:
       - name: Upload integrated Windows build
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-ZSHADOW-002-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.037-ZSHADOW-003-ZLIGHT-002-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error

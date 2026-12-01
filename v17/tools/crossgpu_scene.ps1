@@ -3,11 +3,11 @@ function Get-CrossGpuScene {
     param([Parameter(Mandatory=$true)][string]$PackageRoot)
     $ErrorActionPreference='Stop'
     $pin=Get-Content -LiteralPath (Join-Path $PackageRoot 'zlight-scene-pin.json') -Raw|ConvertFrom-Json
-    if($pin.revision -ne 'V17.638' -or $pin.sourceCommit -ne 'd68cd29cc3e3cdbf0370663ee0ade8e396f301ea' -or $pin.zipDigest -notmatch '^[a-fA-F0-9]{64}$' -or $pin.sceneDigest -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid Z Light scene pin'}
+    if($pin.revision -ne 'V17.639' -or $pin.sourceCommit -ne '9b9dc0f8034a7cef1b5fcde74ff4099829ba4cc2' -or $pin.zipDigest -notmatch '^[a-fA-F0-9]{64}$' -or $pin.sceneDigest -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid Z Light scene pin'}
     $zipDigest=$pin.zipDigest
     $sceneDigest=$pin.sceneDigest
     $base=Join-Path $env:LOCALAPPDATA 'CSE WARP\V17\cg'
-    $target=Join-Path $base '638'
+    $target=Join-Path $base '639'
     $rel='benchmark-civic\scene.json'
     function Test-CrossScene([string]$folder){
         try{
@@ -17,7 +17,7 @@ function Get-CrossGpuScene {
             if((Get-Content -LiteralPath $marker -Raw).Trim() -ne $zipDigest){return $false}
             if((Get-FileHash -LiteralPath $scene -Algorithm SHA256).Hash -ne $sceneDigest){return $false}
             $doc=Get-Content -LiteralPath $scene -Raw -Encoding UTF8|ConvertFrom-Json
-            if($doc.revision -ne 'V17.638'){return $false}
+            if($doc.revision -ne 'V17.639'){return $false}
             $dir=Split-Path -Parent $scene
             foreach($sector in $doc.sectors){
                 foreach($kind in @('geometry','instances','materials','pbr','lighting','cameras','environment')){
@@ -35,16 +35,16 @@ function Get-CrossGpuScene {
     }
     if(Test-CrossScene $target){return (Join-Path $target $rel)}
     [IO.Directory]::CreateDirectory($base)|Out-Null
-    $zip=Join-Path $base '638.zip'
-    $bundled=Join-Path $PackageRoot 'V17.638-scene.zip'
+    $zip=Join-Path $base '639.zip'
+    $bundled=Join-Path $PackageRoot 'V17.639-scene.zip'
     if(!(Test-Path -LiteralPath $zip -PathType Leaf) -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $zipDigest){
         $download=Join-Path $base ('dl-'+[guid]::NewGuid().ToString('N')+'.zip')
         try{
             if((Test-Path -LiteralPath $bundled -PathType Leaf) -and (Get-FileHash -LiteralPath $bundled -Algorithm SHA256).Hash -eq $zipDigest){Copy-Item -LiteralPath $bundled -Destination $download}
             else{
-                Write-Host 'Recuperation de la scene officielle V17.638.'
+                Write-Host 'Recuperation de la scene officielle V17.639.'
                 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-                Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.638/V17-scene.zip' -OutFile $download
+                Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/V17-scene.zip' -OutFile $download
             }
             if((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $zipDigest){throw 'SHA-256 de la scene incorrect.'}
             Move-Item -LiteralPath $download -Destination $zip -Force
