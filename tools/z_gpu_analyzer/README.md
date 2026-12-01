@@ -6,7 +6,7 @@ Double-cliquer **Z_GPU_ANALYZER.bat** : detection DXGI puis calibration automati
 
 ## Detection et extensions
 
-DXGI enumere les cartes physiques, constructeur PCI, modele, memoire dediee/partagee et provider. Intel 0x8086 => MDAPI, NVIDIA 0x10de => NVML, AMD 0x1002/0x1022 => provider futur. Les autres cartes sont detectees sans pretendre lire leurs compteurs. Par defaut premier GPU physique DXGI; selection explicite en PowerShell `-Gpu N`. Le collecteur MDAPI et le device DX11 de calibration doivent correspondre au meme adaptateur (LUID + PCI); legacy MDAPI seulement si le PCI est identifie sans ambiguite. Pas d'utilisation silencieuse du mauvais GPU. Pas d'installation de pilote.
+DXGI enumere les cartes physiques, constructeur PCI, modele, memoire dediee/partagee et provider. Intel 0x8086 => MDAPI, NVIDIA 0x10de => NVML, AMD 0x1002/0x1022 => provider futur. AMD et les autres cartes sont detectees sans pretendre lire leurs compteurs. Par defaut premier GPU physique DXGI; selection explicite en PowerShell `-Gpu N`. Pour Intel, le collecteur MDAPI et le device DX11 de calibration doivent correspondre au meme adaptateur (LUID + PCI); legacy MDAPI seulement si le PCI est identifie sans ambiguite. Pas d'utilisation silencieuse du mauvais GPU. Pas d'installation de pilote.
 
 ## NVIDIA NVML
 
