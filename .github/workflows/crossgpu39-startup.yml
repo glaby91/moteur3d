@@ -1,0 +1,62 @@
+name: CrossGPU 39 packaged startup diagnostic
+on:
+  push:
+    branches: [audit/crossgpu39-startup]
+    paths: ['.github/workflows/crossgpu39-startup.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CSE-WARP-V17.036-LT-MEMORY-004-CrossGPU-GitHub-39-Windows-x64
+          path: pkg
+          run-id: 46657653542
+          github-token: ${{ github.token }}
+      - name: Inspect exact distributed artifact and test packaged binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=@(Get-ChildItem pkg -Recurse -File -Filter v17_lt2_campaign.exe)
+          if($package.Count -ne 1){throw 'Ambiguous package'}
+          $root=$package[0].DirectoryName
+          $exe=$package[0].FullName
+          $scene=Join-Path $root 'scene-benchmark/benchmark-civic/scene.json'
+          $base=Split-Path -Parent $scene
+          $manifest=Get-Content -LiteralPath $scene -Raw | ConvertFrom-Json
+          $missing=@()
+          foreach($sector in $manifest.sectors){
+            foreach($kind in @('geometry','instances','materials','pbr','lighting','cameras','environment')){
+              foreach($rel in @($sector.$kind)){
+                if($rel -and !(Test-Path -LiteralPath (Join-Path $base $rel) -PathType Leaf)){$missing+=$rel}
+              }
+            }
+          }
+          Write-Host "Scene refs missing: $($missing -join ', ')"
+          $files=@(Get-ChildItem -LiteralPath $base -Recurse -File)
+          Write-Host "Scene files: $($files.Count)"
+          Write-Host "Longest relative paths:"
+          $files | ForEach-Object {$_.FullName.Substring($base.Length)} | Sort-Object Length -Descending | Select-Object -First 12 | Out-Host
+          $env:PATH="$root;$env:PATH";$env:QT_PLUGIN_PATH=$root;$env:M3D_V16_FORCE_WARP='1'
+          $short=Join-Path $env:RUNNER_TEMP 'cg39-short'
+          New-Item -ItemType Directory -Force $short|Out-Null
+          Copy-Item "$base/*" $short -Recurse -Force
+          $long=Join-Path $env:RUNNER_TEMP ('crossgpu39-test-'+('a'*70))
+          New-Item -ItemType Directory -Force $long |Out-Null
+          Copy-Item "$base/*" $long -Recurse -Force
+          $results=@()
+          foreach($case in @(@{name='original';scene=$scene},@{name='short';scene="$short/scene.json"},@{name='long';scene="$long/scene.json"})){
+            $out=Join-Path $env:RUNNER_TEMP ("diagnosis-"+$case.name)
+            Write-Host "TEST $($case.name) path length $($case.scene.Length)"
+            & $exe $case.scene $out --lt2010-case dx11 --quick --smoke
+            $code=$LASTEXITCODE
+            $frames=Join-Path $out 'frames.jsonl'
+            $n=if(Test-Path $frames){@(Get-Content $frames).Count}else{0}
+            $results+=@{case=$case.name;code=$code;frames=$n}
+          }
+          Write-Host ("PACKAGE_STARTUP_RESULTS "+($results|ConvertTo-Json -Compress))
+          if(@($results|Where-Object {$_.code -ne 0}).Count){throw 'Packaged startup failed'}
