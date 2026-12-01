@@ -651,10 +651,17 @@ jobs:
             $spec=Join-Path $out "case-$expected.json"
             @{executable="$env:SystemRoot/System32/cmd.exe";arguments=@('/d','/c',"exit $expected")}|ConvertTo-Json|Set-Content -LiteralPath $spec -Encoding UTF8
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/crossgpu_child.ps1" -SpecPath $spec
-            if($LASTEXITCODE -ne $expected){throw 'Child exit mismatch'}
-            $actual=Get-Content -LiteralPath ($spec+'.exit.json') -Raw|ConvertFrom-Json
-            if($actual.exitCode -ne $expected){throw 'Child sidecar mismatch'}
+            $childCode=$LASTEXITCODE
+            Write-Host "Child exit: expected=$expected actual=$childCode"
+            if($null -eq $childCode -or $childCode -ne $expected){throw "Child exit mismatch: expected=$expected actual=$childCode"}
+            $sidecar=$spec+'.exit.json'
+            if(-not (Test-Path -LiteralPath $sidecar)){throw "Missing child exit sidecar: $sidecar"}
+            $actual=Get-Content -LiteralPath $sidecar -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
+            Write-Host "Sidecar exit: expected=$expected actual=$($actual.exitCode)"
+            if($null -eq $actual.exitCode -or $actual.exitCode -ne $expected){throw "Child sidecar mismatch: expected=$expected actual=$($actual.exitCode)"}
           }
+          Write-Host 'Both native exit-code sidecar cases passed.'
+          exit 0
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
