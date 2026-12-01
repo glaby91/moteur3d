@@ -614,7 +614,7 @@ public:
                 stopExploration();
             }
             if(pending_){pending_=false;requestRender();}
-            else if(exploring_ && !sceneLoading_ && runtime_)requestRender();
+            else if(!sceneLoading_ && runtime_ && (exploring_ || (outcome.lumaTrace2Pending && outcome.error.isEmpty() && completedBackend==6)))requestRender();
         });
         // Return from the constructor immediately. The first scene is built
         // on a worker after show(), so Windows always shows the main window.
@@ -2758,6 +2758,10 @@ private:
 #elif M3D_V17_VULKAN_ENABLED
         backendBox_->setCurrentIndex(5);
 #endif
+        const QString sceneProfile=qEnvironmentVariable("CSE_WARP_SCENE_PROFILE");
+        if(sceneProfile==QStringLiteral("dx11"))backendBox_->setCurrentIndex(4);
+        else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(5);
+        else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(6);
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
         auto* fastBackend=new QComboBox(camerasToolbar_);
@@ -2879,6 +2883,23 @@ private:
 #else
         escargotBox_->setEnabled(false);
 #endif
+        auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 V15 — MEMORY 004"));
+        lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
+        lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
+#ifdef _WIN32
+        lt2Box->setEnabled(backendBox_->currentIndex()==6);
+        lt2Box->setChecked(!qEnvironmentVariableIsSet("M3D_V17_LUMATRACE2") || qEnvironmentVariableIntValue("M3D_V17_LUMATRACE2")==1);
+        connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),lt2Box,[lt2Box](int index){lt2Box->setEnabled(index==6);});
+        m3d::setLumaTrace2Enabled(lt2Box->isChecked());
+        connect(lt2Box,&QCheckBox::toggled,this,[this](bool checked){
+            m3d::setLumaTrace2Enabled(checked);
+            if(!backendBox_||backendBox_->currentIndex()!=6)return;
+            renderSerial_->fetch_add(1);requestRender();
+        });
+#else
+        lt2Box->setEnabled(false);
+#endif
+        form->addRow(lt2Box);
         form->addRow(escargotBox_);
         connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
             if(!backendBox_||backendBox_->currentIndex()!=6)return;
@@ -3174,6 +3195,18 @@ private:
             requestRender();
         });
         connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){
+            const QString profile=qEnvironmentVariable("CSE_WARP_SCENE_PROFILE");
+            const int pinned=profile==QStringLiteral("dx11")?4:profile==QStringLiteral("vulkan")?5:profile==QStringLiteral("lt")?6:-1;
+            // Initial implementation uses a process restart across profiles:
+            // avoid two simultaneously resident scene runtimes and GPU buffers.
+            if(pinned>=0&&index!=pinned){
+                const QSignalBlocker block(backendBox_);backendBox_->setCurrentIndex(pinned);
+                if(auto* quick=findChild<QComboBox*>(QStringLiteral("v17QuickRenderer"))){
+                    const QSignalBlocker quickBlock(quick);quick->setCurrentIndex(pinned);
+                }
+                statusBar()->showMessage(QStringLiteral("Profil de scène verrouillé. Redémarrez avec --scene-set et --profile pour changer de backend."),15000);
+                return;
+            }
             if(exploring_ && !supportsExplorationBackend(index))stopExploration();
             if(index==6&&!lumaTraceCloudDefaultApplied_){
                 lumaTraceCloudDefaultApplied_=true;
@@ -4394,6 +4427,7 @@ struct LaunchOptions {
     QString scenePath;
     QString fallbackScenePath;
     QString switchTargetPath;
+    QString launchError;
     int textureResolution=2048;
 };
 
@@ -4424,6 +4458,68 @@ QIcon loadApplicationIcon(){
 LaunchOptions parseLaunchOptions(int argc,char** argv){
     LaunchOptions options;
     const QString firstArgument=argc>1?QString::fromLocal8Bit(argv[1]):QString{};
+    // Explicit profiles are separate directories; never replace an editable
+    // MASTER with a legacy update or silently select another geometry.
+    const QString installedSet=QCoreApplication::applicationDirPath()+QStringLiteral("/scene-profiles");
+    if(firstArgument==QStringLiteral("--scene-set") ||
+       (argc==1 && QFileInfo(installedSet+QStringLiteral("/Z_SCENE_SET.json")).isFile())){
+        const bool explicitSet=argc>1;
+        if(explicitSet && (argc!=3 && argc!=5)){
+            options.launchError=QStringLiteral("Usage: --scene-set <directory> [--profile master|dx11|vulkan|lt|auto]");
+            return options;
+        }
+        QString profile=QStringLiteral("auto");
+        if(explicitSet&&argc==5){
+            if(QString::fromLocal8Bit(argv[3])!=QStringLiteral("--profile")){options.launchError=QStringLiteral("Expected --profile");return options;}
+            profile=QString::fromLocal8Bit(argv[4]).toLower();
+        }
+        if(profile==QStringLiteral("auto")){
+#ifdef _WIN32
+            profile=QStringLiteral("lt");
+#elif M3D_V17_VULKAN_ENABLED
+            profile=QStringLiteral("vulkan");
+#else
+            profile=QStringLiteral("master");
+#endif
+        }
+        const QStringList allowed{QStringLiteral("master"),QStringLiteral("dx11"),QStringLiteral("vulkan"),QStringLiteral("lt")};
+        if(!allowed.contains(profile)){options.launchError=QStringLiteral("Invalid scene profile");return options;}
+#ifndef _WIN32
+        if(profile==QStringLiteral("dx11")||profile==QStringLiteral("lt")){options.launchError=QStringLiteral("This scene profile needs Windows");return options;}
+#endif
+#if !M3D_V17_VULKAN_ENABLED
+        if(profile==QStringLiteral("vulkan")){options.launchError=QStringLiteral("Vulkan backend not built");return options;}
+#endif
+        const QDir root(explicitSet?QString::fromLocal8Bit(argv[2]):installedSet);
+        QFile f(root.filePath(QStringLiteral("Z_SCENE_SET.json")));
+        if(!f.open(QIODevice::ReadOnly)){options.launchError=QStringLiteral("Missing Z_SCENE_SET.json");return options;}
+        QJsonParseError err;
+        const auto set=QJsonDocument::fromJson(f.readAll(),&err).object();
+        const auto entry=set.value(QStringLiteral("profiles")).toObject().value(profile).toObject();
+        const QString expected=profile+QStringLiteral("/scene.json");
+        if(err.error!=QJsonParseError::NoError||set.value(QStringLiteral("schema")).toInt()!=1||entry.value(QStringLiteral("path")).toString()!=expected){
+            options.launchError=QStringLiteral("Invalid scene profile index");return options;
+        }
+        const QString candidate=root.filePath(expected);
+        const QString canonical=QFileInfo(candidate).canonicalFilePath();
+        const QString canonicalRoot=QFileInfo(root.absolutePath()).canonicalFilePath();
+        if(canonical.isEmpty()||canonicalRoot.isEmpty()||!canonical.startsWith(canonicalRoot+QStringLiteral("/"))){
+            options.launchError=QStringLiteral("Scene profile missing or outside set: ")+profile;return options;
+        }
+        QFile meta(root.filePath(profile+QStringLiteral("/Z_SCENE_PROFILE.json")));
+        if(!meta.open(QIODevice::ReadOnly)){options.launchError=QStringLiteral("Missing profile manifest");return options;}
+        const auto description=QJsonDocument::fromJson(meta.readAll(),&err).object();
+        if(err.error!=QJsonParseError::NoError||description.value(QStringLiteral("schema")).toInt()!=1||
+           description.value(QStringLiteral("profile")).toString()!=profile||
+           description.value(QStringLiteral("sourceManifestSHA256"))!=entry.value(QStringLiteral("sourceManifestSHA256"))||
+           description.value(QStringLiteral("geometryRevision"))!=entry.value(QStringLiteral("geometryRevision"))){
+            options.launchError=QStringLiteral("Scene profile manifest mismatch");return options;
+        }
+        options.scenePath=canonical;
+        qputenv("CSE_WARP_SCENE_PROFILE",profile.toUtf8());
+        return options;
+    }
+    qunsetenv("CSE_WARP_SCENE_PROFILE");
     options.switchSmoke=argc>=4&&firstArgument==QStringLiteral("--smoke-scene-switch");
     options.repeatSmoke=argc>=3&&firstArgument==QStringLiteral("--smoke-repeat-raster");
     options.walkingSmoke=argc>=3&&firstArgument==QStringLiteral("--smoke-walking-collisions");
@@ -4466,6 +4562,10 @@ int main(int argc,char** argv){
     if(!icon.isNull())app.setWindowIcon(icon);
 
     const LaunchOptions options=parseLaunchOptions(argc,argv);
+    if(!options.launchError.isEmpty()){
+        QMessageBox::critical(nullptr,QStringLiteral("Z Scene Compiler"),options.launchError);
+        return 2;
+    }
     int exitCode=0;
     {
     V17Window window(options.scenePath,options.textureResolution,options.fallbackScenePath);

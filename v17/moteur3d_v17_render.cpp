@@ -216,6 +216,12 @@ bool renderCpuFallback(const Request& request,const m3d::Camera& camera,
 Result finalizeResult(const Request& request,Result result,RenderWork& work){
     result.telemetryStats=work.stats;result.telemetryShadowBuildMs=work.shadowBuildMs;
     result.milliseconds=work.stats.ms+work.shadowBuildMs;
+    result.lumaTrace2Pending=work.stats.lumaTrace2Pending;
+    if(request.backend==6&&work.stats.gpu){
+        if(work.stats.lumaTrace15Enabled)result.renderer+=QStringLiteral(" — LT2 V15 / MEMORY 004 — %1 charts / %2 triangles").arg(work.stats.lumaTrace15Charts).arg(work.stats.lumaTrace15Mapped);
+        else if(work.stats.lumaTrace2Enabled)result.renderer+=QStringLiteral(" — LT2 legacy");
+        else result.renderer+=QStringLiteral(" — LT1");
+    }
     result.zReflectActive=work.stats.zReflectActive;
     result.zReflectTotal=work.stats.zReflectTotal;result.zReflectDeferred=work.stats.zReflectDeferred;
     result.zReflectSelectUs=work.stats.zReflectSelectUs;result.zReflectEnabled=work.stats.zReflectEnabled;

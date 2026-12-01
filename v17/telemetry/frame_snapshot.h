@@ -51,6 +51,17 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("geometry_index_bytes",double(t.geometryIndexBytes));
     d.insert("geometry_prepare_ms",double(t.geometryPrepareMs));
     d.insert("geometry_upload_ms",double(t.geometryUploadMs));
+    d.insert("zmemory_texture_bytes",double(t.zMemoryTextureBytes));d.insert("zmemory_texture_baseline_bytes",double(t.zMemoryTextureBaselineBytes));
+    d.insert("zmemory_normal_layers",int(t.zMemoryNormalLayers));d.insert("zmemory_roughness_layers",int(t.zMemoryRoughnessLayers));
+    d.insert("zmemory_textures_compact",t.zMemoryTexturesCompact);d.insert("zmemory_grid_bytes",double(t.zMemoryGridBytes));
+    d.insert("zmemory_grid_enabled",t.zMemoryGridEnabled);d.insert("zmemory_shared_ray_bytes",double(t.zMemorySharedRayBytes));
+    d.insert("zmemory_shared_ray_used",t.zMemorySharedRayUsed);d.insert("zmemory_atlas_active",int(t.zMemoryAtlasActive));
+    d.insert("zmemory_split_vertices",double(t.zMemorySplitVertices));d.insert("zmemory_depth_only_indices",double(t.zMemoryDepthOnlyIndices));
+    const auto& zt=t.zMemoryGpuTiming;d.insert("zmemory_gpu_valid",zt.valid);
+    if(zt.valid){d.insert("zmemory_gpu_sample_frame",double(zt.frame));d.insert("zmemory_gpu_sample_age",double(zt.age));
+        d.insert("zmemory_gpu_sample_hour",double(zt.hour));d.insert("zmemory_gpu_sample_eye_x",double(zt.eye[0]));d.insert("zmemory_gpu_sample_eye_y",double(zt.eye[1]));d.insert("zmemory_gpu_sample_eye_z",double(zt.eye[2]));
+        d.insert("zmemory_gpu_sample_width",zt.width);d.insert("zmemory_gpu_sample_height",zt.height);
+        d.insert("zmemory_gpu_compute_ms",zt.computeMs);d.insert("zmemory_gpu_optical_ms",zt.opticalMs);d.insert("zmemory_gpu_main_ms",zt.mainMs);d.insert("zmemory_gpu_copy_ms",zt.copyMs);d.insert("zmemory_gpu_total_ms",zt.totalMs);}
     d.insert("threads",double(t.threads));
     d.insert("dx_light_reference_count",double(t.dxLightReferenceCount));
     d.insert("dx_light_submitted_count",double(t.dxLightSubmittedCount));
@@ -114,6 +125,19 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_plan_budget_cutoffs",double(e.budgetCutoffs));
     }
     d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
+    d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
+    d.insert("lt15_enabled",t.lumaTrace15Enabled);d.insert("lt15_updated",t.lumaTrace15Updated);
+    d.insert("lt15_charts",double(t.lumaTrace15Charts));d.insert("lt15_mapped",double(t.lumaTrace15Mapped));
+    d.insert("lt15_visibility_cells",double(t.lumaTrace15VisibilityCells));d.insert("lt15_light_jobs",double(t.lumaTrace15LightJobs));
+    d.insert("lt15_ray_cap",double(t.lumaTrace15RayCap));d.insert("lt15_budget_checks",double(t.lumaTrace15BudgetChecks));d.insert("lt15_blocker_checks",double(t.lumaTrace15BlockerChecks));
+    d.insert("lt2_screen_active",t.lumaTrace2ScreenActive);d.insert("lt2_applied_budget",double(t.lumaTrace2AppliedBudget));
+    d.insert("lt2_submitted",double(t.lumaTrace2Submitted));d.insert("lt2_capacity",double(t.lumaTrace2Capacity));
+    d.insert("lt2_cached_slots",double(t.lumaTrace2Cached));
+    d.insert("lt2_active_slots",double(t.lumaTrace2Active));
+    d.insert("lt2_desired_slots",double(t.lumaTrace2Desired));
+    d.insert("lt2_incident_receivers",double(t.lumaTrace2IncidentReceivers));
+    if(t.lumaTrace2Enabled)for(int level=0;level<5;++level)
+        d.insert(QStringLiteral("lt2_level_%1").arg(level),double(t.lumaTrace2Levels[size_t(level)]));
     d.insert("msaa_requested",context.msaa);d.insert("anisotropy_requested",context.anisotropy);
     if(t.rasterMsaaActual){d.insert("msaa_actual",int(t.rasterMsaaActual));d.insert("backend_msaa_requested",int(t.rasterMsaaRequested));}
     if(t.rasterAnisotropyActual>0)d.insert("anisotropy_actual",double(t.rasterAnisotropyActual));
