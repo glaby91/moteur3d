@@ -13,9 +13,7 @@ namespace m3d::surface_continuity {
 inline constexpr uint32_t lumaVertexStride=36;
 inline constexpr uint32_t lumaLightingStride=16; // float4 radiance, one barycenter
 template<class Append> void forEachLumaLight(const Scene& scene,Append append){
-    for(const Light& l:pointLights)append(l,1.f);
-    for(const Light& l:scene.lights)if(l.exterior)append(l,lampFactor);
-    for(const Light& l:scene.lights)if(!l.exterior)append(l,.42f+.58f*(1.f-daylight));
+    zlight::forEach(scene,append);
 }
 // Group only connected, same-material, same-facing coplanar triangles.
 // A shared edge is exact in authored world coordinates; never weld nearby panes.

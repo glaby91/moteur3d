@@ -1949,10 +1949,9 @@ class VulkanRaster final {
             f.lightRgb[j][0]=l.color.x/255.f;f.lightRgb[j][1]=l.color.y/255.f;
             f.lightRgb[j][2]=l.color.z/255.f;f.lightRgb[j][3]=l.intensity;
         };
-        for(const Light& l:pointLights)addLight(l);
-        // Exterior lamps are first so they remain in the fixed 64-light GPU buffer.
-        for(const Light& l:scene.lights)if(l.exterior){Light scaled=l;scaled.intensity*=lampFactor;addLight(scaled);}
-        for(const Light& l:scene.lights)if(!l.exterior)addLight(l);
+        zlight::forEach(scene,[&](const Light& l,float scale){
+            Light scaled=l;scaled.intensity*=scale;addLight(scaled);
+        });
         if(giAvailable_){
             f.giOrigin[0]=giTable_.origin.x;f.giOrigin[1]=giTable_.origin.y;
             f.giOrigin[2]=giTable_.origin.z;
@@ -2309,7 +2308,7 @@ public:
                 sample.direct=acquiredIndex>=0;sample.swapchainImages=uint32_t(swapImages_.size());
                 sample.presentMode=sample.direct?(swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?"IMMEDIATE":swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?"MAILBOX":"FIFO"):"OFFSCREEN";
                 sample.msaa=uint32_t(msaaSamples_);sample.objects=uint32_t(scene.obj.size());
-                sample.lights=uint32_t(std::min<size_t>(kLights,pointLights.size()+scene.lights.size()));
+                sample.lights=uint32_t(std::min<size_t>(kLights,zlight::sourceCount(scene)));
                 sample.sceneRevision=scene.gpuCacheRevision;sample.rebuilt=changed;
                 sample.draws=drawCalls;sample.boxInstances=boxCount_;
                 sample.total=ms(started,frameEnd);sample.setup=ms(started,setupEnd);

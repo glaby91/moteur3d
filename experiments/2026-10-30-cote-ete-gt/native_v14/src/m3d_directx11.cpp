@@ -589,7 +589,6 @@ public:
             cb.materialDiffuse[m][0]=diffuseBase;cb.materialDiffuse[m][1]=diffuseDay;cb.materialDiffuse[m][2]=diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=emissionR;cb.materialEmission[m][1]=emissionG;cb.materialEmission[m][2]=emissionB;cb.materialEmission[m][3]=emissionStrength;
         }
-        const float sceneLightScale=.42f+.58f*(1.f-daylight);
         uint32_t dxLightReferenceCount=0;
         auto appendLight=[&](const Light& l,float scale){
             // Preserve the original first-256 selection and summation order.
@@ -600,16 +599,7 @@ public:
             cb.lightPositionRadius[i][0]=l.p.x;cb.lightPositionRadius[i][1]=l.p.y;cb.lightPositionRadius[i][2]=l.p.z;cb.lightPositionRadius[i][3]=l.radius;
             cb.lightColorIntensity[i][0]=l.color.x/255.f;cb.lightColorIntensity[i][1]=l.color.y/255.f;cb.lightColorIntensity[i][2]=l.color.z/255.f;cb.lightColorIntensity[i][3]=l.intensity*scale;
         };
-        for(const Light& l:pointLights)appendLight(l,1.f);
-        for(const Light& l:scene.lights){
-            // Cornice lights and the five pairs of plaza globes are electric:
-            // fade in as dusk approaches.  The other indoor sources keep
-            // their existing scene-wide scale and remain functional by day.
-            const bool exteriorFixture=(l.p.y>17.f&&l.p.z>-4.f&&l.p.z<-1.f)
-                          ||(l.p.y>6.f&&l.p.y<9.f&&l.p.z>18.f);
-            const float factor=(l.exterior||exteriorFixture)?lampFactor:sceneLightScale;
-            appendLight(l,factor);
-        }
+        zlight::forEach(scene,appendLight);
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
         if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
             cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();

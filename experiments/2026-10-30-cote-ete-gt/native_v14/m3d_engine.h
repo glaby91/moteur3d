@@ -150,6 +150,21 @@ struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right
 extern V sun,skyZenith,skyHorizon,sunTint;
 extern float daylight,lampFactor,solarHour;
 extern std::vector<Light> pointLights;
+// Z Light 001: modern scenes own their artificial sources.
+namespace zlight {
+inline float authoredScale(const Light& l) {
+    return l.exterior ? lampFactor : .42f+.58f*(1.f-daylight);
+}
+template<class Append> inline void forEach(const Scene& scene,Append append) {
+    if(scene.useLegacyWorldLights)
+        for(const Light& l:pointLights)append(l,1.f);
+    for(const Light& l:scene.lights)if(l.exterior)append(l,authoredScale(l));
+    for(const Light& l:scene.lights)if(!l.exterior)append(l,authoredScale(l));
+}
+inline size_t sourceCount(const Scene& scene) {
+    return scene.lights.size()+(scene.useLegacyWorldLights?pointLights.size():0u);
+}
+}
 void updateLighting(float hour);
 void escargotLightingSnapshot(float& day,V& direction);
 void setExteriorLightingEnabled(bool enabled) noexcept;
