@@ -541,6 +541,32 @@ jobs:
           foreach ($cfg in @('A','B','C','D')) {
             if (@($matrix | Where-Object config -eq $cfg).Count -ne 8) { throw "Incorrect matrix coverage: $cfg" }
           }
+      - name: Exact packaged startup at 2048 textures and native window
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $root=(Resolve-Path dist-zreflect).Path
+          $exe=Join-Path $root 'v17_lt2_campaign.exe'
+          $scene=Join-Path $root 'scene-benchmark/benchmark-civic/scene.json'
+          $env:PATH="$root;$env:PATH"
+          $env:QT_PLUGIN_PATH=$root
+          $env:QT_FORCE_STDERR_LOGGING='1'
+          $env:M3D_V16_FORCE_WARP='1'
+          $out=Join-Path $PWD 'exact-startup-test'
+          New-Item -ItemType Directory -Force $out|Out-Null
+          $proc=Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f $scene),('"{0}"' -f $out),'--lt2010-case','dx11','--native','--quick','--startup-check') -WorkingDirectory $root -PassThru -RedirectStandardOutput (Join-Path $out 'stdout.txt') -RedirectStandardError (Join-Path $out 'stderr.txt')
+          $null=$proc.Handle
+          if(!$proc.WaitForExit(600000)){$proc.Kill();throw 'Full-quality startup timed out'}
+          Get-Content -LiteralPath (Join-Path $out 'stderr.txt') | Out-Host
+          if($proc.ExitCode -ne 0){throw "Exact packaged startup failed ($($proc.ExitCode))"}
+          $rows=@(Get-Content -LiteralPath (Join-Path $out 'summary.jsonl')|ForEach-Object {$_|ConvertFrom-Json})
+          if($rows[0].texture_resolution -ne 2048 -or !$rows[0].native -or @($rows|Where-Object stage -eq 'startup_ready').Count -ne 1){throw 'Full-quality startup gate invalid'}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: CrossGPU-exact-startup
+          path: exact-startup-test/
+          if-no-files-found: warn
       - name: Wrap files in named build directory
         shell: pwsh
         run: |

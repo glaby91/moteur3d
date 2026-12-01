@@ -75,6 +75,7 @@ $sha=(Get-FileHash -LiteralPath $scene -Algorithm SHA256).Hash
 if($sha -ne '4526DC01FCBC48C280FD8A825269067DFF1DE0E5411EA151811B98C7EEF0FF01'){throw 'Scene V17.634 differente de la reference.'}
 $env:PATH="$root;$env:PATH"
 $env:QT_PLUGIN_PATH=$root
+$env:QT_FORCE_STDERR_LOGGING='1'
 $cap=& $exe --crossgpu-capabilities
 if($LASTEXITCODE -or ($cap -join ' ').Trim() -ne 'CROSSGPU QUICK 001'){throw 'Mauvais benchmark.'}
 $env:M3D_V16_FORCE_WARP='0'
@@ -99,12 +100,16 @@ foreach($mode in @('dx11','vulkan','lt15')){
   try{
     $argsRender=@((Quote-Arg $scene),(Quote-Arg $dest),'--lt2010-case',$mode,'--native','--quick')
     $p=Start-Process -FilePath $exe -ArgumentList $argsRender -WorkingDirectory $root -PassThru -RedirectStandardOutput (Join-Path $dest 'stdout.txt') -RedirectStandardError (Join-Path $dest 'stderr.txt')
+    $null=$p.Handle # keep a real process handle so ExitCode remains available
     $watch=[Diagnostics.Stopwatch]::StartNew()
+    $lastProgress=''
     while(!(Test-Path -LiteralPath (Join-Path $dest 'gpu-ready')) -and !$p.HasExited){
       if($watch.Elapsed.TotalSeconds -gt 180){throw 'Preparation GPU trop longue (>180 s).'}
-      Start-Sleep -Milliseconds 100
+      $progress=Get-Content -LiteralPath (Join-Path $dest 'stderr.txt') -Tail 1 -ErrorAction SilentlyContinue
+      if($progress -and $progress -ne $lastProgress){Write-Host $progress;$lastProgress=$progress}
+      Start-Sleep -Milliseconds 250
     }
-    if($p.HasExited){throw "Renderer stopped before GPU capture ($($p.ExitCode))."}
+    if($p.HasExited){$p.WaitForExit();throw "Renderer stopped before GPU capture (exit $($p.ExitCode))."}
     $log=Get-Content -LiteralPath (Join-Path $dest 'stderr.txt') -Raw
     $matchesGPU=[regex]::Matches($log,'BENCH_GPU vendor=([0-9a-f]{4}) device=([0-9a-f]{4}) backend=(dx11|vulkan)')
     if(!$matchesGPU.Count -or @($matchesGPU|Where-Object {$_.Groups[1].Value -ne $vendorHex}).Count){throw 'GPU reel non confirme; benchmark refuse.'}
@@ -114,6 +119,7 @@ foreach($mode in @('dx11','vulkan','lt15')){
     $capture=Join-Path $gdir 'adapter'
     $argsGpu=@('--out',(Quote-Arg $capture),'--stop-file',(Quote-Arg (Join-Path $gdir 'stop.request')),'--seconds','19','--period-ms','20','--window-ms','1500','--sets','12','--vendor',$Vendor.ToLowerInvariant())
     $g=Start-Process -FilePath $gpu -ArgumentList $argsGpu -WorkingDirectory (Split-Path -Parent $gpu) -PassThru -RedirectStandardOutput (Join-Path $gdir 'stdout.txt') -RedirectStandardError (Join-Path $gdir 'stderr.txt')
+    $null=$g.Handle
     [IO.File]::WriteAllText((Join-Path $dest 'gpu-go'),'go')
     if(!$p.WaitForExit(60000)){throw 'Rendu bloque apres demarrage mesure.'}
     if(!$g.WaitForExit(45000)){throw 'Collecteur GPU bloque.'}
@@ -137,12 +143,18 @@ foreach($mode in @('dx11','vulkan','lt15')){
     foreach($row in @($rows|Where-Object type -eq 'benchmark_case')){Write-Host ("{0} {1}: {2:N2} FPS / p99 {3:N2} ms" -f $row.camera,$row.hour,$row.throughput_fps,$row.p99_wall_ms)}
   }catch{
     $failed=$true;Write-Warning $_.Exception.Message
+    $_.Exception.Message | Set-Content -LiteralPath (Join-Path $dest 'launcher-error.txt') -Encoding UTF8
+    if(Test-Path -LiteralPath (Join-Path $dest 'stderr.txt')){Get-Content -LiteralPath (Join-Path $dest 'stderr.txt') -Tail 15 | Out-Host}
   }finally{
     if($g -and !$g.HasExited){
       [IO.File]::WriteAllText((Join-Path $gdir 'stop.request'),'stop')
       if(!$g.WaitForExit(5000)){$g.Kill();$g.WaitForExit()}
     }
     if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit()}
+    if(!$renderOK){
+      @{mode=$mode;phase='native';exit=if($p){$p.ExitCode}else{-1};completedCases=0;sceneSha256=$sha;session=$run;quick=$true;requestedVendor=$Vendor;gpuCaptureOK=$false;failed=$true}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dest 'manifest.json') -Encoding UTF8
+      try{$archives+=New-Archive $dest 'lt2'}catch{Write-Warning 'Diagnostic ZIP non cree, journaux locaux conserves.'}
+    }
   }
 }
 Remove-Item Env:M3D_BENCH_GPU_VENDOR -ErrorAction SilentlyContinue

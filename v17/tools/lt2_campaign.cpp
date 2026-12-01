@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
+#include <QImageReader>
 #include <dxgi.h>
 #include <windows.h>
 
@@ -148,6 +150,14 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
 }
 }
 int main(int argc,char** argv){
+    // Qt GUI-less Windows processes can send diagnostics to the debugger rather
+    // than redirected stderr. Always persist the real diagnostic in the launcher.
+    qInstallMessageHandler([](QtMsgType type,const QMessageLogContext&,const QString& message){
+        const QByteArray bytes=message.toUtf8();
+        std::fprintf(stderr,"%s\n",bytes.constData());std::fflush(stderr);
+        if(type==QtFatalMsg)std::abort();
+    });
+    try {
     QCoreApplication app(argc,argv);
     QCoreApplication::setApplicationName(QStringLiteral("CSE WARP Beta X V%1").arg(CSE_WARP_PRODUCT_VERSION));
     const auto args=app.arguments();
@@ -162,6 +172,8 @@ int main(int argc,char** argv){
     const bool scenePhoto=args.contains(QStringLiteral("--scene-photo"));
     const int modeAt=args.indexOf(QStringLiteral("--lt2010-case"));
     const bool compare010=modeAt>=0,quick=args.contains(QStringLiteral("--quick"));
+    const bool startupCheck=args.contains(QStringLiteral("--startup-check"));
+    if(startupCheck&&(!quick||!native||smoke))return 2;
     if(quick&&(!compare010||(!native&&!smoke)))return 2;
     Case selected010{false,false,4,false};
     QString mode010;
@@ -209,6 +221,11 @@ int main(int argc,char** argv){
         {"lt2_keep_active_reference",qgetenv("M3D_V17_LUMATRACE2_KEEP_ACTIVE_REFERENCE")==QByteArray("1")},
         {"lt2_incident_cache_requested",qgetenv("M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE")!=QByteArray("1")}};
     if(!append(summaries,metadata))return 3;
+    auto stage=[&](const QString& name,const QString& detail=QString(),int code=0){
+        qInfo().noquote()<<"STARTUP"<<name<<detail<<"code"<<code;
+        append(summaries,QJsonObject{{"type","startup_stage"},{"stage",name},{"detail",detail},{"code",code}});
+        return code;
+    };
     auto& telemetry=cse::telemetry::session();SessionGuard session{telemetry};
     if(send){session.active=telemetry.start(metadata);if(!session.active){qCritical()<<"Close the other telemetry-enabled engine before running this campaign.";return 5;}}
     option("M3D_V17_LUMATRACE2_AREA_POLICY","1");option("M3D_V17_LUMATRACE2_BUDGET","512");
@@ -218,23 +235,36 @@ int main(int argc,char** argv){
     option("CSE_WARP_ESCARGOT_PROFILE","0");option("CSE_WARP_DX_BENCH_PRESENT_INTERVAL","0");
     option("M3D_V17_STATIC_GEOMETRY_PREP","1");
     option("CSE_WARP_VK_MSAA","1");option("CSE_WARP_VK_BENCH_PRESENT_MODE","IMMEDIATE");
-    auto loaded=m3d::v16::loadScene(args[1]);if(!loaded)return 6;
-    auto built=m3d::v16::buildRuntime(loaded.scene,tex);if(!built)return 7;
+    stage("load_scene",args[1]);
+    auto loaded=m3d::v16::loadScene(args[1]);if(!loaded)return stage("load_scene_failed",loaded.error,6);
+    stage("scene_loaded",QString::number(loaded.scene.sectors.size()));
+    QStringList formats;for(const QByteArray& format:QImageReader::supportedImageFormats())formats<<QString::fromLatin1(format);
+    stage("texture_decoders",formats.join(","));
+    if(!formats.contains("jpeg")&&!formats.contains("jpg"))return stage("jpeg_decoder_missing",QCoreApplication::libraryPaths().join(";"),7);
+    stage("build_runtime",QString::number(tex));
+    auto built=m3d::v16::buildRuntime(loaded.scene,tex,[&](int percent,const QString& detail){stage("runtime_progress",QString::number(percent)+"% "+detail);});
+    if(!built)return stage("build_runtime_failed",built.error,7);
+    stage("runtime_ready",QString::number(built.runtime.renderScene.obj.size()));
     Request req;req.scene=std::make_shared<m3d::v16::Runtime>(std::move(built.runtime));
     req.sceneDatabase=std::make_shared<const m3d::v16::SceneDatabase>(loaded.scene);
     req.width=width;req.height=height;req.backend=6;req.directPresent=native;
-    if(!prepareEscargotScene(*req.scene))return 8;
+    stage("prepare_geometry");
+    if(!prepareEscargotScene(*req.scene))return stage("prepare_geometry_failed",{},8);
+    stage("geometry_ready");
     WindowGuard window;
     if(native){
         SetProcessDPIAware();
         window.hwnd=CreateWindowExW(0,L"STATIC",L"CSE WARP LumaTrace 2 benchmark",WS_OVERLAPPEDWINDOW|WS_VISIBLE,0,0,width+16,height+40,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
-        if(!window.hwnd)return 9;
+        if(!window.hwnd)return stage("native_window_failed",QString::number(GetLastError()),9);
+        stage("native_window_ready");
         req.nativeHandle=reinterpret_cast<quintptr>(window.hwnd);
     }
     m3d::setRasterPeripheralMultiresOverride(0);m3d::setRasterCloudsEnabled(false);
     m3d::setRasterHybridLightingEnabled(true);
     auto quality=m3d::rasterQualityProfile(m3d::RasterQualityProfile::High);quality.msaaSamples=1;quality.anisotropy=8;quality.dynamicLod=false;
-    std::wstring error;if(!m3d::setRasterQualitySettings(quality,error))return 10;
+    std::wstring error;if(!m3d::setRasterQualitySettings(quality,error))return stage("quality_failed",QString::fromStdWString(error),10);
+    if(startupCheck)return stage("startup_ready");
+    stage("render_begin");
     QStringList ids=smoke?QStringList{"v7_pool_fresco"}:QStringList{"v7_pool_fresco","v4_face","v7_curtain_wall_detail","v8_stair_first_landing"};
     if(scenePhoto){
         ids.clear();
@@ -315,4 +345,6 @@ int main(int argc,char** argv){
     if(!append(summaries,end))return 13;
     if(session.active)telemetry.event("benchmark_end",end);
     return completed==expected&&failed==0?0:14;
+    } catch(const std::exception& e){std::fprintf(stderr,"STARTUP exception: %s\n",e.what());std::fflush(stderr);return 20;}
+    catch(...){std::fprintf(stderr,"STARTUP unknown exception\n");std::fflush(stderr);return 21;}
 }
