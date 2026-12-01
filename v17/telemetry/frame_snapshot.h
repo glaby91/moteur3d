@@ -51,12 +51,12 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("geometry_index_bytes",double(t.geometryIndexBytes));
     d.insert("geometry_prepare_ms",double(t.geometryPrepareMs));
     d.insert("geometry_upload_ms",double(t.geometryUploadMs));
-    d.insert("zmemory_vertex_stride",int(t.zMemoryVertexStride));d.insert("zmemory_depth_position_triangles",double(t.zMemoryDepthPositionTriangles));
     d.insert("zmemory_texture_bytes",double(t.zMemoryTextureBytes));d.insert("zmemory_texture_baseline_bytes",double(t.zMemoryTextureBaselineBytes));
     d.insert("zmemory_normal_layers",int(t.zMemoryNormalLayers));d.insert("zmemory_roughness_layers",int(t.zMemoryRoughnessLayers));
     d.insert("zmemory_textures_compact",t.zMemoryTexturesCompact);d.insert("zmemory_grid_bytes",double(t.zMemoryGridBytes));
     d.insert("zmemory_grid_enabled",t.zMemoryGridEnabled);d.insert("zmemory_shared_ray_bytes",double(t.zMemorySharedRayBytes));
     d.insert("zmemory_shared_ray_used",t.zMemorySharedRayUsed);d.insert("zmemory_atlas_active",int(t.zMemoryAtlasActive));
+    d.insert("zmemory_split_vertices",double(t.zMemorySplitVertices));d.insert("zmemory_depth_only_indices",double(t.zMemoryDepthOnlyIndices));
     const auto& zt=t.zMemoryGpuTiming;d.insert("zmemory_gpu_valid",zt.valid);
     if(zt.valid){d.insert("zmemory_gpu_sample_frame",double(zt.frame));d.insert("zmemory_gpu_sample_age",double(zt.age));
         d.insert("zmemory_gpu_sample_hour",double(zt.hour));d.insert("zmemory_gpu_sample_eye_x",double(zt.eye[0]));d.insert("zmemory_gpu_sample_eye_y",double(zt.eye[1]));d.insert("zmemory_gpu_sample_eye_z",double(zt.eye[2]));

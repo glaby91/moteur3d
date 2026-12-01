@@ -36,7 +36,7 @@ public:
                   ID3D11ShaderResourceView* indices,const Scene& scene,ID3D11ShaderResourceView* albedo,
                   ID3D11ShaderResourceView* preserved,ID3D11SamplerState* sampler,
                   const std::array<int32_t,256>& layers,bool probes,bool adaptive,std::wstring& error,
-                  const LumaTraceCpuScene* cpu=nullptr,const LumaTraceBvh4* bvh=nullptr);
+                  const LumaTraceCpuScene* cpu=nullptr,const LumaTraceBvh4* bvh=nullptr,uint32_t splitCount=0);
     const lumatrace_adaptive::Mask& zeroMask() const noexcept { return zeroMask_; }
     uint32_t zeroTriangles() const noexcept { return zeroTriangles_; }
     uint32_t triangleCount() const noexcept { return triangleCount_; }
@@ -45,7 +45,6 @@ public:
     // deliberately not exposed as the optical primitive list.
     ID3D11ShaderResourceView* bvhSrv() const noexcept { return bvhSrv_.Get(); }
     void setSharedRayGeometry(ID3D11ShaderResourceView* view) noexcept {sharedRaySrv_=view;}
-    void setCompactVertex32(bool enabled) noexcept {compactVertex32_=enabled;}
     ID3D11ShaderResourceView* radianceSrv() const noexcept { return radianceSrv_.Get(); }
 
     ID3D11ShaderResourceView* probeSrv() const noexcept { return probeSrv_.Get(); }
@@ -117,7 +116,6 @@ private:
                  ComPtr<ID3D11ShaderResourceView>& output);
     ComPtr<ID3D11Buffer> bvhBuffer_,orderBuffer_,radianceBuffer_,paramsBuffer_;
     ComPtr<ID3D11ShaderResourceView> sharedRaySrv_;
-    bool compactVertex32_=false;
     ComPtr<ID3D11ShaderResourceView> bvhSrv_,orderSrv_,radianceSrv_,probeSrv_,coarseSrv_;
     ComPtr<ID3D11UnorderedAccessView> radianceUav_,probeUav_,coarseUav_;
     ComPtr<ID3D11Texture3D> probeTexture_,coarseTexture_;

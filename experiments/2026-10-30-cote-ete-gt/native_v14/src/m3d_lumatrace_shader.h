@@ -27,9 +27,16 @@ cbuffer Params : register(b0) {
 Buffer<uint> VertexIndices : register(t7);
 struct SharedRayTriangle {float3 a,b,c;};
 StructuredBuffer<SharedRayTriangle> SharedRayGeometry : register(t15);
-uint vertexStride(){return (GeometryLayout.x&4u)!=0u?32u:36u;}
-float3 loadPosition(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(id*vertexStride()));}
-Vertex loadVertex(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*vertexStride();Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);if((GeometryLayout.x&4u)!=0u)v.material&=255u;v.primitiveId=V.Load(byteOffset+28u);return v;}
+// Lower three bits retain existing flags; upper bits contain split vertex count.
+uint positionAddress(uint id){return id*((GeometryLayout.x>>3u)!=0u?12u:36u);}
+float3 loadPosition(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(positionAddress(id)));}
+Vertex loadVertex(uint sourceIndex){
+ uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;
+ uint count=GeometryLayout.x>>3u;
+ uint pa=positionAddress(id),aa=count!=0u?count*12u+id*20u:pa+12u;
+ Vertex v;v.p=asfloat(V.Load3(pa));v.normalPacked=V.Load(aa);v.uv=asfloat(V.Load2(aa+4u));
+ uint material=V.Load(aa+12u);v.material=count!=0u?(material&255u):material;v.primitiveId=V.Load(aa+16u);return v;
+}
 StructuredBuffer<uint> Order : register(t1);
 StructuredBuffer<Node> Bvh : register(t2);
 StructuredBuffer<float4> DirectRadiance : register(t3);

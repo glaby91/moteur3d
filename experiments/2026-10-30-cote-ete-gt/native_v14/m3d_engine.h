@@ -58,8 +58,8 @@ struct EscargotProfile {double mapMs=0,allocationMs=0,uploadMs=0,opticalSubmitMs
 struct ZMemoryGpuTiming {bool valid=false;uint64_t frame=0,age=0;float hour=0,eye[3]{};int width=0,height=0;double computeMs=0,opticalMs=0,mainMs=0,copyMs=0,totalMs=0;};
 struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{};
     uint64_t zMemoryTextureBytes=0,zMemoryTextureBaselineBytes=0,zMemoryGridBytes=0,zMemorySharedRayBytes=0;
-    uint32_t zMemoryNormalLayers=0,zMemoryRoughnessLayers=0,zMemoryAtlasActive=0,zMemoryVertexStride=0;
-    uint64_t zMemoryDepthPositionTriangles=0;
+    uint32_t zMemoryNormalLayers=0,zMemoryRoughnessLayers=0,zMemoryAtlasActive=0,zMemorySplitVertices=0;
+    uint64_t zMemoryDepthOnlyIndices=0;
     bool zMemoryTexturesCompact=false,zMemoryGridEnabled=false,zMemorySharedRayUsed=false; uint64_t rays=0,tests=0,aabb=0,nodes=0,hits=0,sky=0,texels=0,depthReads=0,shadowRays=0; uint64_t simdRayPackets=0,simdTrianglePackets=0,simdTextureSamples=0,simdLightBatches=0; double ms=0,postMs=0,shadowMs=0;
     // DX11-only hardware counters; CPU/Compute paths leave these at zero.
     uint64_t gpuDrawCalls=0,gpuBoxInstances=0,gpuEllipseInstances=0,gpuFoliageInstances=0;

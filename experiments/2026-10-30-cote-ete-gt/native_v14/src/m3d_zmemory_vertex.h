@@ -1,14 +1,18 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
+#include <cstring>
+#include <vector>
 namespace m3d::zmemory {
-// FP32 positions and UV, unchanged UNORM10 normals and full 32-bit primitive ID.
-struct PackedVertex32 { float p[3]; uint32_t normalPacked; float uv[2]; uint32_t materialReceiver,primitiveId; };
-static_assert(sizeof(PackedVertex32)==32 && std::is_trivially_copyable<PackedVertex32>::value);
-static_assert(offsetof(PackedVertex32,normalPacked)==12 && offsetof(PackedVertex32,uv)==16 && offsetof(PackedVertex32,materialReceiver)==24 && offsetof(PackedVertex32,primitiveId)==28);
+constexpr uint32_t maxSplitVertices=12000000u;
 inline constexpr bool canPack(uint32_t material,uint32_t receiver) noexcept {return material<=255u && receiver<=0xffffffu;}
-inline constexpr uint32_t packMaterialReceiver(uint32_t material,uint32_t receiver) noexcept {return material|(receiver<<8u);}
-inline constexpr uint32_t unpackMaterial(uint32_t word) noexcept {return word&255u;}
-inline constexpr uint32_t unpackReceiver(uint32_t word) noexcept {return word>>8u;}
+inline constexpr bool validSplitCount(size_t n) noexcept{return n>0&&n<=maxSplitVertices;}
+inline constexpr uint32_t packMaterialReceiver(uint32_t material,uint32_t receiver) noexcept{return material|(receiver<<8u);}
+// All positions first (12 B), then attributes (20 B); both in one raw/IA buffer.
+// IDs and IEEE bits are preserved; use the original 36-byte format on any overflow.
+inline bool writeSplitVertex(std::vector<uint32_t>& words,size_t count,size_t i,const float* pos,uint32_t normal,const float* uv,uint32_t material,uint32_t primitive,uint32_t receiver) noexcept{
+ if(!validSplitCount(count)||i>=count||words.size()!=count*8u||!canPack(material,receiver))return false;
+ auto* p=words.data()+i*3u;auto* a=words.data()+count*3u+i*5u;
+ std::memcpy(p,pos,12);a[0]=normal;std::memcpy(a+1,uv,8);a[3]=packMaterialReceiver(material,receiver);a[4]=primitive;return true;
+}
 }
