@@ -11,11 +11,11 @@ ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
   const float vy=((y+.5f)/m.size-.5f)*2*m.span;
   for(int x=0;x<m.size;x++){
    const float vx=((x+.5f)/m.size-.5f)*2*m.span;
-   Ray r{m.base+light*m.dist+m.right*vx+m.up*vy,light*-1};
+   Ray r{m.base+light*m.dist+m.dualRight*vx+m.dualUp*vy,light*-1};
    Hit h;closest(s,r,h,&st,false,-1,true);m.d[size_t(y)*m.size+x]=h.t;
   }
  }
- zshadow::stampThinTriangles(m,s,light);
+ // Z Shadow 003: exact BVH center samples, no per-triangle conservative expansion.
  // Z Shadow 002: current visibility consumers use d only.
  // Keep legacy members empty; no 25-tap extrema construction.
  return m;
@@ -36,7 +36,7 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
  const float td=m.dist-dot(q,light),nd=dot(receiverN,light);
  float rx=0.f,ry=0.f,bias=.095f;
  if(std::abs(nd)>.05f*length(receiverN)){
-  rx=dot(receiverN,m.right)/(nd*scale);ry=dot(receiverN,m.up)/(nd*scale);
+  rx=dot(receiverN,shadowDualRight(m))/(nd*scale);ry=dot(receiverN,shadowDualUp(m))/(nd*scale);
   bias=.005f+.000002f*std::abs(td);
  }
  float visible=0.f,weight=0.f;

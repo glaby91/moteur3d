@@ -148,7 +148,9 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
  // still see the general gpuCacheRevision invalidation.
  void markGpuParametersChanged(){++gpuParametersRevision;++gpuCacheRevision;}
 };
-struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{}; uint64_t immutableSerial=0; };
+struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{},dualRight{},dualUp{}; uint64_t immutableSerial=0; };
+inline V shadowDualRight(const ShadowMap& m){return dot(m.dualRight,m.dualRight)>1e-8f?m.dualRight:m.right;}
+inline V shadowDualUp(const ShadowMap& m){return dot(m.dualUp,m.dualUp)>1e-8f?m.dualUp:m.up;}
 extern V sun,skyZenith,skyHorizon,sunTint;
 extern float daylight,lampFactor,solarHour;
 // Z Light 001: modern scenes own their artificial sources.
