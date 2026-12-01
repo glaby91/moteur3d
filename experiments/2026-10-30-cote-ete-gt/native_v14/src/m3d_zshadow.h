@@ -20,7 +20,7 @@ inline void fit(ShadowMap& m,const Scene& s,V light){
     // Ground-plane affine coordinates: every world-axis-aligned horizontal
     // edge keeps its orientation in the depth grid, independent of solar azimuth.
     // Avoid ill-conditioned shear near the horizon: use orthogonal coordinates.
-    if(light.y>=.25f){
+    if(light.y>=.12f){
         m.right={1.f,-light.x/light.y,0.f};
         m.up={0.f,-light.z/light.y,1.f};
     }
@@ -32,24 +32,52 @@ inline void fit(ShadowMap& m,const Scene& s,V light){
     // Keep the 60 m footprint: prioritize declared view targets, not the
     // entire BVH (which can include distant terrain and background).
     m.span=30.f;
-    const float marginY=m.span-4.f*m.span/float(m.size);
+    const float marginY=m.span-8.f*m.span/float(m.size);
     std::vector<float> xs,ys;
-    for(const V p:s.shadowFocusPoints){
+    // Prioritize endpoints of the three longest thin horizontal source
+    // boxes, irrespective of object ID. Avoid a camera-target majority
+    // selecting a rectangle which clips a continuous architectural shadow.
+    struct Thin {float length=0.f;V a{},b{};};
+    std::array<Thin,3> thin{};
+    for(const auto& box:s.sourceBoxes){
+        const V ext=box.mx-box.mn,center=box.mn*.5f+box.mx*.5f;
+        const bool alongX=ext.x>=ext.z;
+        const float len=alongX?ext.x:ext.z,w=alongX?ext.z:ext.x;
+        if(!std::isfinite(len)||len<10.f||w<=0.f||w>.15f||ext.y<=0.f||ext.y>.15f)continue;
+        V e=alongX?V{len*.5f,0,0}:V{0,0,len*.5f};
+        if(!std::isfinite(center.x)||!std::isfinite(center.y)||!std::isfinite(center.z))continue;
+        Thin candidate{len,center-e,center+e};
+        for(auto& slot:thin)if(candidate.length>slot.length)std::swap(candidate,slot);
+    }
+    const size_t reserved=2*size_t(std::count_if(thin.begin(),thin.end(),[](const Thin& t){return t.length>0.f;}));
+    const auto append=[&](V p){
         const float x=dot(p,m.right),y=dot(p,m.up);
-        if(std::isfinite(x)&&std::isfinite(y)&&xs.size()<64){xs.push_back(x);ys.push_back(y);}
+        if(!std::isfinite(x)||!std::isfinite(y)||xs.size()>=64)return false;
+        xs.push_back(x);ys.push_back(y);return true;
+    };
+    for(const V p:s.shadowFocusPoints){
+        if(xs.size()>=64-reserved)break;
+        append(p);
+    }
+    uint64_t priorityMask=0;
+    for(const Thin& t:thin)if(t.length>0.f){
+        for(V p:{t.a,t.b}){
+            const size_t i=xs.size();
+            if(append(p))priorityMask|=uint64_t(1)<<i;
+        }
     }
     if(!xs.empty()){
         auto mx=xs,my=ys;
         std::sort(mx.begin(),mx.end());std::sort(my.begin(),my.end());
         // Bounded rectangular map only for scenes whose declared targets need it.
         if(mx.back()-mx.front()>2.f*marginY)m.width=m.size*2;
-        const float marginX=m.span*float(shadowWidth(m))/float(m.size)-4.f*m.span/float(m.size);
+        const float marginX=m.span*float(shadowWidth(m))/float(m.size)-8.f*m.span/float(m.size);
         const float medX=(mx[(mx.size()-1)/2]+mx[mx.size()/2])*.5f;
         const float medY=(my[(my.size()-1)/2]+my[my.size()/2])*.5f;
         std::vector<float> cx{medX,dot(m.base,m.right)},cy{medY,dot(m.base,m.up)};
         for(float x:xs){cx.push_back(x-marginX);cx.push_back(x+marginX);cx.push_back(x);}
         for(float y:ys){cy.push_back(y-marginY);cy.push_back(y+marginY);cy.push_back(y);}
-        int best=-1;double bestDist=std::numeric_limits<double>::infinity();
+        int best=-1,bestPriority=-1;double bestDist=std::numeric_limits<double>::infinity();
         float bx=medX,by=medY;
         // One bit per immutable focus point. Same candidates, inclusion
         // predicates and tie-break, with no point loop inside the pair loop.
@@ -64,9 +92,12 @@ inline void fit(ShadowMap& m,const Scene& s,V light){
         const auto xm=masks(cx,xs,marginX),ym=masks(cy,ys,marginY);
         for(size_t ix=0;ix<cx.size();++ix)for(size_t iy=0;iy<cy.size();++iy){
             const float x=cx[ix],y=cy[iy];
-            const int count=int(countBits(xm[ix]&ym[iy]));
+            const uint64_t covered=xm[ix]&ym[iy];
+            const int count=int(countBits(covered)),priority=int(countBits(covered&priorityMask));
             const double dx=double(x)-medX,dy=double(y)-medY,d=dx*dx+dy*dy;
-            if(count>best||(count==best&&d<bestDist)){best=count;bestDist=d;bx=x;by=y;}
+            if(priority>bestPriority||(priority==bestPriority&&(count>best||(count==best&&d<bestDist)))){
+                bestPriority=priority;best=count;bestDist=d;bx=x;by=y;
+            }
         }
         m.base=m.base+m.dualRight*(bx-dot(m.base,m.right))+m.dualUp*(by-dot(m.base,m.up));
     }
