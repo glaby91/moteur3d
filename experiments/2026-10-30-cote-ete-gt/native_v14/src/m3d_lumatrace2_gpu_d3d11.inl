@@ -57,7 +57,7 @@ bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResource
     const uint32_t limit=extendedWorkBudget();
     if(extendedParams_.counts[3]>lumatrace_adaptive::maxLocalLights)return fail(L"LumaTrace2: light count overflow.");
     for(uint32_t i=0;i<extendedParams_.counts[3];++i)
-        for(unsigned k=0;k<4;++k)if(!std::isfinite(extendedParams_.lights[i][k])||!std::isfinite(extendedParams_.colors[i][k]))
+        for(unsigned k=0;k<4;++k)if(!std::isfinite(extendedParams_.lights[i][k])||!std::isfinite(extendedParams_.colors[i][k])||!std::isfinite(extendedParams_.cones[i][k]))
             return fail(L"LumaTrace2: nonfinite light parameters.");
     try {
         extendedPlan_.schedule(eye,lightGeneration_,limit,adaptiveEnabled_?&zeroMask_:nullptr,screen);

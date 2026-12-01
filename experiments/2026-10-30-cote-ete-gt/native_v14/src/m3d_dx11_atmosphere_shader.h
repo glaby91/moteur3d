@@ -4,7 +4,7 @@ inline constexpr char code[]=R"(
 cbuffer Fog : register(b2) {
  float4 eye,forward,right,up,sun,shadowBase,shadowRight,shadowUp;
  float4 dimensions,settings;
- float4 lightPos[4],lightRgb[4];
+ float4 lightPos[4],lightRgb[4],lightCone[4];
 };
 #ifdef ZATM_MSAA
 Texture2DMS<float> depthTex : register(t0);
@@ -57,7 +57,8 @@ float3 dustLayer(float3 ray,float visibleDistance,float distance,float cellSize)
    float d2=dot(delta,delta);
    [branch]if(lightRgb[k].w>0&&radius>0&&d2<radius*radius){
      float fade=saturate(1-sqrt(d2)/radius);
-     illumination+=lightRgb[k].rgb*(lightRgb[k].w*fade*fade);
+     float beam=lightCone[k].w<0.0?1.0:saturate((dot(lightCone[k].xyz,-delta/max(sqrt(d2),.0001))-lightCone[k].w)*4.0);
+     illumination+=lightRgb[k].rgb*(lightRgb[k].w*fade*fade*beam);
    }
  }
  return g*illumination;

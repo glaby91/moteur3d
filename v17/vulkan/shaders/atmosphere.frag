@@ -5,7 +5,7 @@ layout(set=0,binding=0,std140) uniform Frame {
  vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 materialProps[256],emission[256],lightPos[64],lightRgb[64],lightCone[64],misc,textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport,giOrigin,giInvSpan,giInfo;
- vec4 atmosphereInfo,fogPos[4],fogRgb[4];
+ vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
 } f;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
 #ifdef ZATM_MSAA
@@ -48,7 +48,8 @@ vec3 dustLayer(vec3 ray,float visibleDistance,float distance,float cellSize){
    float d2=dot(delta,delta);
    if(f.fogRgb[k].w>0.0&&radius>0.0&&d2<radius*radius){
      float fade=clamp(1.0-sqrt(d2)/radius,0.0,1.0);
-     illumination+=f.fogRgb[k].rgb*(f.fogRgb[k].w*fade*fade);
+     float beam=f.fogCone[k].w<0.0?1.0:clamp((dot(f.fogCone[k].xyz,-delta/max(sqrt(d2),.0001))-f.fogCone[k].w)*4.0,0.0,1.0);
+     illumination+=f.fogRgb[k].rgb*(f.fogRgb[k].w*fade*fade*beam);
    }
  }
  return g*illumination;
