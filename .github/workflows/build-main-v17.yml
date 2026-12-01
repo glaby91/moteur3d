@@ -1,17 +1,15 @@
 name: CSE WARP V17 — Main Windows x64
-run-name: CSE WARP V17.031 — master (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.037 LT MEMORY 004 CrossGPU — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
+  # Explicit validation commits only; ordinary source pushes do not trigger compilation.
+  # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: [master, 'fix/v17-scene-optional-desktop']
-    paths:
-      - 'v17/**'
-      - 'v16/**'
-      - 'engine/**'
-      - 'experiments/2026-10-30-cote-ete-gt/native_v14/**'
-      - '.github/workflows/build-main-v17.yml'
+    branches: [master, 'integration/v17-memory004-master']
+    paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: cse-warp-main-${{ github.ref }}
   cancel-in-progress: true
@@ -24,6 +22,58 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: LumaTrace 2 offline model gates
+        shell: pwsh
+        run: |
+          node v17/tests/g01_g02_g03_preflight.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_overflow_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_shared_edges_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_shared_overflow.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_sm4_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_quad_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_005_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_006_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_007_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_008_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_009_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_009_incident_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_010_screen_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node v17/tools/lumatrace2_010_hostile_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m py_compile tools/z_scene_compiler/z_scene_compiler.py tools/z_scene_compiler/z_scene_benchmark.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate PowerShell benchmark syntax and dispatch
+        shell: pwsh
+        run: |
+          foreach ($file in @("v17/tools/route30.ps1","v17/tools/lt2_campaign.ps1","v17/tools/lt2_photo_six.ps1")) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$parseErrors)
+            foreach ($e in $parseErrors) {
+              Write-Host ("{0}:{1}:{2} {3}" -f $file,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$e.Message)
+            }
+            if ($parseErrors.Count) { throw "PowerShell syntax validation failed: $file" }
+          }
+          . (Resolve-Path "v17/tools/route30.ps1").Path
+          if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
       - name: Four Z Material preflight checks
         shell: pwsh
         run: python v17/materials/test_zmaterial.py
@@ -75,12 +125,12 @@ jobs:
       - name: Compile and test native diagnostic
         shell: pwsh
         run: |
-          cmake --build build-zreflect --config Release --target v17_zmaterial_smoke cse_scene_precompiler v17_zreflect_catalog_smoke v17_zreflect_index_smoke v17_csp001_smoke v17_zreflect_warp_ab v17_dx11_r001_smoke v17_dx11_r001_warp_ab v17_dx11_emission_smoke v17_dx11_emission_warp_ab v17_atmosphere_smoke v17_atmosphere_warp_ab v17_vulkan_gpu_smoke --parallel 4
+          cmake --build build-zreflect --config Release --target v17_lt15_plan_smoke v17_zmemory_light_grid_smoke v17_zmemory_ray_pack_smoke v17_zmemory_vertex_smoke v17_zmaterial_smoke cse_scene_precompiler v17_zreflect_catalog_smoke v17_zreflect_index_smoke v17_csp001_smoke v17_zreflect_warp_ab v17_dx11_r001_smoke v17_dx11_r001_warp_ab v17_dx11_emission_smoke v17_dx11_emission_warp_ab v17_atmosphere_smoke v17_atmosphere_warp_ab v17_vulkan_gpu_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $core = Get-ChildItem build-zreflect -Recurse -Filter moteur3d_v16_core.dll | Select-Object -First 1
           if (!$core) { throw "Missing shared engine DLL" }
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
-          ctest --test-dir build-zreflect -C Release -R "^(v17_zmaterial_runtime|v17_zreflect_catalog_filter|v17_zreflect_spatial_60000|v17_csp001_roundtrip_visibility|v17_dx11_r001_five_checks|v17_dx11_emission_five_checks|v17_atmosphere_math)$" --verbose --output-on-failure --no-tests=error
+          ctest --test-dir build-zreflect -C Release -R "^(v17_lt15_plan_checks|v17_zmemory_light_grid_checks|v17_zmemory_ray_pack_checks|v17_zmemory_vertex_checks|v17_zmaterial_runtime|v17_zreflect_catalog_filter|v17_zreflect_spatial_60000|v17_csp001_roundtrip_visibility|v17_dx11_r001_five_checks|v17_dx11_emission_five_checks|v17_atmosphere_math)$" --verbose --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify published optical catalogue and cache
         shell: pwsh
@@ -103,7 +153,7 @@ jobs:
           $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           & $exe.FullName "$env:ZREFLECT_ROOT/benchmark-civic/scene.json"
-          if ($LASTEXITCODE) { throw "DX11 R001 pixel parity failed" }
+          if ($LASTEXITCODE) { throw "DX11 R001 pixel parity failed (exit $LASTEXITCODE)" }
       - name: Render real scene Z Reflect A/B on WARP
         shell: pwsh
         timeout-minutes: 15
@@ -132,6 +182,23 @@ jobs:
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report).Path
           if ($LASTEXITCODE) { throw "Authored emission WARP A/B failed" }
+      - name: LumaTrace 2 enabled real scene WARP smoke
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          M3D_V17_LUMATRACE2: '1'
+          M3D_V17_LUMATRACE2_V15: '0'
+          M3D_V17_LUMATRACE2_AREA_POLICY: '1'
+          M3D_V17_LUMA_ADAPTIVE: '1'
+        run: |
+          New-Item -ItemType Directory -Force zreflect-report/lt2 | Out-Null
+          $root = Join-Path $env:RUNNER_TEMP "emission-scene"
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_dx11_emission_warp_ab.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report/lt2).Path
+          if ($LASTEXITCODE) { throw "LT2 enabled WARP smoke failed" }
       - name: Z Atmosphere 002 — controles grain additif et deplacement sur scene reelle WARP
         shell: pwsh
         timeout-minutes: 15
@@ -156,7 +223,121 @@ jobs:
       - name: Build Windows application and local benchmark tools
         shell: pwsh
         run: |
-          cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 v17_escargot_profile v17_escargot_explore_smoke v17_native_campaign --parallel 4
+          cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 v17_escargot_profile v17_escargot_explore_smoke v17_lt2_campaign v17_native_campaign --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: DX11 and LumaTrace 1 vs 2 actual WARP campaign
+        shell: pwsh
+        timeout-minutes: 18
+        env:
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_lt2_campaign.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
+          $cap = & $exe.FullName --photo-capabilities
+          if ($LASTEXITCODE -ne 0 -or ($cap -join " ") -notmatch "LT2\.010 PHOTO-006 protocol 1") { throw "Missing PHOTO-006 capability" }
+          $zcap = & $exe.FullName --zscene-capabilities
+          if ($LASTEXITCODE -ne 0 -or ($zcap -join " ").Trim() -ne "ZSCENE PHOTO 001") { throw "Missing ZSCENE PHOTO 001 capability" }
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2-campaign-results" --smoke
+          if ($LASTEXITCODE) { throw "LT2 campaign failed ($LASTEXITCODE)" }
+          $env:M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE = '1'
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2-cache-off-results" --smoke
+          if ($LASTEXITCODE) { throw "LT2 cache-off campaign failed ($LASTEXITCODE)" }
+          Remove-Item Env:M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE
+          foreach ($mode in @("dx11","lt1","lt2009","lt2010")) {
+            & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2010-smoke/$mode" --lt2010-case $mode --smoke
+            if ($LASTEXITCODE) { throw "LT2.010 smoke failed: $mode ($LASTEXITCODE)" }
+          }
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt15-smoke" --lt2010-case lt15 --smoke
+          if ($LASTEXITCODE) { throw "LT2 V15 real-scene day/night smoke failed ($LASTEXITCODE)" }
+      - name: Validate quick benchmark contract (WARP, not physical GPU)
+        shell: pwsh
+        env:
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_lt2_campaign.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
+          $cap = & $exe.FullName --crossgpu-capabilities
+          if ($LASTEXITCODE -or ($cap -join ' ').Trim() -ne 'CROSSGPU QUICK 001') { throw 'Quick benchmark protocol missing' }
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/quick-smoke" --lt2010-case dx11 --quick --smoke
+          if ($LASTEXITCODE) { throw 'Quick WARP smoke failed' }
+          $rows = @(Get-Content quick-smoke/summary.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
+          if (@($rows | Where-Object type -eq 'benchmark_case').Count -ne 2) { throw 'Quick benchmark case count mismatch' }
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path v17/tools/crossgpu_benchmark.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Z MEMORY 004 real-scene lossless geometry and depth parity
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          M3D_V17_ZMEMORY_GRID: '0'
+          M3D_V17_ZMEMORY_TEXTURES: '0'
+          M3D_V17_ZMEMORY_VERTEX_SPLIT: '0'
+          M3D_V17_ZMEMORY_DEPTH: '0'
+        run: |
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_lt2_campaign.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/zmemory-reference" --lt2010-case lt15 --smoke
+          if ($LASTEXITCODE) { throw "Z MEMORY reference failed ($LASTEXITCODE)" }
+          $optimizedFrames = @(Get-Content lt15-smoke/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
+          $referenceFrames = @(Get-Content zmemory-reference/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
+          if (!$optimizedFrames.Count -or !$referenceFrames.Count) { throw "Missing MEMORY 004 frame telemetry" }
+          if (@($optimizedFrames | Where-Object { $_.zmemory_split_vertices -le 0 -or $_.zmemory_depth_only_indices -le 0 }).Count) { throw "MEMORY 004 optimized path was not exercised" }
+          if (@($referenceFrames | Where-Object { $_.zmemory_split_vertices -ne 0 -or $_.zmemory_depth_only_indices -ne 0 }).Count) { throw "MEMORY 004 reference rollback failed" }
+          $before = @(Get-ChildItem zmemory-reference -Recurse -File -Filter *.png)
+          $after = @(Get-ChildItem lt15-smoke -Recurse -File -Filter *.png)
+          if ($before.Count -ne 2 -or $after.Count -ne $before.Count) { throw "Z MEMORY parity: missing day/night images" }
+          $report = foreach ($a in $before) {
+            $b = @($after | Where-Object Name -eq $a.Name)
+            if ($b.Count -ne 1) { throw "Missing or ambiguous paired image $($a.Name)" }
+            $h1 = (Get-FileHash $a.FullName -Algorithm SHA256).Hash
+            $h2 = (Get-FileHash $b[0].FullName -Algorithm SHA256).Hash
+            [pscustomobject]@{image=$a.Name;reference=$h1;optimized=$h2;identical=($h1 -eq $h2)}
+          }
+          $report | ConvertTo-Json | Set-Content zmemory-reference/parity.json -Encoding UTF8
+          if (@($report | Where-Object { !$_.identical }).Count) { throw "Z MEMORY image parity failed; inspect diagnostic artifact" }
+
+      - name: Publish LT2 campaign diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: LT2-WARP-campaign
+          path: |
+            lt2-campaign-results/
+            lt2-cache-off-results/
+            lt2010-smoke/
+            lt15-smoke/
+            zmemory-reference/
+          if-no-files-found: warn
+      - name: Build and verify independent GPU Analyzer 005 from integrated sources
+        shell: pwsh
+        run: |
+          cmake -S tools/z_gpu_analyzer -B build-zgpu -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-zgpu --config Release --target ZGpuAnalyzer zgpu_tests zgpu_mock_collector zgpu_nvml_test --parallel 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build-zgpu -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "build-zgpu/Release/ZGpuAnalyzer.exe" --shader-check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "build-zgpu/Release/ZGpuAnalyzer.exe" --workload-smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dest='gpu-analyzer-download'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item "build-zgpu/Release/ZGpuAnalyzer.exe" $dest
+          foreach ($name in @('Z_GPU_ANALYZER.bat','Z_GPU_ANALYZER_NVIDIA.bat','Z_GPU_ANALYZER.ps1','README.md','AUDIT_001.md')) { Copy-Item "tools/z_gpu_analyzer/$name" $dest }
+          Copy-Item "tools/z_gpu_analyzer/vendor/LICENSE.md" "$dest/INTEL_LICENSE.md"
+          @{version="005";sourceCommit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;hardwareValidated=$false} | ConvertTo-Json | Set-Content "$dest/BUILD_INFO.json" -Encoding UTF8
+      - name: Validate GPU Analyzer controller and mocked capture
+        shell: powershell
+        run: |
+          & "tools/z_gpu_analyzer/test_control.ps1" -Mock (Resolve-Path "build-zgpu/Release/zgpu_mock_collector.exe").Path -Source (Resolve-Path "tools/z_gpu_analyzer/Z_GPU_ANALYZER.ps1").Path
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble engine-only validation package
         shell: pwsh
@@ -167,12 +348,16 @@ jobs:
           $parseErrors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/route30.ps1").Path, [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2_campaign.ps1").Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2_photo_six.ps1").Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
           . (Resolve-Path "v17/tools/route30.ps1").Path
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          @{ productVersion = "17.031"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_native_campaign.exe")
+          @{ productVersion = "17.037"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_lt2_campaign.exe","v17_native_campaign.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
             if (!$f) { throw "Missing compiled binary $name" }
@@ -187,7 +372,7 @@ jobs:
           $bench = Get-ChildItem build-zreflect -Recurse -File -Filter cse_warp_v17_bench.ico | Select-Object -First 1
           if (!$bench) { throw "Missing benchmark icon" }
           Copy-Item $bench.FullName $dist
-          foreach ($name in @("route30.ps1","LANCER_PARCOURS_30S.bat","LANCER_LUMATRACE_01_AB.bat","LANCER_LUMATRACE_01_PISCINE.bat","LANCER_BENCHMARK_AUTO.bat","native_campaign.ps1")) { Copy-Item "v17/tools/$name" $dist }
+          foreach ($name in @("route30.ps1","LANCER_PARCOURS_30S.bat","LANCER_LUMATRACE_01_AB.bat","LANCER_LUMATRACE_01_PISCINE.bat","lt2_campaign.ps1","lt2_photo_six.ps1","LANCER_LUMATRACE_2_TEST.bat","LANCER_BENCHMARK_AUTO.bat","native_campaign.ps1")) { Copy-Item "v17/tools/$name" $dist }
           Copy-Item "v17/config/zreflect-scene-V17.629.json" $dist
           @'
           @echo off
@@ -220,6 +405,60 @@ jobs:
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_SANS_ZMATERIAL.bat" -Encoding ascii
           Copy-Item README.md "$dist/README.md"
+          New-Item -ItemType Directory -Force "$dist/tools/z_scene_compiler" | Out-Null
+          Copy-Item "tools/z_scene_compiler/*" "$dist/tools/z_scene_compiler/" -Recurse
+          Copy-Item "docs/architecture/Z_SCENE_COMPILER_001.md" $dist
+          @'
+          @echo off
+          cd /d "%~dp0"
+          if not exist "scene-profiles\Z_SCENE_SET.json" (
+            echo Extract the four ZScene001 archives into scene-profiles first.
+            pause
+            exit /b 2
+          )
+          python tools\z_scene_compiler\z_scene_benchmark.py --exe v17_lt2_campaign.exe --scene-set scene-profiles --out "benchmark-zscene-%RANDOM%-%RANDOM%" --views 100
+          set "RC=%ERRORLEVEL%"
+          pause
+          exit /b %RC%
+          '@ | Set-Content "$dist/LANCER_ZSCENE_BENCHMARK.bat" -Encoding ascii
+          @'
+          @echo off
+          cd /d "%~dp0"
+          if not exist "scene-profiles\Z_SCENE_SET.json" (
+            echo Extract the four ZScene001 archives into scene-profiles first.
+            pause
+            exit /b 2
+          )
+          set "PROFILE=%~1"
+          if "%PROFILE%"=="" set "PROFILE=auto"
+          start "" "moteur3d_v17.exe" --scene-set "scene-profiles" --profile "%PROFILE%"
+          '@ | Set-Content "$dist/LANCER_ZSCENE.bat" -Encoding ascii
+          Copy-Item "docs/performance/LUMATRACE2_PLAN.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_009*.md" $dist
+          Copy-Item "v17/tools/LANCER_LT2009_CACHE_AB.bat" "$dist/LANCER_LT2009_CACHE_AB.bat"
+          Copy-Item "v17/tools/LANCER_LT2010_AB.bat" $dist
+          Copy-Item "v17/tools/lt2010_ab.ps1" $dist
+          Copy-Item "docs/performance/LUMATRACE2_010*.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_V15_NATIVE.md" $dist
+          $tokens=$null;$parseErrors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "v17/tools/lt2010_ab.ps1").Path,[ref]$tokens,[ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          Copy-Item "docs/performance/LUMATRACE2_MODULES.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_OVERFLOW.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_SHARED_EDGES.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_SHARED_OVERFLOW.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_SHARED_OVERFLOW.json" $dist
+          Copy-Item "docs/performance/LUMATRACE2_QUAD.md" $dist
+          Copy-Item "docs/performance/LUMATRACE2_QUAD_PREFLIGHT.json" $dist
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set "M3D_V17_LUMATRACE2=1"
+          set "M3D_V17_LUMATRACE2_V15=1"
+          set "M3D_V17_LUMATRACE2_AREA_POLICY=1"
+          set "M3D_V17_LUMA_ADAPTIVE=1"
+          start "" "moteur3d_v17.exe"
+          '@ | Set-Content "$dist/LANCER_LUMATRACE2.bat" -Encoding ascii
           windeployqt --release --no-translations "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($name in @("Qt6Core.dll","Qt6Gui.dll","Qt6Widgets.dll","platforms/qwindows.dll","imageformats/qjpeg.dll")) {
@@ -283,6 +522,26 @@ jobs:
           set "M3D_V17_ZATMOSPHERE_DENSITY=0.002"
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_ZATMOSPHERE.bat" -Encoding ascii
+          $gpuExe = @(Get-ChildItem gpu-analyzer-download -Recurse -File -Filter ZGpuAnalyzer.exe)
+          if ($gpuExe.Count -ne 1) { throw 'Invalid GPU Analyzer package' }
+          New-Item -ItemType Directory -Force "$dist/tools/gpu-analyzer" | Out-Null
+          Copy-Item "$($gpuExe[0].DirectoryName)/*" "$dist/tools/gpu-analyzer" -Recurse -Force
+          if (!(Test-Path "$dist/tools/gpu-analyzer/Z_GPU_ANALYZER.ps1")) { throw 'Missing GPU Analyzer controller' }
+          foreach($script in @('crossgpu_benchmark.ps1','crossgpu_scene.ps1','crossgpu_child.ps1','native_campaign.ps1','clean_windows_package.ps1')){
+            Copy-Item "v17/tools/$script" $dist -Force
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$dist/$script").Path,[ref]$tokens,[ref]$errors)
+            if($errors.Count){throw ($errors|Out-String)}
+          }
+          Copy-Item "$env:RUNNER_TEMP/atmosphere-scene.zip" "$dist/V17.634-scene.zip"
+          if((Get-FileHash "$dist/V17.634-scene.zip").Hash -ne "F975639311E5B5D48AE996AC1F4F986994B232BEFB29617290F51BDF2BFBB703"){throw 'Pinned scene ZIP digest mismatch'}
+          Copy-Item "v17/tools/benchmark_scripts.json" $dist
+          Copy-Item "docs/performance/CROSSGPU_QUICK_001.md" $dist
+          & "v17/tools/clean_windows_package.ps1" -PackageRoot $dist
+          $rootBats = @(Get-ChildItem -LiteralPath $dist -File -Filter '*.bat')
+          if ($rootBats.Count -ne 1 -or $rootBats[0].Name -ne 'CSE_WARP.bat') { throw 'Launcher cleanup failed' }
+          if (@(Get-ChildItem "$dist/tools/launchers" -File -Filter '*.bat').Count -ne 20) { throw 'Missing archived launchers' }
+          Copy-Item "docs/performance/Z_MEMORY_004.md" $dist
       - name: Verify packaged application controls and scene loading
         shell: pwsh
         env:
@@ -304,15 +563,56 @@ jobs:
           foreach ($cfg in @('A','B','C','D')) {
             if (@($matrix | Where-Object config -eq $cfg).Count -ne 8) { throw "Incorrect matrix coverage: $cfg" }
           }
+      - name: Exact packaged startup at 2048 textures and native window
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $root=(Resolve-Path dist-zreflect).Path
+          $exe=Join-Path $root 'v17_lt2_campaign.exe'
+          . (Join-Path $root 'crossgpu_scene.ps1')
+          $scene=Get-CrossGpuScene -PackageRoot $root
+          $env:PATH="$root;$env:PATH"
+          $env:QT_PLUGIN_PATH=$root
+          $env:QT_FORCE_STDERR_LOGGING='1'
+          $env:M3D_V16_FORCE_WARP='1'
+          $out=Join-Path $PWD 'exact-startup-test'
+          New-Item -ItemType Directory -Force $out|Out-Null
+          $proc=Start-Process -FilePath $exe -ArgumentList @(('"{0}"' -f $scene),('"{0}"' -f $out),'--lt2010-case','dx11','--native','--quick','--startup-check') -WorkingDirectory $root -PassThru -RedirectStandardOutput (Join-Path $out 'stdout.txt') -RedirectStandardError (Join-Path $out 'stderr.txt')
+          $null=$proc.Handle
+          if(!$proc.WaitForExit(600000)){$proc.Kill();throw 'Full-quality startup timed out'}
+          Get-Content -LiteralPath (Join-Path $out 'stderr.txt') | Out-Host
+          if($proc.ExitCode -ne 0){throw "Exact packaged startup failed ($($proc.ExitCode))"}
+          $rows=@(Get-Content -LiteralPath (Join-Path $out 'summary.jsonl')|ForEach-Object {$_|ConvertFrom-Json})
+          if($rows[0].texture_resolution -ne 2048 -or !$rows[0].native -or @($rows|Where-Object stage -eq 'startup_ready').Count -ne 1){throw 'Full-quality startup gate invalid'}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: CrossGPU-exact-startup
+          path: exact-startup-test/
+          if-no-files-found: warn
+      - name: Verify native exit-code sidecars without hardware
+        shell: powershell
+        run: |
+          $root=(Resolve-Path dist-zreflect).Path
+          $out=Join-Path $env:RUNNER_TEMP 'crossgpu-child-test'
+          New-Item -ItemType Directory -Force $out|Out-Null
+          foreach($expected in @(0,7)){
+            $spec=Join-Path $out "case-$expected.json"
+            @{executable="$env:SystemRoot/System32/cmd.exe";arguments=@('/d','/c',"exit $expected")}|ConvertTo-Json|Set-Content -LiteralPath $spec -Encoding UTF8
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/crossgpu_child.ps1" -SpecPath $spec
+            if($LASTEXITCODE -ne $expected){throw 'Child exit mismatch'}
+            $actual=Get-Content -LiteralPath ($spec+'.exit.json') -Raw|ConvertFrom-Json
+            if($actual.exitCode -ne $expected){throw 'Child sidecar mismatch'}
+          }
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.031-Main-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.037-Main-MEMORY-004-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
-      - name: Upload experimental Windows build (engine only)
+      - name: Upload integrated Windows build
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.031-Main-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.037-Main-MEMORY-004-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error
