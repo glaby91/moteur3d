@@ -16,16 +16,8 @@ ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
   }
  }
  zshadow::stampThinTriangles(m,s,light);
- // Legacy min/max retained for existing diagnostic consumers.
- m.min.assign(m.d.size(),INF);m.max.assign(m.d.size(),-INF);
- for(int y=0;y<m.size;y++)for(int x=0;x<m.size;x++){
-  float lo=INF,hi=-INF;
-  for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){
-   const float v=m.d[size_t(std::clamp(y+j,0,m.size-1))*m.size+std::clamp(x+i,0,m.size-1)];
-   lo=std::min(lo,v);hi=std::max(hi,v);
-  }
-  m.min[size_t(y)*m.size+x]=lo;m.max[size_t(y)*m.size+x]=hi;
- }
+ // Z Shadow 002: current visibility consumers use d only.
+ // Keep legacy members empty; no 25-tap extrema construction.
  return m;
 }
 static V shadowReceiverNormal(const Scene& s,const Hit& h){

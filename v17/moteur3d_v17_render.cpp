@@ -39,6 +39,8 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
     const auto solar=cse::weather::solarMotion(request.shadowHour);
     auto shadow=std::make_shared<m3d::ShadowMap>(
         m3d::buildShadow(renderScene,shadowStats,m3d::V{solar.east,solar.up,solar.north}));
+    static std::atomic<uint64_t> nextShadowSerial{1};
+    shadow->immutableSerial=nextShadowSerial.fetch_add(1,std::memory_order_relaxed);
     const double elapsed=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-start).count();
     if(buildMilliseconds)*buildMilliseconds=elapsed;

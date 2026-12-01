@@ -121,6 +121,8 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
 struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bool leaf=true; };
 struct OpticalPlane { V normal{},lo{},hi{}; double offset=0,area=0; int side=0; bool forced=false; std::vector<uint32_t> triangles; };
 struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::vector<Obj> obj; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
+ // Authored, immutable view targets; never the current camera.
+ std::vector<V> shadowFocusPoints;
  // LumaTrace2 authoring: 0=automatic, 1..4=forced, 255=unspecified/legacy.
  std::vector<uint8_t> lumaTraceSamples;
  std::vector<OpticalPlane> opticalPlanes;
@@ -146,7 +148,7 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
  // still see the general gpuCacheRevision invalidation.
  void markGpuParametersChanged(){++gpuParametersRevision;++gpuCacheRevision;}
 };
-struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; };
+struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{}; uint64_t immutableSerial=0; };
 extern V sun,skyZenith,skyHorizon,sunTint;
 extern float daylight,lampFactor,solarHour;
 // Z Light 001: modern scenes own their artificial sources.

@@ -3,29 +3,51 @@
 
 namespace m3d::zshadow {
 // One immutable world-space map; current illumination is intentionally independent.
-inline V direction(const ShadowMap& m){return norm(cross(m.up,m.right));}
+inline V direction(const ShadowMap& m){return dot(m.projectionDirection,m.projectionDirection)>.5f?m.projectionDirection:norm(cross(m.up,m.right));}
 
 inline void fit(ShadowMap& m,const Scene& s,V light){
     light=norm(light);
     const V ref=std::abs(light.y)>.99f?V{0,0,1}:V{0,1,0};
     m.right=norm(cross(ref,light));m.up=cross(m.right,light);
-    if(s.root<0 || size_t(s.root)>=s.node.size())return;
-    const Node& n=s.node[size_t(s.root)];
-    if(!std::isfinite(n.mn.x)||!std::isfinite(n.mn.y)||!std::isfinite(n.mn.z)||
-       !std::isfinite(n.mx.x)||!std::isfinite(n.mx.y)||!std::isfinite(n.mx.z)||
-       n.mn.x>n.mx.x||n.mn.y>n.mx.y||n.mn.z>n.mx.z)return;
-    const V center=n.mn*.5f+n.mx*.5f;
-    float lx=INF,ly=INF,hx=-INF,hy=-INF,hd=-INF;
-    for(int k=0;k<8;++k){
-        const V p=V{k&1?n.mx.x:n.mn.x,k&2?n.mx.y:n.mn.y,k&4?n.mx.z:n.mn.z}-center;
-        const float x=dot(p,m.right),y=dot(p,m.up),d=dot(p,light);
-        lx=std::min(lx,x);hx=std::max(hx,x);ly=std::min(ly,y);hy=std::max(hy,y);hd=std::max(hd,d);
+    m.projectionDirection=light;
+    // Keep the 60 m footprint: prioritize declared view targets, not the
+    // entire BVH (which can include distant terrain and background).
+    m.span=30.f;
+    const float margin=m.span-4.f*m.span/float(m.size);
+    std::vector<float> xs,ys;
+    for(const V p:s.shadowFocusPoints){
+        const float x=dot(p,m.right),y=dot(p,m.up);
+        if(std::isfinite(x)&&std::isfinite(y)&&xs.size()<64){xs.push_back(x);ys.push_back(y);}
     }
-    const float span=std::max(1.f,std::max(hx-lx,hy-ly)*.5f)*1.02f;
-    const float dist=std::max(1.f,hd+std::max(1.f,span*.02f));
-    if(!std::isfinite(span)||!std::isfinite(dist))return;
-    m.base=center+m.right*((lx+hx)*.5f)+m.up*((ly+hy)*.5f);
-    m.span=span;m.dist=dist;
+    if(!xs.empty()){
+        auto mx=xs,my=ys;
+        std::sort(mx.begin(),mx.end());std::sort(my.begin(),my.end());
+        const float medX=(mx[(mx.size()-1)/2]+mx[mx.size()/2])*.5f;
+        const float medY=(my[(my.size()-1)/2]+my[my.size()/2])*.5f;
+        std::vector<float> cx{medX,dot(m.base,m.right)},cy{medY,dot(m.base,m.up)};
+        for(float x:xs){cx.push_back(x-margin);cx.push_back(x+margin);cx.push_back(x);}
+        for(float y:ys){cy.push_back(y-margin);cy.push_back(y+margin);cy.push_back(y);}
+        int best=-1;double bestDist=std::numeric_limits<double>::infinity();
+        float bx=medX,by=medY;
+        for(float x:cx)for(float y:cy){
+            int count=0;
+            for(size_t i=0;i<xs.size();++i)
+                if(std::abs(xs[i]-x)<=margin+1e-4f&&std::abs(ys[i]-y)<=margin+1e-4f)++count;
+            const double dx=double(x)-medX,dy=double(y)-medY,d=dx*dx+dy*dy;
+            if(count>best||(count==best&&d<bestDist)){best=count;bestDist=d;bx=x;by=y;}
+        }
+        m.base=m.base+m.right*(bx-dot(m.base,m.right))+m.up*(by-dot(m.base,m.up));
+    }
+    // Root bounds affect ray origin distance only, never lateral precision.
+    if(s.root>=0&&size_t(s.root)<s.node.size()){
+        const Node& n=s.node[size_t(s.root)];
+        float hi=-INF;
+        for(int k=0;k<8;++k){
+            const V p=V{k&1?n.mx.x:n.mn.x,k&2?n.mx.y:n.mn.y,k&4?n.mx.z:n.mn.z}-m.base;
+            hi=std::max(hi,dot(p,light));
+        }
+        if(std::isfinite(hi))m.dist=std::max(1.f,hi+1.f);
+    }
 }
 
 struct P{double x,y,z;};
@@ -54,6 +76,8 @@ inline double edge2(P a,P b){const double x=b.x-a.x,y=b.y-a.y;return x*x+y*y;}
 // The depth is the farthest covered point or the extrapolated center plane,
 // whichever is farther: do not introduce a closer fictitious self-occluder.
 inline void stamp(ShadowMap& m,P a,P b,P c){
+    if(std::max({a.x,b.x,c.x})<-.5||std::min({a.x,b.x,c.x})>m.size-.5||
+       std::max({a.y,b.y,c.y})<-.5||std::min({a.y,b.y,c.y})>m.size-.5)return;
     const double area=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
     const double longest=std::max({edge2(a,b),edge2(b,c),edge2(c,a)});
     if(!std::isfinite(area)||!std::isfinite(longest)||longest<1e-16||
@@ -70,12 +94,14 @@ inline void stamp(ShadowMap& m,P a,P b,P c){
         double lo=row.p[0].x,hi=lo;
         for(int i=1;i<row.n;++i){lo=std::min(lo,row.p[i].x);hi=std::max(hi,row.p[i].x);}
         for(int x=firstCell(lo,m.size);x<=lastCell(hi,m.size);++x){
+            float& depth=m.d[size_t(y)*m.size+x];
+            // Existing nearer coverage cannot be improved by this triangle.
+            if(double(depth)<=std::min({a.z,b.z,c.z}))continue;
             const Poly cell=clip(clip(row,0,double(x)-.5,1.),0,double(x)+.5,-1.);
             if(!cell.n)continue;
             double far=a.z+dx*(x-a.x)+dy*(y-a.y);
             for(int i=0;i<cell.n;++i)far=std::max(far,cell.p[i].z);
             if(std::isfinite(far)&&far>=0.&&far<double(std::numeric_limits<float>::max())){
-                float& depth=m.d[size_t(y)*m.size+x];
                 depth=std::min(depth,float(far));
             }
         }

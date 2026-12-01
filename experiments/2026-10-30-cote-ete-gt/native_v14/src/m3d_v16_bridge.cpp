@@ -591,6 +591,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                 c.eye=v3(j.value("position"));c.target=v3(j.value("target"));
                 c.fov=f(j.value("fovDegrees"),55.f);
                 result.runtime.cameras.push_back(c);
+                if(finite3(c.target)&&render.shadowFocusPoints.size()<64)render.shadowFocusPoints.push_back(c.target);
             }
         for(const auto& file:sector.resources.value("lighting")) {
             const float requestedHour=f(file.data.value("hour"),15.f);
