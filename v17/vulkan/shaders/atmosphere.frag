@@ -2,7 +2,7 @@
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection;
  vec4 materialProps[256],emission[256],lightPos[64],lightRgb[64],misc,textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport,giOrigin,giInvSpan,giInfo;
  vec4 atmosphereInfo,fogPos[4],fogRgb[4];
@@ -20,7 +20,7 @@ float sunVisible(vec3 p){
  vec2 xy=vec2(dot(q,f.shadowRight.xyz),dot(q,f.shadowUp.xyz))*(size/(2.0*max(.1,f.shadowBase.w)))+size*.5-.5;
  ivec2 at=ivec2(round(xy));
  if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,ivec2(int(size)))))return 0.0;
- return f.shadowRight.w-dot(q,cross(f.shadowUp.xyz,f.shadowRight.xyz))<=texelFetch(shadowMap,at,0).r+.12?1.0:0.0;
+ return f.shadowRight.w-dot(q,f.shadowDirection.xyz)<=texelFetch(shadowMap,at,0).r+.12?1.0:0.0;
 }
 
 // Meme noyau que DX11/LumaTrace : deux couches et grain compact fixe dans le monde.

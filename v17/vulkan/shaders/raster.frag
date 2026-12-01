@@ -6,7 +6,7 @@ layout(location=3) flat in uint material;
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection;
  vec4 materialProps[256], emission[256];
  vec4 lightPos[64],lightRgb[64];
  vec4 misc;
@@ -25,7 +25,7 @@ const float pi=3.14159265;
 float visibility(vec3 p, vec3 receiverN) {
  if(f.shadowUp.w<2.0) return 1.0;
  vec3 d=p-f.shadowBase.xyz;
- vec3 L=cross(f.shadowUp.xyz,f.shadowRight.xyz);
+ vec3 L=f.shadowDirection.xyz;
  float scale=f.shadowUp.w/(2.0*max(0.1,f.shadowBase.w));
  vec2 sc=vec2(dot(d,f.shadowRight.xyz),dot(d,f.shadowUp.xyz))*scale+vec2(f.shadowUp.w*0.5-0.5);
  ivec2 center=ivec2(floor(sc+0.5));

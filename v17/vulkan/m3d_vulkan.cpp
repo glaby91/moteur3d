@@ -66,7 +66,7 @@ void vkcheck(VkResult code,const char* name) {
 }
 struct alignas(16) Uniforms {
     float eye[4]{},forward[4]{},right[4]{},up[4]{},sunDir[4]{},sky[4]{};
-    float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{};
+    float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{},shadowDirection[4]{};
     float material[kMaxMaterials][4]{},emission[kMaxMaterials][4]{};
     float lightPos[kLights][4]{},lightRgb[kLights][4]{},misc[4]{};
     float textureDetail[kMaxMaterials][4]{}; // x = protected layer, -1 for auto
@@ -236,6 +236,7 @@ class VulkanRaster final {
                 s.obj.size(),s.mat.size()};
     }
     const float* shadowData_=nullptr;
+    uint64_t shadowImmutableSerial_=0;
     uint32_t shadowSize_=0;
     std::string adapter_;
     bool bgraReadback_=false;
@@ -1659,7 +1660,8 @@ class VulkanRaster final {
         // The supplied immutable ShadowMap already represents a quantized
         // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
         // without invalidating GPU shadow textures or draining the pipeline.
-        if(sh.d.data()==shadowData_&&uint32_t(sh.size)==shadowSize_&&shadow_.image)return;
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&uint32_t(sh.size)==shadowSize_&&shadow_.image)return;
+        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&sh.d.data()==shadowData_&&uint32_t(sh.size)==shadowSize_&&shadow_.image)return;
         const uint32_t size=(sh.size>0&&sh.size<=4096&&sh.d.size()==size_t(sh.size)*sh.size)?
                              uint32_t(sh.size):1;
         if(!shadow_.image||shadow_.width!=size){
@@ -1671,7 +1673,7 @@ class VulkanRaster final {
         const float fallbackShadowDepth=1e9f;
         uploadImage(shadow_,size==1?static_cast<const void*>(&fallbackShadowDepth):
                     static_cast<const void*>(sh.d.data()),size_t(size)*size*sizeof(float));
-        shadowData_=sh.d.data();shadowSize_=uint32_t(sh.size);
+        shadowData_=sh.d.data();shadowSize_=uint32_t(sh.size);shadowImmutableSerial_=sh.immutableSerial;
         updateDescriptors();
     }
     // No geometry generation, allocation or texture upload when a mutable
@@ -1910,6 +1912,8 @@ class VulkanRaster final {
         f.shadowRight[3]=shadows.dist;
         f.shadowUp[0]=shadows.up.x;f.shadowUp[1]=shadows.up.y;f.shadowUp[2]=shadows.up.z;
         f.shadowUp[3]=shadow_.width;
+        const V projection=norm(cross(shadows.up,shadows.right));
+        f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;
         const bool zMaterialOn=zmaterial::enabled();
         for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
             const Material& m=scene.mat[i];
@@ -2059,8 +2063,9 @@ public:
                 allocateSecondFrame();
                 const auto incoming=sceneKey(scene);
                 const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
-                const bool shadowModified=shadowData_!=shadows.d.data() ||
-                    shadowSize_!=uint32_t(shadows.size);
+                const bool shadowModified=shadowSize_!=uint32_t(shadows.size) ||
+                    (shadows.immutableSerial!=0?shadowImmutableSerial_!=shadows.immutableSerial:
+                     (shadowImmutableSerial_!=0||shadowData_!=shadows.d.data()));
                 const bool resourceMutation=sceneModified||shadowModified||
                     (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
                                             swapExtent_.height!=uint32_t(h)));
