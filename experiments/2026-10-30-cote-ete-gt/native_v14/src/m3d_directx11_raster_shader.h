@@ -38,7 +38,7 @@ cbuffer Frame : register(b0) {
     float4 zEye[2],zForward[2],zRight[2],zUp[2];
     uint4 lt2Bounds;
     uint4 lt2IndexBounds;
-    float4 zShadowDirection;
+    float4 zShadowDirection,zShadowDualRight,zShadowDualUp;
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
@@ -579,7 +579,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     float receiverBias = 0.095;
     // Preserve the legacy bias at grazing/degenerate triangles.
     if (abs(receiverDot) > 0.05 * length(receiverN)) {
-        receiverSlope = float2(dot(receiverN, shadowRight), dot(receiverN, shadowUp))
+        receiverSlope = float2(dot(receiverN, zShadowDualRight.xyz), dot(receiverN, zShadowDualUp.xyz))
                       / (receiverDot * shadowScale);
         receiverBias = 0.005 + 0.000002 * abs(shadowDistance);
     }

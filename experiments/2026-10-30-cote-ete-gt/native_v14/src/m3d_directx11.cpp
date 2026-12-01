@@ -198,7 +198,7 @@ struct FrameConstants {
     float zEye[2][4],zForward[2][4],zRight[2][4],zUp[2][4];
     uint32_t lt2Bounds[4]; // triangle, candidate, sample, packed vertex counts
     uint32_t lt2IndexBounds[4]; // index count, reserved
-    float zShadowDirection[4];
+    float zShadowDirection[4],zShadowDualRight[4],zShadowDualUp[4];
 };
 static_assert(sizeof(FrameConstants)%16==0 && sizeof(FrameConstants)<=65536,"DX11 frame constant buffer limits");
 
@@ -472,6 +472,9 @@ public:
         cb.shadowUp[0]=shadows.up.x;cb.shadowUp[1]=shadows.up.y;cb.shadowUp[2]=shadows.up.z;cb.shadowSize=float(shadows.size);
         const V projection=norm(cross(shadows.up,shadows.right));
         cb.zShadowDirection[0]=projection.x;cb.zShadowDirection[1]=projection.y;cb.zShadowDirection[2]=projection.z;cb.zShadowDirection[3]=0.f;
+        const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
+        cb.zShadowDualRight[0]=dr.x;cb.zShadowDualRight[1]=dr.y;cb.zShadowDualRight[2]=dr.z;
+        cb.zShadowDualUp[0]=du.x;cb.zShadowDualUp[1]=du.y;cb.zShadowDualUp[2]=du.z;
         if(hybrid){
             const HourlyIrradiance ir=irradianceAt(solarHour);
             cb.indirectSky[0]=ir.sky.x;cb.indirectSky[1]=ir.sky.y;cb.indirectSky[2]=ir.sky.z;
