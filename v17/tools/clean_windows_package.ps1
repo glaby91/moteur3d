@@ -24,13 +24,14 @@ $advanced = @(
     @('K','Benchmark Z Scene','LANCER_ZSCENE_BENCHMARK.bat'),
     @('L','Benchmark general (arguments)','LANCER_BENCHMARK.bat'),
     @('M','Profil Escargot (scene.json requis)','PROFILER_ESCARGOT_008.bat'),
-    @('N','Diagnostic Z Reflect (scene.json requis)','LANCER_ZREFLECT_DIAGNOSTIC.bat')
+    @('N','Diagnostic Z Reflect (scene.json requis)','LANCER_ZREFLECT_DIAGNOSTIC.bat'),
+    @('O','Benchmark en ligne (catalogue master)','LANCER_BENCHMARK_AUTO.bat')
 )
 $items = @($main + $advanced)
 $menuPath = Join-Path $root 'CSE_WARP.bat'
 $dest = Join-Path $root 'tools\launchers'
 $known = @($items | ForEach-Object { $_[2] })
-if ($known.Count -ne 19 -or @($known | Sort-Object -Unique).Count -ne 19) { throw 'Invalid launcher inventory.' }
+if ($known.Count -ne 20 -or @($known | Sort-Object -Unique).Count -ne 20) { throw 'Invalid launcher inventory.' }
 if (Test-Path -LiteralPath $menuPath) {
     if ((Test-Path -LiteralPath $dest -PathType Container) -and @($known | Where-Object { !(Test-Path -LiteralPath (Join-Path $dest $_) -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $root $_)) }).Count -eq 0) { Write-Host 'Package deja organise.'; return }
     throw 'CSE_WARP.bat existe deja : aucun fichier modifie.'
@@ -50,13 +51,13 @@ foreach ($name in $known) {
 $lines = [Collections.Generic.List[string]]::new()
 foreach ($line in @('@echo off','setlocal','cd /d "%~dp0"','title CSE WARP - Lanceur unique',':menu','cls','echo CSE WARP','echo.')) { $lines.Add($line) }
 foreach ($item in $main) { $lines.Add(('echo {0}. {1}' -f $item[0],$item[1])) }
-$lines.Add('echo 6. Options avancees'); $lines.Add('echo 7. Benchmark complet Intel'); $lines.Add('echo 8. Benchmark complet NVIDIA'); $lines.Add('echo 9. Detection GPU Analyzer'); $lines.Add('echo 0. Quitter'); $lines.Add('choice /c 1234567890 /n /m "Choix : "')
+$lines.Add('echo 6. Options avancees'); $lines.Add('echo 7. Benchmark complet Intel'); $lines.Add('echo 8. Benchmark complet NVIDIA'); $lines.Add('echo 9. GPU Analyzer (autonome)'); $lines.Add('echo 0. Quitter'); $lines.Add('choice /c 1234567890 /n /m "Choix : "')
 $lines.Add('if errorlevel 255 goto end'); $lines.Add('if errorlevel 10 goto end'); $lines.Add('if errorlevel 9 goto gpu_detect'); $lines.Add('if errorlevel 8 goto bench_nvidia'); $lines.Add('if errorlevel 7 goto bench_intel'); $lines.Add('if errorlevel 6 goto advanced')
 for ($i=4; $i -ge 0; $i--) { $lines.Add(('if errorlevel {0} goto run_{1}' -f ($i+1),$main[$i][0])) }; $lines.Add('goto end')
 $lines.Add(':advanced'); $lines.Add('cls'); $lines.Add('echo OPTIONS AVANCEES'); $lines.Add('echo.')
 foreach ($item in $advanced) { $lines.Add(('echo {0}. {1}' -f $item[0],$item[1])) }
-$lines.Add('echo X. Retour'); $lines.Add('choice /c ABCDEFGHIJKLMNX /n /m "Choix : "'); $lines.Add('if errorlevel 255 goto end'); $lines.Add('if errorlevel 15 goto menu')
-for ($i=13; $i -ge 0; $i--) { $lines.Add(('if errorlevel {0} goto run_{1}' -f ($i+1),$advanced[$i][0])) }; $lines.Add('goto end')
+$lines.Add('echo X. Retour'); $lines.Add('choice /c ABCDEFGHIJKLMNOX /n /m "Choix : "'); $lines.Add('if errorlevel 255 goto end'); $lines.Add('if errorlevel 16 goto menu')
+for ($i=14; $i -ge 0; $i--) { $lines.Add(('if errorlevel {0} goto run_{1}' -f ($i+1),$advanced[$i][0])) }; $lines.Add('goto end')
 foreach ($item in $items) {
     $lines.Add((':run_{0}' -f $item[0])); $lines.Add(('call "%~dp0tools\launchers\{0}" %*' -f $item[2])); $lines.Add('goto menu')
 }
@@ -65,7 +66,11 @@ foreach ($vendor in @('Intel','Nvidia')) {
     $lines.Add(('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0crossgpu_benchmark.ps1" -Vendor {0}' -f $vendor))
     $lines.Add('pause');$lines.Add('goto menu')
 }
-$lines.Add(':gpu_detect');$lines.Add('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\gpu-analyzer\Z_GPU_ANALYZER.ps1" -Action Detect -NoUpload');$lines.Add('pause');$lines.Add('goto menu')
+$lines.Add(':gpu_detect');$lines.Add('cls');$lines.Add('echo GPU ANALYZER 005');$lines.Add('echo 1. Detecter');$lines.Add('echo 2. Calibration Intel');$lines.Add('echo 3. Calibration NVIDIA');$lines.Add('echo 4. Capture Intel 36 s');$lines.Add('echo 5. Capture NVIDIA 36 s');$lines.Add('echo 0. Retour');$lines.Add('choice /c 123450 /n /m "Choix : "');$lines.Add('if errorlevel 255 goto menu');$lines.Add('if errorlevel 6 goto menu')
+$gpuCommands=@('Detect -NoUpload','Calibrate -Vendor Intel','Calibrate -Vendor Nvidia','Start -Vendor Intel -Seconds 36 -PeriodMs 20 -WindowMs 2500','Start -Vendor Nvidia -Seconds 36 -PeriodMs 20 -WindowMs 2500')
+for($i=4;$i -ge 0;$i--){$lines.Add(('if errorlevel {0} goto zgpu_{0}' -f ($i+1)))}
+$lines.Add('goto menu')
+for($i=0;$i -lt 5;$i++){$lines.Add((':zgpu_{0}' -f ($i+1)));$lines.Add(('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\gpu-analyzer\Z_GPU_ANALYZER.ps1" -Action {0}' -f $gpuCommands[$i]));$lines.Add('pause');$lines.Add('goto menu')}
 $lines.Add(':end'); $lines.Add('exit /b 0')
 $menu = ($lines -join $nl)+$nl
 $stage = Join-Path $root ('tools\launchers-stage-'+[guid]::NewGuid().ToString('N'))
@@ -82,5 +87,5 @@ foreach ($name in $known) {
 }
 foreach ($name in $known) { Remove-Item -LiteralPath (Join-Path $root $name) }
 $unknown = @(Get-ChildItem -LiteralPath $root -File -Filter '*.bat' | Where-Object Name -ne 'CSE_WARP.bat')
-Write-Host 'CSE_WARP.bat : 19 anciens lanceurs regroupes.'
+Write-Host 'CSE_WARP.bat : 20 anciens lanceurs regroupes.'
 if ($unknown.Count) { Write-Warning ('Batchs personnels conserves : '+($unknown.Name -join ', ')) }

@@ -148,6 +148,8 @@ int main(int argc,char** argv){
     option("M3D_V17_ZREFLECT","0");option("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF","1");
     option("CSE_WARP_ESCARGOT_PROFILE","0");option("CSE_WARP_DX_BENCH_PRESENT_INTERVAL","0");
     option("M3D_V17_STATIC_GEOMETRY_PREP","1");
+    m3d::setLumaTrace2Enabled(false); // Preserve historical LT1 baseline.
+    option("M3D_V17_LUMATRACE2_V15","0");
     option("CSE_WARP_VK_MSAA","1");option("CSE_WARP_VK_BENCH_PRESENT_MODE","IMMEDIATE");
     auto loaded=m3d::v16::loadScene(args[1]);if(!loaded)return 6;
     auto built=m3d::v16::buildRuntime(loaded.scene,tex);if(!built)return 7;
