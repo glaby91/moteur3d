@@ -578,9 +578,9 @@ public:
             cb.materialTextureDetail[m][1]=zm.metal;
             cb.materialTextureDetail[m][2]=zm.diffuse;
             cb.materialTextureDetail[m][3]=zm.roughScale;
-            cb.materialSpecular[m][0]=spec;cb.materialSpecular[m][1]=power;cb.materialSpecular[m][2]=scene.mat[m].roughnessMip.empty()?0.f:1.f;cb.materialSpecular[m][3]=metal;
+            cb.materialSpecular[m][0]=spec;cb.materialSpecular[m][1]=power;cb.materialSpecular[m][2]=float(roughnessLayers_[m]);cb.materialSpecular[m][3]=metal;
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
-            cb.materialOpacity[m][1]=scene.mat[m].normalMip.empty()?0.f:1.f;
+            cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
             cb.materialDiffuse[m][0]=diffuseBase;cb.materialDiffuse[m][1]=diffuseDay;cb.materialDiffuse[m][2]=diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=emissionR;cb.materialEmission[m][1]=emissionG;cb.materialEmission[m][2]=emissionB;cb.materialEmission[m][3]=emissionStrength;
@@ -2122,7 +2122,8 @@ private:
             else if(!material.mip.empty())
                 texSize=std::max(texSize,material.mip.front().size);
         }
-        const UINT matCount=UINT(std::max<size_t>(1,scene.mat.size()));
+        if(scene.mat.empty()||scene.mat.size()>256u){error=L"ZMemory: invalid raster material count";return false;}
+        const UINT matCount=UINT(scene.mat.size());
         if(matCount>64u){
             // 512 MiB maximum for the *combined* albedo (4 B), normal (4 B)
             // and roughness (1 B) arrays including mipmaps; mirrored staging
@@ -2139,15 +2140,36 @@ private:
                 texSize>>=1;
         }
         UINT mipLevels=1;for(UINT size=texSize;size>1;size>>=1)++mipLevels;
+        // Compact the normal/roughness arrays without changing any texel,
+        // mip dimension, albedo layer or existing scene resolution budget.
+        // Signed roughness layer+1 retains the original authored-map flag.
+        normalLayers_.fill(0);roughnessLayers_.fill(-1);
+        const bool defaultRough=std::any_of(scene.mat.begin(),scene.mat.end(),[](const auto& m){return m.roughnessMip.empty();});
+        UINT normalCount=0,roughCount=defaultRough?1u:0u;
+        for(UINT m=0;m<matCount;++m){
+            if(!scene.mat[m].normalMip.empty())normalLayers_[m]=int32_t(++normalCount);
+            if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=int32_t(++roughCount);
+        }
+        const bool defaultNormal=normalCount==0u;normalCount=std::max(1u,normalCount);
         std::vector<std::vector<uint32_t>> mipRgba(size_t(matCount)*mipLevels);
-        std::vector<std::vector<uint32_t>> mipNormal(size_t(matCount)*mipLevels);
-        std::vector<std::vector<uint8_t>> mipRoughness(size_t(matCount)*mipLevels);
-        std::vector<D3D11_SUBRESOURCE_DATA> sub(size_t(matCount)*mipLevels),normalSub(size_t(matCount)*mipLevels),roughSub(size_t(matCount)*mipLevels);
+        std::vector<std::vector<uint32_t>> mipNormal(size_t(normalCount)*mipLevels);
+        std::vector<std::vector<uint8_t>> mipRoughness(size_t(roughCount)*mipLevels);
+        std::vector<D3D11_SUBRESOURCE_DATA> sub(size_t(matCount)*mipLevels),normalSub(size_t(normalCount)*mipLevels),roughSub(size_t(roughCount)*mipLevels);
+        for(UINT level=0;level<mipLevels;++level){
+            const UINT size=std::max(1u,texSize>>level);
+            if(defaultNormal){auto& v=mipNormal[level];v.assign(size_t(size)*size,0xffff8080u);normalSub[level]={v.data(),size*4,size*size*4};}
+            if(defaultRough){auto& v=mipRoughness[level];v.assign(size_t(size)*size,184);roughSub[level]={v.data(),size,size*size};}
+        }
         for(UINT m=0;m<matCount;m++)for(UINT level=0;level<mipLevels;level++){
             const UINT targetSize=std::max(1u,texSize>>level);const size_t subIndex=size_t(m)*mipLevels+level;
             auto& color=mipRgba[subIndex];color.resize(size_t(targetSize)*targetSize);
-            auto& normal=mipNormal[subIndex];normal.resize(size_t(targetSize)*targetSize,0xffff8080u);
-            auto& rough=mipRoughness[subIndex];rough.resize(size_t(targetSize)*targetSize,184);
+            const int32_t nl=normalLayers_[m],rl=roughnessLayers_[m];
+            const size_t normalIndex=nl>0?size_t(nl-1)*mipLevels+level:0u;
+            const size_t roughIndex=rl>0?size_t(rl-1)*mipLevels+level:0u;
+            auto* normal=nl>0?&mipNormal[normalIndex]:nullptr;
+            auto* rough=rl>0?&mipRoughness[roughIndex]:nullptr;
+            if(normal)normal->resize(size_t(targetSize)*targetSize,0xffff8080u);
+            if(rough)rough->resize(size_t(targetSize)*targetSize,184);
             const Material& material=scene.mat[m];
             if(!material.colorMip.empty()){
                 const ColorLevel& l=material.colorMip[std::min<size_t>(level,material.colorMip.size()-1)];
@@ -2169,19 +2191,19 @@ private:
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint16_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=((c>>11)&31)*255/31,g=((c>>5)&63)*255/63,b=(c&31)*255/31;
-                    normal[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
+                    (*normal)[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
                 }
             }
             if(!material.roughnessMip.empty()){
                 const Level& l=material.roughnessMip[std::min<size_t>(level,material.roughnessMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
-                    rough[size_t(y)*targetSize+x]=uint8_t(((l.p[size_t(sy)*l.size+sx]>>11)&31)*255/31);
+                    (*rough)[size_t(y)*targetSize+x]=uint8_t(((l.p[size_t(sy)*l.size+sx]>>11)&31)*255/31);
                 }
             }
             sub[subIndex].pSysMem=color.data();sub[subIndex].SysMemPitch=targetSize*4;sub[subIndex].SysMemSlicePitch=targetSize*targetSize*4;
-            normalSub[subIndex].pSysMem=normal.data();normalSub[subIndex].SysMemPitch=targetSize*4;normalSub[subIndex].SysMemSlicePitch=targetSize*targetSize*4;
-            roughSub[subIndex].pSysMem=rough.data();roughSub[subIndex].SysMemPitch=targetSize;roughSub[subIndex].SysMemSlicePitch=targetSize*targetSize;
+            if(normal)normalSub[normalIndex]={normal->data(),targetSize*4,targetSize*targetSize*4};
+            if(rough)roughSub[roughIndex]={rough->data(),targetSize,targetSize*targetSize};
         }
         D3D11_TEXTURE2D_DESC td{};td.Width=texSize;td.Height=texSize;td.MipLevels=mipLevels;td.ArraySize=matCount;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;ComPtr<ID3D11Texture2D> texture;
         if(FAILED(device_->CreateTexture2D(&td,sub.data(),&texture))){error=L"Chargement des textures dans DirectX 11 impossible.";return false;}
@@ -2191,9 +2213,11 @@ private:
         // SRV format must match the typed normal-map resource. Keeping the
         // previous albedo SRGB view description causes E_INVALIDARG on D3D11.
         sv.Format=td.Format;
+        td.ArraySize=normalCount;sv.Texture2DArray.ArraySize=normalCount;
         ComPtr<ID3D11Texture2D> normalTexture;
         if(FAILED(device_->CreateTexture2D(&td,normalSub.data(),&normalTexture))){error=L"Chargement des normales dans DirectX 11 impossible.";return false;}
         if(FAILED(device_->CreateShaderResourceView(normalTexture.Get(),&sv,&normal_))){error=L"Création de la table de normales DirectX 11 impossible.";return false;}
+        td.ArraySize=roughCount;sv.Texture2DArray.ArraySize=roughCount;
         td.Format=DXGI_FORMAT_R8_UNORM;ComPtr<ID3D11Texture2D> roughTexture;
         if(FAILED(device_->CreateTexture2D(&td,roughSub.data(),&roughTexture))){error=L"Chargement des rugosités dans DirectX 11 impossible.";return false;}
         sv.Format=td.Format;
@@ -2508,6 +2532,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> escPacketSrv_;
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
+    std::array<int32_t,256> normalLayers_{},roughnessLayers_{};
     zmemory::LightGridGpu zMemoryGrid_;
     escargot_gpu::SharedRayGeometry rayGeometry_;
     escargot_gpu::TraceBatch escTrace_;

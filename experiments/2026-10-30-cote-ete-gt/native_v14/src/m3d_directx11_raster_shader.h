@@ -528,7 +528,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     if (materialOpacity[i.mat].y > 0.5) {
         float2 duvdx=artworkDdx,duvdy=artworkDdy;
         float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
-        float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,i.mat),duvdx,duvdy).xyz*2.0-1.0);
+        float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
         float uvScale2=dot(duvdx,duvdx)*dot(duvdy,duvdy);
         if (uvScale2>1e-30 && determinant*determinant>1e-10*uvScale2) {
             float handed=determinant<0.0?-1.0:1.0;
@@ -620,7 +620,7 @@ inline constexpr char kShaderPart2[] = R"(
     color += float3(4.0, 5.0, 7.0) / 255.0 * (1.0 - diffuseTerms.w);
     float3 viewDir = normalize(eye - i.world);
     float3 reflectedLight = reflect(-normalize(lightDir), normal);
-    float roughness = roughnessMap.SampleGrad(wrapSampler,float3(i.uv,i.mat),artworkDdx,artworkDdy);
+    float roughness = roughnessMap.SampleGrad(wrapSampler,float3(i.uv,abs(materialSpecular[i.mat].z)-1.0),artworkDdx,artworkDdy);
     if(zmMetal>0.0) roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
     float specularPower = materialSpecular[i.mat].y;
     if (materialSpecular[i.mat].z > 0.5) {

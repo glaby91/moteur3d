@@ -105,6 +105,12 @@ add_test(NAME v17_dx11_r001_five_checks COMMAND v17_dx11_r001_smoke)
 add_executable(v17_lt15_plan_smoke tests/lt15_plan_smoke.cpp)
 target_include_directories(v17_lt15_plan_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 add_test(NAME v17_lt15_plan_checks COMMAND v17_lt15_plan_smoke)
+add_executable(v17_zmemory_light_grid_smoke tests/zmemory_light_grid_smoke.cpp)
+target_include_directories(v17_zmemory_light_grid_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src")
+add_test(NAME v17_zmemory_light_grid_checks COMMAND v17_zmemory_light_grid_smoke)
+add_executable(v17_zmemory_ray_pack_smoke tests/zmemory_ray_pack_smoke.cpp)
+target_include_directories(v17_zmemory_ray_pack_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src")
+add_test(NAME v17_zmemory_ray_pack_checks COMMAND v17_zmemory_ray_pack_smoke)
 
 # No GPU or Windows runtime required to verify exact 2x2 sample budget.
 add_executable(v17_primary_quarter_smoke "tests/primary_quarter_smoke.cpp")
