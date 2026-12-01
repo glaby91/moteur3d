@@ -72,12 +72,23 @@ inline void writeGpuInventory(const std::filesystem::path& out,const std::vector
   std::cout<<"GPU "<<g.index<<": "<<vendorName(g.vendor())<<" "<<utf8(g.name)<<" ["<<providerName(g.vendor())<<"]\n";
  }
 }
-inline const GpuAdapter& chooseGpu(const std::vector<GpuAdapter>& gpus,uint32_t index){
+inline const GpuAdapter& chooseGpu(const std::vector<GpuAdapter>& gpus,uint32_t index,Vendor requested=Vendor::Other){
  if(gpus.empty())throw std::runtime_error("No hardware GPU detected");
- // Default DXGI adapter; do not silently select Intel on a hybrid NVIDIA/AMD PC.
- if(index==UINT32_MAX)return gpus.front();
- for(const auto&g:gpus)if(g.index==index)return g;
- throw std::runtime_error("Requested DXGI adapter does not exist");
+ if(index!=UINT32_MAX){
+  for(const auto&g:gpus)if(g.index==index){
+   if(requested!=Vendor::Other&&g.vendor()!=requested)throw std::runtime_error("Requested GPU index does not match vendor");
+   return g;
+  }
+  throw std::runtime_error("Requested DXGI adapter does not exist");
+ }
+ if(requested==Vendor::Other)return gpus.front();
+ const GpuAdapter* match=nullptr;
+ for(const auto&g:gpus)if(g.vendor()==requested){
+  if(match)throw std::runtime_error("Several GPUs from requested vendor; select explicit DXGI index with -Gpu");
+  match=&g;
+ }
+ if(!match)throw std::runtime_error("Requested GPU vendor was not detected");
+ return *match;
 }
 }
 #endif

@@ -1,4 +1,4 @@
-# Z GPU Analyzer 004 — calibration automatique Windows x64
+# Z GPU Analyzer 005 — calibration automatique Windows x64
 
 Double-cliquer **Z_GPU_ANALYZER.bat** : detection DXGI puis calibration automatique des compteurs sur le GPU selectionne. Fermer WARP et les autres applications GPU avant cette calibration. Intel: 13 phases de 2,5 s mesure + 180 ms warmup; NVIDIA: 8 phases de 3 s + 1 s warmup, budget interne de 47 s depuis entree du collecteur. Le temps de fermeture, initialisation du pilote, compression et transmission GitHub n'est pas garanti par ce budget; un pilote bloque peut exceder la cible <60 s. Aucun changement dans le moteur ni dans les shaders de WARP.
 
@@ -7,6 +7,10 @@ Double-cliquer **Z_GPU_ANALYZER.bat** : detection DXGI puis calibration automati
 ## Detection et extensions
 
 DXGI enumere les cartes physiques, constructeur PCI, modele, memoire dediee/partagee et provider. Intel 0x8086 => MDAPI, NVIDIA 0x10de => NVML, AMD 0x1002/0x1022 => provider futur. AMD et les autres cartes sont detectees sans pretendre lire leurs compteurs. Par defaut premier GPU physique DXGI; selection explicite en PowerShell `-Gpu N`. Pour Intel, le collecteur MDAPI et le device DX11 de calibration doivent correspondre au meme adaptateur (LUID + PCI); legacy MDAPI seulement si le PCI est identifie sans ambiguite. Pas d'utilisation silencieuse du mauvais GPU. Pas d'installation de pilote.
+
+## NVIDIA GeForce 930MX / Maxwell et portables hybrides
+
+La calibration DX11 utilise Shader Model 5.0, sans CUDA, ray tracing ni Tensor Cores. Le pilote compatible R470 ou plus recent expose l'API PCI NVML v3; les mesures facultatives peuvent etre indisponibles sur les GeForce mobiles. La 930MX est une cible, non validee sur materiel. Double-cliquer Z_GPU_ANALYZER_NVIDIA.bat pour selectionner l'unique GPU NVIDIA meme si Intel est le GPU DXGI par defaut. `Z_GPU_ANALYZER_NVIDIA.bat capture` : collecte pendant WARP. Pour plusieurs NVIDIA, indiquer `-Gpu N` lors de la calibration; aucune selection ambigue ni bascule silencieuse vers Intel. La collecte de l'activite globale est necessaire pour declarer le benchmark complet. Les mesures de puissance ou ventilateur indisponibles restent absentes. Le pilote NVIDIA doit etre installe et la carte active.
 
 ## NVIDIA NVML
 

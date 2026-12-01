@@ -1,5 +1,5 @@
-name: Z GPU Analyzer 004 - automatic GPU calibration
-run-name: Z GPU Analyzer 004 - NVIDIA NVML fixture - ${{ github.ref_name }} (${{ github.run_number }})
+name: Z GPU Analyzer 005 - automatic GPU calibration
+run-name: Z GPU Analyzer 005 - Maxwell hybrid selection - ${{ github.ref_name }} (${{ github.run_number }})
 on:
   push:
     branches: ['experiment/z-gpu-analyzer']
@@ -65,11 +65,11 @@ jobs:
           $dest='dist/z_gpu_analyzer'
           New-Item -ItemType Directory -Force $dest | Out-Null
           Copy-Item "build-zgpu/Release/ZGpuAnalyzer.exe" $dest
-          foreach ($name in @('Z_GPU_ANALYZER.bat','Z_GPU_ANALYZER.ps1','README.md','AUDIT_001.md')) { Copy-Item "tools/z_gpu_analyzer/$name" $dest }
+          foreach ($name in @('Z_GPU_ANALYZER.bat','Z_GPU_ANALYZER_NVIDIA.bat','Z_GPU_ANALYZER.ps1','README.md','AUDIT_001.md')) { Copy-Item "tools/z_gpu_analyzer/$name" $dest }
           Copy-Item "tools/z_gpu_analyzer/vendor/LICENSE.md" "$dest/INTEL_LICENSE.md"
-          @{version="004";sourceCommit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;hardwareValidated=$false} | ConvertTo-Json | Set-Content "$dest/BUILD_INFO.json" -Encoding UTF8
+          @{version="005";sourceCommit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;hardwareValidated=$false} | ConvertTo-Json | Set-Content "$dest/BUILD_INFO.json" -Encoding UTF8
       - uses: actions/upload-artifact@v6
         with:
-          name: Z-GPU-Analyzer-004-Windows-x64
+          name: Z-GPU-Analyzer-005-Windows-x64
           path: dist/
           if-no-files-found: error

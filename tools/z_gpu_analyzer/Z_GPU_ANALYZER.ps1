@@ -10,6 +10,7 @@ param(
  [ValidateRange(0,2147483647)][int]$TargetPid=0,
  [ValidateRange(-1,63)][int]$Adapter=-1,
  [ValidateRange(-1,63)][int]$Gpu=-1,
+ [ValidateSet('Auto','Intel','Nvidia')][string]$Vendor='Auto',
  [switch]$AllowGlobalFallback,[switch]$NoUpload
 )
 $ErrorActionPreference='Stop'
@@ -185,6 +186,7 @@ try{
   if($FilterPid){$argsList+=@('--pid',[string]$FilterPid)}
   if($Adapter -ge 0){$argsList+=@('--adapter',[string]$Adapter)}
   if($Gpu -ge 0){$argsList+=@('--gpu',[string]$Gpu)}
+  if($Vendor -ne 'Auto'){$argsList+=@('--vendor',$Vendor.ToLowerInvariant())}
   if($MetricSet){$argsList+=@('--set',$MetricSet)}
   if($Action -eq 'List'){$argsList+='--list'}
   if($Action -eq 'Detect'){$argsList+='--detect'}

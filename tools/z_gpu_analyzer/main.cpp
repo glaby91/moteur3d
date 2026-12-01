@@ -38,7 +38,7 @@ uint32_t number(const wchar_t* x,uint32_t lo,uint32_t hi){
  wchar_t* e=nullptr;errno=0;auto n=std::wcstoul(x,&e,10);
  if(errno||!e||e==x||*e||n<lo||n>hi)throw std::runtime_error("invalid numeric option");return uint32_t(n);
 }
-struct Opt{fs::path out,stop;uint32_t parent=0,pid=0,period=100,window=2000,seconds=1800,adapter=UINT32_MAX,sets=12,gpu=UINT32_MAX;bool list=false,detect=false,calibration=false,shaderCheck=false,workloadSmoke=false;std::string focus;};
+struct Opt{fs::path out,stop;uint32_t parent=0,pid=0,period=100,window=2000,seconds=1800,adapter=UINT32_MAX,sets=12,gpu=UINT32_MAX;bool list=false,detect=false,calibration=false,shaderCheck=false,workloadSmoke=false;std::string focus;zgpu::Vendor requestedVendor=zgpu::Vendor::Other;};
 Opt parse(int argc,wchar_t**argv){Opt o;for(int i=1;i<argc;++i){std::wstring a=argv[i];
  if(a==L"--list"){o.list=true;continue;}
  if(a==L"--detect"){o.detect=true;continue;}
@@ -52,6 +52,7 @@ Opt parse(int argc,wchar_t**argv){Opt o;for(int i=1;i<argc;++i){std::wstring a=a
  else if(a==L"--seconds")o.seconds=number(v,1,14400);else if(a==L"--adapter")o.adapter=number(v,0,63);
  else if(a==L"--sets")o.sets=number(v,1,zgpu::maxSets);
  else if(a==L"--gpu")o.gpu=number(v,0,63);
+ else if(a==L"--vendor"){const std::wstring name=v;if(name==L"nvidia")o.requestedVendor=zgpu::Vendor::Nvidia;else if(name==L"intel")o.requestedVendor=zgpu::Vendor::Intel;else throw std::runtime_error("invalid vendor selection");}
  else if(a==L"--set"){std::wstring w=v;if(w.empty()||w.size()>128||std::any_of(w.begin(),w.end(),[](wchar_t c){return c<32||c>126;}))throw std::runtime_error("invalid metric set name");for(wchar_t c:w)o.focus.push_back(static_cast<char>(c));}
  else throw std::runtime_error("unknown option");
  }if(o.shaderCheck||o.workloadSmoke)return o;
@@ -341,7 +342,7 @@ int run(const Opt& o){
  events<<"host_ms,window_id,event,code,detail\n";samples<<std::setprecision(9);windows<<std::setprecision(12);
  auto gpus=zgpu::detectGpus();zgpu::writeGpuInventory(o.out,gpus);
  if(o.detect)return gpus.empty()?3:0;
- const auto& gpu=zgpu::chooseGpu(gpus,o.gpu);
+ const auto& gpu=zgpu::chooseGpu(gpus,o.gpu,o.requestedVendor);
  meta<<"dxgi_index,"<<gpu.index<<"\nvendor,"<<zgpu::vendorName(gpu.vendor())<<"\nprovider,"<<zgpu::providerName(gpu.vendor())<<"\nmodel,"<<zgpu::csv(zgpu::utf8(gpu.name))<<"\n";
  meta.flush();
  if(!zgpu::providerAvailable(gpu.vendor())){meta<<"end_reason,provider_not_implemented\n";std::cerr<<"GPU detected; hardware counter provider not implemented for "<<zgpu::vendorName(gpu.vendor())<<"\n";return 6;}

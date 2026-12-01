@@ -87,9 +87,12 @@ public:
  void open(const GpuAdapter& selected,const std::vector<GpuAdapter>& dxgi,std::ostream& meta,HMODULE fixture=nullptr){
   if(dll)throw std::runtime_error("NVML already open");
   dll=fixture?fixture:loadDriver();if(!dll)throw std::runtime_error("NVIDIA driver NVML library unavailable");
-  auto init=sym<nvabi::Init>("nvmlInit_v2");shutdown=sym<nvabi::Init>("nvmlShutdown");
+  auto init=sym<nvabi::Init>("nvmlInit_v2");if(!init)init=sym<nvabi::Init>("nvmlInit");shutdown=sym<nvabi::Init>("nvmlShutdown");
   auto count=sym<nvabi::Count>("nvmlDeviceGetCount_v2");auto get=sym<nvabi::GetDevice>("nvmlDeviceGetHandleByIndex_v2");auto pci=sym<nvabi::GetPci>("nvmlDeviceGetPciInfo_v3");
-  if(!init||!shutdown||!count||!get||!pci)throw std::runtime_error("Required NVML entry points unavailable");
+  // Legacy init/count/index are safe equivalents here; still verify PCI identity.
+  if(!count)count=sym<nvabi::Count>("nvmlDeviceGetCount");
+  if(!get)get=sym<nvabi::GetDevice>("nvmlDeviceGetHandleByIndex");
+  if(!init||!shutdown||!count||!get||!pci)throw std::runtime_error("Required NVML entry points unavailable; use a compatible NVIDIA driver (R470 or newer recommended)");
   if(init()!=0)throw std::runtime_error("NVML initialization failed");initialized=true;
   NvPciIdentity target{(selected.deviceId<<16)|selected.vendorId,selected.subsystemId};
   std::vector<NvPciIdentity> dxIds;
