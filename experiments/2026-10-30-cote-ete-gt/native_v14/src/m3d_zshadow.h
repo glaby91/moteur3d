@@ -37,7 +37,8 @@ inline Poly clip(const Poly& in,int axis,double edge,double sign){
         const P a=in.p[i],b=in.p[(i+1)%in.n];
         const double da=sign*(coord(a,axis)-edge),db=sign*(coord(b,axis)-edge);
         if(da>=0)out.p[out.n++]=a;
-        if((da>=0)!=(db>=0)){
+        // Strict crossing: a vertex on the clipping plane is emitted once.
+        if((da>0&&db<0)||(da<0&&db>0)){
             const double t=da/(da-db);
             out.p[out.n++]={a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t};
         }

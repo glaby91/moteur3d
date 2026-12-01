@@ -8,3 +8,6 @@ The projection direction is derived from the same cached right/up basis on CPU, 
 
 ## Verification so far
 Static audit of the actual master paths. Internal synthetic test: 1,000 strips at randomized angles, widths .05–1.45 texels, lengths 3–83 texels; 64,000 centerline samples. Original point sampling covered 43,131; cell intersection covered 64,000. Far-depth guard was at or behind the center plane for all 64,000 and all were detectable at one test depth unit behind. These are isolated geometric model results, not native shader results or actual FPS. No native build or GPU benchmark yet. 
+
+## Follow-up numerical recheck
+29,896 assertions passed in JS model/static source re-read: 1,000 randomized projected scene AABBs and basis directions, 1,001 illumination levels, 1,440 cycle minutes (fixed cache key and content revision invalidation), 14 source checks. At fixed ambient and visibility, solar contrast scales linearly with daylight, reaching zero at night. Strict clipping crossing avoids duplicate vertices at exact cell boundaries. No native compiler or GPU performance validation. Build cost may increase from conservative CPU stamping; only the per-frame raster ray and tap budgets are unchanged.
