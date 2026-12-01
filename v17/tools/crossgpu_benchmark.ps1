@@ -74,7 +74,7 @@ $scene=Get-CrossGpuScene -PackageRoot $root
 foreach($p in @($exe,$gpu,$scene)){if(!(Test-Path -LiteralPath $p -PathType Leaf)){throw "Package incomplet: $p"}}
 $sha=(Get-FileHash -LiteralPath $scene -Algorithm SHA256).Hash
 $pin=Get-Content -LiteralPath (Join-Path $root 'zlight-scene-pin.json') -Raw|ConvertFrom-Json
-if($sha -ne $pin.sceneDigest){throw 'Scene V17.637 differente de la reference.'}
+if($sha -ne $pin.sceneDigest){throw 'Scene V17.638 differente de la reference.'}
 $env:PATH="$root;$env:PATH"
 $env:QT_PLUGIN_PATH=$root
 $env:QT_FORCE_STDERR_LOGGING='1'
