@@ -35,6 +35,10 @@ elseif(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
 elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_OSX_ARCHITECTURES)
     list(FILTER M3D_RENDER_SOURCES EXCLUDE REGEX "/src/simd/avx2/")
 endif()
+# The registry also owns runtime shader assets. They must not become native
+# translation units: Visual Studio otherwise invokes FXC with its default main.
+# Runtime shader compilation and the explicit shader copy/install rules remain unchanged.
+list(FILTER M3D_RENDER_SOURCES EXCLUDE REGEX "[.](hlsl|hlsli|glsl|vert|frag|comp|spv|metal)$")
 add_library(moteur3d_v16_core SHARED ${M3D_RENDER_SOURCES})
 if(ANDROID AND ANDROID_ABI STREQUAL "x86_64")
     # Dedicated emulator artifact; ARM64 and desktop never get this definition.
