@@ -3,7 +3,7 @@ function Get-CrossGpuScene {
     param([Parameter(Mandatory=$true)][string]$PackageRoot)
     $ErrorActionPreference='Stop'
     $pin=Get-Content -LiteralPath (Join-Path $PackageRoot 'zlight-scene-pin.json') -Raw|ConvertFrom-Json
-    if($pin.revision -ne 'V17.639' -or $pin.sourceCommit -ne '9b9dc0f8034a7cef1b5fcde74ff4099829ba4cc2' -or $pin.zipDigest -notmatch '^[a-fA-F0-9]{64}$' -or $pin.sceneDigest -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid Z Light scene pin'}
+    if($pin.revision -ne 'V17.639' -or $pin.sourceCommit -ne 'afb3184f1b950d1d8c68dde9d3c6e63975287407' -or $pin.zipDigest -notmatch '^[a-fA-F0-9]{64}$' -or $pin.sceneDigest -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid Z Light scene pin'}
     $zipDigest=$pin.zipDigest
     $sceneDigest=$pin.sceneDigest
     $base=Join-Path $env:LOCALAPPDATA 'CSE WARP\V17\cg'

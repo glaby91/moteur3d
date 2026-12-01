@@ -4,7 +4,7 @@ on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: [master, 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001']
+    branches: [master, 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
     inputs:
@@ -232,9 +232,9 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "atmosphere-scene.zip"
           $root = Join-Path $env:RUNNER_TEMP "atmosphere-scene"
-          $source = "9b9dc0f8034a7cef1b5fcde74ff4099829ba4cc2"
+          $source = "afb3184f1b950d1d8c68dde9d3c6e63975287407"
           $tag = "scene-reflect-V17.639"
-          $deadline = [DateTime]::UtcNow.AddMinutes(2)
+          $deadline = [DateTime]::UtcNow.AddMinutes(28)
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "X-GitHub-Api-Version" = "2022-11-28" }
           $release = $null
           do {
