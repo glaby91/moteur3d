@@ -183,7 +183,7 @@ class VulkanRaster final {
     VkDescriptorSetLayout descriptorLayout_=VK_NULL_HANDLE;
     VkDescriptorSet descriptor_=VK_NULL_HANDLE;
     VkSampler albedoSampler_=VK_NULL_HANDLE,protectedSampler_=VK_NULL_HANDLE,shadowSampler_=VK_NULL_HANDLE;
-    Texture color_,msColor_,depth_,albedo_,surface_,shadow_,detailAlbedo_,detailSurface_;
+    Texture color_,msColor_,depth_,albedo_,surface_,shadow_,shadowEdge_,detailAlbedo_,detailSurface_;
     Texture gi0_,gi1_;
     VkSampler giSampler_=VK_NULL_HANDLE;
     gibake::Table giTable_{};
@@ -843,7 +843,7 @@ class VulkanRaster final {
         return uploadBuffer(src,bytes,VK_BUFFER_USAGE_INDEX_BUFFER_BIT,VK_ACCESS_INDEX_READ_BIT);
     }
     void updateDescriptors(){
-        if(!uniform_.handle||!albedo_.view||!surface_.view||!shadow_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
+        if(!uniform_.handle||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
         VkDescriptorBufferInfo u{uniform_.handle,0,sizeof(Uniforms)};
         VkDescriptorImageInfo a{albedoSampler_,albedo_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo n{albedoSampler_,surface_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -853,8 +853,9 @@ class VulkanRaster final {
         VkDescriptorImageInfo giLow{giSampler_,gi0_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo giHigh{giSampler_,gi1_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo fogDepth{VK_NULL_HANDLE,depth_.view,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-        std::array<VkWriteDescriptorSet,9> writes{};
-        for(uint32_t i=0;i<9;i++){
+        VkDescriptorImageInfo edge{shadowSampler_,shadowEdge_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        std::array<VkWriteDescriptorSet,10> writes{};
+        for(uint32_t i=0;i<10;i++){
             auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet=descriptor_;w.dstBinding=i;w.descriptorCount=1;
             w.descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -862,7 +863,7 @@ class VulkanRaster final {
         writes[0].pBufferInfo=&u;writes[1].pImageInfo=&a;writes[2].pImageInfo=&n;writes[3].pImageInfo=&s;
         writes[4].pImageInfo=&highAlbedo;writes[5].pImageInfo=&highSurface;
         writes[6].pImageInfo=&giLow;writes[7].pImageInfo=&giHigh;
-        writes[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;writes[8].pImageInfo=&fogDepth;
+        writes[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;writes[8].pImageInfo=&fogDepth;writes[9].pImageInfo=&edge;
         vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
         activeDescriptorReady_=true;
     }
@@ -1182,18 +1183,18 @@ class VulkanRaster final {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType=VK_QUERY_TYPE_TIMESTAMP;qi.queryCount=3;
         vkcheck(vkCreateQueryPool(device_,&qi,nullptr,&queries_),"GPU timestamps");
-        VkDescriptorSetLayoutBinding bindings[9]{};
-        for(uint32_t j=0;j<9;j++){
+        VkDescriptorSetLayoutBinding bindings[10]{};
+        for(uint32_t j=0;j<10;j++){
             bindings[j].binding=j;bindings[j].descriptorCount=1;
             bindings[j].descriptorType=j?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             bindings[j].stageFlags=j?VK_SHADER_STAGE_FRAGMENT_BIT:(VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
         }
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         bindings[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
-        li.bindingCount=9;li.pBindings=bindings;
+        li.bindingCount=10;li.pBindings=bindings;
         vkcheck(vkCreateDescriptorSetLayout(device_,&li,nullptr,&descriptorLayout_),"descriptor layout");
         VkDescriptorPoolSize pools[3]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,14},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2}};
+                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2}};
         VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         p.maxSets=2;p.poolSizeCount=3;p.pPoolSizes=pools;
         vkcheck(vkCreateDescriptorPool(device_,&p,nullptr,&descriptorPool_),"descriptor pool");
@@ -1664,8 +1665,8 @@ class VulkanRaster final {
         const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
                          sh.d.size()==size_t(requestedWidth)*sh.size;
         const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
-        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image)return;
-        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&sh.d.data()==shadowData_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image)return;
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image)return;
+        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&!shadowEdgeReady(sh)&&shadowEdge_.width==1&&sh.d.data()==shadowData_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image)return;
         if(!shadow_.image||shadow_.width!=width||shadow_.height!=height){
             free(shadow_);
             shadow_=image(width,height,1,VK_FORMAT_R32_SFLOAT,
@@ -1674,6 +1675,16 @@ class VulkanRaster final {
         const float fallbackShadowDepth=1e9f;
         uploadImage(shadow_,valid?static_cast<const void*>(sh.d.data()):static_cast<const void*>(&fallbackShadowDepth),
                     size_t(width)*height*sizeof(float));
+                const bool refine=valid&&shadowEdgeReady(sh);
+        const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
+        if(!shadowEdge_.image||shadowEdge_.width!=ew||shadowEdge_.height!=eh){
+            free(shadowEdge_);
+            shadowEdge_=image(ew,eh,1,VK_FORMAT_R32G32B32A32_SFLOAT,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+        const std::array<float,4> noEdge{};
+        uploadImage(shadowEdge_,refine?static_cast<const void*>(sh.edgeAtlas.data()):static_cast<const void*>(noEdge.data()),
+                    size_t(ew)*eh*sizeof(std::array<float,4>));
         shadowData_=sh.d.data();shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
         updateDescriptors();
     }
@@ -1916,7 +1927,7 @@ class VulkanRaster final {
         const V projection=norm(cross(shadows.up,shadows.right));
         f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;f.shadowDirection[3]=float(shadow_.width);
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
-        f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;
+        f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;f.shadowDualRight[3]=shadowEdge_.width==shadowEdgeAtlasWidth?1.f:0.f;
         f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;
         const bool zMaterialOn=zmaterial::enabled();
         for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
@@ -2025,7 +2036,7 @@ public:
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
         free(readback_);free(uniform_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
-        free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);
+        free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
         free(gi0_);free(gi1_);
         checkpoint("BUFFERS_TEXTURES_RELEASED");

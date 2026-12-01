@@ -17,11 +17,27 @@ layout(set=0,binding=0,std140) uniform Frame {
 layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=2) uniform sampler2DArray normalRough;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
+layout(set=0,binding=9) uniform sampler2D shadowEdgeAtlas;
 layout(set=0,binding=4) uniform sampler2DArray preservedAlbedo;
 layout(set=0,binding=5) uniform sampler2DArray preservedNormalRough;
 layout(set=0,binding=6) uniform sampler3D giCurrent;
 layout(set=0,binding=7) uniform sampler3D giNext;
 const float pi=3.14159265;
+float zShadow004Cell(ivec2 tap,float receiver,vec2 slope,float bias){
+ uint tw=(uint(f.shadowDirection.w)+3u)/4u,th=(uint(f.shadowUp.w)+3u)/4u;
+ uint tile=uint(tap.y/4)*tw+uint(tap.x/4);
+ uint h=tile>>1u;
+ vec4 meta=texelFetch(shadowEdgeAtlas,ivec2(int(h&511u),int(h>>9u)),0);
+ uint comp=(tile&1u)*2u;
+ uint mask=uint(meta[comp+1u]),bit=1u<<uint((tap.y&3)*4+(tap.x&3));
+ if((mask&bit)!=0u){
+   uint index=((tw*th+1023u)/1024u)*512u+uint(meta[comp])+uint(bitCount(mask&(bit-1u)));
+   vec4 depths=texelFetch(shadowEdgeAtlas,ivec2(int(index&511u),int(index>>9u)),0);
+   vec4 r=receiver+.25*vec4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
+   return dot(step(r,depths+bias),vec4(.25));
+ }
+ return receiver<=texelFetch(shadowMap,tap,0).r+bias?1.0:0.0;
+}
 float visibility(vec3 p, vec3 receiverN) {
  if(f.shadowUp.w<2.0) return 1.0;
  vec3 d=p-f.shadowBase.xyz;
@@ -38,6 +54,16 @@ float visibility(vec3 p, vec3 receiverN) {
  if(abs(receiverDot)>0.05*length(receiverN)){
    slope=vec2(dot(receiverN,f.shadowDualRight.xyz),dot(receiverN,f.shadowDualUp.xyz))/(receiverDot*scale);
    bias=0.005+0.000002*abs(dscene);
+ }
+ if(f.shadowDualRight.w>.5){
+   ivec2 cell=ivec2(floor(sc));vec2 fractCoord=sc-vec2(cell);
+   float value=0.0;
+   for(int j=0;j<2;++j)for(int k=0;k<2;++k){
+     ivec2 tap=cell+ivec2(k,j);vec2 delta=vec2(tap)-sc;
+     float weight=(k!=0?fractCoord.x:1.0-fractCoord.x)*(j!=0?fractCoord.y:1.0-fractCoord.y);
+     value+=weight*zShadow004Cell(tap,dscene+dot(slope,delta),slope,bias);
+   }
+   return .16+.84*clamp(value,0.0,1.0);
  }
  float factor=0.0, weightSum=0.0;
  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
