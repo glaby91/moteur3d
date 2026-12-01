@@ -2616,7 +2616,7 @@ private:
                 &&qEnvironmentVariable("M3D_V17_EXPERIMENT_LIGHT_AABB_CULL")!=QStringLiteral("0");
             const QString backend=backendBox_?backendBox_->currentText():QStringLiteral("indéterminé");
             const QString sceneRevision=sceneRevisionLabel_?sceneRevisionLabel_->text():QStringLiteral("Scène —");
-            const QString details=QStringLiteral(
+            QString details=QStringLiteral(
                 "CSE WARP Beta X / V%1\\n"
                 "Révision GitHub : %2\\n"
                 "Compilation : %3\\n"
@@ -2643,6 +2643,7 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION));
+            details+=QStringLiteral("\nLumaTrace2-%1 ; Z MEMORY-%2 ; GPU Analyzer-%3").arg(QStringLiteral(CSE_WARP_COMPONENT_LT2)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZMEMORY)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZGPU));
             QMessageBox message(this);
             message.setWindowTitle(QStringLiteral("À propos de CSE WARP V%1").arg(CSE_WARP_PRODUCT_VERSION));
             message.setIcon(QMessageBox::Information);
@@ -2657,7 +2658,8 @@ private:
                 "<p><b>Configuration :</b> Qt %8 ; MSAA %9x ; PBR %10 px.</p>"
                 "<p><b>Build GitHub Actions :</b> %11<br/><b>Scène :</b> %12</p>"
                 "<p><b>Révisions moteur :</b> PBR-%13 ; CPU-%14 ; DX11-%15 ; Vulkan-%16</p>"
-                "<p><b>LumaTrace :</b> CPU/BVH4-%17 ; GPU-%18<br/><b>Z Escargot :</b> %19<br/><b>Z Telemetry :</b> %20</p>")
+                "<p><b>LumaTrace :</b> CPU/BVH4-%17 ; GPU-%18<br/><b>Z Escargot :</b> %19<br/><b>Z Telemetry :</b> %20</p>"
+                "<p><b>LT2 :</b> %21 ; <b>Z MEMORY :</b> %22 ; <b>GPU Analyzer :</b> %23</p>")
                 .arg(CSE_WARP_PRODUCT_VERSION).arg(revision.toHtmlEscaped())
                 .arg(compileDate.toHtmlEscaped()).arg(gpu.toHtmlEscaped())
                 .arg(backend.toHtmlEscaped())
@@ -2671,7 +2673,8 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
-                .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION)));
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION))
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_LT2)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZMEMORY)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZGPU)));
             auto* copy=message.addButton(QStringLiteral("Copier les informations système"),QMessageBox::ActionRole);
             message.addButton(QMessageBox::Ok);
             message.exec();
