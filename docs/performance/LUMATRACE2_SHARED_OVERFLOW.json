@@ -1,0 +1,42 @@
+{
+  "scope": "Independent JavaScript boundary models, not native C++/HLSL or GPU tests",
+  "memory": {
+    "cases": 100000,
+    "referenceBytes": 27916768,
+    "referenceCpuPayloadWithoutNodes": 45801401,
+    "worstGpuBytes": 320032768,
+    "worstCpuPayloadWithoutNodes": 534129920,
+    "referenceFitsUnknown": true,
+    "maximumRejected": true
+  },
+  "abi": {
+    "packed": 200000,
+    "uploads": 100000,
+    "invalidUploads": 300000,
+    "batches": 219,
+    "peak": 4096,
+    "points": 893631,
+    "duplicates": 0,
+    "stale": 0
+  },
+  "fallback": {
+    "cases": 12,
+    "framesPerCase": 120,
+    "unwantedRetries": 0,
+    "deviceRemovedPropagated": 1
+  },
+  "shader": {
+    "reads": 50000,
+    "rejected": 50000,
+    "numeric": 100000
+  },
+  "bvhCases": 300,
+  "staticGates": {
+    "cpu": true,
+    "gpu": true,
+    "fallback": true,
+    "upload": true,
+    "shader": true,
+    "computeUnchangedExceptFiniteGuard": true
+  }
+}

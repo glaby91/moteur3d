@@ -4,6 +4,7 @@
 #include <QDebug>
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);if(argc!=2)return 2;
     auto loaded=m3d::v16::loadScene(QString::fromLocal8Bit(argv[1]));if(!loaded){qCritical()<<loaded.error;return 3;}
@@ -21,9 +22,9 @@ int main(int argc,char** argv){
             const auto c=m3d::v16::makeCamera(*it,w,h);
             std::vector<uint32_t> a,b;std::wstring err;m3d::Stats sa,sb;
             _putenv_s("M3D_V17_DX11_R001","0");
-            if(!m3d::renderDirectX11Preview(r.renderScene,shadow,c,w,h,a,sa,err)){qCritical()<<QString::fromStdWString(err);return 6;}
+            if(!m3d::renderDirectX11Preview(r.renderScene,shadow,c,w,h,a,sa,err)){const auto utf8=QString::fromStdWString(err).toUtf8();std::fprintf(stderr,"DX11 R001 OFF camera=%s hour=%.2f: %s\n",id,double(hour),utf8.constData());std::fflush(stderr);return 6;}
             _putenv_s("M3D_V17_DX11_R001","1");
-            if(!m3d::renderDirectX11Preview(r.renderScene,shadow,c,w,h,b,sb,err)){qCritical()<<QString::fromStdWString(err);return 7;}
+            if(!m3d::renderDirectX11Preview(r.renderScene,shadow,c,w,h,b,sb,err)){const auto utf8=QString::fromStdWString(err).toUtf8();std::fprintf(stderr,"DX11 R001 ON camera=%s hour=%.2f: %s\n",id,double(hour),utf8.constData());std::fflush(stderr);return 7;}
             if(a!=b||!sb.dxR001Enabled||sa.dxR001Enabled||sb.dxLightSubmittedCount>sa.dxLightSubmittedCount){
                 qCritical()<<"DX11 R001 parity failed"<<id<<hour;return 8;
             }

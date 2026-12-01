@@ -36,6 +36,8 @@ cbuffer Frame : register(b0) {
     float4 zClip;
     float4 zPlaneIds;
     float4 zEye[2],zForward[2],zRight[2],zUp[2];
+    uint4 lt2Bounds;
+    uint4 lt2IndexBounds;
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
@@ -45,6 +47,102 @@ Texture3D<float4> indirectProbes : register(t4);
 Texture3D<float4> indirectProbesNext : register(t5);
 Texture2DArray<float4> preservedAlbedo : register(t6);
 StructuredBuffer<float4> lumaTriangleRadiance : register(t7);
+StructuredBuffer<uint> zMemoryLightGrid : register(t39);
+bool zMemoryLightRange(float3 p,out uint first,out uint count){
+ first=0;count=lightCount;
+ const uint payload=4103u;
+ if(lt2IndexBounds.z==0u||lt2IndexBounds.w<payload||!all(isfinite(p))||any(abs(p)>1.e6))return false;
+ float3 inv=asfloat(uint3(zMemoryLightGrid[3],zMemoryLightGrid[4],zMemoryLightGrid[5]));
+ float3 q=floor(p*inv);if(!all(isfinite(q))||any(abs(q)>8000016.0))return false;
+ int3 c=int3(q)-asint(uint3(zMemoryLightGrid[0],zMemoryLightGrid[1],zMemoryLightGrid[2]));
+ if(any(c<0)||any(c>=16))return false;
+ uint cell=uint(c.x+16*(c.y+16*c.z));uint a=zMemoryLightGrid[6u+cell],b=zMemoryLightGrid[7u+cell];
+ uint total=zMemoryLightGrid[4102u];
+ if(b<a||b>total||total>1048576u||b-a>=lightCount*3u/4u||payload+(b+3u)/4u>lt2IndexBounds.w)return false;
+ first=a;count=b-a;return true;
+}
+StructuredBuffer<uint> lt2Map : register(t30);
+StructuredBuffer<float4> lt2Radiance : register(t31);
+ByteAddressBuffer lt2Vertices : register(t32);
+Buffer<uint> lt2Indices : register(t33);
+StructuredBuffer<uint4> lt2State : register(t34);
+StructuredBuffer<uint> lt2SampleState : register(t35);
+bool lt2Position(uint id,out float3 p){
+ uint index=id;p=0;
+ uint storageFlags=uint(padding.z);if((storageFlags&1u)!=0u){if(id>=lt2IndexBounds.x)return false;index=lt2Indices[id];}
+ if(index>=lt2Bounds.w||index>=12000000u)return false;
+ p=asfloat(lt2Vertices.Load3(index*((storageFlags&2u)!=0u?12u:36u)));return all(isfinite(p));
+}
+bool lt2Barycentric(uint id,float3 world,out float3 bary){
+ float3 a=0,b=0,c=0;
+ if(id>=4000000u){bary=0;return false;}
+ if(!lt2Position(id*3u,a)){bary=0;return false;}
+ if(!lt2Position(id*3u+1u,b)){bary=0;return false;}
+ if(!lt2Position(id*3u+2u,c)){bary=0;return false;}
+ float3 e0=b-a,e1=c-a,q=world-a;
+ float aa=dot(e0,e0),ab=dot(e0,e1),bb=dot(e1,e1),qa=dot(q,e0),qb=dot(q,e1),den=aa*bb-ab*ab;
+ if(!isfinite(den)||den<=1.e-7*aa*bb||den<=0){bary=0;return false;}
+ float v=(bb*qa-ab*qb)/den,w=(aa*qb-ab*qa)/den;
+ float3 raw=float3(1-v-w,v,w);
+ if(!all(isfinite(raw))){bary=0;return false;}
+ bary=saturate(raw);bary/=max(1.e-8,bary.x+bary.y+bary.z);
+ return true;
+}
+float3 lt2Interpolate(float3 bary,float3 center,float3 v0,float3 v1,float3 v2){
+ // Continuous cubic interior correction: exact center, exact linear edges,
+ // reproduces affine lighting, with no artificial radial subtriangle seams.
+ float3 cornerBlend=v0*bary.x+v1*bary.y+v2*bary.z;
+ float3 mean=(v0+v1+v2)*(1.0/3.0);
+ float bubble=saturate(27.0*bary.x*bary.y*bary.z);
+ float3 lo=min(center,min(v0,min(v1,v2))),hi=max(center,max(v0,max(v1,v2)));
+ return clamp(cornerBlend+bubble*(center-mean),lo,hi);
+}
+bool lt2Corner(uint id,uint si,float3 center,out float3 value){
+ value=center;
+ if(si==0xffffffffu)return true;
+ if(si>=lt2Bounds.z)return false;
+ uint state=lt2SampleState[si],owner=state&0x003fffffu,w=state>>22u;
+ if(owner>=lt2Bounds.x||w>8u)return false;
+ float3 base=owner==id?center:lumaTriangleRadiance[owner].rgb;
+ if(!all(isfinite(base)))return false;
+ [branch]if(w>0u){
+  float3 sampleValue=lt2Radiance[si].rgb;
+  if(!all(isfinite(sampleValue)))return false;
+  base=lerp(base,sampleValue,float(w)*.125);
+ }
+ value=base;return all(isfinite(value));
+}
+// The fourth corner belongs to the other half of the same rectangle.
+// Each half uses its own opposite vertex as origin; the reciprocal ordering
+// gives the same bilinear function and gradient across the old diagonal.
+float3 lt2Quad(float3 bary,uint own,float3 v0,float3 v1,float3 v2,float3 v3){
+ if(own==0u)return lerp(lerp(v0,v1,bary.y),lerp(v2,v3,bary.y),bary.z);
+ if(own==1u)return lerp(lerp(v1,v2,bary.z),lerp(v0,v3,bary.z),bary.x);
+ return lerp(lerp(v2,v0,bary.x),lerp(v1,v3,bary.x),bary.y);
+}
+float3 lt2Diffuse(uint id,float3 world,float3 center){
+ [branch]if(padding.y<.5)return center;
+ if(!all(isfinite(center)))return float3(0,0,0);
+ if(id>=lt2Bounds.x)return center;
+ uint candidate=lt2Map[id];if(candidate==0u||candidate>lt2Bounds.y)return center;
+ uint4 slots=lt2State[candidate-1u];
+ float3 v0=0,v1=0,v2=0;
+ if(!lt2Corner(id,slots.x,center,v0))return center;
+ if(!lt2Corner(id,slots.y,center,v1))return center;
+ if(!lt2Corner(id,slots.z,center,v2))return center;
+ [branch]if((slots.w&0x80000000u)!=0u){
+  uint own=(slots.w>>24u)&3u,si=slots.w&0x00ffffffu;
+  if((slots.w&0xfc000000u)!=0x80000000u||own>=3u||si>=lt2Bounds.z)return center;
+  float3 v3=0,bary=0;
+  if(!lt2Corner(id,si,center,v3)||!lt2Barycentric(id,world,bary))return center;
+  float3 quadResult=lt2Quad(bary,own,v0,v1,v2,v3);
+  return all(isfinite(quadResult))?quadResult:center;
+ }
+ if(all(v0==center)&&all(v1==center)&&all(v2==center))return center;
+ float3 bary;if(!lt2Barycentric(id,world,bary))return center;
+ float3 result=lt2Interpolate(bary,center,v0,v1,v2);
+ return all(isfinite(result))?result:center;
+}
 Texture2DArray<float4> escProjected : register(t8);
 Texture2D<float4> zReflection0 : register(t9);
 Texture2D<float4> zReflection1 : register(t10);
@@ -53,11 +151,27 @@ Texture2D<float4> escMeta : register(t12);
 StructuredBuffer<float4> escPacket : register(t13);
 SamplerState wrapSampler : register(s0);
 SamplerState probeSampler : register(s1);
+// V15 shares the same world-space chart and interpolation with GI.
+struct SurfaceChart {float4 originK,u,v,normal,crop;uint4 range;};
+StructuredBuffer<uint> surfaceMap : register(t36);
+StructuredBuffer<SurfaceChart> surfaceCharts : register(t37);
+Texture2DArray<float4> surfaceAtlas : register(t38);
+float3 surfaceDiffuse(uint id,float3 world){
+ if(id>=lt2Bounds.x)return 0;
+ uint chart=(surfaceMap[id>>1u]>>((id&1u)*16u))&65535u;
+ if(chart==0||chart>lt2IndexBounds.y)return lumaTriangleRadiance[id].rgb;
+ SurfaceChart c=surfaceCharts[chart-1];float k=c.originK.w;
+ if(k<2||k>33||!isfinite(k))return 0;
+ float3 d=world-c.originK.xyz;
+ float2 uv=float2(dot(d,c.u.xyz),dot(d,c.v.xyz));
+ if(any(uv<c.crop.xy)||any(uv>c.crop.zw))return 0;
+ uv=saturate((uv-c.crop.xy)/max(c.crop.zw-c.crop.xy,1.e-8));
+ return surfaceAtlas.SampleLevel(probeSampler,float3((uv*(k-1)+.5)/33.0,float(chart-1)),0).rgb;
+}
 struct VSIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
 struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; nointerpolation uint receiverId:TEXCOORD4; };
-VSOut VSMain(VSIn i) {
-    VSOut o;
-    float3 q = i.p - eye;
+float4 projectWorld(float3 position){
+    float3 q = position - eye;
     float z = dot(q, forward);
     float safeZ = max(z, nearPlane);
     float nx = dot(q, right) / (safeZ * tanHalf);
@@ -65,18 +179,35 @@ VSOut VSMain(VSIn i) {
     float depth = (farPlane / (farPlane - nearPlane)) * z - (farPlane * nearPlane) / (farPlane - nearPlane);
     // Keep the real camera-space z in w and clip space. Using safeZ here would
     // pull geometry behind the near plane onto the near plane instead of clipping it.
-    o.p = float4(nx * safeZ, ny * safeZ, depth, z);
+    return float4(nx * safeZ, ny * safeZ, depth, z);
+}
+VSOut VSMain(VSIn i) {
+    VSOut o;o.p=projectWorld(i.p);
     o.n = i.n; o.uv = i.uv; o.world=i.p; o.mat = min(i.mat, materialCount - 1);o.primitiveId=i.primitiveId;
     o.opticalId=0u;o.receiverId=i.receiverId;
     if(i.primitiveId!=0xffffffffu && (i.primitiveId&0x80000000u)!=0u){o.opticalId=(i.primitiveId&0x7fffffffu)+1u;o.primitiveId=0xffffffffu;}
     // The pixel shader already skips local radiance for the sentinel.
     // Preserve all other LumaTrace lighting controls and all draw calls.
-    [branch] if(padding.x>.5 && o.primitiveId!=0xffffffffu){
+    [branch] if(padding.x>.5 && o.primitiveId<lt2Bounds.x){
         uint group=o.primitiveId>>8;uint word=group>>5;
         if((adaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u)o.primitiveId=0xffffffffu;
     }
     return o;
 }
+// Decode compact UNORM10 XYZ into signed normals. Alpha is unused.
+struct VSLumaIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
+VSOut VSLumaMain(VSLumaIn i){
+    VSIn raw;raw.p=i.p;raw.n=normalize(i.n*2.0-1.0);raw.uv=i.uv;raw.mat=i.mat;raw.primitiveId=i.primitiveId;raw.receiverId=i.receiverId;
+    return VSMain(raw);
+}
+// Split position/attribute stream. No precision reduction in any source field.
+struct VSLumaSplitIn {float3 p:POSITION;float3 n:NORMAL;float2 uv:TEXCOORD0;uint materialReceiver:MATERIAL;uint primitiveId:TRIID;};
+VSOut VSLumaSplitMain(VSLumaSplitIn i){
+    VSIn raw;raw.p=i.p;raw.n=normalize(i.n*2.0-1.0);raw.uv=i.uv;
+    raw.mat=i.materialReceiver&255u;raw.receiverId=i.materialReceiver>>8u;raw.primitiveId=i.primitiveId;
+    return VSMain(raw);
+}
+float4 VSPositionDepth(float3 p:POSITION):SV_POSITION{return projectWorld(p);}
 struct VSBoxIn {
     float3 p:POSITION; float3 n:NORMAL; float2 unusedUv:TEXCOORD0;
     uint unusedMaterial:MATERIAL;uint unusedPrimitiveId:TRIID;
@@ -369,6 +500,8 @@ void clipReflection(VSOut i){
 }
 void PSReflectionDepth(VSOut i){clipReflection(i);}
 float4 PSMain(VSOut i):SV_TARGET {
+    float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
+    float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
     clipReflection(i);
     // Smooth focus-lens / lighthouse geometry. The sharp center follows the
     // camera's optical axis, with no rectangular hard cut or temporal reuse.
@@ -382,7 +515,6 @@ float4 PSMain(VSOut i):SV_TARGET {
     }
     // WRAP sampler already handles tiling. frac(uv) here broke automatic
     // derivatives at tile boundaries and forced inappropriate mip levels.
-    float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
     float3 base;
     float detailLayer=materialTextureDetail[i.mat].x;
     if(detailLayer>=0.0) {
@@ -391,7 +523,7 @@ float4 PSMain(VSOut i):SV_TARGET {
         base=preservedAlbedo.SampleGrad(wrapSampler,float3(i.uv,detailLayer),
                                        artworkDdx,artworkDdy).rgb;
     } else {
-        base=albedo.Sample(wrapSampler,float3(i.uv,i.mat)).rgb;
+        base=albedo.SampleGrad(wrapSampler,float3(i.uv,i.mat),artworkDdx,artworkDdy).rgb;
     }
     float3 normal = normalize(i.n);
     const bool poolWater=materialEmission[i.mat].a < -0.5;
@@ -403,28 +535,24 @@ float4 PSMain(VSOut i):SV_TARGET {
         normal=normalize(normal+float3(.028*waveA,0,.025*waveB));
         base=lerp(base,float3(.055,.38,.55),.62);
     }
-#if !defined(M3D_V17_OPTIMIZE_PIXELS)
-    float3 dpdx = ddx(i.world), dpdy = ddy(i.world);
-    float2 duvdx = ddx(i.uv), duvdy = ddy(i.uv);
-    float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
-#endif
     if (materialOpacity[i.mat].y > 0.5) {
-#if defined(M3D_V17_OPTIMIZE_PIXELS)
-        // The nointerpolation material index is uniform per primitive.
-        // Do not evaluate derivatives when normal mapping is disabled.
-        float3 dpdx = ddx(i.world), dpdy = ddy(i.world);
-        float2 duvdx = ddx(i.uv), duvdy = ddy(i.uv);
-        float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
-#endif
-        float3 detailNormal = normalize(normalMap.Sample(wrapSampler, float3(i.uv, i.mat)).xyz * 2.0 - 1.0);
-        if (abs(determinant) > 0.000001) {
-            float3 tangent = (dpdx * duvdy.y - dpdy * duvdx.y) / determinant;
-            float3 rawBitangent = (-dpdx * duvdy.x + dpdy * duvdx.x) / determinant;
-            tangent = normalize(tangent - normal * dot(normal, tangent));
+        float2 duvdx=artworkDdx,duvdy=artworkDdy;
+        float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
+        float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
+        float uvScale2=dot(duvdx,duvdx)*dot(duvdy,duvdy);
+        if (uvScale2>1e-30 && determinant*determinant>1e-10*uvScale2) {
+            float handed=determinant<0.0?-1.0:1.0;
+            float3 tangent = (dpdx * duvdy.y - dpdy * duvdx.y)*handed;
+            float3 rawBitangent = (-dpdx * duvdy.x + dpdy * duvdx.x)*handed;
+            tangent -= normal * dot(normal,tangent);
+            float tangent2=dot(tangent,tangent);
+            if(tangent2>1e-30){
+            tangent *= rsqrt(tangent2);
             float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
             // V17.600: a modest tangent-space gain restores visible material relief
             // without tessellation or changing silhouette geometry.
             normal = normalize(tangent * (detailNormal.x * 1.25) + bitangent * (detailNormal.y * 1.25) + normal * detailNormal.z);
+            }
         }
     }
     float diffuse = saturate(dot(normal, normalize(lightDir)));
@@ -432,8 +560,10 @@ float4 PSMain(VSOut i):SV_TARGET {
     // With zero solar energy, every use of shadowFactor is multiplied by
     // daylight. Keep the legacy branch for LumaTrace and R001 A/B.
     // Derivatives before R001's potentially divergent solar-energy branch.
-    float3 receiverN = cross(ddx(i.world), ddy(i.world));
-    [branch] if (!(reflectionControls.w > .5 && materialDiffuse[i.mat].w == 0.0)) {
+    float3 receiverN = cross(dpdx,dpdy);
+    // Every shadowFactor contribution is multiplied by material daylight.
+    // Do not fetch nine shadow texels at exactly zero solar energy in LT.
+    [branch] if (!((reflectionControls.w > .5 || peripheralControls.w > .5) && materialDiffuse[i.mat].w == 0.0)) {
     float3 shadowOffset = i.world - shadowBase;
     float shadowScale = shadowSize / (2.0 * shadowSpan);
     float shadowCenter = shadowSize * 0.5 - 0.5;
@@ -490,15 +620,17 @@ inline constexpr char kShaderPart2[] = R"(
     float environmentEnergy=ambientEnergy;
     float3 color = diffuseBase*(ambientEnergy+sunEnergy)
                  + base*materialGlow[i.mat].rgb*materialGlow[i.mat].a;
-    [branch] if(peripheralControls.w>.5 && i.primitiveId!=0xffffffffu)
-        color+=diffuseBase*lumaTriangleRadiance[i.primitiveId].rgb;
+    [branch] if(peripheralControls.w>.5 && i.primitiveId<lt2Bounds.x){
+        [branch] if(lt2IndexBounds.y>0u)color+=diffuseBase*surfaceDiffuse(i.primitiveId,i.world);
+        else color+=diffuseBase*lt2Diffuse(i.primitiveId,i.world,lumaTriangleRadiance[i.primitiveId].rgb);
+    }
     color += materialEmission[i.mat].rgb * max(materialEmission[i.mat].a,0.0);
     // The old warm (28,13,4) constant tinted *every* night material brown.
     // Keep a tiny near-neutral floor instead; actual lamps add local warmth.
     color += float3(4.0, 5.0, 7.0) / 255.0 * (1.0 - diffuseTerms.w);
     float3 viewDir = normalize(eye - i.world);
     float3 reflectedLight = reflect(-normalize(lightDir), normal);
-    float roughness = roughnessMap.Sample(wrapSampler, float3(i.uv, i.mat));
+    float roughness = roughnessMap.SampleGrad(wrapSampler,float3(i.uv,abs(materialSpecular[i.mat].z)-1.0),artworkDdx,artworkDdy);
     if(zmMetal>0.0) roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
     float specularPower = materialSpecular[i.mat].y;
     if (materialSpecular[i.mat].z > 0.5) {
@@ -527,7 +659,17 @@ inline constexpr char kShaderPart2[] = R"(
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
     if(peripheralControls.w<.5 || localSpecEligible) {
-    [loop] for (uint l = 0; l < lightCount; ++l) {
+    uint lightFirst,lightCandidates;
+    bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
+    uint cachedWord=0xffffffffu,packedIds=0u;
+    [loop] for (uint j = 0; j < lightCandidates; ++j) {
+        uint l=j;
+        if(indexed){
+            uint id=lightFirst+j,word=id>>2u;
+            if(word!=cachedWord){packedIds=zMemoryLightGrid[4103u+word];cachedWord=word;}
+            l=(packedIds>>((id&3u)*8u))&255u;
+            if(l>=lightCount)continue;
+        }
         float3 delta = lightPositionRadius[l].xyz - i.world;
         float radius = lightPositionRadius[l].w;
 #if defined(M3D_V17_LIGHT_AABB_CULL)
@@ -576,7 +718,9 @@ inline constexpr char kShaderPart2[] = R"(
         // full-strength light pass. This prevents washed-out concrete.
         float3 position=saturate((i.world-probeOrigin.xyz)*probeInvSpan.xyz);
         float4 probe=indirectProbes.SampleLevel(probeSampler,position,0);
-        if(hybridControls.w>.5){
+        // LT binds the same probe SRV in both slots. Keep temporal blending
+        // for baked GI only; do not sample the identical volume twice.
+        if(hybridControls.w>.5 && hybridControls.w<=1.5){
             const float4 nextProbe=indirectProbesNext.SampleLevel(probeSampler,position,0);
             probe=lerp(probe,nextProbe,hybridControls.y);
         }

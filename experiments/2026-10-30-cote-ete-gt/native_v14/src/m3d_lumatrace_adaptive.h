@@ -11,6 +11,9 @@
 namespace m3d::lumatrace_adaptive {
 constexpr uint32_t groupSize=256, maskWords=512, maxGroups=maskWords*32;
 using Mask=std::array<uint32_t,maskWords>;
+constexpr uint32_t maxLocalLights=256,lightMaskWords=maxLocalLights/32;
+using LightMask=std::array<uint32_t,lightMaskWords>;
+static_assert(sizeof(LightMask)==lightMaskWords*sizeof(uint32_t));
 struct Bounds {
     double lo[3]={INFINITY,INFINITY,INFINITY},hi[3]={-INFINITY,-INFINITY,-INFINITY};
     bool valid=true;
@@ -50,14 +53,20 @@ inline std::vector<Bounds> prepare(const Scene& scene,const LumaTraceCpuScene& c
     }
     return bounds;
 }
-inline uint32_t classify(const std::vector<Bounds>& bounds,uint32_t count,
-                         const float (&lights)[64][4],const float (&colors)[64][4],
-                         uint32_t lightCount,Mask& mask){
+template<size_t N> inline uint32_t classify(const std::vector<Bounds>& bounds,uint32_t count,
+                         const float (&lights)[N][4],const float (&colors)[N][4],
+                         uint32_t lightCount,Mask& mask,std::vector<LightMask>* index=nullptr){
     mask.fill(0);uint32_t zero=0;
-    if(bounds.size()!=(count+groupSize-1)/groupSize||bounds.size()>maxGroups||lightCount>64)return 0;
+    if(index)index->clear();
+    if(bounds.size()!=(count+groupSize-1)/groupSize||bounds.size()>maxGroups||lightCount>N||lightCount>maxLocalLights)return 0;
+    if(index)index->resize(bounds.size());
     for(uint32_t g=0;g<bounds.size();++g){
         bool active=!bounds[g].valid;
-        for(uint32_t i=0;i<lightCount&&!active;++i)active=mayContribute(bounds[g],lights[i],colors[i]);
+        for(uint32_t i=0;i<lightCount&&(index||!active);++i){
+            if(!mayContribute(bounds[g],lights[i],colors[i]))continue;
+            active=true;
+            if(index)(*index)[g][i>>5u]|=1u<<(i&31u);
+        }
         if(!active){mask[g>>5]|=1u<<(g&31);zero+=std::min(groupSize,count-g*groupSize);}
     }
     return zero;

@@ -1,5 +1,6 @@
 #pragma once
 #include "m3d_lumatrace_bvh4.h"
+#include "m3d_zmemory_ray_geometry_d3d11.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -14,7 +15,7 @@ using Microsoft::WRL::ComPtr;
 // no material filter. A stack overflow is explicit status=2, never a miss.
 inline constexpr char kTrace[] = R"(
 struct Node {float3 lo;uint c0;float3 hi;uint c1;uint c2,c3,first,count,children,pad;};
-struct Triangle {float4 a,b,c;};
+struct Triangle {float3 a,b,c;};
 struct Query {float3 o;float low;float3 d;uint previousPrimitive;};
 struct Hit {uint primitive,status;float depth,u,v;float3 pad;};
 StructuredBuffer<Node> nodes:register(t0);
@@ -143,7 +144,7 @@ Hit traceOnePrepared(Query q,float3 inverse){
             for(uint j=0;j<node.count;++j){
                 uint p=order[node.first+j];if(p>=triangleCount){h.status=2;break;}
                 if(p==q.previousPrimitive)continue;
-                float t,u,v;if(hitTriangle(triangles[p],q,h.depth,t,u,v)&&(t<h.depth||(t==h.depth&&p<h.primitive))){
+                float t,u,v;if(hitTriangle(triangles[node.first+j],q,h.depth,t,u,v)&&(t<h.depth||(t==h.depth&&p<h.primitive))){
                     h.primitive=p;h.status=1;h.depth=t;h.u=u;h.v=v;
                 }
             }
@@ -282,13 +283,13 @@ void CSPaths(uint3 tid:SV_DispatchThreadID){
 }
 )";
 class TraceBatch {
-    struct Triangle{float a[4],b[4],c[4];};
-    static_assert(sizeof(Triangle)==48&&sizeof(EscargotRayQuery)==32&&sizeof(EscargotRayHit)==32,"Escargot compute ABI");
-    ComPtr<ID3D11Buffer> geometry_,order_,queries_,hits_,readback_,constants_;
+    static_assert(sizeof(zmemory::RayTriangle)==36&&sizeof(EscargotRayQuery)==32&&sizeof(EscargotRayHit)==32,"Escargot compute ABI");
+    SharedRayGeometry localGeometry_;
+    ComPtr<ID3D11Buffer> queries_,hits_,readback_,constants_;
     ComPtr<ID3D11ShaderResourceView> geometrySrv_,orderSrv_,querySrv_;
     ComPtr<ID3D11UnorderedAccessView> hitUav_;
     ComPtr<ID3D11ComputeShader> shader_;
-    uint64_t identity_=0,revision_=0;const Scene* source_=nullptr;size_t capacity_=0;
+    size_t capacity_=0;
     ID3D11Device* device_=nullptr;
     struct OpticalAttr {float n0[3];uint32_t owner;float n1[3],transmission,n2[3],pad0,geometric[3],pad1;};
     static_assert(sizeof(OpticalAttr)==64&&sizeof(EscargotPathQuery)==48&&sizeof(EscargotPathEvent)==64,"Escargot resident path ABI");
@@ -299,19 +300,11 @@ class TraceBatch {
     ComPtr<ID3D11Query> pathDisjoint_,pathStart_,pathEnd_;
     const Scene* opticalSource_=nullptr;uint64_t opticalRevision_=0,opticalIdentity_=0;
     size_t pathCapacity_=0,eventCapacity_=0;
-    bool ensureGeometry(ID3D11Device* device,const Scene& scene,std::wstring& error){
+    bool ensureGeometry(ID3D11Device* device,const Scene& scene,std::wstring& error,SharedRayGeometry* shared){
         if(device_!=device){*this=TraceBatch{};device_=device;}
-        if(!geometrySrv_||!orderSrv_||source_!=&scene||identity_!=scene.gpuCacheIdentity||revision_!=scene.gpuGeometryRevision){
-            std::vector<Triangle> all;all.reserve(scene.obj.size());
-            for(const auto& o:scene.obj){if(o.kind!=Kind::Triangle){error=L"Escargot trace expects triangles";return false;}
-                all.push_back({{o.a.x,o.a.y,o.a.z,0},{o.b.x,o.b.y,o.b.z,0},{o.c.x,o.c.y,o.c.z,0}});}
-            geometrySrv_.Reset();orderSrv_.Reset();
-            if(!buffer(device,all.data(),all.size(),48,D3D11_BIND_SHADER_RESOURCE,geometry_)||
-               !srv(device,geometry_.Get(),all.size(),geometrySrv_)||
-               !buffer(device,scene.order.data(),scene.order.size(),4,D3D11_BIND_SHADER_RESOURCE,order_)||
-               !srv(device,order_.Get(),scene.order.size(),orderSrv_)){geometrySrv_.Reset();orderSrv_.Reset();error=L"Escargot original geometry allocation";return false;}
-            source_=&scene;identity_=scene.gpuCacheIdentity;revision_=scene.gpuGeometryRevision;
-        }
+        SharedRayGeometry& geometry=shared?*shared:localGeometry_;
+        if(!geometry.prepare(device,scene,error))return false;
+        geometrySrv_=geometry.positions();orderSrv_=geometry.order();
         if(!constants_){D3D11_BUFFER_DESC d{};d.ByteWidth=16;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             if(FAILED(device->CreateBuffer(&d,nullptr,&constants_))){error=L"Escargot trace constants";return false;}}
         return true;
@@ -329,7 +322,7 @@ class TraceBatch {
     }
 public:
     bool run(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11ShaderResourceView* nodes,const Scene& scene,const LumaTraceBvh4& bvh,
-             const std::vector<EscargotRayQuery>& input,std::vector<EscargotRayHit>& output,double& prepareMs,double& queryMs,std::wstring& error){
+             const std::vector<EscargotRayQuery>& input,std::vector<EscargotRayHit>& output,double& prepareMs,double& queryMs,std::wstring& error,SharedRayGeometry* shared=nullptr){
         using Clock=std::chrono::steady_clock;auto start=Clock::now();prepareMs=queryMs=0;
         if(!device||!context||!nodes||input.empty()||input.size()>1000000||scene.obj.empty()||scene.obj.size()>2000000||bvh.primitiveCount!=scene.order.size()){
             error=L"Escargot GPU trace: incompatible scene or diagnostic memory limit";return false;}
@@ -340,7 +333,7 @@ public:
             if(FAILED(hr)){error=L"Escargot trace shader: ";if(log){const char* p=static_cast<const char*>(log->GetBufferPointer());for(size_t j=0;j<std::min<size_t>(log->GetBufferSize(),2048);++j)error.push_back(wchar_t(static_cast<unsigned char>(p[j])));}return false;}
             if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader_))){error=L"Escargot trace shader creation";return false;}
         }
-        if(!ensureGeometry(device,scene,error))return false;
+        if(!ensureGeometry(device,scene,error,shared))return false;
         if(capacity_<input.size()||!querySrv_||!hitUav_||!readback_){
             capacity_=0;querySrv_.Reset();hitUav_.Reset();readback_.Reset();const size_t n=input.size();
             if(!buffer(device,nullptr,n,32,D3D11_BIND_SHADER_RESOURCE,queries_)||!srv(device,queries_.Get(),n,querySrv_)||
@@ -366,7 +359,7 @@ public:
         queryMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();return true;
     }
     bool runPaths(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11ShaderResourceView* nodes,const Scene& scene,const LumaTraceBvh4& bvh,
-        const std::vector<EscargotPathQuery>& input,std::vector<EscargotPathEvent>& output,EscargotPathTiming& timing,std::wstring& error){
+        const std::vector<EscargotPathQuery>& input,std::vector<EscargotPathEvent>& output,EscargotPathTiming& timing,std::wstring& error,SharedRayGeometry* shared=nullptr){
         using Clock=std::chrono::steady_clock;auto start=Clock::now();timing={};output.clear();
         if(!device||!context||!nodes||input.empty()||input.size()>500000||scene.obj.empty()||scene.obj.size()>2000000||
            bvh.primitiveCount!=scene.order.size()||scene.escargotReceiverIds.size()!=scene.obj.size()){
@@ -377,7 +370,7 @@ public:
                 error=L"Escargot paths: invalid quota/range";return false;}
             count+=q.quota;
         }
-        if(!ensureGeometry(device,scene,error))return false;
+        if(!ensureGeometry(device,scene,error,shared))return false;
         if(!pathShader_){
             std::string source=std::string(kTrace)+kPaths;
             ComPtr<ID3DBlob> code,log;

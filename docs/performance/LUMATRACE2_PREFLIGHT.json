@@ -1,0 +1,238 @@
+{
+  "base": "9aad3cc7981ab1073bc64313ad5bb23f1d49e375",
+  "code": "f07a19c32f9b566a6d72594555df8ba1afebb63d",
+  "staticChecks": {
+    "originalCenter": true,
+    "originalGI": true,
+    "originalBVH": true,
+    "noOpticalFiles": true,
+    "noWorkflowFiles": true,
+    "separateBindings": true,
+    "rasterBinding": true,
+    "originalGeometry": true,
+    "noFullMapUpdate": true,
+    "sourceOrder": true,
+    "forcedPriority": true,
+    "cacheEpoch": true,
+    "idleDrain": true,
+    "uiScope": true,
+    "defaultOff": true,
+    "cull": true,
+    "budget": true,
+    "noExtraBvhInRaster": true,
+    "noGeometryMutation": true,
+    "persistentJobs": true,
+    "lightEpochClears": true,
+    "boundedStationary": true,
+    "fadeQueue": true,
+    "noFullScanStationary": true
+  },
+  "changedFiles": [
+    "experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h",
+    "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
+    "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h",
+    "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_plan.h",
+    "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_gpu_d3d11.cpp",
+    "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_gpu_d3d11.h",
+    "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h",
+    "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_v16_bridge.cpp",
+    "v17/moteur3d_v17_qt.cpp",
+    "v17/moteur3d_v17_render.cpp",
+    "v17/moteur3d_v17_render.h"
+  ],
+  "pass2": {
+    "policyCases": 75,
+    "abiCases": 100000,
+    "hysteresisOscillations": 2000
+  },
+  "pass3": {
+    "triangles": 8192,
+    "candidates": 6553,
+    "frames": 96,
+    "submitted": 22295,
+    "settledCounts": {
+      "far": 23,
+      "near": 12,
+      "return": 8,
+      "newEpoch": 32
+    },
+    "selectionVisits": 98295,
+    "fadeVisits": 111506,
+    "stationaryScans": 0
+  },
+  "pass4": {
+    "interpolationCases": 100000,
+    "maxError": 0,
+    "edgeError": 0
+  },
+  "pass5": {
+    "scene": "V17.634",
+    "bin": [
+      1013460,
+      214522,
+      76629,
+      6726
+    ],
+    "N": 1311337,
+    "automatic": 291151,
+    "forced": 6726,
+    "candidates": 297877,
+    "maxSamples": 893631,
+    "scenario": [
+      {
+        "distance_m": 1000,
+        "extra": 20178,
+        "total": 1331515,
+        "delta_vs_old_points_pct": -94.79892153274324,
+        "estimated_day_ms": 402.6148265234896,
+        "estimated_night_ms": 7876.061727289552,
+        "cold_batches_512": 40,
+        "cold_batches_4096": 5
+      },
+      {
+        "distance_m": 100,
+        "extra": 20178,
+        "total": 1331515,
+        "delta_vs_old_points_pct": -94.79892153274324,
+        "estimated_day_ms": 402.6148265234896,
+        "estimated_night_ms": 7876.061727289552,
+        "cold_batches_512": 40,
+        "cold_batches_4096": 5
+      },
+      {
+        "distance_m": 75,
+        "extra": 311329,
+        "total": 1622666,
+        "delta_vs_old_points_pct": -19.751880358183104,
+        "estimated_day_ms": 455.3284310973095,
+        "estimated_night_ms": 8382.89616001977,
+        "cold_batches_512": 609,
+        "cold_batches_4096": 77
+      },
+      {
+        "distance_m": 30,
+        "extra": 602480,
+        "total": 1913817,
+        "delta_vs_old_points_pct": 55.29516081637702,
+        "estimated_day_ms": 508.0420356711293,
+        "estimated_night_ms": 8889.73059274999,
+        "cold_batches_512": 1177,
+        "cold_batches_4096": 148
+      },
+      {
+        "distance_m": 10,
+        "extra": 893631,
+        "total": 2204968,
+        "delta_vs_old_points_pct": 130.34220199093718,
+        "estimated_day_ms": 560.7556402449492,
+        "estimated_night_ms": 9396.565025480208,
+        "cold_batches_512": 1746,
+        "cold_batches_4096": 219
+      }
+    ],
+    "gpuBytes": {
+      "center": 20981392,
+      "map": 5245348,
+      "state": 2383016,
+      "extra": 14298096,
+      "work": 32768,
+      "total": 42940620
+    },
+    "timings": [
+      {
+        "distance_m": 1000,
+        "repetitions": 30,
+        "candidates": 297877,
+        "elapsed_ms": 715,
+        "checksum": 605340
+      },
+      {
+        "distance_m": 75,
+        "repetitions": 30,
+        "candidates": 297877,
+        "elapsed_ms": 803,
+        "checksum": 9339870
+      },
+      {
+        "distance_m": 30,
+        "repetitions": 30,
+        "candidates": 297877,
+        "elapsed_ms": 956,
+        "checksum": 18074400
+      },
+      {
+        "distance_m": 10,
+        "repetitions": 30,
+        "candidates": 297877,
+        "elapsed_ms": 895,
+        "checksum": 26808930
+      }
+    ],
+    "coldQueue": [
+      {
+        "distance_m": 1000,
+        "frames": 47,
+        "submitted": 20178,
+        "buildVisits": 297877,
+        "jobVisits": 6752,
+        "fadeVisits": 53834,
+        "oldFullScanVisits": 14000219,
+        "newVisits": 358463,
+        "visitReductionPct": 97.43959005212704,
+        "elapsed_ms": 69
+      },
+      {
+        "distance_m": 100,
+        "frames": 47,
+        "submitted": 20178,
+        "buildVisits": 297877,
+        "jobVisits": 6752,
+        "fadeVisits": 53834,
+        "oldFullScanVisits": 14000219,
+        "newVisits": 358463,
+        "visitReductionPct": 97.43959005212704,
+        "elapsed_ms": 68
+      },
+      {
+        "distance_m": 75,
+        "frames": 616,
+        "submitted": 311329,
+        "buildVisits": 297877,
+        "jobVisits": 297903,
+        "fadeVisits": 2383042,
+        "oldFullScanVisits": 183492232,
+        "newVisits": 2978822,
+        "visitReductionPct": 98.37659503754905,
+        "elapsed_ms": 467
+      },
+      {
+        "distance_m": 30,
+        "frames": 1184,
+        "submitted": 602480,
+        "buildVisits": 297877,
+        "jobVisits": 297903,
+        "fadeVisits": 2383042,
+        "oldFullScanVisits": 352686368,
+        "newVisits": 2978822,
+        "visitReductionPct": 99.15539066142755,
+        "elapsed_ms": 641
+      },
+      {
+        "distance_m": 10,
+        "frames": 1753,
+        "submitted": 893631,
+        "buildVisits": 297877,
+        "jobVisits": 299041,
+        "fadeVisits": 2384180,
+        "oldFullScanVisits": 522178381,
+        "newVisits": 2981098,
+        "visitReductionPct": 99.42910351932015,
+        "elapsed_ms": 861
+      }
+    ],
+    "scope": "Real measured area population; synthetic common depths; CPU JavaScript sweep only; not native C++/HLSL or FPS"
+  },
+  "sourceBenchmark": "https://github.com/glaby91/moteur3d/actions/runs/46192368651/artifacts/15282482539",
+  "compilation": false,
+  "notes": "Queue revision audited; model uses exact previous scene population and synthetic depth, not GPU measurements."
+}

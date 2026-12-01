@@ -92,7 +92,9 @@ static V mappedNormal(const Material&m,const Obj&o,V n,float u,float v,float foo
  V t,b;
  if(o.kind==Kind::Triangle){
   V e1=o.len2>0?o.center:o.b-o.a,e2=o.len2>0?o.core:o.c-o.a;float du1=o.uv1.x-o.uv0.x,dv1=o.uv1.y-o.uv0.y,du2=o.uv2.x-o.uv0.x,dv2=o.uv2.y-o.uv0.y,det=du1*dv2-du2*dv1;
-  if(std::abs(det)>1e-10f){t=(e1*dv2-e2*dv1)/det;V rawB=(e2*du1-e1*du2)/det;t=norm(t-n*dot(t,n));b=norm(cross(n,t))*(dot(cross(n,t),rawB)<0?-1.f:1.f);}
+  const float uvScale2=(du1*du1+dv1*dv1)*(du2*du2+dv2*dv2);
+  if(uvScale2>1e-30f&&det*det>1e-10f*uvScale2){float handed=det<0?-1.f:1.f;t=(e1*dv2-e2*dv1)*handed;V rawB=(e2*du1-e1*du2)*handed;t=t-n*dot(t,n);if(dot(t,t)<=1e-30f)return n;t=norm(t);b=norm(cross(n,t))*(dot(cross(n,t),rawB)<0?-1.f:1.f);}
+  else return n;
  }
  if(length(t)<1e-6f){V axis=std::abs(n.y)<.92f?V{0,1,0}:V{1,0,0};t=norm(cross(axis,n));b=norm(cross(n,t));}
  V tex=sampleMipChain(m.normalMip,u,v,footprint,st),q=norm({(tex.x/127.5f-1.f)*1.25f,(tex.y/127.5f-1.f)*1.25f,tex.z/127.5f-1.f});

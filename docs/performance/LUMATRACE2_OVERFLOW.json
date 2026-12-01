@@ -1,0 +1,215 @@
+{
+  "base": "081b646e93809bc30b5453e95bc029e75a63961d",
+  "staticChecks": {
+    "maskBound": true,
+    "gpuMapRange": true,
+    "nanFallback": true,
+    "activeSubset": true,
+    "traversalOrder": true,
+    "traversalBound": true,
+    "primitiveOrder": true,
+    "noStationaryScan": true,
+    "interpolationParity": true
+  },
+  "overflow": {
+    "descriptorCases": 100000,
+    "rangeCases": 441,
+    "remapCases": 39707,
+    "workCases": 108,
+    "bvhCases": 307,
+    "numericCases": 20000,
+    "boundaries": [
+      {
+        "fan": 2,
+        "depth": 56,
+        "required": 57,
+        "accepted": true
+      },
+      {
+        "fan": 2,
+        "depth": 57,
+        "required": 58,
+        "accepted": true
+      },
+      {
+        "fan": 2,
+        "depth": 58,
+        "required": 59,
+        "accepted": true
+      },
+      {
+        "fan": 2,
+        "depth": 59,
+        "required": 60,
+        "accepted": true
+      },
+      {
+        "fan": 2,
+        "depth": 60,
+        "required": 61,
+        "accepted": false
+      },
+      {
+        "fan": 2,
+        "depth": 61,
+        "required": 62,
+        "accepted": false
+      },
+      {
+        "fan": 2,
+        "depth": 62,
+        "required": 63,
+        "accepted": false
+      },
+      {
+        "fan": 2,
+        "depth": 63,
+        "required": 64,
+        "accepted": false
+      },
+      {
+        "fan": 3,
+        "depth": 28,
+        "required": 57,
+        "accepted": true
+      },
+      {
+        "fan": 3,
+        "depth": 29,
+        "required": 59,
+        "accepted": true
+      },
+      {
+        "fan": 3,
+        "depth": 30,
+        "required": 61,
+        "accepted": false
+      },
+      {
+        "fan": 3,
+        "depth": 31,
+        "required": 63,
+        "accepted": false
+      },
+      {
+        "fan": 4,
+        "depth": 19,
+        "required": 58,
+        "accepted": true
+      },
+      {
+        "fan": 4,
+        "depth": 20,
+        "required": 61,
+        "accepted": false
+      },
+      {
+        "fan": 4,
+        "depth": 21,
+        "required": 64,
+        "accepted": false
+      }
+    ],
+    "limits": {
+      "triangles": 4000000,
+      "maxVertexBytes": 432000000,
+      "maxExtraSlots": 12000000,
+      "maxExtraRadianceBytes": 192000000,
+      "maxDispatchGroups": 62500,
+      "adaptiveMaskCapacity": 4194304,
+      "descriptorCapacity": 67108864,
+      "workBytes": 32768
+    },
+    "scope": "independent JavaScript boundary models; not C++/HLSL compilation or real scene BVH traversal"
+  },
+  "regression": {
+    "pass2": {
+      "policyCases": 75,
+      "abiCases": 100000,
+      "hysteresisOscillations": 2000
+    },
+    "pass3": {
+      "triangles": 8192,
+      "candidates": 6553,
+      "frames": 96,
+      "submitted": 22295,
+      "settledCounts": {
+        "far": 23,
+        "near": 12,
+        "return": 8,
+        "newEpoch": 32
+      },
+      "selectionVisits": 98295,
+      "fadeVisits": 111506,
+      "stationaryScans": 0
+    },
+    "pass4": {
+      "interpolationCases": 100000,
+      "maxError": 0,
+      "edgeError": 0
+    },
+    "scene": [
+      {
+        "distance_m": 1000,
+        "frames": 47,
+        "submitted": 20178,
+        "buildVisits": 297877,
+        "jobVisits": 6752,
+        "fadeVisits": 53834,
+        "oldFullScanVisits": 14000219,
+        "newVisits": 358463,
+        "visitReductionPct": 97.43959005212704,
+        "elapsed_ms": 60
+      },
+      {
+        "distance_m": 100,
+        "frames": 47,
+        "submitted": 20178,
+        "buildVisits": 297877,
+        "jobVisits": 6752,
+        "fadeVisits": 53834,
+        "oldFullScanVisits": 14000219,
+        "newVisits": 358463,
+        "visitReductionPct": 97.43959005212704,
+        "elapsed_ms": 59
+      },
+      {
+        "distance_m": 75,
+        "frames": 616,
+        "submitted": 311329,
+        "buildVisits": 297877,
+        "jobVisits": 297903,
+        "fadeVisits": 2383042,
+        "oldFullScanVisits": 183492232,
+        "newVisits": 2978822,
+        "visitReductionPct": 98.37659503754905,
+        "elapsed_ms": 422
+      },
+      {
+        "distance_m": 30,
+        "frames": 1184,
+        "submitted": 602480,
+        "buildVisits": 297877,
+        "jobVisits": 297903,
+        "fadeVisits": 2383042,
+        "oldFullScanVisits": 352686368,
+        "newVisits": 2978822,
+        "visitReductionPct": 99.15539066142755,
+        "elapsed_ms": 579
+      },
+      {
+        "distance_m": 10,
+        "frames": 1753,
+        "submitted": 893631,
+        "buildVisits": 297877,
+        "jobVisits": 299041,
+        "fadeVisits": 2384180,
+        "oldFullScanVisits": 522178381,
+        "newVisits": 2981098,
+        "visitReductionPct": 99.42910351932015,
+        "elapsed_ms": 748
+      }
+    ]
+  },
+  "compiled": false
+}

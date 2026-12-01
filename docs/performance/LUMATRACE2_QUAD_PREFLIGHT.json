@@ -1,0 +1,20 @@
+{
+  "result": {
+    "interpolation": 100000,
+    "maxErr": 8.881784197001252e-16,
+    "maxGrad": 0,
+    "packing": 100000,
+    "geometryGuards": 7,
+    "extraGpuBytes": 0,
+    "extraCpuTemporaryBytesPerCandidate": 4,
+    "scope": "independent scalar model, not native GPU"
+  },
+  "checks": {
+    "reciprocal": true,
+    "noExtraSlots": true,
+    "cpuCap": true,
+    "bounds": true,
+    "legacy": true,
+    "noWorkflow": true
+  }
+}

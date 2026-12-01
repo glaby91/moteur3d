@@ -174,10 +174,15 @@ float3 tangentSpaceNormal(GpuTriangle tri,float3 baseNormal,float3 mapped) {
     float3 e1=tri.p1-tri.p0,e2=tri.p2-tri.p0;
     float2 d1=tri.uv1-tri.uv0,d2=tri.uv2-tri.uv0;
     float det=d1.x*d2.y-d1.y*d2.x;
-    if(abs(det)<1e-7f)return baseNormal;
-    float3 tangent=normalize((e1*d2.y-e2*d1.y)/det);
-    tangent=normalize(tangent-baseNormal*dot(baseNormal,tangent));
-    float3 bitangent=cross(baseNormal,tangent)*((det<0.f)?-1.f:1.f);
+    float uvScale2=dot(d1,d1)*dot(d2,d2);
+    if(uvScale2<=1e-30f||det*det<=1e-10f*uvScale2)return baseNormal;
+    float handed=det<0.f?-1.f:1.f;
+    float3 tangent=(e1*d2.y-e2*d1.y)*handed;
+    float3 rawB=(e2*d1.x-e1*d2.x)*handed;
+    tangent-=baseNormal*dot(baseNormal,tangent);
+    float t2=dot(tangent,tangent);if(t2<=1e-30f)return baseNormal;
+    tangent*=rsqrt(t2);
+    float3 bitangent=normalize(cross(baseNormal,tangent))*(dot(cross(baseNormal,tangent),rawB)<0.f?-1.f:1.f);
     return normalize(tangent*(mapped.x*1.25f)+bitangent*(mapped.y*1.25f)+baseNormal*mapped.z);
 }
 // CPU offlinePbrShade's GGX/Smith/Schlick direct BRDF and hemispheric sky.
