@@ -16,6 +16,7 @@
 #endif
 #include "m3d_engine.h"
 #include "m3d_vulkan_mesh.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
 #include "m3d_vulkan_version.h"
 #include "m3d_vulkan_readback.h"
@@ -34,6 +35,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -197,7 +199,7 @@ class VulkanRaster final {
     bool staticGeometryPrepared_=false; double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     std::vector<vkmesh::TransparentTriangle> glass_;
-    std::vector<size_t> glassOrder_; // reused across frames; preserves original sort order
+    surface_continuity::TransparentSort glassSort_;
     std::vector<Chunk> chunks_,boxChunks_,foliageChunks_;
     std::vector<DrawRange> visibleMesh_,visibleBoxes_,visibleFoliage_;
     bool mergeVisibleDraws_=false;
@@ -998,8 +1000,14 @@ class VulkanRaster final {
         std::vector<VkPhysicalDevice> devices(n);
         vkcheck(vkEnumeratePhysicalDevices(instance_,&n,devices.data()),"list GPUs");
         int best=-1;
+        const char* vendor=std::getenv("M3D_BENCH_GPU_VENDOR");
+        const uint32_t wanted=vendor&&*vendor?(std::strcmp(vendor,"intel")==0?0x8086u:std::strcmp(vendor,"nvidia")==0?0x10deu:0u):0u;
+        if(vendor&&*vendor&&!wanted)throw std::runtime_error("Invalid explicit GPU vendor");
+        unsigned matches=0;
         for(auto pd:devices){
             VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(pd,&props);
+            if(wanted&&props.vendorID!=wanted)continue;
+            if(wanted&&++matches>1)throw std::runtime_error("Multiple matching GPUs; explicit vendor is ambiguous");
             // Software ICD is only permitted by explicit opt-in for Linux CI.
             const char* software=std::getenv("CSE_WARP_VK_ALLOW_SOFTWARE_TEST");
             if(props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU&&!(software&&std::strcmp(software,"1")==0))continue;
@@ -1042,6 +1050,7 @@ class VulkanRaster final {
             <<VK_API_VERSION_PATCH(props_.apiVersion)
             <<"strict_minimum_met"<<vulkanVersion::supported(props_.apiVersion);
 #endif
+        if(wanted){std::fprintf(stderr,"BENCH_GPU vendor=%04x device=%04x backend=vulkan\\n",unsigned(props_.vendorID),unsigned(props_.deviceID));std::fflush(stderr);}
         // Optional color-format experiment: BGRA8 matches Qt ARGB32 byte order
         // on little-endian Windows. Leave RGBA8 as the default reference.
 #ifdef __APPLE__
@@ -1722,7 +1731,7 @@ class VulkanRaster final {
         free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);
         free(foliageTemplate_);free(foliageInstances_);
         fastBoxCache_=false;boxCpuCache_.clear();
-        glass_.clear();chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
+        glass_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
@@ -1815,7 +1824,7 @@ class VulkanRaster final {
             }
         }
         glass_=std::move(mesh.transparent);
-        glassOrder_.resize(glass_.size());
+        glassSort_.build(glass_);
         transparentCount_=uint32_t(glass_.size()*3);
         if(transparentCount_)transparent_=buffer(size_t(transparentCount_)*sizeof(Vertex),
                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -2070,7 +2079,6 @@ public:
                 createSwapchain(uint32_t(w),uint32_t(h));
                 w=int(swapExtent_.width);h=int(swapExtent_.height);
 #ifdef __ANDROID__
-                // Keep the physical swapchain native; only the offscreen raster targets change.
                 const char* scale=std::getenv("CSE_WARP_ANDROID_RENDER_SCALE");
                 int percent=100;
                 if(scale&&std::strcmp(scale,"75")==0)percent=75;
@@ -2179,10 +2187,7 @@ public:
                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
                 }
                 // CPU depth-sort transparent triangles every frame, then draw with depth-test but no depth-write.
-                std::iota(glassOrder_.begin(),glassOrder_.end(),size_t(0));
-                std::sort(glassOrder_.begin(),glassOrder_.end(),[&](size_t a,size_t b){
-                    return dot(glass_[a].center-cam.eye,cam.f)>dot(glass_[b].center-cam.eye,cam.f);
-                });
+                const auto& glassOrder_=glassSort_.sort(cam.f);
                 auto* dest=static_cast<Vertex*>(transparent_.mapped);
                 for(size_t i=0;i<glassOrder_.size();i++)
                     memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));

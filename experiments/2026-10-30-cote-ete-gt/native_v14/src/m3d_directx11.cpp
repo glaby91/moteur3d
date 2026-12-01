@@ -1,5 +1,6 @@
 #include "m3d_engine.h"
 #include "m3d_static_geometry_prepare.h"
+#include "m3d_surface_continuity.h"
 #include "m3d_gi_bake.h"
 #include "m3d_lumatrace_bvh4.h"
 #include "m3d_directx11_raster_shader.h"
@@ -25,8 +26,12 @@
 #include "m3d_escargot_raster_d3d11.h"
 #include "m3d_escargot_projected_d3d11.h"
 #include "m3d_escargot_pack_d3d11.h"
+#include "m3d_zmemory_light_grid_d3d11.h"
+#include "m3d_zmemory_vertex.h"
+#include "m3d_zmemory_timing_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <algorithm>
 #include <array>
@@ -58,6 +63,8 @@ std::atomic<uint64_t> gpuQualityBits{defaultQualityBits};
 // -1 = legacy environment-driven benchmark; GUI sets 0 at idle, 1 only on motion.
 // A single atomic snapshot per submitted frame avoids UI/worker environment races.
 std::atomic<int> peripheralOverride{-1};
+// -1 preserves command-line/environment benchmark mode; GUI uses atomic override.
+std::atomic<int> lumaTrace2Override{-1};
 // Opt-in: keep all reference benchmarks and pre-existing renders pixel-exact.
 std::atomic<bool> hybridLighting{false};
 // Separate, independently reversible display-referred highlight compression.
@@ -126,7 +133,8 @@ struct GpuVertexLuma {
     float uv[2];
     uint32_t material,primitiveId,receiverId;
 };
-static_assert(sizeof(GpuVertexLuma)==36,"LumaTrace packed vertex layout");
+static_assert(sizeof(GpuVertexLuma)==surface_continuity::lumaVertexStride,"LumaTrace packed vertex layout");
+static_assert(offsetof(GpuVertexLuma,normalPacked)==12 && offsetof(GpuVertexLuma,uv)==16 && offsetof(GpuVertexLuma,material)==24 && offsetof(GpuVertexLuma,primitiveId)==28 && offsetof(GpuVertexLuma,receiverId)==32,"LumaTrace raw stream offsets");
 uint32_t packLumaNormal(const float n[3]){
     const auto pack=[](float v)->uint32_t{
         const uint32_t q=uint32_t(std::lround((std::clamp(v,-1.f,1.f)*0.5f+0.5f)*1023.f));
@@ -188,7 +196,10 @@ struct FrameConstants {
     float zClip[4]; // inward plane, zero outside secondary passes
     float zPlaneIds[4]; // slot IDs + 1, count, secondary flag
     float zEye[2][4],zForward[2][4],zRight[2][4],zUp[2][4];
+    uint32_t lt2Bounds[4]; // triangle, candidate, sample, packed vertex counts
+    uint32_t lt2IndexBounds[4]; // index count, reserved
 };
+static_assert(sizeof(FrameConstants)%16==0 && sizeof(FrameConstants)<=65536,"DX11 frame constant buffer limits");
 
 // Independent sky constants avoid disturbing the existing PBR/shadow shader layout.
 struct CloudConstants {
@@ -302,12 +313,12 @@ public:
     bool traceEscargotPaths(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotPathQuery>& q,std::vector<EscargotPathEvent>& events,EscargotPathTiming& timing,std::wstring& error){
         if(!ensureDevice(error)||!ensureScene(scene,error,&bvh))return false;
         if(!lumaTraceCompute_.prepare(device_.Get(),bvh,lumaCpuScene_,scene,false,error))return false;
-        return escTrace_.runPaths(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,events,timing,error);
+        return escTrace_.runPaths(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,events,timing,error,&rayGeometry_);
     }
     bool traceEscargot(const Scene& scene,const LumaTraceBvh4& bvh,const std::vector<EscargotRayQuery>& q,std::vector<EscargotRayHit>& hits,double& preparation,double& execution,std::wstring& error){
         if(!ensureDevice(error)||!ensureScene(scene,error,&bvh))return false;
         if(!lumaTraceCompute_.prepare(device_.Get(),bvh,lumaCpuScene_,scene,false,error))return false;
-        return escTrace_.run(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,hits,preparation,execution,error);
+        return escTrace_.run(device_.Get(),context_.Get(),lumaTraceCompute_.bvhSrv(),scene,bvh,q,hits,preparation,execution,error,&rayGeometry_);
     }
     bool render(const Scene& scene,const ShadowMap& shadows,const Camera& cam,int w,int h,
                 std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error) {
@@ -329,7 +340,7 @@ public:
         return enqueue(scene,shadows,cam,w,h,1,error,hwnd,&stats,lumaBvh);
     }
     void releasePresenter() {
-        ++reflectionTimingEpoch_;
+        ++reflectionTimingEpoch_;zMemoryTiming_.invalidate();
         if(context_ && swapchain_)context_->Flush();
         swapchain_.Reset();
         nativeHwnd_=nullptr;
@@ -431,7 +442,10 @@ public:
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
         const bool adaptiveRequested=lumaBvh&&adaptiveEnv&&std::strcmp(adaptiveEnv,"1")==0;
         if(lumaBvh&&!lumaTraceCompute_.prepare(device_.Get(),*lumaBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
-        if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error))return false;
+        if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error,&rayGeometry_))return false;
+        const char* sharedOpt=std::getenv("M3D_V17_ZMEMORY_SHARED_RAYS");
+        const bool sharedRayUsed=lumaBvh&&escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene);
+        if(lumaBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
         slot.cpuStarted=started;
@@ -568,9 +582,9 @@ public:
             cb.materialTextureDetail[m][1]=zm.metal;
             cb.materialTextureDetail[m][2]=zm.diffuse;
             cb.materialTextureDetail[m][3]=zm.roughScale;
-            cb.materialSpecular[m][0]=spec;cb.materialSpecular[m][1]=power;cb.materialSpecular[m][2]=scene.mat[m].roughnessMip.empty()?0.f:1.f;cb.materialSpecular[m][3]=metal;
+            cb.materialSpecular[m][0]=spec;cb.materialSpecular[m][1]=power;cb.materialSpecular[m][2]=float(roughnessLayers_[m]);cb.materialSpecular[m][3]=metal;
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
-            cb.materialOpacity[m][1]=scene.mat[m].normalMip.empty()?0.f:1.f;
+            cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
             cb.materialDiffuse[m][0]=diffuseBase;cb.materialDiffuse[m][1]=diffuseDay;cb.materialDiffuse[m][2]=diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=emissionR;cb.materialEmission[m][1]=emissionG;cb.materialEmission[m][2]=emissionB;cb.materialEmission[m][3]=emissionStrength;
@@ -595,6 +609,10 @@ public:
                           ||(l.p.y>6.f&&l.p.y<9.f&&l.p.z>18.f);
             const float factor=(l.exterior||exteriorFixture)?lampFactor:sceneLightScale;
             appendLight(l,factor);
+        }
+        const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
+        if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
+            cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         HRESULT hr=context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped);
@@ -646,17 +664,49 @@ public:
         std::memcpy(cloudMapped.pData,&cloudCB,sizeof(cloudCB));
         context_->Unmap(skyConstants_.Get(),0);
         const float clear[4]={cb.sky[0],cb.sky[1],cb.sky[2],1.f};
+        const char* timingOpt=std::getenv("M3D_V17_ZMEMORY_TIMING");
+        const bool nativeTimingEnabled=nativeHwnd&&lumaBvh&&!profileEnabled&&(!timingOpt||std::strcmp(timingOpt,"0")!=0);
+        zmemory::NativeTiming::Scope nativeTiming(zMemoryTiming_,device_.Get(),context_.Get(),nativeTimingEnabled,solarHour,cam.eye,w,h);
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
+        const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
+        const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
+        const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
+        if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[6]{};context_->PSSetShaderResources(30,6,clearLt2);}
+        const char* v15Opt=std::getenv("M3D_V17_LUMATRACE2_V15");
+        const bool v15Requested=lt2Enabled&&(!v15Opt||std::strcmp(v15Opt,"0")!=0);
+        if(!lumaBvh||!v15Requested){ID3D11ShaderResourceView* clearSurface[3]{};context_->PSSetShaderResources(36,3,clearSurface);}
+        const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
+        if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled&&!v15Requested,
+            (!lt2Policy||std::strcmp(lt2Policy,"0")!=0),error))return false;
+        if(lumaBvh&&!lumaTraceCompute_.configureSurface(device_.Get(),scene,lumaCpuScene_,*lumaBvh,v15Requested,error))return false;
+        if(!lumaBvh){lumaTraceCompute_.resetExtended();lumaTraceCompute_.resetSurface();}
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
-            albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error))return false;
+            albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error,&lumaCpuScene_,lumaBvh,splitGeometry_?vertexCount_:0u))return false;
+        const lumatrace2::ScreenView lt2010View{cam.eye,cam.f,cam.r,cam.u,cam.tanHalf,cam.aspect,sun.y,w,h};
+        // The plan snapshots the opt-in at scene configuration, not per frame/triangle.
+        if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error,&lt2010View))return false;
+        const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
+        const bool surfaceReady=lumaBvh&&lumaTraceCompute_.surfaceReady();
+        if(lumaBvh)cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
+        if(surfaceReady)cb.lt2IndexBounds[1]=lumaTraceCompute_.surfaceChartCount();
+        cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=lt2Ready?float((indicesSrv_?1u:0u)|(splitGeometry_?2u:0u)):0.f;
+        if(lt2Ready){
+            cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
+            cb.lt2Bounds[1]=lumaTraceCompute_.extendedCandidateCount();
+            cb.lt2Bounds[2]=lumaTraceCompute_.extendedCapacity();
+            cb.lt2Bounds[3]=vertexCount_;
+            cb.lt2IndexBounds[0]=indexCount_;
+        }
         const bool adaptiveEnabled=lumaBvh&&lumaTraceCompute_.adaptiveEnabled();
         if(adaptiveEnabled){
             cb.padding[0]=1.f;
             std::memcpy(cb.adaptiveZero,lumaTraceCompute_.zeroMask().data(),sizeof(cb.adaptiveZero));
+            if(surfaceReady)lumaTraceCompute_.protectSurfaceGroups(cb.adaptiveZero);
         }
         UINT submittedVertices=0,submittedBoxInstances=0;
         uint64_t drawCalls=0,submittedEllipseTriangles=0,submittedEllipseInstances=0;
+        uint64_t depthOnlyIndices=0;
         uint64_t submittedFoliageTriangles=0,submittedFoliageInstances=0;
         Camera activeCam=cam;
         ZReflectPassStats reflectPasses[2]{};
@@ -712,13 +762,22 @@ public:
             }
             UINT stride=lumaBvh?UINT(sizeof(GpuVertexLuma)):UINT(sizeof(GpuVertex)),offset=0;
             ID3D11Buffer* vb=vertices_.Get();
+            const bool split=lumaBvh&&splitGeometry_;
+            auto bindMainGeometry=[&](){
+                if(split){
+                    ID3D11Buffer* buffers[]={vb,vb};UINT strides[]={12u,20u},offsets[]={0u,vertexCount_*12u};
+                    context_->IASetInputLayout(splitLayout_.Get());context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+                    context_->VSSetShader(splitVs_.Get(),nullptr,0);
+                }else{
+                    context_->IASetInputLayout(lumaBvh?lumaLayout_.Get():layout_.Get());context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+                    context_->VSSetShader(lumaBvh?lumaVs_.Get():vs_.Get(),nullptr,0);
+                }
+            };
             context_->IASetIndexBuffer(indexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
-            context_->IASetInputLayout(lumaBvh?lumaLayout_.Get():layout_.Get());
-            context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            bindMainGeometry();
             context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
-            context_->VSSetShader(vs_.Get(),nullptr,0);
             context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
             ID3D11Buffer* cbuff=constants_.Get();
             context_->VSSetConstantBuffers(0,1,&cbuff);
@@ -734,6 +793,15 @@ public:
                 escEnabled&&!escGpu&&!escDirect&&!escProjected?escColorSrv_.Get():nullptr,escEnabled&&!escGpu&&!escDirect&&!escProjected?escMetaSrv_.Get():nullptr,
                 (escGpu||escProjected)?(escBuilt?escBuild_.view():escPacketSrv_.Get()):nullptr};
             context_->PSSetShaderResources(0,14,srvs);
+            ID3D11ShaderResourceView* lt2Srvs[6]={lt2Ready?lumaTraceCompute_.extendedMapSrv():nullptr,
+                lt2Ready?lumaTraceCompute_.extendedRadianceSrv():nullptr,
+                lt2Ready?verticesSrv_.Get():nullptr,lt2Ready?indicesSrv_.Get():nullptr,
+                lt2Ready?lumaTraceCompute_.extendedStateSrv():nullptr,
+                lt2Ready?lumaTraceCompute_.extendedSampleStateSrv():nullptr};
+            context_->PSSetShaderResources(30,6,lt2Srvs);
+            ID3D11ShaderResourceView* surfaceSrvs[3]={surfaceReady?lumaTraceCompute_.surfaceMapSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceChartsSrv():nullptr,surfaceReady?lumaTraceCompute_.surfaceAtlasSrv():nullptr};
+            context_->PSSetShaderResources(36,3,surfaceSrvs);
+            ID3D11ShaderResourceView* lightGrid=cb.lt2IndexBounds[2]?zMemoryGrid_.view():nullptr;context_->PSSetShaderResources(39,1,&lightGrid);
             if(escDirect)objectOptics_.bind(context_.Get(),lumaTraceCompute_.bvhSrv());else escargot_gpu::RasterOptics::unbind(context_.Get());
             ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
             context_->PSSetSamplers(0,2,samplers);
@@ -783,6 +851,12 @@ public:
             return reuseVisibility?mask[size_t(&chunk-source.data())]!=0:visibleForPass(chunk);
         };
         if(depthPrepass){
+            const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
+            const bool leanDepth=lumaBvh&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
+            if(leanDepth){
+                UINT depthStride=split?12u:stride;context_->IASetInputLayout(depthLayout_.Get());
+                context_->IASetVertexBuffers(0,1,&vb,&depthStride,&offset);context_->VSSetShader(depthVs_.Get(),nullptr,0);
+            }
             context_->OMSetRenderTargets(0,nullptr,ds);
             context_->PSSetShader(secondary?reflectionDepthPs_.Get():nullptr,nullptr,0);
             // Static opaque walls, floors and other architectural meshes.
@@ -800,6 +874,7 @@ public:
                     flush();
                 }
             }
+            if(leanDepth)depthOnlyIndices+=reflectDepthTriangles*3u;
             // Instanced opaque boxes: buildings/large occluders.
             if(boxInstanceCount_){
                 ID3D11Buffer* buffers[]={boxVertices_.Get(),boxInstances_.Get()};
@@ -829,6 +904,7 @@ public:
             // Restore the selected color shader, including Object004, after Z-prepass.
             context_->OMSetRenderTargets(1,&rt,ds);
             context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
+            bindMainGeometry();
         }
         if(vertexCount_){
             if(!cullEnabled){
@@ -997,16 +1073,16 @@ public:
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
-            std::sort(transparent_.begin(),transparent_.end(),[&](const TransparentTriangle& a,const TransparentTriangle& b){return dot(a.center-activeCam.eye,activeCam.f)>dot(b.center-activeCam.eye,activeCam.f);});
+            const auto& transparentOrder=transparentSort_.sort(activeCam.f);
             D3D11_MAPPED_SUBRESOURCE transparentMap{};hr=context_->Map(transparentVertices_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&transparentMap);
             if(FAILED(hr)){error=L"Impossible de préparer les surfaces transparentes DirectX 11.";return false;}
-            auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(const auto& t:transparent_)for(const auto& v:t.v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
+            auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(size_t i:transparentOrder)for(const auto& v:transparent_[i].v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
             context_->IASetInputLayout(layout_.Get());
+            context_->VSSetShader(vs_.Get(),nullptr,0);
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
             context_->OMSetDepthStencilState(transparentDepth_.Get(),0);context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffffu);context_->Draw(UINT(transparent_.size()*3),0);++drawCalls;
             context_->OMSetBlendState(nullptr,nullptr,0xffffffffu);context_->OMSetDepthStencilState(depth_.Get(),0);
-            context_->IASetInputLayout(lumaBvh?lumaLayout_.Get():layout_.Get());
-            context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            bindMainGeometry();
         }
             if(secondary&&reflectSlot<2){
                 auto& p=reflectPasses[reflectSlot];
@@ -1023,7 +1099,7 @@ public:
         ReflectionTimer* timing=nativeHwnd&&anyReflection&&timingEnv&&std::strcmp(timingEnv,"1")==0
             ?acquireReflectionTimer(reflectionGpuSum,reflectionGpuSamples):nullptr;
         if(timing){context_->Begin(timing->disjoint.Get());context_->End(timing->begin.Get());}
-        frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
+        nativeTiming.mark(1);frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
         if(escProjected&&!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error))return false;
         for(size_t i=0;i<zActive_.size();++i){
             const auto id=zActive_[i].id;const auto& p=zRuntime_.patch(id);
@@ -1045,7 +1121,7 @@ public:
             put4(cb.zRight[i],m.r,0);put4(cb.zUp[i],m.u,0);
         }
         if(timing){context_->End(timing->end.Get());context_->End(timing->disjoint.Get());timing->pending=true;}
-        frameProfile.mark(2);escProfile.opticalSubmitMs=std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
+        nativeTiming.mark(2);frameProfile.mark(2);escProfile.opticalSubmitMs=std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
         const double reflectSubmitMs=zActive_.empty()?0.:std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
         cb.zPlaneIds[3]=0.f;activeCam=cam;
         cb.reflectionControls[0]=0.f;
@@ -1084,7 +1160,7 @@ public:
                 sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,error))return false;
             ++drawCalls;
         }
-        frameProfile.mark(3);
+        nativeTiming.mark(3);frameProfile.mark(3);
         // Native DXGI presentation: all transfers remain on the GPU. The
         // offscreen raster and MSAA targets are reused; no CPU staging,
         // Map, swizzle, QImage or Qt painter is touched on this path.
@@ -1109,7 +1185,7 @@ public:
             }
             context_->CopyResource(backBuffer.Get(),gpuSource);
             backBuffer.Reset(); // flip-model swapchain must not retain the backbuffer
-            frameProfile.finish(escProfile);
+            nativeTiming.finish();frameProfile.finish(escProfile);
             if(slot.queryReady){
                 context_->End(slot.afterDraw.Get());
                 context_->End(slot.afterCopy.Get());
@@ -1130,6 +1206,12 @@ public:
             }
             if(nativeStats){
                 *nativeStats={};nativeStats->escProfile=escProfile;
+                nativeStats->zMemoryGpuTiming=nativeTiming.sample();
+                (*nativeStats).zMemoryTextureBytes=zMemoryTextureBytes_;(*nativeStats).zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
+                (*nativeStats).zMemoryNormalLayers=zMemoryNormalLayers_;(*nativeStats).zMemoryRoughnessLayers=zMemoryRoughnessLayers_;(*nativeStats).zMemoryTexturesCompact=zMemoryTexturesCompact_;
+                (*nativeStats).zMemoryGridBytes=uint64_t(zMemoryGrid_.words())*4u;(*nativeStats).zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
+                (*nativeStats).zMemorySharedRayBytes=rayGeometry_.ready(device_.Get(),scene)?uint64_t(scene.order.size())*40u:0u;(*nativeStats).zMemorySharedRayUsed=sharedRayUsed;
+                (*nativeStats).zMemoryAtlasActive=surfaceReady?lumaTraceCompute_.surfaceActiveCount():0u;
                 nativeStats->gpu=true;
                 nativeStats->rasterMsaaActual=sampleCount_;nativeStats->rasterMsaaRequested=quality.msaaSamples;nativeStats->rasterAnisotropyActual=float(samplerAnisotropy_);nativeStats->rasterPresentMode=syncInterval?6u:5u;
                 nativeStats->threads=0;
@@ -1145,9 +1227,23 @@ public:
                 nativeStats->zReflectTotal=zTotal;nativeStats->zReflectSelectUs=zSelectUs;nativeStats->zReflectSubmitMs=reflectSubmitMs;nativeStats->zReflectGpuMs=reflectionGpuSum;nativeStats->zReflectGpuSamples=reflectionGpuSamples;nativeStats->zReflectEnabled=zEnabled;
                 nativeStats->lumaProbeLightingEnabled=lumaBvh&&hybrid;
                 nativeStats->lumaAdaptiveEnabled=adaptiveEnabled;
+                nativeStats->lumaTrace2Enabled=lt2Ready||surfaceReady;nativeStats->lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
+                nativeStats->lumaTrace2ScreenActive=lt2Ready&&lumaTraceCompute_.extendedScreenActive();nativeStats->lumaTrace2AppliedBudget=lt2Ready?lumaTraceCompute_.extendedAppliedBudget():0u;
+                nativeStats->lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;nativeStats->lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
+                nativeStats->lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
+                nativeStats->lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;
+                nativeStats->lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
+                nativeStats->lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
+                nativeStats->lumaTrace2IncidentReceivers=lt2Ready?lumaTraceCompute_.extendedIncidentReceivers():0;
+                nativeStats->lumaTrace15Enabled=surfaceReady;nativeStats->lumaTrace15Updated=surfaceReady&&lumaTraceCompute_.surfaceUpdated();
+                nativeStats->lumaTrace15Charts=surfaceReady?lumaTraceCompute_.surfaceChartCount():0;nativeStats->lumaTrace15Mapped=surfaceReady?lumaTraceCompute_.surfaceMapped():0;
+                nativeStats->lumaTrace15VisibilityCells=surfaceReady?lumaTraceCompute_.surfaceVisibilityCells():0;nativeStats->lumaTrace15LightJobs=surfaceReady?lumaTraceCompute_.surfaceLightJobs():0;
+                nativeStats->lumaTrace15RayCap=surfaceReady?lumaTraceCompute_.surfaceRayCap():0;nativeStats->lumaTrace15BudgetChecks=surfaceReady?lumaTraceCompute_.surfaceBudgetChecks():0;
+                nativeStats->lumaTrace15BlockerChecks=surfaceReady?lumaTraceCompute_.surfaceBlockerChecks():0;
                 nativeStats->lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
                 nativeStats->lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
+                nativeStats->zMemorySplitVertices=splitGeometry_?vertexCount_:0u;nativeStats->zMemoryDepthOnlyIndices=depthOnlyIndices;
                 nativeStats->geometrySourceVertices=sourceVertexCount_;nativeStats->geometryUniqueVertices=uniqueVertexCount_;
                 nativeStats->geometryIndexCount=indexCount_;nativeStats->geometryVertexBytes=geometryVertexBytes_;
                 nativeStats->geometryIndexBytes=geometryIndexBytes_;nativeStats->geometryPrepareMs=geometryPrepareMs_;
@@ -1192,6 +1288,11 @@ public:
         }
         frameProfile.finish(escProfile);
         slot.submitted={};slot.submitted.escProfile=escProfile;
+        slot.submitted.zMemoryTextureBytes=zMemoryTextureBytes_;slot.submitted.zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
+                slot.submitted.zMemoryNormalLayers=zMemoryNormalLayers_;slot.submitted.zMemoryRoughnessLayers=zMemoryRoughnessLayers_;slot.submitted.zMemoryTexturesCompact=zMemoryTexturesCompact_;
+                slot.submitted.zMemoryGridBytes=uint64_t(zMemoryGrid_.words())*4u;slot.submitted.zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
+                slot.submitted.zMemorySharedRayBytes=rayGeometry_.ready(device_.Get(),scene)?uint64_t(scene.order.size())*40u:0u;slot.submitted.zMemorySharedRayUsed=sharedRayUsed;
+                slot.submitted.zMemoryAtlasActive=surfaceReady?lumaTraceCompute_.surfaceActiveCount():0u;
         slot.submitted.gpu=true;slot.submitted.threads=0;
         slot.submitted.rasterMsaaActual=sampleCount_;slot.submitted.rasterMsaaRequested=quality.msaaSamples;slot.submitted.rasterAnisotropyActual=float(samplerAnisotropy_);slot.submitted.rasterPresentMode=4;
         slot.submitted.readbackBufferCount=depth;
@@ -1206,9 +1307,23 @@ public:
                 slot.submitted.zReflectTotal=zTotal;slot.submitted.zReflectSelectUs=zSelectUs;slot.submitted.zReflectSubmitMs=reflectSubmitMs;slot.submitted.zReflectEnabled=zEnabled;
         slot.submitted.lumaProbeLightingEnabled=lumaBvh&&hybrid;
         slot.submitted.lumaAdaptiveEnabled=adaptiveEnabled;
+        slot.submitted.lumaTrace2Enabled=lt2Ready||surfaceReady;slot.submitted.lumaTrace2Pending=lt2Ready&&lumaTraceCompute_.extendedPending();
+                slot.submitted.lumaTrace2ScreenActive=lt2Ready&&lumaTraceCompute_.extendedScreenActive();slot.submitted.lumaTrace2AppliedBudget=lt2Ready?lumaTraceCompute_.extendedAppliedBudget():0u;
+        slot.submitted.lumaTrace2Submitted=lt2Ready?lumaTraceCompute_.extendedSubmitted():0;slot.submitted.lumaTrace2Capacity=lt2Ready?lumaTraceCompute_.extendedCapacity():0;
+        slot.submitted.lumaTrace2Levels=lt2Ready?lumaTraceCompute_.extendedLevelCounts():std::array<uint32_t,5>{};
+        slot.submitted.lumaTrace2Cached=lt2Ready?lumaTraceCompute_.extendedCached():0;
+        slot.submitted.lumaTrace2Active=lt2Ready?lumaTraceCompute_.extendedActive():0;
+        slot.submitted.lumaTrace2Desired=lt2Ready?lumaTraceCompute_.extendedDesired():0;
+        slot.submitted.lumaTrace2IncidentReceivers=lt2Ready?lumaTraceCompute_.extendedIncidentReceivers():0;
+        slot.submitted.lumaTrace15Enabled=surfaceReady;slot.submitted.lumaTrace15Updated=surfaceReady&&lumaTraceCompute_.surfaceUpdated();
+        slot.submitted.lumaTrace15Charts=surfaceReady?lumaTraceCompute_.surfaceChartCount():0;slot.submitted.lumaTrace15Mapped=surfaceReady?lumaTraceCompute_.surfaceMapped():0;
+        slot.submitted.lumaTrace15VisibilityCells=surfaceReady?lumaTraceCompute_.surfaceVisibilityCells():0;slot.submitted.lumaTrace15LightJobs=surfaceReady?lumaTraceCompute_.surfaceLightJobs():0;
+        slot.submitted.lumaTrace15RayCap=surfaceReady?lumaTraceCompute_.surfaceRayCap():0;slot.submitted.lumaTrace15BudgetChecks=surfaceReady?lumaTraceCompute_.surfaceBudgetChecks():0;
+        slot.submitted.lumaTrace15BlockerChecks=surfaceReady?lumaTraceCompute_.surfaceBlockerChecks():0;
         slot.submitted.lumaAdaptiveZeroTriangles=adaptiveEnabled?lumaTraceCompute_.zeroTriangles():0;
         slot.submitted.lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;
+        slot.submitted.zMemorySplitVertices=splitGeometry_?vertexCount_:0u;slot.submitted.zMemoryDepthOnlyIndices=depthOnlyIndices;
         slot.submitted.geometrySourceVertices=sourceVertexCount_;slot.submitted.geometryUniqueVertices=uniqueVertexCount_;
         slot.submitted.geometryIndexCount=indexCount_;slot.submitted.geometryVertexBytes=geometryVertexBytes_;
         slot.submitted.geometryIndexBytes=geometryIndexBytes_;slot.submitted.geometryPrepareMs=geometryPrepareMs_;
@@ -1473,13 +1588,46 @@ private:
         const char* warp=std::getenv("M3D_V16_FORCE_WARP");
         const D3D_DRIVER_TYPE driver=(warp&&std::strcmp(warp,"1")==0)
             ?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE;
-        HRESULT hr=D3D11CreateDevice(nullptr,driver,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&device_,&feature,&context_);
+        // Explicit benchmark selection only. Normal application selection unchanged.
+        ComPtr<IDXGIAdapter1> selected;
+        const char* vendor=std::getenv("M3D_BENCH_GPU_VENDOR");
+        if(vendor&&*vendor){
+            if(driver==D3D_DRIVER_TYPE_WARP){error=L"Explicit GPU cannot use WARP";return false;}
+            const UINT wanted=std::strcmp(vendor,"intel")==0?0x8086u:std::strcmp(vendor,"nvidia")==0?0x10deu:0u;
+            if(!wanted){error=L"Invalid explicit GPU vendor";return false;}
+            ComPtr<IDXGIFactory1> factory;
+            if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))){error=L"DXGI inventory failed";return false;}
+            for(UINT i=0;;++i){
+                ComPtr<IDXGIAdapter1> candidate;
+                const HRESULT enumerated=factory->EnumAdapters1(i,&candidate);
+                if(enumerated==DXGI_ERROR_NOT_FOUND)break;
+                if(FAILED(enumerated)){error=L"DXGI adapter enumeration failed";return false;}
+                DXGI_ADAPTER_DESC1 desc{};
+                if(SUCCEEDED(candidate->GetDesc1(&desc))&&desc.VendorId==wanted&&!(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)){
+                    if(selected){error=L"Multiple matching GPUs; explicit vendor is ambiguous";return false;}
+                    selected=candidate;
+                }
+            }
+            if(!selected){error=L"Requested physical GPU absent";return false;}
+        }
+        HRESULT hr=D3D11CreateDevice(selected.Get(),selected?D3D_DRIVER_TYPE_UNKNOWN:driver,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&device_,&feature,&context_);
+        if(SUCCEEDED(hr)&&selected){
+            ComPtr<IDXGIDevice> actualDevice;ComPtr<IDXGIAdapter> actual;DXGI_ADAPTER_DESC actualDesc{};
+            if(FAILED(device_.As(&actualDevice))||FAILED(actualDevice->GetAdapter(&actual))||FAILED(actual->GetDesc(&actualDesc))){
+                device_.Reset();context_.Reset();error=L"Cannot verify actual GPU";return false;
+            }
+            DXGI_ADAPTER_DESC1 requestedDesc{};
+            if(FAILED(selected->GetDesc1(&requestedDesc))||actualDesc.AdapterLuid.LowPart!=requestedDesc.AdapterLuid.LowPart||actualDesc.AdapterLuid.HighPart!=requestedDesc.AdapterLuid.HighPart){
+                device_.Reset();context_.Reset();error=L"Actual GPU differs from requested GPU";return false;
+            }
+            std::fprintf(stderr,"BENCH_GPU vendor=%04x device=%04x backend=dx11\\n",unsigned(actualDesc.VendorId),unsigned(actualDesc.DeviceId));std::fflush(stderr);
+        }
         if(FAILED(hr)){error=L"Aucun périphérique Direct3D 11 matériel n’est disponible.";return false;}
         // Keep each embedded HLSL literal below MSVC C2026 limits, then compile the unchanged source.
         const std::string shaderSource = std::string(dx11::shaders::raster::kShader) +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
-        ComPtr<ID3DBlob> vsCode,boxVsCode,ellipseVsCode,psCode,errors;
+        ComPtr<ID3DBlob> vsCode,lumaVsCode,boxVsCode,ellipseVsCode,psCode,errors;
         auto shaderError=[&](const wchar_t* prefix){
             std::wstring result(prefix);
             if(errors&&errors->GetBufferPointer()){
@@ -1493,6 +1641,9 @@ private:
         };
         hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du vertex shader DirectX 11 impossible");return false;}
+        hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_luma_packed",nullptr,nullptr,"VSLumaMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&lumaVsCode,&errors);
+        if(FAILED(hr)){error=shaderError(L"Compilation VS LumaTrace G01/G02 impossible");return false;}
+        if(FAILED(device_->CreateVertexShader(lumaVsCode->GetBufferPointer(),lumaVsCode->GetBufferSize(),nullptr,&lumaVs_))){error=L"Création VS LumaTrace G01/G02 impossible";return false;}
         hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSBoxMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&boxVsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du shader d'instancing V17 impossible");return false;}
         hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,
@@ -1576,9 +1727,25 @@ private:
             {"TRIID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,primitiveId),D3D11_INPUT_PER_VERTEX_DATA,0},
             {"RECEIVERID",0,DXGI_FORMAT_R32_UINT,0,offsetof(GpuVertexLuma,receiverId),D3D11_INPUT_PER_VERTEX_DATA,0}
         };
-        if(FAILED(device_->CreateInputLayout(lumaInput,6,vsCode->GetBufferPointer(),vsCode->GetBufferSize(),&lumaLayout_))){
+        if(FAILED(device_->CreateInputLayout(lumaInput,6,lumaVsCode->GetBufferPointer(),lumaVsCode->GetBufferSize(),&lumaLayout_))){
             error=L"Création du format de sommet compact LumaTrace impossible.";return false;
         }
+        // Optional optimized layouts: shader creation failure keeps the reference layout.
+        auto optionalVertex=[&](const char* entry,const D3D11_INPUT_ELEMENT_DESC* desc,UINT count,ComPtr<ID3D11VertexShader>& vs,ComPtr<ID3D11InputLayout>& layout){
+            ComPtr<ID3DBlob> code,diagnostic;
+            if(FAILED(D3DCompile(shaderSource.c_str(),shaderSource.size(),entry,nullptr,nullptr,entry,"vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostic)))return;
+            if(FAILED(device_->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vs))||
+               FAILED(device_->CreateInputLayout(desc,count,code->GetBufferPointer(),code->GetBufferSize(),&layout))){vs.Reset();layout.Reset();}
+        };
+        const D3D11_INPUT_ELEMENT_DESC splitInput[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R10G10B10A2_UNORM,1,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,1,4,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"MATERIAL",0,DXGI_FORMAT_R32_UINT,1,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TRIID",0,DXGI_FORMAT_R32_UINT,1,16,D3D11_INPUT_PER_VERTEX_DATA,0}
+        };
+        optionalVertex("VSLumaSplitMain",splitInput,5,splitVs_,splitLayout_);
+        optionalVertex("VSPositionDepth",splitInput,1,depthVs_,depthLayout_);
         if(FAILED(device_->CreateVertexShader(boxVsCode->GetBufferPointer(),boxVsCode->GetBufferSize(),nullptr,&boxVs_))){
             error=L"Création du vertex shader d'instancing V17 impossible.";return false;
         }
@@ -1659,18 +1826,22 @@ private:
             !(disableFoliage && std::strcmp(disableFoliage,"1")==0);
         const char* staticPrepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
         const bool useStaticGeometry=staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
+        const char* splitOpt=std::getenv("M3D_V17_ZMEMORY_VERTEX_SPLIT");
+        const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(!splitOpt||std::strcmp(splitOpt,"0")!=0);
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
            (vertices_||boxInstances_||ellipseInstances_) &&
            boxInstancingEnabled_==useBoxInstancing &&
            ellipseInstancingEnabled_==useEllipseInstancing &&
            foliageInstancingEnabled_==useFoliageInstancing &&
            staticGeometryPreparationEnabled_==useStaticGeometry &&
+           splitRequested_==wantSplit &&
            lumaTraceGeometryEnabled_==lumaTrace &&
            sceneIdentity_==scene.gpuCacheIdentity &&
            sceneRevision_==scene.gpuCacheRevision)return true;
         // An edited scene may retain the same std::vector address: revision
         // tracking is required to refresh its GPU PBR/mesh resources.
         vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();albedo_.Reset();
+        splitGeometry_=false;splitRequested_=wantSplit;geometryVertexBytes_=geometryIndexBytes_=0;
         verticesSrv_.Reset();indicesSrv_.Reset();
         preservedAlbedo_.Reset();preservedTextureLayers_.fill(-1);
         probeSrv_.Reset();probeTexture_.Reset();
@@ -1678,7 +1849,7 @@ private:
         hasBakedGi_=false;bakedGi_=gibake::Table{};
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
-        roughness_.Reset();normal_.Reset();transparent_.clear();vertexCount_=0;indexCount_=0;
+        roughness_.Reset();normal_.Reset();transparent_.clear();transparentSort_={};vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
@@ -1686,7 +1857,7 @@ private:
         foliageInstances_.Reset();
         for(auto& buffer:foliageVertices_)buffer.Reset();
         foliageVertexCounts_.fill(0);foliage_.clear();foliageInstanceCount_=0;
-        lumaTraceCompute_.reset();escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
+        zMemoryTiming_.invalidate();lumaTraceCompute_.reset();ID3D11ShaderResourceView* noGrid=nullptr;context_->PSSetShaderResources(39,1,&noGrid);zMemoryGrid_=zmemory::LightGridGpu{};rayGeometry_=escargot_gpu::SharedRayGeometry{};escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
         lumaCpuScene_={};
         if(lumaTrace&&!prepareLumaTraceCpuScene(scene,*lumaBvh,lumaCpuScene_,error))
             return false;
@@ -1958,9 +2129,22 @@ private:
                 chunks_.push_back(chunk);
             }
             std::vector<GpuVertexLuma> packedLumaVertices;
+            std::vector<uint32_t> splitWords;
             const void* geometryData=geometryVertices.data();
             size_t geometryStride=sizeof(GpuVertex);
-            if(lumaTrace){
+            if(wantSplit&&zmemory::validSplitCount(geometryVertices.size())){
+                bool fits=true;for(const auto& v:geometryVertices)if(!zmemory::canPack(v.material,v.receiverId)){fits=false;break;}
+                if(fits){
+                    try{
+                        const size_t count=geometryVertices.size();splitWords.resize(count*8u);
+                        for(size_t i=0;i<count;++i){const auto& v=geometryVertices[i];
+                            if(!zmemory::writeSplitVertex(splitWords,count,i,v.p,packLumaNormal(v.n),v.uv,v.material,v.primitiveId,v.receiverId)){fits=false;break;}}
+                    }catch(const std::bad_alloc&){fits=false;}catch(const std::length_error&){fits=false;}
+                    if(fits){splitGeometry_=true;geometryData=splitWords.data();geometryStride=32u;}
+                    else std::vector<uint32_t>().swap(splitWords);
+                }
+            }
+            if(lumaTrace&&!splitGeometry_){
                 packedLumaVertices.resize(geometryVertices.size());
                 for(size_t i=0;i<geometryVertices.size();++i){
                     const GpuVertex& source=geometryVertices[i];GpuVertexLuma& packed=packedLumaVertices[i];
@@ -2027,6 +2211,7 @@ private:
         }}
         if(!mesh.transparent.empty()){D3D11_BUFFER_DESC bd{};bd.ByteWidth=UINT(mesh.transparent.size()*3*sizeof(GpuVertex));bd.Usage=D3D11_USAGE_DYNAMIC;bd.BindFlags=D3D11_BIND_VERTEX_BUFFER;bd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;if(FAILED(device_->CreateBuffer(&bd,nullptr,&transparentVertices_))){error=L"Allocation du tampon des surfaces transparentes impossible.";return false;}}
         transparent_=std::move(mesh.transparent);
+        transparentSort_.build(transparent_);
         // Material textures arrive at different sizes (256..2048), but D3D11
         // Texture2DArray allocates EVERY slice at the largest width/height.
         // For 136 materials one 2048px mural used to balloon the three GPU
@@ -2038,7 +2223,8 @@ private:
             else if(!material.mip.empty())
                 texSize=std::max(texSize,material.mip.front().size);
         }
-        const UINT matCount=UINT(std::max<size_t>(1,scene.mat.size()));
+        if(scene.mat.empty()||scene.mat.size()>256u){error=L"ZMemory: invalid raster material count";return false;}
+        const UINT matCount=UINT(scene.mat.size());
         if(matCount>64u){
             // 512 MiB maximum for the *combined* albedo (4 B), normal (4 B)
             // and roughness (1 B) arrays including mipmaps; mirrored staging
@@ -2055,15 +2241,47 @@ private:
                 texSize>>=1;
         }
         UINT mipLevels=1;for(UINT size=texSize;size>1;size>>=1)++mipLevels;
+        // Compact the normal/roughness arrays without changing any texel,
+        // mip dimension, albedo layer or existing scene resolution budget.
+        // Signed roughness layer+1 retains the original authored-map flag.
+        normalLayers_.fill(0);roughnessLayers_.fill(-1);
+        const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
+        const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
+        const bool defaultRough=compactTextures&&std::any_of(scene.mat.begin(),scene.mat.end(),[](const auto& m){return m.roughnessMip.empty();});
+        UINT normalCount=compactTextures?0u:matCount,roughCount=compactTextures?(defaultRough?1u:0u):matCount;
+        for(UINT m=0;m<matCount;++m){
+            if(compactTextures){
+                if(!scene.mat[m].normalMip.empty())normalLayers_[m]=int32_t(++normalCount);
+                if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=int32_t(++roughCount);
+            }else{
+                normalLayers_[m]=scene.mat[m].normalMip.empty()?0:int32_t(m+1u);
+                roughnessLayers_[m]=scene.mat[m].roughnessMip.empty()?-int32_t(m+1u):int32_t(m+1u);
+            }
+        }
+        const bool defaultNormal=normalCount==0u;normalCount=std::max(1u,normalCount);
+        uint64_t mipTexels=0;for(UINT level=0;level<mipLevels;++level){const uint64_t side=std::max(1u,texSize>>level);mipTexels+=side*side;}
+        zMemoryTextureBytes_=mipTexels*(uint64_t(matCount)*4u+uint64_t(normalCount)*4u+roughCount);
+        zMemoryTextureBaselineBytes_=mipTexels*uint64_t(matCount)*9u;
+        zMemoryNormalLayers_=normalCount;zMemoryRoughnessLayers_=roughCount;zMemoryTexturesCompact_=compactTextures;
         std::vector<std::vector<uint32_t>> mipRgba(size_t(matCount)*mipLevels);
-        std::vector<std::vector<uint32_t>> mipNormal(size_t(matCount)*mipLevels);
-        std::vector<std::vector<uint8_t>> mipRoughness(size_t(matCount)*mipLevels);
-        std::vector<D3D11_SUBRESOURCE_DATA> sub(size_t(matCount)*mipLevels),normalSub(size_t(matCount)*mipLevels),roughSub(size_t(matCount)*mipLevels);
+        std::vector<std::vector<uint32_t>> mipNormal(size_t(normalCount)*mipLevels);
+        std::vector<std::vector<uint8_t>> mipRoughness(size_t(roughCount)*mipLevels);
+        std::vector<D3D11_SUBRESOURCE_DATA> sub(size_t(matCount)*mipLevels),normalSub(size_t(normalCount)*mipLevels),roughSub(size_t(roughCount)*mipLevels);
+        for(UINT level=0;level<mipLevels;++level){
+            const UINT size=std::max(1u,texSize>>level);
+            if(defaultNormal){auto& v=mipNormal[level];v.assign(size_t(size)*size,0xffff8080u);normalSub[level]={v.data(),size*4,size*size*4};}
+            if(defaultRough){auto& v=mipRoughness[level];v.assign(size_t(size)*size,184);roughSub[level]={v.data(),size,size*size};}
+        }
         for(UINT m=0;m<matCount;m++)for(UINT level=0;level<mipLevels;level++){
             const UINT targetSize=std::max(1u,texSize>>level);const size_t subIndex=size_t(m)*mipLevels+level;
             auto& color=mipRgba[subIndex];color.resize(size_t(targetSize)*targetSize);
-            auto& normal=mipNormal[subIndex];normal.resize(size_t(targetSize)*targetSize,0xffff8080u);
-            auto& rough=mipRoughness[subIndex];rough.resize(size_t(targetSize)*targetSize,184);
+            const int32_t nl=normalLayers_[m],rl=roughnessLayers_[m];
+            const size_t normalIndex=!compactTextures?subIndex:(nl>0?size_t(nl-1)*mipLevels+level:0u);
+            const size_t roughIndex=!compactTextures?subIndex:(rl>0?size_t(rl-1)*mipLevels+level:0u);
+            auto* normal=(!compactTextures||nl>0)?&mipNormal[normalIndex]:nullptr;
+            auto* rough=(!compactTextures||rl>0)?&mipRoughness[roughIndex]:nullptr;
+            if(normal)normal->resize(size_t(targetSize)*targetSize,0xffff8080u);
+            if(rough)rough->resize(size_t(targetSize)*targetSize,184);
             const Material& material=scene.mat[m];
             if(!material.colorMip.empty()){
                 const ColorLevel& l=material.colorMip[std::min<size_t>(level,material.colorMip.size()-1)];
@@ -2085,19 +2303,19 @@ private:
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint16_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=((c>>11)&31)*255/31,g=((c>>5)&63)*255/63,b=(c&31)*255/31;
-                    normal[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
+                    (*normal)[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
                 }
             }
             if(!material.roughnessMip.empty()){
                 const Level& l=material.roughnessMip[std::min<size_t>(level,material.roughnessMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
-                    rough[size_t(y)*targetSize+x]=uint8_t(((l.p[size_t(sy)*l.size+sx]>>11)&31)*255/31);
+                    (*rough)[size_t(y)*targetSize+x]=uint8_t(((l.p[size_t(sy)*l.size+sx]>>11)&31)*255/31);
                 }
             }
             sub[subIndex].pSysMem=color.data();sub[subIndex].SysMemPitch=targetSize*4;sub[subIndex].SysMemSlicePitch=targetSize*targetSize*4;
-            normalSub[subIndex].pSysMem=normal.data();normalSub[subIndex].SysMemPitch=targetSize*4;normalSub[subIndex].SysMemSlicePitch=targetSize*targetSize*4;
-            roughSub[subIndex].pSysMem=rough.data();roughSub[subIndex].SysMemPitch=targetSize;roughSub[subIndex].SysMemSlicePitch=targetSize*targetSize;
+            if(normal)normalSub[normalIndex]={normal->data(),targetSize*4,targetSize*targetSize*4};
+            if(rough)roughSub[roughIndex]={rough->data(),targetSize,targetSize*targetSize};
         }
         D3D11_TEXTURE2D_DESC td{};td.Width=texSize;td.Height=texSize;td.MipLevels=mipLevels;td.ArraySize=matCount;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;ComPtr<ID3D11Texture2D> texture;
         if(FAILED(device_->CreateTexture2D(&td,sub.data(),&texture))){error=L"Chargement des textures dans DirectX 11 impossible.";return false;}
@@ -2107,9 +2325,11 @@ private:
         // SRV format must match the typed normal-map resource. Keeping the
         // previous albedo SRGB view description causes E_INVALIDARG on D3D11.
         sv.Format=td.Format;
+        td.ArraySize=normalCount;sv.Texture2DArray.ArraySize=normalCount;
         ComPtr<ID3D11Texture2D> normalTexture;
         if(FAILED(device_->CreateTexture2D(&td,normalSub.data(),&normalTexture))){error=L"Chargement des normales dans DirectX 11 impossible.";return false;}
         if(FAILED(device_->CreateShaderResourceView(normalTexture.Get(),&sv,&normal_))){error=L"Création de la table de normales DirectX 11 impossible.";return false;}
+        td.ArraySize=roughCount;sv.Texture2DArray.ArraySize=roughCount;
         td.Format=DXGI_FORMAT_R8_UNORM;ComPtr<ID3D11Texture2D> roughTexture;
         if(FAILED(device_->CreateTexture2D(&td,roughSub.data(),&roughTexture))){error=L"Chargement des rugosités dans DirectX 11 impossible.";return false;}
         sv.Format=td.Format;
@@ -2390,9 +2610,9 @@ private:
     ComPtr<IDXGISwapChain1> swapchain_;
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
-    ComPtr<ID3D11VertexShader> vs_,boxVs_,ellipseVs_,mergeVs_,skyVs_;
+    ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
-    ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_;
+    ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
@@ -2412,7 +2632,7 @@ private:
     uint64_t loadedGiFileRevision_=0;
     int lowFrame_=-1,highFrame_=-1;
     float giHourMix_=0.f;
-    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0;uint64_t shadowRevision_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;
+    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_;int shadowSize_=0;uint64_t shadowRevision_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
     std::vector<zreflect::ActivePlane> zActive_;
@@ -2424,6 +2644,12 @@ private:
     ComPtr<ID3D11ShaderResourceView> escPacketSrv_;
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
+    std::array<int32_t,256> normalLayers_{},roughnessLayers_{};
+    uint64_t zMemoryTextureBytes_=0,zMemoryTextureBaselineBytes_=0;
+    uint32_t zMemoryNormalLayers_=0,zMemoryRoughnessLayers_=0;bool zMemoryTexturesCompact_=false;
+    zmemory::NativeTiming zMemoryTiming_;
+    zmemory::LightGridGpu zMemoryGrid_;
+    escargot_gpu::SharedRayGeometry rayGeometry_;
     escargot_gpu::TraceBatch escTrace_;
     escargot_gpu::RasterOptics objectOptics_;
     escargot_gpu::ProjectedOptics projectedOptics_;
@@ -2485,7 +2711,7 @@ private:
     std::vector<uint8_t> dxChunkMask_,dxBoxMask_;
     ComPtr<ID3D11Buffer> indexBuffer_;
     UINT indexCount_=0,boxInstanceCount_=0;
-    bool staticGeometryPreparationEnabled_=false;
+    bool staticGeometryPreparationEnabled_=false,splitRequested_=false,splitGeometry_=false;
     double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     uint64_t geometryVertexBytes_=0,geometryIndexBytes_=0;
@@ -2535,6 +2761,7 @@ std::filesystem::path rasterGiCachePath(){
 void setRasterPeripheralMultiresOverride(int mode){
     peripheralOverride.store(std::clamp(mode,-1,1),std::memory_order_release);
 }
+void setLumaTrace2Enabled(bool enabled){lumaTrace2Override.store(enabled?1:0,std::memory_order_relaxed);}
 void setRasterCloudTimeScale(float x){
     cloudTimeScale.store(std::clamp(x,0.f,480.f),std::memory_order_release);
 }
@@ -2648,6 +2875,7 @@ void setRasterGiCachePath(const std::filesystem::path&){}
 bool rasterGiCacheLoaded(){return false;}
 std::filesystem::path rasterGiCachePath(){return {};}
 void setRasterPeripheralMultiresOverride(int){}
+void setLumaTrace2Enabled(bool){}
 void setRasterCloudTimeScale(float){}
 void setRasterCloudsEnabled(bool){}
 bool setRasterQualitySettings(const RasterQualitySettings&,std::wstring& error){error=L"DirectX 11 indisponible sur cet OS.";return false;}

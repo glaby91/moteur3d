@@ -55,7 +55,12 @@ struct ZReflectPassStats {
     bool cpuCull=false,depthPrepass=false;
 };
 struct EscargotProfile {double mapMs=0,allocationMs=0,uploadMs=0,opticalSubmitMs=0,computeGpuMs=0,opticalGpuMs=0,mainGpuMs=0,copyGpuMs=0,gpuTotalMs=0,waitMs=0;uint64_t uploadBytes=0,layerPixels=0,scissorPixels=0,residentGeometryBytes=0,residentSubmittedVertices=0;uint32_t draws=0;bool gpuValid=false,completed=false,cacheHit=false;};
-struct Stats { EscargotProfile escProfile{}; uint64_t rays=0,tests=0,aabb=0,nodes=0,hits=0,sky=0,texels=0,depthReads=0,shadowRays=0; uint64_t simdRayPackets=0,simdTrianglePackets=0,simdTextureSamples=0,simdLightBatches=0; double ms=0,postMs=0,shadowMs=0;
+struct ZMemoryGpuTiming {bool valid=false;uint64_t frame=0,age=0;float hour=0,eye[3]{};int width=0,height=0;double computeMs=0,opticalMs=0,mainMs=0,copyMs=0,totalMs=0;};
+struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{};
+    uint64_t zMemoryTextureBytes=0,zMemoryTextureBaselineBytes=0,zMemoryGridBytes=0,zMemorySharedRayBytes=0;
+    uint32_t zMemoryNormalLayers=0,zMemoryRoughnessLayers=0,zMemoryAtlasActive=0,zMemorySplitVertices=0;
+    uint64_t zMemoryDepthOnlyIndices=0;
+    bool zMemoryTexturesCompact=false,zMemoryGridEnabled=false,zMemorySharedRayUsed=false; uint64_t rays=0,tests=0,aabb=0,nodes=0,hits=0,sky=0,texels=0,depthReads=0,shadowRays=0; uint64_t simdRayPackets=0,simdTrianglePackets=0,simdTextureSamples=0,simdLightBatches=0; double ms=0,postMs=0,shadowMs=0;
     // DX11-only hardware counters; CPU/Compute paths leave these at zero.
     uint64_t gpuDrawCalls=0,gpuBoxInstances=0,gpuEllipseInstances=0,gpuFoliageInstances=0;
     bool planarReflectionRendered=false,lumaProbeLightingEnabled=false;
@@ -63,6 +68,14 @@ struct Stats { EscargotProfile escProfile{}; uint64_t rays=0,tests=0,aabb=0,node
     ZReflectPassStats zReflectPasses[2]{};
     double zReflectSelectUs=0,zReflectSubmitMs=0,zReflectGpuMs=0; uint32_t zReflectGpuSamples=0; bool zReflectEnabled=false;
     bool lumaAdaptiveEnabled=false;
+    bool lumaTrace2Enabled=false,lumaTrace2Pending=false,lumaTrace2ScreenActive=false;
+    uint32_t lumaTrace2AppliedBudget=0;
+    bool lumaTrace15Enabled=false,lumaTrace15Updated=false;
+    uint32_t lumaTrace15Charts=0,lumaTrace15Mapped=0,lumaTrace15VisibilityCells=0,lumaTrace15LightJobs=0;
+    uint64_t lumaTrace15RayCap=0,lumaTrace15BudgetChecks=0,lumaTrace15BlockerChecks=0;
+    uint32_t lumaTrace2Submitted=0,lumaTrace2Capacity=0;
+    uint32_t lumaTrace2Cached=0,lumaTrace2Active=0,lumaTrace2Desired=0,lumaTrace2IncidentReceivers=0;
+    std::array<uint32_t,5> lumaTrace2Levels{}; // requested LOD, not unique samples or rays
     uint64_t lumaAdaptiveZeroTriangles=0,lumaAdaptiveTriangleCount=0;
     // Hardware D3D11 timestamp results, independent of the CPU-side Map wait.
     // Valid only if GPU query timestamps are supported and not disjoint.
@@ -78,6 +91,7 @@ struct Stats { EscargotProfile escProfile{}; uint64_t rays=0,tests=0,aabb=0,node
     double geometryPrepareMs=0.,geometryUploadMs=0.;
     bool geometryPreparationEnabled=false;
     bool gpuTimingValid=false;
+    // Actual raster configuration; 0 = not reported. Present mode: 1 immediate, 2 mailbox, 3 FIFO, 4 offscreen, 5 DXGI interval 0, 6 DXGI synchronized.
     uint32_t rasterMsaaActual=0,rasterMsaaRequested=0,rasterPresentMode=0;
     float rasterAnisotropyActual=0.f;
     unsigned threads=1; bool avx2=false,gpu=false;
@@ -107,6 +121,8 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
 struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bool leaf=true; };
 struct OpticalPlane { V normal{},lo{},hi{}; double offset=0,area=0; int side=0; bool forced=false; std::vector<uint32_t> triangles; };
 struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; bool useLegacyWorldLights=true; std::vector<Obj> obj; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
+ // LumaTrace2 authoring: 0=automatic, 1..4=forced, 255=unspecified/legacy.
+ std::vector<uint8_t> lumaTraceSamples;
  std::vector<OpticalPlane> opticalPlanes;
  // Optional experimental source-object IDs; zero = unassigned. Set before A/B mesh creation.
  std::vector<uint32_t> escargotReceiverIds;
@@ -246,6 +262,8 @@ bool setRasterQualitySettings(const RasterQualitySettings& settings,std::wstring
 //  0: force native full resolution; 1: enable experimental peripheral mode.
 // The GUI changes this atomic frame setting when the camera starts/stops moving.
 void setRasterPeripheralMultiresOverride(int mode);
+// Opt-in, atomically applied by the DX11 render worker; other backends are unchanged.
+void setLumaTrace2Enabled(bool enabled);
 // GUI animation scale: 0=frozen, 24=normal sky, 240=accelerated 24h cycle.
 // Headless benchmarks retain 1 for deterministic pixel parity.
 void setRasterCloudTimeScale(float scale);
