@@ -199,6 +199,7 @@ struct FrameConstants {
     uint32_t lt2Bounds[4]; // triangle, candidate, sample, packed vertex counts
     uint32_t lt2IndexBounds[4]; // index count, reserved
     float zShadowDirection[4],zShadowDualRight[4],zShadowDualUp[4];
+    float zLightCone[256][4];
 };
 static_assert(sizeof(FrameConstants)%16==0 && sizeof(FrameConstants)<=65536,"DX11 frame constant buffer limits");
 
@@ -604,6 +605,7 @@ public:
             const uint32_t i=cb.lightCount++;
             cb.lightPositionRadius[i][0]=l.p.x;cb.lightPositionRadius[i][1]=l.p.y;cb.lightPositionRadius[i][2]=l.p.z;cb.lightPositionRadius[i][3]=l.radius;
             cb.lightColorIntensity[i][0]=l.color.x/255.f;cb.lightColorIntensity[i][1]=l.color.y/255.f;cb.lightColorIntensity[i][2]=l.color.z/255.f;cb.lightColorIntensity[i][3]=l.intensity*scale;
+            cb.zLightCone[i][0]=l.emissionDirection.x;cb.zLightCone[i][1]=l.emissionDirection.y;cb.zLightCone[i][2]=l.emissionDirection.z;cb.zLightCone[i][3]=l.coneCos;
         };
         zlight::forEach(scene,appendLight);
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");

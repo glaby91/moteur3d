@@ -39,6 +39,7 @@ cbuffer Frame : register(b0) {
     uint4 lt2Bounds;
     uint4 lt2IndexBounds;
     float4 zShadowDirection,zShadowDualRight,zShadowDualUp;
+    float4 zLightCone[256];
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
@@ -691,18 +692,19 @@ inline constexpr char kShaderPart2[] = R"(
             float distanceToLight = length(delta);
             if (distanceToLight < radius && distanceToLight > 0.0001) {
                 float edge = 1.0 - distanceToLight / radius;
-                float lambert = saturate(dot(normal, delta / distanceToLight));
+                float3 toLight=delta/distanceToLight;
+                float beam=zLightCone[l].w<0.0?1.0:saturate((dot(zLightCone[l].xyz,-toLight)-zLightCone[l].w)*4.0);
+                float lambert = saturate(dot(normal, toLight));
                 float3 localIrradiance=lightColorIntensity[l].rgb
-                    *(edge*edge*lightColorIntensity[l].a*lambert*.27);
+                    *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
                 if(peripheralControls.w<.5)
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
                 if(localSpecEligible){
-                    float3 toLight=delta/distanceToLight;
                     float3 reflectedPoint=reflect(-toLight,normal);
                     float pointPower=clamp(specularPower,8.0,120.0);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
                         *max(materialSpecular[i.mat].x,.035)
-                        *edge*edge*lightColorIntensity[l].a*.27;
+                        *edge*edge*lightColorIntensity[l].a*.27*beam;
                     color += specTint*lightColorIntensity[l].rgb*pointSpec
                         *(0.88+0.22*fresnel);
                 }
