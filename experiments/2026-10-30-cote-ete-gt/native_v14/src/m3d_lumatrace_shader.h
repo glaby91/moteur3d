@@ -27,8 +27,9 @@ cbuffer Params : register(b0) {
 Buffer<uint> VertexIndices : register(t7);
 struct SharedRayTriangle {float3 a,b,c;};
 StructuredBuffer<SharedRayTriangle> SharedRayGeometry : register(t15);
-float3 loadPosition(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(id*36u));}
-Vertex loadVertex(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*36u;Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);v.primitiveId=V.Load(byteOffset+28u);return v;}
+uint vertexStride(){return (GeometryLayout.x&4u)!=0u?32u:36u;}
+float3 loadPosition(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(id*vertexStride()));}
+Vertex loadVertex(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*vertexStride();Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);if((GeometryLayout.x&4u)!=0u)v.material&=255u;v.primitiveId=V.Load(byteOffset+28u);return v;}
 StructuredBuffer<uint> Order : register(t1);
 StructuredBuffer<Node> Bvh : register(t2);
 StructuredBuffer<float4> DirectRadiance : register(t3);

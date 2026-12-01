@@ -51,6 +51,7 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("geometry_index_bytes",double(t.geometryIndexBytes));
     d.insert("geometry_prepare_ms",double(t.geometryPrepareMs));
     d.insert("geometry_upload_ms",double(t.geometryUploadMs));
+    d.insert("zmemory_vertex_stride",int(t.zMemoryVertexStride));d.insert("zmemory_depth_position_triangles",double(t.zMemoryDepthPositionTriangles));
     d.insert("zmemory_texture_bytes",double(t.zMemoryTextureBytes));d.insert("zmemory_texture_baseline_bytes",double(t.zMemoryTextureBaselineBytes));
     d.insert("zmemory_normal_layers",int(t.zMemoryNormalLayers));d.insert("zmemory_roughness_layers",int(t.zMemoryRoughnessLayers));
     d.insert("zmemory_textures_compact",t.zMemoryTexturesCompact);d.insert("zmemory_grid_bytes",double(t.zMemoryGridBytes));

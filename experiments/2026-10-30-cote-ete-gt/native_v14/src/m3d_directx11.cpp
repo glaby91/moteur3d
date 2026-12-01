@@ -28,6 +28,7 @@
 #include "m3d_escargot_pack_d3d11.h"
 #include "m3d_zmemory_light_grid_d3d11.h"
 #include "m3d_zmemory_timing_d3d11.h"
+#include "m3d_zmemory_vertex.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -679,6 +680,7 @@ public:
             (!lt2Policy||std::strcmp(lt2Policy,"0")!=0),error))return false;
         if(lumaBvh&&!lumaTraceCompute_.configureSurface(device_.Get(),scene,lumaCpuScene_,*lumaBvh,v15Requested,error))return false;
         if(!lumaBvh){lumaTraceCompute_.resetExtended();lumaTraceCompute_.resetSurface();}
+        if(lumaBvh)lumaTraceCompute_.setCompactVertex32(compactVertex32_);
         if(lumaBvh&&!lumaTraceCompute_.dispatch(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),scene,
             albedo_.Get(),preservedAlbedo_.Get(),sampler_.Get(),preservedTextureLayers_,hybrid,adaptiveRequested,error,&lumaCpuScene_,lumaBvh))return false;
         const lumatrace2::ScreenView lt2010View{cam.eye,cam.f,cam.r,cam.u,cam.tanHalf,cam.aspect,sun.y,w,h};
@@ -688,7 +690,7 @@ public:
         const bool surfaceReady=lumaBvh&&lumaTraceCompute_.surfaceReady();
         if(lumaBvh)cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
         if(surfaceReady)cb.lt2IndexBounds[1]=lumaTraceCompute_.surfaceChartCount();
-        cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=lt2Ready&&indicesSrv_?1.f:0.f;
+        cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=(lt2Ready&&indicesSrv_?1.f:0.f)+(compactVertex32_?2.f:0.f);
         if(lt2Ready){
             cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
             cb.lt2Bounds[1]=lumaTraceCompute_.extendedCandidateCount();
@@ -703,6 +705,7 @@ public:
             if(surfaceReady)lumaTraceCompute_.protectSurfaceGroups(cb.adaptiveZero);
         }
         UINT submittedVertices=0,submittedBoxInstances=0;
+        uint64_t positionOnlyDepthTriangles=0;
         uint64_t drawCalls=0,submittedEllipseTriangles=0,submittedEllipseInstances=0;
         uint64_t submittedFoliageTriangles=0,submittedFoliageInstances=0;
         Camera activeCam=cam;
@@ -757,15 +760,17 @@ public:
                     LONG(std::ceil(pw*.97f)),LONG(std::ceil(ph*.98f))};
                 context_->RSSetScissorRects(1,&rect);
             }
-            UINT stride=lumaBvh?UINT(sizeof(GpuVertexLuma)):UINT(sizeof(GpuVertex)),offset=0;
+            UINT stride=lumaBvh?(compactVertex32_?UINT(sizeof(zmemory::PackedVertex32)):UINT(sizeof(GpuVertexLuma))):UINT(sizeof(GpuVertex)),offset=0;
+            auto* colorLayout=lumaBvh?(compactVertex32_?compactLumaLayout_.Get():lumaLayout_.Get()):layout_.Get();
+            auto* colorVs=lumaBvh?(compactVertex32_?compactLumaVs_.Get():lumaVs_.Get()):vs_.Get();
             ID3D11Buffer* vb=vertices_.Get();
             context_->IASetIndexBuffer(indexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
-            context_->IASetInputLayout(lumaBvh?lumaLayout_.Get():layout_.Get());
+            context_->IASetInputLayout(colorLayout);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
-            context_->VSSetShader(lumaBvh?lumaVs_.Get():vs_.Get(),nullptr,0);
+            context_->VSSetShader(colorVs,nullptr,0);
             context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
             ID3D11Buffer* cbuff=constants_.Get();
             context_->VSSetConstantBuffers(0,1,&cbuff);
@@ -841,6 +846,10 @@ public:
         if(depthPrepass){
             context_->OMSetRenderTargets(0,nullptr,ds);
             context_->PSSetShader(secondary?reflectionDepthPs_.Get():nullptr,nullptr,0);
+            // Main depth pass has no PS; never use this path for mirror clipping.
+            const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH_POSITION");
+            const bool positionOnly=lumaBvh&&!secondary&&depthPositionVs_&&depthPositionLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
+            if(positionOnly){context_->IASetInputLayout(depthPositionLayout_.Get());context_->VSSetShader(depthPositionVs_.Get(),nullptr,0);}
             // Static opaque walls, floors and other architectural meshes.
             if(vertexCount_){
                 if(!cullEnabled){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);else context_->Draw(vertexCount_,0);reflectDepthTriangles+=(staticGeometryPreparationEnabled_?indexCount_:vertexCount_)/3;}
@@ -856,6 +865,7 @@ public:
                     flush();
                 }
             }
+            if(positionOnly){positionOnlyDepthTriangles+=reflectDepthTriangles;context_->IASetInputLayout(colorLayout);context_->VSSetShader(colorVs,nullptr,0);}
             // Instanced opaque boxes: buildings/large occluders.
             if(boxInstanceCount_){
                 ID3D11Buffer* buffers[]={boxVertices_.Get(),boxInstances_.Get()};
@@ -878,14 +888,15 @@ public:
                     }
                     flush();
                 }
-                context_->IASetInputLayout(layout_.Get());
-                context_->VSSetShader(vs_.Get(),nullptr,0);
+                context_->IASetInputLayout(colorLayout);
+                context_->VSSetShader(colorVs,nullptr,0);
                 context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             }
             // Restore the selected color shader, including Object004, after Z-prepass.
+            context_->IASetInputLayout(colorLayout);
             context_->OMSetRenderTargets(1,&rt,ds);
             context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
-            context_->VSSetShader(lumaBvh?lumaVs_.Get():vs_.Get(),nullptr,0);
+            context_->VSSetShader(colorVs,nullptr,0);
         }
         if(vertexCount_){
             if(!cullEnabled){
@@ -943,8 +954,8 @@ public:
                 }
                 flush();
             }
-            context_->IASetInputLayout(layout_.Get());
-            context_->VSSetShader(vs_.Get(),nullptr,0);
+            context_->IASetInputLayout(colorLayout);
+            context_->VSSetShader(colorVs,nullptr,0);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         
@@ -997,8 +1008,8 @@ public:
                 reflectColorTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
                 first+=count;
             }
-            context_->IASetInputLayout(layout_.Get());
-            context_->VSSetShader(vs_.Get(),nullptr,0);
+            context_->IASetInputLayout(colorLayout);
+            context_->VSSetShader(colorVs,nullptr,0);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         
@@ -1049,8 +1060,8 @@ public:
                 submittedFoliageInstances+=count;
                 first+=count;
             }
-            context_->IASetInputLayout(layout_.Get());
-            context_->VSSetShader(vs_.Get(),nullptr,0);
+            context_->IASetInputLayout(colorLayout);
+            context_->VSSetShader(colorVs,nullptr,0);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
@@ -1063,8 +1074,8 @@ public:
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
             context_->OMSetDepthStencilState(transparentDepth_.Get(),0);context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffffu);context_->Draw(UINT(transparent_.size()*3),0);++drawCalls;
             context_->OMSetBlendState(nullptr,nullptr,0xffffffffu);context_->OMSetDepthStencilState(depth_.Get(),0);
-            context_->IASetInputLayout(lumaBvh?lumaLayout_.Get():layout_.Get());
-            context_->VSSetShader(lumaBvh?lumaVs_.Get():vs_.Get(),nullptr,0);
+            context_->IASetInputLayout(colorLayout);
+            context_->VSSetShader(colorVs,nullptr,0);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
             if(secondary&&reflectSlot<2){
@@ -1228,6 +1239,7 @@ public:
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
                 nativeStats->geometrySourceVertices=sourceVertexCount_;nativeStats->geometryUniqueVertices=uniqueVertexCount_;
                 nativeStats->geometryIndexCount=indexCount_;nativeStats->geometryVertexBytes=geometryVertexBytes_;
+                nativeStats->zMemoryVertexStride=lumaBvh?(compactVertex32_?32u:36u):uint32_t(sizeof(GpuVertex));nativeStats->zMemoryDepthPositionTriangles=positionOnlyDepthTriangles;
                 nativeStats->geometryIndexBytes=geometryIndexBytes_;nativeStats->geometryPrepareMs=geometryPrepareMs_;
                 nativeStats->geometryUploadMs=geometryUploadMs_;
                 nativeStats->gpuBoxInstances=submittedBoxInstances;
@@ -1307,6 +1319,7 @@ public:
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;
         slot.submitted.geometrySourceVertices=sourceVertexCount_;slot.submitted.geometryUniqueVertices=uniqueVertexCount_;
         slot.submitted.geometryIndexCount=indexCount_;slot.submitted.geometryVertexBytes=geometryVertexBytes_;
+        slot.submitted.zMemoryVertexStride=lumaBvh?(compactVertex32_?32u:36u):uint32_t(sizeof(GpuVertex));slot.submitted.zMemoryDepthPositionTriangles=positionOnlyDepthTriangles;
         slot.submitted.geometryIndexBytes=geometryIndexBytes_;slot.submitted.geometryPrepareMs=geometryPrepareMs_;
         slot.submitted.geometryUploadMs=geometryUploadMs_;
         slot.submitted.gpuBoxInstances=submittedBoxInstances;
@@ -1678,6 +1691,25 @@ private:
         if(FAILED(device_->CreateInputLayout(lumaInput,6,lumaVsCode->GetBufferPointer(),lumaVsCode->GetBufferSize(),&lumaLayout_))){
             error=L"Création du format de sommet compact LumaTrace impossible.";return false;
         }
+        // Optional compact and depth-only vertex paths. Any compile/layout failure
+        // leaves both original formats usable and does not prevent startup.
+        {
+            ComPtr<ID3DBlob> code,optionalErrors;
+            const auto compileVS=[&](const char* entry,ComPtr<ID3DBlob>& out){
+                optionalErrors.Reset();out.Reset();return SUCCEEDED(D3DCompile(shaderSource.c_str(),shaderSource.size(),"ZMemory004",nullptr,nullptr,entry,"vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&out,&optionalErrors));
+            };
+            const D3D11_INPUT_ELEMENT_DESC compactInput[]={
+                lumaInput[0],lumaInput[1],lumaInput[2],lumaInput[3],lumaInput[4]};
+            if(compileVS("VSLuma32Main",code)&&
+                SUCCEEDED(device_->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&compactLumaVs_))&&
+                SUCCEEDED(device_->CreateInputLayout(compactInput,5,code->GetBufferPointer(),code->GetBufferSize(),&compactLumaLayout_))){}
+            else{compactLumaVs_.Reset();compactLumaLayout_.Reset();}
+            const D3D11_INPUT_ELEMENT_DESC depthInput[]={lumaInput[0]};
+            if(compileVS("VSDepthPosition",code)&&
+                SUCCEEDED(device_->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&depthPositionVs_))&&
+                SUCCEEDED(device_->CreateInputLayout(depthInput,1,code->GetBufferPointer(),code->GetBufferSize(),&depthPositionLayout_))){}
+            else{depthPositionVs_.Reset();depthPositionLayout_.Reset();}
+        }
         if(FAILED(device_->CreateVertexShader(boxVsCode->GetBufferPointer(),boxVsCode->GetBufferSize(),nullptr,&boxVs_))){
             error=L"Création du vertex shader d'instancing V17 impossible.";return false;
         }
@@ -1758,18 +1790,21 @@ private:
             !(disableFoliage && std::strcmp(disableFoliage,"1")==0);
         const char* staticPrepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
         const bool useStaticGeometry=staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
+        const char* compactEnv=std::getenv("M3D_V17_ZMEMORY_VERTEX32");
+        const bool requestCompact=lumaTrace&&(!compactEnv||std::strcmp(compactEnv,"0")!=0);
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
            (vertices_||boxInstances_||ellipseInstances_) &&
            boxInstancingEnabled_==useBoxInstancing &&
            ellipseInstancingEnabled_==useEllipseInstancing &&
            foliageInstancingEnabled_==useFoliageInstancing &&
            staticGeometryPreparationEnabled_==useStaticGeometry &&
-           lumaTraceGeometryEnabled_==lumaTrace &&
+           lumaTraceGeometryEnabled_==lumaTrace && compactVertexRequested_==requestCompact &&
            sceneIdentity_==scene.gpuCacheIdentity &&
            sceneRevision_==scene.gpuCacheRevision)return true;
         // An edited scene may retain the same std::vector address: revision
         // tracking is required to refresh its GPU PBR/mesh resources.
         vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();albedo_.Reset();
+        compactVertexRequested_=requestCompact;compactVertex32_=false;geometryVertexBytes_=geometryIndexBytes_=0;
         verticesSrv_.Reset();indicesSrv_.Reset();
         preservedAlbedo_.Reset();preservedTextureLayers_.fill(-1);
         probeSrv_.Reset();probeTexture_.Reset();
@@ -2057,9 +2092,20 @@ private:
                 chunks_.push_back(chunk);
             }
             std::vector<GpuVertexLuma> packedLumaVertices;
+            std::vector<zmemory::PackedVertex32> compactLumaVertices;
             const void* geometryData=geometryVertices.data();
             size_t geometryStride=sizeof(GpuVertex);
-            if(lumaTrace){
+            compactVertex32_=requestCompact&&compactLumaVs_&&compactLumaLayout_&&
+                std::all_of(geometryVertices.begin(),geometryVertices.end(),[](const auto& v){return zmemory::canPack(v.material,v.receiverId);});
+            if(compactVertex32_){
+                compactLumaVertices.resize(geometryVertices.size());
+                for(size_t i=0;i<geometryVertices.size();++i){
+                    const auto& source=geometryVertices[i];auto& packed=compactLumaVertices[i];
+                    std::memcpy(packed.p,source.p,12);packed.normalPacked=packLumaNormal(source.n);
+                    std::memcpy(packed.uv,source.uv,8);packed.materialReceiver=zmemory::packMaterialReceiver(source.material,source.receiverId);packed.primitiveId=source.primitiveId;
+                }
+                geometryData=compactLumaVertices.data();geometryStride=sizeof(zmemory::PackedVertex32);
+            }else if(lumaTrace){
                 packedLumaVertices.resize(geometryVertices.size());
                 for(size_t i=0;i<geometryVertices.size();++i){
                     const GpuVertex& source=geometryVertices[i];GpuVertexLuma& packed=packedLumaVertices[i];
@@ -2525,9 +2571,9 @@ private:
     ComPtr<IDXGISwapChain1> swapchain_;
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
-    ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_;
+    ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,compactLumaVs_,depthPositionVs_;
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
-    ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_;
+    ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,compactLumaLayout_,depthPositionLayout_;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
@@ -2626,7 +2672,7 @@ private:
     std::vector<uint8_t> dxChunkMask_,dxBoxMask_;
     ComPtr<ID3D11Buffer> indexBuffer_;
     UINT indexCount_=0,boxInstanceCount_=0;
-    bool staticGeometryPreparationEnabled_=false;
+    bool staticGeometryPreparationEnabled_=false,compactVertexRequested_=false,compactVertex32_=false;
     double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     uint64_t geometryVertexBytes_=0,geometryIndexBytes_=0;

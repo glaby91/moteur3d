@@ -69,9 +69,9 @@ StructuredBuffer<uint4> lt2State : register(t34);
 StructuredBuffer<uint> lt2SampleState : register(t35);
 bool lt2Position(uint id,out float3 p){
  uint index=id;p=0;
- if(padding.z>.5){if(id>=lt2IndexBounds.x)return false;index=lt2Indices[id];}
+ if(((uint)padding.z&1u)!=0u){if(id>=lt2IndexBounds.x)return false;index=lt2Indices[id];}
  if(index>=lt2Bounds.w||index>=12000000u)return false;
- p=asfloat(lt2Vertices.Load3(index*36u));return all(isfinite(p));
+ p=asfloat(lt2Vertices.Load3(index*(((uint)padding.z&2u)!=0u?32u:36u)));return all(isfinite(p));
 }
 bool lt2Barycentric(uint id,float3 world,out float3 bary){
  float3 a=0,b=0,c=0;
@@ -170,9 +170,8 @@ float3 surfaceDiffuse(uint id,float3 world){
 }
 struct VSIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
 struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; nointerpolation uint receiverId:TEXCOORD4; };
-VSOut VSMain(VSIn i) {
-    VSOut o;
-    float3 q = i.p - eye;
+float4 projectPosition(float3 position) {
+    float3 q = position - eye;
     float z = dot(q, forward);
     float safeZ = max(z, nearPlane);
     float nx = dot(q, right) / (safeZ * tanHalf);
@@ -180,7 +179,12 @@ VSOut VSMain(VSIn i) {
     float depth = (farPlane / (farPlane - nearPlane)) * z - (farPlane * nearPlane) / (farPlane - nearPlane);
     // Keep the real camera-space z in w and clip space. Using safeZ here would
     // pull geometry behind the near plane onto the near plane instead of clipping it.
-    o.p = float4(nx * safeZ, ny * safeZ, depth, z);
+    return float4(nx * safeZ, ny * safeZ, depth, z);
+}
+float4 VSDepthPosition(float3 p:POSITION):SV_POSITION{return projectPosition(p);}
+VSOut VSMain(VSIn i) {
+    VSOut o;
+    o.p=projectPosition(i.p);
     o.n = i.n; o.uv = i.uv; o.world=i.p; o.mat = min(i.mat, materialCount - 1);o.primitiveId=i.primitiveId;
     o.opticalId=0u;o.receiverId=i.receiverId;
     if(i.primitiveId!=0xffffffffu && (i.primitiveId&0x80000000u)!=0u){o.opticalId=(i.primitiveId&0x7fffffffu)+1u;o.primitiveId=0xffffffffu;}
@@ -196,6 +200,11 @@ VSOut VSMain(VSIn i) {
 struct VSLumaIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
 VSOut VSLumaMain(VSLumaIn i){
     VSIn raw;raw.p=i.p;raw.n=normalize(i.n*2.0-1.0);raw.uv=i.uv;raw.mat=i.mat;raw.primitiveId=i.primitiveId;raw.receiverId=i.receiverId;
+    return VSMain(raw);
+}
+struct VSLuma32In {float3 p:POSITION;float3 n:NORMAL;float2 uv:TEXCOORD0;uint materialReceiver:MATERIAL;uint primitiveId:TRIID;};
+VSOut VSLuma32Main(VSLuma32In i){
+    VSIn raw;raw.p=i.p;raw.n=normalize(i.n*2.0-1.0);raw.uv=i.uv;raw.mat=i.materialReceiver&255u;raw.primitiveId=i.primitiveId;raw.receiverId=i.materialReceiver>>8u;
     return VSMain(raw);
 }
 struct VSBoxIn {

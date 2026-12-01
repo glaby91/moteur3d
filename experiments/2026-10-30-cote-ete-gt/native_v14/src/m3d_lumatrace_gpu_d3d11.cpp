@@ -21,7 +21,7 @@
 namespace m3d { namespace lumatrace_gpu {
 
 void Compute::reset() noexcept {
-    resetSurface();resetExtended();lightGeneration_=0;sharedRaySrv_.Reset();
+    resetSurface();resetExtended();lightGeneration_=0;sharedRaySrv_.Reset();compactVertex32_=false;
     bvhBuffer_.Reset();orderBuffer_.Reset();radianceBuffer_.Reset();paramsBuffer_.Reset();
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
     probeSrv_.Reset();coarseSrv_.Reset();probeUav_.Reset();coarseUav_.Reset();
@@ -195,7 +195,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
        !triangleCount_||(probes&&(!albedo||!sampler||!probeShader_))){
         error=L"Ressources compute LumaTrace non préparées.";return false;
     }
-    Params p{};p.geometryLayout[0]=(indices?1u:0u)|(sharedRaySrv_?2u:0u);
+    Params p{};p.geometryLayout[0]=(indices?1u:0u)|(sharedRaySrv_?2u:0u)|(compactVertex32_?4u:0u);
     p.counts[0]=triangleCount_;p.counts[1]=orderCount_;p.counts[2]=nodeCount_;
     p.probeDims[0]=12;p.probeDims[1]=5;p.probeDims[2]=12;
     p.probeOrigin[0]=origin_.x;p.probeOrigin[1]=origin_.y;p.probeOrigin[2]=origin_.z;
