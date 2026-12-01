@@ -50,8 +50,8 @@ foreach ($name in $known) {
 $lines = [Collections.Generic.List[string]]::new()
 foreach ($line in @('@echo off','setlocal','cd /d "%~dp0"','title CSE WARP - Lanceur unique',':menu','cls','echo CSE WARP','echo.')) { $lines.Add($line) }
 foreach ($item in $main) { $lines.Add(('echo {0}. {1}' -f $item[0],$item[1])) }
-$lines.Add('echo 6. Options avancees'); $lines.Add('echo 0. Quitter'); $lines.Add('choice /c 1234560 /n /m "Choix : "')
-$lines.Add('if errorlevel 255 goto end'); $lines.Add('if errorlevel 7 goto end'); $lines.Add('if errorlevel 6 goto advanced')
+$lines.Add('echo 6. Options avancees'); $lines.Add('echo 7. Benchmark complet Intel'); $lines.Add('echo 8. Benchmark complet NVIDIA'); $lines.Add('echo 9. Detection GPU Analyzer'); $lines.Add('echo 0. Quitter'); $lines.Add('choice /c 1234567890 /n /m "Choix : "')
+$lines.Add('if errorlevel 255 goto end'); $lines.Add('if errorlevel 10 goto end'); $lines.Add('if errorlevel 9 goto gpu_detect'); $lines.Add('if errorlevel 8 goto bench_nvidia'); $lines.Add('if errorlevel 7 goto bench_intel'); $lines.Add('if errorlevel 6 goto advanced')
 for ($i=4; $i -ge 0; $i--) { $lines.Add(('if errorlevel {0} goto run_{1}' -f ($i+1),$main[$i][0])) }; $lines.Add('goto end')
 $lines.Add(':advanced'); $lines.Add('cls'); $lines.Add('echo OPTIONS AVANCEES'); $lines.Add('echo.')
 foreach ($item in $advanced) { $lines.Add(('echo {0}. {1}' -f $item[0],$item[1])) }
@@ -60,6 +60,12 @@ for ($i=13; $i -ge 0; $i--) { $lines.Add(('if errorlevel {0} goto run_{1}' -f ($
 foreach ($item in $items) {
     $lines.Add((':run_{0}' -f $item[0])); $lines.Add(('call "%~dp0tools\launchers\{0}" %*' -f $item[2])); $lines.Add('goto menu')
 }
+foreach ($vendor in @('Intel','Nvidia')) {
+    $lines.Add((':bench_{0}' -f $vendor.ToLowerInvariant()))
+    $lines.Add(('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0crossgpu_benchmark.ps1" -Vendor {0}' -f $vendor))
+    $lines.Add('pause');$lines.Add('goto menu')
+}
+$lines.Add(':gpu_detect');$lines.Add('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\gpu-analyzer\Z_GPU_ANALYZER.ps1" -Action Detect -NoUpload');$lines.Add('pause');$lines.Add('goto menu')
 $lines.Add(':end'); $lines.Add('exit /b 0')
 $menu = ($lines -join $nl)+$nl
 $stage = Join-Path $root ('tools\launchers-stage-'+[guid]::NewGuid().ToString('N'))

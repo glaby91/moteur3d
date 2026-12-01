@@ -31,6 +31,7 @@
 #include "m3d_zmemory_timing_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <algorithm>
 #include <array>
@@ -1587,7 +1588,40 @@ private:
         const char* warp=std::getenv("M3D_V16_FORCE_WARP");
         const D3D_DRIVER_TYPE driver=(warp&&std::strcmp(warp,"1")==0)
             ?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE;
-        HRESULT hr=D3D11CreateDevice(nullptr,driver,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&device_,&feature,&context_);
+        // Explicit benchmark selection only. Normal application selection unchanged.
+        ComPtr<IDXGIAdapter1> selected;
+        const char* vendor=std::getenv("M3D_BENCH_GPU_VENDOR");
+        if(vendor&&*vendor){
+            if(driver==D3D_DRIVER_TYPE_WARP){error=L"Explicit GPU cannot use WARP";return false;}
+            const UINT wanted=std::strcmp(vendor,"intel")==0?0x8086u:std::strcmp(vendor,"nvidia")==0?0x10deu:0u;
+            if(!wanted){error=L"Invalid explicit GPU vendor";return false;}
+            ComPtr<IDXGIFactory1> factory;
+            if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))){error=L"DXGI inventory failed";return false;}
+            for(UINT i=0;;++i){
+                ComPtr<IDXGIAdapter1> candidate;
+                const HRESULT enumerated=factory->EnumAdapters1(i,&candidate);
+                if(enumerated==DXGI_ERROR_NOT_FOUND)break;
+                if(FAILED(enumerated)){error=L"DXGI adapter enumeration failed";return false;}
+                DXGI_ADAPTER_DESC1 desc{};
+                if(SUCCEEDED(candidate->GetDesc1(&desc))&&desc.VendorId==wanted&&!(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)){
+                    if(selected){error=L"Multiple matching GPUs; explicit vendor is ambiguous";return false;}
+                    selected=candidate;
+                }
+            }
+            if(!selected){error=L"Requested physical GPU absent";return false;}
+        }
+        HRESULT hr=D3D11CreateDevice(selected.Get(),selected?D3D_DRIVER_TYPE_UNKNOWN:driver,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&device_,&feature,&context_);
+        if(SUCCEEDED(hr)&&selected){
+            ComPtr<IDXGIDevice> actualDevice;ComPtr<IDXGIAdapter> actual;DXGI_ADAPTER_DESC actualDesc{};
+            if(FAILED(device_.As(&actualDevice))||FAILED(actualDevice->GetAdapter(&actual))||FAILED(actual->GetDesc(&actualDesc))){
+                device_.Reset();context_.Reset();error=L"Cannot verify actual GPU";return false;
+            }
+            DXGI_ADAPTER_DESC1 requestedDesc{};
+            if(FAILED(selected->GetDesc1(&requestedDesc))||actualDesc.AdapterLuid.LowPart!=requestedDesc.AdapterLuid.LowPart||actualDesc.AdapterLuid.HighPart!=requestedDesc.AdapterLuid.HighPart){
+                device_.Reset();context_.Reset();error=L"Actual GPU differs from requested GPU";return false;
+            }
+            std::fprintf(stderr,"BENCH_GPU vendor=%04x device=%04x backend=dx11\\n",unsigned(actualDesc.VendorId),unsigned(actualDesc.DeviceId));std::fflush(stderr);
+        }
         if(FAILED(hr)){error=L"Aucun périphérique Direct3D 11 matériel n’est disponible.";return false;}
         // Keep each embedded HLSL literal below MSVC C2026 limits, then compile the unchanged source.
         const std::string shaderSource = std::string(dx11::shaders::raster::kShader) +

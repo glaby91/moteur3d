@@ -1,14 +1,15 @@
-name: CSE WARP V17 — LT MEMORY 004 Windows x64
-run-name: CSE WARP V17.036 LT MEMORY 004 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+name: CSE WARP V17 — LT MEMORY 004 CrossGPU Windows x64
+run-name: CSE WARP V17.036 LT MEMORY 004 CrossGPU — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: ['experiment/v17-lt-memory-004']
+    branches: ['experiment/v17-lt-memory-004-crossgpu']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: cse-warp-main-${{ github.ref }}
   cancel-in-progress: true
@@ -250,6 +251,24 @@ jobs:
           }
           & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt15-smoke" --lt2010-case lt15 --smoke
           if ($LASTEXITCODE) { throw "LT2 V15 real-scene day/night smoke failed ($LASTEXITCODE)" }
+      - name: Validate quick benchmark contract (WARP, not physical GPU)
+        shell: pwsh
+        env:
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_lt2_campaign.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
+          $cap = & $exe.FullName --crossgpu-capabilities
+          if ($LASTEXITCODE -or ($cap -join ' ').Trim() -ne 'CROSSGPU QUICK 001') { throw 'Quick benchmark protocol missing' }
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/quick-smoke" --lt2010-case dx11 --quick --smoke
+          if ($LASTEXITCODE) { throw 'Quick WARP smoke failed' }
+          $rows = @(Get-Content quick-smoke/summary.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
+          if (@($rows | Where-Object type -eq 'benchmark_case').Count -ne 2) { throw 'Quick benchmark case count mismatch' }
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path v17/tools/crossgpu_benchmark.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
       - name: Z MEMORY 004 real-scene lossless geometry and depth parity
         shell: pwsh
         timeout-minutes: 12
@@ -296,6 +315,13 @@ jobs:
             lt15-smoke/
             zmemory-reference/
           if-no-files-found: warn
+      - name: Download validated GPU Analyzer 005
+        uses: actions/download-artifact@v4
+        with:
+          name: Z-GPU-Analyzer-005-Windows-x64
+          path: gpu-analyzer-download
+          run-id: 46601997438
+          github-token: ${{ github.token }}
       - name: Assemble engine-only validation package
         shell: pwsh
         run: |
@@ -479,6 +505,16 @@ jobs:
           set "M3D_V17_ZATMOSPHERE_DENSITY=0.002"
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_ZATMOSPHERE.bat" -Encoding ascii
+          $gpuExe = @(Get-ChildItem gpu-analyzer-download -Recurse -File -Filter ZGpuAnalyzer.exe)
+          if ($gpuExe.Count -ne 1) { throw 'Invalid GPU Analyzer package' }
+          New-Item -ItemType Directory -Force "$dist/tools/gpu-analyzer" | Out-Null
+          Copy-Item "$($gpuExe[0].DirectoryName)/*" "$dist/tools/gpu-analyzer" -Recurse -Force
+          if (!(Test-Path "$dist/tools/gpu-analyzer/Z_GPU_ANALYZER.ps1")) { throw 'Missing GPU Analyzer controller' }
+          Copy-Item "v17/tools/crossgpu_benchmark.ps1" $dist
+          New-Item -ItemType Directory -Force "$dist/scene-benchmark" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/atmosphere-scene/*" "$dist/scene-benchmark" -Recurse -Force
+          if ((Get-FileHash "$dist/scene-benchmark/benchmark-civic/scene.json").Hash -ne "4526DC01FCBC48C280FD8A825269067DFF1DE0E5411EA151811B98C7EEF0FF01") { throw 'Pinned scene digest mismatch' }
+          Copy-Item "docs/performance/CROSSGPU_QUICK_001.md" $dist
           & "v17/tools/clean_windows_package.ps1" -PackageRoot $dist
           $rootBats = @(Get-ChildItem -LiteralPath $dist -File -Filter '*.bat')
           if ($rootBats.Count -ne 1 -or $rootBats[0].Name -ne 'CSE_WARP.bat') { throw 'Launcher cleanup failed' }
@@ -508,12 +544,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.036-LT-MEMORY-004-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.036-LT-MEMORY-004-CrossGPU-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.036-LT-MEMORY-004-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.036-LT-MEMORY-004-CrossGPU-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error

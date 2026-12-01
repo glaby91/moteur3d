@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -996,8 +997,14 @@ class VulkanRaster final {
         std::vector<VkPhysicalDevice> devices(n);
         vkcheck(vkEnumeratePhysicalDevices(instance_,&n,devices.data()),"list GPUs");
         int best=-1;
+        const char* vendor=std::getenv("M3D_BENCH_GPU_VENDOR");
+        const uint32_t wanted=vendor&&*vendor?(std::strcmp(vendor,"intel")==0?0x8086u:std::strcmp(vendor,"nvidia")==0?0x10deu:0u):0u;
+        if(vendor&&*vendor&&!wanted)throw std::runtime_error("Invalid explicit GPU vendor");
+        unsigned matches=0;
         for(auto pd:devices){
             VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(pd,&props);
+            if(wanted&&props.vendorID!=wanted)continue;
+            if(wanted&&++matches>1)throw std::runtime_error("Multiple matching GPUs; explicit vendor is ambiguous");
             // Software ICD is only permitted by explicit opt-in for Linux CI.
             const char* software=std::getenv("CSE_WARP_VK_ALLOW_SOFTWARE_TEST");
             if(props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU&&!(software&&std::strcmp(software,"1")==0))continue;
@@ -1027,6 +1034,7 @@ class VulkanRaster final {
         vkGetPhysicalDeviceMemoryProperties(physical_,&memoryTypes_);
         vkGetPhysicalDeviceFeatures(physical_,&features_);
         adapter_=props_.deviceName;
+        if(wanted){std::fprintf(stderr,"BENCH_GPU vendor=%04x device=%04x backend=vulkan\\n",unsigned(props_.vendorID),unsigned(props_.deviceID));std::fflush(stderr);}
         // Optional color-format experiment: BGRA8 matches Qt ARGB32 byte order
         // on little-endian Windows. Leave RGBA8 as the default reference.
 #ifdef __APPLE__
