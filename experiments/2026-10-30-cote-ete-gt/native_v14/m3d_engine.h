@@ -153,7 +153,14 @@ struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right
 };
 inline int shadowWidth(const ShadowMap& m){return m.width>0?m.width:m.size;}
 inline constexpr uint32_t shadowEdgeAtlasWidth=512u,shadowEdgeMaxCells=262144u;
-inline bool shadowEdgeReady(const ShadowMap& m){return m.edgeRefined>0&&m.edgeRefined<=shadowEdgeMaxCells&&m.edgeAtlasHeight>0&&m.edgeAtlas.size()==size_t(shadowEdgeAtlasWidth)*m.edgeAtlasHeight;}
+static_assert(sizeof(std::array<float,4>)==16,"Z Shadow 004 RGBA32F atlas ABI");
+inline bool shadowEdgeReady(const ShadowMap& m){
+    const int w=shadowWidth(m),h=m.size;
+    if(w<5||h<5||w>4096||h>4096||!m.edgeRefined||m.edgeRefined>shadowEdgeMaxCells||m.edgeRefined>m.edgeRequested)return false;
+    const uint32_t tiles=uint32_t((w+3)/4)*uint32_t((h+3)/4);
+    const uint32_t headers=(tiles+1023u)/1024u,rows=headers+(m.edgeRefined+511u)/512u;
+    return m.edgeAtlasHeight==rows&&m.edgeAtlas.size()==size_t(shadowEdgeAtlasWidth)*rows;
+}
 inline V shadowDualRight(const ShadowMap& m){return dot(m.dualRight,m.dualRight)>1e-8f?m.dualRight:m.right;}
 inline V shadowDualUp(const ShadowMap& m){return dot(m.dualUp,m.dualUp)>1e-8f?m.dualUp:m.up;}
 extern V sun,skyZenith,skyHorizon,sunTint;

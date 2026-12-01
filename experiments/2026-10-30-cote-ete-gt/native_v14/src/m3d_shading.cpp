@@ -19,8 +19,8 @@ ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
  }
  // Z Shadow 004: refine actual depth discontinuities with true subtexel samples.
  zshadow004::build(m,s,st);
- // Z Shadow 002: current visibility consumers use d only.
- // Keep legacy members empty; no 25-tap extrema construction.
+ // Optional optical/atmosphere passes retain the unchanged center depth map.
+ // Keep legacy extrema members empty.
  return m;
 }
 static V shadowReceiverNormal(const Scene& s,const Hit& h){

@@ -236,6 +236,8 @@ class VulkanRaster final {
                 s.obj.size(),s.mat.size()};
     }
     const float* shadowData_=nullptr;
+    const std::array<float,4>* shadowEdgeData_=nullptr;
+    size_t shadowEdgeCount_=0;
     uint64_t shadowImmutableSerial_=0;
     uint32_t shadowSize_=0,shadowWidth_=0;
     std::string adapter_;
@@ -1666,7 +1668,12 @@ class VulkanRaster final {
                          sh.d.size()==size_t(requestedWidth)*sh.size;
         const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
         if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image)return;
-        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&!shadowEdgeReady(sh)&&shadowEdge_.width==1&&sh.d.data()==shadowData_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image)return;
+                const bool refine=valid&&shadowEdgeReady(sh);
+        const auto* edgeData=refine?sh.edgeAtlas.data():nullptr;
+        const size_t edgeCount=refine?sh.edgeAtlas.size():0;
+        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&sh.d.data()==shadowData_&&
+           height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image&&
+           edgeData==shadowEdgeData_&&edgeCount==shadowEdgeCount_)return;
         if(!shadow_.image||shadow_.width!=width||shadow_.height!=height){
             free(shadow_);
             shadow_=image(width,height,1,VK_FORMAT_R32_SFLOAT,
@@ -1675,8 +1682,7 @@ class VulkanRaster final {
         const float fallbackShadowDepth=1e9f;
         uploadImage(shadow_,valid?static_cast<const void*>(sh.d.data()):static_cast<const void*>(&fallbackShadowDepth),
                     size_t(width)*height*sizeof(float));
-                const bool refine=valid&&shadowEdgeReady(sh);
-        const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
+                const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
         if(!shadowEdge_.image||shadowEdge_.width!=ew||shadowEdge_.height!=eh){
             free(shadowEdge_);
             shadowEdge_=image(ew,eh,1,VK_FORMAT_R32G32B32A32_SFLOAT,
@@ -1685,7 +1691,8 @@ class VulkanRaster final {
         const std::array<float,4> noEdge{};
         uploadImage(shadowEdge_,refine?static_cast<const void*>(sh.edgeAtlas.data()):static_cast<const void*>(noEdge.data()),
                     size_t(ew)*eh*sizeof(std::array<float,4>));
-        shadowData_=sh.d.data();shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
+        shadowData_=sh.d.data();shadowEdgeData_=edgeData;shadowEdgeCount_=edgeCount;
+        shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
         updateDescriptors();
     }
     // No geometry generation, allocation or texture upload when a mutable
@@ -2081,7 +2088,9 @@ public:
                 const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
                 const bool shadowModified=shadowSize_!=uint32_t(shadows.size)||shadowWidth_!=uint32_t(shadowWidth(shadows)) ||
                     (shadows.immutableSerial!=0?shadowImmutableSerial_!=shadows.immutableSerial:
-                     (shadowImmutableSerial_!=0||shadowData_!=shadows.d.data()));
+                     (shadowImmutableSerial_!=0||shadowData_!=shadows.d.data()||
+                      shadowEdgeData_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.data():nullptr)||
+                      shadowEdgeCount_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.size():0)));
                 const bool resourceMutation=sceneModified||shadowModified||
                     (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
                                             swapExtent_.height!=uint32_t(h)));
