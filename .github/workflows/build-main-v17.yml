@@ -232,7 +232,7 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "atmosphere-scene.zip"
           $root = Join-Path $env:RUNNER_TEMP "atmosphere-scene"
-          $source = "afb3184f1b950d1d8c68dde9d3c6e63975287407"
+          $source = "230f27ce09a48b6601011986bfb4776b590f8ca5"
           $tag = "scene-reflect-V17.639"
           $deadline = [DateTime]::UtcNow.AddMinutes(28)
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "X-GitHub-Api-Version" = "2022-11-28" }
@@ -244,6 +244,16 @@ jobs:
               $ma = @($candidate.assets | Where-Object { $_.name -eq "SCENE_VERSION.json" -and $_.state -eq "uploaded" -and $_.digest -match '^sha256:[a-f0-9]{64}$' })
               if (!$candidate.draft -and !$candidate.prerelease -and $candidate.target_commitish -eq $source -and $za.Count -eq 1 -and $ma.Count -eq 1) { $release = $candidate; break }
             } catch { Write-Host "Scene publication not yet available: $($_.Exception.Message)" }
+            $sceneRun = $null
+            try {
+              $sceneRun = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/glaby91/moteur3d-scene/actions/runs/46752762235"
+            } catch { Write-Host "Scene run status temporarily unavailable: $($_.Exception.Message)" }
+            if ($sceneRun) {
+              if ($sceneRun.head_sha -ne $source) { throw "Scene workflow source mismatch" }
+              if ($sceneRun.status -eq "completed" -and $sceneRun.conclusion -ne "success") {
+                throw "Scene build 46752762235 failed ($($sceneRun.conclusion)); aborting engine packaging instead of waiting for a missing release"
+              }
+            }
             Start-Sleep -Seconds 30
           } while ([DateTime]::UtcNow -lt $deadline)
           if (!$release) { throw "V17.639 publication missing or not pinned to the authorized source commit" }
