@@ -2,7 +2,7 @@
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp,shadowDirection;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 materialProps[256],emission[256],lightPos[64],lightRgb[64],misc,textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport,giOrigin,giInvSpan,giInfo;
  vec4 atmosphereInfo,fogPos[4],fogRgb[4];

@@ -6,7 +6,7 @@ layout(location=3) flat in uint material;
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp,shadowDirection;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 materialProps[256], emission[256];
  vec4 lightPos[64],lightRgb[64];
  vec4 misc;
@@ -36,7 +36,7 @@ float visibility(vec3 p, vec3 receiverN) {
  vec2 slope=vec2(0.0);
  float bias=0.095;
  if(abs(receiverDot)>0.05*length(receiverN)){
-   slope=vec2(dot(receiverN,f.shadowRight.xyz),dot(receiverN,f.shadowUp.xyz))/(receiverDot*scale);
+   slope=vec2(dot(receiverN,f.shadowDualRight.xyz),dot(receiverN,f.shadowDualUp.xyz))/(receiverDot*scale);
    bias=0.005+0.000002*abs(dscene);
  }
  float factor=0.0, weightSum=0.0;

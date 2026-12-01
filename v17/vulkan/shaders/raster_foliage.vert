@@ -9,7 +9,7 @@ layout(location=6) in vec3 radii;
 layout(location=7) in float instancePadding;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp,shadowDirection;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 material[256], emission[256];
  vec4 lightPos[64],lightRgb[64];
  vec4 misc;

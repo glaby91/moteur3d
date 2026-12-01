@@ -66,7 +66,7 @@ void vkcheck(VkResult code,const char* name) {
 }
 struct alignas(16) Uniforms {
     float eye[4]{},forward[4]{},right[4]{},up[4]{},sunDir[4]{},sky[4]{};
-    float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{},shadowDirection[4]{};
+    float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{},shadowDirection[4]{},shadowDualRight[4]{},shadowDualUp[4]{};
     float material[kMaxMaterials][4]{},emission[kMaxMaterials][4]{};
     float lightPos[kLights][4]{},lightRgb[kLights][4]{},misc[4]{};
     float textureDetail[kMaxMaterials][4]{}; // x = protected layer, -1 for auto
@@ -1914,6 +1914,9 @@ class VulkanRaster final {
         f.shadowUp[3]=shadow_.width;
         const V projection=norm(cross(shadows.up,shadows.right));
         f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;
+        const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
+        f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;
+        f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;
         const bool zMaterialOn=zmaterial::enabled();
         for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
             const Material& m=scene.mat[i];
