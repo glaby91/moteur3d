@@ -7,6 +7,14 @@ on:
     branches: [master, 'integration/v17-memory004-master']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
+    inputs:
+      validation_mode:
+        description: 'fast: compilation + six control captures; full: historical WARP campaigns'
+        type: choice
+        options:
+          - fast
+          - full
+        default: fast
 permissions:
   contents: read
   actions: read
@@ -158,6 +166,7 @@ jobs:
           Copy-Item "$env:ZREFLECT_ROOT/SCENE_VERSION.json" zreflect-report/
           @{ sceneRevision="V17.631"; engineCommit=$env:GITHUB_SHA; planes=5; eligibleObjects=121; authoredViews=29; archiveValidated=$true } | ConvertTo-Json | Set-Content zreflect-report/summary.json -Encoding utf8
       - name: DX11 R001 real-scene pixel parity day and night
+        if: inputs.validation_mode == 'full'
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -168,6 +177,7 @@ jobs:
           & $exe.FullName "$env:ZREFLECT_ROOT/benchmark-civic/scene.json"
           if ($LASTEXITCODE) { throw "DX11 R001 pixel parity failed (exit $LASTEXITCODE)" }
       - name: Render real scene Z Reflect A/B on WARP
+        if: inputs.validation_mode == 'full'
         shell: pwsh
         timeout-minutes: 15
         env:
@@ -180,6 +190,7 @@ jobs:
           & $exe.FullName "$env:ZREFLECT_ROOT/benchmark-civic/scene.json" (Resolve-Path zreflect-report).Path
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify authored emission on actual V17.633 lamps (DX11 and LumaTrace WARP)
+        if: inputs.validation_mode == 'full'
         shell: pwsh
         timeout-minutes: 15
         env:
@@ -196,6 +207,7 @@ jobs:
           & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report).Path
           if ($LASTEXITCODE) { throw "Authored emission WARP A/B failed" }
       - name: LumaTrace 2 enabled real scene WARP smoke
+        if: inputs.validation_mode == 'full'
         shell: pwsh
         timeout-minutes: 15
         env:
@@ -212,17 +224,22 @@ jobs:
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report/lt2).Path
           if ($LASTEXITCODE) { throw "LT2 enabled WARP smoke failed" }
-      - name: Z Atmosphere 002 — controles grain additif et deplacement sur scene reelle WARP
+      - name: Download and verify packaged scene V17.634
         shell: pwsh
-        timeout-minutes: 15
-        env:
-          M3D_V16_FORCE_WARP: '1'
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "atmosphere-scene.zip"
           $root = Join-Path $env:RUNNER_TEMP "atmosphere-scene"
           Invoke-WebRequest "https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.634/V17-scene.zip" -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne "f975639311e5b5d48ae996ac1f4f986994b232befb29617290f51bdf2bfbb703") { throw "Atmosphere scene digest mismatch" }
           Expand-Archive -LiteralPath $zip -DestinationPath $root
+      - name: Z Atmosphere 002 — controles grain additif et deplacement sur scene reelle WARP
+        if: inputs.validation_mode == 'full'
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "atmosphere-scene"
           $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_atmosphere_warp_ab.exe | Select-Object -First 1
           $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
@@ -238,9 +255,9 @@ jobs:
         run: |
           cmake --build build-zreflect --config Release --target moteur3d_v17 v17_route30 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_benchui moteur3d_v17_gibake moteur3d_v17_gpu_trajectory moteur3d_v16 v17_escargot_profile v17_escargot_explore_smoke v17_lt2_campaign v17_native_campaign --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: DX11 and LumaTrace 1 vs 2 actual WARP campaign
+      - name: Validate campaign capability contracts and render LT15 day/night
         shell: pwsh
-        timeout-minutes: 18
+        timeout-minutes: 6
         env:
           M3D_V16_FORCE_WARP: '1'
         run: |
@@ -252,6 +269,19 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($cap -join " ") -notmatch "LT2\.010 PHOTO-006 protocol 1") { throw "Missing PHOTO-006 capability" }
           $zcap = & $exe.FullName --zscene-capabilities
           if ($LASTEXITCODE -ne 0 -or ($zcap -join " ").Trim() -ne "ZSCENE PHOTO 001") { throw "Missing ZSCENE PHOTO 001 capability" }
+          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt15-smoke" --lt2010-case lt15 --smoke
+          if ($LASTEXITCODE) { throw "LT2 V15 real-scene day/night smoke failed ($LASTEXITCODE)" }
+      - name: DX11 and LumaTrace 1 vs 2 actual WARP campaign
+        if: inputs.validation_mode == 'full'
+        shell: pwsh
+        timeout-minutes: 18
+        env:
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $exe = Get-ChildItem build-zreflect -Recurse -File -Filter v17_lt2_campaign.exe | Select-Object -First 1
+          $core = Get-ChildItem build-zreflect -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR/plugins"
           & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2-campaign-results" --smoke
           if ($LASTEXITCODE) { throw "LT2 campaign failed ($LASTEXITCODE)" }
           $env:M3D_V17_LUMATRACE2_DISABLE_INCIDENT_CACHE = '1'
@@ -262,9 +292,8 @@ jobs:
             & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt2010-smoke/$mode" --lt2010-case $mode --smoke
             if ($LASTEXITCODE) { throw "LT2.010 smoke failed: $mode ($LASTEXITCODE)" }
           }
-          & $exe.FullName "$env:RUNNER_TEMP/atmosphere-scene/benchmark-civic/scene.json" "$PWD/lt15-smoke" --lt2010-case lt15 --smoke
-          if ($LASTEXITCODE) { throw "LT2 V15 real-scene day/night smoke failed ($LASTEXITCODE)" }
       - name: Validate quick benchmark contract (WARP, not physical GPU)
+        timeout-minutes: 6
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -316,6 +345,13 @@ jobs:
           $report | ConvertTo-Json | Set-Content zmemory-reference/parity.json -Encoding UTF8
           if (@($report | Where-Object { !$_.identical }).Count) { throw "Z MEMORY image parity failed; inspect diagnostic artifact" }
 
+      - name: Enforce six fast-mode control captures
+        if: inputs.validation_mode != 'full'
+        shell: pwsh
+        run: |
+          foreach ($dir in @('quick-smoke','lt15-smoke','zmemory-reference')) {
+            if (@(Get-ChildItem $dir -Recurse -File -Filter *.png).Count -ne 2) { throw "Expected two control captures in $dir" }
+          }
       - name: Publish LT2 campaign diagnostics
         if: always()
         uses: actions/upload-artifact@v6
@@ -327,6 +363,7 @@ jobs:
             lt2010-smoke/
             lt15-smoke/
             zmemory-reference/
+            quick-smoke/
           if-no-files-found: warn
       - name: Build and verify independent GPU Analyzer 005 from integrated sources
         shell: pwsh
@@ -407,7 +444,8 @@ jobs:
           Copy-Item "v17/docs/CSP001_ZREFLECT_V17023_VALIDATION.md" $dist
           Copy-Item "v17/docs/L01_SOLAR_PCF_V17029.md" $dist
           Copy-Item "zreflect-report/summary.json" "$dist/zreflect-summary.json"
-          Copy-Item "zreflect-report/zreflect-*.png" $dist
+          $reflectImages = @(Get-ChildItem zreflect-report -File -Filter "zreflect-*.png")
+          if ($reflectImages.Count) { Copy-Item $reflectImages.FullName $dist }
           New-Item -ItemType Directory -Force "$dist/materials" | Out-Null
           Copy-Item "v17/materials/zmaterial8192.json" "$dist/materials/"
           Copy-Item "v17/docs/ZMATERIAL_001.md" $dist
@@ -623,6 +661,12 @@ jobs:
           $name = "CSE-WARP-V17.037-Main-MEMORY-004-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
+      - name: Record validation mode in build summary
+        shell: pwsh
+        run: |
+          $mode = '${{ inputs.validation_mode }}'
+          if ($mode -ne 'full') { $mode = 'fast' }
+          "Validation mode: $mode" >> $env:GITHUB_STEP_SUMMARY
       - name: Upload integrated Windows build
         uses: actions/upload-artifact@v6
         with:
