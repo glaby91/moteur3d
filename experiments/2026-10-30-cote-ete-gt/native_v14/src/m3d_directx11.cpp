@@ -27,6 +27,7 @@
 #include "m3d_escargot_projected_d3d11.h"
 #include "m3d_escargot_pack_d3d11.h"
 #include "m3d_zmemory_light_grid_d3d11.h"
+#include "m3d_zmemory_timing_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -337,7 +338,7 @@ public:
         return enqueue(scene,shadows,cam,w,h,1,error,hwnd,&stats,lumaBvh);
     }
     void releasePresenter() {
-        ++reflectionTimingEpoch_;
+        ++reflectionTimingEpoch_;zMemoryTiming_.invalidate();
         if(context_ && swapchain_)context_->Flush();
         swapchain_.Reset();
         nativeHwnd_=nullptr;
@@ -441,7 +442,8 @@ public:
         if(lumaBvh&&!lumaTraceCompute_.prepare(device_.Get(),*lumaBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
         if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error,&rayGeometry_))return false;
         const char* sharedOpt=std::getenv("M3D_V17_ZMEMORY_SHARED_RAYS");
-        if(lumaBvh)lumaTraceCompute_.setSharedRayGeometry(escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene)?rayGeometry_.positions():nullptr);
+        const bool sharedRayUsed=lumaBvh&&escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene);
+        if(lumaBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
         slot.cpuStarted=started;
@@ -660,6 +662,9 @@ public:
         std::memcpy(cloudMapped.pData,&cloudCB,sizeof(cloudCB));
         context_->Unmap(skyConstants_.Get(),0);
         const float clear[4]={cb.sky[0],cb.sky[1],cb.sky[2],1.f};
+        const char* timingOpt=std::getenv("M3D_V17_ZMEMORY_TIMING");
+        const bool nativeTimingEnabled=nativeHwnd&&lumaBvh&&!profileEnabled&&(!timingOpt||std::strcmp(timingOpt,"0")!=0);
+        zmemory::NativeTiming::Scope nativeTiming(zMemoryTiming_,device_.Get(),context_.Get(),nativeTimingEnabled,solarHour,cam.eye,w,h);
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
         const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
@@ -1077,7 +1082,7 @@ public:
         ReflectionTimer* timing=nativeHwnd&&anyReflection&&timingEnv&&std::strcmp(timingEnv,"1")==0
             ?acquireReflectionTimer(reflectionGpuSum,reflectionGpuSamples):nullptr;
         if(timing){context_->Begin(timing->disjoint.Get());context_->End(timing->begin.Get());}
-        frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
+        nativeTiming.mark(1);frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
         if(escProjected&&!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error))return false;
         for(size_t i=0;i<zActive_.size();++i){
             const auto id=zActive_[i].id;const auto& p=zRuntime_.patch(id);
@@ -1099,7 +1104,7 @@ public:
             put4(cb.zRight[i],m.r,0);put4(cb.zUp[i],m.u,0);
         }
         if(timing){context_->End(timing->end.Get());context_->End(timing->disjoint.Get());timing->pending=true;}
-        frameProfile.mark(2);escProfile.opticalSubmitMs=std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
+        nativeTiming.mark(2);frameProfile.mark(2);escProfile.opticalSubmitMs=std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
         const double reflectSubmitMs=zActive_.empty()?0.:std::chrono::duration<double,std::milli>(Clock::now()-reflectSubmitStart).count();
         cb.zPlaneIds[3]=0.f;activeCam=cam;
         cb.reflectionControls[0]=0.f;
@@ -1138,7 +1143,7 @@ public:
                 sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,error))return false;
             ++drawCalls;
         }
-        frameProfile.mark(3);
+        nativeTiming.mark(3);frameProfile.mark(3);
         // Native DXGI presentation: all transfers remain on the GPU. The
         // offscreen raster and MSAA targets are reused; no CPU staging,
         // Map, swizzle, QImage or Qt painter is touched on this path.
@@ -1163,7 +1168,7 @@ public:
             }
             context_->CopyResource(backBuffer.Get(),gpuSource);
             backBuffer.Reset(); // flip-model swapchain must not retain the backbuffer
-            frameProfile.finish(escProfile);
+            nativeTiming.finish();frameProfile.finish(escProfile);
             if(slot.queryReady){
                 context_->End(slot.afterDraw.Get());
                 context_->End(slot.afterCopy.Get());
@@ -1184,6 +1189,12 @@ public:
             }
             if(nativeStats){
                 *nativeStats={};nativeStats->escProfile=escProfile;
+                nativeStats->zMemoryGpuTiming=nativeTiming.sample();
+                (*nativeStats).zMemoryTextureBytes=zMemoryTextureBytes_;(*nativeStats).zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
+                (*nativeStats).zMemoryNormalLayers=zMemoryNormalLayers_;(*nativeStats).zMemoryRoughnessLayers=zMemoryRoughnessLayers_;(*nativeStats).zMemoryTexturesCompact=zMemoryTexturesCompact_;
+                (*nativeStats).zMemoryGridBytes=uint64_t(zMemoryGrid_.words())*4u;(*nativeStats).zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
+                (*nativeStats).zMemorySharedRayBytes=rayGeometry_.ready(device_.Get(),scene)?uint64_t(scene.order.size())*40u:0u;(*nativeStats).zMemorySharedRayUsed=sharedRayUsed;
+                (*nativeStats).zMemoryAtlasActive=surfaceReady?lumaTraceCompute_.surfaceActiveCount():0u;
                 nativeStats->gpu=true;
                 nativeStats->rasterMsaaActual=sampleCount_;nativeStats->rasterMsaaRequested=quality.msaaSamples;nativeStats->rasterAnisotropyActual=float(samplerAnisotropy_);
                 nativeStats->threads=0;
@@ -1259,6 +1270,11 @@ public:
         }
         frameProfile.finish(escProfile);
         slot.submitted={};slot.submitted.escProfile=escProfile;
+        slot.submitted.zMemoryTextureBytes=zMemoryTextureBytes_;slot.submitted.zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
+                slot.submitted.zMemoryNormalLayers=zMemoryNormalLayers_;slot.submitted.zMemoryRoughnessLayers=zMemoryRoughnessLayers_;slot.submitted.zMemoryTexturesCompact=zMemoryTexturesCompact_;
+                slot.submitted.zMemoryGridBytes=uint64_t(zMemoryGrid_.words())*4u;slot.submitted.zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
+                slot.submitted.zMemorySharedRayBytes=rayGeometry_.ready(device_.Get(),scene)?uint64_t(scene.order.size())*40u:0u;slot.submitted.zMemorySharedRayUsed=sharedRayUsed;
+                slot.submitted.zMemoryAtlasActive=surfaceReady?lumaTraceCompute_.surfaceActiveCount():0u;
         slot.submitted.gpu=true;slot.submitted.threads=0;
         slot.submitted.rasterMsaaActual=sampleCount_;slot.submitted.rasterMsaaRequested=quality.msaaSamples;slot.submitted.rasterAnisotropyActual=float(samplerAnisotropy_);slot.submitted.rasterPresentMode=4;
         slot.submitted.readbackBufferCount=depth;
@@ -1769,7 +1785,7 @@ private:
         foliageInstances_.Reset();
         for(auto& buffer:foliageVertices_)buffer.Reset();
         foliageVertexCounts_.fill(0);foliage_.clear();foliageInstanceCount_=0;
-        lumaTraceCompute_.reset();ID3D11ShaderResourceView* noGrid=nullptr;context_->PSSetShaderResources(39,1,&noGrid);zMemoryGrid_=zmemory::LightGridGpu{};rayGeometry_=escargot_gpu::SharedRayGeometry{};escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
+        zMemoryTiming_.invalidate();lumaTraceCompute_.reset();ID3D11ShaderResourceView* noGrid=nullptr;context_->PSSetShaderResources(39,1,&noGrid);zMemoryGrid_=zmemory::LightGridGpu{};rayGeometry_=escargot_gpu::SharedRayGeometry{};escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
         lumaCpuScene_={};
         if(lumaTrace&&!prepareLumaTraceCpuScene(scene,*lumaBvh,lumaCpuScene_,error))
             return false;
@@ -2144,13 +2160,24 @@ private:
         // mip dimension, albedo layer or existing scene resolution budget.
         // Signed roughness layer+1 retains the original authored-map flag.
         normalLayers_.fill(0);roughnessLayers_.fill(-1);
-        const bool defaultRough=std::any_of(scene.mat.begin(),scene.mat.end(),[](const auto& m){return m.roughnessMip.empty();});
-        UINT normalCount=0,roughCount=defaultRough?1u:0u;
+        const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
+        const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
+        const bool defaultRough=compactTextures&&std::any_of(scene.mat.begin(),scene.mat.end(),[](const auto& m){return m.roughnessMip.empty();});
+        UINT normalCount=compactTextures?0u:matCount,roughCount=compactTextures?(defaultRough?1u:0u):matCount;
         for(UINT m=0;m<matCount;++m){
-            if(!scene.mat[m].normalMip.empty())normalLayers_[m]=int32_t(++normalCount);
-            if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=int32_t(++roughCount);
+            if(compactTextures){
+                if(!scene.mat[m].normalMip.empty())normalLayers_[m]=int32_t(++normalCount);
+                if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=int32_t(++roughCount);
+            }else{
+                normalLayers_[m]=scene.mat[m].normalMip.empty()?0:int32_t(m+1u);
+                roughnessLayers_[m]=scene.mat[m].roughnessMip.empty()?-int32_t(m+1u):int32_t(m+1u);
+            }
         }
         const bool defaultNormal=normalCount==0u;normalCount=std::max(1u,normalCount);
+        uint64_t mipTexels=0;for(UINT level=0;level<mipLevels;++level){const uint64_t side=std::max(1u,texSize>>level);mipTexels+=side*side;}
+        zMemoryTextureBytes_=mipTexels*(uint64_t(matCount)*4u+uint64_t(normalCount)*4u+roughCount);
+        zMemoryTextureBaselineBytes_=mipTexels*uint64_t(matCount)*9u;
+        zMemoryNormalLayers_=normalCount;zMemoryRoughnessLayers_=roughCount;zMemoryTexturesCompact_=compactTextures;
         std::vector<std::vector<uint32_t>> mipRgba(size_t(matCount)*mipLevels);
         std::vector<std::vector<uint32_t>> mipNormal(size_t(normalCount)*mipLevels);
         std::vector<std::vector<uint8_t>> mipRoughness(size_t(roughCount)*mipLevels);
@@ -2164,10 +2191,10 @@ private:
             const UINT targetSize=std::max(1u,texSize>>level);const size_t subIndex=size_t(m)*mipLevels+level;
             auto& color=mipRgba[subIndex];color.resize(size_t(targetSize)*targetSize);
             const int32_t nl=normalLayers_[m],rl=roughnessLayers_[m];
-            const size_t normalIndex=nl>0?size_t(nl-1)*mipLevels+level:0u;
-            const size_t roughIndex=rl>0?size_t(rl-1)*mipLevels+level:0u;
-            auto* normal=nl>0?&mipNormal[normalIndex]:nullptr;
-            auto* rough=rl>0?&mipRoughness[roughIndex]:nullptr;
+            const size_t normalIndex=!compactTextures?subIndex:(nl>0?size_t(nl-1)*mipLevels+level:0u);
+            const size_t roughIndex=!compactTextures?subIndex:(rl>0?size_t(rl-1)*mipLevels+level:0u);
+            auto* normal=(!compactTextures||nl>0)?&mipNormal[normalIndex]:nullptr;
+            auto* rough=(!compactTextures||rl>0)?&mipRoughness[roughIndex]:nullptr;
             if(normal)normal->resize(size_t(targetSize)*targetSize,0xffff8080u);
             if(rough)rough->resize(size_t(targetSize)*targetSize,184);
             const Material& material=scene.mat[m];
@@ -2533,6 +2560,9 @@ private:
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
     std::array<int32_t,256> normalLayers_{},roughnessLayers_{};
+    uint64_t zMemoryTextureBytes_=0,zMemoryTextureBaselineBytes_=0;
+    uint32_t zMemoryNormalLayers_=0,zMemoryRoughnessLayers_=0;bool zMemoryTexturesCompact_=false;
+    zmemory::NativeTiming zMemoryTiming_;
     zmemory::LightGridGpu zMemoryGrid_;
     escargot_gpu::SharedRayGeometry rayGeometry_;
     escargot_gpu::TraceBatch escTrace_;
