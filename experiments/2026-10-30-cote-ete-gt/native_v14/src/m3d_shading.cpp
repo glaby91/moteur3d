@@ -6,13 +6,14 @@ ShadowMap buildShadow(const Scene&s,Stats&st){return buildShadow(s,st,sun);}
 ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
  ShadowMap m;zshadow::fit(m,s,projectionDirection);
  const V light=zshadow::direction(m);
- m.d.resize(size_t(m.size)*m.size);
+ const int width=shadowWidth(m);
+ m.d.resize(size_t(width)*m.size);
  for(int y=0;y<m.size;y++){
   const float vy=((y+.5f)/m.size-.5f)*2*m.span;
-  for(int x=0;x<m.size;x++){
-   const float vx=((x+.5f)/m.size-.5f)*2*m.span;
+  for(int x=0;x<width;x++){
+   const float vx=(x+.5f-width*.5f)*(2*m.span/m.size);
    Ray r{m.base+light*m.dist+m.dualRight*vx+m.dualUp*vy,light*-1};
-   Hit h;closest(s,r,h,&st,false,-1,true);m.d[size_t(y)*m.size+x]=h.t;
+   Hit h;closest(s,r,h,&st,false,-1,true);m.d[size_t(y)*width+x]=h.t;
   }
  }
  // Z Shadow 003: exact BVH center samples, no per-triangle conservative expansion.
@@ -27,11 +28,12 @@ static V shadowReceiverNormal(const Scene& s,const Hit& h){
  return h.n;
 }
 static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
- if(m.size<5||m.d.size()!=size_t(m.size)*m.size)return 1.f;
+ const int width=shadowWidth(m);
+ if(m.size<5||width<5||m.d.size()!=size_t(width)*m.size)return 1.f;
  const V q=p-m.base,light=zshadow::direction(m);
- const float scale=m.size/(2*m.span),center=m.size*.5f-.5f;
- const float sx=dot(q,m.right)*scale+center,sy=dot(q,m.up)*scale+center;
- if(!std::isfinite(sx)||!std::isfinite(sy)||sx<1.5f||sy<1.5f||sx>=m.size-2.5f||sy>=m.size-2.5f)return 1.f;
+ const float scale=m.size/(2*m.span),centerX=width*.5f-.5f,centerY=m.size*.5f-.5f;
+ const float sx=dot(q,m.right)*scale+centerX,sy=dot(q,m.up)*scale+centerY;
+ if(!std::isfinite(sx)||!std::isfinite(sy)||sx<1.5f||sy<1.5f||sx>=width-2.5f||sy>=m.size-2.5f)return 1.f;
  const int x=int(std::floor(sx+.5f)),y=int(std::floor(sy+.5f));
  const float td=m.dist-dot(q,light),nd=dot(receiverN,light);
  float rx=0.f,ry=0.f,bias=.095f;
@@ -44,7 +46,7 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
   const float dx=x+i-sx,dy=y+j-sy;
   const float w=std::max(0.f,1.5f-std::abs(dx))*std::max(0.f,1.5f-std::abs(dy));
   if(st)++st->depthReads;
-  visible+=w*(td+rx*dx+ry*dy<=m.d[size_t(y+j)*m.size+x+i]+bias?1.f:0.f);weight+=w;
+  visible+=w*(td+rx*dx+ry*dy<=m.d[size_t(y+j)*width+x+i]+bias?1.f:0.f);weight+=w;
  }
  return .16f+.84f*visible/std::max(weight,.0001f);
 }

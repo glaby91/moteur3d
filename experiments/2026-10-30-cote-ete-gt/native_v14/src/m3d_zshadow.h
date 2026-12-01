@@ -32,7 +32,7 @@ inline void fit(ShadowMap& m,const Scene& s,V light){
     // Keep the 60 m footprint: prioritize declared view targets, not the
     // entire BVH (which can include distant terrain and background).
     m.span=30.f;
-    const float margin=m.span-4.f*m.span/float(m.size);
+    const float marginY=m.span-4.f*m.span/float(m.size);
     std::vector<float> xs,ys;
     for(const V p:s.shadowFocusPoints){
         const float x=dot(p,m.right),y=dot(p,m.up);
@@ -41,16 +41,19 @@ inline void fit(ShadowMap& m,const Scene& s,V light){
     if(!xs.empty()){
         auto mx=xs,my=ys;
         std::sort(mx.begin(),mx.end());std::sort(my.begin(),my.end());
+        // Bounded rectangular map only for scenes whose declared targets need it.
+        if(mx.back()-mx.front()>2.f*marginY)m.width=m.size*2;
+        const float marginX=m.span*float(shadowWidth(m))/float(m.size)-4.f*m.span/float(m.size);
         const float medX=(mx[(mx.size()-1)/2]+mx[mx.size()/2])*.5f;
         const float medY=(my[(my.size()-1)/2]+my[my.size()/2])*.5f;
         std::vector<float> cx{medX,dot(m.base,m.right)},cy{medY,dot(m.base,m.up)};
-        for(float x:xs){cx.push_back(x-margin);cx.push_back(x+margin);cx.push_back(x);}
-        for(float y:ys){cy.push_back(y-margin);cy.push_back(y+margin);cy.push_back(y);}
+        for(float x:xs){cx.push_back(x-marginX);cx.push_back(x+marginX);cx.push_back(x);}
+        for(float y:ys){cy.push_back(y-marginY);cy.push_back(y+marginY);cy.push_back(y);}
         int best=-1;double bestDist=std::numeric_limits<double>::infinity();
         float bx=medX,by=medY;
         // One bit per immutable focus point. Same candidates, inclusion
         // predicates and tie-break, with no point loop inside the pair loop.
-        const auto masks=[&](const std::vector<float>& candidates,const std::vector<float>& points){
+        const auto masks=[&](const std::vector<float>& candidates,const std::vector<float>& points,float margin){
             std::vector<uint64_t> out(candidates.size(),0);
             for(size_t k=0;k<candidates.size();++k)
                 for(size_t i=0;i<points.size();++i)
@@ -58,7 +61,7 @@ inline void fit(ShadowMap& m,const Scene& s,V light){
                         out[k]|=uint64_t(1)<<i;
             return out;
         };
-        const auto xm=masks(cx,xs),ym=masks(cy,ys);
+        const auto xm=masks(cx,xs,marginX),ym=masks(cy,ys,marginY);
         for(size_t ix=0;ix<cx.size();++ix)for(size_t iy=0;iy<cy.size();++iy){
             const float x=cx[ix],y=cy[iy];
             const int count=int(countBits(xm[ix]&ym[iy]));
