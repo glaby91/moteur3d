@@ -145,14 +145,19 @@ class Session {
     }
     std::vector<std::array<float,3>> light_;std::vector<uint32_t> lightStamp_;
     uint32_t epoch_=1,frame_=0;float day_=-1;V sun_{};
+    uint64_t shadowSerial_=0;const float* shadowData_=nullptr;
     std::array<float,16> key_{};bool cacheValid_=false;EscargotPacketBuild cached_;Metrics cachedMetrics_;
     float shade(V p,V n,const ShadowMap& sh)const{
         V q=p-sh.base;float shadow=1;
-        if(sh.size>0&&sh.span>0&&sh.d.size()==size_t(sh.size)*sh.size){
+        const int width=shadowWidth(sh);
+        if(day_>0.f&&sh.size>0&&width>0&&sh.span>0&&sh.d.size()==size_t(width)*sh.size){
             float scale=float(sh.size)/(2*sh.span);
-            int x=int(std::floor(dot(q,sh.right)*scale+sh.size*.5f)),y=int(std::floor(dot(q,sh.up)*scale+sh.size*.5f));
-            if(x>=0&&y>=0&&x<sh.size&&y<sh.size)
-                shadow=sh.dist-dot(q,sun_)<=sh.d[size_t(y)*sh.size+x]+.045f?1.f:.22f;
+            const float sx=dot(q,sh.right)*scale+width*.5f,sy=dot(q,sh.up)*scale+sh.size*.5f;
+            if(std::isfinite(sx)&&std::isfinite(sy)&&sx>=0&&sy>=0&&sx<width&&sy<sh.size){
+                const V projection=dot(sh.projectionDirection,sh.projectionDirection)>.5f?sh.projectionDirection:norm(cross(sh.up,sh.right));
+                const int x=int(std::floor(sx)),y=int(std::floor(sy));
+                shadow=sh.dist-dot(q,projection)<=sh.d[size_t(y)*width+x]+.045f?1.f:.22f;
+            }
         }
         return .16f+.34f*day_+.50f*day_*sat(dot(norm(n),sun_))*shadow;
     }
@@ -382,7 +387,8 @@ public:
         auto ms=[](Clock::time_point a){return std::chrono::duration<double,std::milli>(Clock::now()-a).count();};
         m=Metrics{};++frame_;float day;V sun;escargotLightingSnapshot(day,sun);
         std::array<float,16> key={c.eye.x,c.eye.y,c.eye.z,c.f.x,c.f.y,c.f.z,c.r.x,c.r.y,c.r.z,c.u.x,c.u.y,c.u.z,c.tanHalf,c.aspect,float(w),float(h)};
-        const bool lightChanged=day_!=day||length(sun-sun_)>1e-5f;
+        const bool lightChanged=day_!=day||length(sun-sun_)>1e-5f||shadowSerial_!=sh.immutableSerial||shadowData_!=sh.d.data();
+        shadowSerial_=sh.immutableSerial;shadowData_=sh.d.data();
         if(lightChanged){day_=day;sun_=sun;++epoch_;}
         if(cacheValid_&&key==key_&&(gpuResident_||(!lightChanged&&frame_%8!=0))){m=cachedMetrics_;m.rays=m.mini=m.lightingSamples=0;m.receiverMs=m.discoverMs=m.rankMs=m.cullMs=m.sortMs=m.emitMs=0;m.testedObjects=m.testedTriangles=0;m.lockedKept=m.lockedLost=m.indexVisits=m.distanceExcluded=m.budgetCutoffs=0;m.totalMs=ms(start);m.reused=true;return cached_;}
         cached_.projectedVertices.clear();cached_.projectedRanges.clear();cached_.resident.blocks.clear();auto& plan=cached_;plan.rasterProjected=true;plan.resident.enabled=gpuResident_;
