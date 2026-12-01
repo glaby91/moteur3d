@@ -472,6 +472,9 @@ jobs:
           set "M3D_V17_ZATMOSPHERE_DENSITY=0.002"
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_ZATMOSPHERE.bat" -Encoding ascii
+          & "v17/tools/clean_windows_package.ps1" -PackageRoot $dist
+          $rootBats = @(Get-ChildItem -LiteralPath $dist -File -Filter '*.bat')
+          if ($rootBats.Count -ne 1 -or $rootBats[0].Name -ne 'CSE_WARP.bat') { throw 'Launcher cleanup failed' }
       - name: Verify packaged application controls and scene loading
         shell: pwsh
         env:
