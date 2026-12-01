@@ -6,9 +6,18 @@
 #include "m3d_lumatrace2_limits.h"
 #include <tuple>
 #include <limits>
+#include "m3d_lumatrace_adaptive.h"
 namespace m3d::lumatrace15 {
 constexpr uint32_t side=33, maxCharts=1024, maxJobs=16384, maxVisibility=1048576;
 constexpr uint32_t none=0xffffffffu;
+static_assert(maxCharts<=std::numeric_limits<uint16_t>::max());
+// CPU map is 16-bit; GPU stores two lossless chart IDs per uint32.
+inline std::vector<uint32_t> packChartMap(const std::vector<uint16_t>& map){
+    std::vector<uint32_t> packed((map.size()+1u)/2u,0u);
+    for(size_t i=0;i<map.size();++i)
+        packed[i/2u]|=uint32_t(map[i])<<((i&1u)*16u);
+    return packed;
+}
 struct ChartGPU {
     float originK[4]{},u[4]{},v[4]{},normal[4]{},crop[4]{};
     uint32_t range[4]{};
@@ -34,7 +43,8 @@ inline bool flat(const Obj& o){
 }
 struct Chart {ChartGPU gpu;std::vector<uint32_t> members;float bounds[4]{};V planeNormal{};};
 struct Plan {
-    std::vector<uint32_t> map; // zero=LT1; otherwise chart+1
+    std::vector<uint16_t> map; // zero=LT1; otherwise chart+1
+    lumatrace_adaptive::Mask mappedGroups{};
     std::vector<Chart> charts;
     std::vector<ChartGPU> gpu;
     std::vector<JobGPU> jobs;
@@ -98,7 +108,9 @@ struct Plan {
             if(!valid||x1-x0<=1.e-4f||y1-y0<=1.e-4f)continue;
             c.bounds[0]=x0;c.bounds[1]=y0;c.bounds[2]=x1;c.bounds[3]=y1;
             c.members.reserve(g.b-g.a);
-            for(size_t i=g.a;i<g.b;++i){uint32_t oi=order[i].second;c.members.push_back(oi);map[cpu.objectToTriangle[oi]]=uint32_t(charts.size()+1);}
+            for(size_t i=g.a;i<g.b;++i){uint32_t oi=order[i].second;c.members.push_back(oi);const uint32_t slot=cpu.objectToTriangle[oi];map[slot]=uint16_t(charts.size()+1);
+                const uint32_t group=slot/lumatrace_adaptive::groupSize;
+                mappedGroups[group>>5u]|=1u<<(group&31u);}
             mapped+=uint32_t(c.members.size());charts.push_back(std::move(c));
         }
         return !charts.empty();
@@ -140,7 +152,9 @@ struct Plan {
             g.range[0]=uint32_t(jobs.size());
             float x0=1.e30f,y0=1.e30f,x1=-1.e30f,y1=-1.e30f,minHeight=1.e30f;
             for(uint32_t l=0;l<p.counts[3];++l){
-                const V pos=vec(p.lights[l]);const float r=std::max(.05f,p.lights[l][3]);
+                const V pos=vec(p.lights[l]);const float rawRadius=p.lights[l][3];
+                if(!std::isfinite(rawRadius))return false;
+                const float r=std::max(.05f,rawRadius);
                 if(!lumatrace2::safePosition(pos)||!std::isfinite(r)||r>1.e6f)return false;
                 for(float a:p.colors[l])if(!std::isfinite(a)||std::abs(a)>1.e6f)return false;
                 if(p.colors[l][3]<=0||(p.colors[l][0]==0&&p.colors[l][1]==0&&p.colors[l][2]==0))continue;

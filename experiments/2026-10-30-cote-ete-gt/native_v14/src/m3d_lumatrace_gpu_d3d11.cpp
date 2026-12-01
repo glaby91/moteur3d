@@ -38,7 +38,8 @@ void Compute::reset() noexcept {
 bool Compute::makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
                                    UINT stride,UINT bind,D3D11_USAGE usage,
                                    ComPtr<ID3D11Buffer>& output) {
-    if(!device||!count||!stride||count>std::numeric_limits<UINT>::max()/stride)return false;
+    if(!device||!count||!stride||stride%4u||stride>2048u||count>std::numeric_limits<UINT>::max()/stride||
+       (usage==D3D11_USAGE_IMMUTABLE&&!data))return false;
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth=UINT(count*stride);
     desc.Usage=usage;
@@ -53,6 +54,8 @@ bool Compute::makeStructuredBuffer(ID3D11Device* device,const void* data,size_t 
 bool Compute::makeSrv(ID3D11Device* device,ID3D11Buffer* buffer,UINT count,
                       ComPtr<ID3D11ShaderResourceView>& output) {
     if(!device||!buffer||!count)return false;
+    D3D11_BUFFER_DESC b{};buffer->GetDesc(&b);
+    if(!b.StructureByteStride||uint64_t(count)*b.StructureByteStride>b.ByteWidth)return false;
     D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
     desc.Format=DXGI_FORMAT_UNKNOWN;
     desc.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
@@ -79,7 +82,8 @@ bool Compute::updateLightIndex(ID3D11DeviceContext* context,const std::vector<lu
 bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
                       const LumaTraceCpuScene& cpuScene,const Scene& scene,bool adaptive,std::wstring& error) {
     const uint32_t triangleCount=cpuScene.triangleCount;
-    if(!device||!triangleCount||bvh.nodes.empty()||
+    if(!device||!triangleCount||triangleCount>lumatrace2::maxTriangles||bvh.nodes.empty()||
+       bvh.nodes.size()>std::numeric_limits<UINT>::max()||cpuScene.primitiveOrder.size()>std::numeric_limits<UINT>::max()||
        bvh.primitiveCount!=cpuScene.primitiveOrder.size()||
        scene.root<0||size_t(scene.root)>=scene.node.size()){
         error=L"LumaTrace BVH4 : géométrie ou table de primitives incompatible.";
@@ -92,6 +96,14 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         return true;
     }
 
+    // The common LT1/LT2 shaders use a fixed traversal stack. Validate once
+    // per scene revision before creating buffers, not on every frame.
+    try {
+        if(!lumatrace2::checkTraversalCapacity(bvh,cpuScene)){
+            error=L"LumaTrace: BVH4 traversal capacity exceeded or invalid tree.";return false;
+        }
+    }catch(const std::bad_alloc&){error=L"LumaTrace: BVH validation allocation failed.";return false;}
+     catch(const std::length_error&){error=L"LumaTrace: BVH validation size invalid.";return false;}
     reset();
     if(!makeStructuredBuffer(device,bvh.nodes.data(),bvh.nodes.size(),
             sizeof(LumaTraceBvh4Node),D3D11_BIND_SHADER_RESOURCE,

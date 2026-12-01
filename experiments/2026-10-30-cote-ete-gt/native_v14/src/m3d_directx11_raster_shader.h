@@ -144,10 +144,10 @@ StructuredBuffer<SurfaceChart> surfaceCharts : register(t37);
 Texture2DArray<float4> surfaceAtlas : register(t38);
 float3 surfaceDiffuse(uint id,float3 world){
  if(id>=lt2Bounds.x)return 0;
- uint chart=surfaceMap[id];
+ uint chart=(surfaceMap[id>>1u]>>((id&1u)*16u))&65535u;
  if(chart==0||chart>lt2IndexBounds.y)return lumaTriangleRadiance[id].rgb;
  SurfaceChart c=surfaceCharts[chart-1];float k=c.originK.w;
- if(k<2)return 0;
+ if(k<2||k>33||!isfinite(k))return 0;
  float3 d=world-c.originK.xyz;
  float2 uv=float2(dot(d,c.u.xyz),dot(d,c.v.xyz));
  if(any(uv<c.crop.xy)||any(uv>c.crop.zw))return 0;
@@ -172,7 +172,7 @@ VSOut VSMain(VSIn i) {
     if(i.primitiveId!=0xffffffffu && (i.primitiveId&0x80000000u)!=0u){o.opticalId=(i.primitiveId&0x7fffffffu)+1u;o.primitiveId=0xffffffffu;}
     // The pixel shader already skips local radiance for the sentinel.
     // Preserve all other LumaTrace lighting controls and all draw calls.
-    [branch] if(padding.x>.5 && lt2IndexBounds.y==0u && o.primitiveId!=0xffffffffu){
+    [branch] if(padding.x>.5 && o.primitiveId<lt2Bounds.x){
         uint group=o.primitiveId>>8;uint word=group>>5;
         if((adaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u)o.primitiveId=0xffffffffu;
     }
@@ -537,7 +537,9 @@ float4 PSMain(VSOut i):SV_TARGET {
     // daylight. Keep the legacy branch for LumaTrace and R001 A/B.
     // Derivatives before R001's potentially divergent solar-energy branch.
     float3 receiverN = cross(dpdx,dpdy);
-    [branch] if (!(reflectionControls.w > .5 && materialDiffuse[i.mat].w == 0.0)) {
+    // Every shadowFactor contribution is multiplied by material daylight.
+    // Do not fetch nine shadow texels at exactly zero solar energy in LT.
+    [branch] if (!((reflectionControls.w > .5 || peripheralControls.w > .5) && materialDiffuse[i.mat].w == 0.0)) {
     float3 shadowOffset = i.world - shadowBase;
     float shadowScale = shadowSize / (2.0 * shadowSpan);
     float shadowCenter = shadowSize * 0.5 - 0.5;
@@ -594,7 +596,7 @@ inline constexpr char kShaderPart2[] = R"(
     float environmentEnergy=ambientEnergy;
     float3 color = diffuseBase*(ambientEnergy+sunEnergy)
                  + base*materialGlow[i.mat].rgb*materialGlow[i.mat].a;
-    [branch] if(peripheralControls.w>.5 && i.primitiveId!=0xffffffffu){
+    [branch] if(peripheralControls.w>.5 && i.primitiveId<lt2Bounds.x){
         [branch] if(lt2IndexBounds.y>0u)color+=diffuseBase*surfaceDiffuse(i.primitiveId,i.world);
         else color+=diffuseBase*lt2Diffuse(i.primitiveId,i.world,lumaTriangleRadiance[i.primitiveId].rgb);
     }

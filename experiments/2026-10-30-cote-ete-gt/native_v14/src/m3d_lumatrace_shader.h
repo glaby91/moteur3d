@@ -25,6 +25,7 @@ cbuffer Params : register(b0) {
 };
 
 Buffer<uint> VertexIndices : register(t7);
+float3 loadPosition(uint sourceIndex){uint id=GeometryLayout.x!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(id*36u));}
 Vertex loadVertex(uint sourceIndex){uint id=GeometryLayout.x!=0u?VertexIndices[sourceIndex]:sourceIndex;uint byteOffset=id*36u;Vertex v;v.p=float3(asfloat(V.Load(byteOffset)),asfloat(V.Load(byteOffset+4u)),asfloat(V.Load(byteOffset+8u)));v.normalPacked=V.Load(byteOffset+12u);v.uv=float2(asfloat(V.Load(byteOffset+16u)),asfloat(V.Load(byteOffset+20u)));v.material=V.Load(byteOffset+24u);v.primitiveId=V.Load(byteOffset+28u);return v;}
 StructuredBuffer<uint> Order : register(t1);
 StructuredBuffer<Node> Bvh : register(t2);
@@ -44,8 +45,8 @@ bool bounds(Node n,float3 o,float3 invD,float maxT,out float nearT){
  float3 a=(n.lo-o)*invD,b=(n.hi-o)*invD,lo=min(a,b),hi=max(a,b);
  nearT=max(max(lo.x,lo.y),max(lo.z,0));return min(min(hi.x,hi.y),min(hi.z,maxT))>=nearT;}
 bool triangleHit(uint id,float3 o,float3 d,float maxT,out float hitT,out float hitU,out float hitV){
- Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 e1=b.p-a.p,e2=c.p-a.p,p=cross(d,e2);
- float det=dot(e1,p);if(abs(det)<1.e-8){hitT=0;hitU=0;hitV=0;return false;}float inv=rcp(det);float3 t=o-a.p;
+ float3 a=loadPosition(id*3u),b=loadPosition(id*3u+1u),c=loadPosition(id*3u+2u);float3 e1=b-a,e2=c-a,p=cross(d,e2);
+ float det=dot(e1,p);if(abs(det)<1.e-8){hitT=0;hitU=0;hitV=0;return false;}float inv=rcp(det);float3 t=o-a;
  hitU=dot(t,p)*inv;if(hitU<0||hitU>1){hitT=0;hitV=0;return false;}float3 q=cross(t,e1);hitV=dot(d,q)*inv;
  if(hitV<0||hitU+hitV>1){hitT=0;return false;}hitT=dot(e2,q)*inv;return hitT>.015&&hitT<maxT;}
 bool traceClosest(float3 o,float3 d,float maxT,uint source,out uint hitId,out float hitT,out float hitU,out float hitV){
@@ -114,6 +115,7 @@ float3 directAtHit(uint id,float3 p,float3 n){
 struct SurfaceChart {float4 originK,u,v,normal,crop;uint4 range;};
 struct SurfaceJob {float4 crop;uint4 info;};
 StructuredBuffer<uint> SurfaceMap : register(t10);
+uint surfaceChartId(uint id){return (SurfaceMap[id>>1u]>>((id&1u)*16u))&65535u;}
 StructuredBuffer<SurfaceChart> SurfaceCharts : register(t11);
 StructuredBuffer<SurfaceJob> SurfaceJobs : register(t12);
 StructuredBuffer<float> SurfaceVisibility : register(t13);
@@ -132,7 +134,8 @@ float3 surfaceEnergy(float3 p,float3 n,uint l){
  if(tid.y>=SurfaceControls.y)return;
  SurfaceJob j=SurfaceJobs[tid.y];uint n=j.info.z;
  if(n==0||n>33||tid.x>=n*n||j.info.y>=SurfaceControls.x||j.info.x>=Counts.w)return;
- uint slot=j.info.w+tid.x;if(slot>=SurfaceControls.z)return;
+ uint offset=j.info.w;if(offset>=SurfaceControls.z||tid.x>=SurfaceControls.z-offset)return;
+ uint slot=offset+tid.x;
  SurfaceChart c=SurfaceCharts[j.info.y];float2 uv;
  if(n==1)uv=clamp(surfaceUV(c,Lights[j.info.x].xyz),j.crop.xy,j.crop.zw);
  else uv=lerp(j.crop.xy,j.crop.zw,(float2(tid.x%n,tid.x/n)+.5)/float(n));
@@ -144,7 +147,8 @@ float3 surfaceEnergy(float3 p,float3 n,uint l){
 }
 float surfaceVis(SurfaceJob j,float2 uv){
  uint n=j.info.z;if(n==0)return 1;
- if(n>33||j.info.w+n*n>SurfaceControls.z)return 0;
+ if(n>33||j.info.w>SurfaceControls.z)return 0;
+ if(n*n>SurfaceControls.z-j.info.w)return 0;
  if(n==1)return SurfaceVisibility[j.info.w];
  float2 f=clamp((uv-j.crop.xy)/max(j.crop.zw-j.crop.xy,1.e-8)*float(n)-.5,0.0,float(n-1));
  uint2 a=(uint2)floor(f),b=min(a+1,n-1);float2 w=frac(f);uint i=j.info.w;
@@ -156,7 +160,7 @@ float surfaceVis(SurfaceJob j,float2 uv){
  if(tid.y>=SurfaceControls.x||tid.x>=1089u)return;
  SurfaceChart c=SurfaceCharts[tid.y];uint2 xy=uint2(tid.x%33u,tid.x/33u);uint k=(uint)c.originK.w;
  float3 sum=0;
- if(k>=2&&k<=33&&all(xy<k)&&c.range.x+c.range.y<=SurfaceControls.y){
+ if(k>=2&&k<=33&&all(xy<k)&&c.range.x<=SurfaceControls.y&&c.range.y<=SurfaceControls.y-c.range.x){
   float2 uv=lerp(c.crop.xy,c.crop.zw,float2(xy)/float(k-1));
   float3 p=surfacePoint(c,uv);
   [loop]for(uint q=0;q<c.range.y;++q){
@@ -167,11 +171,12 @@ float surfaceVis(SurfaceJob j,float2 uv){
  SurfaceAtlasOut[uint3(xy,tid.y)]=float4(all(isfinite(sum))?max(sum,0):0,1);
 }
 float3 surfaceAtHit(uint id,float3 p){
+ if(id>=Counts.x)return 0;
  [branch]if(SurfaceControls.x>0&&id<Counts.x){
-  uint m=SurfaceMap[id];
+  uint m=surfaceChartId(id);
   if(m>0&&m<=SurfaceControls.x){
    SurfaceChart c=SurfaceCharts[m-1];float k=c.originK.w;
-   if(k<2)return 0;
+   if(k<2||k>33||!isfinite(k))return 0;
    float2 uv=surfaceUV(c,p);
    if(any(uv<c.crop.xy)||any(uv>c.crop.zw))return 0;
    uv=saturate((uv-c.crop.xy)/max(c.crop.zw-c.crop.xy,1.e-8));
@@ -181,7 +186,7 @@ float3 surfaceAtHit(uint id,float3 p){
  return DirectRadiance[id].rgb;
 }
 [numthreads(64,1,1)] void CSShadeTriangles(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
- [branch]if(SurfaceControls.x>0&&SurfaceMap[id]>0){Radiance[id]=float4(0,0,0,1);return;}
+ [branch]if(SurfaceControls.x>0){uint m=surfaceChartId(id);if(m>0&&m<=SurfaceControls.x){Radiance[id]=float4(0,0,0,1);return;}}
  if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=float4(0,0,0,1);return;}}
  Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;

@@ -7,6 +7,7 @@ void Compute::resetSurface() noexcept {
     surfaceMapSrv_.Reset();surfaceChartsSrv_.Reset();surfaceJobsSrv_.Reset();surfaceVisibilitySrv_.Reset();surfaceAtlasSrv_.Reset();
     surfaceVisibilityUav_.Reset();surfaceAtlasUav_.Reset();surfaceVisShader_.Reset();surfaceAtlasShader_.Reset();
     surfaceConfigured_=surfaceCacheValid_=surfaceUpdated_=false;
+    radianceCacheValid_=probeCacheValid_=false;
 }
 bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,
                                const LumaTraceBvh4& bvh,bool enabled,std::wstring& error){
@@ -27,12 +28,17 @@ bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const Lum
     }catch(const std::bad_alloc&){return fallback(L"LT2 V15: CPU allocation failed");}
      catch(const std::length_error&){return fallback(L"LT2 V15: CPU resource limit");}
     if(!device)return fallback(L"LT2 V15: no device");
-    const UINT charts=UINT(surfacePlan_.charts.size()),triangles=UINT(surfacePlan_.map.size());
-    if(!makeStructuredBuffer(device,surfacePlan_.map.data(),triangles,4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_IMMUTABLE,surfaceMap_)||
+    const UINT charts=UINT(surfacePlan_.charts.size());
+    std::vector<uint32_t> packed;
+    try { packed=lumatrace15::packChartMap(surfacePlan_.map); }
+    catch(const std::bad_alloc&){return fallback(L"LT2 V15: packed map allocation failed");}
+    catch(const std::length_error&){return fallback(L"LT2 V15: packed map limit");}
+    const UINT words=UINT(packed.size());
+    if(!makeStructuredBuffer(device,packed.data(),words,4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_IMMUTABLE,surfaceMap_)||
        !makeStructuredBuffer(device,nullptr,charts,sizeof(lumatrace15::ChartGPU),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,surfaceCharts_)||
        !makeStructuredBuffer(device,nullptr,lumatrace15::maxJobs,sizeof(lumatrace15::JobGPU),D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,surfaceJobs_)||
        !makeStructuredBuffer(device,nullptr,lumatrace15::maxVisibility,4,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,D3D11_USAGE_DEFAULT,surfaceVisibility_)||
-       !makeSrv(device,surfaceMap_.Get(),triangles,surfaceMapSrv_)||
+       !makeSrv(device,surfaceMap_.Get(),words,surfaceMapSrv_)||
        !makeSrv(device,surfaceCharts_.Get(),charts,surfaceChartsSrv_)||
        !makeSrv(device,surfaceJobs_.Get(),lumatrace15::maxJobs,surfaceJobsSrv_)||
        !makeSrv(device,surfaceVisibility_.Get(),lumatrace15::maxVisibility,surfaceVisibilitySrv_))
@@ -113,7 +119,10 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
             ID3D11UnorderedAccessView* vis=surfaceVisibilityUav_.Get();
             context->CSSetUnorderedAccessViews(4,1,&vis,nullptr);
             context->CSSetShader(surfaceVisShader_.Get(),nullptr,0);
-            context->Dispatch((lumatrace15::side*lumatrace15::side+63)/64,UINT(surfacePlan_.jobs.size()),1);
+            uint32_t maxSide=0;
+            for(const auto& job:surfacePlan_.jobs)maxSide=std::max(maxSide,job.info[2]);
+            // Every job is still visited; only globally unused X groups disappear.
+            context->Dispatch((maxSide*maxSide+63u)/64u,UINT(surfacePlan_.jobs.size()),1);
             context->CSSetUnorderedAccessViews(4,1,&nullUav,nullptr);
         }
         ID3D11ShaderResourceView* visSrv=surfaceVisibilitySrv_.Get();context->CSSetShaderResources(13,1,&visSrv);

@@ -31,5 +31,14 @@ int main(){
  h.p.lights[0][0]=std::numeric_limits<float>::quiet_NaN();if(c.schedule(h.s,h.cpu,h.bvh,h.p,.2f))return 6;
  Fixture separate;separate.s.escargotReceiverIds={1,2};Plan d;if(d.build(separate.s,separate.cpu,mem))return 7;
  Fixture optout;optout.s.lumaTraceSamples={1,255};if(d.build(optout.s,optout.cpu,mem)||d.build(f.s,f.cpu,1024))return 8;
+ // Native lossless pack, including odd tail and upper valid chart IDs.
+ const std::vector<uint16_t> chartIds{0,1,1024,17,1023};
+ const auto packed=packChartMap(chartIds);
+ if(packed.size()!=3||packed.back()!=1023u||!packChartMap({}).empty())return 9;
+ for(size_t i=0;i<chartIds.size();++i)
+   if(((packed[i>>1u]>>((i&1u)*16u))&65535u)!=chartIds[i])return 10;
+ if((a.mappedGroups[0]&1u)==0u)return 11;
+ Fixture badRadius;badRadius.p.lights[0][3]=std::numeric_limits<float>::quiet_NaN();
+ Plan e;if(!e.build(badRadius.s,badRadius.cpu,mem)||e.schedule(badRadius.s,badRadius.cpu,badRadius.bvh,badRadius.p,.2f))return 12;
  std::cout<<"LT15 topology, diagonal parity, no-blocker proof, visibility cap, zero lights, invalid input and separation checks passed\n";return 0;
 }

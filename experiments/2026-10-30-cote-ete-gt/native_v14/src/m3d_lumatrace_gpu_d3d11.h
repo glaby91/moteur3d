@@ -77,6 +77,9 @@ public:
     ID3D11ShaderResourceView* extendedSampleStateSrv() const noexcept{return extendedSampleStateSrv_.Get();}
     bool configureSurface(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,const LumaTraceBvh4& bvh,bool enabled,std::wstring& error);
     bool surfaceReady() const noexcept {return bool(surfaceMapSrv_)&&bool(surfaceAtlasSrv_);}
+    void protectSurfaceGroups(uint32_t (&mask)[lumatrace_adaptive::maskWords]) const noexcept {
+        if(surfaceReady())for(size_t i=0;i<lumatrace_adaptive::maskWords;++i)mask[i]&=~surfacePlan_.mappedGroups[i];
+    }
     uint32_t surfaceChartCount() const noexcept {return surfaceReady()?uint32_t(surfacePlan_.charts.size()):0u;}
     uint32_t surfaceMapped() const noexcept {return surfaceReady()?surfacePlan_.mapped:0u;}
     uint32_t surfaceVisibilityCells() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.visibility:0u;}

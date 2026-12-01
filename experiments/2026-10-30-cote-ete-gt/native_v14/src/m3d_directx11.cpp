@@ -674,7 +674,8 @@ public:
         if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error,&lt2010View))return false;
         const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
         const bool surfaceReady=lumaBvh&&lumaTraceCompute_.surfaceReady();
-        if(surfaceReady){cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();cb.lt2IndexBounds[1]=lumaTraceCompute_.surfaceChartCount();}
+        if(lumaBvh)cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
+        if(surfaceReady)cb.lt2IndexBounds[1]=lumaTraceCompute_.surfaceChartCount();
         cb.padding[1]=lt2Ready?1.f:0.f;cb.padding[2]=lt2Ready&&indicesSrv_?1.f:0.f;
         if(lt2Ready){
             cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
@@ -687,6 +688,7 @@ public:
         if(adaptiveEnabled){
             cb.padding[0]=1.f;
             std::memcpy(cb.adaptiveZero,lumaTraceCompute_.zeroMask().data(),sizeof(cb.adaptiveZero));
+            if(surfaceReady)lumaTraceCompute_.protectSurfaceGroups(cb.adaptiveZero);
         }
         UINT submittedVertices=0,submittedBoxInstances=0;
         uint64_t drawCalls=0,submittedEllipseTriangles=0,submittedEllipseInstances=0;
