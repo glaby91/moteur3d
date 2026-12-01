@@ -113,14 +113,52 @@ inline void stampThinTriangles(ShadowMap& m,const Scene& s,V light){
         const V q=p-m.base;
         return P{dot(q,m.right)*scale+center,dot(q,m.up)*scale+center,double(m.dist)-dot(q,light)};
     };
-    for(const Obj& o:s.obj){
-        if(o.kind!=Kind::Triangle||size_t(o.mat)>=s.mat.size()||s.mat[o.mat].transmissionPercent)continue;
+    const auto stampObject=[&](const Obj& o){
+        if(o.kind!=Kind::Triangle||size_t(o.mat)>=s.mat.size()||s.mat[o.mat].transmissionPercent)return;
         const V b=o.len2>0?o.a+o.center:o.b,c=o.len2>0?o.a+o.core:o.c;
         const P a0=project(o.a),b0=project(b),c0=project(c);
         if(!std::isfinite(a0.x)||!std::isfinite(a0.y)||!std::isfinite(a0.z)||
            !std::isfinite(b0.x)||!std::isfinite(b0.y)||!std::isfinite(b0.z)||
-           !std::isfinite(c0.x)||!std::isfinite(c0.y)||!std::isfinite(c0.z))continue;
+           !std::isfinite(c0.x)||!std::isfinite(c0.y)||!std::isfinite(c0.z))return;
         stamp(m,a0,b0,c0);
+    };
+    // A conservative world-space projection test at BVH node granularity.
+    // The full ray trace remains unchanged; only the additional thin overlay
+    // skips nodes that cannot intersect any cell of this map.
+    const V absRight{std::abs(m.right.x),std::abs(m.right.y),std::abs(m.right.z)};
+    const V absUp{std::abs(m.up.x),std::abs(m.up.y),std::abs(m.up.z)};
+    const float guard=m.span+2.f*m.span/float(m.size);
+    const auto outside=[&](const Node& n){
+        const V c=n.mn*.5f+n.mx*.5f-m.base,e=n.mx*.5f-n.mn*.5f;
+        const float x=std::abs(dot(c,m.right)),y=std::abs(dot(c,m.up));
+        const float rx=dot(e,absRight),ry=dot(e,absUp);
+        return (std::isfinite(x)&&std::isfinite(rx)&&rx>=0.f&&x>guard+rx)||
+               (std::isfinite(y)&&std::isfinite(ry)&&ry>=0.f&&y>guard+ry);
+    };
+    if(s.root>=0&&size_t(s.root)<s.node.size()&&s.order.size()==s.obj.size()){
+        std::vector<int32_t> todo;todo.reserve(64);todo.push_back(s.root);
+        size_t visits=0;bool valid=true;
+        while(!todo.empty()){
+            const int32_t id=todo.back();todo.pop_back();
+            if(id<0||size_t(id)>=s.node.size()||++visits>s.node.size()){valid=false;break;}
+            const Node& n=s.node[size_t(id)];
+            if(outside(n))continue;
+            if(n.count>0){
+                if(n.start<0||size_t(n.start)>s.order.size()||
+                   size_t(n.count)>s.order.size()-size_t(n.start)){valid=false;break;}
+                for(int32_t i=0;i<n.count;++i){
+                    const uint32_t oi=s.order[size_t(n.start)+size_t(i)];
+                    if(size_t(oi)>=s.obj.size()){valid=false;break;}
+                    stampObject(s.obj[oi]);
+                }
+                if(!valid)break;
+            }else{
+                todo.push_back(n.right);todo.push_back(n.left);
+            }
+        }
+        if(valid)return;
     }
+    // Legacy/no-BVH fallback; min-depth stamping is idempotent.
+    for(const Obj& o:s.obj)stampObject(o);
 }
 }
