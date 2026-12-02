@@ -13,6 +13,110 @@
 #include "m3d_zreflect_runtime.h"
 #include "../../../../v17/weather/clouds.h"
 
+// Backend-independent state, compiled on every supported platform.
+namespace m3d {
+namespace {
+// Single atomic configuration word: host and GUI may update quality while
+// the dedicated GPU worker is rendering. Each frame gets one full snapshot.
+// Bits: 0..7 MSAA, 8..15 anisotropy, 16..31 LOD quality percent,
+// 32 culling, 33 LOD.
+constexpr uint64_t defaultQualityBits=4ull|(16ull<<8)|(100ull<<16)|(1ull<<32)|(1ull<<33);
+std::atomic<uint64_t> gpuQualityBits{defaultQualityBits};
+// -1 = legacy environment-driven benchmark; GUI sets 0 at idle, 1 only on motion.
+// A single atomic snapshot per submitted frame avoids UI/worker environment races.
+std::atomic<int> peripheralOverride{-1};
+// -1 preserves command-line/environment benchmark mode; GUI uses atomic override.
+std::atomic<int> lumaTrace2Override{-1};
+// Opt-in: keep all reference benchmarks and pre-existing renders pixel-exact.
+std::atomic<bool> hybridLighting{false};
+// Separate, independently reversible display-referred highlight compression.
+std::atomic<bool> filmicTonemap{false};
+// Corrected linear-energy material lighting (core OFF for parity, GUI ON).
+std::atomic<bool> colorEnergyBalance{false};
+std::atomic<float> colorExposure{1.f};
+std::atomic<float> cloudTimeScale{1.f};
+std::atomic<bool> rasterCloudsEnabled{true};
+// The GUI sets this to scene.json.m3dgi. Updated only on user action or
+// scene loading; render worker snapshots it when creating its probe texture.
+std::mutex giPathMutex;
+std::filesystem::path giFilePath;
+std::atomic<uint64_t> giFileRevision{1};
+std::atomic<bool> giTableLoaded{false};
+uint64_t packQuality(const RasterQualitySettings& q){
+    return uint64_t(q.msaaSamples)|(uint64_t(q.anisotropy)<<8)
+        |(uint64_t(q.lodQualityPercent)<<16)
+        |(uint64_t(q.frustumCulling?1u:0u)<<32)
+        |(uint64_t(q.dynamicLod?1u:0u)<<33);
+}
+RasterQualitySettings unpackQuality(uint64_t bits){
+    RasterQualitySettings q;
+    q.msaaSamples=uint32_t(bits&255u);
+    q.anisotropy=uint32_t((bits>>8)&255u);
+    q.lodQualityPercent=uint32_t((bits>>16)&65535u);
+    q.frustumCulling=((bits>>32)&1u)!=0;
+    q.dynamicLod=((bits>>33)&1u)!=0;
+    return q;
+}
+
+}
+RasterQualitySettings rasterQualityProfile(RasterQualityProfile preset){
+    RasterQualitySettings q;
+    switch(preset){
+    case RasterQualityProfile::Performance:
+        q.msaaSamples=1;q.anisotropy=2;q.lodQualityPercent=60;break;
+    case RasterQualityProfile::Balanced:
+        q.msaaSamples=2;q.anisotropy=8;q.lodQualityPercent=85;break;
+    case RasterQualityProfile::High:
+        q.msaaSamples=4;q.anisotropy=16;q.lodQualityPercent=100;break;
+    case RasterQualityProfile::Ultra:
+        q.msaaSamples=8;q.anisotropy=16;q.lodQualityPercent=200;
+        q.dynamicLod=false;break;
+    }
+    return q;
+}
+RasterQualitySettings rasterQualitySettings(){
+    return unpackQuality(gpuQualityBits.load(std::memory_order_acquire));
+}
+bool rasterHybridLightingEnabled(){return hybridLighting.load(std::memory_order_acquire);}
+void setRasterHybridLightingEnabled(bool enabled){hybridLighting.store(enabled,std::memory_order_release);}
+bool rasterFilmicTonemapEnabled(){return filmicTonemap.load(std::memory_order_acquire);}
+void setRasterFilmicTonemapEnabled(bool enabled){filmicTonemap.store(enabled,std::memory_order_release);}
+bool rasterColorEnergyBalanceEnabled(){return colorEnergyBalance.load(std::memory_order_acquire);}
+void setRasterColorEnergyBalanceEnabled(bool enabled){colorEnergyBalance.store(enabled,std::memory_order_release);}
+float rasterColorExposure(){return colorExposure.load(std::memory_order_acquire);}
+void setRasterColorExposure(float x){colorExposure.store(clampf(x,.65f,1.45f),std::memory_order_release);}
+void setRasterGiCachePath(const std::filesystem::path& file){
+    {std::lock_guard<std::mutex> lock(giPathMutex);giFilePath=file;}
+    giFileRevision.fetch_add(1,std::memory_order_acq_rel);
+    giTableLoaded.store(false,std::memory_order_release);
+}
+bool rasterGiCacheLoaded(){return giTableLoaded.load(std::memory_order_acquire);}
+std::filesystem::path rasterGiCachePath(){
+    std::lock_guard<std::mutex> lock(giPathMutex);
+    return giFilePath;
+}
+void setRasterPeripheralMultiresOverride(int mode){
+    peripheralOverride.store(std::clamp(mode,-1,1),std::memory_order_release);
+}
+void setLumaTrace2Enabled(bool enabled){lumaTrace2Override.store(enabled?1:0,std::memory_order_relaxed);}
+void setRasterCloudTimeScale(float x){
+    cloudTimeScale.store(std::clamp(x,0.f,480.f),std::memory_order_release);
+}
+void setRasterCloudsEnabled(bool enabled){rasterCloudsEnabled.store(enabled,std::memory_order_release);}
+bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error){
+    const auto validSample=q.msaaSamples==1||q.msaaSamples==2||q.msaaSamples==4||q.msaaSamples==8;
+    const auto validAniso=q.anisotropy==1||q.anisotropy==2||
+        q.anisotropy==4||q.anisotropy==8||q.anisotropy==16;
+    if(!validSample||!validAniso||q.lodQualityPercent<50||q.lodQualityPercent>200){
+        error=L"Réglages raster invalides : MSAA 1/2/4/8, anisotropie 1/2/4/8/16, LOD 50..200%.";
+        return false;
+    }
+    gpuQualityBits.store(packQuality(q),std::memory_order_release);
+    return true;
+}
+
+} // namespace m3d
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -54,32 +158,6 @@ using d3d11::uvScaleForMaterial;
 using d3d11::visibleChunk;
 struct EscargotInput {const std::vector<float>* color;const std::vector<float>* meta;int w,h;const std::vector<float>* packet=nullptr;bool resident=false;const EscargotPacketBuild* build=nullptr;EscargotBuildTiming* buildTiming=nullptr;};
 thread_local const EscargotInput* escargotInput=nullptr;
-// Single atomic configuration word: host and GUI may update quality while
-// the dedicated GPU worker is rendering. Each frame gets one full snapshot.
-// Bits: 0..7 MSAA, 8..15 anisotropy, 16..31 LOD quality percent,
-// 32 culling, 33 LOD.
-constexpr uint64_t defaultQualityBits=4ull|(16ull<<8)|(100ull<<16)|(1ull<<32)|(1ull<<33);
-std::atomic<uint64_t> gpuQualityBits{defaultQualityBits};
-// -1 = legacy environment-driven benchmark; GUI sets 0 at idle, 1 only on motion.
-// A single atomic snapshot per submitted frame avoids UI/worker environment races.
-std::atomic<int> peripheralOverride{-1};
-// -1 preserves command-line/environment benchmark mode; GUI uses atomic override.
-std::atomic<int> lumaTrace2Override{-1};
-// Opt-in: keep all reference benchmarks and pre-existing renders pixel-exact.
-std::atomic<bool> hybridLighting{false};
-// Separate, independently reversible display-referred highlight compression.
-std::atomic<bool> filmicTonemap{false};
-// Corrected linear-energy material lighting (core OFF for parity, GUI ON).
-std::atomic<bool> colorEnergyBalance{false};
-std::atomic<float> colorExposure{1.f};
-std::atomic<float> cloudTimeScale{1.f};
-std::atomic<bool> rasterCloudsEnabled{true};
-// The GUI sets this to scene.json.m3dgi. Updated only on user action or
-// scene loading; render worker snapshots it when creating its probe texture.
-std::mutex giPathMutex;
-std::filesystem::path giFilePath;
-std::atomic<uint64_t> giFileRevision{1};
-std::atomic<bool> giTableLoaded{false};
 struct HourlyIrradiance { V sky,bounce,sun; };
 // Bake 25 half-hour samples once. This is a temporal irradiance LUT, not
 // a substitute for fully ray-traced light transport. Spatial influence comes
@@ -112,21 +190,6 @@ HourlyIrradiance irradianceAt(float hour){
             samples[i].sun*(1.f-a)+samples[j].sun*a};
 }
 
-uint64_t packQuality(const RasterQualitySettings& q){
-    return uint64_t(q.msaaSamples)|(uint64_t(q.anisotropy)<<8)
-        |(uint64_t(q.lodQualityPercent)<<16)
-        |(uint64_t(q.frustumCulling?1u:0u)<<32)
-        |(uint64_t(q.dynamicLod?1u:0u)<<33);
-}
-RasterQualitySettings unpackQuality(uint64_t bits){
-    RasterQualitySettings q;
-    q.msaaSamples=uint32_t(bits&255u);
-    q.anisotropy=uint32_t((bits>>8)&255u);
-    q.lodQualityPercent=uint32_t((bits>>16)&65535u);
-    q.frustumCulling=((bits>>32)&1u)!=0;
-    q.dynamicLod=((bits>>33)&1u)!=0;
-    return q;
-}
 struct GpuVertexLuma {
     float p[3];
     uint32_t normalPacked;
@@ -2743,61 +2806,6 @@ private:
     const Obj* sceneKey_=nullptr;size_t objectCount_=0;uint64_t sceneIdentity_=0,sceneRevision_=0;UINT vertexCount_=0;UINT sampleCount_=1,sampleQuality_=0;int width_=0,height_=0;
 };
 }
-RasterQualitySettings rasterQualityProfile(RasterQualityProfile preset){
-    RasterQualitySettings q;
-    switch(preset){
-    case RasterQualityProfile::Performance:
-        q.msaaSamples=1;q.anisotropy=2;q.lodQualityPercent=60;break;
-    case RasterQualityProfile::Balanced:
-        q.msaaSamples=2;q.anisotropy=8;q.lodQualityPercent=85;break;
-    case RasterQualityProfile::High:
-        q.msaaSamples=4;q.anisotropy=16;q.lodQualityPercent=100;break;
-    case RasterQualityProfile::Ultra:
-        q.msaaSamples=8;q.anisotropy=16;q.lodQualityPercent=200;
-        q.dynamicLod=false;break;
-    }
-    return q;
-}
-RasterQualitySettings rasterQualitySettings(){
-    return unpackQuality(gpuQualityBits.load(std::memory_order_acquire));
-}
-bool rasterHybridLightingEnabled(){return hybridLighting.load(std::memory_order_acquire);}
-void setRasterHybridLightingEnabled(bool enabled){hybridLighting.store(enabled,std::memory_order_release);}
-bool rasterFilmicTonemapEnabled(){return filmicTonemap.load(std::memory_order_acquire);}
-void setRasterFilmicTonemapEnabled(bool enabled){filmicTonemap.store(enabled,std::memory_order_release);}
-bool rasterColorEnergyBalanceEnabled(){return colorEnergyBalance.load(std::memory_order_acquire);}
-void setRasterColorEnergyBalanceEnabled(bool enabled){colorEnergyBalance.store(enabled,std::memory_order_release);}
-float rasterColorExposure(){return colorExposure.load(std::memory_order_acquire);}
-void setRasterColorExposure(float x){colorExposure.store(clampf(x,.65f,1.45f),std::memory_order_release);}
-void setRasterGiCachePath(const std::filesystem::path& file){
-    {std::lock_guard<std::mutex> lock(giPathMutex);giFilePath=file;}
-    giFileRevision.fetch_add(1,std::memory_order_acq_rel);
-    giTableLoaded.store(false,std::memory_order_release);
-}
-bool rasterGiCacheLoaded(){return giTableLoaded.load(std::memory_order_acquire);}
-std::filesystem::path rasterGiCachePath(){
-    std::lock_guard<std::mutex> lock(giPathMutex);
-    return giFilePath;
-}
-void setRasterPeripheralMultiresOverride(int mode){
-    peripheralOverride.store(std::clamp(mode,-1,1),std::memory_order_release);
-}
-void setLumaTrace2Enabled(bool enabled){lumaTrace2Override.store(enabled?1:0,std::memory_order_relaxed);}
-void setRasterCloudTimeScale(float x){
-    cloudTimeScale.store(std::clamp(x,0.f,480.f),std::memory_order_release);
-}
-void setRasterCloudsEnabled(bool enabled){rasterCloudsEnabled.store(enabled,std::memory_order_release);}
-bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error){
-    const auto validSample=q.msaaSamples==1||q.msaaSamples==2||q.msaaSamples==4||q.msaaSamples==8;
-    const auto validAniso=q.anisotropy==1||q.anisotropy==2||
-        q.anisotropy==4||q.anisotropy==8||q.anisotropy==16;
-    if(!validSample||!validAniso||q.lodQualityPercent<50||q.lodQualityPercent>200){
-        error=L"Réglages DX11 invalides : MSAA 1/2/4/8, anisotropie 1/2/4/8/16, LOD 50..200%.";
-        return false;
-    }
-    gpuQualityBits.store(packQuality(q),std::memory_order_release);
-    return true;
-}
 static DirectX11Preview& rasterThreadContext(){
     thread_local DirectX11Preview renderer;
     return renderer;
@@ -2875,31 +2883,6 @@ bool receiveDirectX11Preview(std::vector<uint32_t>& pixels,Stats& stats,std::wst
 }
 #else
 namespace m3d {
-RasterQualitySettings rasterQualityProfile(RasterQualityProfile p){
-    RasterQualitySettings q;
-    if(p==RasterQualityProfile::Performance){q.msaaSamples=1;q.anisotropy=2;q.lodQualityPercent=60;}
-    else if(p==RasterQualityProfile::Balanced){q.msaaSamples=2;q.anisotropy=8;q.lodQualityPercent=85;}
-    else if(p==RasterQualityProfile::High){q.lodQualityPercent=100;}
-    else if(p==RasterQualityProfile::Ultra){q.msaaSamples=8;q.lodQualityPercent=200;q.dynamicLod=false;}
-    return q;
-}
-RasterQualitySettings rasterQualitySettings(){return RasterQualitySettings{};}
-bool rasterHybridLightingEnabled(){return false;}
-void setRasterHybridLightingEnabled(bool){}
-bool rasterFilmicTonemapEnabled(){return false;}
-void setRasterFilmicTonemapEnabled(bool){}
-bool rasterColorEnergyBalanceEnabled(){return false;}
-void setRasterColorEnergyBalanceEnabled(bool){}
-float rasterColorExposure(){return 1.f;}
-void setRasterColorExposure(float){}
-void setRasterGiCachePath(const std::filesystem::path&){}
-bool rasterGiCacheLoaded(){return false;}
-std::filesystem::path rasterGiCachePath(){return {};}
-void setRasterPeripheralMultiresOverride(int){}
-void setLumaTrace2Enabled(bool){}
-void setRasterCloudTimeScale(float){}
-void setRasterCloudsEnabled(bool){}
-bool setRasterQualitySettings(const RasterQualitySettings&,std::wstring& error){error=L"DirectX 11 indisponible sur cet OS.";return false;}
 bool renderDirectX11Preview(const Scene&,const ShadowMap&,const Camera&,int,int,std::vector<uint32_t>&,Stats&,std::wstring& error) { error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false; }
 bool renderDirectX11Native(const Scene&,const ShadowMap&,const Camera&,int,int,void*,Stats&,std::wstring& error){error=L"Présentation DXGI disponible uniquement sous Windows.";return false;}
 bool renderLumaTracePreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"LumaTrace DX11 disponible uniquement sous Windows.";return false;}
