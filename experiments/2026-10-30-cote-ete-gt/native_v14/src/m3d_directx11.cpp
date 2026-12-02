@@ -1,4 +1,5 @@
 #include "m3d_engine.h"
+#include "m3d_zshadow005.h"
 #include <optional>
 #include "m3d_static_geometry_prepare.h"
 #include "m3d_surface_continuity.h"
@@ -256,6 +257,7 @@ struct FrameConstants {
     uint32_t lt2IndexBounds[4]; // index count, reserved
     float zShadowDirection[4],zShadowDualRight[4],zShadowDualUp[4];
     float zLightCone[256][4];
+    float zShadowGlobal[4];
 };
 static_assert(sizeof(FrameConstants)%16==0 && sizeof(FrameConstants)<=65536,"DX11 frame constant buffer limits");
 
@@ -541,7 +543,8 @@ public:
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
         cb.zShadowDualRight[0]=dr.x;cb.zShadowDualRight[1]=dr.y;cb.zShadowDualRight[2]=dr.z;
         cb.zShadowDualRight[3]=shadowEdgeSrv_?1.f:0.f;
-        cb.zShadowDualUp[0]=du.x;cb.zShadowDualUp[1]=du.y;cb.zShadowDualUp[2]=du.z;
+        cb.zShadowDualUp[0]=du.x;cb.zShadowDualUp[1]=du.y;cb.zShadowDualUp[2]=du.z;cb.zShadowDualUp[3]=shadowDepthScale_;
+        if(zshadow005::globalReady(shadows)){cb.zShadowGlobal[0]=shadows.globalCenterX;cb.zShadowGlobal[1]=shadows.globalCenterY;cb.zShadowGlobal[2]=shadows.globalPitch;cb.zShadowGlobal[3]=float(zshadow005::globalSide);}
         if(hybrid){
             const HourlyIrradiance ir=irradianceAt(solarHour);
             cb.indirectSky[0]=ir.sky.x;cb.indirectSky[1]=ir.sky.y;cb.indirectSky[2]=ir.sky.z;
@@ -1132,7 +1135,7 @@ public:
             if(sampleCount_>1)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             if(!atmospherePass_.draw(device_.Get(),context_.Get(),atmosphereDepthSrv_.Get(),shadowSrv_.Get(),
                 sampleCount_>1?atmosphereResolveRtv_.Get():rtv_.Get(),raster_.Get(),scene,cam,shadows,
-                sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,error))return false;
+                sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,shadowDepthScale_,error))return false;
             ++drawCalls;
         }
         nativeTiming.mark(3);frameProfile.mark(3);
@@ -1533,12 +1536,15 @@ private:
     bool ensureShadow(const ShadowMap& shadows,std::wstring& error) {
         const int width=shadowWidth(shadows);
         if(shadows.size<=0||width<=0||width>4096||shadows.size>4096||shadows.d.size()!=size_t(width)*shadows.size){error=L"Carte d’ombres invalide pour DirectX 11.";return false;}
-        if(!shadowTexture_||shadowSize_!=shadows.size||shadowWidth_!=width){
+        if(shadowR16Support_<0){UINT support=0;shadowR16Support_=SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_R16_UNORM,&support))&&(support&D3D11_FORMAT_SUPPORT_TEXTURE2D)&&(support&D3D11_FORMAT_SUPPORT_SHADER_LOAD)?1:0;}
+        const bool compact=shadowR16Support_==1&&zshadow005::prefer16(shadows);
+        const int packedHeight=zshadow005::packedHeight(shadows);
+        if(!shadowTexture_||shadowSize_!=shadows.size||shadowWidth_!=width||shadowPackedHeight_!=packedHeight||shadowCompact_!=compact){
             shadowTexture_.Reset();shadowSrv_.Reset();
             shadowUploadCache_.clear();shadowEdgeUploadCache_.clear();shadowImmutableSerial_=0;
-            D3D11_TEXTURE2D_DESC td{};td.Width=UINT(width);td.Height=UINT(shadows.size);td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32_FLOAT;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_TEXTURE2D_DESC td{};td.Width=UINT(width);td.Height=UINT(packedHeight);td.MipLevels=1;td.ArraySize=1;td.Format=compact?DXGI_FORMAT_R16_UNORM:DXGI_FORMAT_R32_FLOAT;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             if(FAILED(device_->CreateTexture2D(&td,nullptr,&shadowTexture_))||FAILED(device_->CreateShaderResourceView(shadowTexture_.Get(),nullptr,&shadowSrv_))){error=L"Création de la carte d’ombres DirectX 11 impossible.";return false;}
-            shadowSize_=shadows.size;shadowWidth_=width;
+            shadowSize_=shadows.size;shadowWidth_=width;shadowPackedHeight_=packedHeight;shadowCompact_=compact;
         }
         // Bitwise comparison, not an address or probabilistic hash: in-place
         // edits and allocator address reuse must never yield stale shadows.
@@ -1551,7 +1557,7 @@ private:
         const bool sameEdge=!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
             (shadowEdgeSrv_&&shadowEdgeUploadCache_.size()==shadows.edgeAtlas.size()&&
              std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0);
-        if(cacheEnabled&&shadows.immutableSerial==0&&shadowUploadCache_.size()==count&&sameEdge&&
+        if(cacheEnabled&&shadows.immutableSerial==0&&!zshadow005::globalReady(shadows)&&shadowUploadCache_.size()==count&&sameEdge&&
            std::memcmp(shadowUploadCache_.data(),shadows.d.data(),count*sizeof(float))==0)return true;
         ID3D11ShaderResourceView* emptyEdge=nullptr;context_->PSSetShaderResources(40,1,&emptyEdge);
         shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
@@ -1566,8 +1572,9 @@ private:
                 // Allocation failure preserves a valid center-depth map and its old filter.
             }
         }
-        context_->UpdateSubresource(shadowTexture_.Get(),0,nullptr,
-                                    shadows.d.data(),UINT(width*sizeof(float)),0);
+        const auto packed=zshadow005::packDepth(shadows,compact);
+        context_->UpdateSubresource(shadowTexture_.Get(),0,nullptr,packed.data(shadows),UINT(width*(compact?sizeof(uint16_t):sizeof(float))),0);
+        shadowDepthScale_=compact?shadows.depthRange:1.f;
         ++shadowRevision_;
         shadowImmutableSerial_=cacheEnabled?shadows.immutableSerial:0;
         if(cacheEnabled&&shadows.immutableSerial==0)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
@@ -1629,7 +1636,7 @@ private:
         }
         if(FAILED(hr)){error=L"Aucun périphérique Direct3D 11 matériel n’est disponible.";return false;}
         // Keep each embedded HLSL literal below MSVC C2026 limits, then compile the unchanged source.
-        const std::string shaderSource = std::string(dx11::shaders::raster::kShader) +
+        const std::string shaderSource = std::string(dx11::shaders::raster::kShader) + dx11::shaders::raster::kShadow005Continuation +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
         ComPtr<ID3DBlob> vsCode,lumaVsCode,boxVsCode,ellipseVsCode,psCode,errors;
@@ -1684,7 +1691,7 @@ private:
         const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
         if(objectEnv&&std::strcmp(objectEnv,"1")==0){
             try{
-                const std::string objectSource=std::string("#define CSE_ESCARGOT_RASTER_DIRECT 1\n")+dx11::shaders::raster::kShader+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
+                const std::string objectSource=std::string("#define CSE_ESCARGOT_RASTER_DIRECT 1\n")+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
                 ComPtr<ID3DBlob> objectCode;errors.Reset();
                 HRESULT objectHr=m3d::dx11::compileCached(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);
                 if(FAILED(objectHr))objectShaderError_=shaderError(L"Object GPU pixel shader compilation");
@@ -2684,7 +2691,7 @@ private:
     uint64_t loadedGiFileRevision_=0;
     int lowFrame_=-1,highFrame_=-1;
     float giHourMix_=0.f;
-    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_,shadowEdgeTexture_;ComPtr<ID3D11ShaderResourceView> shadowEdgeSrv_;std::vector<std::array<float,4>> shadowEdgeUploadCache_;int shadowSize_=0,shadowWidth_=0;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
+    V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_,shadowEdgeTexture_;ComPtr<ID3D11ShaderResourceView> shadowEdgeSrv_;std::vector<std::array<float,4>> shadowEdgeUploadCache_;int shadowSize_=0,shadowWidth_=0,shadowPackedHeight_=0,shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
     std::vector<zreflect::ActivePlane> zActive_;

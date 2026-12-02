@@ -40,10 +40,13 @@ cbuffer Frame : register(b0) {
     uint4 lt2IndexBounds;
     float4 zShadowDirection,zShadowDualRight,zShadowDualUp;
     float4 zLightCone[256];
+    float4 zShadowGlobal;
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
 Texture2D<float4> shadowEdgeAtlas : register(t40);
+float zShadow005Depth(int2 tap){return shadowDepth.Load(int3(tap,0))*zShadowDualUp.w;}
+float zShadow005Bias(){return zShadowDualUp.w>1.0?zShadowDualUp.w/131070.0:0.0;}
 // Exact per-cell subdepths; two packed tile headers per atlas texel.
 // Four bilinear cells, two texture fetches per cell, never filter raw depths.
 float zShadow004Cell(int2 tap,float receiver,float2 slope,float bias){
@@ -59,8 +62,24 @@ float zShadow004Cell(int2 tap,float receiver,float2 slope,float bias){
         float4 r=receiver+.25*float4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
         return dot(step(r,depths+bias),float4(.25,.25,.25,.25));
     }
-    return receiver<=shadowDepth.Load(int3(tap,0))+bias?1.0:0.0;
+    return receiver<=zShadow005Depth(tap)+bias+zShadow005Bias()?1.0:0.0;
 }
+float zShadow005GlobalVisibility(float3 q,float receiver,float2 slope,float bias,float fineScale){
+    if(zShadowGlobal.w<2.0)return 1.0;
+    float2 sc=(float2(dot(q,shadowRight),dot(q,shadowUp))-zShadowGlobal.xy)/zShadowGlobal.z+zShadowGlobal.w*.5-.5;
+    if(any(sc<0.0)||any(sc>=zShadowGlobal.w-1.0))return 1.0;
+    int2 cell=int2(floor(sc));float2 f=sc-float2(cell);
+    float visible=0.0;int width=int(zShadowDirection.w),side=int(zShadowGlobal.w);
+    [unroll] for(int j=0;j<2;++j) [unroll] for(int k=0;k<2;++k){
+        int2 t=cell+int2(k,j);int idx=t.y*side+t.x;
+        float depth=zShadow005Depth(int2(idx%width,int(shadowSize)+idx/width));
+        float r=receiver+dot(slope,float2(t)-sc)*(zShadowGlobal.z*fineScale);
+        visible+=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y)*(r<=depth+bias+zShadow005Bias()?1.0:0.0);
+    }
+    return .16+.84*saturate(visible);
+}
+)";
+inline constexpr char kShadow005Continuation[] = R"(
 Texture2DArray<float> roughnessMap : register(t2);
 Texture2DArray<float4> normalMap : register(t3);
 Texture3D<float4> indirectProbes : register(t4);
@@ -621,13 +640,19 @@ inline constexpr char kShaderPart2[] = R"(
             float2 delta = float2(tap) - shadowCoord;
             float2 tent = max(float2(0.0, 0.0), 1.5 - abs(delta));
             float weight = tent.x * tent.y;
-            float storedDepth = shadowDepth.Load(int3(tap, 0));
+            float storedDepth = zShadow005Depth(tap);
             float receiverDepth = shadowDistance + dot(receiverSlope, delta);
-            visible += weight * (receiverDepth <= storedDepth + receiverBias ? 1.0 : 0.0);
+            visible += weight * (receiverDepth <= storedDepth + receiverBias + zShadow005Bias() ? 1.0 : 0.0);
             weightSum += weight;
         }
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
         }
+    }
+    if(zShadowGlobal.w>1.0){
+        float edge=min(min(shadowCoord.x,shadowCoord.y),min(zShadowDirection.w-1.0-shadowCoord.x,shadowSize-1.0-shadowCoord.y));
+        float fineWeight=saturate((edge-2.0)/8.0);
+        [branch] if(fineWeight<1.0)
+            shadowFactor=lerp(zShadow005GlobalVisibility(shadowOffset,shadowDistance,receiverSlope,receiverBias,shadowScale),shadowFactor,fineWeight);
     }
     }
     float4 diffuseTerms = materialDiffuse[i.mat];

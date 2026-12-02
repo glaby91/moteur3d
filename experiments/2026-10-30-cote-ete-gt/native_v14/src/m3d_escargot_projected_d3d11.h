@@ -39,7 +39,7 @@ ProjOut VSResident(uint vertex:SV_VertexID,uint instance:SV_InstanceID){
         float3 delta=pos-shadowBase;float scale=shadowSize/(2*shadowSpan);
         int2 coord=int2(floor(float2(dot(delta,shadowRight),dot(delta,shadowUp))*scale+float2(zShadowDirection.w,shadowSize)*.5));
         if(all(coord>=0)&&all(coord<int2(zShadowDirection.w,shadowSize)))
-            shadow=shadowDist-dot(delta,zShadowDirection.xyz)<=shadowDepth.Load(int3(coord,0))+.045?1:.22;
+            shadow=shadowDist-dot(delta,zShadowDirection.xyz)<=zShadow005Depth(coord)+.045?1:.22;
     }
     float day=materialDiffuse[o.mat].w;
     o.illum=.16+.34*day+.50*day*saturate(dot(normalize(n),lightDir))*shadow;
@@ -64,7 +64,7 @@ class ProjectedOptics {
     static_assert(sizeof(EscargotResidentBlock)==8,"007 typed buffer layout");
     bool residentShaders(ID3D11Device* d,std::wstring& error){
         if(residentVs_&&opticalConstants_)return true;
-        const std::string src=std::string(dx11::shaders::raster::kShader)+kProjectedPass+kResidentPass;
+        const std::string src=std::string(dx11::shaders::raster::kShader+shaders::raster::kShadow005Continuation)+kProjectedPass+kResidentPass;
         ComPtr<ID3DBlob> code,diagnostics;
         if(FAILED(D3DCompile(src.data(),src.size(),"EscargotResident007",nullptr,nullptr,"VSResident","vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics))){
             error=L"Object007 vertex shader compilation";
@@ -194,7 +194,7 @@ class ProjectedOptics {
     int w_=0,h_=0;uint32_t layers_=0;uint64_t renderedKey_=0;std::array<float,4> renderedClear_{};
     bool shaders(ID3D11Device* d,std::wstring& error){
         if(vs_&&ps_&&layout_)return true;
-        std::string source=std::string(dx11::shaders::raster::kShader)+kProjectedPass;
+        std::string source=std::string(dx11::shaders::raster::kShader+shaders::raster::kShadow005Continuation)+kProjectedPass;
         ComPtr<ID3DBlob> v,p,e;
         auto compile=[&](const char* entry,const char* profile,ComPtr<ID3DBlob>& out){
             e.Reset();if(SUCCEEDED(D3DCompile(source.data(),source.size(),"EscargotProjected006",nullptr,nullptr,entry,profile,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,out.ReleaseAndGetAddressOf(),e.ReleaseAndGetAddressOf())))return true;
