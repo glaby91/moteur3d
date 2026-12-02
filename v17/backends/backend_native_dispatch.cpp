@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QLibrary>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <memory>
@@ -16,7 +17,7 @@ using cse::backends::native::Query;
 struct Slot{
     std::mutex mutex;
     std::unique_ptr<QLibrary> library;
-    const Api* api=nullptr;
+    std::atomic<const Api*> api{nullptr};
 };
 std::array<Slot,5>& moduleRegistry(){
     // Process-lifetime libraries: renderer TLS and asynchronous scene
@@ -37,8 +38,9 @@ const char* suffix(){
 const Api* load(unsigned index,QString& error){
     if(index>=moduleRegistry().size())return nullptr;
     auto& slot=moduleRegistry()[index];
+    if(const auto* ready=slot.api.load(std::memory_order_acquire))return ready;
     std::lock_guard<std::mutex> lock(slot.mutex);
-    if(slot.api)return slot.api;
+    if(const auto* ready=slot.api.load(std::memory_order_relaxed))return ready;
     const QDir root(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("backends")));
     const QString name=QString::fromLatin1(names[index]);
     const QFileInfo file(root.absoluteFilePath(name+QString::fromLatin1(suffix())));
@@ -58,7 +60,8 @@ const Api* load(unsigned index,QString& error){
         error=QStringLiteral("Module natif incompatible : ")+name;return nullptr;
     }
     // Keep valid module code resident until process exit.
-    slot.library=std::move(library);slot.api=api;
+    slot.library=std::move(library);
+    slot.api.store(api,std::memory_order_release);
     return api;
 }
 BackendResult call(unsigned index,const Request& request,const m3d::Camera& camera,

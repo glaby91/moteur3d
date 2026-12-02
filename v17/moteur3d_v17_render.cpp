@@ -1,6 +1,7 @@
 #include "moteur3d_v17_render.h"
 #include "weather/solar_cycle.h"
 #include "backends/resource_lifecycle.h"
+#include "backends/backend_camera_policy.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -142,7 +143,9 @@ bool validateRequest(const Request& request,Result& result){
        validBackend(request.backend)&&request.sampleCount>0&&
        std::isfinite(request.renderHour)&&std::isfinite(request.shadowHour)&&
        std::isfinite(request.cameraPose.fov)&&finite(request.cameraPose.eye)&&
-       finite(request.cameraPose.target))return true;
+       finite(request.cameraPose.target)&&cse::backends::validCameraDirection(
+           request.cameraPose.eye.x,request.cameraPose.eye.y,request.cameraPose.eye.z,
+           request.cameraPose.target.x,request.cameraPose.target.y,request.cameraPose.target.z))return true;
     result.error=QStringLiteral("Paramètres de rendu incomplets.");
     return false;
 }

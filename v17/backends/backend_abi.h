@@ -21,6 +21,7 @@ enum { CSE_BACKEND_OK=0, CSE_BACKEND_INVALID=1, CSE_BACKEND_UNSUPPORTED=2,
        CSE_BACKEND_FAILED=3, CSE_BACKEND_CANCELLED=4 };
 /* V2 preview-only contract. A scene payload is UTF-8:
    CSE_SCENE_PATH_V1\n<absolute path to scene.json>, without a trailing NUL.
+   Preview dimensions are limited to 4096 pixels per axis.
    Calls for all modules must be serialized on the same owning render thread.
    Native presentation, cancellation and full telemetry require a future ABI. */
 #define CSE_BACKEND_CAP_PREVIEW UINT64_C(1)

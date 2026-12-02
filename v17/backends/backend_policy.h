@@ -1,5 +1,6 @@
 #pragma once
 #include "backend_abi.h"
+#include "backend_camera_policy.h"
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -8,6 +9,7 @@
 namespace cse::backends {
 inline constexpr std::string_view scenePrefix="CSE_SCENE_PATH_V1\n";
 inline constexpr uint64_t maxScenePayload=32768;
+inline constexpr uint32_t maxPreviewExtent=4096;
 inline constexpr uint64_t maxPixels=uint64_t(std::numeric_limits<int>::max())/sizeof(uint32_t);
 inline bool validName(std::string_view name) noexcept {
     if(name.empty()||name.size()>64)return false;
@@ -16,7 +18,8 @@ inline bool validName(std::string_view name) noexcept {
 }
 inline bool validFrame(const CseBackendFrame& f,const CseBackendOutput& o,uint64_t caps) noexcept {
     if(f.struct_size<sizeof(f)||o.struct_size<sizeof(o)||!o.pixels||
-       !f.width||!f.height||!f.samples||f.samples>4096||f.bounces>64||
+       !f.width||!f.height||f.width>maxPreviewExtent||f.height>maxPreviewExtent||
+       !f.samples||f.samples>4096||f.bounces>64||
        !(caps&CSE_BACKEND_CAP_PREVIEW)||(f.flags&~CSE_BACKEND_FRAME_FLAGS))return false;
     const uint64_t count=uint64_t(f.width)*uint64_t(f.height);
     if(count>maxPixels||count>o.pixel_capacity)return false;
@@ -25,12 +28,7 @@ inline bool validFrame(const CseBackendFrame& f,const CseBackendOutput& o,uint64
     if((f.flags&CSE_BACKEND_FRAME_DENOISE)&&!(caps&CSE_BACKEND_CAP_DENOISE))return false;
     if(!std::isfinite(f.fov)||f.fov<=0.f||f.fov>=180.f||
        !std::isfinite(f.render_hour)||!std::isfinite(f.shadow_hour))return false;
-    double dist2=0;
-    for(unsigned i=0;i<3;++i){
-        if(!std::isfinite(f.eye[i])||!std::isfinite(f.target[i]))return false;
-        const double d=double(f.eye[i])-double(f.target[i]);dist2+=d*d;
-    }
-    return dist2>1.e-12;
+    return validCameraDirection(f.eye[0],f.eye[1],f.eye[2],f.target[0],f.target[1],f.target[2]);
 }
 inline bool validPayload(const uint8_t* bytes,uint64_t size) noexcept {
     if(!bytes||size<=scenePrefix.size()||size>maxScenePayload)return false;

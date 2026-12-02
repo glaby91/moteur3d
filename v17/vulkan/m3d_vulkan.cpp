@@ -257,9 +257,6 @@ class VulkanRaster final {
                 s.gpuGeometryRevision,s.gpuMaterialRevision,s.gpuParametersRevision,
                 s.obj.size(),s.mat.size()};
     }
-    const float* shadowData_=nullptr;
-    const std::array<float,4>* shadowEdgeData_=nullptr;
-    size_t shadowEdgeCount_=0;
     uint64_t shadowImmutableSerial_=0;
     uint32_t shadowSize_=0,shadowWidth_=0;int shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;
     std::string adapter_;
@@ -1719,12 +1716,9 @@ class VulkanRaster final {
         const bool compact=shadowCompactFor(sh);
         const uint32_t packedHeight=valid?uint32_t(zshadow005::packedHeight(sh)):1u;
         if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadow_.height==packedHeight&&shadowEdge_.image)return;
-                const bool refine=valid&&shadowEdgeReady(sh);
-        const auto* edgeData=refine?sh.edgeAtlas.data():nullptr;
-        const size_t edgeCount=refine?sh.edgeAtlas.size():0;
-        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&!zshadow005::globalReady(sh)&&compact==shadowCompact_&&sh.d.data()==shadowData_&&
-           height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image&&
-           edgeData==shadowEdgeData_&&edgeCount==shadowEdgeCount_)return;
+        // A mutable map (serial zero) may be edited in place or allocated at
+        // a recycled address. Only a published immutable serial can skip an upload.
+        const bool refine=valid&&shadowEdgeReady(sh);
         if(!shadow_.image||shadow_.width!=width||shadow_.height!=packedHeight||compact!=shadowCompact_){
             free(shadow_);
             shadow_=image(width,packedHeight,1,compact?VK_FORMAT_R16_UNORM:VK_FORMAT_R32_SFLOAT,
@@ -1744,7 +1738,6 @@ class VulkanRaster final {
         const std::array<float,4> noEdge{};
         uploadImage(shadowEdge_,refine?static_cast<const void*>(sh.edgeAtlas.data()):static_cast<const void*>(noEdge.data()),
                     size_t(ew)*eh*sizeof(std::array<float,4>));
-        shadowData_=sh.d.data();shadowEdgeData_=edgeData;shadowEdgeCount_=edgeCount;
         shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
         updateDescriptors();
     }
@@ -2146,10 +2139,7 @@ public:
                 const auto incoming=sceneKey(scene);
                 const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
                 const bool shadowModified=shadowSize_!=uint32_t(shadows.size)||shadowWidth_!=uint32_t(shadowWidth(shadows)) ||
-                    (shadows.immutableSerial!=0?shadowImmutableSerial_!=shadows.immutableSerial:
-                     (shadowImmutableSerial_!=0||zshadow005::globalReady(shadows)||shadowData_!=shadows.d.data()||
-                      shadowEdgeData_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.data():nullptr)||
-                      shadowEdgeCount_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.size():0)));
+                    shadows.immutableSerial==0||shadowImmutableSerial_!=shadows.immutableSerial;
                 const bool shadowFormatModified=shadowCompactFor(shadows)!=shadowCompact_;
                 const bool resourceMutation=sceneModified||shadowModified||shadowFormatModified||
                     (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
