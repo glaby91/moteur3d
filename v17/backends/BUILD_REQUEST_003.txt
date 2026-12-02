@@ -1,2 +1,2 @@
 Explicit user-authorized Windows Modular 003 V17.037 build. Quick benchmark only; exactly 18 frames. No main merge.
-Retry 4: prior compile passed; request Vulkan FIFO present mode for llvmpipe smoke stability. Preserve renderer image quality and LT2 algorithms.
+Retry 5: re-trigger corrected Vulkan FIFO build and 18-frame DX11/LT2/Vulkan benchmark. Preserve rendering quality and LT2 algorithms.
