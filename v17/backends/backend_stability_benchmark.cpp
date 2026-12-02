@@ -80,7 +80,7 @@ int main(int argc,char** argv){
     QFile rows(out.filePath("frames.jsonl"));
     if(!rows.open(QIODevice::WriteOnly|QIODevice::Truncate))return 3;
     auto& telemetry=cse::telemetry::session();
-    if(!telemetry.start({{"benchmark","modular-stability-001"},{"scene","V17.639"}}))return 4;
+    if(!telemetry.start({{"benchmark","modular-stability-003"},{"scene","V17.639"}}))return 4;
     struct TelemetryGuard{cse::telemetry::Session& s;~TelemetryGuard(){s.stop();}} tg{telemetry};
     append(rows,{{"type","start"},{"scene","V17.639"},{"commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))},{"telemetry_root",cse::telemetry::root()},{"os",QSysInfo::prettyProductName()}});
     option("M3D_V17_LT_STARTUP_PROFILE","1");
@@ -90,12 +90,14 @@ int main(int argc,char** argv){
     option("CSE_WARP_ESCARGOT_ADAPTIVE_008","1");option("CSE_WARP_ESCARGOT_PROFILE","1");
     QElapsedTimer clock;clock.start();
     auto loaded=m3d::v16::loadScene(QString::fromLocal8Bit(argv[1]));if(!loaded){append(rows,{{"type","error"},{"stage","scene_load"},{"error",loaded.error}});return 5;}
+    const double loadMs=clock.nsecsElapsed()/1e6;
+    append(rows,{{"type","scene_loaded"},{"load_ms",loadMs},{"memory",memory()}});
     auto built=m3d::v16::buildRuntime(loaded.scene,2048);if(!built){append(rows,{{"type","error"},{"stage","runtime"},{"error",built.error}});return 6;}
     Request r;r.scene=std::make_shared<m3d::v16::Runtime>(std::move(built.runtime));r.sceneDatabase=std::make_shared<const m3d::v16::SceneDatabase>(std::move(loaded.scene));
     r.shadowCache=std::make_shared<CpuShadowCache>();r.serial=std::make_shared<std::atomic<uint64_t>>(0);
     const double sceneMs=clock.nsecsElapsed()/1e6;
     clock.restart();const bool escReady=prepareEscargotScene(*r.scene);
-    append(rows,{{"type","scene_ready"},{"scene_prepare_ms",sceneMs},{"escargot_prepare_ms",clock.nsecsElapsed()/1e6},{"escargot_ready",escReady},{"memory",memory()}});
+    append(rows,{{"type","scene_ready"},{"scene_prepare_ms",sceneMs},{"scene_load_ms",loadMs},{"runtime_build_and_ownership_ms",sceneMs-loadMs},{"escargot_prepare_ms",clock.nsecsElapsed()/1e6},{"escargot_ready",escReady},{"memory",memory()}});
     const QStringList ids{"v7_pool_fresco","v4_place","v7_curtain_wall_detail"};
     std::vector<m3d::v16::CameraPreset> poses;
     for(const auto& id:ids){const auto& cams=r.scene->cameras;auto it=std::find_if(cams.begin(),cams.end(),[&](const auto& c){return c.id==id;});
@@ -104,7 +106,11 @@ int main(int argc,char** argv){
     if(!guard.window)return 8;
     r.nativeHandle=reinterpret_cast<quintptr>(guard.window);
     Audio audio;bool audioAvailable=false;unsigned errors=0,frames=0;
+    QString lastConfiguration;
     auto draw=[&](const Profile& p,const m3d::v16::CameraPreset& pose,float hour,int index,bool capture,bool forcePreview=false){
+        const QString configuration=p.name+QString::number(forcePreview)+QString::number(audio.radio.playing());
+        const bool transition=configuration!=lastConfiguration;
+        lastConfiguration=configuration;
         r.backend=p.backend;r.backendKey=std::string(backendKey(p.backend));r.escargot=p.esc;
         r.width=isRaster(p.backend)?640:160;r.height=isRaster(p.backend)?360:90;
         r.sampleCount=1;r.maxBounces=p.backend==2?2:4;r.progressive=false;r.denoise=p.backend==2||p.backend==3;r.edgeAA=p.backend==0;
@@ -121,6 +127,7 @@ int main(int argc,char** argv){
           (r.directPresent?(result.directPresented&&!result.nativeFallback&&result.telemetryStats.readbackBufferCount==0):
             (!result.image.isNull()&&result.image.width()==r.width&&result.image.height()==r.height));
         row.insert("type","frame");row.insert("profile",p.name);row.insert("camera",pose.id);row.insert("frame",index);
+        row.insert("measurement_phase",transition?"configuration_transition":index==0?"pose_first":"pose_repeat");
         row.insert("preview",forcePreview);row.insert("audio_active",audio.radio.playing());row.insert("ok",ok);
         row.insert("lt_mode_matches",ltOk);row.insert("escargot_active",result.escargotTelemetry.available);
         row.insert("error",result.error);row.insert("native_failure",result.nativeFailure);row.insert("renderer",result.renderer);
