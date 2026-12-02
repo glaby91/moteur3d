@@ -77,6 +77,11 @@ function(cse_enable_native_dispatch host)
     add_dependencies(${host} ${host}_native_modules)
 endfunction()
 
+# Production packages need the native renderer targets, not the QA executables.
+option(CSE_WARP_BACKEND_TESTS "Configure experimental backend QA targets" ON)
+if(NOT CSE_WARP_BACKEND_TESTS)
+    return()
+endif()
 find_package(Threads REQUIRED)
 add_executable(v17_backend_lifecycle_test resource_lifecycle_test.cpp)
 add_test(NAME v17_backend_lifecycle COMMAND v17_backend_lifecycle_test)
