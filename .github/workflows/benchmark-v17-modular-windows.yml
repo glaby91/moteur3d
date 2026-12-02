@@ -1,0 +1,96 @@
+name: CSE WARP Windows modular full benchmark
+run-name: V17.037 modular benchmark — Windows ${{ github.run_number }}
+on:
+  push:
+    branches: ['audit/v17-core-stability-001']
+    paths: ['.github/workflows/benchmark-v17-modular-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Fetch and verify V17.639 pool scene
+        run: |
+          python v17/backends/fetch_reference_scene.py "$env:RUNNER_TEMP/native-reference"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Configure and compile only application and benchmark
+        run: |
+          $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic").Path
+          cmake -S v17 -B build-bench -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run real modular benchmark with all telemetry
+        timeout-minutes: 65
+        env:
+          QT_QPA_PLATFORM: windows
+          M3D_V16_FORCE_WARP: '1'
+          CSE_WARP_VK_ALLOW_SOFTWARE_TEST: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD 'benchmark-results'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $exe = @(Get-ChildItem build-bench -Recurse -File -Filter v17_modular_benchmark.exe)
+          $app = @(Get-ChildItem build-bench -Recurse -File -Filter moteur3d_v17.exe)
+          if ($exe.Count -ne 1 -or $app.Count -ne 1) { throw 'Ambiguous build output' }
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,AdapterRAM | ConvertTo-Json | Set-Content "$out/graphics-adapters.json"
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | ConvertTo-Json | Set-Content "$out/cpu.json"
+          $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic/scene.json").Path
+          $audio = Join-Path $app[0].DirectoryName 'audio'
+          $env:QT_PLUGIN_PATH = Join-Path $env:QT_ROOT_DIR 'plugins'
+          $env:PATH = "$($app[0].DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          $p = Start-Process -FilePath $exe[0].FullName -ArgumentList @(('"{0}"' -f $scene), ('"{0}"' -f $out), ('"{0}"' -f $audio)) -WorkingDirectory $exe[0].DirectoryName -RedirectStandardOutput "$out/stdout.log" -RedirectStandardError "$out/stderr.log" -PassThru
+          if (!$p.WaitForExit(3600000)) { $p.Kill(); 'TIMEOUT' | Set-Content "$out/process-status.txt"; throw 'Benchmark timed out' }
+          "exit_code=$($p.ExitCode)" | Set-Content "$out/process-status.txt"
+          if ($p.ExitCode -ne 0) { throw "Benchmark returned $($p.ExitCode); partial telemetry retained" }
+      - name: Summarize and preserve telemetry
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force benchmark-results | Out-Null
+          if (Test-Path benchmark-results/frames.jsonl) {
+            $rows = @(Get-Content benchmark-results/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
+            $start = $rows | Where-Object type -eq start | Select-Object -First 1
+            if ($start.telemetry_root -and (Test-Path $start.telemetry_root)) {
+              New-Item -ItemType Directory -Force benchmark-results/z-telemetry | Out-Null
+              Get-ChildItem -LiteralPath $start.telemetry_root -Filter '*.jsonl' -File | Copy-Item -Destination benchmark-results/z-telemetry
+            }
+            $rows | Where-Object type -eq frame | Group-Object profile,preview,audio_active | ForEach-Object {
+              $good = @($_.Group | Where-Object ok -eq $true)
+              $times = @($good | ForEach-Object worker_ms | Sort-Object)
+              $avg = if ($times.Count) { ($times | Measure-Object -Average).Average } else { $null }
+              [pscustomobject]@{ configuration=$_.Name; attempted=$_.Count; success=$good.Count; mean_ms=$avg; p95_ms=if($times.Count){$times[[math]::Ceiling($times.Count*.95)-1]}else{$null}; fps=if($avg -gt 0){1000/$avg}else{$null} }
+            } | Export-Csv benchmark-results/summary.csv -NoTypeInformation
+            $rows | Where-Object { $_.type -ne 'frame' -or $_.ok -eq $false } | ConvertTo-Json -Depth 10 | Set-Content benchmark-results/events.json
+          }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: CSE-WARP-Windows-modular-benchmark-${{ github.run_number }}
+          path: benchmark-results/
+          if-no-files-found: warn
+          compression-level: 1
