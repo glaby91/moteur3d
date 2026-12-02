@@ -13,7 +13,7 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
     const auto& scene=request.scene->renderScene;
     const unsigned workers=std::max(1u,std::min(8u,std::thread::hardware_concurrency()));
 
-    if(request.backend==2||request.backend==3){
+    if(isGi(request.backend)){
         std::vector<m3d::V> hdrAccum;
         unsigned completed=0;
         double totalMs=0.0;
