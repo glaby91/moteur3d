@@ -99,7 +99,7 @@ int main(int argc,char** argv){
     const bool quick=qEnvironmentVariableIntValue("CSE_WARP_BENCH_QUICK")==1;
     clock.restart();const bool escReady=!quick&&prepareEscargotScene(*r.scene);
     append(rows,{{"type","scene_ready"},{"scene_prepare_ms",sceneMs},{"scene_load_ms",loadMs},{"runtime_build_and_ownership_ms",sceneMs-loadMs},{"escargot_prepare_ms",clock.nsecsElapsed()/1e6},{"escargot_ready",escReady},{"escargot_skipped",quick},{"memory",memory()}});
-    const QStringList ids{"v7_pool_fresco","v4_place","v7_curtain_wall_detail"};
+    const QStringList ids=quick?QStringList{"v7_pool_fresco"}:QStringList{"v7_pool_fresco","v4_place","v7_curtain_wall_detail"};
     std::vector<m3d::v16::CameraPreset> poses;
     for(const auto& id:ids){const auto& cams=r.scene->cameras;auto it=std::find_if(cams.begin(),cams.end(),[&](const auto& c){return c.id==id;});
         if(it==cams.end()){append(rows,{{"type","error"},{"stage","camera"},{"camera",id}});return 7;}poses.push_back(*it);}
@@ -108,10 +108,13 @@ int main(int argc,char** argv){
     r.nativeHandle=reinterpret_cast<quintptr>(guard.window);
     Audio audio;bool audioAvailable=false;unsigned errors=0,frames=0;
     QString lastConfiguration;
+    float lastHour=-1.f;
+    bool previousFrameOk=false;
     auto draw=[&](const Profile& p,const m3d::v16::CameraPreset& pose,float hour,int index,bool capture,bool forcePreview=false){
         const QString configuration=p.name+QString::number(forcePreview)+QString::number(audio.radio.playing());
         const bool transition=configuration!=lastConfiguration;
-        lastConfiguration=configuration;
+        const bool lightingTransition=hour!=lastHour;
+        lastConfiguration=configuration;lastHour=hour;
         r.backend=p.backend;r.backendKey=std::string(backendKey(p.backend));r.escargot=p.esc;
         r.width=isRaster(p.backend)?640:160;r.height=isRaster(p.backend)?360:90;
         r.sampleCount=1;r.maxBounces=p.backend==2?2:4;r.progressive=false;r.denoise=p.backend==2||p.backend==3;r.edgeAA=p.backend==0;
@@ -128,7 +131,9 @@ int main(int argc,char** argv){
           (r.directPresent?(result.directPresented&&!result.nativeFallback&&result.telemetryStats.readbackBufferCount==0):
             (!result.image.isNull()&&result.image.width()==r.width&&result.image.height()==r.height));
         row.insert("type","frame");row.insert("profile",p.name);row.insert("camera",pose.id);row.insert("frame",index);
-        row.insert("measurement_phase",transition?"configuration_transition":index==0?"pose_first":"pose_repeat");
+        row.insert("measurement_phase",transition||!previousFrameOk?"configuration_transition":lightingTransition?"lighting_transition":index==0?"pose_first":"pose_repeat");
+        previousFrameOk=ok;
+        row.insert("render_hour",double(hour));
         row.insert("preview",forcePreview);row.insert("audio_active",audio.radio.playing());row.insert("ok",ok);
         row.insert("lt_mode_matches",ltOk);row.insert("escargot_active",result.escargotTelemetry.available);
         row.insert("error",result.error);row.insert("native_failure",result.nativeFailure);row.insert("renderer",result.renderer);
@@ -156,7 +161,7 @@ int main(int argc,char** argv){
             }
         }
         append(rows,{{"type","end"},{"mode","quick"},{"successful_frames",int(frames)},{"failed_frames",int(errors)},{"audio_validated",false},{"memory",memory()}});
-        return errors?1:0;
+        return errors||frames!=18?1:0;
     }
     for(const auto& p:base){
         apply(p);bool healthy=true;
