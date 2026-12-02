@@ -4,12 +4,7 @@ on:
   push:
     branches: ['audit/v17-core-stability-003']
     paths: ['v17/backends/BUILD_REQUEST_003.txt']
-  workflow_dispatch:
-    inputs:
-      full:
-        description: 'Full diagnostic campaign (otherwise quick raster smoke)'
-        type: boolean
-        default: false
+  workflow_dispatch: {}
 permissions:
   contents: read
 jobs:
@@ -63,12 +58,12 @@ jobs:
           cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run selected modular benchmark
-        timeout-minutes: 65
+        timeout-minutes: 25
         env:
           QT_QPA_PLATFORM: windows
           M3D_V16_FORCE_WARP: '1'
           CSE_WARP_VK_ALLOW_SOFTWARE_TEST: '1'
-          CSE_WARP_BENCH_QUICK: ${{ inputs.full && '0' || '1' }}
+          CSE_WARP_BENCH_QUICK: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $PWD 'benchmark-results'
@@ -83,9 +78,14 @@ jobs:
           $env:QT_PLUGIN_PATH = Join-Path $env:QT_ROOT_DIR 'plugins'
           $env:PATH = "$($app[0].DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           $p = Start-Process -FilePath $exe[0].FullName -ArgumentList @(('"{0}"' -f $scene), ('"{0}"' -f $out), ('"{0}"' -f $audio)) -WorkingDirectory $exe[0].DirectoryName -RedirectStandardOutput "$out/stdout.log" -RedirectStandardError "$out/stderr.log" -PassThru
-          if (!$p.WaitForExit(3600000)) { $p.Kill(); 'TIMEOUT' | Set-Content "$out/process-status.txt"; throw 'Benchmark timed out' }
+          if (!$p.WaitForExit(1200000)) { $p.Kill(); 'TIMEOUT' | Set-Content "$out/process-status.txt"; throw '18-frame benchmark timed out after 20 minutes' }
           "exit_code=$($p.ExitCode)" | Set-Content "$out/process-status.txt"
           if ($p.ExitCode -ne 0) { throw "Benchmark returned $($p.ExitCode); partial telemetry retained" }
+          $frames = @(Get-Content "$out/frames.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'frame' })
+          if ($frames.Count -ne 18) { throw "Expected exactly 18 benchmark frames, got $($frames.Count)" }
+          $profiles = @($frames | ForEach-Object { $_.profile } | Sort-Object -Unique)
+          $expected = @('DX11', 'LT2', 'Vulkan')
+          if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $profiles).Count -ne 0) { throw "Unexpected benchmark profiles: $($profiles -join ', ')" }
       - name: Summarize and preserve telemetry
         if: always()
         run: |
