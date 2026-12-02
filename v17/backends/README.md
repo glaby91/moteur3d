@@ -21,3 +21,8 @@ Status: experimental, not wired into the production render path.
 6. Package platform-specific libraries; no automatic compilation or master merge.
 
 Do not claim performance gains until measured on representative hardware.
+
+## Implemented stage: external preview libraries
+Opt-in with `-DCSE_WARP_EXTERNAL_BACKENDS=ON`. Targets CPU, Vulkan and, on Windows, D3D11 Compute, D3D11 Raster and LumaTrace. Each library exposes the named C ABI and compiles only its corresponding V17 frontend render wrapper; all still link the shared historical core. Production UI remains unchanged. CPU GI uses the GI flag and explicit bounce count; CPU progressive updates, Escargot, native swapchain, cancellation and full telemetry are not represented in V1. Scene payload is a versioned absolute UTF-8 scene.json path; module owns a runtime and caches shadows, and a single module is used at a time on the same render thread. Avoid simultaneously preparing duplicate scene copies on low-RAM machines. Vulkan and hardware availability must still be verified. No portable binary or speed claim before native CI.
+
+Tests: pure ABI policy (1,000 repeated edge-case rounds), fixture loader (100 lifecycle cycles), real scene preview probe with optional CTest using the exact scene.json. No automatic CI or master merge. Test command: `ctest -R '^v17_backend_' --output-on-failure` after building opt-in targets. For headless Linux set QT_QPA_PLATFORM=offscreen. Real GPU probes need the shader assets and a supported driver.
