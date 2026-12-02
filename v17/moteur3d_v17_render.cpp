@@ -8,6 +8,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cmath>
+#include <limits>
+#include <exception>
+#include <new>
 #include <thread>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -107,8 +111,17 @@ void initializeResult(const Request& request,Result& result){
 }
 
 bool validateRequest(const Request& request,Result& result){
-    if(request.scene&&request.serial&&request.width>0&&request.height>0&&
-       validBackend(request.backend)&&request.sampleCount>0)return true;
+    const auto finite=[](const m3d::V& v){
+        return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);
+    };
+    const bool dimensions=request.width>0&&request.height>0&&
+        uint64_t(request.width)*uint64_t(request.height)<=
+            uint64_t(std::numeric_limits<int>::max())/sizeof(uint32_t);
+    if(request.scene&&request.serial&&dimensions&&
+       validBackend(request.backend)&&request.sampleCount>0&&
+       std::isfinite(request.renderHour)&&std::isfinite(request.shadowHour)&&
+       std::isfinite(request.cameraPose.fov)&&finite(request.cameraPose.eye)&&
+       finite(request.cameraPose.target))return true;
     result.error=QStringLiteral("Paramètres de rendu incomplets.");
     return false;
 }
@@ -287,7 +300,16 @@ static Result executeImpl(const Request& request){
 }
 Result execute(const Request& request){
     const auto start=std::chrono::steady_clock::now();
-    auto result=executeImpl(request);
+    Result result;
+    try {
+        result=executeImpl(request);
+    } catch(const std::bad_alloc&) {
+        initializeResult(request,result);
+        result.error=QStringLiteral("Mémoire insuffisante pour le rendu.");
+    } catch(const std::exception& e) {
+        initializeResult(request,result);
+        result.error=QStringLiteral("Exception de rendu : ")+QString::fromUtf8(e.what());
+    }
     result.telemetryWallMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     return result;
 }
