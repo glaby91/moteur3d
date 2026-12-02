@@ -30,10 +30,16 @@ jobs:
       - uses: jakoch/install-vulkan-sdk-action@v1
         with:
           vulkan_version: '1.4.309.0'
-          install_runtime: false
+          install_runtime: true
           cache: true
           stripdown: true
-          install_swiftshader: false
+          install_swiftshader: true
+      - name: Verify Vulkan loader before compilation
+        run: |
+          $loader = @("$env:WINDIR/System32/vulkan-1.dll", "$env:VULKAN_SDK/Bin/vulkan-1.dll") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (!$loader) { throw 'Vulkan loader missing after SDK runtime installation' }
+          Write-Host "Vulkan loader: $loader"
+          Split-Path $loader | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Fetch and verify V17.639 pool scene
         run: |
           python v17/backends/fetch_reference_scene.py "$env:RUNNER_TEMP/native-reference"
@@ -79,7 +85,7 @@ jobs:
               New-Item -ItemType Directory -Force benchmark-results/z-telemetry | Out-Null
               Get-ChildItem -LiteralPath $start.telemetry_root -Filter '*.jsonl' -File | Copy-Item -Destination benchmark-results/z-telemetry
             }
-            $rows | Where-Object type -eq frame | Group-Object profile,preview,audio_active | ForEach-Object {
+            $rows | Where-Object type -eq frame | Group-Object profile,preview,audio_active,measurement_phase | ForEach-Object {
               $good = @($_.Group | Where-Object ok -eq $true)
               $times = @($good | ForEach-Object worker_ms | Sort-Object)
               $avg = if ($times.Count) { ($times | Measure-Object -Average).Average } else { $null }
