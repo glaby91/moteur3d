@@ -16,3 +16,5 @@ Visual baseline V17.037 / V17.639 accepted by user. No shader/scene changes.
 - No safe recovery from a driver stuck inside native present in same thread; watchdog reports only. Native GPU and audio tests required.
 ## Evidence
 Independent policy simulation: 412 assertions executed in analysis runtime (module state, stale requests, result classification, DB ownership). Source reviewed for exact anchors; no native compilation, shader execution or hardware validation. No FPS/VRAM gain claimed. Candidate must be reconciled with current GitHub run and validated before next compile. 
+
+Additional executed verification: the new CMake parity script ran locally against dummy subprocesses, all 72 combinations of matching/different/missing/malformed/short hashes or nonzero exit, both public and native-host argument modes. All expected classifications and exit statuses passed. No renderer build or execution involved. The original Windows benchmark passed compilation and entered the actual benchmark step while this candidate was prepared; no final benchmark outcome yet.
