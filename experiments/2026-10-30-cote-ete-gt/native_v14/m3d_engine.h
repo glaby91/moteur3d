@@ -116,6 +116,8 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
     bool emissionAuthored=false;
     bool waterSurface=false;
     bool surfaceAuthored=false;
+    // Negative = use legacy/default raster material policy; zero is explicit.
+    float rasterAmbient=-1.f,rasterDayAmbient=-1.f,rasterSun=-1.f,rasterSpecular=-1.f,rasterSpecularPower=-1.f;
 };
 // Immutable, scene-authored optical patches. No GPU allocations per descriptor.
 struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bool leaf=true; };

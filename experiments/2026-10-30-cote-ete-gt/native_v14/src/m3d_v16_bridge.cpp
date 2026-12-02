@@ -699,11 +699,33 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             result.error="Invalid PBR properties: "+id;return result;
         }
         Material material;material.name=id.toStdString();
-        material.reflectivityPercent=uint8_t(std::lround(clampf(.04f+metal*.80f,0,1)*100));
+        const float reflectivity=f(j.value("reflectivity"),clampf(.04f+metal*.80f,0,1));
+        if((j.contains("reflectivity")&&!j.value("reflectivity").isDouble())||!std::isfinite(reflectivity)||reflectivity<0.f||reflectivity>1.f){
+            result.error="Invalid reflectivity: "+id;return result;
+        }
+        material.reflectivityPercent=uint8_t(std::lround(reflectivity*100));
         material.transmissionPercent=uint8_t(std::lround(transmission*100));
         material.refractiveIndex=f(j.value("ior"),1.5f);
         material.metallic=metal;
         material.roughnessScale=clampf(f(j.value("roughnessScale"),1.f),.01f,2.f);
+        if(j.contains("rasterLighting")){
+            if(!j.value("rasterLighting").isObject()){result.error="Invalid rasterLighting: "+id;return result;}
+            const auto lighting=j.value("rasterLighting").toObject();
+            const auto read=[&](const char* key,float& dest,float lo,float hi){
+                const auto v=lighting.value(QLatin1String(key));
+                if(v.isUndefined())return true;
+                const double x=v.toDouble(-1);
+                if(!v.isDouble()||!std::isfinite(x)||x<lo||x>hi)return false;
+                dest=float(x);return true;
+            };
+            if(!read("ambient",material.rasterAmbient,0.f,4.f)||
+               !read("dayAmbient",material.rasterDayAmbient,0.f,4.f)||
+               !read("sun",material.rasterSun,0.f,4.f)||
+               !read("specular",material.rasterSpecular,0.f,4.f)||
+               !read("specularPower",material.rasterSpecularPower,1.f,256.f)){
+                result.error="Invalid rasterLighting coefficient: "+id;return result;
+            }
+        }
         // Explicit, generic emissive material declaration. Not tied to any
         // scene, object name or light-strip identity.
         if(j.contains("emission")){
@@ -996,7 +1018,7 @@ Camera makeCamera(const CameraPreset& preset,int width,int height) {
     c.eye=preset.eye;c.f=norm(preset.target-preset.eye);
     c.r=norm(cross(c.f,{0,1,0}));
     c.u=norm(cross(c.r,c.f));
-    c.tanHalf=std::tan(clampf(preset.fov,20.f,100.f)*PI/360.f);
+    c.tanHalf=std::tan(clampf(preset.fov,20.f,170.f)*PI/360.f);
     c.aspect=float(width)/std::max(height,1);
     c.pixelAngle=2*c.tanHalf/std::max(width,1);
     return c;

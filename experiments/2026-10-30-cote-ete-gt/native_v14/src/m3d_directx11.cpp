@@ -10,6 +10,7 @@
 #include "m3d_dx11_r001.h"
 #include "m3d_dx11_emission.h"
 #include "m3d_zmaterial.h"
+#include "m3d_raster_material.h"
 #include "m3d_zreflect_runtime.h"
 #include "../../../../v17/weather/clouds.h"
 
@@ -563,102 +564,18 @@ public:
             const std::string& name=scene.mat[m].name;
             if(preservedTextureLayers_[m]>=0)
                 cb.materialTextureDetail[m][0]=float(preservedTextureLayers_[m]);
-            const bool carPaint=name.rfind("sports",0)==0||name=="carSilver"||name=="carBlue"||name=="carGreen"||name=="classicBody";
-            const bool raptureSurface=name=="raptureStone"||name=="raptureBronze"||name=="raptureGlass";
-            float r=1.f,g=1.f,b=1.f,strength=0.f;
-            float spec=0.f,power=34.f,sr=178.f/255.f,sg=202.f/255.f;
-            float emissionR=0.f,emissionG=0.f,emissionB=0.f,emissionStrength=0.f;
-            // Lift the general environment fill without flattening direct sun.
-            // The previous .21/.34/.50 mix left shaded concrete too dark.
-            float diffuseBase=.30f,diffuseDay=.44f,diffuseDirect=.56f;
-            if(name=="foam"){diffuseBase=.60f;diffuseDay=.30f;diffuseDirect=.24f;}
-            else if(name=="orange"){diffuseBase=.34f;diffuseDay=.43f;diffuseDirect=.26f;}
-            else if(carPaint){diffuseBase=.32f;diffuseDay=.42f;diffuseDirect=.32f;}
-            else if(raptureSurface){diffuseBase=.42f;diffuseDay=.28f;diffuseDirect=.50f;}
-            else if(name=="prp_tile_ceramic" || name=="prp_plaster_pale"){
-                // Neutral, slightly stronger diffuse fill in enclosed spaces.
-                diffuseBase=.47f;diffuseDay=.37f;diffuseDirect=.38f;
-            }
-            else if(name=="prp_concrete_panel"){
-                diffuseBase=.38f;diffuseDay=.37f;diffuseDirect=.44f;
-            }
-            if(name=="cse_pool_strip")strength=.38f; // subdued linear luminaire
-            else if(name=="lamp")strength=1.5f*lampFactor;
-            else if(name=="led")strength=1.35f*lampFactor;
-            else if(name=="taillight")strength=1.05f*lampFactor;
-            else if(name=="neon")strength=1.1f;
-            else if(name=="windowlit")strength=.88f;
-            if(name=="cse_pool_strip"){
-                emissionR=.83f;emissionG=.91f;emissionB=1.f;
-                emissionStrength=.24f; // do not overexpose concrete
-            }
-            else if(name=="cse_pool_water"){
-                // Negative emission sentinel identifies exactly this custom
-                // scene-local water material in the pixel shader.
-                emissionStrength=-1.f;
-                spec=.85f;power=58.f;
-                diffuseBase=.25f;diffuseDay=.26f;diffuseDirect=.18f;
-            }
-            else if(name=="cse_neon_red"){
-                emissionR=1.f;emissionG=.09f;emissionB=.035f;emissionStrength=1.65f;
-                strength=.55f;
-            }
-            else if(name=="cse_neon_cyan"){
-                emissionR=.03f;emissionG=.89f;emissionB=1.f;emissionStrength=1.5f;
-                strength=.5f;
-            }
-            else if(name=="cse_neon_gold"){
-                emissionR=1.f;emissionG=.72f;emissionB=.24f;emissionStrength=1.35f;
-                strength=.45f;
-            }
-            else if(name=="lamp"){emissionR=1.f;emissionG=166.f/255.f;emissionB=91.f/255.f;emissionStrength=2.65f*lampFactor;}
-            else if(name=="led"){emissionR=1.f;emissionG=217.f/255.f;emissionB=165.f/255.f;emissionStrength=1.33f*lampFactor;}
-            else if(name=="taillight"){emissionR=1.f;emissionG=28.f/255.f;emissionB=12.f/255.f;emissionStrength=1.25f*lampFactor;}
-            if(scene.mat[m].surfaceAuthored && scene.mat[m].waterSurface){
-                // Generic authored water matches the legacy DX11 water model.
-                emissionStrength=-1.f;
-                spec=.85f;power=58.f;
-                diffuseBase=.25f;diffuseDay=.26f;diffuseDirect=.18f;
-            }
-            if(name=="sea"){spec=.46f;power=25.f;}
-            else if(name=="puddle"){spec=.64f;power=18.f;}
-            else if(name=="glass"||name=="raptureGlass"){spec=.27f;power=34.f;}
-            else if(name=="raptureBronze"){spec=.20f;power=34.f;}
-            else if(name=="metal"||name=="seatSteel"){spec=.24f;power=34.f;}
-            else if(name=="wheelMetal"){spec=.34f;power=42.f;}
-            else if(name=="carSilver"){spec=.94f;power=52.f;}
-            else if(carPaint){spec=.68f;power=30.f;}
-            else if(name=="carGlass"){spec=.52f;power=38.f;}
-            else if(name=="taxi"){spec=.20f;power=34.f;}
-            else if(name=="mutant"){spec=.23f;power=29.f;}
-            else if(name=="scar"){spec=.28f;power=35.f;}
-            else if(name=="wound"){spec=.19f;power=20.f;}
-            else if(name=="asphalt"){spec=.16f;power=13.f;}
-            else if(name=="orange"){spec=.13f;power=42.f;}
-            // The Pripyat material IDs carry generic PBR parameters rather
-            // than the old hardcoded names (metal, puddle, glass). Honor
-            // roughness/metalness/transmission even for unseen material IDs.
-            const float metal=clampf(scene.mat[m].metallic,0.f,1.f);
-            const float surfaceRough=clampf(scene.mat[m].roughnessScale,.08f,1.f);
-            const float transmission=float(scene.mat[m].transmissionPercent)/100.f;
-            spec=std::max(spec,.025f+.29f*metal+.095f*(1.f-surfaceRough)
-                          +.14f*transmission);
-            if(scene.mat[m].roughnessMip.empty())
-                power=clampf(2.f/(surfaceRough*surfaceRough)-2.f,8.f,80.f);
-            // Generic scene-authored emission, shared by DX11 and LumaTrace.
-            dx11::applyAuthoredEmission(scene.mat[m],emissionR,emissionG,emissionB,emissionStrength,strength);
-            cb.materialGlow[m][0]=r;cb.materialGlow[m][1]=g;cb.materialGlow[m][2]=b;cb.materialGlow[m][3]=strength;
-            const auto zm=zmaterial::prepare(metal,scene.mat[m].roughnessScale,transmission==0.f,
-                emissionStrength<0.f,emissionStrength>0.f||strength>0.f,zMaterialOn);
+            const auto prepared=raster_material::prepare(scene.mat[m],lampFactor,zMaterialOn);
+            const auto& zm=prepared.zm;
+            cb.materialGlow[m][0]=prepared.glowR;cb.materialGlow[m][1]=prepared.glowG;cb.materialGlow[m][2]=prepared.glowB;cb.materialGlow[m][3]=prepared.glowStrength;
             cb.materialTextureDetail[m][1]=zm.metal;
             cb.materialTextureDetail[m][2]=zm.diffuse;
             cb.materialTextureDetail[m][3]=zm.roughScale;
-            cb.materialSpecular[m][0]=spec;cb.materialSpecular[m][1]=power;cb.materialSpecular[m][2]=float(roughnessLayers_[m]);cb.materialSpecular[m][3]=metal;
+            cb.materialSpecular[m][0]=prepared.spec;cb.materialSpecular[m][1]=prepared.power;cb.materialSpecular[m][2]=scene.mat[m].rasterSpecularPower>=0.f?-std::abs(float(roughnessLayers_[m])):float(roughnessLayers_[m]);cb.materialSpecular[m][3]=prepared.metal;
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
             cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
-            cb.materialDiffuse[m][0]=diffuseBase;cb.materialDiffuse[m][1]=diffuseDay;cb.materialDiffuse[m][2]=diffuseDirect;cb.materialDiffuse[m][3]=daylight;
-            cb.materialEmission[m][0]=emissionR;cb.materialEmission[m][1]=emissionG;cb.materialEmission[m][2]=emissionB;cb.materialEmission[m][3]=emissionStrength;
+            cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
+            cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
         }
         uint32_t dxLightReferenceCount=0;
         auto appendLight=[&](const Light& l,float scale){
