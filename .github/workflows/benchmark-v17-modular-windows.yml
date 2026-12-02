@@ -1,6 +1,9 @@
 name: CSE WARP Windows modular benchmark
 run-name: V17.037 modular benchmark — Windows ${{ github.run_number }}
 on:
+  push:
+    branches: ['audit/v17-core-stability-003']
+    paths: ['v17/backends/BUILD_REQUEST_003.txt']
   workflow_dispatch:
     inputs:
       full:
