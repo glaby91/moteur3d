@@ -117,13 +117,12 @@ add_executable(v17_primary_quarter_smoke "tests/primary_quarter_smoke.cpp")
 add_test(NAME v17_primary_quarter_exact_budget COMMAND v17_primary_quarter_smoke)
 # Reuse the proven V16 CPU, Compute and raster engines, plus their tests.
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../v16" "${CMAKE_CURRENT_BINARY_DIR}/v16")
-add_subdirectory(backends)
 
 # CSP001 offline compiler. Uses the same scene builder as the runtime.
 add_executable(cse_scene_precompiler tools/cse_scene_precompiler.cpp)
-target_link_libraries(cse_scene_precompiler PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(cse_scene_precompiler PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 add_executable(v17_csp001_smoke tests/csp001_smoke.cpp)
-target_link_libraries(v17_csp001_smoke PRIVATE moteur3d_v16_core Qt6::Core)
+target_link_libraries(v17_csp001_smoke PRIVATE cse_warp::core Qt6::Core)
 add_test(NAME v17_csp001_roundtrip_visibility COMMAND v17_csp001_smoke)
 add_executable(v17_zreflect_catalog_smoke tests/zreflect_catalog_smoke.cpp)
 target_include_directories(v17_zreflect_catalog_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
@@ -133,13 +132,13 @@ target_include_directories(v17_zreflect_index_smoke PRIVATE "${CMAKE_CURRENT_SOU
 add_test(NAME v17_zreflect_spatial_60000 COMMAND v17_zreflect_index_smoke)
 if(WIN32)
     add_executable(v17_atmosphere_warp_ab tests/atmosphere_warp_ab.cpp)
-    target_link_libraries(v17_atmosphere_warp_ab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_atmosphere_warp_ab PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     add_executable(v17_dx11_emission_warp_ab tests/dx11_emission_warp_ab.cpp)
-    target_link_libraries(v17_dx11_emission_warp_ab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_dx11_emission_warp_ab PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     add_executable(v17_dx11_r001_warp_ab tests/dx11_r001_warp_ab.cpp)
-    target_link_libraries(v17_dx11_r001_warp_ab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_dx11_r001_warp_ab PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     add_executable(v17_zreflect_warp_ab tests/zreflect_warp_ab.cpp)
-    target_link_libraries(v17_zreflect_warp_ab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_zreflect_warp_ab PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 endif()
 
 # The Windows ICO is compiled into the EXE so Explorer/taskbar recognize V17.
@@ -209,7 +208,7 @@ endif()
 target_include_directories(moteur3d_v17 PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(moteur3d_v17 PRIVATE moteur3d_v16_core Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Multimedia)
+target_link_libraries(moteur3d_v17 PRIVATE cse_warp::core Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Multimedia)
 if(WIN32)
     # About dialog queries the DXGI primary adapter name without changing device selection.
     target_link_libraries(moteur3d_v17 PRIVATE dxgi xaudio2 crypt32)
@@ -324,6 +323,9 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Preview modules share the original shader compilation rules above.
+add_subdirectory(backends)
+
 # Dedicated Vulkan regression tests. GPU-free mesh parity always runs.
 add_executable(v17_vulkan_dirty_policy_smoke "vulkan/tests/dirty_policy_smoke.cpp")
 add_test(NAME v17_vulkan_incremental_dirty_policy COMMAND v17_vulkan_dirty_policy_smoke)
@@ -354,7 +356,7 @@ if(Vulkan_FOUND)
     add_executable(v17_vulkan_gpu_smoke "vulkan/tests/vulkan_gpu_smoke.cpp")
     target_include_directories(v17_vulkan_gpu_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_vulkan_gpu_smoke PRIVATE moteur3d_v16_core Qt6::Gui)
+    target_link_libraries(v17_vulkan_gpu_smoke PRIVATE cse_warp::core Qt6::Gui)
     if(TARGET v17_vulkan_spirv)
         add_dependencies(v17_vulkan_gpu_smoke v17_vulkan_spirv)
         add_custom_command(TARGET v17_vulkan_gpu_smoke POST_BUILD
@@ -367,7 +369,7 @@ if(Vulkan_FOUND)
     add_executable(v17_vulkan_ab_bench "vulkan/tests/vulkan_ab_bench.cpp")
     target_include_directories(v17_vulkan_ab_bench PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_vulkan_ab_bench PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_vulkan_ab_bench PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     if(TARGET v17_vulkan_spirv)
         add_dependencies(v17_vulkan_ab_bench v17_vulkan_spirv)
         add_custom_command(TARGET v17_vulkan_ab_bench POST_BUILD
@@ -385,7 +387,7 @@ if(WIN32 AND Vulkan_FOUND)
     add_executable(v17_vulkan_khronos_bench WIN32 "vulkan/tests/khronos_bench.cpp")
     target_include_directories(v17_vulkan_khronos_bench PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_vulkan_khronos_bench PRIVATE moteur3d_v16_core user32 gdi32)
+    target_link_libraries(v17_vulkan_khronos_bench PRIVATE cse_warp::core user32 gdi32)
     target_compile_definitions(v17_vulkan_khronos_bench PRIVATE CSE_WARP_BUILD_NUMBER=${V17_BUILD_NUMBER})
     if(MSVC)
         target_compile_options(v17_vulkan_khronos_bench PRIVATE /O2 /EHsc /utf-8)
@@ -405,7 +407,7 @@ if(WIN32 AND Vulkan_FOUND)
     add_executable(v17_vulkan_khronos_console "vulkan/tests/khronos_bench.cpp")
     target_include_directories(v17_vulkan_khronos_console PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_vulkan_khronos_console PRIVATE moteur3d_v16_core user32 gdi32)
+    target_link_libraries(v17_vulkan_khronos_console PRIVATE cse_warp::core user32 gdi32)
     target_compile_definitions(v17_vulkan_khronos_console PRIVATE CSE_WARP_BUILD_NUMBER=${V17_BUILD_NUMBER})
     if(MSVC)
         target_compile_options(v17_vulkan_khronos_console PRIVATE /O2 /EHsc /utf-8)
@@ -451,7 +453,7 @@ add_custom_command(TARGET moteur3d_v17 POST_BUILD
       "${V17_RADIO_TEST_WAV}"
       "$<TARGET_FILE_DIR:moteur3d_v17>/audio/pripyat_radio.wav"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "$<TARGET_FILE:moteur3d_v16_core>"
+      "$<TARGET_FILE:cse_warp::core>"
       "$<TARGET_FILE_DIR:moteur3d_v17>"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
       "${CMAKE_CURRENT_SOURCE_DIR}/../scenes/v16/pavillon01"
@@ -499,7 +501,7 @@ endif()
 target_include_directories(moteur3d_v17_benchmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 target_link_libraries(moteur3d_v17_benchmark PRIVATE
-    moteur3d_v16_core Qt6::Core Qt6::Gui)
+    cse_warp::core Qt6::Core Qt6::Gui)
 target_compile_definitions(moteur3d_v17_benchmark PRIVATE CSE_WARP_BUILD_NUMBER=${V17_BUILD_NUMBER})
 
 # Independent one-route hardware D3D11 profiler (no full benchmark campaign).
@@ -510,7 +512,7 @@ if(WIN32)
     target_include_directories(moteur3d_v17_gpu_trajectory PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(moteur3d_v17_gpu_trajectory PRIVATE
-        moteur3d_v16_core Qt6::Core Qt6::Gui psapi pdh dxgi)
+        cse_warp::core Qt6::Core Qt6::Gui psapi pdh dxgi)
     target_compile_definitions(moteur3d_v17_gpu_trajectory PRIVATE
         CSE_WARP_BUILD_NUMBER=${V17_BUILD_NUMBER})
     if(MSVC)
@@ -522,7 +524,7 @@ endif()
 add_executable(moteur3d_v17_gibake "tools/gi_bake_cli.cpp")
 target_include_directories(moteur3d_v17_gibake PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(moteur3d_v17_gibake PRIVATE moteur3d_v16_core Qt6::Core)
+target_link_libraries(moteur3d_v17_gibake PRIVATE cse_warp::core Qt6::Core)
 target_compile_definitions(moteur3d_v17_gibake PRIVATE CSE_WARP_BUILD_NUMBER=${V17_BUILD_NUMBER})
 if(MSVC)
     target_compile_options(moteur3d_v17_gibake PRIVATE /O2 /EHsc /utf-8)
@@ -544,7 +546,7 @@ if(WIN32)
     add_executable(v17_route30 tools/route30.cpp)
     target_include_directories(v17_route30 PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_route30 PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui user32)
+    target_link_libraries(v17_route30 PRIVATE cse_warp::core Qt6::Core Qt6::Gui user32)
     set_target_properties(v17_route30 PROPERTIES OUTPUT_NAME route30)
     if(TARGET v17_vulkan_spirv)
         add_dependencies(v17_route30 v17_vulkan_spirv)
@@ -561,7 +563,7 @@ add_executable(moteur3d_v17_campaign
 target_include_directories(moteur3d_v17_campaign PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 target_link_libraries(moteur3d_v17_campaign PRIVATE
-    moteur3d_v16_core Qt6::Core Qt6::Gui)
+    cse_warp::core Qt6::Core Qt6::Gui)
 target_compile_definitions(moteur3d_v17_campaign PRIVATE
     CSE_WARP_BUILD_NUMBER=${V17_BUILD_NUMBER})
 if(MSVC)
@@ -602,7 +604,7 @@ if(WIN32)
     target_include_directories(v17_benchmark_scene_load_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(v17_benchmark_scene_load_smoke PRIVATE
-        moteur3d_v16_core Qt6::Core)
+        cse_warp::core Qt6::Core)
     if(MSVC)
         target_compile_options(v17_benchmark_scene_load_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
@@ -616,7 +618,7 @@ if(WIN32)
     target_include_directories(v17_primary_quarter_pripyat_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(v17_primary_quarter_pripyat_smoke PRIVATE
-        moteur3d_v16_core Qt6::Core Qt6::Gui)
+        cse_warp::core Qt6::Core Qt6::Gui)
     if(MSVC)
         target_compile_options(v17_primary_quarter_pripyat_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
@@ -624,7 +626,7 @@ if(WIN32)
     target_include_directories(v17_pbr_compute_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(v17_pbr_compute_smoke PRIVATE
-        moteur3d_v16_core Qt6::Core)
+        cse_warp::core Qt6::Core)
     if(MSVC)
         target_compile_options(v17_pbr_compute_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
@@ -632,7 +634,7 @@ if(WIN32)
     add_executable(v17_gi_bake_smoke "tests/gi_bake_smoke.cpp")
     target_include_directories(v17_gi_bake_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_gi_bake_smoke PRIVATE moteur3d_v16_core)
+    target_link_libraries(v17_gi_bake_smoke PRIVATE cse_warp::core)
     if(MSVC)
         target_compile_options(v17_gi_bake_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
@@ -643,7 +645,7 @@ if(WIN32)
     add_executable(v17_walk_controller_smoke "tests/walk_controller_smoke.cpp")
     target_include_directories(v17_walk_controller_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_walk_controller_smoke PRIVATE moteur3d_v16_core)
+    target_link_libraries(v17_walk_controller_smoke PRIVATE cse_warp::core)
     if(MSVC)
         target_compile_options(v17_walk_controller_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
@@ -652,7 +654,7 @@ if(WIN32)
     add_executable(v17_raster_warp_smoke "tests/raster_warp_smoke.cpp")
     target_include_directories(v17_raster_warp_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_raster_warp_smoke PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_raster_warp_smoke PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     if(MSVC)
         target_compile_options(v17_raster_warp_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
@@ -668,69 +670,69 @@ if(APPLE AND Vulkan_FOUND)
     # A normal Mach-O executable keeps the same asset layout as Linux during this experiment.
     set_target_properties(moteur3d_v17 PROPERTIES MACOSX_BUNDLE FALSE)
     add_executable(v17_macos_scene_smoke "../experiments/macos-metal-vulkan/scene_smoke.cpp")
-    target_link_libraries(v17_macos_scene_smoke PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_macos_scene_smoke PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     add_dependencies(v17_macos_scene_smoke v17_vulkan_spirv)
     add_executable(v17_macos_opt_bench "../experiments/macos-metal-vulkan/opt_bench.cpp")
-    target_link_libraries(v17_macos_opt_bench PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_macos_opt_bench PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     add_dependencies(v17_macos_opt_bench v17_vulkan_spirv)
 endif()
 
 # Escargot research targets only; never built by the default application target.
 add_executable(v17_escargot_lab EXCLUDE_FROM_ALL tools/escargot_lab.cpp)
 target_include_directories(v17_escargot_lab PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_lab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_lab PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 add_executable(v17_escargot_smoke EXCLUDE_FROM_ALL tests/escargot_smoke.cpp)
 target_include_directories(v17_escargot_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_smoke PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_smoke PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 # Deliberately no add_test: absent executable must not break existing ctest.
 
 if(WIN32)
     add_executable(v17_escargot_ab EXCLUDE_FROM_ALL tools/escargot_ab.cpp)
-    target_link_libraries(v17_escargot_ab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_escargot_ab PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     add_executable(v17_escargot_explore_smoke EXCLUDE_FROM_ALL tools/escargot_explore_smoke.cpp moteur3d_v17_render_lumatrace.cpp)
     target_include_directories(v17_escargot_explore_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_escargot_explore_smoke PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui user32)
+    target_link_libraries(v17_escargot_explore_smoke PRIVATE cse_warp::core Qt6::Core Qt6::Gui user32)
     add_executable(v17_escargot_profile EXCLUDE_FROM_ALL tools/escargot_profile.cpp moteur3d_v17_render_lumatrace.cpp)
     target_include_directories(v17_escargot_profile PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_escargot_profile PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui user32)
+    target_link_libraries(v17_escargot_profile PRIVATE cse_warp::core Qt6::Core Qt6::Gui user32)
     add_executable(v17_escargot_scale EXCLUDE_FROM_ALL tools/escargot_scale.cpp)
-    target_link_libraries(v17_escargot_scale PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(v17_escargot_scale PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 endif()
 
 # Object-space reflection diagnostic; independent of the interactive renderer.
 add_executable(v17_escargot_object_lab EXCLUDE_FROM_ALL tools/escargot_object_lab.cpp)
 target_include_directories(v17_escargot_object_lab PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_object_lab PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_object_lab PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 
 add_executable(v17_escargot_object_generic EXCLUDE_FROM_ALL tools/escargot_object_generic.cpp)
 target_include_directories(v17_escargot_object_generic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_object_generic PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_object_generic PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 
 add_executable(v17_escargot_object_opt EXCLUDE_FROM_ALL tools/escargot_object_opt.cpp)
 target_include_directories(v17_escargot_object_opt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_object_opt PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_object_opt PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 
 add_executable(v17_escargot_object_combined EXCLUDE_FROM_ALL tools/escargot_object_combined.cpp)
 target_include_directories(v17_escargot_object_combined PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_object_combined PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_object_combined PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 
 add_executable(v17_escargot_object_compact EXCLUDE_FROM_ALL tools/escargot_object_compact.cpp)
 target_include_directories(v17_escargot_object_compact PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_object_compact PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_object_compact PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 
 add_executable(v17_escargot_object_global EXCLUDE_FROM_ALL tools/escargot_object_global.cpp)
 target_include_directories(v17_escargot_object_global PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_object_global PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_object_global PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 
 add_executable(v17_escargot_object_multilayer EXCLUDE_FROM_ALL tools/escargot_object_multilayer.cpp)
 target_include_directories(v17_escargot_object_multilayer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-target_link_libraries(v17_escargot_object_multilayer PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+target_link_libraries(v17_escargot_object_multilayer PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 
 # Stable native comparison tool; independent of the experimental LT2 renderer.
 if(WIN32)
     add_executable(v17_native_campaign EXCLUDE_FROM_ALL tools/native_campaign.cpp moteur3d_v17_render_lumatrace.cpp moteur3d_v17_render_d3d11.cpp moteur3d_v17_render_vulkan.cpp)
     target_include_directories(v17_native_campaign PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_native_campaign PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui Qt6::Network user32 dxgi crypt32)
+    target_link_libraries(v17_native_campaign PRIVATE cse_warp::core Qt6::Core Qt6::Gui Qt6::Network user32 dxgi crypt32)
     if(TARGET v17_vulkan_spirv)
         add_dependencies(v17_native_campaign v17_vulkan_spirv)
     endif()
@@ -746,7 +748,7 @@ if(WIN32)
         add_dependencies(v17_lt2_campaign v17_vulkan_spirv)
     endif()
     target_include_directories(v17_lt2_campaign PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
-    target_link_libraries(v17_lt2_campaign PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui Qt6::Network user32 dxgi crypt32)
+    target_link_libraries(v17_lt2_campaign PRIVATE cse_warp::core Qt6::Core Qt6::Gui Qt6::Network user32 dxgi crypt32)
     if(MSVC)
         target_compile_options(v17_lt2_campaign PRIVATE /O2 /EHsc /utf-8)
     endif()

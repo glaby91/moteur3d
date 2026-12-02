@@ -21,6 +21,8 @@ inline bool validFrame(const CseBackendFrame& f,const CseBackendOutput& o,uint64
     const uint64_t count=uint64_t(f.width)*uint64_t(f.height);
     if(count>maxPixels||count>o.pixel_capacity)return false;
     if((f.flags&CSE_BACKEND_FRAME_GI)&&!(caps&CSE_BACKEND_CAP_CPU_GI))return false;
+    if((f.flags&CSE_BACKEND_FRAME_EDGE_AA)&&!(caps&CSE_BACKEND_CAP_EDGE_AA))return false;
+    if((f.flags&CSE_BACKEND_FRAME_DENOISE)&&!(caps&CSE_BACKEND_CAP_DENOISE))return false;
     if(!std::isfinite(f.fov)||f.fov<=0.f||f.fov>=180.f||
        !std::isfinite(f.render_hour)||!std::isfinite(f.shadow_hour))return false;
     double dist2=0;

@@ -1,0 +1,25 @@
+# No fake pass: execute both render paths, independently load the exact scene,
+# and require identical pixel hashes. Any unsupported driver or mismatch fails.
+foreach(variable IN ITEMS MODULE_EXE REFERENCE_EXE MODULE_DIR MODE SCENE PERIOD)
+    if(NOT DEFINED ${variable})
+        message(FATAL_ERROR "Missing ${variable}")
+    endif()
+endforeach()
+execute_process(COMMAND "${MODULE_EXE}" "${MODULE_DIR}" "${MODE}" "${SCENE}" "${PERIOD}"
+    RESULT_VARIABLE module_status OUTPUT_VARIABLE module_log ERROR_VARIABLE module_err TIMEOUT 600)
+execute_process(COMMAND "${REFERENCE_EXE}" "${MODE}" "${SCENE}" "${PERIOD}"
+    RESULT_VARIABLE reference_status OUTPUT_VARIABLE reference_log ERROR_VARIABLE reference_err TIMEOUT 600)
+message(STATUS "Module: ${module_log}\n${module_err}")
+message(STATUS "Reference: ${reference_log}\n${reference_err}")
+if(NOT module_status STREQUAL "0" OR NOT reference_status STREQUAL "0")
+    message(FATAL_ERROR "Render process failed: ${module_status}, ${reference_status}")
+endif()
+string(REGEX MATCH "sha256 ([0-9a-f]+)" module_match "${module_log}")
+set(module_hash "${CMAKE_MATCH_1}")
+string(REGEX MATCH "sha256 ([0-9a-f]+)" reference_match "${reference_log}")
+set(reference_hash "${CMAKE_MATCH_1}")
+string(LENGTH "${module_hash}" hash_length)
+if(NOT hash_length EQUAL 64 OR NOT module_hash STREQUAL reference_hash)
+    message(FATAL_ERROR "Exact pixel parity failed: ${MODE} ${PERIOD}")
+endif()
+message(STATUS "Exact pixel parity PASS: ${MODE} ${PERIOD}")

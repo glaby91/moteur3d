@@ -40,6 +40,8 @@ endif()
 # Runtime shader compilation and the explicit shader copy/install rules remain unchanged.
 list(FILTER M3D_RENDER_SOURCES EXCLUDE REGEX "[.](hlsl|hlsli|glsl|vert|frag|comp|spv|metal)$")
 add_library(moteur3d_v16_core SHARED ${M3D_RENDER_SOURCES})
+# Stable engine-neutral target for new code; retain the physical binary name for existing packages.
+add_library(cse_warp::core ALIAS moteur3d_v16_core)
 if(ANDROID AND ANDROID_ABI STREQUAL "x86_64")
     # Dedicated emulator artifact; ARM64 and desktop never get this definition.
     target_compile_definitions(moteur3d_v16_core PRIVATE CSE_ANDROID_EMULATOR_TEST=1)

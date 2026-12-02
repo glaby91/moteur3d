@@ -6,7 +6,7 @@ endif()
 function(cse_backend_module name kind source)
     add_library(cse_backend_${name} MODULE backend_preview.cpp "${CMAKE_CURRENT_SOURCE_DIR}/../${source}")
     target_compile_definitions(cse_backend_${name} PRIVATE CSE_BACKEND_BUILD CSE_BACKEND_NAME="${name}" CSE_BACKEND_${kind})
-    target_link_libraries(cse_backend_${name} PRIVATE moteur3d_v16_core Qt6::Core Qt6::Gui)
+    target_link_libraries(cse_backend_${name} PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     set_target_properties(cse_backend_${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}"
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
     if(APPLE)
@@ -22,7 +22,9 @@ if(WIN32)
     cse_backend_module(d3d11_raster DX11 moteur3d_v17_render_d3d11.cpp)
     cse_backend_module(lumatrace LUMATRACE moteur3d_v17_render_lumatrace.cpp)
 endif()
-cse_backend_module(vulkan VULKAN moteur3d_v17_render_vulkan.cpp)
+if(TARGET v17_vulkan_spirv)
+    cse_backend_module(vulkan VULKAN moteur3d_v17_render_vulkan.cpp)
+endif()
 
 find_package(Threads REQUIRED)
 add_executable(v17_backend_catalog_test backend_catalog_test.cpp)
@@ -41,12 +43,73 @@ add_dependencies(v17_backend_loader_test cse_backend_fixture)
 add_test(NAME v17_backend_loader COMMAND v17_backend_loader_test "$<TARGET_FILE_DIR:cse_backend_fixture>")
 add_executable(v17_backend_probe backend_probe.cpp)
 target_link_libraries(v17_backend_probe PRIVATE Qt6::Core Qt6::Gui)
-# Real scene tests are explicit. Do not silently run an artificial scene instead.
+# Probe and module binaries share one folder. Copy the original shader assets
+# even when only the optional backend targets are built.
+function(cse_stage_probe target)
+    if(TARGET v17_vulkan_spirv)
+        add_dependencies(${target} v17_vulkan_spirv)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/vulkan"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${V17_VULKAN_SPIRV} "$<TARGET_FILE_DIR:${target}>/vulkan"
+            VERBATIM)
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl"
+            "$<TARGET_FILE_DIR:${target}>/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:cse_warp::core>" "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+    add_dependencies(${target} moteur3d_v16_core)
+endfunction()
+cse_stage_probe(v17_backend_probe)
+add_dependencies(v17_backend_probe cse_backend_cpu)
+if(TARGET cse_backend_vulkan)
+    add_dependencies(v17_backend_probe cse_backend_vulkan)
+endif()
+if(WIN32)
+    add_dependencies(v17_backend_probe cse_backend_d3d11_compute cse_backend_d3d11_raster cse_backend_lumatrace)
+endif()
+add_executable(v17_backend_reference_probe backend_reference_probe.cpp
+    ../moteur3d_v17_render.cpp ../moteur3d_v17_render_cpu.cpp
+    ../moteur3d_v17_render_compute.cpp ../moteur3d_v17_render_d3d11.cpp
+    ../moteur3d_v17_render_vulkan.cpp ../moteur3d_v17_render_lumatrace.cpp)
+target_link_libraries(v17_backend_reference_probe PRIVATE cse_warp::core Qt6::Core Qt6::Gui Qt6::Network)
+if(WIN32)
+    target_link_libraries(v17_backend_reference_probe PRIVATE user32 dxgi crypt32)
+endif()
+if(MSVC)
+    target_compile_options(v17_backend_reference_probe PRIVATE /utf-8 /EHsc)
+endif()
+cse_stage_probe(v17_backend_reference_probe)
+# Real scene tests are explicit. Run one path at a time to bound memory.
 set(CSE_BACKEND_TEST_SCENE "" CACHE FILEPATH "Exact scene.json for real preview module probes")
+option(CSE_BACKEND_TEST_GPU "Run hardware-dependent exact GPU parity tests" OFF)
 if(CSE_BACKEND_TEST_SCENE)
     if(NOT EXISTS "${CSE_BACKEND_TEST_SCENE}")
         message(FATAL_ERROR "Backend probe scene not found")
     endif()
-    add_test(NAME v17_backend_cpu_scene COMMAND v17_backend_probe "$<TARGET_FILE_DIR:cse_backend_cpu>" cpu "${CSE_BACKEND_TEST_SCENE}")
-    set_tests_properties(v17_backend_cpu_scene PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:moteur3d_v16_core>")
+    set(modes cpu cpu_gi cpu_gi_extended)
+    if(CSE_BACKEND_TEST_GPU)
+        if(TARGET cse_backend_vulkan)
+            list(APPEND modes vulkan)
+        endif()
+        if(WIN32)
+            list(APPEND modes d3d11_compute d3d11_raster lumatrace)
+        endif()
+    endif()
+    foreach(mode IN LISTS modes)
+        foreach(period IN ITEMS day night)
+            set(test_name "v17_backend_parity_${mode}_${period}")
+            add_test(NAME "${test_name}" COMMAND ${CMAKE_COMMAND}
+                "-DMODULE_EXE=$<TARGET_FILE:v17_backend_probe>"
+                "-DREFERENCE_EXE=$<TARGET_FILE:v17_backend_reference_probe>"
+                "-DMODULE_DIR=$<TARGET_FILE_DIR:cse_backend_cpu>"
+                "-DMODE=${mode}" "-DSCENE=${CSE_BACKEND_TEST_SCENE}" "-DPERIOD=${period}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/backend_parity.cmake")
+            set_tests_properties("${test_name}" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1250
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:cse_warp::core>")
+        endforeach()
+    endforeach()
 endif()

@@ -33,7 +33,9 @@ struct CseBackendScene {
 namespace {
 constexpr uint64_t caps=CSE_BACKEND_CAP_PREVIEW
 #ifdef CSE_BACKEND_CPU
-    |CSE_BACKEND_CAP_CPU_GI
+    |CSE_BACKEND_CAP_CPU_GI|CSE_BACKEND_CAP_EDGE_AA|CSE_BACKEND_CAP_DENOISE
+#elif defined(CSE_BACKEND_COMPUTE)
+    |CSE_BACKEND_CAP_EDGE_AA
 #endif
     ;
 bool onThread(const CseBackendInstance* p) noexcept {
