@@ -1686,6 +1686,19 @@ class VulkanRaster final {
                      <<" MiB, no distance-based LOD reduction\n";
         }
     }
+    bool shadowCompactFor(const ShadowMap& sh){
+        const int width=shadowWidth(sh);
+        const bool valid=sh.size>0&&sh.size<=4096&&width>0&&width<=4096&&
+                         sh.d.size()==size_t(width)*sh.size;
+        if(!valid)return false;
+        if(shadowR16Support_<0){
+            VkFormatProperties p{};
+            vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R16_UNORM,&p);
+            const VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+            shadowR16Support_=(p.optimalTilingFeatures&needed)==needed?1:0;
+        }
+        return shadowR16Support_==1&&zshadow005::prefer16(sh);
+    }
     void updateShadow(const ShadowMap& sh){
         // The supplied immutable ShadowMap already represents a quantized
         // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
@@ -1694,10 +1707,9 @@ class VulkanRaster final {
         const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
                          sh.d.size()==size_t(requestedWidth)*sh.size;
         const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
-        if(shadowR16Support_<0){VkFormatProperties p{};vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R16_UNORM,&p);shadowR16Support_=(p.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)?1:0;}
-        const bool compact=valid&&shadowR16Support_==1&&zshadow005::prefer16(sh);
+        const bool compact=shadowCompactFor(sh);
         const uint32_t packedHeight=valid?uint32_t(zshadow005::packedHeight(sh)):1u;
-        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadowEdge_.image)return;
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadow_.height==packedHeight&&shadowEdge_.image)return;
                 const bool refine=valid&&shadowEdgeReady(sh);
         const auto* edgeData=refine?sh.edgeAtlas.data():nullptr;
         const size_t edgeCount=refine?sh.edgeAtlas.size():0;
@@ -2121,7 +2133,8 @@ public:
                      (shadowImmutableSerial_!=0||zshadow005::globalReady(shadows)||shadowData_!=shadows.d.data()||
                       shadowEdgeData_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.data():nullptr)||
                       shadowEdgeCount_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.size():0)));
-                const bool resourceMutation=sceneModified||shadowModified||
+                const bool shadowFormatModified=shadowCompactFor(shadows)!=shadowCompact_;
+                const bool resourceMutation=sceneModified||shadowModified||shadowFormatModified||
                     (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
                                             swapExtent_.height!=uint32_t(h)));
                 if(resourceMutation){

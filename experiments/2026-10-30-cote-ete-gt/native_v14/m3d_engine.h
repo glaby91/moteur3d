@@ -195,6 +195,9 @@ void closest(const Scene& s,const Ray& r,Hit& best,Stats* st,bool ground=true,in
 int groundMaterial(const Scene& s,V p);
 ShadowMap buildShadow(const Scene& s,Stats& st);
 ShadowMap buildShadow(const Scene& s,Stats& st,V projectionDirection);
+// Stamp only after construction, immediately before publishing a read-only map.
+// Never retain a stamp across depth/atlas mutations. Zero denotes mutable data.
+void stampImmutableShadow(ShadowMap& shadow) noexcept;
 V shade(const Scene& s,const ShadowMap& sm,const Camera& cam,const Ray& r,const Hit& h,Stats& st,bool fog,bool reflections=true);
 V traceColor(const Scene& s,const ShadowMap& sm,const Camera& cam,const Ray& r,Stats& st,bool fog);
 Camera camera(float angleDeg,float elevationDeg,float distance,int w,int h,V look=V{0,1,-8});

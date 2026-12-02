@@ -34,20 +34,28 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
             }
             completed+=batch;
             totalMs+=pass.ms;
-            std::vector<uint32_t> display=result.pixels;
-            if(request.denoise&&completed>=4)
-                display=m3d::denoiseBilateral(display,request.width,request.height,workers);
-            if(request.edgeAA)
-                display=m3d::antialiasEdges4(display,request.width,request.height,4,false);
+            const bool finalFrame=completed==request.sampleCount;
+            // Do not filter or allocate an image that no consumer will receive.
+            if(!finalFrame&&!request.publishProgressiveFrame)continue;
+            std::vector<uint32_t> filtered;
+            const std::vector<uint32_t>* display=&result.pixels;
+            if(request.denoise&&completed>=4){
+                filtered=m3d::denoiseBilateral(*display,request.width,request.height,workers);
+                display=&filtered;
+            }
+            if(request.edgeAA){
+                filtered=m3d::antialiasEdges4(*display,request.width,request.height,4,false);
+                display=&filtered;
+            }
             QImage image(request.width,request.height,QImage::Format_ARGB32);
-            if(image.isNull()||display.size()!=size_t(request.width)*size_t(request.height)){
+            if(image.isNull()||display->size()!=size_t(request.width)*size_t(request.height)){
                 result.reason=L"CPU GI: image allocation failed or incomplete pixel buffer.";
                 return result;
             }
             for(int y=0;y<request.height;++y)
-                std::memcpy(image.scanLine(y),display.data()+size_t(y)*request.width,
+                std::memcpy(image.scanLine(y),display->data()+size_t(y)*request.width,
                             size_t(request.width)*4);
-            if(request.progressive&&completed<request.sampleCount){
+            if(!finalFrame){
                 if(request.publishProgressiveFrame)
                     request.publishProgressiveFrame(std::move(image),completed,
                         request.sampleCount,request.width,request.height);

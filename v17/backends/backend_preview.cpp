@@ -29,6 +29,7 @@ struct CseBackendScene {
     std::shared_ptr<const m3d::ShadowMap> shadow;
     float shadowHour=-1.f;
     uint64_t shadowRevision=0;
+    std::shared_ptr<std::atomic<uint64_t>> serial=std::make_shared<std::atomic<uint64_t>>(0);
 };
 namespace {
 constexpr uint64_t caps=CSE_BACKEND_CAP_PREVIEW
@@ -78,8 +79,9 @@ const m3d::ShadowMap& shadowFor(CseBackendScene& s,float hour,bool& reused){
         const auto solar=cse::weather::solarMotion(hour,rt.solarPolicy);
         auto next=std::make_shared<m3d::ShadowMap>(
             m3d::buildShadow(rt.renderScene,st,m3d::V{solar.east,solar.up,solar.north}));
-        // Leave immutableSerial=0: per-module serial counters would collide
-        // in the still-shared legacy renderer cache.
+        // One process-wide allocator in the shared core prevents cross-module
+        // collisions and allows the GPU to retain the complete immutable map.
+        m3d::stampImmutableShadow(*next);
         s.shadow=std::move(next);s.shadowHour=hour;s.shadowRevision=revision;
     }
     return *s.shadow;
@@ -87,7 +89,8 @@ const m3d::ShadowMap& shadowFor(CseBackendScene& s,float hour,bool& reused){
 Request requestFor(CseBackendScene& s,const CseBackendFrame& f){
     Request r;
     r.scene=s.runtime;r.sceneDatabase=s.database;
-    r.serial=std::make_shared<std::atomic<uint64_t>>(f.generation);
+    s.serial->store(f.generation,std::memory_order_relaxed);
+    r.serial=s.serial;
     r.generation=f.generation;r.width=int(f.width);r.height=int(f.height);
     r.cameraPose.eye={f.eye[0],f.eye[1],f.eye[2]};
     r.cameraPose.target={f.target[0],f.target[1],f.target[2]};

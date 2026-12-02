@@ -1554,10 +1554,11 @@ private:
         const bool cacheEnabled=!(bypass&&std::strcmp(bypass,"1")==0);
         if(cacheEnabled&&shadows.immutableSerial!=0&&shadowImmutableSerial_==shadows.immutableSerial)return true;
         const bool edgeReady=shadowEdgeReady(shadows);
-        const bool sameEdge=!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
+        const bool mayCompareMutable=cacheEnabled&&shadows.immutableSerial==0&&!zshadow005::globalReady(shadows);
+        const bool sameEdge=mayCompareMutable&&(!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
             (shadowEdgeSrv_&&shadowEdgeUploadCache_.size()==shadows.edgeAtlas.size()&&
-             std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0);
-        if(cacheEnabled&&shadows.immutableSerial==0&&!zshadow005::globalReady(shadows)&&shadowUploadCache_.size()==count&&sameEdge&&
+             std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0));
+        if(mayCompareMutable&&shadowUploadCache_.size()==count&&sameEdge&&
            std::memcmp(shadowUploadCache_.data(),shadows.d.data(),count*sizeof(float))==0)return true;
         ID3D11ShaderResourceView* emptyEdge=nullptr;context_->PSSetShaderResources(40,1,&emptyEdge);
         shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
@@ -1577,9 +1578,12 @@ private:
         shadowDepthScale_=compact?shadows.depthRange:1.f;
         ++shadowRevision_;
         shadowImmutableSerial_=cacheEnabled?shadows.immutableSerial:0;
-        if(cacheEnabled&&shadows.immutableSerial==0)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
+        // Mutable global maps deliberately bypass content caching. Do not retain
+        // a fine-only copy that cannot ever yield a cache hit for those maps.
+        const bool cacheMutableFine=mayCompareMutable;
+        if(cacheMutableFine)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
         else std::vector<float>().swap(shadowUploadCache_);
-        if(cacheEnabled&&shadows.immutableSerial==0&&shadowEdgeSrv_)shadowEdgeUploadCache_=shadows.edgeAtlas;
+        if(cacheMutableFine&&shadowEdgeSrv_)shadowEdgeUploadCache_=shadows.edgeAtlas;
         else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
         return true;
     }
