@@ -96,8 +96,9 @@ int main(int argc,char** argv){
     Request r;r.scene=std::make_shared<m3d::v16::Runtime>(std::move(built.runtime));r.sceneDatabase=std::make_shared<const m3d::v16::SceneDatabase>(std::move(loaded.scene));
     r.shadowCache=std::make_shared<CpuShadowCache>();r.serial=std::make_shared<std::atomic<uint64_t>>(0);
     const double sceneMs=clock.nsecsElapsed()/1e6;
-    clock.restart();const bool escReady=prepareEscargotScene(*r.scene);
-    append(rows,{{"type","scene_ready"},{"scene_prepare_ms",sceneMs},{"scene_load_ms",loadMs},{"runtime_build_and_ownership_ms",sceneMs-loadMs},{"escargot_prepare_ms",clock.nsecsElapsed()/1e6},{"escargot_ready",escReady},{"memory",memory()}});
+    const bool quick=qEnvironmentVariableIntValue("CSE_WARP_BENCH_QUICK")==1;
+    clock.restart();const bool escReady=!quick&&prepareEscargotScene(*r.scene);
+    append(rows,{{"type","scene_ready"},{"scene_prepare_ms",sceneMs},{"scene_load_ms",loadMs},{"runtime_build_and_ownership_ms",sceneMs-loadMs},{"escargot_prepare_ms",clock.nsecsElapsed()/1e6},{"escargot_ready",escReady},{"escargot_skipped",quick},{"memory",memory()}});
     const QStringList ids{"v7_pool_fresco","v4_place","v7_curtain_wall_detail"};
     std::vector<m3d::v16::CameraPreset> poses;
     for(const auto& id:ids){const auto& cams=r.scene->cameras;auto it=std::find_if(cams.begin(),cams.end(),[&](const auto& c){return c.id==id;});
@@ -142,6 +143,21 @@ int main(int argc,char** argv){
         return ok;
     };
     const std::vector<Profile> base{{"DX11",4},{"Vulkan",5},{"LT2",6,true}};
+    if(quick){
+        for(const auto& p:base){
+            apply(p);
+            bool healthy=true;
+            for(float hour:{14.75f,22.f}){
+                if(!healthy)break;
+                for(int i=0;i<2;++i){
+                    if(!draw(p,poses[0],hour,i,false)){healthy=false;break;}
+                }
+                if(healthy)healthy=draw(p,poses[0],hour,0,true,true);
+            }
+        }
+        append(rows,{{"type","end"},{"mode","quick"},{"successful_frames",int(frames)},{"failed_frames",int(errors)},{"audio_validated",false},{"memory",memory()}});
+        return errors?1:0;
+    }
     for(const auto& p:base){
         apply(p);bool healthy=true;
         for(float hour:{14.75f,22.f}){if(!healthy)break;
