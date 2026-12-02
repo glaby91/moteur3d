@@ -145,9 +145,14 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
             result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
             return false;
         }
-        if(work.lumaTrace){backend=renderLumaTrace(request,camera,*shadow);result.escargotTelemetry=backend.escargotTelemetry;}
-        else if(work.vulkan)backend=renderVulkanRaster(request,camera,*shadow);
-        else backend=renderD3D11Raster(request,camera,*shadow);
+        switch(static_cast<Backend>(request.backend)){
+        case Backend::LumaTrace:
+            backend=renderLumaTrace(request,camera,*shadow);
+            result.escargotTelemetry=backend.escargotTelemetry;break;
+        case Backend::Vulkan: backend=renderVulkanRaster(request,camera,*shadow);break;
+        case Backend::D3D11Raster: backend=renderD3D11Raster(request,camera,*shadow);break;
+        default: result.error=QStringLiteral("Backend raster non reconnu.");return false;
+        }
 
         work.ok=backend.ok;
         work.stats=backend.stats;
@@ -194,7 +199,7 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
     return false;
 }
 
-bool renderCpuFallback(const Request& request,const m3d::Camera& camera,
+bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
                        Result& result,RenderWork& work){
     if(!work.wantGpu){
         m3d::releaseDirectX11NativeForCurrentThread();
@@ -295,14 +300,23 @@ static Result executeImpl(const Request& request){
     configureRenderWork(request,work);
 
     if(!renderGpuBackend(request,camera,result,work))return result;
-    if(!renderCpuFallback(request,camera,result,work))return result;
+    if(!renderCpuBackend(request,camera,result,work))return result;
     return finalizeResult(request,std::move(result),work);
 }
 Result execute(const Request& request){
     const auto start=std::chrono::steady_clock::now();
     Result result;
     try {
-        result=executeImpl(request);
+        const int id=resolveBackendId(request.backendKey,request.backend);
+        if(!validBackend(id)){
+            initializeResult(request,result);
+            result.error=QStringLiteral("Backend inconnu.");
+        }else if(id!=request.backend){
+            Request resolved=request;resolved.backend=id;
+            result=executeImpl(resolved);
+        }else{
+            result=executeImpl(request);
+        }
     } catch(const std::bad_alloc&) {
         initializeResult(request,result);
         result.error=QStringLiteral("Mémoire insuffisante pour le rendu.");

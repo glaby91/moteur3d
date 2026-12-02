@@ -3,6 +3,7 @@
 #include "backend_policy.h"
 #include <QLibrary>
 #include <QDir>
+#include <QByteArray>
 #include <QFileInfo>
 #include <QString>
 #include <QThread>
@@ -40,7 +41,7 @@ public:
         }
         const QString root=directory.canonicalPath();
         const QFileInfo file(directory.absoluteFilePath(name+suffix()));
-        if(root.isEmpty()||!file.isFile()||file.canonicalPath()!=root){
+        if(root.isEmpty()||!file.isFile()||QFileInfo(file.canonicalFilePath()).absolutePath()!=root){
             error=QStringLiteral("Backend library missing or outside module directory");return false;
         }
         close();

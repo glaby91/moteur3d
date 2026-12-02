@@ -104,6 +104,7 @@ Request requestFor(CseBackendScene& s,const CseBackendFrame& f){
 #else
     r.backend=int(Backend::LumaTrace);
 #endif
+    r.backendKey=std::string(backendKey(r.backend));
     return r;
 }
 BackendResult renderFrame(CseBackendScene& s,const CseBackendFrame& f){
