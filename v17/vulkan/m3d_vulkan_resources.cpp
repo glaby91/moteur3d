@@ -43,6 +43,7 @@ Buffer createBuffer(VkDevice device,const VkPhysicalDeviceMemoryProperties& prop
     buffer.size=bytes;
     VkBufferCreateInfo create{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     create.size=bytes;create.usage=usage;create.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    try {
     check(vkCreateBuffer(device,&create,nullptr,&buffer.handle),"create buffer");
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(device,buffer.handle,&requirements);
@@ -57,6 +58,10 @@ Buffer createBuffer(VkDevice device,const VkPhysicalDeviceMemoryProperties& prop
         check(vkMapMemory(device,buffer.memory,0,VK_WHOLE_SIZE,0,&buffer.mapped),
               "map persistent buffer");
     return buffer;
+    } catch (...) {
+        destroyBuffer(device,buffer);
+        throw;
+    }
 }
 
 void flushBuffer(VkDevice device,const Buffer& buffer) {
