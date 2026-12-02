@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <utility>
 namespace m3d::dx11 {
 inline bool startupProfile() noexcept {
     const char* s=std::getenv("M3D_V17_LT_STARTUP_PROFILE");
@@ -18,7 +19,7 @@ inline bool startupProfile() noexcept {
 struct StartupTimer {
     using Clock=std::chrono::steady_clock;
     const char* stage; bool enabled; Clock::time_point start;
-    explicit StartupTimer(const char* label,bool active=true):stage(label),enabled(active&&startupProfile()),start(Clock::now()){}
+    explicit StartupTimer(const char* label,bool active=true):stage(label),enabled(active&&startupProfile()),start(enabled?Clock::now():Clock::time_point{}){}
     ~StartupTimer(){if(enabled){const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         std::fprintf(stderr,"[WARP startup] %s ms=%.3f\n",stage,ms);}}
 };

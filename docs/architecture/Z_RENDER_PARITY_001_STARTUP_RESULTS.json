@@ -1,0 +1,43 @@
+{
+  "seed": 537049,
+  "cases": 1000,
+  "checks": 106563,
+  "groups": {
+    "scene_switch_and_failure": {
+      "cases": 200,
+      "checks": 13358
+    },
+    "texture_mapping_and_budget": {
+      "cases": 200,
+      "checks": 77463
+    },
+    "shader_key_and_cache_budget": {
+      "cases": 200,
+      "checks": 8702
+    },
+    "lighting_cull_and_alpha": {
+      "cases": 200,
+      "checks": 5040
+    },
+    "quality_and_descriptor_bounds": {
+      "cases": 200,
+      "checks": 2000
+    }
+  },
+  "modeledTransitions": 4000,
+  "reusedColor": 1358,
+  "reusedAll": 668,
+  "coldOrChanged": 2642,
+  "simulatedFailures": 429,
+  "maxShaderCachePayloadBytes": 33551308,
+  "modeledColorTexels": 40822977529,
+  "maxLightDifference": 0,
+  "scope": "Independent deterministic model; no native, GPU, actual performance or full-engine test.",
+  "structureChecks": 18,
+  "rawLiteralLengths": [
+    14252,
+    10389,
+    7928,
+    14259
+  ]
+}

@@ -237,5 +237,6 @@ void main() {
    // The Vulkan _SRGB attachment performs the encode exactly once.
    color=max(color,vec3(0.0));
  }
- result=vec4(color,clamp(f.materialProps[m].z,0.02,1.0));
+ // Match DX11 authored opacity, including a fully transparent material.
+ result=vec4(color,clamp(f.materialProps[m].z,0.0,1.0));
 }
