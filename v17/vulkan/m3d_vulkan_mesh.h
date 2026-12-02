@@ -30,13 +30,9 @@ public:
         if(transparentMaterial){TransparentTriangle t{};std::copy(v,v+3,t.v);t.center=(a+b+c)/3.f;transparent.push_back(t);}
         else vertices.insert(vertices.end(),v,v+3);
     }
-    static V boxUv(V p,V n,float scale) {
-        if(std::abs(n.y)>=std::abs(n.x)&&std::abs(n.y)>=std::abs(n.z))return {p.x*scale,p.z*scale,0};
-        if(std::abs(n.x)>=std::abs(n.z))return {p.z*scale,p.y*scale,0};
-        return {p.x*scale,p.y*scale,0};
-    }
+
     void face(V a,V b,V c,V d,V n,uint32_t mat,float uvScale) {
-        V ta=boxUv(a,n,uvScale),tb=boxUv(b,n,uvScale),tc=boxUv(c,n,uvScale),td=boxUv(d,n,uvScale);
+        V ta=surface_cpu::boxUv(a,n,uvScale),tb=surface_cpu::boxUv(b,n,uvScale),tc=surface_cpu::boxUv(c,n,uvScale),td=surface_cpu::boxUv(d,n,uvScale);
         tri(a,b,c,n,n,n,ta.x,ta.y,tb.x,tb.y,tc.x,tc.y,mat);tri(a,c,d,n,n,n,ta.x,ta.y,tc.x,tc.y,td.x,td.y,mat);
     }
     void box(V mn,V mx,uint32_t mat,float uvScale) {
@@ -62,7 +58,7 @@ public:
             auto point=[&](float a,float b){V p=center;if(axis==0){p.x+=sign*half.x;p.y+=a;p.z+=b;}else if(axis==1){p.y+=sign*half.y;p.x+=a;p.z+=b;}else{p.z+=sign*half.z;p.x+=a;p.y+=b;}V q{clampf(p.x,center.x-inner.x,center.x+inner.x),clampf(p.y,center.y-inner.y,center.y+inner.y),clampf(p.z,center.z-inner.z,center.z+inner.z)};V n=norm(p-q);return std::pair<V,V>{q+n*radius,n};};
             for(size_t y=0;y+1<v.size();y++)for(size_t x=0;x+1<u.size();x++){
                 auto p00=point(u[x],v[y]),p10=point(u[x+1],v[y]),p11=point(u[x+1],v[y+1]),p01=point(u[x],v[y+1]);
-                V uv00=boxUv(p00.first,p00.second,uvScale),uv10=boxUv(p10.first,p10.second,uvScale),uv11=boxUv(p11.first,p11.second,uvScale),uv01=boxUv(p01.first,p01.second,uvScale);
+                V uv00=surface_cpu::boxUv(p00.first,p00.second,uvScale),uv10=surface_cpu::boxUv(p10.first,p10.second,uvScale),uv11=surface_cpu::boxUv(p11.first,p11.second,uvScale),uv01=surface_cpu::boxUv(p01.first,p01.second,uvScale);
                 tri(p00.first,p10.first,p11.first,p00.second,p10.second,p11.second,uv00.x,uv00.y,uv10.x,uv10.y,uv11.x,uv11.y,mat);
                 tri(p00.first,p11.first,p01.first,p00.second,p11.second,p01.second,uv00.x,uv00.y,uv11.x,uv11.y,uv01.x,uv01.y,mat);
             }
