@@ -1741,6 +1741,7 @@ private:
     QCheckBox* rasterCullBox_=nullptr;
     QCheckBox* rasterDynamicLodBox_=nullptr;
     QComboBox* giSamples_=nullptr;
+    QComboBox* giBounces_=nullptr;
     QComboBox* directSamples_=nullptr;
     QCheckBox* progressiveGi_=nullptr;
     QCheckBox* denoiseGi_=nullptr;
@@ -2807,13 +2808,18 @@ private:
         for(int n:{4,8,16,32,64})
             giSamples_->addItem(QStringLiteral("%1 échantillons / pixel").arg(n),n);
         giSamples_->setCurrentIndex(2); // Native Full HD quality baseline: 16 spp.
-        giSamples_->setEnabled(true);
+        const bool initialGi=backendBox_->currentIndex()==2||backendBox_->currentIndex()==3;
+        giSamples_->setEnabled(initialGi);
+        giBounces_=new QComboBox;
+        giBounces_->addItem(QStringLiteral("Automatique (2/4)"),0);
+        for(int n=1;n<=8;++n)giBounces_->addItem(QString::number(n),n);
+        giBounces_->setEnabled(initialGi);
         progressiveGi_=new QCheckBox(QStringLiteral("GI progressive (afficher les passes)"));
         progressiveGi_->setChecked(true);
-        progressiveGi_->setEnabled(true);
+        progressiveGi_->setEnabled(initialGi);
         denoiseGi_=new QCheckBox(QStringLiteral("Débruitage GI bilatéral (optionnel)"));
         denoiseGi_->setChecked(true);
-        denoiseGi_->setEnabled(true);
+        denoiseGi_->setEnabled(initialGi);
         denoiseDirect_=new QCheckBox(QStringLiteral("Débruitage CPU direct (bilatéral)"));
         denoiseDirect_->setChecked(false); // avoid blurring PBR details by default
         sunHour_=new QDoubleSpinBox;
@@ -2914,6 +2920,7 @@ private:
         form->addRow(QStringLiteral("Résolution"),qualityBox_);
         form->addRow(QStringLiteral("Échantillons CPU direct"),directSamples_);
         form->addRow(QStringLiteral("Échantillons GI"),giSamples_);
+        form->addRow(QStringLiteral("Nombre de rebonds GI"),giBounces_);
         form->addRow(QStringLiteral("Heure solaire"),sunHour_);
         form->addRow(cloudAnimationBox_);
         form->addRow(dayNightCycleBox_);
@@ -3230,6 +3237,7 @@ private:
             directSamples_->setEnabled(index==0);
             denoiseDirect_->setEnabled(index==0);
             giSamples_->setEnabled(gi);
+            giBounces_->setEnabled(gi);
             progressiveGi_->setEnabled(gi);
             denoiseGi_->setEnabled(gi);
             selectBackendOutputWindow();
@@ -3253,6 +3261,7 @@ private:
         connect(qualityBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){requestRender();});
         connect(directSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==0)requestRender();});
         connect(giSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
+        connect(giBounces_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
         connect(progressiveGi_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
         connect(denoiseGi_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
         connect(denoiseDirect_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==0)requestRender();});
@@ -4318,7 +4327,8 @@ private:
         const unsigned sampleCount=globalIllumination?
             unsigned(giSamples_->currentData().toInt()):
             (wantGpu?1u:unsigned(directSamples_->currentData().toInt()));
-        const unsigned maxBounces=backend==2?2u:4u;
+        const unsigned chosenBounces=giBounces_->currentData().toUInt();
+        const unsigned maxBounces=chosenBounces?chosenBounces:(backend==2?2u:4u);
         const bool progressive=globalIllumination&&progressiveGi_->isChecked();
         const bool denoise=globalIllumination&&denoiseGi_->isChecked();
         const bool denoiseDirect=!globalIllumination&&!wantGpu&&denoiseDirect_->isChecked();
