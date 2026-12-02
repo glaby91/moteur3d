@@ -1558,7 +1558,8 @@ private:
         const bool sameEdge=mayCompareMutable&&(!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
             (shadowEdgeSrv_&&shadowEdgeUploadCache_.size()==shadows.edgeAtlas.size()&&
              std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0));
-        if(mayCompareMutable&&shadowUploadCache_.size()==count&&sameEdge&&
+        if(mayCompareMutable&&(!compact||shadowDepthScale_==shadows.depthRange)&&
+           shadowUploadCache_.size()==count&&sameEdge&&
            std::memcmp(shadowUploadCache_.data(),shadows.d.data(),count*sizeof(float))==0)return true;
         ID3D11ShaderResourceView* emptyEdge=nullptr;context_->PSSetShaderResources(40,1,&emptyEdge);
         shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
