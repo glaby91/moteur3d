@@ -235,7 +235,11 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
         collectGpuResult(backend,work);
         result.renderer=std::move(backend.renderer);
     }
-    if(!work.ok)reportGpuFailure(backend,result,work);
+    if(!work.ok){
+        result.telemetryStats=work.stats;
+        result.telemetryShadowBuildMs=work.shadowBuildMs;
+        reportGpuFailure(backend,result,work);
+    }
     return work.ok;
 }
 
@@ -265,6 +269,7 @@ bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
     if(work.globalIllumination){
         result.image=std::move(cpu.image);
         result.renderer=std::move(cpu.renderer);
+        result.telemetryStats=cpu.stats;
         result.telemetryShadowBuildMs=work.shadowBuildMs;
         result.milliseconds=cpu.milliseconds+work.shadowBuildMs;
         return false; // GI already produced its final QImage.
@@ -356,6 +361,13 @@ Result execute(const Request& request){
     } catch(const std::exception& e) {
         initializeResult(request,result);
         result.error=QStringLiteral("Exception de rendu : ")+QString::fromUtf8(e.what());
+    }
+    // Native presentation already submitted cannot be undone. Never report a
+    // superseded request as a valid current result to consumers/telemetry.
+    if(request.serial&&!currentRequest(request)&&result.error.isEmpty()){
+        result.image=QImage{};
+        result.directPresented=false;
+        result.error=QStringLiteral("Requête de rendu annulée (génération obsolète).");
     }
     result.telemetryWallMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     return result;

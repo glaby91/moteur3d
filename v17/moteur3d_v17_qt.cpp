@@ -131,7 +131,7 @@ using Result = cse::v17render::Result;
 struct SceneLoadOutcome {
     QString path;
     QString error;
-    v16::SceneDatabase database;
+    std::shared_ptr<const v16::SceneDatabase> database;
     std::shared_ptr<v16::Runtime> runtime;
     uint64_t generation=0;
 };
@@ -3530,9 +3530,8 @@ private:
             SceneLoadOutcome outcome;
             outcome.path=path;
             outcome.generation=token;
-            const auto loaded=v16::loadScene(path);
+            auto loaded=v16::loadScene(path);
             if(!loaded){outcome.error=loaded.error;return outcome;}
-            outcome.database=loaded.scene;
             auto build=v16::buildRuntime(loaded.scene,resolution,
                 [this,token](int percent,const QString& description){
                     QMetaObject::invokeMethod(this,[this,token,percent,description]{
@@ -3546,6 +3545,7 @@ private:
                 });
             if(!build){outcome.error=build.error;return outcome;}
             outcome.runtime=std::make_shared<v16::Runtime>(std::move(build.runtime));
+            outcome.database=std::make_shared<const v16::SceneDatabase>(std::move(loaded.scene));
             cse::v17render::prepareEscargotScene(*outcome.runtime);
             return outcome;
         }));
@@ -3557,7 +3557,7 @@ private:
             if(!queuedScenePath_.isEmpty())beginSceneLoad();
             return; // obsolete load; never apply its resources to new scene
         }
-        if(!outcome.error.isEmpty()||!outcome.runtime){
+        if(!outcome.error.isEmpty()||!outcome.runtime||!outcome.database){
             const QString details=QStringLiteral("%1\n%2")
                 .arg(QDir::toNativeSeparators(outcome.path),outcome.error);
             qWarning().noquote()<<details;
@@ -3587,13 +3587,13 @@ private:
         renderSerial_->fetch_add(1);
         pending_=false;
         runtime_=replacement;
-        sceneDatabase_=std::make_shared<const v16::SceneDatabase>(outcome.database);
+        sceneDatabase_=outcome.database;
         lastImage_=QImage{};
         canvas_->setImage(QImage{});  // Do not keep displaying an old scene.
         canvas_->enableSkyCompositing(false);
         renderTimeLabel_->setText(QStringLiteral("Dernier rendu : —"));
         materialLabel_->setText(QStringLiteral("Sélectionner un matériau dans le catalogue"));
-        const QString sceneRevision=outcome.database.revision.trimmed();
+        const QString sceneRevision=outcome.database->revision.trimmed();
         sceneRevision_=sceneRevision;
         if(sceneRevisionLabel_)sceneRevisionLabel_->setText(sceneRevision.isEmpty()?QStringLiteral("Scène —"):QStringLiteral("Scène %1").arg(sceneRevision));
         updateBackendWindowTitle();
@@ -3618,7 +3618,7 @@ private:
             (scenePath_+QStringLiteral(".m3dgi")).toStdWString()));
         if(bakeGiButton_)bakeGiButton_->setEnabled(true);
         materialsPath_.clear();
-        for(const auto& sector:outcome.database.sectors){
+        for(const auto& sector:outcome.database->sectors){
             const auto entries=sector.resources.value(QStringLiteral("materials"));
             if(!entries.isEmpty()){
                 materialsPath_=QDir(QFileInfo(outcome.path).absolutePath()).absoluteFilePath(entries.front().path);
@@ -3678,7 +3678,7 @@ private:
         }
         cameraBox_->blockSignals(false);
         updateCameraHud();
-        populateTrees(outcome.database);
+        populateTrees(*outcome.database);
         statusBar()->showMessage(QStringLiteral("%1 — %2 objets, %3 triangles, %4 matériaux, PBR %5 px")
             .arg(runtime_->title)
             .arg(runtime_->objects.size())

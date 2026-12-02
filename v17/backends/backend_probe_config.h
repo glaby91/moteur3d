@@ -5,6 +5,7 @@
 #include <QString>
 #include <QByteArray>
 #include <QCryptographicHash>
+#include <QSaveFile>
 #include <iostream>
 
 namespace cse::backends::probe {
@@ -17,8 +18,13 @@ inline CseBackendFrame frame(const cse::v17render::BackendDescriptor& d,bool nig
     f.flags=d.gi?CSE_BACKEND_FRAME_GI:0;
     return f;
 }
-inline void report(const QByteArray& bytes,double ms){
-    std::cout<<"pixels "<<bytes.size()/4<<" wall_ms "<<ms<<" sha256 "
-             <<QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex().constData()<<"\n";
+inline bool report(const QByteArray& bytes,double ms){
+    const auto hash=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex();
+    std::cout<<"pixels "<<bytes.size()/4<<" wall_ms "<<ms<<" sha256 "<<hash.constData()<<std::endl;
+    const auto path=qEnvironmentVariable("CSE_BACKEND_PROBE_RESULT");
+    if(path.isEmpty())return true; // Interactive invocation retains stdout protocol.
+    QSaveFile file(path);
+    const QByteArray record=QByteArray("sha256 ")+hash+'\n';
+    return file.open(QIODevice::WriteOnly)&&file.write(record)==record.size()&&file.commit();
 }
 }

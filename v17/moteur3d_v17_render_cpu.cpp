@@ -34,6 +34,29 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
             }
             completed+=batch;
             totalMs+=pass.ms;
+            // Keep actual cumulative work for progressive and non-progressive GI.
+            result.stats.rays+=pass.rays;
+            result.stats.tests+=pass.tests;
+            result.stats.aabb+=pass.aabb;
+            result.stats.nodes+=pass.nodes;
+            result.stats.hits+=pass.hits;
+            result.stats.sky+=pass.sky;
+            result.stats.texels+=pass.texels;
+            result.stats.depthReads+=pass.depthReads;
+            result.stats.shadowRays+=pass.shadowRays;
+            result.stats.simdRayPackets+=pass.simdRayPackets;
+            result.stats.simdTrianglePackets+=pass.simdTrianglePackets;
+            result.stats.simdTextureSamples+=pass.simdTextureSamples;
+            result.stats.simdLightBatches+=pass.simdLightBatches;
+            result.stats.primarySamples+=pass.primarySamples;
+            result.stats.postMs+=pass.postMs;
+            result.stats.shadowMs+=pass.shadowMs;
+            result.stats.threads=pass.threads;result.stats.avx2=pass.avx2;
+            result.stats.ms=totalMs;
+            if(result.pixels.size()!=size_t(request.width)*size_t(request.height)){
+                result.reason=L"CPU GI: incomplete pixel buffer before postprocessing.";
+                return result;
+            }
             const bool finalFrame=completed==request.sampleCount;
             // Do not filter or allocate an image that no consumer will receive.
             if(!finalFrame&&!request.publishProgressiveFrame)continue;

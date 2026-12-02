@@ -22,6 +22,6 @@ int main(int argc,char** argv){
     CseBackendOutput o{};o.struct_size=sizeof(o);o.pixels=pixels.data();o.pixel_capacity=pixels.size();
     if(module.render(f,o)!=CSE_BACKEND_OK)return 1;
     const QByteArray bytes(reinterpret_cast<const char*>(pixels.data()),qsizetype(pixels.size()*sizeof(uint32_t)));
-    cse::backends::probe::report(bytes,o.render_ms);
+    if(!cse::backends::probe::report(bytes,o.render_ms))return 3;
     return 0;
 }

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
 #include <windows.h>
 #include <psapi.h>
 
@@ -82,6 +83,7 @@ int main(int argc,char** argv){
     if(!telemetry.start({{"benchmark","modular-stability-001"},{"scene","V17.639"}}))return 4;
     struct TelemetryGuard{cse::telemetry::Session& s;~TelemetryGuard(){s.stop();}} tg{telemetry};
     append(rows,{{"type","start"},{"scene","V17.639"},{"commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))},{"telemetry_root",cse::telemetry::root()},{"os",QSysInfo::prettyProductName()}});
+    option("M3D_V17_LT_STARTUP_PROFILE","1");
     option("M3D_V17_STATIC_GEOMETRY_PREP","1");option("CSE_WARP_DX_BENCH_PRESENT_INTERVAL","0");
     option("CSE_WARP_VK_BENCH_PRESENT_MODE","IMMEDIATE");option("M3D_V17_LUMATRACE2_AREA_POLICY","1");
     option("M3D_V17_LUMATRACE2_BUDGET","512");option("CSE_WARP_ESCARGOT_RESIDENT_007","1");
@@ -113,16 +115,19 @@ int main(int argc,char** argv){
         cse::telemetry::SnapshotContext ctx;ctx.sceneValid=true;ctx.textureResolution=2048;ctx.triangles=r.scene->renderScene.obj.size();ctx.materials=r.scene->renderScene.mat.size();ctx.lights=r.scene->renderScene.lights.size();
         auto q=m3d::rasterQualitySettings();ctx.msaa=int(q.msaaSamples);ctx.anisotropy=int(q.anisotropy);
         auto row=cse::telemetry::frameSnapshot(result,"V17.639",ctx);
-        const bool ok=result.error.isEmpty()&&(!isGpu(p.backend)||result.gpu)&&
+        const bool opticsOk=!p.esc||result.escargotTelemetry.available;
+        const bool ltOk=p.backend!=6||result.telemetryStats.lumaTrace2Enabled==p.lt2;
+        const bool ok=opticsOk&&ltOk&&result.error.isEmpty()&&(!isGpu(p.backend)||result.gpu)&&
           (r.directPresent?(result.directPresented&&!result.nativeFallback&&result.telemetryStats.readbackBufferCount==0):
             (!result.image.isNull()&&result.image.width()==r.width&&result.image.height()==r.height));
         row.insert("type","frame");row.insert("profile",p.name);row.insert("camera",pose.id);row.insert("frame",index);
         row.insert("preview",forcePreview);row.insert("audio_active",audio.radio.playing());row.insert("ok",ok);
+        row.insert("lt_mode_matches",ltOk);row.insert("escargot_active",result.escargotTelemetry.available);
         row.insert("error",result.error);row.insert("native_failure",result.nativeFailure);row.insert("renderer",result.renderer);
         row.insert("memory",memory());row.insert("lt2_requested",p.lt2);row.insert("escargot_requested",p.esc);row.insert("reflect_requested",p.reflect);
         if(capture&&ok&&!result.image.isNull()){
             const auto file=QString("%1_%2_%3.png").arg(p.name,pose.id,QString::number(hour));
-            if(result.image.save(out.filePath(file)))row.insert("capture",file);else row.insert("capture_failed",true);}
+            if(result.image.save(out.filePath(file)))row.insert("capture",file);else {row.insert("capture_failed",true);++errors;}}
         if(!append(rows,row))throw std::runtime_error("frame log write failed");
         telemetry.record(result.milliseconds,result.telemetryWallMs,result.telemetryStats.gpuTimingValid,result.telemetryStats.gpuTotalMs,p.backend,"V17.639",[&]{return row;});
         if(ok)telemetry.presented();telemetry.tick();

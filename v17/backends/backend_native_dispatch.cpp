@@ -9,6 +9,7 @@
 #include <cstring>
 #include <mutex>
 #include <memory>
+#include <utility>
 
 namespace cse::v17render {
 namespace {
@@ -18,6 +19,7 @@ struct Slot{
     std::mutex mutex;
     std::unique_ptr<QLibrary> library;
     std::atomic<const Api*> api{nullptr};
+    QString permanentError; // Same-build module contract; retry only after process restart.
 };
 std::array<Slot,5>& moduleRegistry(){
     // Process-lifetime libraries: renderer TLS and asynchronous scene
@@ -36,20 +38,23 @@ const char* suffix(){
 #endif
 }
 const Api* load(unsigned index,QString& error){
-    if(index>=moduleRegistry().size())return nullptr;
+    if(index>=moduleRegistry().size()){error=QStringLiteral("Index de module natif invalide");return nullptr;}
     auto& slot=moduleRegistry()[index];
     if(const auto* ready=slot.api.load(std::memory_order_acquire))return ready;
     std::lock_guard<std::mutex> lock(slot.mutex);
     if(const auto* ready=slot.api.load(std::memory_order_relaxed))return ready;
+    if(!slot.permanentError.isEmpty()){error=slot.permanentError;return nullptr;}
+    auto reject=[&](QString reason)->const Api*{slot.permanentError=std::move(reason);error=slot.permanentError;return nullptr;};
     const QDir root(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("backends")));
     const QString name=QString::fromLatin1(names[index]);
     const QFileInfo file(root.absoluteFilePath(name+QString::fromLatin1(suffix())));
     if(root.canonicalPath().isEmpty()||!file.isFile()||
        QFileInfo(file.canonicalFilePath()).absolutePath()!=root.canonicalPath()){
-        error=QStringLiteral("Module natif absent : ")+name;return nullptr;
+        return reject(QStringLiteral("Module natif absent : ")+name);
     }
     auto library=std::make_unique<QLibrary>(file.canonicalFilePath());
     library->setLoadHints(QLibrary::PreventUnloadHint);
+    // A loader error may be transient (memory pressure, locked file); allow retry.
     if(!library->load()){error=library->errorString();return nullptr;}
     const auto query=reinterpret_cast<Query>(library->resolve("cse_backend_native_query"));
     const auto* api=query?query(cse::backends::native::version):nullptr;
@@ -57,7 +62,7 @@ const Api* load(unsigned index,QString& error){
        !api->name||std::strcmp(api->name,names[index])||!api->build||
        std::strcmp(api->build,CSE_NATIVE_BUILD_TOKEN)||!api->render||
        (index==4&&!api->prepareEscargot)){
-        error=QStringLiteral("Module natif incompatible : ")+name;return nullptr;
+        return reject(QStringLiteral("Module natif incompatible : ")+name);
     }
     // Keep valid module code resident until process exit.
     slot.library=std::move(library);

@@ -52,7 +52,7 @@ int main(int argc,char** argv){
     }
     QByteArray bytes(qsizetype(r.width)*r.height*4,'\0');
     for(int y=0;y<r.height;++y)std::memcpy(bytes.data()+qsizetype(y)*r.width*4,result.image.constScanLine(y),size_t(r.width)*4);
-    cse::backends::probe::report(bytes,result.telemetryWallMs);
+    if(!cse::backends::probe::report(bytes,result.telemetryWallMs))return 3;
     if(const char* warm=std::getenv("CSE_BACKEND_PROBE_WARM");warm&&std::strcmp(warm,"1")==0){
         const auto second=cse::v17render::execute(r);
         if(!second.error.isEmpty()||second.image.isNull())return 1;
