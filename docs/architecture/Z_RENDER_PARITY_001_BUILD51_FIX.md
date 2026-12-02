@@ -1,0 +1,2 @@
+# Build 51 correction
+Native compiler C2065 at lines 1196 and 1276: reference light count extracted into helper but native and deferred readback statistics still consumed it. Restore the exact pre-culling reference count by returning it from the shared traversal and capturing it in DX11. Vulkan may discard the return. No render math, buffer ABI, scene or master changes. 1000 independent telemetry cases, 6000 assertions and 8 source checks passed on proposed text. CI executes the source guard and telemetry model before native compilation. Native build pending.

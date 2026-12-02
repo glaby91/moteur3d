@@ -12,3 +12,27 @@ function runModels(){
     return {seed:537054,cases:1000,checks,groups,scope:"Independent JS models, not native C++ execution, GPU rendering, or measured performance"};
 }
 console.log(JSON.stringify(runModels(),null,2));
+
+function telemetryModel(){
+ let seed=537055,assertions=0;
+ const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed>>>8;};
+ const check=(v)=>{assertions++;if(!v)throw Error("light reference telemetry assertion "+assertions);};
+ for(let i=0;i<1000;i++){
+   const n=i<7?[0,1,63,64,255,256,257][i]:rand()%1025;
+   const source=Array.from({length:n},(_,id)=>({id,exterior:!!(rand()&4),visible:i%5===0?false:i%5===1?true:!!(rand()&8)}));
+   const order=source.filter(x=>x.exterior).concat(source.filter(x=>!x.exterior));
+   let reference=0,submitted=[];for(const x of order){if(reference>=256)continue;++reference;if(x.visible)submitted.push(x.id);}
+   const capped=order.slice(0,256);const actual=capped.filter(x=>x.visible).map(x=>x.id);
+   check(reference===capped.length);check(reference===Math.min(n,256));check(actual.length<=reference);check(JSON.stringify(actual)===JSON.stringify(submitted));check(i%5!==0||actual.length===0);check(i%5!==1||actual.length===reference);
+ }
+ return {cases:1000,assertions,scope:"Independent JS telemetry model; not native engine execution"};
+}
+const fs=require('node:fs');
+const path=require('node:path');
+const src=path.resolve(__dirname,'../../experiments/2026-10-30-cote-ete-gt/native_v14/src/');
+const dx=fs.readFileSync(path.join(src,'m3d_directx11.cpp'),'utf8');
+const lights=fs.readFileSync(path.join(src,'m3d_raster_lights.h'),'utf8');
+const declaration='const uint32_t dxLightReferenceCount=raster_lights::forEachReference(';
+const usages=['nativeStats->dxLightReferenceCount=dxLightReferenceCount;','slot.submitted.dxLightReferenceCount=dxLightReferenceCount;'];
+if(!dx.includes(declaration)||usages.some(s=>!dx.includes(s)||dx.indexOf(s)<dx.indexOf(declaration))||!lights.includes('return referenceCount;'))throw Error('Missing raster reference telemetry declaration/return or consumer');
+console.log(JSON.stringify(telemetryModel(),null,2));

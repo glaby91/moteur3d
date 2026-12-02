@@ -579,7 +579,7 @@ public:
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
         }
-        raster_lights::forEachReference(scene,[&](const Light& l,float scale){
+        const uint32_t dxLightReferenceCount=raster_lights::forEachReference(scene,[&](const Light& l,float scale){
             if(dxR001&&!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
             const uint32_t i=cb.lightCount++;
             raster_lights::pack(l,scale,cb.lightPositionRadius[i],cb.lightColorIntensity[i],cb.zLightCone[i]);

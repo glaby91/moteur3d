@@ -1,0 +1,15 @@
+{
+  "cases": 1000,
+  "assertions": 6000,
+  "scope": "Independent JS telemetry model; not native engine execution",
+  "sourceChecks": {
+    "declaration": true,
+    "native": true,
+    "readback": true,
+    "beforeNative": true,
+    "beforeReadback": true,
+    "returnCount": true,
+    "capBeforeCallback": true,
+    "vkUnchanged": true
+  }
+}

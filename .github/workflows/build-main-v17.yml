@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Z Render Parity 001 architecture preflight
+      - name: Z Render Parity 001 architecture and reference telemetry preflight
         shell: pwsh
         run: |
           node v17/tools/zrender_architecture_preflight.js
