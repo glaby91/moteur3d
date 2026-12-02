@@ -85,7 +85,7 @@ int main(int argc,char** argv){
     append(rows,{{"type","start"},{"scene","V17.639"},{"commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))},{"telemetry_root",cse::telemetry::root()},{"os",QSysInfo::prettyProductName()}});
     option("M3D_V17_LT_STARTUP_PROFILE","1");
     option("M3D_V17_STATIC_GEOMETRY_PREP","1");option("CSE_WARP_DX_BENCH_PRESENT_INTERVAL","0");
-    option("CSE_WARP_VK_BENCH_PRESENT_MODE","IMMEDIATE");option("M3D_V17_LUMATRACE2_AREA_POLICY","1");
+    option("CSE_WARP_VK_BENCH_PRESENT_MODE","FIFO");option("M3D_V17_LUMATRACE2_AREA_POLICY","1");
     option("M3D_V17_LUMATRACE2_BUDGET","512");option("CSE_WARP_ESCARGOT_RESIDENT_007","1");
     option("CSE_WARP_ESCARGOT_ADAPTIVE_008","1");option("CSE_WARP_ESCARGOT_PROFILE","1");
     QElapsedTimer clock;clock.start();
