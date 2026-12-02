@@ -101,11 +101,11 @@ static_assert(sizeof(RasterParityData)==24592,"std430 parity ABI");
 struct Chunk {uint32_t first=0,count=0;V lo{},hi{};};
 struct DrawRange {uint32_t first=0,count=0;};
 template<typename Visible>
-void collectVisibleRanges(const std::vector<Chunk>& chunks,std::vector<DrawRange>& ranges,Visible visible){
+void collectVisibleRanges(const std::vector<Chunk>& chunks,std::vector<DrawRange>& ranges,Visible visible,bool merge){
     ranges.clear();
     for(const auto& chunk:chunks){
         if(!chunk.count||!visible(chunk))continue;
-        if(!ranges.empty() && uint64_t(ranges.back().first)+ranges.back().count==chunk.first &&
+        if(merge && !ranges.empty() && uint64_t(ranges.back().first)+ranges.back().count==chunk.first &&
            uint64_t(ranges.back().count)+chunk.count<=UINT32_MAX)
             ranges.back().count+=chunk.count;
         else ranges.push_back({chunk.first,chunk.count});
@@ -2196,11 +2196,11 @@ public:
             VkRect2D scissor{{0,0},{uint32_t(w),uint32_t(h)}};
             const auto recordingStart=Clock::now();
             // Same culling, same primitive order; share visibility across passes.
-            if(mergeVisibleDraws_){
+            {
                 const auto test=[&](const Chunk& c){return visible(c,cam);};
-                collectVisibleRanges(chunks_,visibleMesh_,test);
-                collectVisibleRanges(boxChunks_,visibleBoxes_,test);
-                collectVisibleRanges(foliageChunks_,visibleFoliage_,test);
+                collectVisibleRanges(chunks_,visibleMesh_,test,mergeVisibleDraws_);
+                collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_);
+                collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_);
             }
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
@@ -2232,8 +2232,7 @@ public:
                     else vkCmdDraw(cmd_,count,1,first,0);
                     ++drawCalls;
                 };
-                if(mergeVisibleDraws_){for(const auto& range:visibleMesh_)draw(range.first,range.count);}
-                else for(const Chunk& c:chunks_)if(visible(c,cam))draw(c.first,c.count);
+                for(const auto& range:visibleMesh_)draw(range.first,range.count);
             }
             if(boxCount_){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);
@@ -2241,8 +2240,7 @@ public:
                 VkDeviceSize boxOffsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,boxVBs,boxOffsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,36,count,0,first);++drawCalls;};
-                if(mergeVisibleDraws_){for(const auto& range:visibleBoxes_)draw(range.first,range.count);}
-                else for(const Chunk& chunk:boxChunks_)if(visible(chunk,cam))draw(chunk.first,chunk.count);
+                for(const auto& range:visibleBoxes_)draw(range.first,range.count);
             }
             if(foliageCount_){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthFoliage_:foliagePipeline_);
@@ -2250,8 +2248,7 @@ public:
                 VkDeviceSize offsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,buffers,offsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,foliageTemplateCount_,count,0,first);++drawCalls;};
-                if(mergeVisibleDraws_){for(const auto& range:visibleFoliage_)draw(range.first,range.count);}
-                else for(const Chunk& chunk:foliageChunks_)if(visible(chunk,cam))draw(chunk.first,chunk.count);
+                for(const auto& range:visibleFoliage_)draw(range.first,range.count);
             }
             };
             if(depthPrepassEnabled_)drawOpaque(true);
