@@ -239,7 +239,7 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
         if(!skip.empty()&&skip[objectIndex])continue;
         const Obj& o=scene.obj[objectIndex];
         const uint32_t m=o.mat;
-        const float scale=uvScaleForMaterial(scene,m);
+        const float scale=(o.kind==Kind::Box||o.kind==Kind::RoundBox)?uvScaleForMaterial(scene,m):0.f;
         mesh.transparentMaterial=m<scene.mat.size() && scene.mat[m].transmissionPercent>0;
         switch(o.kind) {
           case Kind::Triangle:
