@@ -95,6 +95,7 @@ Request requestFor(CseBackendScene& s,const CseBackendFrame& f){
 }
 BackendResult renderFrame(CseBackendScene& s,const CseBackendFrame& f){
     auto r=requestFor(s,f);
+    activateSharedBackend(*s.shared,r.backend);
     m3d::updateLighting(r.renderHour,s.shared->runtime->solarPolicy);
     const auto camera=m3d::v16::makeCamera(r.cameraPose,r.width,r.height);
 #ifdef CSE_BACKEND_COMPUTE
@@ -145,11 +146,8 @@ CseBackendStatus CSE_BACKEND_CALL render(CseBackendInstance* instance,CseBackend
 }
 void CSE_BACKEND_CALL releaseScene(CseBackendInstance* instance,CseBackendScene* scene) noexcept {
     if(!onThread(instance)||!scene||scene->owner!=instance)return;
-    // The preview cache still lives in the shared legacy core; release the
-    // exposed contexts before dropping their scene data.
-    m3d::releaseVulkanDirectForCurrentThread();
-    m3d::releaseVulkanPreviewForCurrentThread();
-    m3d::releaseDirectX11NativeForCurrentThread();
+    // The shared core owns resource lifetime. Closing an inactive module
+    // must not evict the context of another module attached to this scene.
     delete scene;
 }
 void CSE_BACKEND_CALL destroy(CseBackendInstance* instance) noexcept {

@@ -1,5 +1,6 @@
 #include "backend_shared_scene.h"
 #include "backend_policy.h"
+#include "resource_lifecycle.h"
 #include "../weather/solar_cycle.h"
 #include <QByteArray>
 #include <QDir>
@@ -7,6 +8,28 @@
 #include <stdexcept>
 
 namespace cse::backends {
+namespace {
+using cse::v17render::ResourceFamily;
+thread_local CseBackendSharedScene* activeScene=nullptr;
+thread_local ResourceFamily activeFamily=ResourceFamily::None;
+void releaseFamily(ResourceFamily next){
+    const auto release=cse::v17render::releaseOnSwitch(activeFamily,next);
+    if(release.dx)m3d::releaseDirectX11ResourcesForCurrentThread();
+    if(release.compute)m3d::releaseCompute11SceneResources();
+    if(release.vulkan){
+        m3d::releaseVulkanDirectForCurrentThread();
+        m3d::releaseVulkanPreviewForCurrentThread();
+    }
+    activeFamily=next;
+}
+}
+void activateSharedBackend(CseBackendSharedScene& s,int backend){
+    if(s.owner!=std::this_thread::get_id())throw std::logic_error("wrong shared scene thread");
+    const auto next=cse::v17render::resourceFamily(backend);
+    if(next==ResourceFamily::None)throw std::logic_error("invalid backend family");
+    releaseFamily(next);
+    activeScene=&s;
+}
 CseBackendSharedScene* loadSharedScene(const uint8_t* data,uint64_t size) noexcept{
     if(!validPayload(data,size))return nullptr;
     try{
@@ -33,7 +56,13 @@ bool retainSharedScene(CseBackendSharedScene* s) noexcept{
 void releaseSharedScene(CseBackendSharedScene* s) noexcept{
     if(!s)return;
     if(s->owner!=std::this_thread::get_id()||!s->refs)std::terminate();
-    if(--s->refs==0)delete s;
+    if(--s->refs==0){
+        if(activeScene==s){
+            releaseFamily(ResourceFamily::None);
+            activeScene=nullptr;
+        }
+        delete s;
+    }
 }
 const m3d::ShadowMap& sharedShadow(CseBackendSharedScene& s,float hour,bool& reused){
     if(s.owner!=std::this_thread::get_id())throw std::logic_error("wrong shared scene thread");

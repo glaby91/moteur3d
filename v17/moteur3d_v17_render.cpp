@@ -30,14 +30,17 @@
 namespace cse::v17render {
 
 std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
-    const Request& request,double* buildMilliseconds,bool profileRasterBuild){
+    const Request& request,double* buildMilliseconds,bool profileRasterBuild,bool* reused){
     if(buildMilliseconds)*buildMilliseconds=0.0;
+    if(reused)*reused=false;
     if(!request.shadowCache||!request.scene)return {};
     auto& cache=*request.shadowCache;
     std::lock_guard<std::mutex> lock(cache.mutex);
     const auto& renderScene=request.scene->renderScene;
-    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==renderScene.gpuCacheRevision&&cache.shadow)
+    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==renderScene.gpuCacheRevision&&cache.shadow){
+        if(reused)*reused=true;
         return cache.shadow;
+    }
 
     m3d::Stats shadowStats;
     const auto start=std::chrono::steady_clock::now();
@@ -228,13 +231,8 @@ bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
     // Never enter the CPU renderer following a GPU failure.
     if(work.wantGpu||!currentRequest(request))return false;
     bool shadowReused=false;
-    if(request.shadowCache){
-        std::lock_guard<std::mutex> lock(request.shadowCache->mutex);
-        shadowReused=request.shadowCache->scene.lock()==request.scene&&
-            request.shadowCache->hour==request.shadowHour&&
-            request.shadowCache->contentRevision==request.scene->renderScene.gpuCacheRevision&&request.shadowCache->shadow;
-    }
-    const auto shadow=getOrBuildShadow(request,nullptr,false);
+    // Cache lookup and reuse reporting are one transaction, not two locks.
+    const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,false,&shadowReused);
     if(!shadow){
         result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
         return false;
@@ -250,7 +248,8 @@ bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
     if(work.globalIllumination){
         result.image=std::move(cpu.image);
         result.renderer=std::move(cpu.renderer);
-        result.milliseconds=cpu.milliseconds;
+        result.telemetryShadowBuildMs=work.shadowBuildMs;
+        result.milliseconds=cpu.milliseconds+work.shadowBuildMs;
         return false; // GI already produced its final QImage.
     }
     work.stats=cpu.stats;

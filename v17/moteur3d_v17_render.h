@@ -137,7 +137,7 @@ BackendResult renderD3D11Compute(const Request&,const m3d::Camera&);
 BackendResult renderCpu(const Request&,const m3d::Camera&,const m3d::ShadowMap&,bool shadowReused);
 
 std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
-    const Request&,double* buildMilliseconds=nullptr,bool profileRasterBuild=false);
+    const Request&,double* buildMilliseconds=nullptr,bool profileRasterBuild=false,bool* reused=nullptr);
 Result execute(const Request&);
 
 } // namespace cse::v17render

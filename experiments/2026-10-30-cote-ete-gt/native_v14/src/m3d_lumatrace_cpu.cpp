@@ -27,6 +27,20 @@ V representativeAlbedo(const Scene& scene,std::size_t materialIndex) {
     }
     return color*(1.f-clampf(material.metallic,0.f,1.f))*.82f;
 }
+struct MaterialInput {
+    bool transparent=false;
+    std::array<float,4> albedo{};
+};
+MaterialInput prepareMaterialInput(const Scene& scene,std::size_t materialIndex){
+    const V albedo=representativeAlbedo(scene,materialIndex);
+    MaterialInput result{false,{albedo.x,albedo.y,albedo.z,1.f}};
+    if(materialIndex<scene.mat.size()){
+        const auto& m=scene.mat[materialIndex];
+        result.transparent=m.transmissionPercent>0||m.waterSurface||
+            (!m.surfaceAuthored&&m.name=="cse_pool_water");
+    }
+    return result;
+}
 }
 
 bool prepareLumaTraceCpuScene(const Scene& scene,const LumaTraceBvh4& bvh,
@@ -41,6 +55,13 @@ bool prepareLumaTraceCpuScene(const Scene& scene,const LumaTraceBvh4& bvh,
         return false;
     }
 
+    // Material properties and linear colour are invariant during this build.
+    // Avoid three sRGB pow() calls and water-name comparison per triangle.
+    std::vector<MaterialInput> materials;
+    materials.reserve(scene.mat.size());
+    for(std::size_t i=0;i<scene.mat.size();++i)
+        materials.push_back(prepareMaterialInput(scene,i));
+    const auto fallback=prepareMaterialInput(scene,scene.mat.size());
     constexpr std::uint32_t noTriangle=0xffffffffu;
     out.objectToTriangle.assign(scene.obj.size(),noTriangle);
     out.triangleAlbedo.reserve(scene.obj.size());
@@ -51,18 +72,15 @@ bool prepareLumaTraceCpuScene(const Scene& scene,const LumaTraceBvh4& bvh,
             error=L"LumaTrace CPU : les primitives analytiques ne sont pas encore prises en charge.";
             return false;
         }
-        const bool transparent=object.mat<scene.mat.size()&&
-            (scene.mat[object.mat].transmissionPercent>0 || scene.mat[object.mat].waterSurface ||
-             (!scene.mat[object.mat].surfaceAuthored && scene.mat[object.mat].name=="cse_pool_water"));
-        if(!transparent) {
+        const auto& material=object.mat<materials.size()?materials[object.mat]:fallback;
+        if(!material.transparent) {
             if(out.triangleCount==noTriangle) {
                 out={};
                 error=L"LumaTrace CPU : dépassement du nombre de triangles.";
                 return false;
             }
             out.objectToTriangle[i]=out.triangleCount++;
-            const V albedo=representativeAlbedo(scene,std::size_t(object.mat));
-            out.triangleAlbedo.push_back({albedo.x,albedo.y,albedo.z,1.f});
+            out.triangleAlbedo.push_back(material.albedo);
         }
     }
 

@@ -19,4 +19,5 @@ CseBackendSharedScene* loadSharedScene(const uint8_t*,uint64_t) noexcept;
 bool retainSharedScene(CseBackendSharedScene*) noexcept;
 void releaseSharedScene(CseBackendSharedScene*) noexcept;
 const m3d::ShadowMap& sharedShadow(CseBackendSharedScene&,float,bool&);
+void activateSharedBackend(CseBackendSharedScene&,int backend);
 }
