@@ -1,4 +1,5 @@
 #include "m3d_lumatrace_cpu.h"
+#include "m3d_surface_cpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,27 +7,7 @@
 
 namespace m3d {
 namespace {
-float srgbToLinear(float x) {
-    x=clampf(x,0.f,1.f);
-    return x<=.04045f?x/12.92f:std::pow((x+.055f)/1.055f,2.4f);
-}
-V representativeAlbedo(const Scene& scene,std::size_t materialIndex) {
-    if(materialIndex>=scene.mat.size())return {.45f,.45f,.45f};
-    const Material& material=scene.mat[materialIndex];
-    V color{.55f,.55f,.55f};
-    if(!material.colorMip.empty()&&!material.colorMip.back().p.empty()) {
-        const std::uint32_t rgb=material.colorMip.back().p.front();
-        color={srgbToLinear(float((rgb>>16)&255u)/255.f),
-               srgbToLinear(float((rgb>>8)&255u)/255.f),
-               srgbToLinear(float(rgb&255u)/255.f)};
-    } else if(!material.mip.empty()&&!material.mip.back().p.empty()) {
-        const std::uint16_t rgb=material.mip.back().p.front();
-        color={srgbToLinear(float((rgb>>11)&31u)/31.f),
-               srgbToLinear(float((rgb>>5)&63u)/63.f),
-               srgbToLinear(float(rgb&31u)/31.f)};
-    }
-    return color*(1.f-clampf(material.metallic,0.f,1.f))*.82f;
-}
+using surface_cpu::representativeAlbedo;
 struct MaterialInput {
     bool transparent=false;
     std::array<float,4> albedo{};
@@ -36,8 +17,7 @@ MaterialInput prepareMaterialInput(const Scene& scene,std::size_t materialIndex)
     MaterialInput result{false,{albedo.x,albedo.y,albedo.z,1.f}};
     if(materialIndex<scene.mat.size()){
         const auto& m=scene.mat[materialIndex];
-        result.transparent=m.transmissionPercent>0||m.waterSurface||
-            (!m.surfaceAuthored&&m.name=="cse_pool_water");
+        result.transparent=surface_cpu::rayTransparent(m);
     }
     return result;
 }
