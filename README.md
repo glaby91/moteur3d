@@ -1,11 +1,38 @@
 # CSE WARP — moteur 3D V17
 
-**Moteur : V17.031 · scène de démarrage de référence : V17.634 · scène CI Z Reflect : V17.631 (version de scène indépendante)**
+**Dernier bilan CI : V17.037 · référence historique : V17.031 · scène de démarrage de référence : V17.634 · scène CI Z Reflect : V17.631 (version de scène indépendante)**
 CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu, le noyau moteur partagé avec V16, les outils de benchmark et un mécanisme de mise à jour de scène. La V17 reste une version expérimentale : les performances et la présentation native doivent être mesurées sur le GPU visé.
 
 > La branche principale du moteur est `master`. [État des branches](BRANCH_STATUS.md) · [Validation L01/L02 V17.029](v17/docs/L01_SOLAR_PCF_V17029.md) · [Build V17.031 validée](https://github.com/glaby91/moteur3d/actions/runs/46068889675).
 
 **Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Télécharger les quatre versions](#distributions-v17031--quatre-plateformes) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
+
+## Dernier bilan CI — V17.037 (2 décembre 2026)
+
+Sources testées : [master, commit ceb5ca36](https://github.com/glaby91/moteur3d/commit/ceb5ca36e4798c39127fc59acf5b5bb4328944e6). Les validations V17.031 ci-dessous sont conservées comme historique.
+
+| Plateforme | Build | Validation CI | Package |
+|---|---:|---|---|
+| Windows x64 | 54 | Réussie | [ZIP](https://github.com/glaby91/moteur3d/actions/runs/46893435172/artifacts/15611970563) |
+| Linux Vulkan x86_64 | 19 | Réussie | [ZIP](https://github.com/glaby91/moteur3d/actions/runs/46893435168/artifacts/15608874961) |
+| macOS ARM64 MoltenVK | 19 | Réussie après relance | [Package](https://github.com/glaby91/moteur3d/actions/runs/46893435324/artifacts/15619740790) |
+| Android ARM64 | 15 | APK compilé, simulation non validée | [APK](https://github.com/glaby91/moteur3d/actions/runs/46893435200/artifacts/15610027076) |
+| Android x86_64 | 15 | APK compilé, simulation non validée | [APK](https://github.com/glaby91/moteur3d/actions/runs/46893435200/artifacts/15614818810) |
+
+Android : échec de l'étape Enable KVM, commande `test -r /dev/kvm -a -w /dev/kvm`, code de sortie 1 ; comparaison ignorée. [Journal](https://github.com/glaby91/moteur3d/actions/runs/46893435200/job/143531242535). La cause exacte (absence du périphérique ou permissions) reste à établir. macOS : [diagnostics](https://github.com/glaby91/moteur3d/actions/runs/46893435324/artifacts/15619332741). Les résultats CI ne constituent pas une validation exhaustive sur GPU physique.
+
+### Audit et restructuration — branche expérimentale
+
+[Branche audit/v17-core-stability-001](https://github.com/glaby91/moteur3d/tree/audit/v17-core-stability-001) · [Contrat Z Render et plan de migration](https://github.com/glaby91/moteur3d/blob/audit/v17-core-stability-001/v17/backends/README.md).
+
+- Correctifs préparés sur la branche : validation des requêtes, contrôles d'allocation et d'overflow, propagation des erreurs CPU, nettoyage Vulkan en cas d'exception, centralisation des identifiants de backend et configuration Escargot.
+- Z Render : interface C ABI versionnée et chargeur dynamique par nom créés, mais non raccordés au rendu de production. Cible : modules externes DLL (Windows), SO (Linux/Android), dylib (macOS), avec cycle de vie et version indépendants. Présentation GPU directe et partage des ressources à concevoir avant migration.
+- Suppression des dépendances historiques V14/V16 et des noms de génération dans le code actif : chantier ouvert, références CMake recensées, déplacement non réalisé.
+- Décomposition : une fonction par responsabilité, noms explicites, sans surcharge, sans copies ou synchronisations supplémentaires ; mutualisation des fonctions communes.
+- Démarrage LumaTrace : mesurer les coûts de préparation et de construction BVH/BVH4 ; privilégier le cache CSP001 associé à la scène. Aucun gain nouveau mesuré.
+- Parité DX11/Vulkan et optimisation HD620 : objectifs maintenus, à mesurer.
+- Validation avant intégration : cinq passes (architecture, consolidation, optimisation, sûreté mémoire/overflow, contre-audit et non-régression). Les nouveaux modules ne sont ni compilés ni validés et ne font pas partie des packages ci-dessus.
+
 
 ## Chantiers en cours — 29 novembre 2026
 
