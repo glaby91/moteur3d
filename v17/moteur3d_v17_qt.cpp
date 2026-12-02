@@ -2807,13 +2807,13 @@ private:
         for(int n:{4,8,16,32,64})
             giSamples_->addItem(QStringLiteral("%1 échantillons / pixel").arg(n),n);
         giSamples_->setCurrentIndex(2); // Native Full HD quality baseline: 16 spp.
-        giSamples_->setEnabled(false);
+        giSamples_->setEnabled(true);
         progressiveGi_=new QCheckBox(QStringLiteral("GI progressive (afficher les passes)"));
         progressiveGi_->setChecked(true);
-        progressiveGi_->setEnabled(false);
+        progressiveGi_->setEnabled(true);
         denoiseGi_=new QCheckBox(QStringLiteral("Débruitage GI bilatéral (optionnel)"));
         denoiseGi_->setChecked(true);
-        denoiseGi_->setEnabled(false);
+        denoiseGi_->setEnabled(true);
         denoiseDirect_=new QCheckBox(QStringLiteral("Débruitage CPU direct (bilatéral)"));
         denoiseDirect_->setChecked(false); // avoid blurring PBR details by default
         sunHour_=new QDoubleSpinBox;
@@ -2862,10 +2862,10 @@ private:
             "Adoucit les hautes lumières sans remonter les demi-teintes.\n"
             "Indépendant des sondes indirectes."));
         QSettings hybridPrefs(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
-        hybridLightBox_->setChecked(useDefaultShowcaseProfile()||hybridPrefs.value(QStringLiteral("Raster/HybridLighting"),true).toBool());
-        filmicToneBox_->setChecked(useDefaultShowcaseProfile()||hybridPrefs.value(QStringLiteral("Raster/FilmicTonemap"),false).toBool());
-        colorEnergyBox_->setChecked(useDefaultShowcaseProfile()||hybridPrefs.value(QStringLiteral("Raster/ColorEnergyBalance"),true).toBool());
-        colorExposureBox_->setValue(useDefaultShowcaseProfile()?0.85:hybridPrefs.value(QStringLiteral("Raster/ColorExposure"),1.0).toDouble());
+        hybridLightBox_->setChecked(hybridPrefs.value(QStringLiteral("Raster/HybridLighting"),true).toBool());
+        filmicToneBox_->setChecked(hybridPrefs.value(QStringLiteral("Raster/FilmicTonemap"),useDefaultShowcaseProfile()).toBool());
+        colorEnergyBox_->setChecked(hybridPrefs.value(QStringLiteral("Raster/ColorEnergyBalance"),true).toBool());
+        colorExposureBox_->setValue(hybridPrefs.value(QStringLiteral("Raster/ColorExposure"),useDefaultShowcaseProfile()?0.85:1.0).toDouble());
         colorExposureBox_->setEnabled(colorEnergyBox_->isChecked());
         m3d::setRasterHybridLightingEnabled(hybridLightBox_->isChecked());
         m3d::setRasterFilmicTonemapEnabled(filmicToneBox_->isChecked());
@@ -2995,7 +2995,7 @@ private:
             initialQuality.frustumCulling=stored.value(QStringLiteral("Raster/Culling"),true).toBool();
             initialQuality.dynamicLod=stored.value(QStringLiteral("Raster/DynamicLOD"),true).toBool();
         }
-        if(useDefaultShowcaseProfile()){
+        if(useDefaultShowcaseProfile()&&!stored.contains(QStringLiteral("Raster/Preset"))){
             initialPreset=3;
             initialQuality=rasterQualityProfile(RasterQualityProfile::Ultra);
             initialQuality.msaaSamples=8;
@@ -3268,28 +3268,28 @@ private:
             m3d::setRasterHybridLightingEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/HybridLighting"),enabled);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==6))requestRender();
+            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6))requestRender();
         });
         connect(colorEnergyBox_,&QCheckBox::toggled,this,[this](bool enabled){
             m3d::setRasterColorEnergyBalanceEnabled(enabled);
             colorExposureBox_->setEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/ColorEnergyBalance"),enabled);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==6))requestRender();
+            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6))requestRender();
         });
         connect(colorExposureBox_,qOverload<double>(&QDoubleSpinBox::valueChanged),
                 this,[this](double value){
             m3d::setRasterColorExposure(float(value));
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/ColorExposure"),value);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==6)&&colorEnergyBox_->isChecked())
+            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6)&&colorEnergyBox_->isChecked())
                 requestRender();
         });
         connect(filmicToneBox_,&QCheckBox::toggled,this,[this](bool enabled){
             m3d::setRasterFilmicTonemapEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/FilmicTonemap"),enabled);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==6))requestRender();
+            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6))requestRender();
         });
         // DX11/QImage: lightweight, independent 30 Hz sky compositor.
         // Native Vulkan has no QImage at all: present a new GPU frame when
