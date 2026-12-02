@@ -13,6 +13,7 @@ bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const Lum
                                const LumaTraceBvh4& bvh,bool enabled,std::wstring& error){
     if(!enabled){if(surfaceConfigured_)resetSurface();return true;}
     if(surfaceConfigured_)return true;
+    m3d::dx11::StartupTimer startupTiming("lt2_v15_chart_plan_and_atlas");
     resetSurface();
     auto fallback=[&](const wchar_t* reason){
         resetSurface();surfaceConfigured_=true;
@@ -60,7 +61,7 @@ bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const Lum
         return fallback(L"LT2 V15: atlas allocation failed");
     auto compile=[&](const char* entry,ComPtr<ID3D11ComputeShader>& out){
         ComPtr<ID3DBlob> code,diag;
-        HRESULT hr=D3DCompile(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
+        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
             "m3d_lumatrace15_compute",nullptr,nullptr,entry,"cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diag);
         if(FAILED(hr)){
             if(diag&&diag->GetBufferPointer())OutputDebugStringA(static_cast<const char*>(diag->GetBufferPointer()));

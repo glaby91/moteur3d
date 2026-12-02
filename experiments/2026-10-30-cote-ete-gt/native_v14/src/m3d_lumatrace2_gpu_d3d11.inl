@@ -91,7 +91,7 @@ bool Compute::allocateExtendedResources(ID3D11Device* device){
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_UNKNOWN;ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Buffer.NumElements=samples;
     if(FAILED(device->CreateUnorderedAccessView(extendedRadiance_.Get(),&ud,&extendedUav_)))return false;
     ComPtr<ID3DBlob> code,diagnostics;
-    if(FAILED(D3DCompile(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
+    if(FAILED(m3d::dx11::compileCached(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
             "m3d_lumatrace2",nullptr,nullptr,"CSShadeSelectedPoints","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics)))return false;
     if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&extendedShader_)))return false;
     return true;

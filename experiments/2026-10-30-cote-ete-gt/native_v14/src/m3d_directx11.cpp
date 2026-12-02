@@ -125,6 +125,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
+#include "m3d_dx11_shader_cache.h"
 #include <wrl/client.h>
 #include "m3d_lumatrace_gpu_d3d11.h"
 #include "m3d_escargot_trace_d3d11.h"
@@ -444,7 +445,7 @@ public:
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
             &&w>=320&&h>=240;
         if(!pending_.empty() &&
-           (sceneKey_!=scene.obj.data() || objectCount_!=scene.obj.size() ||
+           (lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr) || sceneKey_!=scene.obj.data() || objectCount_!=scene.obj.size() ||
             sceneIdentity_!=scene.gpuCacheIdentity ||
             sceneRevision_!=scene.gpuCacheRevision ||
             lastSubmissionQualityBits_!=qualityBits ||
@@ -458,7 +459,12 @@ public:
         if(lumaBvh&&(lumaBvh->nodes.empty()||lumaBvh->primitiveCount==0)){
             error=L"Le BVH4 LumaTrace n’a pas été préparé pour cette scène.";return false;
         }
-        if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh))return false;
+        {
+            m3d::dx11::StartupTimer timing("device_and_scene",!device_||sceneKey_!=scene.obj.data()||
+                sceneIdentity_!=scene.gpuCacheIdentity||sceneRevision_!=scene.gpuCacheRevision||
+                lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
+            if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh))return false;
+        }
         char zValue[16]{};const DWORD zLength=GetEnvironmentVariableA("M3D_V17_ZREFLECT",zValue,DWORD(sizeof(zValue)));
         const char* zOpt=(zLength>0&&zLength<sizeof(zValue))?zValue:nullptr;
         // V17.024: production LumaTrace enables Z Reflect unless explicitly disabled.
@@ -507,7 +513,10 @@ public:
                         !ensureReadback(depth,w,h,error)))return false;
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
         const bool adaptiveRequested=lumaBvh&&adaptiveEnv&&std::strcmp(adaptiveEnv,"1")==0;
-        if(lumaBvh&&!lumaTraceCompute_.prepare(device_.Get(),*lumaBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
+        if(lumaBvh){
+            m3d::dx11::StartupTimer timing("lt_prepare_and_bvh_upload",lumaTraceCompute_.triangleCount()==0);
+            if(!lumaTraceCompute_.prepare(device_.Get(),*lumaBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
+        }
         if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error,&rayGeometry_))return false;
         const char* sharedOpt=std::getenv("M3D_V17_ZMEMORY_SHARED_RAYS");
         const bool sharedRayUsed=lumaBvh&&escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene);
@@ -1641,14 +1650,14 @@ private:
             }
             return result;
         };
-        hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vsCode,&errors);
+        hr=m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du vertex shader DirectX 11 impossible");return false;}
-        hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_luma_packed",nullptr,nullptr,"VSLumaMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&lumaVsCode,&errors);
+        hr=m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),"m3d_luma_packed",nullptr,nullptr,"VSLumaMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&lumaVsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation VS LumaTrace G01/G02 impossible");return false;}
         if(FAILED(device_->CreateVertexShader(lumaVsCode->GetBufferPointer(),lumaVsCode->GetBufferSize(),nullptr,&lumaVs_))){error=L"Création VS LumaTrace G01/G02 impossible";return false;}
-        hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSBoxMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&boxVsCode,&errors);
+        hr=m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"VSBoxMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&boxVsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du shader d'instancing V17 impossible");return false;}
-        hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,
+        hr=m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,
                       "VSEllipseMain","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&ellipseVsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du shader LOD ellipsoïdes impossible");return false;}
         // The exact old shader can be selected to A/B test visual fidelity.
@@ -1674,7 +1683,7 @@ private:
         // conservative local-light rejection are independent A/B paths.
         const D3D_SHADER_MACRO* activeMacros=
             optimizePixels?pixelMacros:(lightAabbCull?lightCullOnlyMacros:nullptr);
-        hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",
+        hr=m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",
             activeMacros,nullptr,"PSMain","ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&psCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du pixel shader DirectX 11 impossible");return false;}
@@ -1683,22 +1692,22 @@ private:
             try{
                 const std::string objectSource=std::string("#define CSE_ESCARGOT_RASTER_DIRECT 1\n")+dx11::shaders::raster::kShader+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
                 ComPtr<ID3DBlob> objectCode;errors.Reset();
-                HRESULT objectHr=D3DCompile(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);
+                HRESULT objectHr=m3d::dx11::compileCached(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);
                 if(FAILED(objectHr))objectShaderError_=shaderError(L"Object GPU pixel shader compilation");
                 else if(FAILED(device_->CreatePixelShader(objectCode->GetBufferPointer(),objectCode->GetBufferSize(),nullptr,&objectPs_)))objectShaderError_=L"Object GPU pixel shader creation";
             }catch(const std::exception&){objectShaderError_=L"Object GPU shader source assembly";}
         }
         ComPtr<ID3DBlob> reflectionDepthCode;
-        errors.Reset();hr=D3DCompile(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"PSReflectionDepth","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&reflectionDepthCode,&errors);
+        errors.Reset();hr=m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",nullptr,nullptr,"PSReflectionDepth","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&reflectionDepthCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du Z Prepass miroir impossible");return false;}
         if(FAILED(device_->CreatePixelShader(reflectionDepthCode->GetBufferPointer(),reflectionDepthCode->GetBufferSize(),nullptr,&reflectionDepthPs_))){error=L"Creation du Z Prepass miroir impossible";return false;}
         ComPtr<ID3DBlob> skyVsCode,skyPsCode;
         errors.Reset();
-        hr=D3DCompile(dx11::shaders::sky::kCloudSkyShader,sizeof(dx11::shaders::sky::kCloudSkyShader)-1,"CSE_WARP_CloudSky",
+        hr=m3d::dx11::compileCached(dx11::shaders::sky::kCloudSkyShader,sizeof(dx11::shaders::sky::kCloudSkyShader)-1,"CSE_WARP_CloudSky",
             nullptr,nullptr,"VSSky","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&skyVsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation sommet ciel impossible");return false;}
         errors.Reset();
-        hr=D3DCompile(dx11::shaders::sky::kCloudSkyShader,sizeof(dx11::shaders::sky::kCloudSkyShader)-1,"CSE_WARP_CloudSky",
+        hr=m3d::dx11::compileCached(dx11::shaders::sky::kCloudSkyShader,sizeof(dx11::shaders::sky::kCloudSkyShader)-1,"CSE_WARP_CloudSky",
             nullptr,nullptr,"PSSky","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&skyPsCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation nuages DirectX 11 impossible");return false;}
         if(FAILED(device_->CreateVertexShader(skyVsCode->GetBufferPointer(),
@@ -1708,10 +1717,10 @@ private:
             error=L"Impossible de créer les shaders de nuages.";return false;
         }
         ComPtr<ID3DBlob> mergeVS,mergePS;
-        errors.Reset();hr=D3DCompile(dx11::shaders::composite::kPeripheralComposite,sizeof(dx11::shaders::composite::kPeripheralComposite)-1,
+        errors.Reset();hr=m3d::dx11::compileCached(dx11::shaders::composite::kPeripheralComposite,sizeof(dx11::shaders::composite::kPeripheralComposite)-1,
             "v17_multires",nullptr,nullptr,"VSC","vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&mergeVS,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation VS multires impossible");return false;}
-        errors.Reset();hr=D3DCompile(dx11::shaders::composite::kPeripheralComposite,sizeof(dx11::shaders::composite::kPeripheralComposite)-1,
+        errors.Reset();hr=m3d::dx11::compileCached(dx11::shaders::composite::kPeripheralComposite,sizeof(dx11::shaders::composite::kPeripheralComposite)-1,
             "v17_multires",nullptr,nullptr,"PSC","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&mergePS,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation PS multires impossible");return false;}
         if(FAILED(device_->CreateVertexShader(mergeVS->GetBufferPointer(),mergeVS->GetBufferSize(),nullptr,&mergeVs_)) ||
@@ -1735,7 +1744,7 @@ private:
         // Optional optimized layouts: shader creation failure keeps the reference layout.
         auto optionalVertex=[&](const char* entry,const D3D11_INPUT_ELEMENT_DESC* desc,UINT count,ComPtr<ID3D11VertexShader>& vs,ComPtr<ID3D11InputLayout>& layout){
             ComPtr<ID3DBlob> code,diagnostic;
-            if(FAILED(D3DCompile(shaderSource.c_str(),shaderSource.size(),entry,nullptr,nullptr,entry,"vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostic)))return;
+            if(FAILED(m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),entry,nullptr,nullptr,entry,"vs_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostic)))return;
             if(FAILED(device_->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vs))||
                FAILED(device_->CreateInputLayout(desc,count,code->GetBufferPointer(),code->GetBufferSize(),&layout))){vs.Reset();layout.Reset();}
         };
@@ -1840,18 +1849,33 @@ private:
            lumaTraceGeometryEnabled_==lumaTrace &&
            sceneIdentity_==scene.gpuCacheIdentity &&
            sceneRevision_==scene.gpuCacheRevision)return true;
-        // An edited scene may retain the same std::vector address: revision
-        // tracking is required to refresh its GPU PBR/mesh resources.
-        vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();albedo_.Reset();
+        // Cache identity and revision are authoritative only after a fully
+        // successful build. Keep immutable colour arrays on same-scene backend
+        // switches, even when LT uses a different compact normal/rough layout.
+        const bool sameScene=sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
+            sceneIdentity_!=0&&sceneIdentity_==scene.gpuCacheIdentity&&sceneRevision_==scene.gpuCacheRevision;
+        const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
+        const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
+        const char* disableReuse=std::getenv("M3D_V17_DISABLE_TEXTURE_REUSE");
+        const bool reuseColor=sameScene&&albedo_&&normal_&&roughness_&&!(disableReuse&&std::strcmp(disableReuse,"1")==0);
+        const bool reuseAllTextures=reuseColor&&compactTextures==zMemoryTexturesCompact_;
+        m3d::dx11::StartupTimer rebuildTiming("scene_rebuild");
+        if(m3d::dx11::startupProfile())std::fprintf(stderr,"[WARP startup] textures color=%s all=%s\n",reuseColor?"reuse":"rebuild",reuseAllTextures?"reuse":"rebuild");
+        // Invalidate before any destructive operation: failed rebuild cannot
+        // advertise the previous geometry or a partially uploaded texture set.
+        sceneKey_=nullptr;sceneIdentity_=sceneRevision_=0;objectCount_=0;
+        vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();
+        if(!reuseColor)albedo_.Reset();
         splitGeometry_=false;splitRequested_=wantSplit;geometryVertexBytes_=geometryIndexBytes_=0;
         verticesSrv_.Reset();indicesSrv_.Reset();
-        preservedAlbedo_.Reset();preservedTextureLayers_.fill(-1);
+        if(!reuseColor){preservedAlbedo_.Reset();preservedTextureLayers_.fill(-1);}
         probeSrv_.Reset();probeTexture_.Reset();
         probeNextSrv_.Reset();probeNextTexture_.Reset();
         hasBakedGi_=false;bakedGi_=gibake::Table{};
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
-        roughness_.Reset();normal_.Reset();transparent_.clear();transparentSort_={};vertexCount_=0;indexCount_=0;
+        if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
+        transparent_.clear();transparentSort_={};vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
@@ -1861,8 +1885,10 @@ private:
         foliageVertexCounts_.fill(0);foliage_.clear();foliageInstanceCount_=0;
         zMemoryTiming_.invalidate();lumaTraceCompute_.reset();ID3D11ShaderResourceView* noGrid=nullptr;context_->PSSetShaderResources(39,1,&noGrid);zMemoryGrid_=zmemory::LightGridGpu{};rayGeometry_=escargot_gpu::SharedRayGeometry{};escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
         lumaCpuScene_={};
-        if(lumaTrace&&!prepareLumaTraceCpuScene(scene,*lumaBvh,lumaCpuScene_,error))
-            return false;
+        if(lumaTrace){
+            m3d::dx11::StartupTimer timing("lt_cpu_primitive_tables");
+            if(!prepareLumaTraceCpuScene(scene,*lumaBvh,lumaCpuScene_,error))return false;
+        }
         const uint32_t lumaTriangleCount=lumaTrace?lumaCpuScene_.triangleCount:0;
         zRuntime_.build(scene);
         std::vector<uint32_t> zTag;
@@ -2215,6 +2241,8 @@ private:
         transparent_=std::move(mesh.transparent);
         transparentSort_.build(transparent_);
         // Material textures arrive at different sizes (256..2048), but D3D11
+        if(!reuseAllTextures){
+        m3d::dx11::StartupTimer textureTiming("pbr_texture_prepare_upload");
         // Texture2DArray allocates EVERY slice at the largest width/height.
         // For 136 materials one 2048px mural used to balloon the three GPU
         // arrays + CPU upload buffers to more than 12 GiB, starving 8 GiB PCs.
@@ -2247,8 +2275,6 @@ private:
         // mip dimension, albedo layer or existing scene resolution budget.
         // Signed roughness layer+1 retains the original authored-map flag.
         normalLayers_.fill(0);roughnessLayers_.fill(-1);
-        const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
-        const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
         const bool defaultRough=compactTextures&&std::any_of(scene.mat.begin(),scene.mat.end(),[](const auto& m){return m.roughnessMip.empty();});
         UINT normalCount=compactTextures?0u:matCount,roughCount=compactTextures?(defaultRough?1u:0u):matCount;
         for(UINT m=0;m<matCount;++m){
@@ -2276,7 +2302,7 @@ private:
         }
         for(UINT m=0;m<matCount;m++)for(UINT level=0;level<mipLevels;level++){
             const UINT targetSize=std::max(1u,texSize>>level);const size_t subIndex=size_t(m)*mipLevels+level;
-            auto& color=mipRgba[subIndex];color.resize(size_t(targetSize)*targetSize);
+            auto& color=mipRgba[subIndex];if(!reuseColor)color.resize(size_t(targetSize)*targetSize);
             const int32_t nl=normalLayers_[m],rl=roughnessLayers_[m];
             const size_t normalIndex=!compactTextures?subIndex:(nl>0?size_t(nl-1)*mipLevels+level:0u);
             const size_t roughIndex=!compactTextures?subIndex:(rl>0?size_t(rl-1)*mipLevels+level:0u);
@@ -2285,6 +2311,7 @@ private:
             if(normal)normal->resize(size_t(targetSize)*targetSize,0xffff8080u);
             if(rough)rough->resize(size_t(targetSize)*targetSize,184);
             const Material& material=scene.mat[m];
+            if(!reuseColor){
             if(!material.colorMip.empty()){
                 const ColorLevel& l=material.colorMip[std::min<size_t>(level,material.colorMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
@@ -2300,6 +2327,7 @@ private:
                     color[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
                 }
             }else std::fill(color.begin(),color.end(),0xff808080u);
+            }
             if(!material.normalMip.empty()){
                 const Level& l=material.normalMip[std::min<size_t>(level,material.normalMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
@@ -2315,14 +2343,16 @@ private:
                     (*rough)[size_t(y)*targetSize+x]=uint8_t(((l.p[size_t(sy)*l.size+sx]>>11)&31)*255/31);
                 }
             }
-            sub[subIndex].pSysMem=color.data();sub[subIndex].SysMemPitch=targetSize*4;sub[subIndex].SysMemSlicePitch=targetSize*targetSize*4;
+            if(!reuseColor){sub[subIndex].pSysMem=color.data();sub[subIndex].SysMemPitch=targetSize*4;sub[subIndex].SysMemSlicePitch=targetSize*targetSize*4;}
             if(normal)normalSub[normalIndex]={normal->data(),targetSize*4,targetSize*targetSize*4};
             if(rough)roughSub[roughIndex]={rough->data(),targetSize,targetSize*targetSize};
         }
         D3D11_TEXTURE2D_DESC td{};td.Width=texSize;td.Height=texSize;td.MipLevels=mipLevels;td.ArraySize=matCount;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;ComPtr<ID3D11Texture2D> texture;
-        if(FAILED(device_->CreateTexture2D(&td,sub.data(),&texture))){error=L"Chargement des textures dans DirectX 11 impossible.";return false;}
         D3D11_SHADER_RESOURCE_VIEW_DESC sv{};sv.Format=td.Format;sv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;sv.Texture2DArray.MipLevels=mipLevels;sv.Texture2DArray.ArraySize=matCount;
-        if(FAILED(device_->CreateShaderResourceView(texture.Get(),&sv,&albedo_))){error=L"Création de la table de textures DirectX 11 impossible.";return false;}
+        if(!reuseColor){
+            if(FAILED(device_->CreateTexture2D(&td,sub.data(),&texture))){error=L"Chargement des textures dans DirectX 11 impossible.";return false;}
+            if(FAILED(device_->CreateShaderResourceView(texture.Get(),&sv,&albedo_))){error=L"Création de la table de textures DirectX 11 impossible.";return false;}
+        }
         td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         // SRV format must match the typed normal-map resource. Keeping the
         // previous albedo SRGB view description causes E_INVALIDARG on D3D11.
@@ -2336,6 +2366,9 @@ private:
         if(FAILED(device_->CreateTexture2D(&td,roughSub.data(),&roughTexture))){error=L"Chargement des rugosités dans DirectX 11 impossible.";return false;}
         sv.Format=td.Format;
         if(FAILED(device_->CreateShaderResourceView(roughTexture.Get(),&sv,&roughness_))){error=L"Création de la table de rugosités DirectX 11 impossible.";return false;}
+        }
+        if(!reuseColor){
+        m3d::dx11::StartupTimer artworkTiming("protected_texture_prepare_upload");
         // Keep scene-authored paintings in a small independent texture array.
         // The ordinary atlas can drop to 256px on crowded scenes; this tier
         // preserves requested mural detail without enlarging every material.
@@ -2411,6 +2444,7 @@ private:
             std::clog<<"[CSE WARP D3D11] Protected artwork tier: "<<preservedIds.size()
                      <<" materials, "<<preservedSize<<"x"<<preservedSize
                      <<", "<<preservedBytes/(1024*1024)<<" MiB\n";
+        }
         }
         sceneKey_=scene.obj.data();objectCount_=scene.obj.size();
         sceneIdentity_=scene.gpuCacheIdentity;sceneRevision_=scene.gpuCacheRevision;

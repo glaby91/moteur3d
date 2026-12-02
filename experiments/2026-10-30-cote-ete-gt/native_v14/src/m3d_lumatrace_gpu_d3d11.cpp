@@ -6,6 +6,7 @@
 
 
 #include <d3dcompiler.h>
+#include "m3d_dx11_shader_cache.h"
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <cstring>
@@ -136,7 +137,7 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
 
     auto compileShader=[&](const char* entry,ComPtr<ID3D11ComputeShader>& output){
         ComPtr<ID3DBlob> code,diagnostics;
-        HRESULT hr=D3DCompile(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
+        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
             "m3d_lumatrace_compute",nullptr,nullptr,entry,"cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
         if(FAILED(hr)){
             error=L"Compilation LumaTrace impossible (HRESULT "+std::to_wstring(uint32_t(hr))+L")";
