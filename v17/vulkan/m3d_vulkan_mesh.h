@@ -2,6 +2,7 @@
 // CSE WARP Vulkan: first raster port uses the exact V17 mesh tessellation rules.
 // The source D3D11 renderer remains untouched, enabling image/geometry comparisons.
 #include "m3d_engine.h"
+#include "m3d_surface_cpu.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -16,21 +17,7 @@ struct TransparentTriangle { GpuVertex v[3]; V center; };
 void put(GpuVertex& v,V p,V n,float u,float vv,uint32_t mat) {
     v={{p.x,p.y,p.z},{n.x,n.y,n.z},{u,vv},mat};
 }
-float uvScaleForMaterial(const Scene& scene,uint32_t mat) {
-    if(mat<scene.mat.size()){
-        const std::string& name=scene.mat[mat].name;
-        if(name=="seatSteel")return .95f;
-        if(name=="seatFabricClean"||name=="seatTrim"||name=="seatVinylBrown"||name=="seatSupportPaint")return .85f;
-        if(name=="seatWood")return .65f;
-        if(name=="mural")return .075f;
-        // The old 0.16 scale stretched the 1k surface maps over 6.25 m.
-        // Fine wear and normal detail then vanished at native output sizes.
-        if(name=="concrete")return .34f;
-        if(name=="stone"||name=="brick")return .28f;
-        if(name=="glass"||name=="raptureGlass"||name=="raptureStone")return .16f;
-    }
-    return .65f;
-}
+using surface_cpu::uvScaleForMaterial;
 
 class MeshBuilder {
 public:
