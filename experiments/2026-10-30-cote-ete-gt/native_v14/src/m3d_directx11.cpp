@@ -1996,7 +1996,7 @@ private:
             mesh.currentReceiverId=lumaTrace&&scene.escargotReceiverIds.size()==scene.obj.size()?scene.escargotReceiverIds[objectIndex]:0u;
             const uint32_t m=o.mat;
             if(m>=scene.mat.size()){error=L"DirectX 11 : indice de matériau invalide.";return false;}
-            const float uvScale=uvScaleForMaterial(scene,m);
+            const float uvScale=(o.kind==Kind::Box||o.kind==Kind::RoundBox)?uvScaleForMaterial(scene,m):0.f;
             const bool waterSurface=m<scene.mat.size() && (scene.mat[m].waterSurface ||
                 (!scene.mat[m].surfaceAuthored && scene.mat[m].name=="cse_pool_water"));
             mesh.transparentMaterial=m<scene.mat.size() && (scene.mat[m].transmissionPercent>0 || waterSurface);
