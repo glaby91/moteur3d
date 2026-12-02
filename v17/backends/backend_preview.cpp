@@ -2,6 +2,7 @@
 // structures; Qt and legacy scene/runtime types remain private to this library.
 #include "backend_abi.h"
 #include "backend_policy.h"
+#include "backend_shared_scene.h"
 #include "../moteur3d_v17_render.h"
 #include "../weather/solar_cycle.h"
 #include <QFileInfo>
@@ -24,15 +25,12 @@ using namespace cse::backends;
 struct CseBackendInstance { std::thread::id owner=std::this_thread::get_id(); };
 struct CseBackendScene {
     CseBackendInstance* owner=nullptr;
-    std::shared_ptr<m3d::v16::Runtime> runtime;
-    std::shared_ptr<const m3d::v16::SceneDatabase> database;
-    std::shared_ptr<const m3d::ShadowMap> shadow;
-    float shadowHour=-1.f;
-    uint64_t shadowRevision=0;
+    CseBackendSharedScene* shared=nullptr;
     std::shared_ptr<std::atomic<uint64_t>> serial=std::make_shared<std::atomic<uint64_t>>(0);
+    ~CseBackendScene(){releaseSharedScene(shared);}
 };
 namespace {
-constexpr uint64_t caps=CSE_BACKEND_CAP_PREVIEW
+constexpr uint64_t caps=CSE_BACKEND_CAP_PREVIEW|CSE_BACKEND_CAP_SHARED_SCENE
 #ifdef CSE_BACKEND_CPU
     |CSE_BACKEND_CAP_CPU_GI|CSE_BACKEND_CAP_EDGE_AA|CSE_BACKEND_CAP_DENOISE
 #elif defined(CSE_BACKEND_COMPUTE)
@@ -48,47 +46,30 @@ CseBackendStatus CSE_BACKEND_CALL create(CseBackendInstance** out) noexcept {
     try{*out=new CseBackendInstance;return CSE_BACKEND_OK;}
     catch(...){return CSE_BACKEND_FAILED;}
 }
-CseBackendStatus CSE_BACKEND_CALL prepare(CseBackendInstance* instance,const uint8_t* data,uint64_t size,CseBackendScene** out) noexcept {
+CseBackendStatus CSE_BACKEND_CALL prepareShared(CseBackendInstance* instance,CseBackendSharedScene* shared,CseBackendScene** out) noexcept{
     if(!out)return CSE_BACKEND_INVALID;
     *out=nullptr;
-    if(!onThread(instance)||!validPayload(data,size))return CSE_BACKEND_INVALID;
+    if(!onThread(instance)||!shared)return CSE_BACKEND_INVALID;
     try{
-        const QByteArray pathBytes(reinterpret_cast<const char*>(data)+scenePrefix.size(),
-                                   qsizetype(size-scenePrefix.size()));
-        const QString path=QString::fromUtf8(pathBytes);
-        if(path.toUtf8()!=pathBytes||!QDir::isAbsolutePath(path))return CSE_BACKEND_INVALID;
-        const QFileInfo manifest(path);
-        if(!manifest.isFile()||manifest.fileName()!=QStringLiteral("scene.json"))return CSE_BACKEND_INVALID;
-        auto loaded=m3d::v16::loadScene(manifest.canonicalFilePath());
-        if(!loaded)return CSE_BACKEND_FAILED;
-        auto built=m3d::v16::buildRuntime(loaded.scene,2048);
-        if(!built)return CSE_BACKEND_FAILED;
         auto scene=std::make_unique<CseBackendScene>();
-        scene->owner=instance;
-        scene->runtime=std::make_shared<m3d::v16::Runtime>(std::move(built.runtime));
-        scene->database=std::make_shared<m3d::v16::SceneDatabase>(std::move(loaded.scene));
+        if(!retainSharedScene(shared))return CSE_BACKEND_INVALID;
+        scene->owner=instance;scene->shared=shared;
         *out=scene.release();return CSE_BACKEND_OK;
     }catch(...){return CSE_BACKEND_FAILED;}
 }
-const m3d::ShadowMap& shadowFor(CseBackendScene& s,float hour,bool& reused){
-    const auto& rt=*s.runtime;
-    const auto revision=rt.renderScene.gpuCacheRevision;
-    reused=s.shadow&&s.shadowHour==hour&&s.shadowRevision==revision;
-    if(!reused){
-        m3d::Stats st{};
-        const auto solar=cse::weather::solarMotion(hour,rt.solarPolicy);
-        auto next=std::make_shared<m3d::ShadowMap>(
-            m3d::buildShadow(rt.renderScene,st,m3d::V{solar.east,solar.up,solar.north}));
-        // One process-wide allocator in the shared core prevents cross-module
-        // collisions and allows the GPU to retain the complete immutable map.
-        m3d::stampImmutableShadow(*next);
-        s.shadow=std::move(next);s.shadowHour=hour;s.shadowRevision=revision;
-    }
-    return *s.shadow;
+CseBackendStatus CSE_BACKEND_CALL prepare(CseBackendInstance* instance,const uint8_t* data,uint64_t size,CseBackendScene** out) noexcept{
+    if(!out)return CSE_BACKEND_INVALID;
+    *out=nullptr;
+    if(!onThread(instance)||!validPayload(data,size))return CSE_BACKEND_INVALID;
+    auto* shared=loadSharedScene(data,size);
+    if(!shared)return CSE_BACKEND_FAILED;
+    const auto status=prepareShared(instance,shared,out);
+    releaseSharedScene(shared);
+    return status;
 }
 Request requestFor(CseBackendScene& s,const CseBackendFrame& f){
     Request r;
-    r.scene=s.runtime;r.sceneDatabase=s.database;
+    r.scene=s.shared->runtime;r.sceneDatabase=s.shared->database;
     s.serial->store(f.generation,std::memory_order_relaxed);
     r.serial=s.serial;
     r.generation=f.generation;r.width=int(f.width);r.height=int(f.height);
@@ -114,12 +95,12 @@ Request requestFor(CseBackendScene& s,const CseBackendFrame& f){
 }
 BackendResult renderFrame(CseBackendScene& s,const CseBackendFrame& f){
     auto r=requestFor(s,f);
-    m3d::updateLighting(r.renderHour,s.runtime->solarPolicy);
+    m3d::updateLighting(r.renderHour,s.shared->runtime->solarPolicy);
     const auto camera=m3d::v16::makeCamera(r.cameraPose,r.width,r.height);
 #ifdef CSE_BACKEND_COMPUTE
     return renderD3D11Compute(r,camera);
 #else
-    bool reused=false;const auto& shadow=shadowFor(s,r.shadowHour,reused);
+    bool reused=false;const auto& shadow=sharedShadow(*s.shared,r.shadowHour,reused);
 #ifdef CSE_BACKEND_CPU
     return renderCpu(r,camera,shadow,reused);
 #elif defined(CSE_BACKEND_DX11)
@@ -175,7 +156,7 @@ void CSE_BACKEND_CALL destroy(CseBackendInstance* instance) noexcept {
     if(onThread(instance))delete instance;
 }
 const CseBackendApi api={sizeof(CseBackendApi),CSE_BACKEND_ABI_VERSION,CSE_BACKEND_NAME,"0.1-preview",caps,
-                         create,prepare,render,releaseScene,destroy};
+                         create,prepare,render,releaseScene,destroy,prepareShared};
 }
 extern "C" CSE_BACKEND_EXPORT const CseBackendApi* CSE_BACKEND_CALL cse_backend_query(uint32_t version){
     return version==CSE_BACKEND_ABI_VERSION?&api:nullptr;

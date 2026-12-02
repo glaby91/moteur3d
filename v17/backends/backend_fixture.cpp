@@ -23,6 +23,6 @@ CseBackendStatus CSE_BACKEND_CALL render(CseBackendInstance* i,CseBackendScene* 
 }
 void CSE_BACKEND_CALL release(CseBackendInstance*,CseBackendScene* s){delete s;}
 void CSE_BACKEND_CALL destroy(CseBackendInstance* i){delete i;}
-const CseBackendApi api={sizeof(CseBackendApi),CSE_BACKEND_ABI_VERSION,"fixture","1",CSE_BACKEND_CAP_PREVIEW,create,prepare,render,release,destroy};
+const CseBackendApi api={sizeof(CseBackendApi),CSE_BACKEND_ABI_VERSION,"fixture","1",CSE_BACKEND_CAP_PREVIEW,create,prepare,render,release,destroy,nullptr};
 }
 extern "C" CSE_BACKEND_EXPORT const CseBackendApi* CSE_BACKEND_CALL cse_backend_query(uint32_t v){return v==CSE_BACKEND_ABI_VERSION?&api:nullptr;}

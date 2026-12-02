@@ -116,6 +116,7 @@ add_test(NAME v17_zmemory_vertex_checks COMMAND v17_zmemory_vertex_smoke)
 add_executable(v17_primary_quarter_smoke "tests/primary_quarter_smoke.cpp")
 add_test(NAME v17_primary_quarter_exact_budget COMMAND v17_primary_quarter_smoke)
 # Reuse the proven V16 CPU, Compute and raster engines, plus their tests.
+option(CSE_WARP_EXTERNAL_BACKENDS "Build independent preview backend libraries and ABI tests" OFF)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../v16" "${CMAKE_CURRENT_BINARY_DIR}/v16")
 
 # CSP001 offline compiler. Uses the same scene builder as the runtime.

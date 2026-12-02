@@ -55,7 +55,8 @@ public:
            QString::fromUtf8(api_->name)!=name||!api_->version||
            !(api_->capabilities&CSE_BACKEND_CAP_PREVIEW)||
            !api_->create||!api_->prepare_scene||!api_->render||
-           !api_->release_scene||!api_->destroy){
+           !api_->release_scene||!api_->destroy||
+           ((api_->capabilities&CSE_BACKEND_CAP_SHARED_SCENE)&&!api_->prepare_shared_scene)){
             error=QStringLiteral("Incompatible backend ABI or identity");
             api_=nullptr;close();return false;
         }
@@ -65,16 +66,28 @@ public:
         error.clear();return true;
     }
     uint64_t capabilities() const noexcept {return owningThread()&&api_?api_->capabilities:0;}
-    CseBackendStatus prepare(const uint8_t* bytes,uint64_t size){
-        if(!owningThread()||!instance_||!validPayload(bytes,size))return CSE_BACKEND_INVALID;
-        CseBackendScene* next=nullptr;
-        auto status=api_->prepare_scene(instance_,bytes,size,&next);
+private:
+    CseBackendStatus installPrepared(CseBackendStatus status,CseBackendScene* next){
         if(status!=CSE_BACKEND_OK||!next){
             if(next&&next!=scene_)api_->release_scene(instance_,next);
             return status==CSE_BACKEND_OK?CSE_BACKEND_FAILED:status;
         }
         if(scene_&&scene_!=next)api_->release_scene(instance_,scene_);
         scene_=next;return CSE_BACKEND_OK;
+    }
+public:
+    CseBackendStatus prepare(const uint8_t* bytes,uint64_t size){
+        if(!owningThread()||!instance_||!validPayload(bytes,size))return CSE_BACKEND_INVALID;
+        CseBackendScene* next=nullptr;
+        const auto status=api_->prepare_scene(instance_,bytes,size,&next);
+        return installPrepared(status,next);
+    }
+    CseBackendStatus prepareShared(CseBackendSharedScene* shared){
+        if(!owningThread()||!instance_||!shared)return CSE_BACKEND_INVALID;
+        if(!(api_->capabilities&CSE_BACKEND_CAP_SHARED_SCENE)||!api_->prepare_shared_scene)return CSE_BACKEND_UNSUPPORTED;
+        CseBackendScene* next=nullptr;
+        const auto status=api_->prepare_shared_scene(instance_,shared,&next);
+        return installPrepared(status,next);
     }
     CseBackendStatus render(const CseBackendFrame& frame,CseBackendOutput& output){
         if(!owningThread()||!instance_||!scene_||!validFrame(frame,output,api_->capabilities))
