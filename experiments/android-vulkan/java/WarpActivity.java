@@ -18,6 +18,24 @@ import org.qtproject.qt.android.bindings.QtActivity;
  */
 public class WarpActivity extends QtActivity {
     private WarpHud hud;
+    private static native void nativeSetRenderForeground(boolean active);
+    private void updateRenderLifecycle(boolean active) {
+        try {
+            nativeSetRenderForeground(active);
+            Log.i("CSE_WARP_LIFECYCLE", active ? "CSE_ANDROID JAVA RESUME" : "CSE_ANDROID JAVA PAUSE");
+        } catch (UnsatisfiedLinkError e) {
+            // Qt may not yet have loaded the application library at initial launch.
+            Log.i("CSE_WARP_LIFECYCLE", "Native engine not yet loaded");
+        }
+    }
+    @Override protected void onPause() {
+        updateRenderLifecycle(false); // Before Qt/Android can retire the native surface.
+        super.onPause();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        updateRenderLifecycle(true);
+    }
     public void updateWarpHud(String title, String metrics, boolean visible,
             boolean menu, boolean crouched, int scale, int msaa, int sensitivity,
             float dx, float dy) {

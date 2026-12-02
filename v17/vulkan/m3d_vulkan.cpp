@@ -31,6 +31,9 @@
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
 #include <vulkan/vulkan.h>
+#ifdef __ANDROID__
+#include "../../experiments/android-vulkan/presentation_epoch.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -51,7 +54,13 @@
 #include <QDebug>
 #endif
 
-namespace m3d { namespace {
+namespace m3d {
+#ifdef __ANDROID__
+namespace { cse::android_wsi::PresentationEpoch androidPresentationEpoch; }
+void setAndroidVulkanForeground(bool active) noexcept {androidPresentationEpoch.setForeground(active);}
+bool androidVulkanForeground() noexcept {return (androidPresentationEpoch.snapshot()&1u)!=0;}
+#endif
+namespace {
 namespace resources=vulkan::resources;
 using resources::Buffer;
 using resources::Texture;
@@ -2120,6 +2129,14 @@ public:
                 int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
         const auto started=Clock::now();
         try {
+#ifdef __ANDROID__
+            const auto presentationEpoch=androidPresentationEpoch.snapshot();
+            const auto checkPresentation=[&]{
+                if(displaySurface_&&!androidPresentationEpoch.accepts(presentationEpoch))
+                    throw std::runtime_error("Android presentation interrupted by lifecycle");
+            };
+            checkPresentation();
+#endif
             if(w<1||h<1||w>4096||h>4096)throw std::runtime_error("Invalid render size");
             if(!started_)configure();
             cullingEnabled_=rasterQualitySettings().frustumCulling;
@@ -2180,6 +2197,9 @@ public:
             if(!activeDescriptorReady_)updateDescriptors();
             updateUniforms(scene,shadows,cam);
             const auto uniformsEnd=Clock::now();
+            #ifdef __ANDROID__
+            checkPresentation();
+            #endif
             const int acquiredIndex=displaySurface_?int(acquireSwapImage()):-1;
             const auto acquireEnd=Clock::now();
             VkViewport viewport{0.f,0.f,float(w),float(h),0.f,1.f};
@@ -2295,10 +2315,20 @@ public:
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,2);
             const auto recordingEnd=Clock::now();
             double submissionMs=0,waitMs=0;
+            #ifdef __ANDROID__
+            checkPresentation();
+            #endif
             submit(&submissionMs,&waitMs,acquiredIndex);
             const auto copied=Clock::now();
             const auto presentingStart=Clock::now();
             if(acquiredIndex>=0){
+#ifdef __ANDROID__
+                // The driver may have taken tens of seconds on software Vulkan.
+                // Never send that old image to a surface invalidated meanwhile.
+                // Android normally has one synchronous frame; drain any async slot too.
+                waitActiveSlot();
+                checkPresentation();
+#endif
                 if(!presentSwapImage(uint32_t(acquiredIndex)))
                     throw std::runtime_error("Vulkan swapchain became out of date before presentation");
                 pixels.clear();
@@ -2460,7 +2490,10 @@ bool renderVulkanPreview(const Scene& scene,const ShadowMap& shadow,const Camera
 bool renderVulkanDirectPresent(const Scene& scene,const ShadowMap& shadow,const Camera& camera,
                                int w,int h,void* nativeWindow,Stats& stats,std::wstring& error,
                                void* sharedVulkanInstance,uintptr_t sharedVulkanSurface){
-    if(!nativeWindow){error=L"Null native HWND for Vulkan presentation";return false;}
+    if(!nativeWindow){error=L"Null native window for Vulkan presentation";return false;}
+#ifdef __ANDROID__
+    if(!androidVulkanForeground()){error=L"Android presentation interrupted by lifecycle";return false;}
+#endif
     if(!vulkanRuntimeAvailable(error))return false;
     if(!tlsDirectRenderer || !tlsDirectRenderer->matchesRequestedQuality() || tlsDirectWindow!=nativeWindow ||
        tlsDirectSharedInstance!=sharedVulkanInstance ||

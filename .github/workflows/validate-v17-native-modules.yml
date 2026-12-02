@@ -1,5 +1,5 @@
 name: V17 Core stability — native modules
-run-name: V17 native module validation — ${{ github.ref_name }} / ${{ github.run_number }}
+run-name: V17 native module validation R2 — ${{ github.ref_name }} / ${{ github.run_number }}
 on:
   push:
     branches: ['audit/v17-core-stability-001']
@@ -9,7 +9,7 @@ permissions:
   contents: read
 concurrency:
   group: v17-native-module-audit-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   native:
     name: Native module audit (${{ matrix.os }})

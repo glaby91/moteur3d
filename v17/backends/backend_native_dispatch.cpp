@@ -18,7 +18,7 @@ struct Slot{
     std::unique_ptr<QLibrary> library;
     const Api* api=nullptr;
 };
-std::array<Slot,5>& slots(){
+std::array<Slot,5>& moduleRegistry(){
     // Process-lifetime libraries: renderer TLS and asynchronous scene
     // preparation must never call into an unloaded module.
     static std::array<Slot,5> all;
@@ -35,8 +35,8 @@ const char* suffix(){
 #endif
 }
 const Api* load(unsigned index,QString& error){
-    if(index>=slots().size())return nullptr;
-    auto& slot=slots()[index];
+    if(index>=moduleRegistry().size())return nullptr;
+    auto& slot=moduleRegistry()[index];
     std::lock_guard<std::mutex> lock(slot.mutex);
     if(slot.api)return slot.api;
     const QDir root(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("backends")));

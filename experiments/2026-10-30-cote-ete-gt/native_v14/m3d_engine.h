@@ -262,6 +262,11 @@ bool renderVulkanPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,in
 // be destroyed while their owning thread, Win32 window and runtime are alive.
 void releaseVulkanPreviewForCurrentThread();
 void releaseVulkanDirectForCurrentThread();
+#ifdef __ANDROID__
+// Called from the Java UI thread before Qt dispatches application-state events.
+void setAndroidVulkanForeground(bool active) noexcept;
+bool androidVulkanForeground() noexcept;
+#endif
 // Native Vulkan WSI: no CPU pixel readback and no QImage. When the host is
 // Qt, pass its QVulkanInstance and QWindow surface so the renderer presents
 // through the exact surface Qt associated with the embedded Vulkan window.

@@ -5,38 +5,63 @@ permissions:
   contents: read
   actions: read
 jobs:
-  emulator:
+  emulator_primary:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    outputs:
+      kvm: ${{ steps.kvm.outputs.available }}
     steps:
       - uses: actions/checkout@v5
+      - name: Native WSI recovery policy regression
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror experiments/android-vulkan/wsi_recovery_test.cpp -o "$RUNNER_TEMP/wsi-recovery"
+          "$RUNNER_TEMP/wsi-recovery"
+      - name: Probe actual KVM virtualization
+        id: kvm
+        run: |
+          if bash experiments/android-vulkan/probe_kvm.sh; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::KVM unavailable on primary runner; using alternate runner."
+          fi
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: android-kvm-ubuntu24-evidence
+          path: kvm-evidence/
+          if-no-files-found: warn
       - uses: actions/download-artifact@v5
+        if: steps.kvm.outputs.available == 'true'
         with:
           name: android-x86_64-apk
           path: apk
+      - name: Verify APK provenance
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          test "$(cat apk/SOURCE_SHA.txt)" = "$GITHUB_SHA"
+          test "$(find apk -maxdepth 1 -name '*.apk' -type f | wc -l)" -eq 1
+          sha256sum apk/*.apk
       - uses: actions/setup-java@v4
+        if: steps.kvm.outputs.available == 'true'
         with:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v4.0.3
+        if: steps.kvm.outputs.available == 'true'
         with:
           packages: 'platform-tools'
       - name: Install screenshot verification tools
+        if: steps.kvm.outputs.available == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-pil
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          test -r /dev/kvm -a -w /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
+        if: steps.kvm.outputs.available == 'true'
         with:
           api-level: 36
           target: google_apis
           arch: x86_64
-          # Generic AVD + explicit tablet viewport in QA; no profile ID dependency.
           cores: 4
           ram-size: 4096M
           disk-size: 12G
@@ -45,7 +70,78 @@ jobs:
           disable-animations: true
           script: bash experiments/android-vulkan/qa_emulator.sh
       - uses: actions/upload-artifact@v6
+        if: always() && steps.kvm.outputs.available == 'true'
+        with:
+          name: android-emulator-vulkan-evidence
+          path: android-evidence/
+          if-no-files-found: warn
+  emulator_fallback:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    needs: emulator_primary
+    if: ${{ needs.emulator_primary.result == 'success' && needs.emulator_primary.outputs.kvm == 'false' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Native WSI recovery policy regression
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror experiments/android-vulkan/wsi_recovery_test.cpp -o "$RUNNER_TEMP/wsi-recovery"
+          "$RUNNER_TEMP/wsi-recovery"
+      - name: Probe actual KVM virtualization
+        id: kvm
+        run: |
+          if bash experiments/android-vulkan/probe_kvm.sh; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::error::KVM unavailable on both runners; runtime QA not executed."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v6
         if: always()
+        with:
+          name: android-kvm-ubuntu22-evidence
+          path: kvm-evidence/
+          if-no-files-found: warn
+      - uses: actions/download-artifact@v5
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          name: android-x86_64-apk
+          path: apk
+      - name: Verify APK provenance
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          test "$(cat apk/SOURCE_SHA.txt)" = "$GITHUB_SHA"
+          test "$(find apk -maxdepth 1 -name '*.apk' -type f | wc -l)" -eq 1
+          sha256sum apk/*.apk
+      - uses: actions/setup-java@v4
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4.0.3
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          packages: 'platform-tools'
+      - name: Install screenshot verification tools
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          cores: 4
+          ram-size: 4096M
+          disk-size: 12G
+          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -feature Vulkan
+          emulator-boot-timeout: 900
+          disable-animations: true
+          script: bash experiments/android-vulkan/qa_emulator.sh
+      - uses: actions/upload-artifact@v6
+        if: always() && steps.kvm.outputs.available == 'true'
         with:
           name: android-emulator-vulkan-evidence
           path: android-evidence/
