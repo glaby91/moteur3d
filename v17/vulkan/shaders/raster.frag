@@ -13,11 +13,15 @@ layout(set=0,binding=0,std140) uniform Frame {
  vec4 textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport;
  vec4 giOrigin,giInvSpan,giInfo;
+ vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
+ vec4 shadowGlobal;
 } f;
 layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=2) uniform sampler2DArray normalRough;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
 layout(set=0,binding=9) uniform sampler2D shadowEdgeAtlas;
+float zShadow005Depth(ivec2 tap){return texelFetch(shadowMap,tap,0).r*f.shadowDualUp.w;}
+float zShadow005Bias(){return f.shadowDualUp.w>1.0?f.shadowDualUp.w/131070.0:0.0;}
 layout(set=0,binding=10,std430) readonly buffer RasterParity {
  vec4 diffuse[256],specular[256],glow[256];
  vec4 lightPos[256],lightRgb[256],lightCone[256];
@@ -41,7 +45,21 @@ float zShadow004Cell(ivec2 tap,float receiver,vec2 slope,float bias){
    vec4 r=receiver+.25*vec4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
    return dot(step(r,depths+bias),vec4(.25));
  }
- return receiver<=texelFetch(shadowMap,tap,0).r+bias?1.0:0.0;
+ return receiver<=zShadow005Depth(tap)+bias+zShadow005Bias()?1.0:0.0;
+}
+float zShadow005GlobalVisibility(vec3 q,float receiver,vec2 slope,float bias,float fineScale){
+ if(f.shadowGlobal.w<2.0)return 1.0;
+ vec2 sc=(vec2(dot(q,f.shadowRight.xyz),dot(q,f.shadowUp.xyz))-f.shadowGlobal.xy)/f.shadowGlobal.z+f.shadowGlobal.w*.5-.5;
+ if(any(lessThan(sc,vec2(0)))||any(greaterThanEqual(sc,vec2(f.shadowGlobal.w-1.0))))return 1.0;
+ ivec2 cell=ivec2(floor(sc));vec2 fracCoord=sc-vec2(cell);
+ float visible=0.0;int width=int(f.shadowDirection.w),side=int(f.shadowGlobal.w);
+ for(int j=0;j<2;++j)for(int k=0;k<2;++k){
+   ivec2 t=cell+ivec2(k,j);int idx=t.y*side+t.x;
+   float depth=zShadow005Depth(ivec2(idx%width,int(f.shadowUp.w)+idx/width));
+   float r=receiver+dot(slope,vec2(t)-sc)*(f.shadowGlobal.z*fineScale);
+   visible+=(k!=0?fracCoord.x:1.0-fracCoord.x)*(j!=0?fracCoord.y:1.0-fracCoord.y)*(r<=depth+bias+zShadow005Bias()?1.0:0.0);
+ }
+ return .16+.84*clamp(visible,0.0,1.0);
 }
 float visibility(vec3 p, vec3 receiverN) {
  if(f.shadowUp.w<2.0) return 1.0;
@@ -50,7 +68,7 @@ float visibility(vec3 p, vec3 receiverN) {
  float scale=f.shadowUp.w/(2.0*max(0.1,f.shadowBase.w));
  vec2 sc=vec2(dot(d,f.shadowRight.xyz),dot(d,f.shadowUp.xyz))*scale+vec2(f.shadowDirection.w,f.shadowUp.w)*0.5-0.5;
  ivec2 center=ivec2(floor(sc+0.5));
- if(any(lessThan(center,ivec2(2))) || any(greaterThanEqual(center,ivec2(f.shadowDirection.w,f.shadowUp.w)-ivec2(2))))return 1.0;
+ bool fine=!(any(lessThan(center,ivec2(2))) || any(greaterThanEqual(center,ivec2(f.shadowDirection.w,f.shadowUp.w)-ivec2(2))));
  float dscene=f.shadowRight.w-dot(d,L);
  // L01: same receiver-plane PCF as the DX11/LumaTrace raster shader.
  float receiverDot=dot(receiverN,L);
@@ -60,6 +78,10 @@ float visibility(vec3 p, vec3 receiverN) {
    slope=vec2(dot(receiverN,f.shadowDualRight.xyz),dot(receiverN,f.shadowDualUp.xyz))/(receiverDot*scale);
    bias=0.005+0.000002*abs(dscene);
  }
+ float edge=min(min(sc.x,sc.y),min(f.shadowDirection.w-1.0-sc.x,f.shadowUp.w-1.0-sc.y));
+ float fineWeight=f.shadowGlobal.w>1.0?clamp((edge-2.0)/8.0,0.0,1.0):(fine?1.0:0.0);
+ if(!fine||fineWeight<=0.0)return zShadow005GlobalVisibility(d,dscene,slope,bias,scale);
+ float fineResult;
  if(f.shadowDualRight.w>.5){
    ivec2 cell=ivec2(floor(sc));vec2 fractCoord=sc-vec2(cell);
    float value=0.0;
@@ -68,20 +90,22 @@ float visibility(vec3 p, vec3 receiverN) {
      float weight=(k!=0?fractCoord.x:1.0-fractCoord.x)*(j!=0?fractCoord.y:1.0-fractCoord.y);
      value+=weight*zShadow004Cell(tap,dscene+dot(slope,delta),slope,bias);
    }
-   return .16+.84*clamp(value,0.0,1.0);
- }
+   fineResult=.16+.84*clamp(value,0.0,1.0);
+ }else{
  float factor=0.0, weightSum=0.0;
  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
    ivec2 tap=center+ivec2(x,y);
    vec2 delta=vec2(tap)-sc;
    vec2 tent=max(vec2(0.0),vec2(1.5)-abs(delta));
    float weight=tent.x*tent.y;
-   float stored=texelFetch(shadowMap,tap,0).r;
+   float stored=zShadow005Depth(tap);
    float receiverDepth=dscene+dot(slope,delta);
-   factor+=weight*(receiverDepth<=stored+bias?1.0:0.0);
+   factor+=weight*(receiverDepth<=stored+bias+zShadow005Bias()?1.0:0.0);
    weightSum+=weight;
  }
- return 0.16+0.84*factor/max(weightSum,0.0001);
+ fineResult=0.16+0.84*factor/max(weightSum,0.0001);
+ }
+ return fineWeight>=1.0?fineResult:mix(zShadow005GlobalVisibility(d,dscene,slope,bias,scale),fineResult,fineWeight);
 }
 void main() {
  int m=int(material);

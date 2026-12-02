@@ -15,6 +15,7 @@
 #include <windows.h>
 #endif
 #include "m3d_engine.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
 #include "m3d_vulkan_mesh.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
@@ -75,6 +76,7 @@ struct alignas(16) Uniforms {
     float giOrigin[4]{},giInvSpan[4]{},giInfo[4]{};
     float atmosphereInfo[4]{};
     atmosphere::Lights atmosphereLights{};
+    float shadowGlobal[4]{};
 };
 static_assert(sizeof(Uniforms)%16==0,"std140 uniform size must be aligned");
 // Keep existing Frame ABI (including atmosphere and vertex shaders).
@@ -250,7 +252,7 @@ class VulkanRaster final {
     const std::array<float,4>* shadowEdgeData_=nullptr;
     size_t shadowEdgeCount_=0;
     uint64_t shadowImmutableSerial_=0;
-    uint32_t shadowSize_=0,shadowWidth_=0;
+    uint32_t shadowSize_=0,shadowWidth_=0;int shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;
     std::string adapter_;
     bool bgraReadback_=false;
     bool srgbColorEnabled_=false;
@@ -1692,21 +1694,26 @@ class VulkanRaster final {
         const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
                          sh.d.size()==size_t(requestedWidth)*sh.size;
         const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
-        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image)return;
+        if(shadowR16Support_<0){VkFormatProperties p{};vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R16_UNORM,&p);shadowR16Support_=(p.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)?1:0;}
+        const bool compact=valid&&shadowR16Support_==1&&zshadow005::prefer16(sh);
+        const uint32_t packedHeight=valid?uint32_t(zshadow005::packedHeight(sh)):1u;
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadowEdge_.image)return;
                 const bool refine=valid&&shadowEdgeReady(sh);
         const auto* edgeData=refine?sh.edgeAtlas.data():nullptr;
         const size_t edgeCount=refine?sh.edgeAtlas.size():0;
-        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&sh.d.data()==shadowData_&&
+        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&!zshadow005::globalReady(sh)&&compact==shadowCompact_&&sh.d.data()==shadowData_&&
            height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image&&
            edgeData==shadowEdgeData_&&edgeCount==shadowEdgeCount_)return;
-        if(!shadow_.image||shadow_.width!=width||shadow_.height!=height){
+        if(!shadow_.image||shadow_.width!=width||shadow_.height!=packedHeight||compact!=shadowCompact_){
             free(shadow_);
-            shadow_=image(width,height,1,VK_FORMAT_R32_SFLOAT,
+            shadow_=image(width,packedHeight,1,compact?VK_FORMAT_R16_UNORM:VK_FORMAT_R32_SFLOAT,
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
         }
         const float fallbackShadowDepth=1e9f;
-        uploadImage(shadow_,valid?static_cast<const void*>(sh.d.data()):static_cast<const void*>(&fallbackShadowDepth),
-                    size_t(width)*height*sizeof(float));
+        const auto packed=valid?zshadow005::packDepth(sh,compact):zshadow005::Upload{};
+        uploadImage(shadow_,valid?packed.data(sh):static_cast<const void*>(&fallbackShadowDepth),
+                    size_t(width)*packedHeight*(compact?sizeof(uint16_t):sizeof(float)));
+        shadowCompact_=compact;shadowDepthScale_=compact?sh.depthRange:1.f;
                 const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
         if(!shadowEdge_.image||shadowEdge_.width!=ew||shadowEdge_.height!=eh){
             free(shadowEdge_);
@@ -1956,12 +1963,13 @@ class VulkanRaster final {
         f.shadowRight[0]=shadows.right.x;f.shadowRight[1]=shadows.right.y;f.shadowRight[2]=shadows.right.z;
         f.shadowRight[3]=shadows.dist;
         f.shadowUp[0]=shadows.up.x;f.shadowUp[1]=shadows.up.y;f.shadowUp[2]=shadows.up.z;
-        f.shadowUp[3]=shadow_.height;
+        f.shadowUp[3]=float(shadowSize_);
         const V projection=norm(cross(shadows.up,shadows.right));
-        f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;f.shadowDirection[3]=float(shadow_.width);
+        f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;f.shadowDirection[3]=float(shadowWidth_);
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
         f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;f.shadowDualRight[3]=shadowEdge_.width==shadowEdgeAtlasWidth?1.f:0.f;
-        f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;
+        f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;f.shadowDualUp[3]=shadowDepthScale_;
+        if(zshadow005::globalReady(shadows)){f.shadowGlobal[0]=shadows.globalCenterX;f.shadowGlobal[1]=shadows.globalCenterY;f.shadowGlobal[2]=shadows.globalPitch;f.shadowGlobal[3]=float(zshadow005::globalSide);}
         RasterParityData parity{};
         const bool zMaterialOn=zmaterial::enabled();
         parity.controls[0]=rasterColorEnergyBalanceEnabled()?1.f:0.f;
@@ -2110,7 +2118,7 @@ public:
                 const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
                 const bool shadowModified=shadowSize_!=uint32_t(shadows.size)||shadowWidth_!=uint32_t(shadowWidth(shadows)) ||
                     (shadows.immutableSerial!=0?shadowImmutableSerial_!=shadows.immutableSerial:
-                     (shadowImmutableSerial_!=0||shadowData_!=shadows.d.data()||
+                     (shadowImmutableSerial_!=0||zshadow005::globalReady(shadows)||shadowData_!=shadows.d.data()||
                       shadowEdgeData_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.data():nullptr)||
                       shadowEdgeCount_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.size():0)));
                 const bool resourceMutation=sceneModified||shadowModified||

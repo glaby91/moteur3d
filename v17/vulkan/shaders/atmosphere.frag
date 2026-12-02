@@ -20,7 +20,7 @@ float sunVisible(vec3 p){
  vec2 xy=vec2(dot(q,f.shadowRight.xyz),dot(q,f.shadowUp.xyz))*(size/(2.0*max(.1,f.shadowBase.w)))+vec2(f.shadowDirection.w,size)*.5-.5;
  ivec2 at=ivec2(round(xy));
  if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,ivec2(f.shadowDirection.w,size))))return 0.0;
- return f.shadowRight.w-dot(q,f.shadowDirection.xyz)<=texelFetch(shadowMap,at,0).r+.12?1.0:0.0;
+ return f.shadowRight.w-dot(q,f.shadowDirection.xyz)<=texelFetch(shadowMap,at,0).r*f.shadowDualUp.w+.12?1.0:0.0;
 }
 
 // Meme noyau que DX11/LumaTrace : deux couches et grain compact fixe dans le monde.
