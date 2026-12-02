@@ -133,11 +133,15 @@ void main() {
  float zmMetal=f.textureDetail[m].z,zmDiffuse=f.textureDetail[m].w;
  vec3 diffuseBase=base*zmDiffuse;
  vec3 terms=p.diffuse[m].xyz;
+ uint authoredRaster=uint(p.diffuse[m].w);
  float ambientEnergy=(terms.x+terms.y*f.sun.w)*mix(.86,1.10,hemi);
  float sunEnergy=terms.z*ndotl*shade*f.sun.w;
  if(balanced){
-   ambientEnergy=mix(.055,.335,f.sun.w)*mix(.77,1.03,hemi);
-   sunEnergy=.88*ndotl*clamp((shade-.16)/.84,0.0,1.0)*f.sun.w;
+   float ambientBase=(authoredRaster&1u)!=0u?terms.x:.055;
+   float ambientDay=(authoredRaster&2u)!=0u?terms.y:.280;
+   float sunScale=(authoredRaster&4u)!=0u?terms.z:.88;
+   ambientEnergy=(ambientBase+ambientDay*f.sun.w)*mix(.77,1.03,hemi);
+   sunEnergy=sunScale*ndotl*clamp((shade-.16)/.84,0.0,1.0)*f.sun.w;
  }
  float environmentEnergy=ambientEnergy;
  vec3 color=diffuseBase*(ambientEnergy+sunEnergy)+base*p.glow[m].rgb*p.glow[m].a;
@@ -178,13 +182,13 @@ void main() {
    vec3 localIrradiance=p.lightRgb[i].rgb*energy*max(0.0,dot(n,toLight));
    color+=(balanced?base*localIrradiance:localIrradiance)*zmDiffuse;
    if(localSpecEligible&&energy!=0.0){
-      float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),clamp(power,8.0,120.0))*max(p.specular[m].x,.035)*energy;
+      float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),((authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0)))*((authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035))*energy;
       color+=tint*p.lightRgb[i].rgb*pointSpec*specFactor;
    }
  }
  if(f.giInfo.x>.5){
-   vec3 p=clamp((world-f.giOrigin.xyz)*f.giInvSpan.xyz,vec3(0.0),vec3(1.0));
-   vec3 irradiance=max(mix(texture(giCurrent,p),texture(giNext,p),f.giInfo.y).rgb,vec3(0.0));
+   vec3 probePos=clamp((world-f.giOrigin.xyz)*f.giInvSpan.xyz,vec3(0.0),vec3(1.0));
+   vec3 irradiance=max(mix(texture(giCurrent,probePos),texture(giNext,probePos),f.giInfo.y).rgb,vec3(0.0));
    color+=diffuseBase*(irradiance-ambientEnergy);
    if(zmMetal>0.0)environmentEnergy=dot(irradiance,vec3(.2126,.7152,.0722));
  }

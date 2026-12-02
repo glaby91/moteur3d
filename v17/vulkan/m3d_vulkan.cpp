@@ -1977,7 +1977,7 @@ class VulkanRaster final {
             f.material[i][2]=1.f-float(m.transmissionPercent)/100.f;
             f.material[i][3]=m.normalMip.empty()?0.f:1.f;
             f.emission[i][0]=p.emissionR;f.emission[i][1]=p.emissionG;f.emission[i][2]=p.emissionB;f.emission[i][3]=p.emissionStrength;
-            parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;
+            parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;parity.diffuse[i][3]=float(raster_material::authoredMask(m));
             parity.specular[i][0]=p.spec;parity.specular[i][1]=p.power;
             parity.specular[i][2]=(!m.roughnessMip.empty()&&m.rasterSpecularPower<0.f)?1.f:0.f;
             parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;

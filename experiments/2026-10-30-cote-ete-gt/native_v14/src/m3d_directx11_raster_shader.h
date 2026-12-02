@@ -638,12 +638,16 @@ inline constexpr char kShaderPart2[] = R"(
     float skyFill=lerp(0.86,1.10,hemisphere);
     float ambientEnergy=(diffuseTerms.x+diffuseTerms.y*diffuseTerms.w)*skyFill;
     float sunEnergy=diffuseTerms.z*diffuse*shadowFactor*diffuseTerms.w;
+    const uint authoredRaster=uint(materialOpacity[i.mat].w);
     if(colorControls.x>0.5){
         // Neutral concrete previously received ~.74 ambient + .56 sun:
         // correct the LIGHT budget, not the pixels after they have clipped.
         float sunlightVisibility=saturate((shadowFactor-.16)/.84);
-        ambientEnergy=lerp(.055,.335,diffuseTerms.w)*lerp(.77,1.03,hemisphere);
-        sunEnergy=.88*diffuse*sunlightVisibility*diffuseTerms.w;
+        float ambientBase=(authoredRaster&1u)!=0u?diffuseTerms.x:.055;
+        float ambientDay=(authoredRaster&2u)!=0u?diffuseTerms.y:.280;
+        float sunScale=(authoredRaster&4u)!=0u?diffuseTerms.z:.88;
+        ambientEnergy=(ambientBase+ambientDay*diffuseTerms.w)*lerp(.77,1.03,hemisphere);
+        sunEnergy=sunScale*diffuse*sunlightVisibility*diffuseTerms.w;
     }
     // Z Material: preserve the legacy shading of nonmetallic and optical surfaces.
     const float zmMetal=materialTextureDetail[i.mat].y;
@@ -730,9 +734,9 @@ inline constexpr char kShaderPart2[] = R"(
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
                 if(localSpecEligible){
                     float3 reflectedPoint=reflect(-toLight,normal);
-                    float pointPower=clamp(specularPower,8.0,120.0);
+                    float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
-                        *max(materialSpecular[i.mat].x,.035)
+                        *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
                         *edge*edge*lightColorIntensity[l].a*.27*beam;
                     color += specTint*lightColorIntensity[l].rgb*pointSpec
                         *(0.88+0.22*fresnel);

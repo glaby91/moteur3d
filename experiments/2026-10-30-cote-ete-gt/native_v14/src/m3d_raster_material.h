@@ -11,6 +11,10 @@ struct Prepared {
     float glowR,glowG,glowB,glowStrength;
     zmaterial::Prepared zm;
 };
+inline uint32_t authoredMask(const Material& m){
+    return (m.rasterAmbient>=0.f?1u:0u)|(m.rasterDayAmbient>=0.f?2u:0u)|
+           (m.rasterSun>=0.f?4u:0u)|(m.rasterSpecular>=0.f?8u:0u)|(m.rasterSpecularPower>=0.f?16u:0u);
+}
 inline Prepared prepare(const Material& mat,float lampFactor,bool zMaterialOn){
     const auto& name=mat.name;
     const bool carPaint=name.rfind("sports",0)==0||name=="carSilver"||name=="carBlue"||name=="carGreen"||name=="classicBody";
