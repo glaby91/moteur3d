@@ -27,6 +27,7 @@
 #include "../weather/clouds.h"
 #include "../atmosphere/atmosphere.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
 #include <vulkan/vulkan.h>
 #include <algorithm>
@@ -78,7 +79,7 @@ struct alignas(16) Uniforms {
 static_assert(sizeof(Uniforms)%16==0,"std140 uniform size must be aligned");
 // Keep existing Frame ABI (including atmosphere and vertex shaders).
 // New per-frame storage avoids exceeding the guaranteed 16 KiB UBO range.
-constexpr uint32_t kParityLights=256;
+constexpr uint32_t kParityLights=raster_lights::maxLights;
 struct alignas(16) RasterParityData {
     float diffuse[kMaxMaterials][4]{},specular[kMaxMaterials][4]{},glow[kMaxMaterials][4]{};
     float lightPos[kParityLights][4]{},lightRgb[kParityLights][4]{},lightCone[kParityLights][4]{};
@@ -1983,12 +1984,9 @@ class VulkanRaster final {
             parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;
         }
         uint32_t lights=0;
-        zlight::forEach(scene,[&](const Light& l,float scale){
-            if(lights>=kParityLights)return;
+        raster_lights::forEachReference(scene,[&](const Light& l,float scale){
             const uint32_t j=lights++;
-            parity.lightPos[j][0]=l.p.x;parity.lightPos[j][1]=l.p.y;parity.lightPos[j][2]=l.p.z;parity.lightPos[j][3]=l.radius;
-            parity.lightRgb[j][0]=l.color.x/255.f;parity.lightRgb[j][1]=l.color.y/255.f;parity.lightRgb[j][2]=l.color.z/255.f;parity.lightRgb[j][3]=l.intensity*scale;
-            parity.lightCone[j][0]=l.emissionDirection.x;parity.lightCone[j][1]=l.emissionDirection.y;parity.lightCone[j][2]=l.emissionDirection.z;parity.lightCone[j][3]=l.coneCos;
+            raster_lights::pack(l,scale,parity.lightPos[j],parity.lightRgb[j],parity.lightCone[j]);
             if(j<kLights){
                 std::memcpy(f.lightPos[j],parity.lightPos[j],sizeof(parity.lightPos[j]));
                 std::memcpy(f.lightRgb[j],parity.lightRgb[j],sizeof(parity.lightRgb[j]));

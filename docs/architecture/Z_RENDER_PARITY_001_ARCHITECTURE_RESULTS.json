@@ -1,0 +1,44 @@
+{
+  "seed": 537054,
+  "cases": 1000,
+  "checks": 9600,
+  "groups": {
+    "quality_bit_roundtrip": {
+      "cases": 200,
+      "checks": 1000
+    },
+    "reference_light_selection": {
+      "cases": 200,
+      "checks": 600
+    },
+    "light_packing": {
+      "cases": 200,
+      "checks": 2400
+    },
+    "texture_identity_and_modes": {
+      "cases": 200,
+      "checks": 800
+    },
+    "transition_failure_and_pending": {
+      "cases": 200,
+      "checks": 4800
+    }
+  },
+  "scope": "Independent JS models, not native C++ execution, GPU rendering, or measured performance",
+  "sourceChecks": {
+    "qualityMovedExactly": true,
+    "sharedDx": true,
+    "sharedVk": true,
+    "cullBeforeIncrement": true,
+    "capBeforeCallback": true,
+    "abi": true,
+    "unbindBeforeReset": true,
+    "pendingBeforeUnbind": true,
+    "unbindExact": true,
+    "noNewGpuAllocation": true,
+    "legacyCopy": true,
+    "noHardcodedLightCapInVk": true,
+    "cacheGuard": true,
+    "zeroWait": true
+  }
+}

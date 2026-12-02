@@ -12,6 +12,9 @@
 #include "m3d_dx11_emission.h"
 #include "m3d_zmaterial.h"
 #include "m3d_raster_material.h"
+#include "m3d_raster_quality.h"
+#include "m3d_raster_lights.h"
+#include "m3d_scene_resource_policy.h"
 #include "m3d_zreflect_runtime.h"
 #include "../../../../v17/weather/clouds.h"
 
@@ -44,21 +47,8 @@ std::mutex giPathMutex;
 std::filesystem::path giFilePath;
 std::atomic<uint64_t> giFileRevision{1};
 std::atomic<bool> giTableLoaded{false};
-uint64_t packQuality(const RasterQualitySettings& q){
-    return uint64_t(q.msaaSamples)|(uint64_t(q.anisotropy)<<8)
-        |(uint64_t(q.lodQualityPercent)<<16)
-        |(uint64_t(q.frustumCulling?1u:0u)<<32)
-        |(uint64_t(q.dynamicLod?1u:0u)<<33);
-}
-RasterQualitySettings unpackQuality(uint64_t bits){
-    RasterQualitySettings q;
-    q.msaaSamples=uint32_t(bits&255u);
-    q.anisotropy=uint32_t((bits>>8)&255u);
-    q.lodQualityPercent=uint32_t((bits>>16)&65535u);
-    q.frustumCulling=((bits>>32)&1u)!=0;
-    q.dynamicLod=((bits>>33)&1u)!=0;
-    return q;
-}
+using raster_quality::packQuality;
+using raster_quality::unpackQuality;
 
 }
 RasterQualitySettings rasterQualityProfile(RasterQualityProfile preset){
@@ -589,18 +579,11 @@ public:
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
         }
-        uint32_t dxLightReferenceCount=0;
-        auto appendLight=[&](const Light& l,float scale){
-            // Preserve the original first-256 selection and summation order.
-            if(dxLightReferenceCount>=256)return;
-            ++dxLightReferenceCount;
+        raster_lights::forEachReference(scene,[&](const Light& l,float scale){
             if(dxR001&&!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
             const uint32_t i=cb.lightCount++;
-            cb.lightPositionRadius[i][0]=l.p.x;cb.lightPositionRadius[i][1]=l.p.y;cb.lightPositionRadius[i][2]=l.p.z;cb.lightPositionRadius[i][3]=l.radius;
-            cb.lightColorIntensity[i][0]=l.color.x/255.f;cb.lightColorIntensity[i][1]=l.color.y/255.f;cb.lightColorIntensity[i][2]=l.color.z/255.f;cb.lightColorIntensity[i][3]=l.intensity*scale;
-            cb.zLightCone[i][0]=l.emissionDirection.x;cb.zLightCone[i][1]=l.emissionDirection.y;cb.zLightCone[i][2]=l.emissionDirection.z;cb.zLightCone[i][3]=l.coneCos;
-        };
-        zlight::forEach(scene,appendLight);
+            raster_lights::pack(l,scale,cb.lightPositionRadius[i],cb.lightColorIntensity[i],cb.zLightCone[i]);
+        });
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
         if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
             cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
@@ -1829,6 +1812,16 @@ private:
         if(FAILED(device_->CreateSamplerState(&sd,&probeSampler_))){error=L"Création du sampler des sondes indirectes impossible.";return false;}
         return true;
     }
+    void unbindSceneResources(){
+        ID3D11ShaderResourceView* clearSceneSrvs[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
+        context_->PSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
+        context_->VSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
+        context_->CSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
+        ID3D11Buffer* clearVertexBuffers[2]{};UINT zeroVertex[2]{};
+        context_->IASetVertexBuffers(0,2,clearVertexBuffers,zeroVertex,zeroVertex);
+        context_->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
+    }
+
     bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh) {
         const bool lumaTrace=lumaBvh!=nullptr;
         if(scene.mat.empty()||scene.mat.size()>256u){
@@ -1870,11 +1863,13 @@ private:
         // Cache identity and revision are authoritative only after a fully
         // successful build. Keep immutable colour arrays on same-scene backend
         // switches, even when LT uses a different compact normal/rough layout.
-        const bool sameScene=sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
-            sceneIdentity_!=0&&sceneIdentity_==scene.gpuCacheIdentity&&sceneRevision_==scene.gpuCacheRevision;
+        const bool sameScene=scene_resource_policy::sameImmutableScene(
+            {sceneKey_,objectCount_,sceneIdentity_,sceneRevision_},
+            {scene.obj.data(),scene.obj.size(),scene.gpuCacheIdentity,scene.gpuCacheRevision});
         const char* disableReuse=std::getenv("M3D_V17_DISABLE_TEXTURE_REUSE");
-        const bool reuseColor=sameScene&&albedo_&&normal_&&roughness_&&!(disableReuse&&std::strcmp(disableReuse,"1")==0);
-        const bool reuseAllTextures=reuseColor&&compactTextures==zMemoryTexturesCompact_;
+        const auto reuse=scene_resource_policy::textureReuse(sameScene,albedo_&&normal_&&roughness_,
+            disableReuse&&std::strcmp(disableReuse,"1")==0,zMemoryTexturesCompact_,compactTextures);
+        const bool reuseColor=reuse.color,reuseAllTextures=reuse.all;
         m3d::dx11::StartupTimer rebuildTiming("scene_rebuild");
         if(m3d::dx11::startupProfile())std::fprintf(stderr,"[WARP startup] textures color=%s all=%s\n",reuseColor?"reuse":"rebuild",reuseAllTextures?"reuse":"rebuild");
         // Invalidate before any destructive operation: failed rebuild cannot
@@ -1883,13 +1878,7 @@ private:
         // Drop context-owned references before allocating replacement geometry,
         // atlases and textures. No Flush or GPU wait: queued work retains its
         // own resources until the driver can release them safely.
-        ID3D11ShaderResourceView* clearSceneSrvs[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
-        context_->PSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
-        context_->VSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
-        context_->CSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
-        ID3D11Buffer* clearVertexBuffers[2]{};UINT zeroVertex[2]{};
-        context_->IASetVertexBuffers(0,2,clearVertexBuffers,zeroVertex,zeroVertex);
-        context_->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
+        unbindSceneResources();
         vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();
         if(!reuseColor)albedo_.Reset();
         splitGeometry_=false;splitRequested_=wantSplit;geometryVertexBytes_=geometryIndexBytes_=0;
