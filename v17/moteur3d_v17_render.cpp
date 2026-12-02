@@ -209,6 +209,11 @@ bool renderCpuFallback(const Request& request,const m3d::Camera& camera,
     }
     BackendResult cpu=renderCpu(request,camera,*shadow,shadowReused);
     if(cpu.cancelled||request.serial->load()!=request.generation)return false;
+    if(!cpu.ok){
+        result.error=QString::fromStdWString(cpu.reason);
+        if(result.error.isEmpty())result.error=QStringLiteral("Échec du rendu CPU.");
+        return false;
+    }
     if(work.globalIllumination){
         result.image=std::move(cpu.image);
         result.renderer=std::move(cpu.renderer);
