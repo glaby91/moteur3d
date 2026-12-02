@@ -1,0 +1,7 @@
+{
+  "seed": 505005,
+  "cases": 1000,
+  "checks": 18380,
+  "worstQuantizationMetres": 0.004715016899353941,
+  "scope": "Independent JS packing, bounded-grid, row-partition and transition tests; not native rendering or performance."
+}

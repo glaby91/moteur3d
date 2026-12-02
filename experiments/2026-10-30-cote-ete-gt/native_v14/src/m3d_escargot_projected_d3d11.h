@@ -64,7 +64,7 @@ class ProjectedOptics {
     static_assert(sizeof(EscargotResidentBlock)==8,"007 typed buffer layout");
     bool residentShaders(ID3D11Device* d,std::wstring& error){
         if(residentVs_&&opticalConstants_)return true;
-        const std::string src=std::string(dx11::shaders::raster::kShader+shaders::raster::kShadow005Continuation)+kProjectedPass+kResidentPass;
+        const std::string src=std::string(dx11::shaders::raster::kShader)+dx11::shaders::raster::kShadow005Continuation+kProjectedPass+kResidentPass;
         ComPtr<ID3DBlob> code,diagnostics;
         if(FAILED(D3DCompile(src.data(),src.size(),"EscargotResident007",nullptr,nullptr,"VSResident","vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics))){
             error=L"Object007 vertex shader compilation";
@@ -194,7 +194,7 @@ class ProjectedOptics {
     int w_=0,h_=0;uint32_t layers_=0;uint64_t renderedKey_=0;std::array<float,4> renderedClear_{};
     bool shaders(ID3D11Device* d,std::wstring& error){
         if(vs_&&ps_&&layout_)return true;
-        std::string source=std::string(dx11::shaders::raster::kShader+shaders::raster::kShadow005Continuation)+kProjectedPass;
+        std::string source=std::string(dx11::shaders::raster::kShader)+dx11::shaders::raster::kShadow005Continuation+kProjectedPass;
         ComPtr<ID3DBlob> v,p,e;
         auto compile=[&](const char* entry,const char* profile,ComPtr<ID3DBlob>& out){
             e.Reset();if(SUCCEEDED(D3DCompile(source.data(),source.size(),"EscargotProjected006",nullptr,nullptr,entry,profile,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,out.ReleaseAndGetAddressOf(),e.ReleaseAndGetAddressOf())))return true;

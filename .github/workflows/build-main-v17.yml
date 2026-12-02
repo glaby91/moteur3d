@@ -1,10 +1,10 @@
 name: CSE WARP V17 — Main Windows x64
-run-name: CSE WARP V17.037 Z RENDER PARITY 001 BETA — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.037 Z SHADOW 005 BETA — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: [master, 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002', 'feature/z-shadow-004', 'feature/z-render-parity-001']
+    branches: [master, 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002', 'feature/z-shadow-004', 'feature/z-render-parity-001', 'feature/z-shadow-005']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
     inputs:
@@ -42,6 +42,11 @@ jobs:
         shell: pwsh
         run: |
           node v17/tools/zshadow004_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Z Shadow 005 coverage and compressed depth preflight
+        shell: pwsh
+        run: |
+          node v17/tools/zshadow005_preflight.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: LumaTrace 2 offline model gates
         shell: pwsh
@@ -461,7 +466,7 @@ jobs:
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          @{ productVersion = "17.037"; zRenderParityRevision = "001"; zShadowRevision = "004"; zLightRevision = "002"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @{ productVersion = "17.037"; zRenderParityRevision = "001"; zShadowRevision = "005"; zLightRevision = "002"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_lt2_campaign.exe","v17_native_campaign.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
@@ -722,7 +727,7 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.037-ZRENDER-PARITY-001-BETA-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.037-ZSHADOW-005-BETA-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Record validation mode in build summary
@@ -734,6 +739,6 @@ jobs:
       - name: Upload integrated Windows build
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-ZRENDER-PARITY-001-BETA-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.037-ZSHADOW-005-BETA-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error
