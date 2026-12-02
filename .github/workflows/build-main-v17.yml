@@ -1,10 +1,10 @@
 name: CSE WARP V17 — Main Windows x64
-run-name: CSE WARP V17.037 Z SHADOW 003 Z LIGHT 002 CrossGPU — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.037 Z SHADOW 004 Z LIGHT 002 CrossGPU — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: [master, 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002']
+    branches: [master, 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002', 'feature/z-shadow-004']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
     inputs:
@@ -33,6 +33,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Z Shadow 004 packed atlas preflight
+        shell: pwsh
+        run: |
+          node v17/tools/zshadow004_preflight.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: LumaTrace 2 offline model gates
         shell: pwsh
         run: |
@@ -224,7 +229,7 @@ jobs:
           $env:PATH = "$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
           & $exe.FullName "$root/benchmark-civic/scene.json" (Resolve-Path zreflect-report/lt2).Path
           if ($LASTEXITCODE) { throw "LT2 enabled WARP smoke failed" }
-      - name: Verify published scene V17.639 for Z Shadow 003 and Z Light 002
+      - name: Verify published scene V17.639 for Z Shadow 004 and Z Light 002
         shell: pwsh
         timeout-minutes: 32
         env:
@@ -234,7 +239,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP "atmosphere-scene"
           $source = "230f27ce09a48b6601011986bfb4776b590f8ca5"
           $tag = "scene-reflect-V17.639"
-          $deadline = [DateTime]::UtcNow.AddMinutes(28)
+          $deadline = [DateTime]::UtcNow.AddMinutes(2)
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "X-GitHub-Api-Version" = "2022-11-28" }
           $release = $null
           do {
@@ -262,6 +267,7 @@ jobs:
           Invoke-WebRequest "$base/V17-scene.zip" -OutFile $zip
           Invoke-WebRequest "$base/SCENE_VERSION.json" -OutFile $manifest
           $zipDigest = $za[0].digest.Substring(7)
+          if ($zipDigest -ne 'bcf40f5927276f3182692bade4c590a2ecf4c85d4bdfbde0179f1f09e5527c99' -or $ma[0].digest -ne 'sha256:a6b398a13a25ca0bdd6604a5137ba39254892d98c5497087c9523698792054a3') { throw 'V17.639 immutable release digest mismatch' }
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $zipDigest -or (Get-FileHash $manifest -Algorithm SHA256).Hash -ne $ma[0].digest.Substring(7)) { throw "Scene release digest mismatch" }
           Expand-Archive -LiteralPath $zip -DestinationPath $root
           $meta = Get-Content $manifest -Raw | ConvertFrom-Json
@@ -450,7 +456,7 @@ jobs:
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          @{ productVersion = "17.037"; zShadowRevision = "003"; zLightRevision = "002"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @{ productVersion = "17.037"; zShadowRevision = "004"; zLightRevision = "002"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe","v17_escargot_profile.exe","v17_lt2_campaign.exe","v17_native_campaign.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
@@ -711,7 +717,7 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.037-ZSHADOW-003-ZLIGHT-002-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17.037-ZSHADOW-004-ZLIGHT-002-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Record validation mode in build summary
@@ -723,6 +729,6 @@ jobs:
       - name: Upload integrated Windows build
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-ZSHADOW-003-ZLIGHT-002-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.037-ZSHADOW-004-ZLIGHT-002-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error
