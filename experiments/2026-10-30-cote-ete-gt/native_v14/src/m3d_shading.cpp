@@ -1,22 +1,16 @@
 #include "m3d_engine.h"
 #include "m3d_zshadow.h"
 #include "m3d_zshadow004.h"
+#include "m3d_zshadow005.h"
 
 namespace m3d {
 ShadowMap buildShadow(const Scene&s,Stats&st){return buildShadow(s,st,sun);}
 ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
  ShadowMap m;zshadow::fit(m,s,projectionDirection);
- const V light=zshadow::direction(m);
  const int width=shadowWidth(m);
  m.d.resize(size_t(width)*m.size);
- for(int y=0;y<m.size;y++){
-  const float vy=((y+.5f)/m.size-.5f)*2*m.span;
-  for(int x=0;x<width;x++){
-   const float vx=(x+.5f-width*.5f)*(2*m.span/m.size);
-   Ray r{m.base+light*m.dist+m.dualRight*vx+m.dualUp*vy,light*-1};
-   Hit h;closest(s,r,h,&st,false,-1,true);m.d[size_t(y)*width+x]=h.t;
-  }
- }
+ zshadow005::traceRows(s,m,m.d,width,m.size,2*m.span/m.size,0.f,0.f,st,true);
+ zshadow005::buildGlobal(m,s,st);
  // Z Shadow 004: refine actual depth discontinuities with true subtexel samples.
  zshadow004::build(m,s,st);
  // Optional optical/atmosphere passes retain the unchanged center depth map.
@@ -35,14 +29,19 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
  const V q=p-m.base,light=zshadow::direction(m);
  const float scale=m.size/(2*m.span),centerX=width*.5f-.5f,centerY=m.size*.5f-.5f;
  const float sx=dot(q,m.right)*scale+centerX,sy=dot(q,m.up)*scale+centerY;
- if(!std::isfinite(sx)||!std::isfinite(sy)||sx<1.5f||sy<1.5f||sx>=width-2.5f||sy>=m.size-2.5f)return 1.f;
- const int x=int(std::floor(sx+.5f)),y=int(std::floor(sy+.5f));
+ if(!std::isfinite(sx)||!std::isfinite(sy))return 1.f;
  const float td=m.dist-dot(q,light),nd=dot(receiverN,light);
  float rx=0.f,ry=0.f,bias=.095f;
  if(std::abs(nd)>.05f*length(receiverN)){
   rx=dot(receiverN,shadowDualRight(m))/(nd*scale);ry=dot(receiverN,shadowDualUp(m))/(nd*scale);
   bias=.005f+.000002f*std::abs(td);
  }
+ const bool fine=sx>=1.5f&&sy>=1.5f&&sx<width-2.5f&&sy<m.size-2.5f;
+ const bool hasGlobal=zshadow005::globalReady(m);
+ const float fineBlend=hasGlobal?zshadow005::fineWeight(m,sx,sy):(fine?1.f:0.f);
+ if(!fine||fineBlend<=0.f)return zshadow005::globalVisibility(m,q,td,rx,ry,bias,st);
+ const int x=int(std::floor(sx+.5f)),y=int(std::floor(sy+.5f));
+ const auto combine=[&](float v){return fineBlend>=1.f?v:fineBlend*v+(1.f-fineBlend)*zshadow005::globalVisibility(m,q,td,rx,ry,bias,st);};
  if(shadowEdgeReady(m)){
   const int ix=int(std::floor(sx)),iy=int(std::floor(sy));
   const float fx=sx-ix,fy=sy-iy;
@@ -51,7 +50,7 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
    const float dx=ix+i-sx,dy=iy+j-sy;
    v+=(i?fx:1.f-fx)*(j?fy:1.f-fy)*zshadow004::cell(m,ix+i,iy+j,td+rx*dx+ry*dy,rx,ry,bias,st);
   }
-  return .16f+.84f*clampf(v,0.f,1.f);
+  return combine(.16f+.84f*clampf(v,0.f,1.f));
  }
  // Manual/legacy maps and allocation failure use the original safe filter.
  float visible=0.f,weight=0.f;
@@ -61,7 +60,7 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
   if(st)++st->depthReads;
   visible+=w*(td+rx*dx+ry*dy<=m.d[size_t(y+j)*width+x+i]+bias?1.f:0.f);weight+=w;
  }
- return .16f+.84f*visible/std::max(weight,.0001f);
+ return combine(.16f+.84f*visible/std::max(weight,.0001f));
 }
 static V uvAt(const Scene&s,const Obj&o,V p,V n){
  if(o.kind==Kind::Triangle){

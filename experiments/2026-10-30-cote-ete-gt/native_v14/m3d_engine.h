@@ -153,6 +153,7 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
 };
 struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{},dualRight{},dualUp{}; uint64_t immutableSerial=0; int width=0;
     std::vector<std::array<float,4>> edgeAtlas; uint32_t edgeAtlasHeight=0,edgeRequested=0,edgeRefined=0;
+    std::vector<float> globalDepth;float globalCenterX=0.f,globalCenterY=0.f,globalPitch=0.f,depthRange=0.f;
 };
 inline int shadowWidth(const ShadowMap& m){return m.width>0?m.width:m.size;}
 inline constexpr uint32_t shadowEdgeAtlasWidth=512u,shadowEdgeMaxCells=262144u;
