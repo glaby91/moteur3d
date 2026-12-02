@@ -12,6 +12,9 @@ int main(){
         CHECK(validName("cpu"));CHECK(validName("d3d11_compute"));CHECK(!validName("../cpu"));CHECK(!validName("CPU"));
         CHECK(validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));
         f.flags=CSE_BACKEND_FRAME_GI;CHECK(!validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));CHECK(validFrame(f,o,CSE_BACKEND_CAP_PREVIEW|CSE_BACKEND_CAP_CPU_GI));
+        f.flags=CSE_BACKEND_FRAME_EDGE_AA;CHECK(!validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));CHECK(validFrame(f,o,CSE_BACKEND_CAP_PREVIEW|CSE_BACKEND_CAP_EDGE_AA));
+        f.flags=CSE_BACKEND_FRAME_DENOISE;CHECK(!validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));CHECK(validFrame(f,o,CSE_BACKEND_CAP_PREVIEW|CSE_BACKEND_CAP_DENOISE));
+        f.flags=UINT32_C(128);CHECK(!validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));
         f.flags=0;f.width=UINT32_MAX;CHECK(!validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));f.width=4;
         f.fov=std::numeric_limits<float>::quiet_NaN();CHECK(!validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));f.fov=55;
         o.pixel_capacity=15;CHECK(!validFrame(f,o,CSE_BACKEND_CAP_PREVIEW));o.pixel_capacity=16;
