@@ -16,6 +16,16 @@
 
 namespace cse::v17render {
 
+// Stable IDs shared with the UI and persisted settings.
+enum class Backend : int { Cpu=0, D3D11Compute=1, CpuGi=2, CpuGiExtended=3,
+                           D3D11Raster=4, Vulkan=5, LumaTrace=6 };
+constexpr bool validBackend(int id) { return id>=0 && id<=6; }
+constexpr bool isRaster(int id) { return id>=4 && id<=6; }
+constexpr bool isGpu(int id) { return id==1 || isRaster(id); }
+constexpr bool isGi(int id) { return id==2 || id==3; }
+constexpr bool isVulkan(int id) { return id==int(Backend::Vulkan); }
+constexpr bool isLumaTrace(int id) { return id==int(Backend::LumaTrace); }
+
 struct EscargotTelemetry {
     bool available=false;
     uint32_t catalogue{};
