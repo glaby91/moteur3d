@@ -1,0 +1,55 @@
+{
+  "model": {
+    "seed": 537001,
+    "cases": 1000,
+    "checks": 4676,
+    "maxDefaultDelta": 0,
+    "scope": "Independent numerical model, no native engine/shader execution; 5 groups of 200."
+  },
+  "sourceChecks": [
+    {
+      "check": "settings cross platform",
+      "passed": true
+    },
+    {
+      "check": "unique settings implementation",
+      "passed": true
+    },
+    {
+      "check": "shared material preparation",
+      "passed": true
+    },
+    {
+      "check": "256 light ABI",
+      "passed": true
+    },
+    {
+      "check": "storage ABI",
+      "passed": true
+    },
+    {
+      "check": "per-frame storage lifecycle",
+      "passed": true
+    },
+    {
+      "check": "descriptor parity",
+      "passed": true
+    },
+    {
+      "check": "explicit zero specular",
+      "passed": true
+    },
+    {
+      "check": "shadow policy wired",
+      "passed": true
+    },
+    {
+      "check": "GI bounce control",
+      "passed": true
+    },
+    {
+      "check": "MSVC string literal limits",
+      "passed": true
+    }
+  ]
+}
