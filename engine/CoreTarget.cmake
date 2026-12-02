@@ -47,7 +47,7 @@ endif()
 if(WIN32)
     set_target_properties(moteur3d_v16_core PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
-target_include_directories(moteur3d_v16_core PUBLIC "${NATIVE}")
+target_include_directories(moteur3d_v16_core PUBLIC "${NATIVE}" "${NATIVE_SRC}")
 target_link_libraries(moteur3d_v16_core PUBLIC Threads::Threads Qt6::Core Qt6::Gui)
 if(WIN32)
     # LumaTrace compute is an independent optional backend module, separate
