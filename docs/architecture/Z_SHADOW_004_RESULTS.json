@@ -1,0 +1,93 @@
+{
+  "packing": {
+    "seed": 47004,
+    "passes": 1000,
+    "checks": 3476215,
+    "worstBoundaryDelta": 8.992405997609865e-8,
+    "scope": "Independent JS packing/receiver-plane/interpolation model, not native C++ or GPU execution."
+  },
+  "synthetic": {
+    "cases": 1000,
+    "seed": 47004,
+    "old": {
+      "widthStd": 0.20263168377526672,
+      "centroidRmse": 0.12786218880711805,
+      "widthBias": 0.07615421143941817,
+      "profileMae": 0.03152649337464108,
+      "endcapMae": 0.033400789857874105
+    },
+    "subcell4": {
+      "widthStd": 0.0944277619724905,
+      "centroidRmse": 0.06644801422724973,
+      "widthBias": 0.03260759455353009,
+      "profileMae": 0.018975605047139642,
+      "endcapMae": 0.020253379922834377
+    },
+    "scope": "Isolated randomized silhouettes, all texels refined; not native"
+  },
+  "scene": {
+    "opaqueTriangles": 1294457,
+    "thinBoxes": 1027,
+    "omittedOpaqueSpheres": 46,
+    "source": "V17.638 published + V17.639 local fixture migration; authored box/mesh projection, no native loader",
+    "selection": [
+      {
+        "hour": 8,
+        "selected": 149298,
+        "mixed": 22082,
+        "covered": 22072,
+        "atlasBytes": 3440640,
+        "subrays": 597192
+      },
+      {
+        "hour": 12.5,
+        "selected": 235008,
+        "mixed": 29953,
+        "covered": 29953,
+        "atlasBytes": 4808704,
+        "subrays": 940032
+      },
+      {
+        "hour": 14.75,
+        "selected": 217358,
+        "mixed": 28636,
+        "covered": 28628,
+        "atlasBytes": 4530176,
+        "subrays": 869432
+      },
+      {
+        "hour": 18,
+        "selected": 171819,
+        "mixed": 53344,
+        "covered": 53065,
+        "atlasBytes": 3801088,
+        "subrays": 687276
+      }
+    ],
+    "receiverComparison": [
+      {
+        "hour": 8,
+        "points": 2164182,
+        "edgePoints": 17751,
+        "oldMae": 0.09531033598067305,
+        "newMae": 0.044587850668632585
+      },
+      {
+        "hour": 12.5,
+        "points": 2117637,
+        "edgePoints": 98506,
+        "oldMae": 0.12356481754221622,
+        "newMae": 0.07889564055166855
+      },
+      {
+        "hour": 14.75,
+        "points": 2110254,
+        "edgePoints": 69527,
+        "oldMae": 0.11019942757153671,
+        "newMae": 0.06407642101591561
+      }
+    ],
+    "receiverComparison18": "not completed; local execution timeout",
+    "reference": "16 subdepth samples per coarse cell, 4-cell interpolation, real authored floor receivers; not native rendered image"
+  }
+}

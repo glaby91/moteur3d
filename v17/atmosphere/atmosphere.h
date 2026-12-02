@@ -18,7 +18,7 @@ inline float density() noexcept {
     return end!=value&&*end=='\0'&&std::isfinite(v)?std::clamp(v,0.f,maxDensity):defaultDensity;
 }
 inline float smooth(float x) noexcept {x=std::clamp(x,0.f,1.f);return x*x*(3.f-2.f*x);}
-struct alignas(16) Lights {float pos[lightLimit][4]{},rgb[lightLimit][4]{};};
+struct alignas(16) Lights {float pos[lightLimit][4]{},rgb[lightLimit][4]{},cone[lightLimit][4]{};};
 // Classement independant de l'orientation; la cinquieme source assure une
 // transition continue quand deux candidats permutent au seuil de selection.
 template<class Scene,class Camera>
@@ -35,12 +35,13 @@ inline Lights selectLights(const Scene& scene,const Camera& cam,float day,float 
         if(at>lightLimit)continue;
         for(unsigned j=lightLimit;j>at;--j){
             score[j]=score[j-1];
-            if(j<lightLimit)for(int k=0;k<4;++k){out.pos[j][k]=out.pos[j-1][k];out.rgb[j][k]=out.rgb[j-1][k];}
+            if(j<lightLimit)for(int k=0;k<4;++k){out.pos[j][k]=out.pos[j-1][k];out.rgb[j][k]=out.rgb[j-1][k];out.cone[j][k]=out.cone[j-1][k];}
         }
         score[at]=importance;
         if(at==lightLimit)continue;
         out.pos[at][0]=l.p.x;out.pos[at][1]=l.p.y;out.pos[at][2]=l.p.z;out.pos[at][3]=l.radius;
         out.rgb[at][0]=l.color.x/255.f;out.rgb[at][1]=l.color.y/255.f;out.rgb[at][2]=l.color.z/255.f;out.rgb[at][3]=energy;
+        out.cone[at][0]=l.emissionDirection.x;out.cone[at][1]=l.emissionDirection.y;out.cone[at][2]=l.emissionDirection.z;out.cone[at][3]=l.coneCos;
     }
     for(unsigned i=0;i<lightLimit;++i)
         out.rgb[i][3]*=smooth((score[i]-score[lightLimit])/std::max(.00001f,.15f*score[i]));

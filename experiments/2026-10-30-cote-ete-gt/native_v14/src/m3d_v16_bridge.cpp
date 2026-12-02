@@ -591,6 +591,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                 c.eye=v3(j.value("position"));c.target=v3(j.value("target"));
                 c.fov=f(j.value("fovDegrees"),55.f);
                 result.runtime.cameras.push_back(c);
+                if(finite3(c.target)&&render.shadowFocusPoints.size()<64)render.shadowFocusPoints.push_back(c.target);
             }
         for(const auto& file:sector.resources.value("lighting")) {
             const float requestedHour=f(file.data.value("hour"),15.f);
@@ -652,6 +653,26 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             result.error="Invalid light properties: "+id;return result;
         }
         l.exterior=group=="exterior";
+        const bool localDirection=j.contains("localDirection"),worldDirection=j.contains("direction");
+        if(localDirection||worldDirection||j.contains("coneCos")){
+            V axis{};
+            if(localDirection==worldDirection||(localDirection&&owner.isEmpty())||
+               !readVector(j.value(localDirection?"localDirection":"direction"),axis)||
+               !j.value("coneCos").isDouble()){
+                result.error="Invalid light emission direction: "+id;return result;
+            }
+            const float cc=f(j.value("coneCos"),-1.f);
+            const float len=length(axis);
+            if(!std::isfinite(len)||len<1e-5f||!std::isfinite(cc)||cc<0.f||cc>=1.f){
+                result.error="Invalid light cone: "+id;return result;
+            }
+            if(localDirection){
+                const auto o=lightOwners.value(owner);
+                const float a=f(o.value("rotationY"))*PI/180.f,c=std::cos(a),sn=std::sin(a);
+                axis={axis.x*c+axis.z*sn,axis.y,-axis.x*sn+axis.z*c};
+            }
+            l.emissionDirection=norm(axis);l.coneCos=cc;
+        }
         render.lights.push_back(l);
     }
     // Select instance references before allocating textures. Preserve author order.

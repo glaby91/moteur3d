@@ -83,11 +83,13 @@ float3 opticalShade(uint mat,float2 uv,float3 pos,float3 n){
     // Reuse the scene's solar direction and existing diffuse GI volume.
     // Single shadow-map lookup at the actual reflected world-space hit.
     float3 sd=pos-shadowBase;
-    float2 su=float2(dot(sd,shadowRight),dot(sd,shadowUp))/max(shadowSpan,.001)*.5+.5;
+    float2 extent=float2(zShadowDirection.w/shadowSize,1.0)*max(shadowSpan,.001);
+    float2 su=float2(dot(sd,shadowRight),dot(sd,shadowUp))/extent*.5+.5;
     float visibility=1;
     if(all(su>=0)&&all(su<=1)){
-        float dist=shadowDist-dot(sd,lightDir);
-        float stored=shadowDepth.SampleLevel(probeSampler,su,0);
+        float dist=shadowDist-dot(sd,zShadowDirection.xyz);
+        int2 pixel=clamp(int2(floor(su*float2(zShadowDirection.w,shadowSize))),int2(0,0),int2(zShadowDirection.w,shadowSize)-1);
+        float stored=shadowDepth.Load(int3(pixel,0));
         visibility=dist<=stored+.025?1:.16;
     }
     float day=saturate(lightDir.y*4.0+.2);

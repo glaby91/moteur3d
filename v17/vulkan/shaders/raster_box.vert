@@ -12,9 +12,9 @@ layout(location=8) in vec3 dimensions;
 layout(location=9) in uint uvMode;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 material[256], emission[256];
- vec4 lightPos[64],lightRgb[64];
+ vec4 lightPos[64],lightRgb[64],lightCone[64];
  vec4 misc;
  vec4 textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport;

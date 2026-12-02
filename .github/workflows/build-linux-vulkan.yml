@@ -34,32 +34,19 @@ jobs:
           arch: linux_gcc_64
           modules: qtmultimedia
           cache: true
-      - name: Resolve engine version and latest official Reflect scene
+      - name: Resolve engine version and pinned V17.639 scene
         run: |
           set -euo pipefail
           product="$(python3 -c 'import json; v=json.load(open("v17/version.json"))["engine"]; print("%d.%03d"%(v["major"],v["build"]))')"
           echo "V17_PRODUCT=$product" >> "$GITHUB_ENV"
-          curl --fail --location --retry 3 -H 'Accept: application/vnd.github+json' \
-            'https://api.github.com/repos/glaby91/moteur3d-scene/releases/latest' -o "$RUNNER_TEMP/scene-release.json"
-          # Resolve an immutable release URL and published SHA-256 values once.
-          python3 - "$RUNNER_TEMP/scene-release.json" "$GITHUB_ENV" <<'PY'
-          import json, re, sys
-          release = json.load(open(sys.argv[1]))
-          tag = release["tag_name"]
-          assert re.fullmatch(r"scene-reflect-V17\.\d+", tag), "Latest release is not a V17 Reflect scene"
-          assert not release["draft"] and not release["prerelease"]
-          assets = {a["name"]: a for a in release["assets"]}
-          base = f"https://github.com/glaby91/moteur3d-scene/releases/download/{tag}"
-          with open(sys.argv[2], "a") as env:
-              print(f"SCENE_TAG={tag}", file=env)
-              print(f"SCENE_REVISION={tag.removeprefix('scene-reflect-')}", file=env)
-              for name, key in [("V17-scene.zip","SCENE_ZIP"),("SCENE_VERSION.json","SCENE_MANIFEST")]:
-                  a = assets[name]
-                  assert a["browser_download_url"] == f"{base}/{name}"
-                  assert re.fullmatch(r"sha256:[a-f0-9]{64}", a["digest"])
-                  print(f"{key}_URL={a['browser_download_url']}", file=env)
-                  print(f"{key}_SHA={a['digest'][7:]}", file=env)
-          PY
+          cat >> "$GITHUB_ENV" <<'ENV'
+          SCENE_TAG=scene-reflect-V17.639
+          SCENE_REVISION=V17.639
+          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/V17-scene.zip
+          SCENE_ZIP_SHA=bcf40f5927276f3182692bade4c590a2ecf4c85d4bdfbde0179f1f09e5527c99
+          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/SCENE_VERSION.json
+          SCENE_MANIFEST_SHA=a6b398a13a25ca0bdd6604a5137ba39254892d98c5497087c9523698792054a3
+          ENV
       - name: Download and verify exact scene release
         run: |
           set -euo pipefail
@@ -79,6 +66,8 @@ jobs:
           assert manifest["channel"] == "reflect" and manifest["tag"] == sys.argv[3]
           assert manifest["scene"] == "benchmark-civic/scene.json"
           assert manifest["revision"] == scene["revision"] == sys.argv[2]
+          assert manifest["sourceCommit"] == "230f27ce09a48b6601011986bfb4776b590f8ca5"
+          assert manifest["engineCommit"] == "63eb8d6f1c8bae95b4b48538b037b1d8b5efdd5c"
           print("Verified bundled scene:", scene["revision"])
           PY
       - name: Configure actual Vulkan backend

@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "weather/solar_cycle.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -29,13 +30,17 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
     if(!request.shadowCache||!request.scene)return {};
     auto& cache=*request.shadowCache;
     std::lock_guard<std::mutex> lock(cache.mutex);
-    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.shadow)
+    const auto& renderScene=request.scene->renderScene;
+    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==renderScene.gpuCacheRevision&&cache.shadow)
         return cache.shadow;
 
     m3d::Stats shadowStats;
     const auto start=std::chrono::steady_clock::now();
+    const auto solar=cse::weather::solarMotion(request.shadowHour);
     auto shadow=std::make_shared<m3d::ShadowMap>(
-        m3d::buildShadow(request.scene->renderScene,shadowStats));
+        m3d::buildShadow(renderScene,shadowStats,m3d::V{solar.east,solar.up,solar.north}));
+    static std::atomic<uint64_t> nextShadowSerial{1};
+    shadow->immutableSerial=nextShadowSerial.fetch_add(1,std::memory_order_relaxed);
     const double elapsed=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-start).count();
     if(buildMilliseconds)*buildMilliseconds=elapsed;
@@ -60,6 +65,7 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
     }
     cache.scene=request.scene;
     cache.hour=request.shadowHour;
+    cache.contentRevision=renderScene.gpuCacheRevision;
     cache.shadow=shadow;
     return shadow;
 }
@@ -192,7 +198,8 @@ bool renderCpuFallback(const Request& request,const m3d::Camera& camera,
     if(request.shadowCache){
         std::lock_guard<std::mutex> lock(request.shadowCache->mutex);
         shadowReused=request.shadowCache->scene.lock()==request.scene&&
-            request.shadowCache->hour==request.shadowHour&&request.shadowCache->shadow;
+            request.shadowCache->hour==request.shadowHour&&
+            request.shadowCache->contentRevision==request.scene->renderScene.gpuCacheRevision&&request.shadowCache->shadow;
     }
     const auto shadow=getOrBuildShadow(request,nullptr,false);
     if(!shadow){

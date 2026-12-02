@@ -66,9 +66,9 @@ void vkcheck(VkResult code,const char* name) {
 }
 struct alignas(16) Uniforms {
     float eye[4]{},forward[4]{},right[4]{},up[4]{},sunDir[4]{},sky[4]{};
-    float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{};
+    float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{},shadowDirection[4]{},shadowDualRight[4]{},shadowDualUp[4]{};
     float material[kMaxMaterials][4]{},emission[kMaxMaterials][4]{};
-    float lightPos[kLights][4]{},lightRgb[kLights][4]{},misc[4]{};
+    float lightPos[kLights][4]{},lightRgb[kLights][4]{},lightCone[kLights][4]{},misc[4]{};
     float textureDetail[kMaxMaterials][4]{}; // x = protected layer, -1 for auto
     float skyZenith[4]{},skyHorizon[4]{},skyWind[4]{},skyViewport[4]{};
     float giOrigin[4]{},giInvSpan[4]{},giInfo[4]{};
@@ -183,7 +183,7 @@ class VulkanRaster final {
     VkDescriptorSetLayout descriptorLayout_=VK_NULL_HANDLE;
     VkDescriptorSet descriptor_=VK_NULL_HANDLE;
     VkSampler albedoSampler_=VK_NULL_HANDLE,protectedSampler_=VK_NULL_HANDLE,shadowSampler_=VK_NULL_HANDLE;
-    Texture color_,msColor_,depth_,albedo_,surface_,shadow_,detailAlbedo_,detailSurface_;
+    Texture color_,msColor_,depth_,albedo_,surface_,shadow_,shadowEdge_,detailAlbedo_,detailSurface_;
     Texture gi0_,gi1_;
     VkSampler giSampler_=VK_NULL_HANDLE;
     gibake::Table giTable_{};
@@ -236,7 +236,10 @@ class VulkanRaster final {
                 s.obj.size(),s.mat.size()};
     }
     const float* shadowData_=nullptr;
-    uint32_t shadowSize_=0;
+    const std::array<float,4>* shadowEdgeData_=nullptr;
+    size_t shadowEdgeCount_=0;
+    uint64_t shadowImmutableSerial_=0;
+    uint32_t shadowSize_=0,shadowWidth_=0;
     std::string adapter_;
     bool bgraReadback_=false;
     bool srgbColorEnabled_=false;
@@ -842,7 +845,7 @@ class VulkanRaster final {
         return uploadBuffer(src,bytes,VK_BUFFER_USAGE_INDEX_BUFFER_BIT,VK_ACCESS_INDEX_READ_BIT);
     }
     void updateDescriptors(){
-        if(!uniform_.handle||!albedo_.view||!surface_.view||!shadow_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
+        if(!uniform_.handle||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
         VkDescriptorBufferInfo u{uniform_.handle,0,sizeof(Uniforms)};
         VkDescriptorImageInfo a{albedoSampler_,albedo_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo n{albedoSampler_,surface_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -852,8 +855,9 @@ class VulkanRaster final {
         VkDescriptorImageInfo giLow{giSampler_,gi0_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo giHigh{giSampler_,gi1_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo fogDepth{VK_NULL_HANDLE,depth_.view,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-        std::array<VkWriteDescriptorSet,9> writes{};
-        for(uint32_t i=0;i<9;i++){
+        VkDescriptorImageInfo edge{shadowSampler_,shadowEdge_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        std::array<VkWriteDescriptorSet,10> writes{};
+        for(uint32_t i=0;i<10;i++){
             auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet=descriptor_;w.dstBinding=i;w.descriptorCount=1;
             w.descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -861,7 +865,7 @@ class VulkanRaster final {
         writes[0].pBufferInfo=&u;writes[1].pImageInfo=&a;writes[2].pImageInfo=&n;writes[3].pImageInfo=&s;
         writes[4].pImageInfo=&highAlbedo;writes[5].pImageInfo=&highSurface;
         writes[6].pImageInfo=&giLow;writes[7].pImageInfo=&giHigh;
-        writes[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;writes[8].pImageInfo=&fogDepth;
+        writes[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;writes[8].pImageInfo=&fogDepth;writes[9].pImageInfo=&edge;
         vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
         activeDescriptorReady_=true;
     }
@@ -1181,18 +1185,18 @@ class VulkanRaster final {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType=VK_QUERY_TYPE_TIMESTAMP;qi.queryCount=3;
         vkcheck(vkCreateQueryPool(device_,&qi,nullptr,&queries_),"GPU timestamps");
-        VkDescriptorSetLayoutBinding bindings[9]{};
-        for(uint32_t j=0;j<9;j++){
+        VkDescriptorSetLayoutBinding bindings[10]{};
+        for(uint32_t j=0;j<10;j++){
             bindings[j].binding=j;bindings[j].descriptorCount=1;
             bindings[j].descriptorType=j?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             bindings[j].stageFlags=j?VK_SHADER_STAGE_FRAGMENT_BIT:(VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
         }
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         bindings[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
-        li.bindingCount=9;li.pBindings=bindings;
+        li.bindingCount=10;li.pBindings=bindings;
         vkcheck(vkCreateDescriptorSetLayout(device_,&li,nullptr,&descriptorLayout_),"descriptor layout");
         VkDescriptorPoolSize pools[3]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,14},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2}};
+                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2}};
         VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         p.maxSets=2;p.poolSizeCount=3;p.pPoolSizes=pools;
         vkcheck(vkCreateDescriptorPool(device_,&p,nullptr,&descriptorPool_),"descriptor pool");
@@ -1659,19 +1663,36 @@ class VulkanRaster final {
         // The supplied immutable ShadowMap already represents a quantized
         // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
         // without invalidating GPU shadow textures or draining the pipeline.
-        if(sh.d.data()==shadowData_&&uint32_t(sh.size)==shadowSize_&&shadow_.image)return;
-        const uint32_t size=(sh.size>0&&sh.size<=4096&&sh.d.size()==size_t(sh.size)*sh.size)?
-                             uint32_t(sh.size):1;
-        if(!shadow_.image||shadow_.width!=size){
+        const int requestedWidth=shadowWidth(sh);
+        const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
+                         sh.d.size()==size_t(requestedWidth)*sh.size;
+        const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image)return;
+                const bool refine=valid&&shadowEdgeReady(sh);
+        const auto* edgeData=refine?sh.edgeAtlas.data():nullptr;
+        const size_t edgeCount=refine?sh.edgeAtlas.size():0;
+        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&sh.d.data()==shadowData_&&
+           height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image&&
+           edgeData==shadowEdgeData_&&edgeCount==shadowEdgeCount_)return;
+        if(!shadow_.image||shadow_.width!=width||shadow_.height!=height){
             free(shadow_);
-            shadow_=image(size,size,1,VK_FORMAT_R32_SFLOAT,
+            shadow_=image(width,height,1,VK_FORMAT_R32_SFLOAT,
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
         }
-        // A new upload starts from UNDEFINED, as all old content is overwritten.
         const float fallbackShadowDepth=1e9f;
-        uploadImage(shadow_,size==1?static_cast<const void*>(&fallbackShadowDepth):
-                    static_cast<const void*>(sh.d.data()),size_t(size)*size*sizeof(float));
-        shadowData_=sh.d.data();shadowSize_=uint32_t(sh.size);
+        uploadImage(shadow_,valid?static_cast<const void*>(sh.d.data()):static_cast<const void*>(&fallbackShadowDepth),
+                    size_t(width)*height*sizeof(float));
+                const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
+        if(!shadowEdge_.image||shadowEdge_.width!=ew||shadowEdge_.height!=eh){
+            free(shadowEdge_);
+            shadowEdge_=image(ew,eh,1,VK_FORMAT_R32G32B32A32_SFLOAT,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+        const std::array<float,4> noEdge{};
+        uploadImage(shadowEdge_,refine?static_cast<const void*>(sh.edgeAtlas.data()):static_cast<const void*>(noEdge.data()),
+                    size_t(ew)*eh*sizeof(std::array<float,4>));
+        shadowData_=sh.d.data();shadowEdgeData_=edgeData;shadowEdgeCount_=edgeCount;
+        shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
         updateDescriptors();
     }
     // No geometry generation, allocation or texture upload when a mutable
@@ -1909,7 +1930,12 @@ class VulkanRaster final {
         f.shadowRight[0]=shadows.right.x;f.shadowRight[1]=shadows.right.y;f.shadowRight[2]=shadows.right.z;
         f.shadowRight[3]=shadows.dist;
         f.shadowUp[0]=shadows.up.x;f.shadowUp[1]=shadows.up.y;f.shadowUp[2]=shadows.up.z;
-        f.shadowUp[3]=shadow_.width;
+        f.shadowUp[3]=shadow_.height;
+        const V projection=norm(cross(shadows.up,shadows.right));
+        f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;f.shadowDirection[3]=float(shadow_.width);
+        const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
+        f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;f.shadowDualRight[3]=shadowEdge_.width==shadowEdgeAtlasWidth?1.f:0.f;
+        f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;
         const bool zMaterialOn=zmaterial::enabled();
         for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
             const Material& m=scene.mat[i];
@@ -1948,6 +1974,7 @@ class VulkanRaster final {
             f.lightPos[j][3]=l.radius;
             f.lightRgb[j][0]=l.color.x/255.f;f.lightRgb[j][1]=l.color.y/255.f;
             f.lightRgb[j][2]=l.color.z/255.f;f.lightRgb[j][3]=l.intensity;
+            f.lightCone[j][0]=l.emissionDirection.x;f.lightCone[j][1]=l.emissionDirection.y;f.lightCone[j][2]=l.emissionDirection.z;f.lightCone[j][3]=l.coneCos;
         };
         zlight::forEach(scene,[&](const Light& l,float scale){
             Light scaled=l;scaled.intensity*=scale;addLight(scaled);
@@ -2016,7 +2043,7 @@ public:
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
         free(readback_);free(uniform_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
-        free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);
+        free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
         free(gi0_);free(gi1_);
         checkpoint("BUFFERS_TEXTURES_RELEASED");
@@ -2059,8 +2086,11 @@ public:
                 allocateSecondFrame();
                 const auto incoming=sceneKey(scene);
                 const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
-                const bool shadowModified=shadowData_!=shadows.d.data() ||
-                    shadowSize_!=uint32_t(shadows.size);
+                const bool shadowModified=shadowSize_!=uint32_t(shadows.size)||shadowWidth_!=uint32_t(shadowWidth(shadows)) ||
+                    (shadows.immutableSerial!=0?shadowImmutableSerial_!=shadows.immutableSerial:
+                     (shadowImmutableSerial_!=0||shadowData_!=shadows.d.data()||
+                      shadowEdgeData_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.data():nullptr)||
+                      shadowEdgeCount_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.size():0)));
                 const bool resourceMutation=sceneModified||shadowModified||
                     (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
                                             swapExtent_.height!=uint32_t(h)));

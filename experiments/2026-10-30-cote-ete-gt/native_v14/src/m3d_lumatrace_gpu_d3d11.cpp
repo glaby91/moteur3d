@@ -220,6 +220,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         p.lights[i][0]=light.p.x;p.lights[i][1]=light.p.y;p.lights[i][2]=light.p.z;p.lights[i][3]=light.radius;
         p.colors[i][0]=linear(light.color.x);p.colors[i][1]=linear(light.color.y);p.colors[i][2]=linear(light.color.z);
         p.colors[i][3]=light.intensity*scale;
+        p.cones[i][0]=light.emissionDirection.x;p.cones[i][1]=light.emissionDirection.y;p.cones[i][2]=light.emissionDirection.z;p.cones[i][3]=light.coneCos;
     };
     surface_continuity::forEachLumaLight(scene,append);
     adaptiveEnabled_=(adaptive||extendedReady()||surfaceReady())&&!adaptiveBounds_.empty();
@@ -261,6 +262,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
     std::memcpy(local.counts,p.counts,sizeof(local.counts));
     std::memcpy(local.lights,p.lights,sizeof(local.lights));
     std::memcpy(local.colors,p.colors,sizeof(local.colors));
+    std::memcpy(local.cones,p.cones,sizeof(local.cones));
     std::memcpy(local.geometryLayout,p.geometryLayout,sizeof(local.geometryLayout));
     std::memcpy(local.adaptiveZero,p.adaptiveZero,sizeof(local.adaptiveZero));
     std::memcpy(local.surfaceControls,p.surfaceControls,sizeof(local.surfaceControls));

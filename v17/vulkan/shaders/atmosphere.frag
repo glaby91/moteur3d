@@ -2,10 +2,10 @@
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp;
- vec4 materialProps[256],emission[256],lightPos[64],lightRgb[64],misc,textureDetail[256];
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
+ vec4 materialProps[256],emission[256],lightPos[64],lightRgb[64],lightCone[64],misc,textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport,giOrigin,giInvSpan,giInfo;
- vec4 atmosphereInfo,fogPos[4],fogRgb[4];
+ vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
 } f;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
 #ifdef ZATM_MSAA
@@ -17,10 +17,10 @@ float sunVisible(vec3 p){
  if(f.shadowUp.w<2.0)return 0.0;
  vec3 q=p-f.shadowBase.xyz;
  float size=f.shadowUp.w;
- vec2 xy=vec2(dot(q,f.shadowRight.xyz),dot(q,f.shadowUp.xyz))*(size/(2.0*max(.1,f.shadowBase.w)))+size*.5-.5;
+ vec2 xy=vec2(dot(q,f.shadowRight.xyz),dot(q,f.shadowUp.xyz))*(size/(2.0*max(.1,f.shadowBase.w)))+vec2(f.shadowDirection.w,size)*.5-.5;
  ivec2 at=ivec2(round(xy));
- if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,ivec2(int(size)))))return 0.0;
- return f.shadowRight.w-dot(q,f.sun.xyz)<=texelFetch(shadowMap,at,0).r+.12?1.0:0.0;
+ if(any(lessThan(at,ivec2(0)))||any(greaterThanEqual(at,ivec2(f.shadowDirection.w,size))))return 0.0;
+ return f.shadowRight.w-dot(q,f.shadowDirection.xyz)<=texelFetch(shadowMap,at,0).r+.12?1.0:0.0;
 }
 
 // Meme noyau que DX11/LumaTrace : deux couches et grain compact fixe dans le monde.
@@ -48,7 +48,8 @@ vec3 dustLayer(vec3 ray,float visibleDistance,float distance,float cellSize){
    float d2=dot(delta,delta);
    if(f.fogRgb[k].w>0.0&&radius>0.0&&d2<radius*radius){
      float fade=clamp(1.0-sqrt(d2)/radius,0.0,1.0);
-     illumination+=f.fogRgb[k].rgb*(f.fogRgb[k].w*fade*fade);
+     float beam=f.fogCone[k].w<0.0?1.0:clamp((dot(f.fogCone[k].xyz,-delta/max(sqrt(d2),.0001))-f.fogCone[k].w)*4.0,0.0,1.0);
+     illumination+=f.fogRgb[k].rgb*(f.fogRgb[k].w*fade*fade*beam);
    }
  }
  return g*illumination;

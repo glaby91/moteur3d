@@ -38,9 +38,29 @@ cbuffer Frame : register(b0) {
     float4 zEye[2],zForward[2],zRight[2],zUp[2];
     uint4 lt2Bounds;
     uint4 lt2IndexBounds;
+    float4 zShadowDirection,zShadowDualRight,zShadowDualUp;
+    float4 zLightCone[256];
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
+Texture2D<float4> shadowEdgeAtlas : register(t40);
+// Exact per-cell subdepths; two packed tile headers per atlas texel.
+// Four bilinear cells, two texture fetches per cell, never filter raw depths.
+float zShadow004Cell(int2 tap,float receiver,float2 slope,float bias){
+    uint tw=(uint(zShadowDirection.w)+3u)/4u,th=(uint(shadowSize)+3u)/4u;
+    uint tile=uint(tap.y/4)*tw+uint(tap.x/4);
+    uint h=tile>>1u;
+    float4 meta=shadowEdgeAtlas.Load(int3(int(h&511u),int(h>>9u),0));
+    uint comp=(tile&1u)*2u;
+    uint mask=uint(meta[comp+1u]),bit=1u<<uint((tap.y&3)*4+(tap.x&3));
+    [branch] if((mask&bit)!=0u){
+        uint index=((tw*th+1023u)/1024u)*512u+uint(meta[comp])+countbits(mask&(bit-1u));
+        float4 depths=shadowEdgeAtlas.Load(int3(int(index&511u),int(index>>9u),0));
+        float4 r=receiver+.25*float4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
+        return dot(step(r,depths+bias),float4(.25,.25,.25,.25));
+    }
+    return receiver<=shadowDepth.Load(int3(tap,0))+bias?1.0:0.0;
+}
 Texture2DArray<float> roughnessMap : register(t2);
 Texture2DArray<float4> normalMap : register(t3);
 Texture3D<float4> indirectProbes : register(t4);
@@ -563,25 +583,36 @@ float4 PSMain(VSOut i):SV_TARGET {
     float3 receiverN = cross(dpdx,dpdy);
     // Every shadowFactor contribution is multiplied by material daylight.
     // Do not fetch nine shadow texels at exactly zero solar energy in LT.
-    [branch] if (!((reflectionControls.w > .5 || peripheralControls.w > .5) && materialDiffuse[i.mat].w == 0.0)) {
+    [branch] if (materialDiffuse[i.mat].w != 0.0) {
     float3 shadowOffset = i.world - shadowBase;
     float shadowScale = shadowSize / (2.0 * shadowSpan);
-    float shadowCenter = shadowSize * 0.5 - 0.5;
+    float2 shadowCenter = float2(zShadowDirection.w,shadowSize) * 0.5 - 0.5;
     float2 shadowCoord = float2(dot(shadowOffset, shadowRight), dot(shadowOffset, shadowUp)) * shadowScale + shadowCenter;
     int2 shadowPixel = int2(floor(shadowCoord + 0.5));
-    float shadowDistance = shadowDist - dot(shadowOffset, lightDir);
+    float3 shadowDirection = zShadowDirection.xyz;
+    float shadowDistance = shadowDist - dot(shadowOffset, shadowDirection);
     // L01: compare every PCF tap at its own receiver-plane depth.
     // Geometric normal excludes the material normal map and water waves.
-    float receiverDot = dot(receiverN, lightDir);
+    float receiverDot = dot(receiverN, shadowDirection);
     float2 receiverSlope = float2(0.0, 0.0);
     float receiverBias = 0.095;
     // Preserve the legacy bias at grazing/degenerate triangles.
     if (abs(receiverDot) > 0.05 * length(receiverN)) {
-        receiverSlope = float2(dot(receiverN, shadowRight), dot(receiverN, shadowUp))
+        receiverSlope = float2(dot(receiverN, zShadowDualRight.xyz), dot(receiverN, zShadowDualUp.xyz))
                       / (receiverDot * shadowScale);
         receiverBias = 0.005 + 0.000002 * abs(shadowDistance);
     }
-    if (shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(shadowSize) - 2 && shadowPixel.y < int(shadowSize) - 2) {
+    if (shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(zShadowDirection.w) - 2 && shadowPixel.y < int(shadowSize) - 2) {
+        [branch] if(zShadowDualRight.w>.5){
+            int2 cell=int2(floor(shadowCoord));float2 f=shadowCoord-float2(cell);
+            float visible=0.0;
+            [unroll] for(int j=0;j<2;++j) [unroll] for(int k=0;k<2;++k){
+                int2 tap=cell+int2(k,j);float2 delta=float2(tap)-shadowCoord;
+                float weight=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y);
+                visible+=weight*zShadow004Cell(tap,shadowDistance+dot(receiverSlope,delta),receiverSlope,receiverBias);
+            }
+            shadowFactor=.16+.84*saturate(visible);
+        } else {
         float visible = 0.0;
         float weightSum = 0.0;
         [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { )";
@@ -596,6 +627,7 @@ inline constexpr char kShaderPart2[] = R"(
             weightSum += weight;
         }
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
+        }
     }
     }
     float4 diffuseTerms = materialDiffuse[i.mat];
@@ -689,18 +721,19 @@ inline constexpr char kShaderPart2[] = R"(
             float distanceToLight = length(delta);
             if (distanceToLight < radius && distanceToLight > 0.0001) {
                 float edge = 1.0 - distanceToLight / radius;
-                float lambert = saturate(dot(normal, delta / distanceToLight));
+                float3 toLight=delta/distanceToLight;
+                float beam=zLightCone[l].w<0.0?1.0:saturate((dot(zLightCone[l].xyz,-toLight)-zLightCone[l].w)*4.0);
+                float lambert = saturate(dot(normal, toLight));
                 float3 localIrradiance=lightColorIntensity[l].rgb
-                    *(edge*edge*lightColorIntensity[l].a*lambert*.27);
+                    *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
                 if(peripheralControls.w<.5)
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
                 if(localSpecEligible){
-                    float3 toLight=delta/distanceToLight;
                     float3 reflectedPoint=reflect(-toLight,normal);
                     float pointPower=clamp(specularPower,8.0,120.0);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
                         *max(materialSpecular[i.mat].x,.035)
-                        *edge*edge*lightColorIntensity[l].a*.27;
+                        *edge*edge*lightColorIntensity[l].a*.27*beam;
                     color += specTint*lightColorIntensity[l].rgb*pointSpec
                         *(0.88+0.22*fresnel);
                 }

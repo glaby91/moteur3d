@@ -6,9 +6,9 @@ layout(location=3) flat in uint material;
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 materialProps[256], emission[256];
- vec4 lightPos[64],lightRgb[64];
+ vec4 lightPos[64],lightRgb[64],lightCone[64];
  vec4 misc;
  vec4 textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport;
@@ -17,27 +17,53 @@ layout(set=0,binding=0,std140) uniform Frame {
 layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=2) uniform sampler2DArray normalRough;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
+layout(set=0,binding=9) uniform sampler2D shadowEdgeAtlas;
 layout(set=0,binding=4) uniform sampler2DArray preservedAlbedo;
 layout(set=0,binding=5) uniform sampler2DArray preservedNormalRough;
 layout(set=0,binding=6) uniform sampler3D giCurrent;
 layout(set=0,binding=7) uniform sampler3D giNext;
 const float pi=3.14159265;
+float zShadow004Cell(ivec2 tap,float receiver,vec2 slope,float bias){
+ uint tw=(uint(f.shadowDirection.w)+3u)/4u,th=(uint(f.shadowUp.w)+3u)/4u;
+ uint tile=uint(tap.y/4)*tw+uint(tap.x/4);
+ uint h=tile>>1u;
+ vec4 meta=texelFetch(shadowEdgeAtlas,ivec2(int(h&511u),int(h>>9u)),0);
+ uint comp=(tile&1u)*2u;
+ uint mask=uint(meta[comp+1u]),bit=1u<<uint((tap.y&3)*4+(tap.x&3));
+ if((mask&bit)!=0u){
+   uint index=((tw*th+1023u)/1024u)*512u+uint(meta[comp])+uint(bitCount(mask&(bit-1u)));
+   vec4 depths=texelFetch(shadowEdgeAtlas,ivec2(int(index&511u),int(index>>9u)),0);
+   vec4 r=receiver+.25*vec4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
+   return dot(step(r,depths+bias),vec4(.25));
+ }
+ return receiver<=texelFetch(shadowMap,tap,0).r+bias?1.0:0.0;
+}
 float visibility(vec3 p, vec3 receiverN) {
  if(f.shadowUp.w<2.0) return 1.0;
  vec3 d=p-f.shadowBase.xyz;
- vec3 L=normalize(f.sun.xyz);
+ vec3 L=f.shadowDirection.xyz;
  float scale=f.shadowUp.w/(2.0*max(0.1,f.shadowBase.w));
- vec2 sc=vec2(dot(d,f.shadowRight.xyz),dot(d,f.shadowUp.xyz))*scale+vec2(f.shadowUp.w*0.5-0.5);
+ vec2 sc=vec2(dot(d,f.shadowRight.xyz),dot(d,f.shadowUp.xyz))*scale+vec2(f.shadowDirection.w,f.shadowUp.w)*0.5-0.5;
  ivec2 center=ivec2(floor(sc+0.5));
- if(any(lessThan(center,ivec2(2))) || any(greaterThanEqual(center,ivec2(int(f.shadowUp.w)-2))))return 1.0;
+ if(any(lessThan(center,ivec2(2))) || any(greaterThanEqual(center,ivec2(f.shadowDirection.w,f.shadowUp.w)-ivec2(2))))return 1.0;
  float dscene=f.shadowRight.w-dot(d,L);
  // L01: same receiver-plane PCF as the DX11/LumaTrace raster shader.
  float receiverDot=dot(receiverN,L);
  vec2 slope=vec2(0.0);
  float bias=0.095;
  if(abs(receiverDot)>0.05*length(receiverN)){
-   slope=vec2(dot(receiverN,f.shadowRight.xyz),dot(receiverN,f.shadowUp.xyz))/(receiverDot*scale);
+   slope=vec2(dot(receiverN,f.shadowDualRight.xyz),dot(receiverN,f.shadowDualUp.xyz))/(receiverDot*scale);
    bias=0.005+0.000002*abs(dscene);
+ }
+ if(f.shadowDualRight.w>.5){
+   ivec2 cell=ivec2(floor(sc));vec2 fractCoord=sc-vec2(cell);
+   float value=0.0;
+   for(int j=0;j<2;++j)for(int k=0;k<2;++k){
+     ivec2 tap=cell+ivec2(k,j);vec2 delta=vec2(tap)-sc;
+     float weight=(k!=0?fractCoord.x:1.0-fractCoord.x)*(j!=0?fractCoord.y:1.0-fractCoord.y);
+     value+=weight*zShadow004Cell(tap,dscene+dot(slope,delta),slope,bias);
+   }
+   return .16+.84*clamp(value,0.0,1.0);
  }
  float factor=0.0, weightSum=0.0;
  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
@@ -99,16 +125,16 @@ void main() {
 #ifdef CSE_WARP_VK_FAST_FRAGMENT
  // A back-facing surface has zero direct sun and zero solar specular;
  // its 9-tap shadow filter cannot change the output.
- float shade=ndotl>0.0?visibility(world,receiverN):1.0;
+ float shade=ndotl>0.0&&f.sun.w>0.0?visibility(world,receiverN):1.0;
 #else
- float shade=visibility(world,receiverN);
+ float shade=f.sun.w>0.0?visibility(world,receiverN):1.0;
 #endif
  float hemi=mix(0.75,1.1,clamp(n.y*0.5+0.5,0.0,1.0));
  float zmMetal=f.textureDetail[m].z;
  float zmDiffuse=f.textureDetail[m].w;
  vec3 diffuseBase=base*zmDiffuse;
  float environmentEnergy=(0.28+0.34*f.sun.w)*hemi;
- vec3 color=diffuseBase*(environmentEnergy+(0.56*ndotl)*shade);
+ vec3 color=diffuseBase*(environmentEnergy+(0.56*ndotl)*shade*f.sun.w);
 #ifdef CSE_WARP_VK_FAST_FRAGMENT
  // Specular is exactly zero for ndotl=0. Skip normalization, Fresnel and pow.
  if(ndotl>0.0) {
@@ -123,7 +149,7 @@ void main() {
  vec3 F=F0+(1.0-F0)*pow(1.0-vh,5.0);
  float a=rough*rough;
  float D=a*a/(pi*pow(max(0.0001,nh*nh*(a*a-1.0)+1.0),2.0));
- color+=F*D*ndotl*shade*0.24;
+ color+=F*D*ndotl*shade*0.24*f.sun.w;
 #ifdef CSE_WARP_VK_FAST_FRAGMENT
  }
 #endif
@@ -146,7 +172,9 @@ void main() {
    float radius=max(0.05,f.lightPos[i].w);
    float falloff=pow(clamp(1.0-dist/radius,0.0,1.0),2.0);
 #endif
-   color+=diffuseBase*f.lightRgb[i].rgb*f.lightRgb[i].a*falloff*max(0.0,dot(n,normalize(delta)))*0.38;
+   vec3 toLight=delta/max(dist,0.0001);
+   float beam=f.lightCone[i].w<0.0?1.0:clamp((dot(f.lightCone[i].xyz,-toLight)-f.lightCone[i].w)*4.0,0.0,1.0);
+   color+=diffuseBase*f.lightRgb[i].rgb*f.lightRgb[i].a*falloff*max(0.0,dot(n,toLight))*0.38*beam;
  }
  color+=f.emission[m].rgb*max(0.0,f.emission[m].a);
  if(f.giInfo.x>.5){

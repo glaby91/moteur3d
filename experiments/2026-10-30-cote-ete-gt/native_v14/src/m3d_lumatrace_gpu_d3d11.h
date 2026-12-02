@@ -106,8 +106,9 @@ private:
         uint32_t geometryLayout[4];
         uint32_t adaptiveZero[512];
         uint32_t surfaceControls[4];
+        float cones[lumatrace_adaptive::maxLocalLights][4];
     };
-    static_assert(sizeof(Params)==11392 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
+    static_assert(sizeof(Params)==15488 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
 
     bool makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
                               UINT stride,UINT bind,D3D11_USAGE usage,

@@ -23,8 +23,8 @@ struct alignas(16) GpuTri { float p0[3]; uint32_t material; float p1[3]; uint32_
 static_assert(sizeof(GpuTri)==128,"GPU triangle layout differs from HLSL");
 // Source albedo/roughness/normal maps are uploaded separately to a texture array.
 struct alignas(16) GpuMaterial { float albedo[3]; float roughnessScale; float metallic,transmission,ior,dielectricF0; };
-struct alignas(16) GpuLight { float position[3];float radius;float color[3];float intensity;uint32_t exterior;uint32_t padding[3]; };
-static_assert(sizeof(GpuLight)==48, "GPU point light layout mismatch");
+struct alignas(16) GpuLight { float position[3];float radius;float color[3];float intensity;uint32_t exterior;uint32_t padding[3]; float cone[4]; };
+static_assert(sizeof(GpuLight)==64, "GPU point light layout mismatch");
 static_assert(sizeof(GpuMaterial)==32, "GPU material buffer layout mismatch");
 struct alignas(16) Params { float eye[3],tanHalf,forward[3],aspect,right[3],nearPlane,up[3],farPlane; uint32_t width,height,nodeCount,triangleCount,rootIndex,maxTraversal,materialCount,textureBaseSize; float sunDirection[3],ambientStrength; float skyZenith[3],skyStrength; float skyHorizon[3],sunStrength; float sunColor[3],skyFillStrength; uint32_t lightCount;float sceneLightScale,indirectFill;uint32_t gpuIndirectSamples;uint32_t adaptiveGI,indirectWidth,indirectHeight,primaryQuarter; float exteriorLightScale; float framePadding[3]; };
 static_assert(sizeof(Params)%16==0, "GPU constant buffer must be aligned");
@@ -175,6 +175,7 @@ uint64_t hashScene(const Scene& scene) {
   scalar(l.p.x);scalar(l.p.y);scalar(l.p.z);
   scalar(l.radius);scalar(l.intensity);scalar(l.exterior);
   scalar(l.color.x);scalar(l.color.y);scalar(l.color.z);
+   scalar(l.emissionDirection.x);scalar(l.emissionDirection.y);scalar(l.emissionDirection.z);scalar(l.coneCos);
  }
  for(const auto& m:scene.mat){
   bytes(m.name.data(),m.name.size());
@@ -352,7 +353,7 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
    g.color[0]=l.color.x/255.f;
    g.color[1]=l.color.y/255.f;
    g.color[2]=l.color.z/255.f;
-   g.intensity=l.intensity;g.exterior=l.exterior?1u:0u;
+   g.intensity=l.intensity;g.exterior=l.exterior?1u:0u;v3(g.cone,l.emissionDirection);g.cone[3]=l.coneCos;
    lights.push_back(g);
   };
   // Exterior sources must survive the 64-light compute shader cap.

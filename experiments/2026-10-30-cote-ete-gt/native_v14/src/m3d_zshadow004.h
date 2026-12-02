@@ -1,0 +1,155 @@
+#pragma once
+#include "m3d_zshadow.h"
+#include <new>
+namespace m3d::zshadow004 {
+// Sparse true 2x2 depth samples. Original center depth map stays immutable,
+// including optional Escargot/atmosphere users. One RGBA32F texture packs
+// two tile headers per texel (base index, 16-bit mask), then four depths
+// per marked cell. Float header integers are exact (<2^24). No new GPU rays.
+inline uint32_t headerRows(int w,int h){
+    const uint32_t tiles=uint32_t((w+3)/4)*uint32_t((h+3)/4);
+    return (tiles+2u*shadowEdgeAtlasWidth-1u)/(2u*shadowEdgeAtlasWidth);
+}
+inline float depthJump(float a,float b){
+    const bool fa=std::isfinite(a),fb=std::isfinite(b);
+    return fa&&fb?std::abs(a-b):(fa!=fb?1.e9f:0.f);
+}
+inline unsigned bits(uint32_t x){return zshadow::countBits(x);}
+inline bool edgeOffset(const ShadowMap& m,int x,int y,size_t& offset){
+    if(!shadowEdgeReady(m)||x<0||y<0||x>=shadowWidth(m)||y>=m.size)return false;
+    const uint32_t tw=uint32_t((shadowWidth(m)+3)/4);
+    const uint32_t tile=uint32_t(y/4)*tw+uint32_t(x/4),component=(tile&1u)*2u;
+    const size_t header=tile>>1u;
+    if(header>=m.edgeAtlas.size())return false;
+    const auto& meta=m.edgeAtlas[header];
+    const uint32_t mask=uint32_t(meta[component+1u]),bit=1u<<uint32_t((y&3)*4+(x&3));
+    if(!(mask&bit))return false;
+    offset=size_t(headerRows(shadowWidth(m),m.size))*shadowEdgeAtlasWidth+
+        uint32_t(meta[component])+bits(mask&(bit-1u));
+    return offset<m.edgeAtlas.size();
+}
+inline float cell(const ShadowMap& m,int x,int y,float receiver,float rx,float ry,float bias,Stats* st){
+    size_t off=0;
+    if(st)++st->depthReads; // packed tile header
+    if(edgeOffset(m,x,y,off)){
+        if(st)++st->depthReads;
+        const auto& v=m.edgeAtlas[off];
+        const float ax=.25f*rx,ay=.25f*ry;
+        return .25f*(float(receiver-ax-ay<=v[0]+bias)+float(receiver+ax-ay<=v[1]+bias)+
+            float(receiver-ax+ay<=v[2]+bias)+float(receiver+ax+ay<=v[3]+bias));
+    }
+    if(st)++st->depthReads;
+    return receiver<=m.d[size_t(y)*shadowWidth(m)+x]+bias?1.f:0.f;
+}
+inline void build(ShadowMap& m,const Scene& s,Stats& st){
+    const int w=shadowWidth(m),h=m.size;
+    if(w<5||h<5||w>4096||h>4096||m.d.size()!=size_t(w)*h||!(m.span>0.f))return;
+    const size_t n=size_t(w)*h;
+    const float pitch=2.f*m.span/h,threshold=std::max(.10f,4.f*pitch);
+    try {
+        std::vector<uint8_t> mark(n,0);
+        auto at=[&](int x,int y){return m.d[size_t(y)*w+x];};
+        auto near=[&](int x,int y,uint8_t rank){
+            if(x<0||y<0||x>=w||y>=h)return;
+            for(int j=std::max(0,y-1);j<=std::min(h-1,y+1);++j)
+                for(int i=std::max(0,x-1);i<=std::min(w-1,x+1);++i){
+                    auto& q=mark[size_t(j)*w+i];q=std::max(q,rank);
+                }
+        };
+        // Compare both adjacent slopes; do not refine a continuous tilted
+        // receiver merely because its depth varies smoothly across the grid.
+        auto edge=[&](float a,float b,float before,float after){
+            const float jump=depthJump(a,b);
+            return jump>threshold&&(jump>1.e8f||
+                jump>2.f*std::min(depthJump(a,before),depthJump(b,after))+.025f);
+        };
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            if(x+1<w&&edge(at(x,y),at(x+1,y),at(std::max(0,x-1),y),at(std::min(w-1,x+2),y))){
+                near(x,y,2);near(x+1,y,2);
+            }
+            if(y+1<h&&edge(at(x,y),at(x,y+1),at(x,std::max(0,y-1)),at(x,std::min(h-1,y+2)))){
+                near(x,y,2);near(x,y+1,2);
+            }
+        }
+        // Thin opaque source boxes may be missed by all center samples.
+        // Mark their actual projected edges, never stamp fictitious depths.
+        const V L=zshadow::direction(m);
+        const auto project=[&](V p){
+            const V q=p-m.base;
+            return V{dot(q,m.right)/pitch+w*.5f-.5f,dot(q,m.up)/pitch+h*.5f-.5f,m.dist-dot(q,L)};
+        };
+        for(const auto& box:s.sourceBoxes){
+            if(box.material>=s.mat.size()||s.mat[box.material].transmissionPercent)continue;
+            const V e=box.mx-box.mn;
+            if(std::min({e.x,e.y,e.z})<=0.f||std::min({e.x,e.y,e.z})>1.5f*pitch||
+                std::max({e.x,e.y,e.z})<2.f*pitch)continue;
+            std::array<V,8> p{};
+            bool finite=true;
+            for(unsigned k=0;k<8;++k){
+                p[k]=project({k&1u?box.mx.x:box.mn.x,k&2u?box.mx.y:box.mn.y,k&4u?box.mx.z:box.mn.z});
+                finite=finite&&std::isfinite(p[k].x)&&std::isfinite(p[k].y)&&std::isfinite(p[k].z);
+            }
+            if(!finite)continue;
+            for(unsigned k=0;k<8;++k)for(unsigned bit:{1u,2u,4u}){
+                const unsigned j=k^bit;if(j<=k)continue;
+                const V a=p[k],d=p[j]-a;
+                float lo=0.f,hi=1.f;
+                const auto clip=[&](float v,float dv,float maxv){
+                    if(std::abs(dv)<1.e-10f)return v>=-.5f&&v<=maxv;
+                    const float t0=(-.5f-v)/dv,t1=(maxv-v)/dv;
+                    lo=std::max(lo,std::min(t0,t1));hi=std::min(hi,std::max(t0,t1));return lo<=hi;
+                };
+                if(!clip(a.x,d.x,w-.5f)||!clip(a.y,d.y,h-.5f))continue;
+                const float extent=std::max(std::abs(d.x),std::abs(d.y))*(hi-lo)*2.f;
+                const int steps=std::max(1,int(std::ceil(std::min(float(2*std::max(w,h)+2),extent))));
+                for(int i=0;i<=steps;++i){
+                    const V v=a+d*(lo+(hi-lo)*float(i)/steps);
+                    if(!std::isfinite(v.x)||!std::isfinite(v.y)||v.x<-.5f||v.y<-.5f||v.x>=w-.5f||v.y>=h-.5f)continue;
+                    const int x=int(std::floor(v.x+.5f)),y=int(std::floor(v.y+.5f));
+                    float far=0.f;
+                    for(int yy=std::max(0,y-1);yy<=std::min(h-1,y+1);++yy)
+                        for(int xx=std::max(0,x-1);xx<=std::min(w-1,x+1);++xx)far=std::max(far,at(xx,yy));
+                    if(v.z<=far+.25f)near(x,y,3);
+                }
+            }
+        }
+        uint32_t requested=0;for(auto rank:mark)requested+=rank!=0;
+        m.edgeRequested=requested;
+        if(!requested)return;
+        // Bound memory and work, protect thin geometry before generic edges.
+        uint32_t kept=0;
+        for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank){
+            if(kept<shadowEdgeMaxCells){cell=1;++kept;}else cell=0;
+        }
+        if(!kept)return;
+        const uint32_t rows=headerRows(w,h)+(kept+shadowEdgeAtlasWidth-1u)/shadowEdgeAtlasWidth;
+        std::vector<std::array<float,4>> atlas(size_t(rows)*shadowEdgeAtlasWidth);
+        const size_t dataStart=size_t(headerRows(w,h))*shadowEdgeAtlasWidth;
+        uint32_t written=0;
+        const int tw=(w+3)/4,th=(h+3)/4;
+        for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx){
+            const uint32_t tile=uint32_t(ty*tw+tx),comp=(tile&1u)*2u;
+            auto& meta=atlas[tile>>1u];meta[comp]=float(written);
+            uint32_t mask=0;
+            for(int ly=0;ly<4;++ly)for(int lx=0;lx<4;++lx){
+                const int x=tx*4+lx,y=ty*4+ly;
+                if(x>=w||y>=h||!mark[size_t(y)*w+x])continue;
+                mask|=1u<<uint32_t(ly*4+lx);
+                const float vx=(x+.5f-w*.5f)*pitch,vy=(y+.5f-h*.5f)*pitch;
+                auto& samples=atlas[dataStart+written++];
+                for(int j=0;j<2;++j)for(int i=0;i<2;++i){
+                    const Ray ray{m.base+L*m.dist+m.dualRight*(vx+(i?.25f:-.25f)*pitch)+
+                        m.dualUp*(vy+(j?.25f:-.25f)*pitch),L*-1.f};
+                    Hit hit;closest(s,ray,hit,&st,false,-1,true);samples[j*2+i]=hit.t;
+                }
+            }
+            meta[comp+1u]=float(mask);
+        }
+        if(written!=kept)return;
+        m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=rows;m.edgeRefined=kept;
+    } catch(const std::bad_alloc&){
+        // No partially published atlas. Existing immutable center map valid.
+        m.edgeAtlas.clear();m.edgeAtlasHeight=0;m.edgeRefined=0;
+    }
+}
+} // namespace m3d::zshadow004

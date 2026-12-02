@@ -1,5 +1,5 @@
 name: Android ARM64 Vulkan port probe
-run-name: CSE WARP Android V17.031 — build ${{ github.run_number }}
+run-name: CSE WARP Android V17.037 — build ${{ github.run_number }}
 on:
   push:
     branches: [master, 'test/android-vulkan-arm64', 'fix/android-scene-offline']
@@ -125,7 +125,7 @@ jobs:
           test -s "$apk"
           python3 experiments/android-vulkan/check_package.py apk "$apk" "${{ matrix.abi }}" "$RUNNER_TEMP/android-package" 2>&1 | tee verify-android.log
           mkdir -p package
-          cp "$apk" package/CSE-WARP-Android-V17.031-${{ matrix.abi }}-probe.apk
+          cp "$apk" package/CSE-WARP-Android-V17.037-${{ matrix.abi }}-probe.apk
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | tee package/badging.txt
           unzip -l "$apk" | tee package/apk-files.txt
           grep -q 'lib/${{ matrix.abi }}/libmoteur3d_v16_core' package/apk-files.txt

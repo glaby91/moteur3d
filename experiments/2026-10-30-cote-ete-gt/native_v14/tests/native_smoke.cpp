@@ -23,7 +23,11 @@ int main(){
  Stats deepStats;Hit deepHit;closest(deep,Ray{{0,0,-4},{0,0,1}},deepHit,&deepStats,false);
  if(deepHit.id<0||deepStats.nodes!=deep.node.size())return 9;
  updateLighting(12.f);Stats shadowStats;auto shadows=buildShadow(scene,shadowStats);
- for(int y=2;y<shadows.size-2;y++)for(int x=2;x<shadows.size-2;x++){int i=y*shadows.size+x;for(int dy=-2;dy<=2;dy++)for(int dx=-2;dx<=2;dx++){float d=shadows.d[(y+dy)*shadows.size+x+dx];if(shadows.min[i]>d||shadows.max[i]<d)return 10;}}
+ if(shadows.d.size()!=size_t(shadowWidth(shadows))*shadows.size||!shadows.min.empty()||!shadows.max.empty())return 10;
+ for(float d:shadows.d)if(std::isnan(d)||d<0.f)return 10;
+ const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
+ if(std::abs(dot(shadows.right,dr)-1.f)>1e-4f||std::abs(dot(shadows.up,du)-1.f)>1e-4f||
+    std::abs(dot(shadows.right,du))>1e-4f||std::abs(dot(shadows.up,dr))>1e-4f)return 10;
  constexpr int w=192,h=108;std::vector<uint32_t> pixels(size_t(w)*h),parallelPixels(size_t(w)*h),fsaaPixels(size_t(w)*h);std::atomic<uint64_t> generation{1};
  Camera cam=camera(-43.f,7.f,12.f,w,h);cam.tanHalf=std::tan(50.f*PI/360.f);cam.pixelAngle=2*cam.tanHalf/w;
  Stats stats=render(scene,shadows,cam,w,h,pixels,1,false,generation,1);Stats parallelStats=render(scene,shadows,cam,w,h,parallelPixels,32,false,generation,1);Stats fsaaStats=render(scene,shadows,cam,w,h,fsaaPixels,32,false,generation,1,16);

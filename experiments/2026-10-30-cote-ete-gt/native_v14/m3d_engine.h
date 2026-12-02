@@ -99,7 +99,7 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     uint64_t primarySamples=0;
     bool dxR001Enabled=false;
     uint32_t dxLightReferenceCount=0,dxLightSubmittedCount=0; };
-struct Light { V p; float radius,intensity; V color; bool exterior=false; };
+struct Light { V p; float radius,intensity; V color; bool exterior=false; V emissionDirection{}; float coneCos=-1.f; };
 struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPercent=0; float refractiveIndex=1.5f; float metallic=0.f, roughnessScale=1.f; std::vector<Level> mip,normalMip,roughnessMip;
     // Image albedo has no authored tangent normal or roughness map. CPU PBR
     // must not inherit the procedural surface recipe used to seed its mip chains.
@@ -121,6 +121,8 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
 struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bool leaf=true; };
 struct OpticalPlane { V normal{},lo{},hi{}; double offset=0,area=0; int side=0; bool forced=false; std::vector<uint32_t> triangles; };
 struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::vector<Obj> obj; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
+ // Authored, immutable view targets; never the current camera.
+ std::vector<V> shadowFocusPoints;
  // LumaTrace2 authoring: 0=automatic, 1..4=forced, 255=unspecified/legacy.
  std::vector<uint8_t> lumaTraceSamples;
  std::vector<OpticalPlane> opticalPlanes;
@@ -146,11 +148,27 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
  // still see the general gpuCacheRevision invalidation.
  void markGpuParametersChanged(){++gpuParametersRevision;++gpuCacheRevision;}
 };
-struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; };
+struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{},dualRight{},dualUp{}; uint64_t immutableSerial=0; int width=0;
+    std::vector<std::array<float,4>> edgeAtlas; uint32_t edgeAtlasHeight=0,edgeRequested=0,edgeRefined=0;
+};
+inline int shadowWidth(const ShadowMap& m){return m.width>0?m.width:m.size;}
+inline constexpr uint32_t shadowEdgeAtlasWidth=512u,shadowEdgeMaxCells=262144u;
+static_assert(sizeof(std::array<float,4>)==16,"Z Shadow 004 RGBA32F atlas ABI");
+inline bool shadowEdgeReady(const ShadowMap& m){
+    const int w=shadowWidth(m),h=m.size;
+    if(w<5||h<5||w>4096||h>4096||!m.edgeRefined||m.edgeRefined>shadowEdgeMaxCells||m.edgeRefined>m.edgeRequested)return false;
+    const uint32_t tiles=uint32_t((w+3)/4)*uint32_t((h+3)/4);
+    const uint32_t headers=(tiles+1023u)/1024u,rows=headers+(m.edgeRefined+511u)/512u;
+    return m.edgeAtlasHeight==rows&&m.edgeAtlas.size()==size_t(shadowEdgeAtlasWidth)*rows;
+}
+inline V shadowDualRight(const ShadowMap& m){return dot(m.dualRight,m.dualRight)>1e-8f?m.dualRight:m.right;}
+inline V shadowDualUp(const ShadowMap& m){return dot(m.dualUp,m.dualUp)>1e-8f?m.dualUp:m.up;}
 extern V sun,skyZenith,skyHorizon,sunTint;
 extern float daylight,lampFactor,solarHour;
 // Z Light 001: modern scenes own their artificial sources.
 namespace zlight {
+// Omnidirectional legacy lights are unchanged. Directional sources use a soft edge.
+inline float angular(const Light& l,V fromLight){return l.coneCos<0.f?1.f:clampf((dot(l.emissionDirection,fromLight)-l.coneCos)*4.f,0.f,1.f);}
 inline float authoredScale(const Light& l) {
     return l.exterior ? lampFactor : .42f+.58f*(1.f-daylight);
 }
@@ -171,6 +189,7 @@ inline bool loadScene(const wchar_t* path,Scene& s,std::wstring& error){return l
 void closest(const Scene& s,const Ray& r,Hit& best,Stats* st,bool ground=true,int ignoreObject=-1,bool ignoreTransparent=false,float maxDistance=INF);
 int groundMaterial(const Scene& s,V p);
 ShadowMap buildShadow(const Scene& s,Stats& st);
+ShadowMap buildShadow(const Scene& s,Stats& st,V projectionDirection);
 V shade(const Scene& s,const ShadowMap& sm,const Camera& cam,const Ray& r,const Hit& h,Stats& st,bool fog,bool reflections=true);
 V traceColor(const Scene& s,const ShadowMap& sm,const Camera& cam,const Ray& r,Stats& st,bool fog);
 Camera camera(float angleDeg,float elevationDeg,float distance,int w,int h,V look=V{0,1,-8});
