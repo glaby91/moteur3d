@@ -2,12 +2,21 @@
 if(NOT CSE_WARP_EXTERNAL_BACKENDS)
     return()
 endif()
+# A per-configure token prevents mixing modules with another build tree or
+# revision. Reconfiguration regenerates both host and module headers.
+string(RANDOM LENGTH 40 ALPHABET 0123456789abcdef CSE_NATIVE_BUILD_TOKEN)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/backend_native_build.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/backend_native_build.h" @ONLY)
 function(cse_backend_module name kind source)
-    add_library(cse_backend_${name} MODULE backend_preview.cpp "${CMAKE_CURRENT_SOURCE_DIR}/../${source}")
+    add_library(cse_backend_${name} MODULE backend_preview.cpp backend_native_entry.cpp "${CMAKE_CURRENT_SOURCE_DIR}/../${source}")
+    target_include_directories(cse_backend_${name} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(cse_backend_${name} PRIVATE CSE_BACKEND_BUILD CSE_BACKEND_NAME="${name}" CSE_BACKEND_${kind})
     target_link_libraries(cse_backend_${name} PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
     set_target_properties(cse_backend_${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}"
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+    if(UNIX AND NOT APPLE)
+        set_target_properties(cse_backend_${name} PROPERTIES INSTALL_RPATH "$ORIGIN/..")
+    endif()
     if(APPLE)
         set_target_properties(cse_backend_${name} PROPERTIES SUFFIX ".dylib")
     endif()
@@ -24,6 +33,43 @@ endif()
 if(TARGET v17_vulkan_spirv)
     cse_backend_module(vulkan VULKAN moteur3d_v17_render_vulkan.cpp)
 endif()
+
+# Enable the real renderer ABI in the application and parity probe.
+# Functions are invoked from the original render worker with the original
+# Request, result, camera and shadow. Unsupported platform stubs stay local.
+set(CSE_NATIVE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE INTERNAL "Native backend source directory" FORCE)
+set(CSE_NATIVE_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}" CACHE INTERNAL "Native backend generated header directory" FORCE)
+function(cse_enable_native_dispatch host)
+    target_sources(${host} PRIVATE "${CSE_NATIVE_SOURCE_DIR}/backend_native_dispatch.cpp")
+    target_include_directories(${host} PRIVATE "${CSE_NATIVE_BINARY_DIR}")
+    set(modules cse_backend_cpu)
+    if(WIN32)
+        target_compile_definitions(${host} PRIVATE CSE_NATIVE_DX11)
+        list(APPEND modules cse_backend_d3d11_compute cse_backend_d3d11_raster cse_backend_lumatrace)
+    else()
+        target_sources(${host} PRIVATE
+            "${CSE_NATIVE_SOURCE_DIR}/../moteur3d_v17_render_compute.cpp"
+            "${CSE_NATIVE_SOURCE_DIR}/../moteur3d_v17_render_d3d11.cpp"
+            "${CSE_NATIVE_SOURCE_DIR}/../moteur3d_v17_render_lumatrace.cpp")
+    endif()
+    if(TARGET cse_backend_vulkan)
+        target_compile_definitions(${host} PRIVATE CSE_NATIVE_VULKAN)
+        list(APPEND modules cse_backend_vulkan)
+    else()
+        target_sources(${host} PRIVATE "${CSE_NATIVE_SOURCE_DIR}/../moteur3d_v17_render_vulkan.cpp")
+    endif()
+    add_custom_target(${host}_native_modules
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${host}>/backends"
+        VERBATIM)
+    foreach(module IN LISTS modules)
+        add_dependencies(${host}_native_modules ${module})
+        add_custom_command(TARGET ${host}_native_modules POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${module}>"
+                "$<TARGET_FILE_DIR:${host}>/backends/"
+            VERBATIM)
+    endforeach()
+    add_dependencies(${host} ${host}_native_modules)
+endfunction()
 
 find_package(Threads REQUIRED)
 add_executable(v17_backend_lifecycle_test resource_lifecycle_test.cpp)
@@ -83,6 +129,16 @@ if(MSVC)
     target_compile_options(v17_backend_reference_probe PRIVATE /utf-8 /EHsc)
 endif()
 cse_stage_probe(v17_backend_reference_probe)
+add_executable(v17_backend_native_probe backend_reference_probe.cpp ../moteur3d_v17_render.cpp)
+target_link_libraries(v17_backend_native_probe PRIVATE cse_warp::core Qt6::Core Qt6::Gui Qt6::Network)
+if(WIN32)
+    target_link_libraries(v17_backend_native_probe PRIVATE user32 dxgi crypt32)
+endif()
+if(MSVC)
+    target_compile_options(v17_backend_native_probe PRIVATE /utf-8 /EHsc)
+endif()
+cse_enable_native_dispatch(v17_backend_native_probe)
+cse_stage_probe(v17_backend_native_probe)
 add_executable(v17_backend_shared_probe backend_shared_probe.cpp)
 target_link_libraries(v17_backend_shared_probe PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 add_dependencies(v17_backend_shared_probe v17_backend_probe)
@@ -114,6 +170,16 @@ if(CSE_BACKEND_TEST_SCENE)
                 "-DMODULE_DIR=$<TARGET_FILE_DIR:cse_backend_cpu>"
                 "-DMODE=${mode}" "-DSCENE=${CSE_BACKEND_TEST_SCENE}" "-DPERIOD=${period}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/backend_parity.cmake")
+            set(native_test "v17_backend_native_parity_${mode}_${period}")
+            add_test(NAME "${native_test}" COMMAND ${CMAKE_COMMAND}
+                "-DMODULE_EXE=$<TARGET_FILE:v17_backend_native_probe>"
+                "-DREFERENCE_EXE=$<TARGET_FILE:v17_backend_reference_probe>"
+                "-DMODULE_DIR=$<TARGET_FILE_DIR:cse_backend_cpu>"
+                "-DMODE=${mode}" "-DSCENE=${CSE_BACKEND_TEST_SCENE}" "-DPERIOD=${period}" -DNATIVE_HOST=ON
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/backend_parity.cmake")
+            set_tests_properties("${native_test}" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1250
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:cse_warp::core>")
             set_tests_properties("${test_name}" PROPERTIES RUN_SERIAL TRUE TIMEOUT 1250
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
                 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:cse_warp::core>")

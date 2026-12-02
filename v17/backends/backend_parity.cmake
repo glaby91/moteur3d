@@ -5,8 +5,13 @@ foreach(variable IN ITEMS MODULE_EXE REFERENCE_EXE MODULE_DIR MODE SCENE PERIOD)
         message(FATAL_ERROR "Missing ${variable}")
     endif()
 endforeach()
-execute_process(COMMAND "${MODULE_EXE}" "${MODULE_DIR}" "${MODE}" "${SCENE}" "${PERIOD}"
-    RESULT_VARIABLE module_status OUTPUT_VARIABLE module_log ERROR_VARIABLE module_err TIMEOUT 600)
+if(NATIVE_HOST)
+    execute_process(COMMAND "${MODULE_EXE}" "${MODE}" "${SCENE}" "${PERIOD}"
+        RESULT_VARIABLE module_status OUTPUT_VARIABLE module_log ERROR_VARIABLE module_err TIMEOUT 600)
+else()
+    execute_process(COMMAND "${MODULE_EXE}" "${MODULE_DIR}" "${MODE}" "${SCENE}" "${PERIOD}"
+        RESULT_VARIABLE module_status OUTPUT_VARIABLE module_log ERROR_VARIABLE module_err TIMEOUT 600)
+endif()
 execute_process(COMMAND "${REFERENCE_EXE}" "${MODE}" "${SCENE}" "${PERIOD}"
     RESULT_VARIABLE reference_status OUTPUT_VARIABLE reference_log ERROR_VARIABLE reference_err TIMEOUT 600)
 message(STATUS "Module: ${module_log}\n${module_err}")

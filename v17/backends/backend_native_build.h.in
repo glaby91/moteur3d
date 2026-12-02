@@ -1,0 +1,2 @@
+#pragma once
+#define CSE_NATIVE_BUILD_TOKEN "@CSE_NATIVE_BUILD_TOKEN@"

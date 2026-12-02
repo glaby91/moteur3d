@@ -117,6 +117,10 @@ add_executable(v17_primary_quarter_smoke "tests/primary_quarter_smoke.cpp")
 add_test(NAME v17_primary_quarter_exact_budget COMMAND v17_primary_quarter_smoke)
 # Reuse the proven V16 CPU, Compute and raster engines, plus their tests.
 option(CSE_WARP_EXTERNAL_BACKENDS "Build independent preview backend libraries and ABI tests" OFF)
+option(CSE_WARP_NATIVE_BACKENDS "Use same-build native renderer modules in the V17 application" OFF)
+if(CSE_WARP_NATIVE_BACKENDS)
+    set(CSE_WARP_EXTERNAL_BACKENDS ON)
+endif()
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../v16" "${CMAKE_CURRENT_BINARY_DIR}/v16")
 
 # CSP001 offline compiler. Uses the same scene builder as the runtime.
@@ -173,11 +177,6 @@ if(WIN32)
     qt_add_executable(moteur3d_v17 WIN32
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_qt.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_cpu.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_compute.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_d3d11.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_lumatrace.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_vulkan.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/radio_audio.cpp"
         "${CMAKE_CURRENT_BINARY_DIR}/v17_app.rc")
     add_dependencies(moteur3d_v17 v17_icon_generator)
@@ -187,11 +186,6 @@ else()
     qt_add_executable(moteur3d_v17
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_qt.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_cpu.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_compute.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_d3d11.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_lumatrace.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render_vulkan.cpp"
         )
     if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(moteur3d_v17 PRIVATE radio_audio_linux.cpp)
@@ -326,6 +320,14 @@ endif()
 
 # Preview modules share the original shader compilation rules above.
 add_subdirectory(backends)
+if(CSE_WARP_NATIVE_BACKENDS)
+    cse_enable_native_dispatch(moteur3d_v17)
+else()
+    target_sources(moteur3d_v17 PRIVATE
+        moteur3d_v17_render_cpu.cpp moteur3d_v17_render_compute.cpp
+        moteur3d_v17_render_d3d11.cpp moteur3d_v17_render_lumatrace.cpp
+        moteur3d_v17_render_vulkan.cpp)
+endif()
 
 # Dedicated Vulkan regression tests. GPU-free mesh parity always runs.
 add_executable(v17_vulkan_dirty_policy_smoke "vulkan/tests/dirty_policy_smoke.cpp")
