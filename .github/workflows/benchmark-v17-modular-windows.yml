@@ -36,18 +36,20 @@ jobs:
         with:
           vulkan_version: '1.4.309.0'
           install_runtime: true
-          cache: true
-          stripdown: true
+          cache: false
+          stripdown: false
           install_swiftshader: false
           install_lavapipe: true
       - name: Verify Vulkan loader before compilation
         run: |
-          $loader = @("$env:WINDIR/System32/vulkan-1.dll", "$env:VULKAN_SDK/Bin/vulkan-1.dll") | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (!$loader) { throw 'Vulkan loader missing after SDK runtime installation' }
-          $icd = 'C:/lavapipe/share/vulkan/icd.d/lvp_icd.x86_64.json'
-          if (!(Test-Path -LiteralPath $icd -PathType Leaf)) { throw 'Lavapipe ICD manifest missing' }
+          $ErrorActionPreference = 'Stop'
+          $loader = @("$env:WINDIR/System32/vulkan-1.dll", "$env:VULKAN_SDK/Bin/vulkan-1.dll") | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (!$loader) { throw 'Vulkan loader missing after clean SDK runtime installation' }
+          $registry = Get-Item -LiteralPath 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          $icd = $registry.GetValueNames() | Where-Object { $_ -match 'lvp_icd\.x86_64\.json$' -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+          if (!$icd) { throw 'Registered Lavapipe ICD manifest missing' }
           "VK_DRIVER_FILES=$icd" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Vulkan loader: $loader"
+          Write-Host "Vulkan loader: $loader; ICD: $icd"
           Split-Path $loader | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Fetch and verify V17.639 pool scene
         run: |
