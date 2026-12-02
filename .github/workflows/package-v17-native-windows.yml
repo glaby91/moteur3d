@@ -82,11 +82,23 @@ jobs:
           @{productVersion='17.037'; architecture='native-modules-beta'; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.639'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           @('CSE WARP V17.037 - Native modules BETA','Start moteur3d_v17.exe after extracting the entire archive.','Keep the backends directory beside the executable.','Pool scene V17.639 is included.','This package is for user validation, not a master release.') | Set-Content "$dist/README.txt" -Encoding UTF8
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+      - name: Wrap package in one versioned root folder
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "CSE-WARP-V17.037-NATIVE-MODULES-BETA-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          New-Item -ItemType Directory -Force package-root | Out-Null
+          $dest = Join-Path (Resolve-Path package-root).Path $name
+          if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
+          Copy-Item -LiteralPath dist-native-windows -Destination $dest -Recurse -Force
+          $roots = @(Get-ChildItem package-root -Force)
+          if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe")) {
+            throw 'Invalid package root structure'
+          }
       - name: Publish Windows ZIP immediately
         uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-V17.037-NATIVE-MODULES-BETA-Windows-x64-${{ github.run_number }}
-          path: dist-native-windows/
+          path: package-root/
           if-no-files-found: error
           compression-level: 1
       - name: Minimal packaged scene and controls smoke
