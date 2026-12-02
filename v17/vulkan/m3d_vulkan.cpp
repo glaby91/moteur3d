@@ -257,6 +257,9 @@ class VulkanRaster final {
     bool started_=false;
     bool depthPrepassEnabled_=false;
     uint32_t msaaSetting_=2;
+    RasterQualitySettings configuredQuality_{};
+    float anisotropyActual_=1.f;
+    bool cullingEnabled_=true;
     VkSampleCountFlagBits msaaSamples_=VK_SAMPLE_COUNT_1_BIT;
     VkFormat depthFormat_=VK_FORMAT_D32_SFLOAT;
     // Two GPU frames in flight without modifying the established shading path.
@@ -961,6 +964,8 @@ class VulkanRaster final {
         }catch(...){/* A failed cache write must never affect rendering. */}
     }
     void configure(){
+        configuredQuality_=rasterQualitySettings();
+        msaaSetting_=configuredQuality_.msaaSamples;
         // Explicit minimum selected for this experiment: Vulkan API 1.3.204.
         // The installed SDK/loader and physical device versions are independent.
         constexpr uint32_t kMinimumVulkanVersion=vulkanVersion::minimum;
@@ -1133,9 +1138,11 @@ class VulkanRaster final {
             if(std::strcmp(msaa,"1")==0)msaaSetting_=1;
             else if(std::strcmp(msaa,"2")==0)msaaSetting_=2;
             else if(std::strcmp(msaa,"4")==0)msaaSetting_=4;
-            else throw std::runtime_error("CSE_WARP_VK_MSAA accepts 1, 2, or 4");
+            else if(std::strcmp(msaa,"8")==0)msaaSetting_=8;
+            else throw std::runtime_error("CSE_WARP_VK_MSAA accepts 1, 2, 4, or 8");
         }
-        msaaSamples_=(msaaSetting_>=4&&(supported&VK_SAMPLE_COUNT_4_BIT))?
+        msaaSamples_=(msaaSetting_>=8&&(supported&VK_SAMPLE_COUNT_8_BIT))?VK_SAMPLE_COUNT_8_BIT:
+            (msaaSetting_>=4&&(supported&VK_SAMPLE_COUNT_4_BIT))?
             VK_SAMPLE_COUNT_4_BIT:(msaaSetting_>=2&&(supported&VK_SAMPLE_COUNT_2_BIT))?
             VK_SAMPLE_COUNT_2_BIT:VK_SAMPLE_COUNT_1_BIT;
         if(!(supported&msaaSamples_))
@@ -1227,7 +1234,9 @@ class VulkanRaster final {
         si.addressModeV=VK_SAMPLER_ADDRESS_MODE_REPEAT;
         si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.anisotropyEnable=features_.samplerAnisotropy;
-        si.maxAnisotropy=features_.samplerAnisotropy?std::min(8.f,props_.limits.maxSamplerAnisotropy):1.f;
+        anisotropyActual_=features_.samplerAnisotropy?std::min(float(configuredQuality_.anisotropy),props_.limits.maxSamplerAnisotropy):1.f;
+        si.anisotropyEnable=anisotropyActual_>1.f?VK_TRUE:VK_FALSE;
+        si.maxAnisotropy=anisotropyActual_;
         si.maxLod=32.f; // Auto tier: GPU trilinear down to last valid mip.
         vkcheck(vkCreateSampler(device_,&si,nullptr,&albedoSampler_),"texture sampler");
         si.maxLod=0.f;  // Preserve tier: never lower resolution with distance.
@@ -1895,6 +1904,7 @@ class VulkanRaster final {
         sceneObjects_=scene.obj.size();sceneMaterials_=scene.mat.size();scenePointer_=&scene;
     }
     bool visible(const Chunk& c,const Camera& cam) const{
+        if(!cullingEnabled_)return true;
         const V center=(c.lo+c.hi)*.5f;
         const float radius=length(c.hi-c.lo)*.5f+.01f;
         const V q=center-cam.eye;
@@ -2003,6 +2013,11 @@ class VulkanRaster final {
         memcpy(uniform_.mapped,&f,sizeof(f));flush(uniform_);
     }
 public:
+    bool matchesRequestedQuality() const {
+        if(!started_)return true;
+        const auto q=rasterQualitySettings();
+        return q.msaaSamples==configuredQuality_.msaaSamples&&q.anisotropy==configuredQuality_.anisotropy;
+    }
     explicit VulkanRaster(void* win32Window=nullptr,void* sharedInstance=nullptr,
                           uintptr_t sharedSurface=0):presentWindow_(win32Window){
         if(sharedInstance||sharedSurface){
@@ -2089,6 +2104,7 @@ public:
         try {
             if(w<1||h<1||w>4096||h>4096)throw std::runtime_error("Invalid render size");
             if(!started_)configure();
+            cullingEnabled_=rasterQualitySettings().frustumCulling;
             frameRetireWaitMs_=frameDrainWaitMs_=0.0;
             if(asyncFrames_){
                 allocateSecondFrame();
@@ -2280,7 +2296,7 @@ public:
             stats=Stats{};
             stats.gpu=true;stats.gpuDrawCalls=drawCalls;
             stats.rasterMsaaActual=uint32_t(msaaSamples_);stats.rasterMsaaRequested=msaaSetting_;
-            stats.rasterAnisotropyActual=features_.samplerAnisotropy?std::min(8.f,props_.limits.maxSamplerAnisotropy):1.f;
+            stats.rasterAnisotropyActual=anisotropyActual_;
             stats.rasterPresentMode=acquiredIndex<0?4u:swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?1u:swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?2u:3u;
 #ifdef __ANDROID__
             stats.androidRenderWidth=uint32_t(w);stats.androidRenderHeight=uint32_t(h);
@@ -2417,6 +2433,7 @@ bool renderVulkanPreview(const Scene& scene,const ShadowMap& shadow,const Camera
                          int w,int h,std::vector<uint32_t>& out,Stats& stats,std::wstring& error){
     // One Vulkan context per Qt worker; standalone tools may release early.
     if(!vulkanRuntimeAvailable(error))return false;
+    if(tlsPreviewRenderer&&!tlsPreviewRenderer->matchesRequestedQuality())tlsPreviewRenderer.reset();
     if(!tlsPreviewRenderer)tlsPreviewRenderer=std::make_unique<VulkanRaster>();
     return tlsPreviewRenderer->render(scene,shadow,camera,w,h,out,stats,error);
 }
@@ -2426,7 +2443,7 @@ bool renderVulkanDirectPresent(const Scene& scene,const ShadowMap& shadow,const 
                                void* sharedVulkanInstance,uintptr_t sharedVulkanSurface){
     if(!nativeWindow){error=L"Null native HWND for Vulkan presentation";return false;}
     if(!vulkanRuntimeAvailable(error))return false;
-    if(!tlsDirectRenderer || tlsDirectWindow!=nativeWindow ||
+    if(!tlsDirectRenderer || !tlsDirectRenderer->matchesRequestedQuality() || tlsDirectWindow!=nativeWindow ||
        tlsDirectSharedInstance!=sharedVulkanInstance ||
        tlsDirectSharedSurface!=sharedVulkanSurface){
         releaseVulkanDirectForCurrentThread();

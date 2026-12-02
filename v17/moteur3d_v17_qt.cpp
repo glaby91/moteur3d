@@ -2955,7 +2955,7 @@ private:
         for(int v:{1,2,4,8,16})
             rasterAnisoBox_->addItem(QStringLiteral("Anisotropie %1×").arg(v),v);
         rasterForm->addRow(QStringLiteral("Textures PBR"),rasterAnisoBox_);
-        vulkanQualityNote_=new QLabel(QStringLiteral("Vulkan : MSAA indépendant des réglages DX11/LumaTrace. 2× par défaut, 1/2/4 via CSE_WARP_VK_MSAA selon GPU ; 8× non pris en charge. Anisotropie maximale 8×."));
+        vulkanQualityNote_=new QLabel(QStringLiteral("Vulkan : MSAA et anisotropie issus des réglages communs, limités aux capacités du GPU. Le changement de ces deux réglages recrée le contexte Vulkan. LOD dynamique non aligné sur DX11."));
         vulkanQualityNote_->setWordWrap(true);rasterForm->addRow(vulkanQualityNote_);
         vulkanQualityNote_->setVisible(backendBox_->currentIndex()==5);
         connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),vulkanQualityNote_,[this](int index){vulkanQualityNote_->setVisible(index==5);});
