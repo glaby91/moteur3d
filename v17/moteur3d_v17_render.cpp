@@ -107,7 +107,8 @@ void initializeResult(const Request& request,Result& result){
 }
 
 bool validateRequest(const Request& request,Result& result){
-    if(request.scene&&request.serial&&request.width>0&&request.height>0)return true;
+    if(request.scene&&request.serial&&request.width>0&&request.height>0&&
+       request.backend>=0&&request.backend<=6&&request.sampleCount>0)return true;
     result.error=QStringLiteral("Paramètres de rendu incomplets.");
     return false;
 }
@@ -253,6 +254,10 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
         return result;
     }
     QImage image(request.width,request.height,QImage::Format_ARGB32);
+    if(image.isNull()){
+        result.error=QStringLiteral("Allocation de l’image impossible.");
+        return result;
+    }
     for(int y=0;y<request.height;++y)
         std::memcpy(image.scanLine(y),work.pixels.data()+size_t(y)*request.width,
                     size_t(request.width)*4);
