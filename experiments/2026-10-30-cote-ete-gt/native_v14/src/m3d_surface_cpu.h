@@ -40,6 +40,11 @@ inline V representativeAlbedo(const Scene& scene,std::size_t materialIndex) {
     }
     return color*(1.f-clampf(material.metallic,0.f,1.f))*.82f;
 }
+inline V boxUv(V p,V n,float scale) {
+        if(std::abs(n.y)>=std::abs(n.x)&&std::abs(n.y)>=std::abs(n.z))return {p.x*scale,p.z*scale,0};
+        if(std::abs(n.x)>=std::abs(n.z))return {p.z*scale,p.y*scale,0};
+        return {p.x*scale,p.y*scale,0};
+    }
 // Water classification for ray consumers; raster blending is a different contract.
 inline bool rayTransparent(const Material& m) {
     return m.transmissionPercent>0||m.waterSurface||(!m.surfaceAuthored&&m.name=="cse_pool_water");
