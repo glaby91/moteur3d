@@ -1,1 +1,2 @@
 Explicit user-authorized Windows Modular 003 build. Quick benchmark only. No main merge.
+Retry 2: clean SDK install and registry ICD discovery after run 46935540337.
