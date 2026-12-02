@@ -1,9 +1,11 @@
 #include "backend_module.h"
 #include "backend_probe_config.h"
+#include "m3d_engine.h"
 #include <QGuiApplication>
 #include <vector>
 int main(int argc,char** argv){
     QGuiApplication app(argc,argv);
+    m3d::setRasterCloudsEnabled(false);
     if(argc!=5){std::cerr<<"usage: v17_backend_probe module_dir mode scene.json day|night\n";return 2;}
     const auto* d=cse::v17render::backendByName(argv[2]);
     const std::string_view period=argv[4];

@@ -10,9 +10,14 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/backend_native_build.h.in"
 function(cse_backend_module name kind source)
     add_library(cse_backend_${name} MODULE backend_preview.cpp backend_native_entry.cpp "${CMAKE_CURRENT_SOURCE_DIR}/../${source}")
     target_include_directories(cse_backend_${name} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-    target_compile_definitions(cse_backend_${name} PRIVATE CSE_BACKEND_BUILD CSE_BACKEND_NAME="${name}" CSE_BACKEND_${kind})
-    target_link_libraries(cse_backend_${name} PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
+    target_compile_definitions(cse_backend_${name} PRIVATE CSE_BACKEND_BUILD CSE_BACKEND_NAME="${name}" CSE_BACKEND_${kind} CSE_NATIVE_CONFIGURATION="$<CONFIG>")
+    target_link_libraries(cse_backend_${name} PRIVATE cse_warp::core Qt6::Core Qt6::Gui Qt6::Network)
+    if(WIN32)
+        target_link_libraries(cse_backend_${name} PRIVATE user32 dxgi crypt32)
+    endif()
     set_target_properties(cse_backend_${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
     if(UNIX AND NOT APPLE)
         set_target_properties(cse_backend_${name} PROPERTIES INSTALL_RPATH "$ORIGIN/..")
@@ -42,6 +47,7 @@ set(CSE_NATIVE_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}" CACHE INTERNAL "Native b
 function(cse_enable_native_dispatch host)
     target_sources(${host} PRIVATE "${CSE_NATIVE_SOURCE_DIR}/backend_native_dispatch.cpp")
     target_include_directories(${host} PRIVATE "${CSE_NATIVE_BINARY_DIR}")
+    target_compile_definitions(${host} PRIVATE CSE_NATIVE_CONFIGURATION="$<CONFIG>")
     set(modules cse_backend_cpu)
     if(WIN32)
         target_compile_definitions(${host} PRIVATE CSE_NATIVE_DX11)
@@ -89,7 +95,7 @@ target_link_libraries(v17_backend_loader_test PRIVATE Qt6::Core Threads::Threads
 add_dependencies(v17_backend_loader_test cse_backend_fixture)
 add_test(NAME v17_backend_loader COMMAND v17_backend_loader_test "$<TARGET_FILE_DIR:cse_backend_fixture>")
 add_executable(v17_backend_probe backend_probe.cpp)
-target_link_libraries(v17_backend_probe PRIVATE Qt6::Core Qt6::Gui)
+target_link_libraries(v17_backend_probe PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
 # Probe and module binaries share one folder. Copy the original shader assets
 # even when only the optional backend targets are built.
 function(cse_stage_probe target)
@@ -102,6 +108,10 @@ function(cse_stage_probe target)
     endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/shaders"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/materials"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${V17_REPOSITORY_ROOT}/v17/materials/zmaterial8192.json"
+            "$<TARGET_FILE_DIR:${target}>/materials"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl"
             "$<TARGET_FILE_DIR:${target}>/shaders"
@@ -152,6 +162,14 @@ if(CSE_BACKEND_TEST_SCENE)
     endif()
     add_test(NAME v17_backend_shared_cpu COMMAND v17_backend_shared_probe "$<TARGET_FILE_DIR:cse_backend_cpu>" "${CSE_BACKEND_TEST_SCENE}" cpu_gi)
     set_tests_properties(v17_backend_shared_cpu PROPERTIES RUN_SERIAL TRUE TIMEOUT 1250 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32 AND CSE_BACKEND_TEST_GPU)
+        foreach(mode IN ITEMS d3d11_raster lumatrace)
+            add_test(NAME "v17_backend_present_${mode}" COMMAND v17_backend_native_probe
+                "${mode}" "${CSE_BACKEND_TEST_SCENE}" day --native-window)
+            set_tests_properties("v17_backend_present_${mode}" PROPERTIES RUN_SERIAL TRUE TIMEOUT 600
+                ENVIRONMENT "QT_QPA_PLATFORM=windows")
+        endforeach()
+    endif()
     set(modes cpu cpu_gi cpu_gi_extended)
     if(CSE_BACKEND_TEST_GPU)
         if(TARGET cse_backend_vulkan)

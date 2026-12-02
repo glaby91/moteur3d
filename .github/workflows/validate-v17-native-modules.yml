@@ -1,0 +1,142 @@
+name: V17 Core stability — native modules
+run-name: V17 native module validation — ${{ github.ref_name }} / ${{ github.run_number }}
+on:
+  push:
+    branches: ['audit/v17-core-stability-001']
+    paths: ['.github/workflows/validate-v17-native-modules.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v17-native-module-audit-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  native:
+    name: Native module audit (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            host: windows
+            arch: win64_msvc2022_64
+            qt: '6.8.3'
+          - os: ubuntu-24.04
+            host: linux
+            arch: linux_gcc_64
+            qt: '6.8.3'
+          - os: macos-26
+            host: mac
+            arch: clang_64
+            qt: '6.10.3'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      QT_QPA_PLATFORM: offscreen
+      CSE_BACKEND_PROBE_WARM: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt }}
+          host: ${{ matrix.host }}
+          target: desktop
+          arch: ${{ matrix.arch }}
+          modules: qtmultimedia
+          cache: true
+      - name: Windows Vulkan SDK
+        if: runner.os == 'Windows'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Linux Vulkan and runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libvulkan-dev glslang-tools vulkan-tools mesa-vulkan-drivers libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xinput0 libpulse0
+      - name: macOS Vulkan SDK
+        if: runner.os == 'macOS'
+        env:
+          VERSION: '1.4.363.1'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          mkdir -p "$RUNNER_TEMP/vulkan-download"
+          cd "$RUNNER_TEMP/vulkan-download"
+          curl --fail --location --retry 2 --max-time 240 "https://sdk.lunarg.com/sdk/download/$VERSION/mac/vulkansdk-macos-$VERSION.zip" -o sdk.zip
+          unzip -q sdk.zip
+          app="$(find . -maxdepth 3 -name '*.app' -print -quit)"
+          test -n "$app"
+          exe="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          "$app/Contents/MacOS/$exe" --root "$RUNNER_TEMP/VulkanSDK" --accept-licenses --default-answer --confirm-command install copy_only=1
+          sdk="$RUNNER_TEMP/VulkanSDK/macOS"
+          test -d "$sdk/include/vulkan"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+          echo "VK_DRIVER_FILES=$sdk/share/vulkan/icd.d/MoltenVK_icd.json" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$sdk/lib" >> "$GITHUB_ENV"
+      - name: Verify the exact pool scene
+        shell: bash
+        run: python v17/backends/fetch_reference_scene.py "$RUNNER_TEMP/native-reference"
+      - name: Configure registry and native renderer host
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -P cmake/ValidateRenderModules.cmake
+          scene="$RUNNER_TEMP/native-reference/scene/benchmark-civic"
+          args=(-DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_BACKEND_TEST_GPU=ON "-DCSE_BACKEND_TEST_SCENE=$scene/scene.json" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DV17_GIT_SHA=$GITHUB_SHA")
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S v17 -B build-audit -G "Visual Studio 17 2022" -A x64 "${args[@]}"
+          else
+            if [ "$RUNNER_OS" = macOS ]; then
+              args+=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+            fi
+            cmake -S v17 -B build-audit -G Ninja -DCMAKE_BUILD_TYPE=Release "${args[@]}"
+          fi
+      - name: Compile real application and backend test targets
+        shell: bash
+        run: |
+          cmake --build build-audit --config Release --parallel 4 --target moteur3d_v17 v17_backend_native_probe v17_backend_reference_probe v17_backend_probe v17_backend_shared_probe v17_backend_loader_test v17_backend_policy_test v17_backend_catalog_test v17_backend_lifecycle_test
+      - name: ABI, loader and transition tests
+        shell: bash
+        run: ctest --test-dir build-audit -C Release --output-on-failure --no-tests=error -R '^v17_backend_(policy|catalog|loader|lifecycle)$'
+      - name: CPU real-scene parity, warm render and shared lifetime
+        shell: bash
+        run: |
+          ctest --test-dir build-audit -C Release --output-on-failure --no-tests=error -R '^v17_backend_(native_parity_cpu.*|parity_cpu.*|shared_cpu)$'
+      - name: Windows real D3D11 and LumaTrace WARP parity
+        if: runner.os == 'Windows'
+        env:
+          M3D_V16_FORCE_WARP: '1'
+        shell: bash
+        run: |
+          ctest --test-dir build-audit -C Release --output-on-failure --no-tests=error -R '^v17_backend_(native_parity|parity)_(d3d11_compute|d3d11_raster|lumatrace)_(day|night)$'
+          ctest --test-dir build-audit -C Release --output-on-failure --no-tests=error -R '^v17_backend_present_'
+      - name: Linux real Vulkan via lavapipe
+        if: runner.os == 'Linux'
+        env:
+          CSE_WARP_VK_ALLOW_SOFTWARE_TEST: '1'
+        run: |
+          set -euo pipefail
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
+          test -n "$VK_ICD_FILENAMES"
+          ctest --test-dir build-audit -C Release --output-on-failure --no-tests=error -R '^v17_backend_(native_parity|parity)_vulkan_(day|night)$'
+      - name: macOS Vulkan MoltenVK parity
+        if: runner.os == 'macOS'
+        run: |
+          ctest --test-dir build-audit -C Release --output-on-failure --no-tests=error -R '^v17_backend_(native_parity|parity)_vulkan_(day|night)$'
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: native-module-audit-${{ matrix.host }}
+          path: |
+            build-audit/Testing/Temporary/
+            build-audit/CMakeCache.txt
+          if-no-files-found: warn

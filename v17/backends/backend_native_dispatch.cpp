@@ -47,6 +47,7 @@ const Api* load(unsigned index,QString& error){
         error=QStringLiteral("Module natif absent : ")+name;return nullptr;
     }
     auto library=std::make_unique<QLibrary>(file.canonicalFilePath());
+    library->setLoadHints(QLibrary::PreventUnloadHint);
     if(!library->load()){error=library->errorString();return nullptr;}
     const auto query=reinterpret_cast<Query>(library->resolve("cse_backend_native_query"));
     const auto* api=query?query(cse::backends::native::version):nullptr;
@@ -57,7 +58,6 @@ const Api* load(unsigned index,QString& error){
         error=QStringLiteral("Module natif incompatible : ")+name;return nullptr;
     }
     // Keep valid module code resident until process exit.
-    library->setLoadHints(library->loadHints()|QLibrary::PreventUnloadHint);
     slot.library=std::move(library);slot.api=api;
     return api;
 }
