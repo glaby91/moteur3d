@@ -26,7 +26,7 @@
 #include "vulkan_dirty_policy.h"
 #include "../weather/clouds.h"
 #include "../atmosphere/atmosphere.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmaterial.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
 #include <vulkan/vulkan.h>
 #include <algorithm>
@@ -76,6 +76,16 @@ struct alignas(16) Uniforms {
     atmosphere::Lights atmosphereLights{};
 };
 static_assert(sizeof(Uniforms)%16==0,"std140 uniform size must be aligned");
+// Keep existing Frame ABI (including atmosphere and vertex shaders).
+// New per-frame storage avoids exceeding the guaranteed 16 KiB UBO range.
+constexpr uint32_t kParityLights=256;
+struct alignas(16) RasterParityData {
+    float diffuse[kMaxMaterials][4]{},specular[kMaxMaterials][4]{},glow[kMaxMaterials][4]{};
+    float lightPos[kParityLights][4]{},lightRgb[kParityLights][4]{},lightCone[kParityLights][4]{};
+    float controls[4]{}; // balanced, exposure, filmic, number of lights
+};
+static_assert(sizeof(RasterParityData)==24592,"std430 parity ABI");
+
 struct Chunk {uint32_t first=0,count=0;V lo{},hi{};};
 struct DrawRange {uint32_t first=0,count=0;};
 template<typename Visible>
@@ -194,7 +204,7 @@ class VulkanRaster final {
     int giHour0_=-1,giHour1_=-1;
     float giMix_=0.f;
     VkFramebuffer framebuffer_=VK_NULL_HANDLE;
-    Buffer vertices_,indices_,transparent_,boxTemplate_,boxInstances_,foliageTemplate_,foliageInstances_,uniform_,readback_;
+    Buffer vertices_,indices_,transparent_,boxTemplate_,boxInstances_,foliageTemplate_,foliageInstances_,uniform_,parity_,readback_;
     uint32_t vertexCount_=0,indexCount_=0,transparentCount_=0,boxCount_=0,foliageCount_=0,foliageTemplateCount_=0;
     bool staticGeometryPrepared_=false; double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
@@ -263,7 +273,7 @@ class VulkanRaster final {
         VkDescriptorSet descriptor=VK_NULL_HANDLE;
         VkFramebuffer framebuffer=VK_NULL_HANDLE;
         Texture color{},msColor{},depth{};
-        Buffer readback{},transparent{},uniform{};
+        Buffer readback{},transparent{},uniform{},parity{};
         uint32_t width=0,height=0;
         bool pending=false,descriptorReady=false;
     };
@@ -283,7 +293,7 @@ class VulkanRaster final {
         swap(framebuffer_,slot.framebuffer);
         swap(color_,slot.color);swap(msColor_,slot.msColor);swap(depth_,slot.depth);
         swap(readback_,slot.readback);swap(transparent_,slot.transparent);
-        swap(uniform_,slot.uniform);
+        swap(uniform_,slot.uniform);swap(parity_,slot.parity);
         swap(width_,slot.width);swap(height_,slot.height);
         swap(activePending_,slot.pending);
         swap(activeDescriptorReady_,slot.descriptorReady);
@@ -346,6 +356,7 @@ class VulkanRaster final {
         vkcheck(vkCreateFence(device_,&acquiredFence,nullptr,&imageAcquiredFence_),
                 "second-frame image acquired fence");
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         da.descriptorPool=descriptorPool_;da.descriptorSetCount=1;da.pSetLayouts=&descriptorLayout_;
         vkcheck(vkAllocateDescriptorSets(device_,&da,&descriptor_),"second-frame descriptor");
@@ -845,7 +856,7 @@ class VulkanRaster final {
         return uploadBuffer(src,bytes,VK_BUFFER_USAGE_INDEX_BUFFER_BIT,VK_ACCESS_INDEX_READ_BIT);
     }
     void updateDescriptors(){
-        if(!uniform_.handle||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
+        if(!uniform_.handle||!parity_.handle||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
         VkDescriptorBufferInfo u{uniform_.handle,0,sizeof(Uniforms)};
         VkDescriptorImageInfo a{albedoSampler_,albedo_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo n{albedoSampler_,surface_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -856,8 +867,9 @@ class VulkanRaster final {
         VkDescriptorImageInfo giHigh{giSampler_,gi1_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo fogDepth{VK_NULL_HANDLE,depth_.view,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo edge{shadowSampler_,shadowEdge_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        std::array<VkWriteDescriptorSet,10> writes{};
-        for(uint32_t i=0;i<10;i++){
+        VkDescriptorBufferInfo parity{parity_.handle,0,sizeof(RasterParityData)};
+        std::array<VkWriteDescriptorSet,11> writes{};
+        for(uint32_t i=0;i<11;i++){
             auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet=descriptor_;w.dstBinding=i;w.descriptorCount=1;
             w.descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -866,6 +878,7 @@ class VulkanRaster final {
         writes[4].pImageInfo=&highAlbedo;writes[5].pImageInfo=&highSurface;
         writes[6].pImageInfo=&giLow;writes[7].pImageInfo=&giHigh;
         writes[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;writes[8].pImageInfo=&fogDepth;writes[9].pImageInfo=&edge;
+        writes[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[10].pBufferInfo=&parity;
         vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
         activeDescriptorReady_=true;
     }
@@ -1185,20 +1198,21 @@ class VulkanRaster final {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType=VK_QUERY_TYPE_TIMESTAMP;qi.queryCount=3;
         vkcheck(vkCreateQueryPool(device_,&qi,nullptr,&queries_),"GPU timestamps");
-        VkDescriptorSetLayoutBinding bindings[10]{};
-        for(uint32_t j=0;j<10;j++){
+        VkDescriptorSetLayoutBinding bindings[11]{};
+        for(uint32_t j=0;j<11;j++){
             bindings[j].binding=j;bindings[j].descriptorCount=1;
             bindings[j].descriptorType=j?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             bindings[j].stageFlags=j?VK_SHADER_STAGE_FRAGMENT_BIT:(VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
         }
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         bindings[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
-        li.bindingCount=10;li.pBindings=bindings;
+        bindings[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        li.bindingCount=11;li.pBindings=bindings;
         vkcheck(vkCreateDescriptorSetLayout(device_,&li,nullptr,&descriptorLayout_),"descriptor layout");
-        VkDescriptorPoolSize pools[3]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2}};
+        VkDescriptorPoolSize pools[4]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
+                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2}};
         VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        p.maxSets=2;p.poolSizeCount=3;p.pPoolSizes=pools;
+        p.maxSets=2;p.poolSizeCount=4;p.pPoolSizes=pools;
         vkcheck(vkCreateDescriptorPool(device_,&p,nullptr,&descriptorPool_),"descriptor pool");
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         da.descriptorPool=descriptorPool_;da.descriptorSetCount=1;da.pSetLayouts=&descriptorLayout_;
@@ -1226,6 +1240,7 @@ class VulkanRaster final {
         si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;si.maxLod=0.f;
         vkcheck(vkCreateSampler(device_,&si,nullptr,&giSampler_),"GI sampler");
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         VkAttachmentDescription attach[3]{};
         attach[0].format=colorFormat_;
         attach[0].samples=msaaSamples_;
@@ -1936,49 +1951,42 @@ class VulkanRaster final {
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
         f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;f.shadowDualRight[3]=shadowEdge_.width==shadowEdgeAtlasWidth?1.f:0.f;
         f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;
+        RasterParityData parity{};
         const bool zMaterialOn=zmaterial::enabled();
+        parity.controls[0]=rasterColorEnergyBalanceEnabled()?1.f:0.f;
+        parity.controls[1]=rasterColorExposure();
+        parity.controls[2]=rasterFilmicTonemapEnabled()?1.f:0.f;
         for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
             const Material& m=scene.mat[i];
+            const auto p=raster_material::prepare(m,lampFactor,zMaterialOn);
             f.textureDetail[i][0]=float(protectedLayer_[i]);
-            f.textureDetail[i][1]=(m.waterSurface||
-                  (!m.surfaceAuthored && m.name=="cse_pool_water"))?1.f:0.f;
-            f.material[i][0]=clampf(m.metallic,0.f,1.f);
-            f.material[i][1]=clampf(m.roughnessScale,.08f,1.f);
+            f.textureDetail[i][1]=p.emissionStrength<0.f?1.f:0.f;
+            f.textureDetail[i][2]=p.zm.metal;f.textureDetail[i][3]=p.zm.diffuse;
+            f.material[i][0]=p.metal;
+            f.material[i][1]=p.zm.roughScale;
             f.material[i][2]=1.f-float(m.transmissionPercent)/100.f;
             f.material[i][3]=m.normalMip.empty()?0.f:1.f;
-            V emission=m.emissionColor;
-            float strength=m.emissionIntensity;
-            if(!m.emissionAuthored){
-                // Backwards compatibility only: explicit descriptor always wins.
-                // This block will disappear when legacy scenes are migrated.
-                const auto& name=m.name;
-                if(name=="cse_neon_red"){emission={1.f,.09f,.035f};strength=1.65f;}
-                else if(name=="cse_neon_cyan"){emission={.03f,.89f,1.f};strength=1.50f;}
-                else if(name=="cse_neon_gold"){emission={1.f,.72f,.24f};strength=1.35f;}
-                else if(name=="cse_pool_strip"){emission={.83f,.91f,1.f};strength=.24f;}
-                else if(name=="lamp"){emission={1.f,.65f,.36f};strength=2.65f*lampFactor;}
-                else if(name=="led"){emission={1.f,.85f,.65f};strength=1.33f*lampFactor;}
-            }
-            const auto zm=zmaterial::prepare(m.metallic,m.roughnessScale,m.transmissionPercent==0,
-                f.textureDetail[i][1]>.5f,strength>0.f,zMaterialOn);
-            f.textureDetail[i][2]=zm.metal;
-            f.textureDetail[i][3]=zm.diffuse;
-            f.emission[i][0]=emission.x;f.emission[i][1]=emission.y;f.emission[i][2]=emission.z;
-            f.emission[i][3]=strength;
+            f.emission[i][0]=p.emissionR;f.emission[i][1]=p.emissionG;f.emission[i][2]=p.emissionB;f.emission[i][3]=p.emissionStrength;
+            parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;
+            parity.specular[i][0]=p.spec;parity.specular[i][1]=p.power;
+            parity.specular[i][2]=(!m.roughnessMip.empty()&&m.rasterSpecularPower<0.f)?1.f:0.f;
+            parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;
         }
         uint32_t lights=0;
-        auto addLight=[&](const Light& l){
-            if(lights>=kLights)return;
-            const uint32_t j=lights++;
-            f.lightPos[j][0]=l.p.x;f.lightPos[j][1]=l.p.y;f.lightPos[j][2]=l.p.z;
-            f.lightPos[j][3]=l.radius;
-            f.lightRgb[j][0]=l.color.x/255.f;f.lightRgb[j][1]=l.color.y/255.f;
-            f.lightRgb[j][2]=l.color.z/255.f;f.lightRgb[j][3]=l.intensity;
-            f.lightCone[j][0]=l.emissionDirection.x;f.lightCone[j][1]=l.emissionDirection.y;f.lightCone[j][2]=l.emissionDirection.z;f.lightCone[j][3]=l.coneCos;
-        };
         zlight::forEach(scene,[&](const Light& l,float scale){
-            Light scaled=l;scaled.intensity*=scale;addLight(scaled);
+            if(lights>=kParityLights)return;
+            const uint32_t j=lights++;
+            parity.lightPos[j][0]=l.p.x;parity.lightPos[j][1]=l.p.y;parity.lightPos[j][2]=l.p.z;parity.lightPos[j][3]=l.radius;
+            parity.lightRgb[j][0]=l.color.x/255.f;parity.lightRgb[j][1]=l.color.y/255.f;parity.lightRgb[j][2]=l.color.z/255.f;parity.lightRgb[j][3]=l.intensity*scale;
+            parity.lightCone[j][0]=l.emissionDirection.x;parity.lightCone[j][1]=l.emissionDirection.y;parity.lightCone[j][2]=l.emissionDirection.z;parity.lightCone[j][3]=l.coneCos;
+            if(j<kLights){
+                std::memcpy(f.lightPos[j],parity.lightPos[j],sizeof(parity.lightPos[j]));
+                std::memcpy(f.lightRgb[j],parity.lightRgb[j],sizeof(parity.lightRgb[j]));
+                std::memcpy(f.lightCone[j],parity.lightCone[j],sizeof(parity.lightCone[j]));
+            }
         });
+        parity.controls[3]=float(lights);
+        std::memcpy(parity_.mapped,&parity,sizeof(parity));flush(parity_);
         if(giAvailable_){
             f.giOrigin[0]=giTable_.origin.x;f.giOrigin[1]=giTable_.origin.y;
             f.giOrigin[2]=giTable_.origin.z;
@@ -1987,7 +1995,7 @@ class VulkanRaster final {
             f.giInvSpan[2]=1.f/std::max(.001f,giTable_.span.z);
             f.giInfo[0]=1.f;f.giInfo[1]=giMix_;
         }
-        f.misc[0]=float(lights);
+        f.misc[0]=float(std::min(lights,kLights));
         f.misc[1]=srgbColorEnabled_?1.f:0.f; // linear shader -> sRGB framebuffer output
         f.atmosphereInfo[0]=scene.underwaterEnvironment?0.f:atmosphere::density();
         f.atmosphereInfo[1]=atmosphere::maxDistance;
@@ -2028,7 +2036,7 @@ public:
             if(slot.framebuffer)vkDestroyFramebuffer(device_,slot.framebuffer,nullptr);
             if(slot.acquired)vkDestroySemaphore(device_,slot.acquired,nullptr);
             if(slot.acquiredFence)vkDestroyFence(device_,slot.acquiredFence,nullptr);
-            free(slot.readback);free(slot.uniform);free(slot.transparent);
+            free(slot.readback);free(slot.uniform);free(slot.parity);free(slot.transparent);
             free(slot.color);free(slot.msColor);free(slot.depth);
             if(slot.queries)vkDestroyQueryPool(device_,slot.queries,nullptr);
             if(slot.fence)vkDestroyFence(device_,slot.fence,nullptr);
@@ -2042,7 +2050,7 @@ public:
         if(imageAcquiredFence_)vkDestroyFence(device_,imageAcquiredFence_,nullptr);
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
-        free(readback_);free(uniform_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
+        free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
         free(gi0_);free(gi1_);

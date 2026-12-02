@@ -18,6 +18,11 @@ layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=2) uniform sampler2DArray normalRough;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
 layout(set=0,binding=9) uniform sampler2D shadowEdgeAtlas;
+layout(set=0,binding=10,std430) readonly buffer RasterParity {
+ vec4 diffuse[256],specular[256],glow[256];
+ vec4 lightPos[256],lightRgb[256],lightCone[256];
+ vec4 controls;
+} p;
 layout(set=0,binding=4) uniform sampler2DArray preservedAlbedo;
 layout(set=0,binding=5) uniform sampler2DArray preservedNormalRough;
 layout(set=0,binding=6) uniform sampler3D giCurrent;
@@ -90,7 +95,7 @@ void main() {
    nm=textureGrad(normalRough,vec3(uv,float(m)),tx,ty);
  } else {
    base=textureGrad(preservedAlbedo,vec3(uv,protectedLayer),tx,ty).rgb;
-   nm=textureGrad(preservedNormalRough,vec3(uv,protectedLayer),tx,ty);
+   nm=textureGrad(normalRough,vec3(uv,float(m)),tx,ty);
  }
  vec3 n=normalize(normal);
  bool poolWater=f.textureDetail[m].y>0.5;
@@ -112,7 +117,7 @@ void main() {
      float t2=dot(t,t);
      if(t2>1e-30){
        t*=inversesqrt(t2);vec3 b=normalize(cross(n,t))*(dot(cross(n,t),rawB)<0.0?-1.0:1.0);
-       vec3 detail=nm.xyz*2.0-1.0;detail.xy*=1.25;
+       vec3 detail=normalize(nm.xyz*2.0-1.0);detail.xy*=1.25;
        n=normalize(mat3(t,b,n)*detail);
      }
    }
@@ -121,74 +126,85 @@ void main() {
  float ndotl=max(dot(n,L),0.0);
  // Derivatives must run before the optional divergent visibility branch.
  vec3 receiverN=cross(dx,dy);
- // Preserve original shading when the experimental fast profile is disabled.
-#ifdef CSE_WARP_VK_FAST_FRAGMENT
- // A back-facing surface has zero direct sun and zero solar specular;
- // its 9-tap shadow filter cannot change the output.
- float shade=ndotl>0.0&&f.sun.w>0.0?visibility(world,receiverN):1.0;
-#else
+ // Reference DX11 solar specular is not strictly gated by N.L.
  float shade=f.sun.w>0.0?visibility(world,receiverN):1.0;
-#endif
- float hemi=mix(0.75,1.1,clamp(n.y*0.5+0.5,0.0,1.0));
- float zmMetal=f.textureDetail[m].z;
- float zmDiffuse=f.textureDetail[m].w;
+ bool balanced=p.controls.x>.5;
+ float hemi=clamp(n.y*.5+.5,0.0,1.0);
+ float zmMetal=f.textureDetail[m].z,zmDiffuse=f.textureDetail[m].w;
  vec3 diffuseBase=base*zmDiffuse;
- float environmentEnergy=(0.28+0.34*f.sun.w)*hemi;
- vec3 color=diffuseBase*(environmentEnergy+(0.56*ndotl)*shade*f.sun.w);
-#ifdef CSE_WARP_VK_FAST_FRAGMENT
- // Specular is exactly zero for ndotl=0. Skip normalization, Fresnel and pow.
- if(ndotl>0.0) {
-#endif
- float rough=clamp(nm.a*f.materialProps[m].y,0.065,1.0);
- float metal=clamp(f.materialProps[m].x,0.0,1.0);
- vec3 V=normalize(f.eye.xyz-world);
- vec3 H=normalize(L+V);
- float nh=max(dot(n,H),0.0);
- float vh=max(dot(V,H),0.0);
- vec3 F0=mix(vec3(.04),base,metal);
- vec3 F=F0+(1.0-F0)*pow(1.0-vh,5.0);
- float a=rough*rough;
- float D=a*a/(pi*pow(max(0.0001,nh*nh*(a*a-1.0)+1.0),2.0));
- color+=F*D*ndotl*shade*0.24*f.sun.w;
-#ifdef CSE_WARP_VK_FAST_FRAGMENT
+ vec3 terms=p.diffuse[m].xyz;
+ float ambientEnergy=(terms.x+terms.y*f.sun.w)*mix(.86,1.10,hemi);
+ float sunEnergy=terms.z*ndotl*shade*f.sun.w;
+ if(balanced){
+   ambientEnergy=mix(.055,.335,f.sun.w)*mix(.77,1.03,hemi);
+   sunEnergy=.88*ndotl*clamp((shade-.16)/.84,0.0,1.0)*f.sun.w;
  }
-#endif
- for(int i=0;i<64;i++){
-   if(i>=int(f.misc.x))break;
-   vec3 delta=f.lightPos[i].xyz-world;
-#ifdef CSE_WARP_VK_FAST_FRAGMENT
-   // Reject the conservative light AABB and back-facing surfaces before
-   // distance/sqrt work. The radius test remains exact inside the sphere.
-   float radius=max(0.05,f.lightPos[i].w);
-   if(any(greaterThan(abs(delta),vec3(radius))))continue;
-   if(dot(n,delta)<=0.0)continue;
-   float distSquared=dot(delta,delta);
-   if(distSquared>=radius*radius)continue;
-   float dist=sqrt(distSquared);
-   float fade=clamp(1.0-dist/radius,0.0,1.0);
-   float falloff=fade*fade;
-#else
-   float dist=length(delta);
-   float radius=max(0.05,f.lightPos[i].w);
-   float falloff=pow(clamp(1.0-dist/radius,0.0,1.0),2.0);
-#endif
-   vec3 toLight=delta/max(dist,0.0001);
-   float beam=f.lightCone[i].w<0.0?1.0:clamp((dot(f.lightCone[i].xyz,-toLight)-f.lightCone[i].w)*4.0,0.0,1.0);
-   color+=diffuseBase*f.lightRgb[i].rgb*f.lightRgb[i].a*falloff*max(0.0,dot(n,toLight))*0.38*beam;
- }
+ float environmentEnergy=ambientEnergy;
+ vec3 color=diffuseBase*(ambientEnergy+sunEnergy)+base*p.glow[m].rgb*p.glow[m].a;
  color+=f.emission[m].rgb*max(0.0,f.emission[m].a);
+ color+=vec3(4.0,5.0,7.0)/255.0*(1.0-f.sun.w);
+ vec3 V=normalize(f.eye.xyz-world);
+ float rough=nm.a;
+ if(zmMetal>0.0)rough=clamp(rough*f.materialProps[m].y,.04,1.0);
+ float power=p.specular[m].y;
+ if(p.specular[m].z>.5)power=clamp(2.0/max(rough*rough,.0001)-2.0,8.0,80.0);
+ float metal=f.materialProps[m].x;
+ float grazing=1.0-clamp(dot(V,n),0.0,1.0),g2=grazing*grazing;
+ float fresnel=g2*g2*grazing;
+ vec3 tint=mix(vec3(178.0,202.0,214.0)/255.0,clamp(base*1.2,0.0,1.0),metal);
+ if(balanced){
+   tint=mix(vec3(.04),clamp(base,0.0,1.0),metal);
+   tint=mix(tint,vec3(.24,.26,.28),clamp((1.0-f.materialProps[m].z)*1.8,0.0,1.0));
+ }
+ float specFactor=.88+.22*fresnel;
+ if(f.sun.w>0.0&&p.specular[m].x>0.0){
+   float spec=pow(clamp(dot(V,reflect(-L,n)),0.0,1.0),power)*p.specular[m].x*shade*f.sun.w;
+   color+=tint*spec*specFactor;
+ }
+ bool localSpecEligible=poolWater||f.materialProps[m].z<.65||rough<.14||(metal>.08&&rough<.50);
+ int lightCount=clamp(int(p.controls.w),0,256);
+ for(int i=0;i<lightCount;i++){
+   vec3 delta=p.lightPos[i].xyz-world;
+   float radius=p.lightPos[i].w;
+   if(radius<=0.0||any(greaterThan(abs(delta),vec3(radius))))continue;
+   float ds=dot(delta,delta);
+   if(ds>=radius*radius||ds<=1e-8)continue;
+   if(!localSpecEligible&&dot(n,delta)<=0.0)continue;
+   float dist=sqrt(ds);
+   vec3 toLight=delta/dist;
+   float edge=1.0-dist/radius;
+   float beam=p.lightCone[i].w<0.0?1.0:clamp((dot(p.lightCone[i].xyz,-toLight)-p.lightCone[i].w)*4.0,0.0,1.0);
+   float energy=edge*edge*p.lightRgb[i].a*.27*beam;
+   vec3 localIrradiance=p.lightRgb[i].rgb*energy*max(0.0,dot(n,toLight));
+   color+=(balanced?base*localIrradiance:localIrradiance)*zmDiffuse;
+   if(localSpecEligible&&energy!=0.0){
+      float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),clamp(power,8.0,120.0))*max(p.specular[m].x,.035)*energy;
+      color+=tint*p.lightRgb[i].rgb*pointSpec*specFactor;
+   }
+ }
  if(f.giInfo.x>.5){
    vec3 p=clamp((world-f.giOrigin.xyz)*f.giInvSpan.xyz,vec3(0.0),vec3(1.0));
    vec3 irradiance=max(mix(texture(giCurrent,p),texture(giNext,p),f.giInfo.y).rgb,vec3(0.0));
-   color+=diffuseBase*(irradiance-environmentEnergy);
+   color+=diffuseBase*(irradiance-ambientEnergy);
    if(zmMetal>0.0)environmentEnergy=dot(irradiance,vec3(.2126,.7152,.0722));
  }
  if(zmMetal>0.0){
    vec3 v=normalize(f.eye.xyz-world);
-   float r=clamp(nm.a*f.materialProps[m].y,0.065,1.0);
+   float r=rough;
    float reflectedY=2.0*clamp(dot(n,v),0.0,1.0)*n.y-v.y;
    float directional=1.0+0.55*(1.0-r*r)*clamp(reflectedY,-1.0,1.0);
    color+=base*(zmMetal*max(environmentEnergy,0.0)*directional);
+ }
+ if(p.controls.z>.5){
+   vec3 positive=max(color,vec3(0.0));
+   color=positive/(1.0+.70*max(positive-.64,vec3(0.0)));
+ }
+ if(balanced){
+   vec3 positive=max(color,vec3(0.0));
+   float lum=dot(positive,vec3(.2126,.7152,.0722));
+   float adjusted=lum*p.controls.y;
+   float compressed=adjusted/(1.0+.70*max(adjusted-.63,0.0));
+   color=positive*(compressed/max(lum,.000001));
  }
  if(poolWater){
    vec3 v=normalize(f.eye.xyz-world);
@@ -198,6 +214,7 @@ void main() {
    color=mix(color,vec3(.24,.57,.69),.07+fresnelWater*.20);
    color+=vec3(.19,.32,.37)*stripe*(.025+.13*fresnelWater);
    float opacity=mix(.08,.24,clamp(fresnelWater*1.75,0.0,1.0));
+   opacity=1.0-(1.0-clamp(f.materialProps[m].z,0.0,1.0))*(1.0-opacity);
    if(f.misc.y<.5){
      color=color/(color+vec3(1.0));
      color=pow(max(color,vec3(0.0)),vec3(1.0/2.2));
@@ -205,7 +222,7 @@ void main() {
    result=vec4(color,opacity);
    return;
  }
- color=mix(color,f.sky.rgb,clamp(length(world-f.eye.xyz)/1800.0,0.0,0.28));
+
  if(f.misc.y<0.5){
    // Original Vulkan: legacy UNORM framebuffer, old tone/gamma path.
    color=color/(color+vec3(1.0));
