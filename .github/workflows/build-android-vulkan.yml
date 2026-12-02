@@ -2,7 +2,7 @@ name: Android ARM64 Vulkan port probe
 run-name: CSE WARP Android V17.037 — build ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'test/android-vulkan-arm64', 'fix/android-scene-offline']
+    branches: [master, 'test/android-vulkan-arm64', 'fix/android-scene-offline', 'fix/android-qa-reliability']
     paths: ['experiments/android-vulkan/**', 'v16/**', 'v17/**', 'engine/**', 'experiments/2026-10-30-cote-ete-gt/native_v14/**', '.github/workflows/build-android-vulkan.yml', '.github/workflows/qa-android-vulkan.yml']
   workflow_dispatch:
 permissions:
