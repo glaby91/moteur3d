@@ -4,6 +4,7 @@
 // geometry preparation only; D3D11 device objects and frame submission stay in
 // the renderer module.
 #include "m3d_engine.h"
+#include "m3d_surface_cpu.h"
 #include "m3d_zreflect_visibility.h"
 #include <algorithm>
 #include <cmath>
@@ -91,21 +92,7 @@ inline Camera waterReflectionCamera(const Camera& cam,float planeY){
     return mirror;
 }
 
-inline float uvScaleForMaterial(const Scene& scene,uint32_t mat) {
-    if(mat<scene.mat.size()){
-        const std::string& name=scene.mat[mat].name;
-        if(name=="seatSteel")return .95f;
-        if(name=="seatFabricClean"||name=="seatTrim"||name=="seatVinylBrown"||name=="seatSupportPaint")return .85f;
-        if(name=="seatWood")return .65f;
-        if(name=="mural")return .075f;
-        // The old 0.16 scale stretched the 1k surface maps over 6.25 m.
-        // Fine wear and normal detail then vanished at native output sizes.
-        if(name=="concrete")return .34f;
-        if(name=="stone"||name=="brick")return .28f;
-        if(name=="glass"||name=="raptureGlass"||name=="raptureStone")return .16f;
-    }
-    return .65f;
-}
+using surface_cpu::uvScaleForMaterial;
 
 class MeshBuilder {
 public:
