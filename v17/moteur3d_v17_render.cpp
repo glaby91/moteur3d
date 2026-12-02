@@ -36,7 +36,7 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
 
     m3d::Stats shadowStats;
     const auto start=std::chrono::steady_clock::now();
-    const auto solar=cse::weather::solarMotion(request.shadowHour);
+    const auto solar=cse::weather::solarMotion(request.shadowHour,request.scene->solarPolicy);
     auto shadow=std::make_shared<m3d::ShadowMap>(
         m3d::buildShadow(renderScene,shadowStats,m3d::V{solar.east,solar.up,solar.north}));
     static std::atomic<uint64_t> nextShadowSerial{1};
@@ -267,7 +267,7 @@ static Result executeImpl(const Request& request){
     initializeResult(request,result);
     if(!validateRequest(request,result))return result;
 
-    m3d::updateLighting(request.renderHour);
+    m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
     const auto camera=m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
     RenderWork work;
     configureRenderWork(request,work);

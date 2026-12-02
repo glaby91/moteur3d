@@ -38,10 +38,10 @@ public:
         }
     }
     void render(QImage& out,const m3d::Camera& cam,float hour,double elapsedSeconds,
-                bool cloudsEnabled,bool fastWeather){
+                bool cloudsEnabled,bool fastWeather,const SolarPolicy& policy=SolarPolicy{}){
         if(out.size()!=QSize(Width,Height)||out.format()!=QImage::Format_RGB32)
             out=QImage(Width,Height,QImage::Format_RGB32);
-        const auto sun=solarMotion(hour);
+        const auto sun=solarMotion(hour,policy);
         const float day=sun.daylight;
         const float night=1.f-smoothstep(.02f,.20f,day);
         const float speed=fastWeather?10.f:1.f;

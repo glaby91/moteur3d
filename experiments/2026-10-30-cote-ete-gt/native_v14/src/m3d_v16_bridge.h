@@ -2,6 +2,7 @@
 #include "m3d_engine.h"
 #include "m3d_lumatrace_bvh4.h"
 #include "m3d_scene_v16.h"
+#include "../../../../v17/weather/solar_cycle.h"
 #include <QHash>
 #include <QString>
 #include <vector>
@@ -25,6 +26,7 @@ struct Runtime {
     QString title;
     int textureResolution=0;
     float daylightHour=15.f;
+    cse::weather::SolarPolicy solarPolicy{};
     // Prepared once with the scene. Nodes reference renderScene.order; they do
     // not own or duplicate triangle geometry or the primitive-order array.
     LumaTraceBvh4 lumaTraceBvh4;

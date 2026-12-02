@@ -9,23 +9,24 @@ void escargotLightingSnapshot(float& day,V& direction){day=daylight;direction=su
 namespace { std::atomic<bool> exteriorLighting{true}; bool sensorLightsOn=false; }
 void setExteriorLightingEnabled(bool enabled) noexcept { exteriorLighting.store(enabled,std::memory_order_relaxed); }
 bool exteriorLightingEnabled() noexcept { return exteriorLighting.load(std::memory_order_relaxed); }
-void updateLighting(float hour){
+void updateLighting(float hour){updateLighting(hour,cse::weather::SolarPolicy{});}
+void updateLighting(float hour,const cse::weather::SolarPolicy& policy){
  solarHour=hour;
  // Solar elevation and azimuth change together, not elevation alone:
  // the roof and façade normal maps reveal different relief as the sun moves.
- const auto solar=cse::weather::solarMotion(hour);
+ const auto solar=cse::weather::solarMotion(hour,policy);
  daylight=solar.daylight;
- float dusk=clampf(1.f-std::abs(hour-18.3f)/2.3f,0.f,1.f);
- float dawn=clampf(1.f-std::abs(hour-7.1f)/1.8f,0.f,1.f);
+ float dusk=clampf(1.f-std::abs(hour-(policy.sunset-.7f))/2.3f,0.f,1.f);
+ float dawn=clampf(1.f-std::abs(hour-(policy.sunrise+1.1f))/1.8f,0.f,1.f);
  float warm=std::max(dusk,dawn*.72f);
  // Automatic dusk AND night/dawn lamps: old time-only rule turned all lamps
  // off after midnight, preventing a believable complete 24-hour cycle.
  // Roof-level daylight sensor with hysteresis: turn on below 0.40 daylight,
  // turn off only above 0.46. Fade through twilight instead of switching abruptly.
- if(!sensorLightsOn && daylight<.40f)sensorLightsOn=true;
- else if(sensorLightsOn && daylight>.46f)sensorLightsOn=false;
+ if(!sensorLightsOn && daylight<policy.lightOn)sensorLightsOn=true;
+ else if(sensorLightsOn && daylight>policy.lightOff)sensorLightsOn=false;
  lampFactor=exteriorLighting.load(std::memory_order_relaxed)&&sensorLightsOn
-     ?clampf((.46f-daylight)/.24f,0.f,1.f):0.f;
+     ?clampf((policy.lightOff-daylight)/policy.lightFade,0.f,1.f):0.f;
  // True full-sweep 24-hour trajectory: the solar disc follows the shadows.
  // Previously the azimuth moved only ~6.9 degrees/hour and the midnight
  // altitude was stuck at -0.16, making the sun look almost stationary.

@@ -157,9 +157,9 @@ public:
     bool hasSkyFrame()const{return !skyImage_.isNull()&&!skyDirty_;}
     void invalidateSky(){skyDirty_=true;}
     void drawSky(const m3d::Camera& camera,float hour,double seconds,
-                 bool cloudsEnabled,bool fastWeather){
+                 bool cloudsEnabled,bool fastWeather,const cse::weather::SolarPolicy& policy){
         if(!skyCompositing_)return;
-        skyComposer_.render(skyImage_,camera,hour,seconds,cloudsEnabled,fastWeather);
+        skyComposer_.render(skyImage_,camera,hour,seconds,cloudsEnabled,fastWeather,policy);
         skyDirty_=false;
         scheduleQtPaint();
     }
@@ -2829,7 +2829,7 @@ private:
         m3d::setRasterCloudsEnabled(cloudAnimationBox_->isChecked());
         cloudAnimationBox_->setToolTip(QStringLiteral(
             "Véritables cirrus calculés par le shader DirectX11. La scène reste nette."));
-        dayNightCycleBox_=new QCheckBox(QStringLiteral("Simulation jour/nuit (24 h en 6 min)"));
+        dayNightCycleBox_=new QCheckBox(QStringLiteral("Simulation jour/nuit"));
         dayNightCycleBox_->setChecked(false);
         dayNightCycleBox_->setToolTip(QStringLiteral(
             "Fait progresser le soleil, le ciel, les ombres et les éclairages du bâtiment."));
@@ -3320,11 +3320,11 @@ private:
                                                lastImage_.width(),lastImage_.height());
             const float hour=dayNightCycleBox_->isChecked()
                 ?float(cse::weather::cycleHour(dayNightOriginHour_,
-                       double(dayNightClock_.elapsed())/1000.0))
+                       double(dayNightClock_.elapsed())/1000.0,runtime_->solarPolicy.cycleSeconds))
                 :float(sunHour_->value());
             const double seconds=double(skyMotionClock_.elapsed())/1000.0;
             canvas_->drawSky(camera,hour,seconds,
-                cloudAnimationBox_->isChecked(),dayNightCycleBox_->isChecked());
+                cloudAnimationBox_->isChecked(),dayNightCycleBox_->isChecked(),runtime_->solarPolicy);
         });
         skyAnimationTimer_.start();
         // Weather animation deliberately faster than the old almost-static sky.
@@ -3346,7 +3346,7 @@ private:
             // from successful frames. Long HD620 GPU frames cannot freeze
             // or stretch the 6-minute day/night cycle.
             const double seconds=double(dayNightClock_.elapsed())/1000.0;
-            const double next=cse::weather::cycleHour(dayNightOriginHour_,seconds);
+            const double next=cse::weather::cycleHour(dayNightOriginHour_,seconds,runtime_->solarPolicy.cycleSeconds);
             if(std::abs(next-sunHour_->value())<.01)return;
             applyingDayNightTick_=true;
             sunHour_->setValue(next);
@@ -3584,6 +3584,7 @@ private:
             .arg(CSE_WARP_PRODUCT_VERSION).arg(runtime_->title,revisionSuffix));
         sunHour_->blockSignals(true);
         sunHour_->setValue(double(runtime_->daylightHour));
+        dayNightCycleBox_->setText(QStringLiteral("Simulation jour/nuit (24 h en %1 min)").arg(runtime_->solarPolicy.cycleSeconds/60.0,0,'g',4));
         sunHour_->blockSignals(false);
         scenePath_=outcome.path;
         const QString pendingScene=property("v17.pendingSceneUpdatePath").toString();
@@ -4266,14 +4267,13 @@ private:
         const float renderHour=(directPresent && dayNightCycleBox_ &&
                                 dayNightCycleBox_->isChecked() && dayNightClock_.isValid())
             ?float(cse::weather::cycleHour(dayNightOriginHour_,
-                              double(dayNightClock_.elapsed())/1000.0))
+                              double(dayNightClock_.elapsed())/1000.0,snapshot->solarPolicy.cycleSeconds))
             :snapshot->daylightHour;
         // Z Shadow 001: deliberately lock a daylight projection during the
         // animated cycle. Live sun/sky intensity and material lighting still
         // follow renderHour. Manual time changes use deterministic 15-minute bins.
         const bool animatedDayNight=dayNightCycleBox_&&dayNightCycleBox_->isChecked();
-        const float shadowHour=(animatedDayNight||renderHour<6.f||renderHour>=19.f)
-            ?12.5f:std::floor(renderHour*4.f)*.25f;
+        const float shadowHour=cse::weather::shadowHour(renderHour,animatedDayNight,snapshot->solarPolicy);
         auto preset=activeCameraPose();
         updateCameraHud();
         QSize renderSize=qualityBox_->currentData().toSize();

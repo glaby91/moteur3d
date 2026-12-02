@@ -1,3 +1,4 @@
+#include <type_traits>
 #include "m3d_v16_bridge.h"
 #include "m3d_lumatrace2_authoring.h"
 #include "m3d_csp001_bvh.h"
@@ -551,6 +552,41 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
     };
     BuildResult result;
     result.runtime.title=source.name;
+    // Optional authored rendering policy. Omission retains legacy appearance.
+    if(source.manifest.contains("renderPolicy")){
+        const auto v=source.manifest.value("renderPolicy");
+        if(!v.isObject()){result.error="Invalid renderPolicy";return result;}
+        const auto policy=v.toObject();
+        auto& p=result.runtime.solarPolicy;
+        const auto read=[&](const QJsonObject& o,const char* key,auto& dest,double lo,double hi){
+            const auto v=o.value(QLatin1String(key));
+            if(v.isUndefined())return true;
+            const double n=v.toDouble(-1);
+            if(!v.isDouble()||!std::isfinite(n)||n<lo||n>hi)return false;
+            dest=static_cast<std::decay_t<decltype(dest)>>(n);return true;
+        };
+        const auto solar=policy.value("solar");
+        const auto shadow=policy.value("shadows");
+        if((!solar.isUndefined()&&!solar.isObject())||(!shadow.isUndefined()&&!shadow.isObject())){
+            result.error="Invalid solar/shadow policy";return result;
+        }
+        const auto s=solar.toObject(),h=shadow.toObject();
+        if(!read(s,"sunrise",p.sunrise,0,23.5)||!read(s,"sunset",p.sunset,.5,24)||
+           !read(s,"dayAltitude",p.dayAltitude,.01,1)||!read(s,"nightAltitude",p.nightAltitude,.01,1)||
+           !read(s,"referenceHour",p.referenceHour,0,24)||!read(s,"azimuthOffsetDegrees",p.azimuthOffsetDegrees,-360,360)||
+           !read(s,"lightOn",p.lightOn,0,1)||!read(s,"lightOff",p.lightOff,0,1)||!read(s,"lightFade",p.lightFade,.001,1)||
+           !read(s,"cycleSeconds",p.cycleSeconds,10,86400)||!read(s,"initialHour",result.runtime.daylightHour,0,23.99)||
+           !read(h,"fixedHour",p.shadowFixedHour,0,23.99)||!read(h,"stepMinutes",p.shadowStepMinutes,1,120)||
+           p.sunset-p.sunrise<.5f||p.sunset-p.sunrise>23.5f||p.lightOff<=p.lightOn){
+            result.error="Invalid solar/shadow policy range";return result;
+        }
+        const auto mode=h.value("mode").toString("legacy");
+        if(h.contains("mode")&&!h.value("mode").isString()){result.error="Invalid shadow mode";return result;}
+        if(mode=="legacy")p.shadowClock=cse::weather::ShadowClock::Legacy;
+        else if(mode=="follow")p.shadowClock=cse::weather::ShadowClock::Follow;
+        else if(mode=="fixed")p.shadowClock=cse::weather::ShadowClock::Fixed;
+        else {result.error="Unknown shadow mode";return result;}
+    }
     maxTextureResolution=std::clamp(maxTextureResolution,64,2048);
     if(source.sectors.empty()){result.error="No sectors";return result;}
     report(10,QStringLiteral("Lecture et validation des ressources de scène"));

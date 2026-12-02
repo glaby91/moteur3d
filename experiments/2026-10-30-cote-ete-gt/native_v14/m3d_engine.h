@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 #include "src/m3d_physics.h"
+namespace cse::weather { struct SolarPolicy; }
 namespace m3d {
 struct LumaTraceBvh4;
 constexpr float PI=3.14159265358979323846f, INF=std::numeric_limits<float>::infinity();
@@ -183,6 +184,7 @@ inline size_t sourceCount(const Scene& scene) {
 }
 }
 void updateLighting(float hour);
+void updateLighting(float hour,const cse::weather::SolarPolicy& policy);
 void escargotLightingSnapshot(float& day,V& direction);
 void setExteriorLightingEnabled(bool enabled) noexcept;
 bool exteriorLightingEnabled() noexcept;
