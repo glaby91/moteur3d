@@ -252,6 +252,10 @@ bool traceEscargotGpuPaths(const Scene&,const LumaTraceBvh4&,const std::vector<E
 bool traceEscargotGpuBatch(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotRayQuery>&,std::vector<EscargotRayHit>&,double&,double&,std::wstring&);
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring&);
 void releaseDirectX11NativeForCurrentThread();
+// Called on the owning render worker after synchronous rendering has stopped.
+void releaseDirectX11ResourcesForCurrentThread();
+// Compute cache is internally serialized; retain device and compiled shaders.
+void releaseCompute11SceneResources();
 // Experimental Vulkan 1.0 Raster GPU backend; offscreen ARGB32 preview, shared Scene/Camera API.
 bool renderVulkanPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
 // Explicit cleanup is useful for standalone diagnostics: Vulkan objects must

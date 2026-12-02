@@ -1,5 +1,6 @@
 #include "moteur3d_v17_render.h"
 #include "weather/solar_cycle.h"
+#include "backends/resource_lifecycle.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -76,6 +77,24 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
 
 namespace {
 
+bool currentRequest(const Request& request) noexcept {
+    return request.serial&&request.serial->load(std::memory_order_relaxed)==request.generation;
+}
+void switchResources(int backend){
+    // Production renderPool has one permanent worker. DX11 and LumaTrace
+    // deliberately share their context; only evict when leaving that family.
+    thread_local ResourceFamily previous=ResourceFamily::None;
+    const auto next=resourceFamily(backend);
+    const auto release=releaseOnSwitch(previous,next);
+    if(release.dx)m3d::releaseDirectX11ResourcesForCurrentThread();
+    if(release.compute)m3d::releaseCompute11SceneResources();
+    if(release.vulkan){
+        m3d::releaseVulkanDirectForCurrentThread();
+        m3d::releaseVulkanPreviewForCurrentThread();
+    }
+    previous=next;
+}
+
 struct RenderWork {
     m3d::Stats stats;
     std::vector<uint32_t> pixels;
@@ -144,6 +163,7 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
             result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
             return false;
         }
+        if(!currentRequest(request))return false;
         switch(static_cast<Backend>(request.backend)){
         case Backend::LumaTrace:
             backend=renderLumaTrace(request,camera,*shadow);
@@ -178,6 +198,7 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
                     :QStringLiteral(" — sondes approximatives (sans table GI)");
         }
     }else{
+        if(!currentRequest(request))return false;
         backend=renderD3D11Compute(request,camera);
         work.ok=backend.ok;
         work.stats=backend.stats;
@@ -200,17 +221,12 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
 
 bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
                        Result& result,RenderWork& work){
-    if(!work.wantGpu){
-        m3d::releaseDirectX11NativeForCurrentThread();
-        m3d::releaseVulkanDirectForCurrentThread();
-        m3d::releaseVulkanPreviewForCurrentThread();
-    }
     if(work.ok){
         result.gpu=true;
         return true;
     }
-
-    m3d::releaseDirectX11NativeForCurrentThread();
+    // Never enter the CPU renderer following a GPU failure.
+    if(work.wantGpu||!currentRequest(request))return false;
     bool shadowReused=false;
     if(request.shadowCache){
         std::lock_guard<std::mutex> lock(request.shadowCache->mutex);
@@ -223,6 +239,7 @@ bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
         result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
         return false;
     }
+    if(!currentRequest(request))return false;
     BackendResult cpu=renderCpu(request,camera,*shadow,shadowReused);
     if(cpu.cancelled||request.serial->load()!=request.generation)return false;
     if(!cpu.ok){
@@ -291,8 +308,9 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
 static Result executeImpl(const Request& request){
     Result result;
     initializeResult(request,result);
-    if(!validateRequest(request,result))return result;
-
+    if(!validateRequest(request,result)||!currentRequest(request))return result;
+    switchResources(request.backend);
+    if(!currentRequest(request))return result;
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
     const auto camera=m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
     RenderWork work;

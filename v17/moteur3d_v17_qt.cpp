@@ -927,7 +927,8 @@ public:
         // BEFORE their dedicated top-level HWNDs are destroyed.
         // This also covers closing directly after the first native frame.
         auto cleanup=QtConcurrent::run(&renderPool_,[]{
-            releaseDirectX11NativeForCurrentThread();
+            releaseDirectX11ResourcesForCurrentThread();
+            releaseCompute11SceneResources();
             releaseVulkanDirectForCurrentThread();
             releaseVulkanPreviewForCurrentThread();
         });

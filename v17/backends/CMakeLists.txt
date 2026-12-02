@@ -27,6 +27,8 @@ if(TARGET v17_vulkan_spirv)
 endif()
 
 find_package(Threads REQUIRED)
+add_executable(v17_backend_lifecycle_test resource_lifecycle_test.cpp)
+add_test(NAME v17_backend_lifecycle COMMAND v17_backend_lifecycle_test)
 add_executable(v17_backend_catalog_test backend_catalog_test.cpp)
 add_test(NAME v17_backend_catalog COMMAND v17_backend_catalog_test)
 add_executable(v17_backend_policy_test backend_policy_test.cpp)

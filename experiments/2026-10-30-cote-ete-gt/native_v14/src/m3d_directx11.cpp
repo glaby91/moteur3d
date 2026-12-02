@@ -2786,10 +2786,13 @@ private:
     const Obj* sceneKey_=nullptr;size_t objectCount_=0;uint64_t sceneIdentity_=0,sceneRevision_=0;UINT vertexCount_=0;UINT sampleCount_=1,sampleQuality_=0;int width_=0,height_=0;
 };
 }
-static DirectX11Preview& rasterThreadContext(){
-    // Reconstruct only after an unsuccessful device initialization. This
-    // releases all partially created COM resources as one transaction.
+static std::optional<DirectX11Preview>& rasterThreadStorage(){
     thread_local std::optional<DirectX11Preview> renderer;
+    return renderer;
+}
+static DirectX11Preview& rasterThreadContext(){
+    // Only actual rendering creates a context. Release paths never construct it.
+    auto& renderer=rasterThreadStorage();
     if(!renderer||renderer->startupFailed())renderer.emplace();
     return *renderer;
 }
@@ -2854,7 +2857,12 @@ bool renderLumaTraceNative(const Scene& scene,const LumaTraceBvh4& bvh,const Sha
         reinterpret_cast<HWND>(hwnd),stats,error,&bvh);
 }
 void releaseDirectX11NativeForCurrentThread(){
-    rasterThreadContext().releasePresenter();
+    auto& renderer=rasterThreadStorage();
+    if(renderer)renderer->releasePresenter();
+}
+void releaseDirectX11ResourcesForCurrentThread(){
+    auto& renderer=rasterThreadStorage();
+    if(renderer){renderer->releasePresenter();renderer.reset();}
 }
 bool enqueueDirectX11Preview(const Scene& scene,const ShadowMap& shadows,const Camera& cam,
                             int w,int h,unsigned depth,std::wstring& error){
@@ -2878,6 +2886,7 @@ bool renderLumaTraceEscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,co
 bool renderLumaTraceEscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"Escargot native GPU build Windows only";return false;}
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Escargot GPU resident Windows only";return false;}
 void releaseDirectX11NativeForCurrentThread(){}
+void releaseDirectX11ResourcesForCurrentThread(){}
 bool enqueueDirectX11Preview(const Scene&,const ShadowMap&,const Camera&,int,int,unsigned,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}
 bool receiveDirectX11Preview(std::vector<uint32_t>&,Stats&,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}
 }

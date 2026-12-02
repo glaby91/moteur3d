@@ -218,18 +218,28 @@ struct ComputeCache {
  ComPtr<ID3D11Buffer> constant;
  ComPtr<ID3D11Texture2D> output,staging;
  ComPtr<ID3D11UnorderedAccessView> uav;
- void reset(){
-  ctx.Reset();device.Reset();shader.Reset();indirectShader.Reset();
+ void releaseScene(){
+  if(ctx)ctx->ClearState();
   indirectLight.Reset();indirectGeo.Reset();indirectLightSrv.Reset();indirectGeoSrv.Reset();
   indirectLightUav.Reset();indirectGeoUav.Reset();
   indirectWidth=0;indirectHeight=0;indirectValid=false;
   srv0.Reset();srv1.Reset();srv2.Reset();srv3.Reset();srv4.Reset();srv5.Reset();
-  sampler.Reset();constant.Reset();output.Reset();staging.Reset();uav.Reset();
-  sceneReady=false;shaderTimeSet=false;w=0;h=0;sceneHash=0;sceneRevision=0;trackedScene=false;
+  output.Reset();staging.Reset();uav.Reset();
+  sceneReady=false;w=0;h=0;sceneHash=0;sceneRevision=0;trackedScene=false;
+  nodeCount=triangleCount=materialCount=lightCount=0;
+ }
+ void reset(){
+  releaseScene();
+  ctx.Reset();device.Reset();shader.Reset();indirectShader.Reset();
+  sampler.Reset();constant.Reset();shaderTimeSet=false;
  }
 };
 ComputeCache& computeCache(){static ComputeCache cache;return cache;}
 
+}
+void releaseCompute11SceneResources(){
+ auto& c=computeCache();std::lock_guard<std::mutex> guard(c.mutex);
+ c.releaseScene();
 }
 bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
                              std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
@@ -571,5 +581,5 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
 }
 
 #else
-namespace m3d { bool renderCompute11Preview(const Scene&,const Camera&,int,int,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Compute D3D11 uniquement sous Windows";return false;} }
+namespace m3d { void releaseCompute11SceneResources(){} bool renderCompute11Preview(const Scene&,const Camera&,int,int,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Compute D3D11 uniquement sous Windows";return false;} }
 #endif
