@@ -50,7 +50,7 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
         if(!profilePath.isEmpty()){
             QFile log(QString::fromLocal8Bit(profilePath));
             if(log.open(QIODevice::WriteOnly|QIODevice::Append|QIODevice::Text)){
-                const QString backend=request.backend==5
+                const QString backend=isVulkan(request.backend)
                     ?QStringLiteral("Vulkan"):QStringLiteral("DX11");
                 const QString line=QStringLiteral(
                     "%1,shadow_build_ms=%2,solar_hour=%3,shadow_bin=%4,backend=%5\n")
@@ -96,7 +96,7 @@ void initializeResult(const Request& request,Result& result){
     result.generation=request.generation;
     result.backendIndex=request.backend;
     result.nativeWindowDetails=request.nativeWindowDetails;
-    result.skyCompositing=request.backend>=4&&request.backend<=6;
+    result.skyCompositing=isRaster(request.backend);
     result.renderThread=reinterpret_cast<quintptr>(QThread::currentThreadId());
 #if defined(_WIN32)
     if(!result.nativeWindowDetails.isEmpty())
@@ -108,18 +108,17 @@ void initializeResult(const Request& request,Result& result){
 
 bool validateRequest(const Request& request,Result& result){
     if(request.scene&&request.serial&&request.width>0&&request.height>0&&
-       request.backend>=0&&request.backend<=6&&request.sampleCount>0)return true;
+       validBackend(request.backend)&&request.sampleCount>0)return true;
     result.error=QStringLiteral("Paramètres de rendu incomplets.");
     return false;
 }
 
 void configureRenderWork(const Request& request,RenderWork& work){
-    work.wantGpu=request.backend==1||request.backend==4||
-                  request.backend==5||request.backend==6;
-    work.raster=request.backend>=4&&request.backend<=6;
-    work.globalIllumination=request.backend==2||request.backend==3;
-    work.vulkan=request.backend==5;
-    work.lumaTrace=request.backend==6;
+    work.wantGpu=isGpu(request.backend);
+    work.raster=isRaster(request.backend);
+    work.globalIllumination=isGi(request.backend);
+    work.vulkan=isVulkan(request.backend);
+    work.lumaTrace=isLumaTrace(request.backend);
 }
 
 bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
@@ -230,7 +229,7 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
     result.telemetryStats=work.stats;result.telemetryShadowBuildMs=work.shadowBuildMs;
     result.milliseconds=work.stats.ms+work.shadowBuildMs;
     result.lumaTrace2Pending=work.stats.lumaTrace2Pending;
-    if(request.backend==6&&work.stats.gpu){
+    if(isLumaTrace(request.backend)&&work.stats.gpu){
         if(work.stats.lumaTrace15Enabled)result.renderer+=QStringLiteral(" — LT2 V15 / MEMORY 004 — %1 charts / %2 triangles").arg(work.stats.lumaTrace15Charts).arg(work.stats.lumaTrace15Mapped);
         else if(work.stats.lumaTrace2Enabled)result.renderer+=QStringLiteral(" — LT2 legacy");
         else result.renderer+=QStringLiteral(" — LT1");
