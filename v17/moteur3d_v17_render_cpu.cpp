@@ -40,6 +40,10 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
             if(request.edgeAA)
                 display=m3d::antialiasEdges4(display,request.width,request.height,4,false);
             QImage image(request.width,request.height,QImage::Format_ARGB32);
+            if(image.isNull()||display.size()!=size_t(request.width)*size_t(request.height)){
+                result.reason=L"CPU GI: image allocation failed or incomplete pixel buffer.";
+                return result;
+            }
             for(int y=0;y<request.height;++y)
                 std::memcpy(image.scanLine(y),display.data()+size_t(y)*request.width,
                             size_t(request.width)*4);
