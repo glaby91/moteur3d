@@ -51,19 +51,19 @@ jobs:
           test -d "$sdk/include/vulkan"
           echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
           find "$sdk/share/vulkan/icd.d" -maxdepth 1 -type f -print | tee "$GITHUB_WORKSPACE/results/icds.txt"
-      - name: Resolve engine version and pinned benchmark scene V17.634
+      - name: Resolve engine version and pinned benchmark scene V17.638
         run: |
           set -euo pipefail
           product="$(python3 -c 'import json; v=json.load(open("v17/version.json"))["engine"]; print("%d.%03d"%(v["major"],v["build"]))')"
           echo "V17_PRODUCT=$product" >> "$GITHUB_ENV"
-          # Match the validated Build 4; avoid rate-limited latest-release API.
+          # Exact V17.638 scene compiled from the promoted Z Light 001 master; avoid latest-release drift.
           cat >> "$GITHUB_ENV" <<'ENV'
-          SCENE_TAG=scene-reflect-V17.634
-          SCENE_REVISION=V17.634
-          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.634/V17-scene.zip
-          SCENE_ZIP_SHA=f975639311e5b5d48ae996ac1f4f986994b232befb29617290f51bdf2bfbb703
-          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.634/SCENE_VERSION.json
-          SCENE_MANIFEST_SHA=77d501dc6afa54f2a1793d1c26da8c0cd1645c0cc554636b417ecfcdf7ebcb73
+          SCENE_TAG=scene-reflect-V17.638
+          SCENE_REVISION=V17.638
+          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.638/V17-scene.zip
+          SCENE_ZIP_SHA=0d93616589ecaff7bf494ab13a14a040050a803d44e8858fffe5f63c076ce620
+          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.638/SCENE_VERSION.json
+          SCENE_MANIFEST_SHA=34698c215848091b5818cb2ec8160b12c6b57238eb6f63f48cab8d0b28f44bde
           ENV
       - name: Download and verify exact scene release
         run: |
@@ -84,6 +84,8 @@ jobs:
           assert manifest["channel"] == "reflect" and manifest["tag"] == sys.argv[3]
           assert manifest["scene"] == "benchmark-civic/scene.json"
           assert manifest["revision"] == scene["revision"] == sys.argv[2]
+          assert manifest["sourceCommit"] == "d68cd29cc3e3cdbf0370663ee0ade8e396f301ea"
+          assert manifest["engineCommit"] == "088499c5c22af67f77fdcea228d6921e683f3a93"
           print("Verified bundled scene:", scene["revision"])
           PY
       - name: Configure actual engine
