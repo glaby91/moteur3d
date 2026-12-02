@@ -4313,16 +4313,16 @@ private:
         const qreal nativeDpr=directPresent&&outputView?outputView->devicePixelRatioF():1.0;
         const QString nativeWindowDetails=directPresent
             ?describeNativeWindow(nativeHandle,QSize(w,h),nativeDpr):QString{};
-        const bool wantGpu=backend==1||backend==4||backend==5||backend==6;
-        const bool raster=backend==4||backend==5||backend==6;
-        const bool vulkan=backend==5;
+        const bool wantGpu=cse::v17render::isGpu(backend);
+        const bool raster=cse::v17render::isRaster(backend);
+        const bool vulkan=cse::v17render::isVulkan(backend);
         void* sharedVulkanInstance=nullptr;
         uintptr_t sharedVulkanSurface=0;
 #if defined(_WIN32) && M3D_V17_VULKAN_ENABLED
         // Leave shared Vulkan handles null. VulkanRaster creates its own instance
         // and Win32 surface from nativeHandle, as in the passing hardware diagnostic.
 #endif
-        const bool globalIllumination=backend==2||backend==3;
+        const bool globalIllumination=cse::v17render::isGi(backend);
         const bool edgeAA=edgeAa_->isChecked();
         const unsigned sampleCount=globalIllumination?
             unsigned(giSamples_->currentData().toInt()):
