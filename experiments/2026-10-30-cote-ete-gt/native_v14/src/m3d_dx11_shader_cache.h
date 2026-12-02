@@ -29,7 +29,8 @@ inline HRESULT compileCached(LPCVOID source,SIZE_T length,LPCSTR name,const D3D_
     if(include||!source||!code||!entry||!target||(off&&std::strcmp(off,"1")==0))
         return D3DCompile(source,length,name,macros,include,entry,target,flags1,flags2,code,diagnostics);
     using Microsoft::WRL::ComPtr;
-    struct Cache { std::map<std::string,ComPtr<ID3DBlob>> entries; size_t bytes=0; };
+    struct Entry { ComPtr<ID3DBlob> code,diagnostics; HRESULT result=S_OK; };
+    struct Cache { std::map<std::string,Entry> entries; size_t bytes=0; };
     static thread_local Cache cache;
     constexpr size_t budget=32u*1024u*1024u;
     std::string key;
@@ -39,26 +40,35 @@ inline HRESULT compileCached(LPCVOID source,SIZE_T length,LPCSTR name,const D3D_
         auto str=[&](const char* s){const bool present=s!=nullptr;append(reinterpret_cast<const char*>(&present),sizeof(present));if(s)append(s,std::strlen(s));};
         append(static_cast<const char*>(source),length);str(name);str(entry);str(target);
         append(reinterpret_cast<const char*>(&flags1),sizeof(flags1));append(reinterpret_cast<const char*>(&flags2),sizeof(flags2));
+        const bool wantsDiagnostics=diagnostics!=nullptr;
+        append(reinterpret_cast<const char*>(&wantsDiagnostics),sizeof(wantsDiagnostics));
         if(macros)for(const auto* m=macros;m->Name;++m){str(m->Name);str(m->Definition);}
         const auto found=cache.entries.find(key);
         if(found!=cache.entries.end()){
             if(startupProfile())std::fprintf(stderr,"[WARP startup] shader %s cache=hit\n",entry);
-            return found->second.CopyTo(code);
+            const auto& hit=found->second;
+            const HRESULT copied=hit.code.CopyTo(code);
+            if(FAILED(copied))return copied;
+            if(diagnostics){*diagnostics=nullptr;if(hit.diagnostics)hit.diagnostics.CopyTo(diagnostics);}
+            return hit.result;
         }
     } catch(...) { key.clear(); }
-    const auto start=StartupTimer::Clock::now();
+    const bool profiling=startupProfile();
+    const auto start=profiling?StartupTimer::Clock::now():StartupTimer::Clock::time_point{};
     const HRESULT hr=D3DCompile(source,length,name,macros,include,entry,target,flags1,flags2,code,diagnostics);
-    if(startupProfile())std::fprintf(stderr,"[WARP startup] shader %s cache=miss ms=%.3f\n",entry,
+    if(profiling)std::fprintf(stderr,"[WARP startup] shader %s cache=miss ms=%.3f\n",entry,
         std::chrono::duration<double,std::milli>(StartupTimer::Clock::now()-start).count());
-    // Cache only successful bytecode, never compiler failures or diagnostics.
+    // Cache only successful compilations, including their optional warning blob.
     if(SUCCEEDED(hr)&&*code&&!key.empty()){
         try {
             const size_t n=(*code)->GetBufferSize();
-            if(n<=budget&&key.size()<=budget-n){
-                const size_t cost=n+key.size();
+            const size_t d=diagnostics&&*diagnostics?(*diagnostics)->GetBufferSize():0u;
+            if(n<=budget&&d<=budget-n&&key.size()<=budget-n-d){
+                const size_t cost=n+d+key.size();
                 if(cache.bytes>budget-cost){cache.entries.clear();cache.bytes=0;}
-                ComPtr<ID3DBlob> blob;blob=*code;
-                const auto added=cache.entries.emplace(std::move(key),blob);
+                Entry entryValue;entryValue.code=*code;entryValue.result=hr;
+                if(diagnostics&&*diagnostics)entryValue.diagnostics=*diagnostics;
+                const auto added=cache.entries.emplace(std::move(key),std::move(entryValue));
                 if(added.second)cache.bytes+=cost;
             }
         } catch(...) {} // Cache is optional; the original compiled result remains valid.

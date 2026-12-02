@@ -1,4 +1,5 @@
 #include "m3d_engine.h"
+#include <optional>
 #include "m3d_static_geometry_prepare.h"
 #include "m3d_surface_continuity.h"
 #include "m3d_gi_bake.h"
@@ -373,6 +374,7 @@ class DirectX11Preview {
         return available;
     }
 public:
+    bool startupFailed() const noexcept { return deviceInitializationFailed_; }
     bool renderBuiltEscargot(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,EscargotBuildTiming& timing,std::wstring& error){
         if(!renderLumaTrace(scene,bvh,shadows,cam,w,h,pixels,stats,error))return false;
         return (escargotInput&&escargotInput->build&&(escargotInput->build->rasterDirect||escargotInput->build->rasterProjected))||escBuild_.finish(context_.Get(),timing,error);
@@ -1592,7 +1594,16 @@ private:
         return true;
     }
     bool ensureDevice(std::wstring& error) {
-        if(device_)return true;
+        if(deviceReady_)return true;
+        // A D3D device pointer alone does not mean shaders, layouts and states
+        // were created successfully. Never draw using a half-built renderer.
+        if(deviceInitializationFailed_){error=L"DirectX 11 : initialisation incomplète.";return false;}
+        deviceInitializationFailed_=true;
+        if(!initializeDevice(error))return false;
+        deviceReady_=true;deviceInitializationFailed_=false;
+        return true;
+    }
+    bool initializeDevice(std::wstring& error) {
         D3D_FEATURE_LEVEL feature{};
         // Hardware rendering remains the default. CI can explicitly use the
         // Microsoft WARP software renderer to test this raster backend.
@@ -1839,6 +1850,8 @@ private:
         const bool useStaticGeometry=staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
         const char* splitOpt=std::getenv("M3D_V17_ZMEMORY_VERTEX_SPLIT");
         const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(!splitOpt||std::strcmp(splitOpt,"0")!=0);
+        const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
+        const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
            (vertices_||boxInstances_||ellipseInstances_) &&
            boxInstancingEnabled_==useBoxInstancing &&
@@ -1846,16 +1859,19 @@ private:
            foliageInstancingEnabled_==useFoliageInstancing &&
            staticGeometryPreparationEnabled_==useStaticGeometry &&
            splitRequested_==wantSplit &&
+           zMemoryTexturesCompact_==compactTextures &&
            lumaTraceGeometryEnabled_==lumaTrace &&
            sceneIdentity_==scene.gpuCacheIdentity &&
            sceneRevision_==scene.gpuCacheRevision)return true;
+        if(!pending_.empty()){
+            error=L"Vider les lectures différées avant de reconstruire les ressources de scène.";
+            return false;
+        }
         // Cache identity and revision are authoritative only after a fully
         // successful build. Keep immutable colour arrays on same-scene backend
         // switches, even when LT uses a different compact normal/rough layout.
         const bool sameScene=sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
             sceneIdentity_!=0&&sceneIdentity_==scene.gpuCacheIdentity&&sceneRevision_==scene.gpuCacheRevision;
-        const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
-        const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
         const char* disableReuse=std::getenv("M3D_V17_DISABLE_TEXTURE_REUSE");
         const bool reuseColor=sameScene&&albedo_&&normal_&&roughness_&&!(disableReuse&&std::strcmp(disableReuse,"1")==0);
         const bool reuseAllTextures=reuseColor&&compactTextures==zMemoryTexturesCompact_;
@@ -1864,6 +1880,16 @@ private:
         // Invalidate before any destructive operation: failed rebuild cannot
         // advertise the previous geometry or a partially uploaded texture set.
         sceneKey_=nullptr;sceneIdentity_=sceneRevision_=0;objectCount_=0;
+        // Drop context-owned references before allocating replacement geometry,
+        // atlases and textures. No Flush or GPU wait: queued work retains its
+        // own resources until the driver can release them safely.
+        ID3D11ShaderResourceView* clearSceneSrvs[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
+        context_->PSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
+        context_->VSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
+        context_->CSSetShaderResources(0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,clearSceneSrvs);
+        ID3D11Buffer* clearVertexBuffers[2]{};UINT zeroVertex[2]{};
+        context_->IASetVertexBuffers(0,2,clearVertexBuffers,zeroVertex,zeroVertex);
+        context_->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
         vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();
         if(!reuseColor)albedo_.Reset();
         splitGeometry_=false;splitRequested_=wantSplit;geometryVertexBytes_=geometryIndexBytes_=0;
@@ -2643,6 +2669,7 @@ private:
         return true;
     }
     ComPtr<ID3D11Device> device_;ComPtr<ID3D11DeviceContext> context_;
+    bool deviceReady_=false,deviceInitializationFailed_=false;
     ComPtr<IDXGISwapChain1> swapchain_;
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
@@ -2759,8 +2786,11 @@ private:
 };
 }
 static DirectX11Preview& rasterThreadContext(){
-    thread_local DirectX11Preview renderer;
-    return renderer;
+    // Reconstruct only after an unsuccessful device initialization. This
+    // releases all partially created COM resources as one transaction.
+    thread_local std::optional<DirectX11Preview> renderer;
+    if(!renderer||renderer->startupFailed())renderer.emplace();
+    return *renderer;
 }
 bool renderDirectX11Preview(const Scene& scene,const ShadowMap& shadows,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error) {
     return rasterThreadContext().render(scene,shadows,cam,w,h,pixels,stats,error);

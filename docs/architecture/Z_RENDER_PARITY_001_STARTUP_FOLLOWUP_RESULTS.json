@@ -1,0 +1,39 @@
+{
+  "seed": 537053,
+  "cases": 1000,
+  "checks": 24812,
+  "groups": {
+    "transactional_device": {
+      "cases": 200,
+      "checks": 9180
+    },
+    "texture_policy_and_pending": {
+      "cases": 200,
+      "checks": 600
+    },
+    "shader_diagnostics": {
+      "cases": 200,
+      "checks": 8832
+    },
+    "cache_budget": {
+      "cases": 200,
+      "checks": 6000
+    },
+    "scene_binding_and_invalidations": {
+      "cases": 200,
+      "checks": 200
+    }
+  },
+  "scope": "Independent state/byte-budget model, not native execution or performance measurement.",
+  "sourceChecks": {
+    "deviceGuard": true,
+    "failureReset": true,
+    "compactKey": true,
+    "pendingGuard": true,
+    "unbindBeforeReset": true,
+    "diagnosticKey": true,
+    "diagnosticBudget": true,
+    "diagnosticResult": true,
+    "noClockWithoutProfiling": true
+  }
+}
