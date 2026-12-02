@@ -9,7 +9,7 @@ Status: experimental, not wired into the production render path.
 - No exceptions, Qt objects or STL containers may cross the ABI.
 - Calls and destruction must be serialized on the owning render thread.
 - Scene payload format must be versioned before production migration.
-- Direct GPU presentation, cancellation, telemetry and shared resource ownership require additional ABI design.
+- Direct GPU presentation, cancellation and full telemetry require additional ABI design; shared scene ownership is implemented in ABI 2.
 - Keep existing renderer active until equivalent output is verified.
 
 ## Migration gates
@@ -23,7 +23,7 @@ Status: experimental, not wired into the production render path.
 Do not claim performance gains until measured on representative hardware.
 
 ## Implemented stage: external preview libraries
-Opt-in with `-DCSE_WARP_EXTERNAL_BACKENDS=ON`. Targets CPU, Vulkan and, on Windows, D3D11 Compute, D3D11 Raster and LumaTrace. Each library exposes the named C ABI and compiles only its corresponding V17 frontend render wrapper; all still link the shared historical core. Production UI remains unchanged. CPU GI uses the GI flag and explicit bounce count; CPU progressive updates, Escargot, native swapchain, cancellation and full telemetry are not represented in V1. Scene payload is a versioned absolute UTF-8 scene.json path; module owns a runtime and caches shadows, and a single module is used at a time on the same render thread. Avoid simultaneously preparing duplicate scene copies on low-RAM machines. Vulkan and hardware availability must still be verified. No portable binary or speed claim before native CI.
+Opt-in with `-DCSE_WARP_EXTERNAL_BACKENDS=ON`. Targets CPU, Vulkan and, on Windows, D3D11 Compute, D3D11 Raster and LumaTrace. Each library exposes the named C ABI and compiles only its corresponding V17 frontend render wrapper; all still link the shared historical core. Production UI remains unchanged. CPU GI uses the GI flag and explicit bounce count; CPU progressive updates, Escargot, native swapchain, cancellation and full telemetry are not represented in ABI 2. Scene payload is a versioned absolute UTF-8 scene.json path; modules can own or share a runtime and its shadow cache, with rendering serialized on the same thread. Avoid simultaneously preparing duplicate scene copies on low-RAM machines. Vulkan and hardware availability must still be verified. No portable binary or speed claim before native CI.
 
 Tests: pure ABI policy (1,000 repeated edge-case rounds), fixture loader (100 lifecycle cycles), real scene preview probe with optional CTest using the exact scene.json. No automatic CI or master merge. Test command: `ctest -R '^v17_backend_' --output-on-failure` after building opt-in targets. For headless Linux set QT_QPA_PLATFORM=offscreen. Real GPU probes need the shader assets and a supported driver.
 
@@ -50,3 +50,6 @@ The opt-in modules now support sharing an explicitly prepared runtime, database,
 
 ## Material preparation and shared module resource lifetime
 LumaTrace's CPU primitive-table builder computes material transparency and representative linear albedo once per material instead of once per opaque triangle. Triangle mapping, traversal order and float formulas are unchanged. Shared-scene preview modules now activate a backend family in the common core; detaching an inactive module cannot release the active context. Last release of the active scene releases its GPU family. Production shadow lookup reports reuse and build timing from one mutex transaction instead of two. CPU GI now includes shadow construction in its wall-stage timing. Independent deterministic JavaScript model: 2719184 assertions, 718184 old vs 128922 new material evaluations across synthetic cases; not a measured runtime speedup. Native tests remain pending.
+
+## Final isolated verification — 2026-12-02
+The six source files copied from commit 82cc318b054dd5f5c3787124ffee847523a7e11c (ABI header, catalog, policy, policy test, lifecycle header, lifecycle test) were byte-identical to their Git blobs (all six SHA-1 matches). Both actual C++17 isolated tests ran with GCC -Wall -Wextra -Werror -pedantic and ASan/UBSan: 64,000 lifecycle cases (64 unique transitions repeated 1,000 times) and 20,000 ABI policy checks passed. C11 ABI 2 header test compiled and ran successfully. The production GPU dispatcher has been decomposed into dispatch, result collection, presentation description and failure reporting helpers, preserving named renderer selection and no automatic CPU fallback. These are isolated policy checks, not a native engine/Qt/GPU compile. The external modules are experimental; native presentation, full telemetry, cancellation through the public ABI, exact real-scene parity, memory and cold/warm startup benchmarks, and physical removal of historical paths still require validation/migration. Do not merge or claim measured speedups before those gates.

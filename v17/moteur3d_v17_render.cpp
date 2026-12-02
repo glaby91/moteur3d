@@ -155,62 +155,50 @@ void configureRenderWork(const Request& request,RenderWork& work){
     work.lumaTrace=isLumaTrace(request.backend);
 }
 
-bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
-                      Result& result,RenderWork& work){
-    if(!work.wantGpu)return true;
-
-    BackendResult backend;
-    if(work.raster){
-        const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,true);
-        if(!shadow){
-            result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
-            return false;
-        }
-        if(!currentRequest(request))return false;
-        switch(static_cast<Backend>(request.backend)){
-        case Backend::LumaTrace:
-            backend=renderLumaTrace(request,camera,*shadow);
-            result.escargotTelemetry=backend.escargotTelemetry;break;
-        case Backend::Vulkan: backend=renderVulkanRaster(request,camera,*shadow);break;
-        case Backend::D3D11Raster: backend=renderD3D11Raster(request,camera,*shadow);break;
-        default: result.error=QStringLiteral("Backend raster non reconnu.");return false;
-        }
-
-        work.ok=backend.ok;
-        work.stats=backend.stats;
-        work.pixels=std::move(backend.pixels);
-        result.nativeFailure=std::move(backend.nativeFailure);
-        result.nativeFallback=backend.nativeFallback;
-        result.directPresented=work.ok&&request.directPresent&&!result.nativeFallback;
-        if(work.ok){
-            result.renderer=work.lumaTrace
-                ?(result.directPresented
-                    ?QStringLiteral("V17 LumaTrace BVH4 — Direct GPU (swapchain)")
-                    :QStringLiteral("V17 LumaTrace BVH4 — affichage Qt (QImage)"))
-                :work.vulkan
-                ?(result.directPresented
-                    ?QStringLiteral("V17 Vulkan Raster — Direct GPU (swapchain)")
-                    :QStringLiteral("V17 Vulkan Raster — affichage Qt (QImage)"))
-                :(result.directPresented
-                    ?QStringLiteral("V17 D3D11 Raster — Direct GPU (swapchain)")
-                    :QStringLiteral("V17 D3D11 Raster — affichage Qt (QImage)"));
-            if(!backend.renderer.isEmpty())result.renderer=std::move(backend.renderer);
-            if(!work.vulkan&&!work.lumaTrace&&m3d::rasterHybridLightingEnabled())
-                result.renderer+=m3d::rasterGiCacheLoaded()
-                    ?QStringLiteral(" — GI transport pré-calculée")
-                    :QStringLiteral(" — sondes approximatives (sans table GI)");
-        }
-    }else{
-        if(!currentRequest(request))return false;
-        backend=renderD3D11Compute(request,camera);
-        work.ok=backend.ok;
-        work.stats=backend.stats;
-        work.pixels=std::move(backend.pixels);
-        result.renderer=std::move(backend.renderer);
+bool dispatchRaster(const Request& request,const m3d::Camera& camera,
+                    const m3d::ShadowMap& shadow,BackendResult& backend){
+    switch(static_cast<Backend>(request.backend)){
+    case Backend::LumaTrace: backend=renderLumaTrace(request,camera,shadow);return true;
+    case Backend::Vulkan: backend=renderVulkanRaster(request,camera,shadow);return true;
+    case Backend::D3D11Raster: backend=renderD3D11Raster(request,camera,shadow);return true;
+    default:return false;
     }
+}
 
-    if(work.ok)return true;
+QString rasterDescription(const RenderWork& work,bool direct){
+    if(work.lumaTrace)return direct
+        ?QStringLiteral("V17 LumaTrace BVH4 — Direct GPU (swapchain)")
+        :QStringLiteral("V17 LumaTrace BVH4 — affichage Qt (QImage)");
+    if(work.vulkan)return direct
+        ?QStringLiteral("V17 Vulkan Raster — Direct GPU (swapchain)")
+        :QStringLiteral("V17 Vulkan Raster — affichage Qt (QImage)");
+    return direct
+        ?QStringLiteral("V17 D3D11 Raster — Direct GPU (swapchain)")
+        :QStringLiteral("V17 D3D11 Raster — affichage Qt (QImage)");
+}
 
+void collectGpuResult(BackendResult& backend,RenderWork& work){
+    work.ok=backend.ok;
+    work.stats=backend.stats;
+    work.pixels=std::move(backend.pixels);
+}
+
+void collectRasterPresentation(const Request& request,BackendResult& backend,
+                               Result& result,const RenderWork& work){
+    if(work.lumaTrace)result.escargotTelemetry=backend.escargotTelemetry;
+    result.nativeFailure=std::move(backend.nativeFailure);
+    result.nativeFallback=backend.nativeFallback;
+    result.directPresented=work.ok&&request.directPresent&&!result.nativeFallback;
+    if(!work.ok)return;
+    result.renderer=backend.renderer.isEmpty()
+        ?rasterDescription(work,result.directPresented):std::move(backend.renderer);
+    if(!work.vulkan&&!work.lumaTrace&&m3d::rasterHybridLightingEnabled())
+        result.renderer+=m3d::rasterGiCacheLoaded()
+            ?QStringLiteral(" — GI transport pré-calculée")
+            :QStringLiteral(" — sondes approximatives (sans table GI)");
+}
+
+void reportGpuFailure(const BackendResult& backend,Result& result,const RenderWork& work){
     result.error=QStringLiteral(
         "Échec du rendu GPU %1 : %2. Aucun basculement automatique vers le CPU.")
         .arg(work.lumaTrace?QStringLiteral("LumaTrace BVH4"):
@@ -219,7 +207,33 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
     result.renderer=work.lumaTrace?QStringLiteral("V17 LumaTrace BVH4 — erreur"):
         (work.vulkan?QStringLiteral("V17 Vulkan — erreur")
                    :QStringLiteral("V17 GPU D3D11 — erreur"));
-    return false;
+}
+
+bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
+                      Result& result,RenderWork& work){
+    if(!work.wantGpu)return true;
+    if(!currentRequest(request))return false;
+    BackendResult backend;
+    if(work.raster){
+        const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,true);
+        if(!shadow){
+            result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
+            return false;
+        }
+        if(!currentRequest(request))return false;
+        if(!dispatchRaster(request,camera,*shadow,backend)){
+            result.error=QStringLiteral("Backend raster non reconnu.");
+            return false;
+        }
+        collectGpuResult(backend,work);
+        collectRasterPresentation(request,backend,result,work);
+    }else{
+        backend=renderD3D11Compute(request,camera);
+        collectGpuResult(backend,work);
+        result.renderer=std::move(backend.renderer);
+    }
+    if(!work.ok)reportGpuFailure(backend,result,work);
+    return work.ok;
 }
 
 bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
