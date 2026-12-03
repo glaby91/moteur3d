@@ -38,6 +38,14 @@ Vertex loadVertex(uint sourceIndex){
  Vertex v;v.p=asfloat(V.Load3(pa));v.normalPacked=V.Load(aa);v.uv=asfloat(V.Load2(aa+4u));
  uint material=V.Load(aa+12u);v.material=count!=0u?(material&255u):material;v.primitiveId=V.Load(aa+16u);return v;
 }
+// LT2 Vulkan center and selected-point kernels use only position and normal.
+// Flag bit 1 selects the compact 16-byte stream without changing DX11 layout.
+Vertex loadVulkanLt2Vertex(uint sourceIndex){
+ if((GeometryLayout.x&2u)==0u)return loadVertex(sourceIndex);
+ uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;
+ uint pa=id*16u;Vertex v;v.p=asfloat(V.Load3(pa));v.normalPacked=V.Load(pa+12u);
+ v.uv=0;v.material=0;v.primitiveId=id;return v;
+}
 StructuredBuffer<uint> Order : register(t1);
 StructuredBuffer<Node> Bvh : register(t2);
 StructuredBuffer<float4> DirectRadiance : register(t3);
@@ -207,7 +215,7 @@ float3 surfaceAtHit(uint id,float3 p){
  [branch]if(SurfaceControls.x>0){uint m=surfaceChartId(id);if(m>0&&m<=SurfaceControls.x){Radiance[id]=float4(0,0,0,1);return;}}
  if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=float4(0,0,0,1);return;}}
- Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
+ Vertex a=loadVulkanLt2Vertex(id*3u),b=loadVulkanLt2Vertex(id*3u+1u),c=loadVulkanLt2Vertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));float3 sum=0;
  sum=localLightsAt(id,p,n);Radiance[id]=float4(sum,1);}
@@ -230,7 +238,7 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
  if(id>=Counts.x||corner>=3u||item.y>=radCount)return;
  if(GeometryLayout.y!=0u){uint group=id>>8,word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){ExtendedRadiance[item.y]=float4(0,0,0,1);return;}}
- Vertex a=loadVertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
+ Vertex a=loadVulkanLt2Vertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
  sum=localLightsAt(id,a.p,n);
  ExtendedRadiance[item.y]=float4(all(isfinite(sum))?sum:float3(0,0,0),1);
 }

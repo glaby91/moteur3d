@@ -1,8 +1,9 @@
 #pragma once
 
 // CPU-side packing shared by the Vulkan LT2 adapter and its contract checks.
-// It mirrors the exact 36-byte vertex stream consumed by the canonical HLSL
-// kernel; LT2 planner/BVH algorithms remain owned by the shared CPU modules.
+// The Vulkan-only LT2 kernels need positions and normals, so this compact
+// 16-byte stream avoids the 36-byte legacy DX11 vertex ABI while preserving
+// the same geometry and normal interpolation.
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_cpu.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader_abi.h"
@@ -20,15 +21,9 @@ namespace m3d::vulkan_lt2 {
 struct HlslVertex {
     float position[3];
     uint32_t normalPacked;
-    float uv[2];
-    uint32_t material;
-    uint32_t primitiveId;
-    uint32_t padding;
 };
-static_assert(sizeof(HlslVertex)==36,"LT2 ByteAddressBuffer vertex stride must remain 36 bytes");
-static_assert(offsetof(HlslVertex,normalPacked)==12&&offsetof(HlslVertex,uv)==16&&
-              offsetof(HlslVertex,material)==24&&offsetof(HlslVertex,primitiveId)==28,
-              "LT2 HLSL vertex field offsets changed");
+static_assert(sizeof(HlslVertex)==16&&offsetof(HlslVertex,normalPacked)==12,
+              "LT2 Vulkan compact position/normal ABI changed");
 
 struct Geometry {
     std::vector<HlslVertex> vertices;
@@ -97,12 +92,11 @@ inline bool buildGeometry(const Scene& scene,const LumaTraceBvh4& bvh,const Luma
             out={};error=L"LT2 Vulkan: non-triangle, duplicate compact ID or invalid vertex.";return false;
         }
         written[id]=1u;
-        const V p[3]={o.a,o.b,o.c},n[3]={o.n0,o.n1,o.n2},uv[3]={o.uv0,o.uv1,o.uv2};
+        const V p[3]={o.a,o.b,o.c},n[3]={o.n0,o.n1,o.n2};
         for(uint32_t corner=0;corner<3u;++corner) {
             HlslVertex& v=out.vertices[size_t(id)*3u+corner];
             v.position[0]=p[corner].x;v.position[1]=p[corner].y;v.position[2]=p[corner].z;
-            v.normalPacked=packNormal(n[corner]);v.uv[0]=uv[corner].x;v.uv[1]=uv[corner].y;
-            v.material=o.mat;v.primitiveId=id;v.padding=0u;
+            v.normalPacked=packNormal(n[corner]);
         }
     }
     for(uint8_t present:written)if(!present) {
@@ -112,7 +106,7 @@ inline bool buildGeometry(const Scene& scene,const LumaTraceBvh4& bvh,const Luma
     p.counts[0]=cpu.triangleCount;
     p.counts[1]=uint32_t(cpu.primitiveOrder.size());
     p.counts[2]=uint32_t(bvh.nodes.size());
-    p.geometryLayout[0]=0u; // V is a contiguous 36-byte vertex stream; no index/shared-ray alias.
+    p.geometryLayout[0]=2u; // Vulkan LT2 compact position/normal stream, 16 bytes per vertex.
     if(!updateLightingParams(scene,p)) {
         out={};error=L"LT2 Vulkan: non-finite local-light ABI data.";return false;
     }

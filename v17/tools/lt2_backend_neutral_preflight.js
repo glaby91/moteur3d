@@ -68,10 +68,12 @@ check(d3dInl.includes('view.groupCountX') && d3dInl.includes('view.workData'),
   'DX11 dispatch must consume shared work pointer and group count');
 check(d3dInl.includes('validLocalLights(extendedParams_)'),
   'DX11 light validation must use the neutral contract');
-check(vkLt2Data.includes('struct HlslVertex') && vkLt2Data.includes('sizeof(HlslVertex)==36'),
-  'Vulkan LT2 geometry must preserve the canonical 36-byte HLSL vertex stride');
-for (const offset of ['normalPacked)==12', 'uv)==16', 'material)==24', 'primitiveId)==28'])
-  check(vkLt2Data.includes(offset), 'Vulkan LT2 vertex ABI offset changed: ' + offset);
+check(vkLt2Data.includes('struct HlslVertex') && vkLt2Data.includes('sizeof(HlslVertex)==16'),
+  'Vulkan LT2 must use a compact 16-byte vertex stream');
+check(vkLt2Data.includes('geometryLayout[0]=2u'),
+  'Vulkan LT2 compact position/normal layout flag changed');
+check(vkLt2Data.includes('normalPacked)==12') && hlsl.includes('loadVulkanLt2Vertex'),
+  'Vulkan LT2 compact vertex offsets and shader loader must agree');
 check(vkLt2Data.includes('cpu.objectToTriangle.size()!=scene.obj.size()') &&
       vkLt2Data.includes('bvh.primitiveCount') && vkLt2Data.includes('cpu.primitiveOrder.size()'),
   'Vulkan LT2 geometry packer must validate scene, compact map and BVH bounds');
@@ -91,6 +93,11 @@ check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTriangles'),
 check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTrianglesVulkan') &&
       canonicalHlsl.includes('Radiance[id]=float4(localLightsAt(id,p,n),1);'),
   'Vulkan LT2 center radiance is computed from its shared light/BVH kernel');
+check(canonicalHlsl.includes('Vertex loadVulkanLt2Vertex') &&
+      canonicalHlsl.includes('loadVulkanLt2Vertex(id*3u)') &&
+      canonicalHlsl.includes('loadVulkanLt2Vertex(id*3u+corner)') &&
+      vkRaster.includes('flags&2u)!=0u?4u:9u'),
+  'Vulkan LT2 kernels and raster must agree on the compact position/normal stride');
 check(hlslExtractor.includes('R\\"HLSL(') && hlslExtractor.includes(')HLSL\\"'),
   'CMake extractor uses the exact canonical raw-string delimiters');
 check(cmake.includes('lumatrace_lt2_${lt2_kernel_name}.comp.spv') &&

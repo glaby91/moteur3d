@@ -46,8 +46,8 @@ bool lt2Position(uint id,out vec3 p){
  uint index=id;p=vec3(0.0);uint flags=f.lt2IndexBounds.z;
  if((flags&1u)!=0u){if(id>=f.lt2IndexBounds.x)return false;index=lt2Indices[id];}
  if(index>=f.lt2Bounds.w||index>=12000000u)return false;
- uint address=index*((flags&2u)!=0u?3u:9u);
- p=uintBitsToFloat(uvec3(lt2GeometryWords[address],lt2GeometryWords[address+1u],lt2GeometryWords[address+2u]));
+ uint address=index*((flags&2u)!=0u?4u:9u);
+ p=uintBitsToFloat(vec3(lt2GeometryWords[address],lt2GeometryWords[address+1u],lt2GeometryWords[address+2u]));
  return !any(isnan(p))&&!any(isinf(p));
 }
 bool lt2Barycentric(uint id,vec3 world,out vec3 bary){
