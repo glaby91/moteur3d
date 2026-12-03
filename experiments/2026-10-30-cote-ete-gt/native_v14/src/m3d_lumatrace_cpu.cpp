@@ -1,4 +1,5 @@
 #include "m3d_lumatrace_cpu.h"
+#include "m3d_surface_cpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,26 +7,19 @@
 
 namespace m3d {
 namespace {
-float srgbToLinear(float x) {
-    x=clampf(x,0.f,1.f);
-    return x<=.04045f?x/12.92f:std::pow((x+.055f)/1.055f,2.4f);
-}
-V representativeAlbedo(const Scene& scene,std::size_t materialIndex) {
-    if(materialIndex>=scene.mat.size())return {.45f,.45f,.45f};
-    const Material& material=scene.mat[materialIndex];
-    V color{.55f,.55f,.55f};
-    if(!material.colorMip.empty()&&!material.colorMip.back().p.empty()) {
-        const std::uint32_t rgb=material.colorMip.back().p.front();
-        color={srgbToLinear(float((rgb>>16)&255u)/255.f),
-               srgbToLinear(float((rgb>>8)&255u)/255.f),
-               srgbToLinear(float(rgb&255u)/255.f)};
-    } else if(!material.mip.empty()&&!material.mip.back().p.empty()) {
-        const std::uint16_t rgb=material.mip.back().p.front();
-        color={srgbToLinear(float((rgb>>11)&31u)/31.f),
-               srgbToLinear(float((rgb>>5)&63u)/63.f),
-               srgbToLinear(float(rgb&31u)/31.f)};
+using surface_cpu::representativeAlbedo;
+struct MaterialInput {
+    bool transparent=false;
+    std::array<float,4> albedo{};
+};
+MaterialInput prepareMaterialInput(const Scene& scene,std::size_t materialIndex){
+    const V albedo=representativeAlbedo(scene,materialIndex);
+    MaterialInput result{false,{albedo.x,albedo.y,albedo.z,1.f}};
+    if(materialIndex<scene.mat.size()){
+        const auto& m=scene.mat[materialIndex];
+        result.transparent=surface_cpu::rayTransparent(m);
     }
-    return color*(1.f-clampf(material.metallic,0.f,1.f))*.82f;
+    return result;
 }
 }
 
@@ -41,6 +35,13 @@ bool prepareLumaTraceCpuScene(const Scene& scene,const LumaTraceBvh4& bvh,
         return false;
     }
 
+    // Material properties and linear colour are invariant during this build.
+    // Avoid three sRGB pow() calls and water-name comparison per triangle.
+    std::vector<MaterialInput> materials;
+    materials.reserve(scene.mat.size());
+    for(std::size_t i=0;i<scene.mat.size();++i)
+        materials.push_back(prepareMaterialInput(scene,i));
+    const auto fallback=prepareMaterialInput(scene,scene.mat.size());
     constexpr std::uint32_t noTriangle=0xffffffffu;
     out.objectToTriangle.assign(scene.obj.size(),noTriangle);
     out.triangleAlbedo.reserve(scene.obj.size());
@@ -51,18 +52,15 @@ bool prepareLumaTraceCpuScene(const Scene& scene,const LumaTraceBvh4& bvh,
             error=L"LumaTrace CPU : les primitives analytiques ne sont pas encore prises en charge.";
             return false;
         }
-        const bool transparent=object.mat<scene.mat.size()&&
-            (scene.mat[object.mat].transmissionPercent>0 || scene.mat[object.mat].waterSurface ||
-             (!scene.mat[object.mat].surfaceAuthored && scene.mat[object.mat].name=="cse_pool_water"));
-        if(!transparent) {
+        const auto& material=object.mat<materials.size()?materials[object.mat]:fallback;
+        if(!material.transparent) {
             if(out.triangleCount==noTriangle) {
                 out={};
                 error=L"LumaTrace CPU : dépassement du nombre de triangles.";
                 return false;
             }
             out.objectToTriangle[i]=out.triangleCount++;
-            const V albedo=representativeAlbedo(scene,std::size_t(object.mat));
-            out.triangleAlbedo.push_back({albedo.x,albedo.y,albedo.z,1.f});
+            out.triangleAlbedo.push_back(material.albedo);
         }
     }
 

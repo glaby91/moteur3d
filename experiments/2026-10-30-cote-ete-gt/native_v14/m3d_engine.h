@@ -195,6 +195,9 @@ void closest(const Scene& s,const Ray& r,Hit& best,Stats* st,bool ground=true,in
 int groundMaterial(const Scene& s,V p);
 ShadowMap buildShadow(const Scene& s,Stats& st);
 ShadowMap buildShadow(const Scene& s,Stats& st,V projectionDirection);
+// Stamp only after construction, immediately before publishing a read-only map.
+// Never retain a stamp across depth/atlas mutations. Zero denotes mutable data.
+void stampImmutableShadow(ShadowMap& shadow) noexcept;
 V shade(const Scene& s,const ShadowMap& sm,const Camera& cam,const Ray& r,const Hit& h,Stats& st,bool fog,bool reflections=true);
 V traceColor(const Scene& s,const ShadowMap& sm,const Camera& cam,const Ray& r,Stats& st,bool fog);
 Camera camera(float angleDeg,float elevationDeg,float distance,int w,int h,V look=V{0,1,-8});
@@ -249,12 +252,21 @@ bool traceEscargotGpuPaths(const Scene&,const LumaTraceBvh4&,const std::vector<E
 bool traceEscargotGpuBatch(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotRayQuery>&,std::vector<EscargotRayHit>&,double&,double&,std::wstring&);
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring&);
 void releaseDirectX11NativeForCurrentThread();
+// Called on the owning render worker after synchronous rendering has stopped.
+void releaseDirectX11ResourcesForCurrentThread();
+// Compute cache is internally serialized; retain device and compiled shaders.
+void releaseCompute11SceneResources();
 // Experimental Vulkan 1.0 Raster GPU backend; offscreen ARGB32 preview, shared Scene/Camera API.
 bool renderVulkanPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
 // Explicit cleanup is useful for standalone diagnostics: Vulkan objects must
 // be destroyed while their owning thread, Win32 window and runtime are alive.
 void releaseVulkanPreviewForCurrentThread();
 void releaseVulkanDirectForCurrentThread();
+#ifdef __ANDROID__
+// Called from the Java UI thread before Qt dispatches application-state events.
+void setAndroidVulkanForeground(bool active) noexcept;
+bool androidVulkanForeground() noexcept;
+#endif
 // Native Vulkan WSI: no CPU pixel readback and no QImage. When the host is
 // Qt, pass its QVulkanInstance and QWindow surface so the renderer presents
 // through the exact surface Qt associated with the embedded Vulkan window.

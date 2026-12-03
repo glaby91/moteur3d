@@ -30,6 +30,21 @@ namespace e=m3d::escargot;
 // Cache immutable catalogue/BVH references only; never reuse an optical image.
 // The request owns both inputs for the entire frame. Weak keys prevent holding
 // an obsolete large scene in the render worker after a scene switch.
+struct EscargotConfig {
+    bool gpuResident=true, adaptive=true, objectGpu=false, legacy=false;
+    static EscargotConfig read() {
+        const auto equals=[](const char* name,const char* value){
+            const char* raw=std::getenv(name);
+            return raw&&std::strcmp(raw,value)==0;
+        };
+        EscargotConfig c;
+        c.gpuResident=!equals("CSE_WARP_ESCARGOT_RESIDENT_007","0");
+        c.adaptive=c.gpuResident&&!equals("CSE_WARP_ESCARGOT_ADAPTIVE_008","0");
+        c.objectGpu=equals("CSE_WARP_ESCARGOT_OBJECT_GPU","1");
+        c.legacy=equals("CSE_WARP_ESCARGOT_LEGACY_F16","1");
+        return c;
+    }
+};
 struct ExplorationSession {
     std::weak_ptr<m3d::v16::Runtime> runtime;
     std::weak_ptr<const m3d::v16::SceneDatabase> database;
@@ -53,10 +68,8 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     thread_local ExplorationSession session;
     e::Options opt;
     opt.rayBudget=4096;
-    const char* opt007=std::getenv("CSE_WARP_ESCARGOT_RESIDENT_007");
-    const bool gpuResident=!(opt007&&std::strcmp(opt007,"0")==0);
-    const char* opt008=std::getenv("CSE_WARP_ESCARGOT_ADAPTIVE_008");
-    const bool adaptive=gpuResident&&!(opt008&&std::strcmp(opt008,"0")==0);
+    const auto config=EscargotConfig::read();
+    const bool gpuResident=config.gpuResident, adaptive=config.adaptive;
     if(session.adaptive!=adaptive||session.gpuResident!=gpuResident||session.runtime.lock()!=request.scene||
        session.database.lock()!=request.sceneDatabase||session.revision!=scene.gpuCacheRevision){
         session.prepared.reset();session.projected.reset();
@@ -65,10 +78,8 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         session.revision=scene.gpuCacheRevision;
         session.gpuResident=gpuResident;session.adaptive=adaptive;session.objectReceivers.clear();
     }
-    const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
     QString objectFailure;
-    const char* legacy=std::getenv("CSE_WARP_ESCARGOT_LEGACY_F16");
-    if(!(objectEnv&&std::strcmp(objectEnv,"1")==0)&&!(legacy&&std::strcmp(legacy,"1")==0)){
+    if(!config.objectGpu&&!config.legacy){
         if(!session.projected)session.projected=std::make_unique<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive);
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;
@@ -86,8 +97,8 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         if(!m.receivers)result.renderer+=QStringLiteral(" — catalogue %1 / patches %2 / visible %3").arg(m.catalogue).arg(m.patches).arg(m.visible);
         return result;
     }
-    if(objectEnv&&std::strcmp(objectEnv,"1")==0){
-        if(session.objectReceivers.empty()){session.objectReceivers.assign(size_t(rt.objects.size())+1,0);for(const auto& c:e::staticCandidates(rt,*request.sceneDatabase,e::Mode::Reflection))session.objectReceivers[c.object]=1;}
+    if(config.objectGpu){
+        if(session.objectReceivers.empty()){session.objectReceivers.assign(size_t(rt.objects.size())+1,0);for(const auto& c:e::staticCandidates(rt,*request.sceneDatabase,e::Mode::Reflection)){if(size_t(c.object)>=session.objectReceivers.size()){session.objectReceivers.clear();result.reason=L"Escargot: invalid receiver index.";return result;}session.objectReceivers[c.object]=1;}}
         m3d::EscargotPacketBuild plan;plan.rasterDirect=true;plan.rasterReceivers=session.objectReceivers;
         m3d::EscargotBuildTiming timing;
         if(request.directPresent)result.ok=m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);

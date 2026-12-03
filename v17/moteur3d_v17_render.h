@@ -1,6 +1,7 @@
 #pragma once
 
 #include "m3d_engine.h"
+#include "backends/backend_catalog.h"
 #include "src/m3d_scene_v16.h"
 #include "src/m3d_v16_bridge.h"
 
@@ -110,6 +111,7 @@ struct Request {
     QString nativeWindowDetails;
     QString requestStamp;
     std::function<void(QImage,unsigned,unsigned,int,int)> publishProgressiveFrame;
+    std::string backendKey; // authoritative when nonempty; numeric ID is legacy compatibility
 };
 
 struct BackendResult {
@@ -135,7 +137,7 @@ BackendResult renderD3D11Compute(const Request&,const m3d::Camera&);
 BackendResult renderCpu(const Request&,const m3d::Camera&,const m3d::ShadowMap&,bool shadowReused);
 
 std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
-    const Request&,double* buildMilliseconds=nullptr,bool profileRasterBuild=false);
+    const Request&,double* buildMilliseconds=nullptr,bool profileRasterBuild=false,bool* reused=nullptr);
 Result execute(const Request&);
 
 } // namespace cse::v17render

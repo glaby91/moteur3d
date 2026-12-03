@@ -1,0 +1,41 @@
+{
+  "seed": "0x20261202",
+  "cases": 1000,
+  "assertions": 585924,
+  "groups": {
+    "abi_camera_memory": {
+      "cases": 200,
+      "assertions": 1000
+    },
+    "backend_transitions_loader": {
+      "cases": 200,
+      "assertions": 12265
+    },
+    "shadow_cache_precision": {
+      "cases": 200,
+      "assertions": 1000
+    },
+    "lumatrace_material": {
+      "cases": 200,
+      "assertions": 567959
+    },
+    "android_epoch_cancellation": {
+      "cases": 200,
+      "assertions": 3700
+    }
+  },
+  "failuresBefore": {
+    "abi": 40,
+    "mutableShadow": 34
+  },
+  "metrics": {
+    "loaderLocksBefore": 4000,
+    "loaderLocksAfter": 963,
+    "mutableUploadBefore": 0,
+    "mutableUploadAfter": 67,
+    "oldMaterialEvaluations": 161953,
+    "newMaterialEvaluations": 24829,
+    "maxQuantErrorMeters": 0.00396728515625
+  },
+  "scope": "Independent numerical/state models, not native driver execution or FPS."
+}

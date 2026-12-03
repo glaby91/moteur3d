@@ -1,0 +1,5 @@
+#pragma once
+#ifndef CSE_NATIVE_CONFIGURATION
+#error Missing native configuration identity
+#endif
+#define CSE_NATIVE_BUILD_TOKEN "@CSE_NATIVE_BUILD_TOKEN@" ":" CSE_NATIVE_CONFIGURATION

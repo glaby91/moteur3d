@@ -13,7 +13,7 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
     const auto& scene=request.scene->renderScene;
     const unsigned workers=std::max(1u,std::min(8u,std::thread::hardware_concurrency()));
 
-    if(request.backend==2||request.backend==3){
+    if(isGi(request.backend)){
         std::vector<m3d::V> hdrAccum;
         unsigned completed=0;
         double totalMs=0.0;
@@ -34,16 +34,51 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
             }
             completed+=batch;
             totalMs+=pass.ms;
-            std::vector<uint32_t> display=result.pixels;
-            if(request.denoise&&completed>=4)
-                display=m3d::denoiseBilateral(display,request.width,request.height,workers);
-            if(request.edgeAA)
-                display=m3d::antialiasEdges4(display,request.width,request.height,4,false);
+            // Keep actual cumulative work for progressive and non-progressive GI.
+            result.stats.rays+=pass.rays;
+            result.stats.tests+=pass.tests;
+            result.stats.aabb+=pass.aabb;
+            result.stats.nodes+=pass.nodes;
+            result.stats.hits+=pass.hits;
+            result.stats.sky+=pass.sky;
+            result.stats.texels+=pass.texels;
+            result.stats.depthReads+=pass.depthReads;
+            result.stats.shadowRays+=pass.shadowRays;
+            result.stats.simdRayPackets+=pass.simdRayPackets;
+            result.stats.simdTrianglePackets+=pass.simdTrianglePackets;
+            result.stats.simdTextureSamples+=pass.simdTextureSamples;
+            result.stats.simdLightBatches+=pass.simdLightBatches;
+            result.stats.primarySamples+=pass.primarySamples;
+            result.stats.postMs+=pass.postMs;
+            result.stats.shadowMs+=pass.shadowMs;
+            result.stats.threads=pass.threads;result.stats.avx2=pass.avx2;
+            result.stats.ms=totalMs;
+            if(result.pixels.size()!=size_t(request.width)*size_t(request.height)){
+                result.reason=L"CPU GI: incomplete pixel buffer before postprocessing.";
+                return result;
+            }
+            const bool finalFrame=completed==request.sampleCount;
+            // Do not filter or allocate an image that no consumer will receive.
+            if(!finalFrame&&!request.publishProgressiveFrame)continue;
+            std::vector<uint32_t> filtered;
+            const std::vector<uint32_t>* display=&result.pixels;
+            if(request.denoise&&completed>=4){
+                filtered=m3d::denoiseBilateral(*display,request.width,request.height,workers);
+                display=&filtered;
+            }
+            if(request.edgeAA){
+                filtered=m3d::antialiasEdges4(*display,request.width,request.height,4,false);
+                display=&filtered;
+            }
             QImage image(request.width,request.height,QImage::Format_ARGB32);
+            if(image.isNull()||display->size()!=size_t(request.width)*size_t(request.height)){
+                result.reason=L"CPU GI: image allocation failed or incomplete pixel buffer.";
+                return result;
+            }
             for(int y=0;y<request.height;++y)
-                std::memcpy(image.scanLine(y),display.data()+size_t(y)*request.width,
+                std::memcpy(image.scanLine(y),display->data()+size_t(y)*request.width,
                             size_t(request.width)*4);
-            if(request.progressive&&completed<request.sampleCount){
+            if(!finalFrame){
                 if(request.publishProgressiveFrame)
                     request.publishProgressiveFrame(std::move(image),completed,
                         request.sampleCount,request.width,request.height);

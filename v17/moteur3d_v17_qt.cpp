@@ -131,7 +131,7 @@ using Result = cse::v17render::Result;
 struct SceneLoadOutcome {
     QString path;
     QString error;
-    v16::SceneDatabase database;
+    std::shared_ptr<const v16::SceneDatabase> database;
     std::shared_ptr<v16::Runtime> runtime;
     uint64_t generation=0;
 };
@@ -648,19 +648,19 @@ public:
             }
             const bool dx11Ready=backendBox_ && backendBox_->count()==7 &&
                 backendWindows_[4] && backendWindows_[4]->isWindow() &&
-                backendBox_->currentIndex()==4 && directDisplayBox_->isChecked() &&
+                backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster) && directDisplayBox_->isChecked() &&
                 backendBox_->itemText(5).contains(QStringLiteral("Vulkan")) &&
                 (backendBox_->model()->flags(backendBox_->model()->index(5,0)) &
                     Qt::ItemIsEnabled) &&
                 quick && quick->count()==7 &&
                 quick->itemText(5).contains(QStringLiteral("Vulkan")) &&
                 canvas_==backendWindows_[4] && canvas_->testAttribute(Qt::WA_NativeWindow);
-            backendBox_->setCurrentIndex(5);
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
             const bool vulkanVisiblePath=nativeDirectSelected() &&
                 directDisplayBox_->isEnabled() &&
                 canvas_==backendWindows_[5] && canvas_!=backendWindows_[4] &&
                 backendWindows_[5]->isVisible() && !backendWindows_[4]->isVisible();
-            backendBox_->setCurrentIndex(4);
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
             selectBackendOutputWindow();
             const bool ok=dx11Ready&&vulkanVisiblePath&&allWindows&&handles.size()==7;
             std::fprintf(stderr,"V17 BACKEND WINDOWS: %s, seven unique top-level HWNDs\n",
@@ -707,7 +707,7 @@ public:
     // render requests on the same scene and assert worker/cache affinity.
     // The first render starts normally after asynchronous scene loading.
     void smokeRepeatRaster(){
-        backendBox_->setCurrentIndex(4);
+        backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         auto count=std::make_shared<int>(0);
         auto firstThread=std::make_shared<quintptr>(0);
         connect(&watcher_,&QFutureWatcher<Result>::finished,this,
@@ -927,7 +927,8 @@ public:
         // BEFORE their dedicated top-level HWNDs are destroyed.
         // This also covers closing directly after the first native frame.
         auto cleanup=QtConcurrent::run(&renderPool_,[]{
-            releaseDirectX11NativeForCurrentThread();
+            releaseDirectX11ResourcesForCurrentThread();
+            releaseCompute11SceneResources();
             releaseVulkanDirectForCurrentThread();
             releaseVulkanPreviewForCurrentThread();
         });
@@ -1373,9 +1374,9 @@ private:
         if(!runtime_||runtime_->cameras.isEmpty())return;
         if(!supportsExplorationBackend(backendBox_->currentIndex())){
 #ifdef _WIN32
-            backendBox_->setCurrentIndex(4);
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
 #elif M3D_V17_VULKAN_ENABLED
-            backendBox_->setCurrentIndex(5);
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
 #else
             return;
 #endif
@@ -2050,8 +2051,8 @@ private:
         settings.setValue(QStringLiteral("Raster/Culling"),q.frustumCulling);
         settings.setValue(QStringLiteral("Raster/DynamicLOD"),q.dynamicLod);
         if(runtime_&&backendBox_&&
-           (backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||
-            backendBox_->currentIndex()==6))requestRender();
+           (backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||
+            backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)))requestRender();
     }
     void stopRadio(){
         audioTimer_.stop();
@@ -2610,7 +2611,7 @@ private:
             const QString revision=githubRevision();
             const QString compileDate=QString::fromLatin1(__DATE__ " " __TIME__);
             const auto quality=rasterQualitySettings();
-            const bool zEnabled=backendBox_->currentIndex()>=4
+            const bool zEnabled=cse::v17render::isRaster(backendBox_->currentIndex())
                 &&qEnvironmentVariable("M3D_V17_DISABLE_Z_PREPASS")!=QStringLiteral("1")
                 &&qEnvironmentVariable("M3D_V17_EXPERIMENT_Z_PREPASS")!=QStringLiteral("0");
             const bool lightEnabled=qEnvironmentVariable("M3D_V17_DISABLE_LIGHT_AABB_CULL")!=QStringLiteral("1")
@@ -2747,6 +2748,13 @@ private:
             QStringLiteral("V17 Vulkan Raster — expérimental (GPU matériel)"),
             QStringLiteral("LumaTrace BVH4 — éclairage GPU + réflexions")
         });
+        // The row indices are preserved for old settings and telemetry. New
+        // requests carry the canonical backend name, independent of UI labels.
+        for(const auto& descriptor:cse::v17render::backendCatalog){
+            const auto key=descriptor.key;
+            backendBox_->setItemData(int(descriptor.id),
+                QString::fromLatin1(key.data(),qsizetype(key.size())),Qt::UserRole);
+        }
 #ifndef _WIN32
         backendBox_->setItemData(1,0,Qt::UserRole-1);
         backendBox_->setItemData(4,0,Qt::UserRole-1);
@@ -2758,14 +2766,14 @@ private:
 #endif
 #ifdef _WIN32
         // V17.031: LumaTrace showcase by default; explicit legacy/smoke paths stay DX11.
-        backendBox_->setCurrentIndex(useDefaultShowcaseProfile()?6:4);
+        backendBox_->setCurrentIndex(int(useDefaultShowcaseProfile()?cse::v17render::Backend::LumaTrace:cse::v17render::Backend::D3D11Raster));
 #elif M3D_V17_VULKAN_ENABLED
-        backendBox_->setCurrentIndex(5);
+        backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
 #endif
         const QString sceneProfile=qEnvironmentVariable("CSE_WARP_SCENE_PROFILE");
-        if(sceneProfile==QStringLiteral("dx11"))backendBox_->setCurrentIndex(4);
-        else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(5);
-        else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(6);
+        if(sceneProfile==QStringLiteral("dx11"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
+        else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
+        else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
         auto* fastBackend=new QComboBox(camerasToolbar_);
@@ -2777,6 +2785,7 @@ private:
                 (i==5?QStringLiteral("Vulkan Raster"):
                 (i==6?QStringLiteral("LumaTrace BVH4"):
                 backendBox_->itemText(i))));
+            fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole),Qt::UserRole);
             fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole-1),
                                     Qt::UserRole-1);
             fastBackend->setItemData(i,backendBox_->itemText(i),Qt::ToolTipRole);
@@ -2808,7 +2817,7 @@ private:
         for(int n:{4,8,16,32,64})
             giSamples_->addItem(QStringLiteral("%1 échantillons / pixel").arg(n),n);
         giSamples_->setCurrentIndex(2); // Native Full HD quality baseline: 16 spp.
-        const bool initialGi=backendBox_->currentIndex()==2||backendBox_->currentIndex()==3;
+        const bool initialGi=backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGi)||backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGiExtended);
         giSamples_->setEnabled(initialGi);
         giBounces_=new QComboBox;
         giBounces_->addItem(QStringLiteral("Automatique (2/4)"),0);
@@ -2830,8 +2839,8 @@ private:
         sunHour_->setValue(14.75);
         sunHour_->setToolTip(QStringLiteral("Soleil et éclairage de 00 h à 24 h — aube, jour, crépuscule, nuit"));
         cloudAnimationBox_=new QCheckBox(QStringLiteral("Nuages animés sur le ciel"));
-        cloudAnimationBox_->setChecked(backendBox_->currentIndex()!=6);
-        lumaTraceCloudDefaultApplied_=backendBox_->currentIndex()==6;
+        cloudAnimationBox_->setChecked(backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace));
+        lumaTraceCloudDefaultApplied_=backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace);
         m3d::setRasterCloudsEnabled(cloudAnimationBox_->isChecked());
         cloudAnimationBox_->setToolTip(QStringLiteral(
             "Véritables cirrus calculés par le shader DirectX11. La scène reste nette."));
@@ -2887,7 +2896,7 @@ private:
         escargotBox_->setObjectName(QStringLiteral("v17EscargotF16"));
         escargotBox_->setToolTip(QStringLiteral("Réflexions géométriques 008B, sans rayon BVH ni caméra secondaire. F8 bascule vers Z Reflect sans changer la présentation."));
 #ifdef _WIN32
-        escargotBox_->setEnabled(backendBox_->currentIndex()==6);
+        escargotBox_->setEnabled(backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace));
         escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
 #else
         escargotBox_->setEnabled(false);
@@ -2896,13 +2905,13 @@ private:
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
         lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
 #ifdef _WIN32
-        lt2Box->setEnabled(backendBox_->currentIndex()==6);
+        lt2Box->setEnabled(backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace));
         lt2Box->setChecked(!qEnvironmentVariableIsSet("M3D_V17_LUMATRACE2") || qEnvironmentVariableIntValue("M3D_V17_LUMATRACE2")==1);
         connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),lt2Box,[lt2Box](int index){lt2Box->setEnabled(index==6);});
         m3d::setLumaTrace2Enabled(lt2Box->isChecked());
         connect(lt2Box,&QCheckBox::toggled,this,[this](bool checked){
             m3d::setLumaTrace2Enabled(checked);
-            if(!backendBox_||backendBox_->currentIndex()!=6)return;
+            if(!backendBox_||backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace))return;
             renderSerial_->fetch_add(1);requestRender();
         });
 #else
@@ -2911,7 +2920,7 @@ private:
         form->addRow(lt2Box);
         form->addRow(escargotBox_);
         connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
-            if(!backendBox_||backendBox_->currentIndex()!=6)return;
+            if(!backendBox_||backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace))return;
             // Keep the same HWND, swapchain and presentation option on F8.
             renderSerial_->fetch_add(1);
             updateRendererStamp();
@@ -2964,7 +2973,7 @@ private:
         rasterForm->addRow(QStringLiteral("Textures PBR"),rasterAnisoBox_);
         vulkanQualityNote_=new QLabel(QStringLiteral("Vulkan : MSAA et anisotropie issus des réglages communs, limités aux capacités du GPU. Le changement de ces deux réglages recrée le contexte Vulkan. LOD dynamique non aligné sur DX11."));
         vulkanQualityNote_->setWordWrap(true);rasterForm->addRow(vulkanQualityNote_);
-        vulkanQualityNote_->setVisible(backendBox_->currentIndex()==5);
+        vulkanQualityNote_->setVisible(backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan));
         connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),vulkanQualityNote_,[this](int index){vulkanQualityNote_->setVisible(index==5);});
         rasterLodBox_=new QComboBox;
         for(int v:{50,60,75,85,100,125,150,180,200})
@@ -3259,12 +3268,12 @@ private:
             requestRender();
         });
         connect(qualityBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){requestRender();});
-        connect(directSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==0)requestRender();});
-        connect(giSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
-        connect(giBounces_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
-        connect(progressiveGi_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
-        connect(denoiseGi_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==2||backendBox_->currentIndex()==3)requestRender();});
-        connect(denoiseDirect_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==0)requestRender();});
+        connect(directSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==int(cse::v17render::Backend::Cpu))requestRender();});
+        connect(giSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGi)||backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGiExtended))requestRender();});
+        connect(giBounces_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGi)||backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGiExtended))requestRender();});
+        connect(progressiveGi_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGi)||backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGiExtended))requestRender();});
+        connect(denoiseGi_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGi)||backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGiExtended))requestRender();});
+        connect(denoiseDirect_,&QCheckBox::toggled,this,[this](bool){if(backendBox_->currentIndex()==int(cse::v17render::Backend::Cpu))requestRender();});
         connect(edgeAa_,&QCheckBox::toggled,this,[this](bool){requestRender();});
         connect(azimuth_,&QSlider::sliderReleased,this,[this]{updateCameraHud();requestRender();});
         connect(exteriorLightsBox_,&QCheckBox::toggled,this,[this](bool enabled){
@@ -3277,28 +3286,28 @@ private:
             m3d::setRasterHybridLightingEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/HybridLighting"),enabled);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6))requestRender();
+            if(backendBox_&&(backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)))requestRender();
         });
         connect(colorEnergyBox_,&QCheckBox::toggled,this,[this](bool enabled){
             m3d::setRasterColorEnergyBalanceEnabled(enabled);
             colorExposureBox_->setEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/ColorEnergyBalance"),enabled);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6))requestRender();
+            if(backendBox_&&(backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)))requestRender();
         });
         connect(colorExposureBox_,qOverload<double>(&QDoubleSpinBox::valueChanged),
                 this,[this](double value){
             m3d::setRasterColorExposure(float(value));
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/ColorExposure"),value);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6)&&colorEnergyBox_->isChecked())
+            if(backendBox_&&(backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace))&&colorEnergyBox_->isChecked())
                 requestRender();
         });
         connect(filmicToneBox_,&QCheckBox::toggled,this,[this](bool enabled){
             m3d::setRasterFilmicTonemapEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/FilmicTonemap"),enabled);
-            if(backendBox_&&(backendBox_->currentIndex()==4||backendBox_->currentIndex()==5||backendBox_->currentIndex()==6))requestRender();
+            if(backendBox_&&(backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)))requestRender();
         });
         // DX11/QImage: lightweight, independent 30 Hz sky compositor.
         // Native Vulkan has no QImage at all: present a new GPU frame when
@@ -3321,8 +3330,8 @@ private:
                 return;
             }
             if(!hasRenderedPose_||lastImage_.isNull()||
-               (backendBox_->currentIndex()!=4 && backendBox_->currentIndex()!=5 &&
-                backendBox_->currentIndex()!=6))return;
+               (backendBox_->currentIndex()!=int(cse::v17render::Backend::D3D11Raster) && backendBox_->currentIndex()!=int(cse::v17render::Backend::Vulkan) &&
+                backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace)))return;
             if(!cloudAnimationBox_->isChecked()&&!dayNightCycleBox_->isChecked()&&
                canvas_->hasSkyFrame())return;
             const auto camera=v16::makeCamera(lastRenderedPose_,
@@ -3343,9 +3352,9 @@ private:
             m3d::setRasterCloudTimeScale(!enabled?0.f:
                 (dayNightCycleBox_->isChecked()?240.f:24.f));
             canvas_->invalidateSky();
-            if(backendBox_&&(backendBox_->currentIndex()==4||
-                             backendBox_->currentIndex()==5||
-                             backendBox_->currentIndex()==6))requestRender();
+            if(backendBox_&&(backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||
+                             backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||
+                             backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)))requestRender();
         });
         dayNightTimer_.setInterval(1500); // Update simulated time without queuing a render every tick
         connect(&dayNightTimer_,&QTimer::timeout,this,[this]{
@@ -3521,9 +3530,8 @@ private:
             SceneLoadOutcome outcome;
             outcome.path=path;
             outcome.generation=token;
-            const auto loaded=v16::loadScene(path);
+            auto loaded=v16::loadScene(path);
             if(!loaded){outcome.error=loaded.error;return outcome;}
-            outcome.database=loaded.scene;
             auto build=v16::buildRuntime(loaded.scene,resolution,
                 [this,token](int percent,const QString& description){
                     QMetaObject::invokeMethod(this,[this,token,percent,description]{
@@ -3537,6 +3545,7 @@ private:
                 });
             if(!build){outcome.error=build.error;return outcome;}
             outcome.runtime=std::make_shared<v16::Runtime>(std::move(build.runtime));
+            outcome.database=std::make_shared<const v16::SceneDatabase>(std::move(loaded.scene));
             cse::v17render::prepareEscargotScene(*outcome.runtime);
             return outcome;
         }));
@@ -3548,7 +3557,7 @@ private:
             if(!queuedScenePath_.isEmpty())beginSceneLoad();
             return; // obsolete load; never apply its resources to new scene
         }
-        if(!outcome.error.isEmpty()||!outcome.runtime){
+        if(!outcome.error.isEmpty()||!outcome.runtime||!outcome.database){
             const QString details=QStringLiteral("%1\n%2")
                 .arg(QDir::toNativeSeparators(outcome.path),outcome.error);
             qWarning().noquote()<<details;
@@ -3578,13 +3587,13 @@ private:
         renderSerial_->fetch_add(1);
         pending_=false;
         runtime_=replacement;
-        sceneDatabase_=std::make_shared<const v16::SceneDatabase>(outcome.database);
+        sceneDatabase_=outcome.database;
         lastImage_=QImage{};
         canvas_->setImage(QImage{});  // Do not keep displaying an old scene.
         canvas_->enableSkyCompositing(false);
         renderTimeLabel_->setText(QStringLiteral("Dernier rendu : —"));
         materialLabel_->setText(QStringLiteral("Sélectionner un matériau dans le catalogue"));
-        const QString sceneRevision=outcome.database.revision.trimmed();
+        const QString sceneRevision=outcome.database->revision.trimmed();
         sceneRevision_=sceneRevision;
         if(sceneRevisionLabel_)sceneRevisionLabel_->setText(sceneRevision.isEmpty()?QStringLiteral("Scène —"):QStringLiteral("Scène %1").arg(sceneRevision));
         updateBackendWindowTitle();
@@ -3609,7 +3618,7 @@ private:
             (scenePath_+QStringLiteral(".m3dgi")).toStdWString()));
         if(bakeGiButton_)bakeGiButton_->setEnabled(true);
         materialsPath_.clear();
-        for(const auto& sector:outcome.database.sectors){
+        for(const auto& sector:outcome.database->sectors){
             const auto entries=sector.resources.value(QStringLiteral("materials"));
             if(!entries.isEmpty()){
                 materialsPath_=QDir(QFileInfo(outcome.path).absolutePath()).absoluteFilePath(entries.front().path);
@@ -3669,7 +3678,7 @@ private:
         }
         cameraBox_->blockSignals(false);
         updateCameraHud();
-        populateTrees(outcome.database);
+        populateTrees(*outcome.database);
         statusBar()->showMessage(QStringLiteral("%1 — %2 objets, %3 triangles, %4 matériaux, PBR %5 px")
             .arg(runtime_->title)
             .arg(runtime_->objects.size())
@@ -3687,17 +3696,17 @@ private:
 #if defined(_WIN32) && M3D_V17_VULKAN_ENABLED
         if(vulkanProfile){
             directDisplayBox_->setChecked(true);
-            backendBox_->setCurrentIndex(5); // Vulkan Raster, native WSI
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan)); // Vulkan Raster, native WSI
             dayNightCycleBox_->setChecked(true); // exercise solar/shadow updates
         }else
 #endif
         if(isStressScene&&!useDefaultShowcaseProfile()){
 #ifdef _WIN32
-            backendBox_->setCurrentIndex(4);
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
 #elif M3D_V17_VULKAN_ENABLED
-            backendBox_->setCurrentIndex(5);
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
 #else
-            backendBox_->setCurrentIndex(0);
+            backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
 #endif
         }
         sceneLoading_=false;
@@ -3773,7 +3782,7 @@ private:
     }
     bool escargotSelected() const{
 #ifdef _WIN32
-        return backendBox_&&backendBox_->currentIndex()==6&&escargotBox_&&escargotBox_->isChecked();
+        return backendBox_&&backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)&&escargotBox_&&escargotBox_->isChecked();
 #else
         return false;
 #endif
@@ -4186,7 +4195,7 @@ private:
             {"stutterPercent",stats.stutterPercent},
             {"queuedRequests",double(stats.queued)},
             {"invalidatedFrames",double(stats.invalidated)},
-            {"zPrepass",backendBox_->currentIndex()>=4
+            {"zPrepass",cse::v17render::isRaster(backendBox_->currentIndex())
                 &&qEnvironmentVariable("M3D_V17_DISABLE_Z_PREPASS")!=QStringLiteral("1")
                 &&qEnvironmentVariable("M3D_V17_EXPERIMENT_Z_PREPASS")!=QStringLiteral("0")},
             {"lightAabbCull",qEnvironmentVariable("M3D_V17_DISABLE_LIGHT_AABB_CULL")!=QStringLiteral("1")
@@ -4313,16 +4322,16 @@ private:
         const qreal nativeDpr=directPresent&&outputView?outputView->devicePixelRatioF():1.0;
         const QString nativeWindowDetails=directPresent
             ?describeNativeWindow(nativeHandle,QSize(w,h),nativeDpr):QString{};
-        const bool wantGpu=backend==1||backend==4||backend==5||backend==6;
-        const bool raster=backend==4||backend==5||backend==6;
-        const bool vulkan=backend==5;
+        const bool wantGpu=cse::v17render::isGpu(backend);
+        const bool raster=cse::v17render::isRaster(backend);
+        const bool vulkan=cse::v17render::isVulkan(backend);
         void* sharedVulkanInstance=nullptr;
         uintptr_t sharedVulkanSurface=0;
 #if defined(_WIN32) && M3D_V17_VULKAN_ENABLED
         // Leave shared Vulkan handles null. VulkanRaster creates its own instance
         // and Win32 surface from nativeHandle, as in the passing hardware diagnostic.
 #endif
-        const bool globalIllumination=backend==2||backend==3;
+        const bool globalIllumination=cse::v17render::isGi(backend);
         const bool edgeAA=edgeAa_->isChecked();
         const unsigned sampleCount=globalIllumination?
             unsigned(giSamples_->currentData().toInt()):
@@ -4356,6 +4365,7 @@ private:
         renderRequest.width=w;
         renderRequest.height=h;
         renderRequest.backend=requestedBackend;
+        renderRequest.backendKey=backendBox_->currentData(Qt::UserRole).toString().toStdString();
         renderRequest.directPresent=directPresent;
         renderRequest.nativeHandle=nativeHandle;
         renderRequest.sharedVulkanInstance=sharedVulkanInstance;

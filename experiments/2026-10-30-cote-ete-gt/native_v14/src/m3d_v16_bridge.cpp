@@ -1052,7 +1052,8 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
 Camera makeCamera(const CameraPreset& preset,int width,int height) {
     Camera c;
     c.eye=preset.eye;c.f=norm(preset.target-preset.eye);
-    c.r=norm(cross(c.f,{0,1,0}));
+    const V right=cross(c.f,{0,1,0});
+    c.r=norm(dot(right,right)>1.e-12f?right:cross(c.f,{0,0,1}));
     c.u=norm(cross(c.r,c.f));
     c.tanHalf=std::tan(clampf(preset.fov,20.f,170.f)*PI/360.f);
     c.aspect=float(width)/std::max(height,1);

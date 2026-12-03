@@ -29,10 +29,13 @@ adb logcat -v threadtime > android-evidence/stream-log.txt &
 log_pid=$!
 adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
 wait_marker() {
-  local marker="$1" seconds="$2"
+  local marker="$1" seconds="$2" start="${3:-1}"
   for ((i=0;i<seconds;i+=5)); do
     if grep -q "CSE_ANDROID FAIL" android-evidence/stream-log.txt; then grep CSE_ANDROID android-evidence/stream-log.txt; return 1; fi
-    if grep -q "$marker" android-evidence/stream-log.txt; then return 0; fi
+    if grep -Eq "Fatal signal.*(androidprobe|qtMainLoopThrea)|Cmdline: org.csewarp.androidprobe" android-evidence/stream-log.txt; then
+      echo "Native application crash detected"; return 1
+    fi
+    if grep -q "$marker" < <(tail -n "+$start" android-evidence/stream-log.txt); then return 0; fi
     sleep 5
   done
   echo "Missing marker: $marker"; return 1
@@ -97,11 +100,22 @@ adb shell input tap 960 815
 wait_marker "CSE_ANDROID PASS SENSITIVITY 2" 60
 adb shell input tap 960 970
 wait_marker "CSE_ANDROID PASS MENU_CLOSED" 60
-adb shell input keyevent KEYCODE_HOME
-wait_marker "CSE_ANDROID PAUSED" 90
-adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
-wait_marker "CSE_ANDROID PASS RESUME" 180
-adb exec-out screencap -p > android-evidence/screen-resume.png
+original_pid=$(adb shell pidof "$pkg" | tr -d "\r")
+test -n "$original_pid"
+for cycle in 1 2; do
+  start=$(($(wc -l < android-evidence/stream-log.txt)+1))
+  adb shell input keyevent KEYCODE_HOME
+  wait_marker "CSE_ANDROID JAVA PAUSE" 60 "$start"
+  wait_marker "CSE_ANDROID PAUSED" 180 "$start"
+  test "$(adb shell pidof "$pkg" | tr -d '\r')" = "$original_pid"
+  start=$(($(wc -l < android-evidence/stream-log.txt)+1))
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
+  wait_marker "CSE_ANDROID JAVA RESUME" 60 "$start"
+  wait_marker "CSE_ANDROID PASS RESUME" 240 "$start"
+  test "$(adb shell pidof "$pkg" | tr -d '\r')" = "$original_pid"
+  adb exec-out screencap -p > "android-evidence/screen-resume-$cycle.png"
+done
+cp android-evidence/screen-resume-2.png android-evidence/screen-resume.png
 for name in triangle.png scene.png view-0.png view-1.png view-2.png view-3.png view-4.png views.json; do
   p="$(adb shell run-as "$pkg" find files -name "$name" | tr -d '\r' | head -n1)"
   test -n "$p"

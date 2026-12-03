@@ -45,7 +45,7 @@
     },
     {
       "id": "cpu_shading",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v16",
         "v17"
@@ -176,7 +176,7 @@
     },
     {
       "id": "d3d11_compute",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v16",
         "v17"
@@ -189,7 +189,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v16",
         "v17"
@@ -242,7 +242,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "022",
+      "revision": "023",
       "engines": [
         "v16",
         "v17"
@@ -267,7 +267,7 @@
     },
     {
       "id": "lumatrace_cpu",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v16",
         "v17"
@@ -317,7 +317,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v16",
         "v17"
@@ -532,7 +532,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v17"
       ],
@@ -586,6 +586,30 @@
       "sources": [
         "tools/z_scene_compiler/z_scene_compiler.py",
         "tools/z_scene_compiler/z_scene_benchmark.py"
+      ]
+    },
+    {
+      "id": "native_backend_modules",
+      "revision": "001",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "status": "opt-in native and preview ABI; native parity pending",
+      "dependencies": [
+        "scene_runtime",
+        "v17_ui"
+      ],
+      "sources": [
+        "v17/backends/backend_abi.h",
+        "v17/backends/backend_native_api.h",
+        "v17/backends/backend_native_entry.cpp",
+        "v17/backends/backend_native_dispatch.cpp",
+        "v17/backends/backend_shared_scene.cpp",
+        "v17/backends/backend_preview.cpp",
+        "v17/backends/backend_module.h",
+        "v17/backends/backend_catalog.h",
+        "v17/backends/resource_lifecycle.h"
       ]
     }
   ]

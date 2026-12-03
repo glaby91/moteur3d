@@ -1,7 +1,7 @@
 #pragma once
 #include "m3d_engine.h"
 #include "m3d_zmaterial.h"
-#include "m3d_dx11_emission.h"
+#include "m3d_raster_emission.h"
 namespace m3d::raster_material {
 // Backend-neutral legacy defaults. Explicit authored rasterLighting overrides
 // win; the compatibility name table can later be migrated out of the engine.
@@ -99,8 +99,8 @@ inline Prepared prepare(const Material& mat,float lampFactor,bool zMaterialOn){
                   +.14f*transmission);
     if(mat.roughnessMip.empty())
         power=clampf(2.f/(surfaceRough*surfaceRough)-2.f,8.f,80.f);
-    // Generic scene-authored emission, shared by DX11 and LumaTrace.
-    dx11::applyAuthoredEmission(mat,emissionR,emissionG,emissionB,emissionStrength,strength);
+    // Generic scene-authored emission, shared by raster backends.
+    raster_emission::applyAuthoredEmission(mat,emissionR,emissionG,emissionB,emissionStrength,strength);
     if(mat.rasterAmbient>=0.f)diffuseBase=mat.rasterAmbient;
     if(mat.rasterDayAmbient>=0.f)diffuseDay=mat.rasterDayAmbient;
     if(mat.rasterSun>=0.f)diffuseDirect=mat.rasterSun;

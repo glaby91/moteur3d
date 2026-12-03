@@ -69,10 +69,17 @@ float zShadow005GlobalVisibility(float3 q,float receiver,float2 slope,float bias
     float2 sc=(float2(dot(q,shadowRight),dot(q,shadowUp))-zShadowGlobal.xy)/zShadowGlobal.z+zShadowGlobal.w*.5-.5;
     if(any(sc<0.0)||any(sc>=zShadowGlobal.w-1.0))return 1.0;
     int2 cell=int2(floor(sc));float2 f=sc-float2(cell);
-    float visible=0.0;int width=int(zShadowDirection.w),side=int(zShadowGlobal.w);
+    float visible=0.0;uint width=uint(zShadowDirection.w),side=uint(zShadowGlobal.w);
+    // The usual 1024/2048 map widths use exact integer shifts rather than
+    // dynamic division/modulo for every global-shadow sample.
+    bool powerOfTwo=(width&(width-1u))==0u;
+    uint shift=uint(firstbithigh(width));
     [unroll] for(int j=0;j<2;++j) [unroll] for(int k=0;k<2;++k){
-        int2 t=cell+int2(k,j);int idx=t.y*side+t.x;
-        float depth=zShadow005Depth(int2(idx%width,int(shadowSize)+idx/width));
+        int2 t=cell+int2(k,j);uint idx=uint(t.y)*side+uint(t.x);
+        uint2 packed;
+        [branch] if(powerOfTwo)packed=uint2(idx&(width-1u),idx>>shift);
+        else packed=uint2(idx%width,idx/width);
+        float depth=zShadow005Depth(int2(int(packed.x),int(shadowSize)+int(packed.y)));
         float r=receiver+dot(slope,float2(t)-sc)*(zShadowGlobal.z*fineScale);
         visible+=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y)*(r<=depth+bias+zShadow005Bias()?1.0:0.0);
     }
@@ -621,7 +628,14 @@ float4 PSMain(VSOut i):SV_TARGET {
                       / (receiverDot * shadowScale);
         receiverBias = 0.005 + 0.000002 * abs(shadowDistance);
     }
-    if (shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(zShadowDirection.w) - 2 && shadowPixel.y < int(shadowSize) - 2) {
+    float fineWeight=1.0;
+    [branch] if(zShadowGlobal.w>1.0){
+        float edge=min(min(shadowCoord.x,shadowCoord.y),min(zShadowDirection.w-1.0-shadowCoord.x,shadowSize-1.0-shadowCoord.y));
+        fineWeight=saturate((edge-2.0)/8.0);
+    }
+    // Zero weight means the fine result is discarded. Match the Vulkan path
+    // and avoid all fine PCF/atlas reads in that part of the border.
+    [branch] if (fineWeight>0.0 && shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(zShadowDirection.w) - 2 && shadowPixel.y < int(shadowSize) - 2) {
         [branch] if(zShadowDualRight.w>.5){
             int2 cell=int2(floor(shadowCoord));float2 f=shadowCoord-float2(cell);
             float visible=0.0;
@@ -648,11 +662,9 @@ inline constexpr char kShaderPart2[] = R"(
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
         }
     }
-    if(zShadowGlobal.w>1.0){
-        float edge=min(min(shadowCoord.x,shadowCoord.y),min(zShadowDirection.w-1.0-shadowCoord.x,shadowSize-1.0-shadowCoord.y));
-        float fineWeight=saturate((edge-2.0)/8.0);
-        [branch] if(fineWeight<1.0)
-            shadowFactor=lerp(zShadow005GlobalVisibility(shadowOffset,shadowDistance,receiverSlope,receiverBias,shadowScale),shadowFactor,fineWeight);
+    [branch] if(fineWeight<1.0){
+        float globalFactor=zShadow005GlobalVisibility(shadowOffset,shadowDistance,receiverSlope,receiverBias,shadowScale);
+        shadowFactor=fineWeight<=0.0?globalFactor:lerp(globalFactor,shadowFactor,fineWeight);
     }
     }
     float4 diffuseTerms = materialDiffuse[i.mat];

@@ -31,6 +31,9 @@
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
 #include <vulkan/vulkan.h>
+#ifdef __ANDROID__
+#include "../../experiments/android-vulkan/presentation_epoch.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -51,7 +54,13 @@
 #include <QDebug>
 #endif
 
-namespace m3d { namespace {
+namespace m3d {
+#ifdef __ANDROID__
+namespace { cse::android_wsi::PresentationEpoch androidPresentationEpoch; }
+void setAndroidVulkanForeground(bool active) noexcept {androidPresentationEpoch.setForeground(active);}
+bool androidVulkanForeground() noexcept {return (androidPresentationEpoch.snapshot()&1u)!=0;}
+#endif
+namespace {
 namespace resources=vulkan::resources;
 using resources::Buffer;
 using resources::Texture;
@@ -92,11 +101,11 @@ static_assert(sizeof(RasterParityData)==24592,"std430 parity ABI");
 struct Chunk {uint32_t first=0,count=0;V lo{},hi{};};
 struct DrawRange {uint32_t first=0,count=0;};
 template<typename Visible>
-void collectVisibleRanges(const std::vector<Chunk>& chunks,std::vector<DrawRange>& ranges,Visible visible){
+void collectVisibleRanges(const std::vector<Chunk>& chunks,std::vector<DrawRange>& ranges,Visible visible,bool merge){
     ranges.clear();
     for(const auto& chunk:chunks){
         if(!chunk.count||!visible(chunk))continue;
-        if(!ranges.empty() && uint64_t(ranges.back().first)+ranges.back().count==chunk.first &&
+        if(merge && !ranges.empty() && uint64_t(ranges.back().first)+ranges.back().count==chunk.first &&
            uint64_t(ranges.back().count)+chunk.count<=UINT32_MAX)
             ranges.back().count+=chunk.count;
         else ranges.push_back({chunk.first,chunk.count});
@@ -248,9 +257,6 @@ class VulkanRaster final {
                 s.gpuGeometryRevision,s.gpuMaterialRevision,s.gpuParametersRevision,
                 s.obj.size(),s.mat.size()};
     }
-    const float* shadowData_=nullptr;
-    const std::array<float,4>* shadowEdgeData_=nullptr;
-    size_t shadowEdgeCount_=0;
     uint64_t shadowImmutableSerial_=0;
     uint32_t shadowSize_=0,shadowWidth_=0;int shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;
     std::string adapter_;
@@ -1686,6 +1692,19 @@ class VulkanRaster final {
                      <<" MiB, no distance-based LOD reduction\n";
         }
     }
+    bool shadowCompactFor(const ShadowMap& sh){
+        const int width=shadowWidth(sh);
+        const bool valid=sh.size>0&&sh.size<=4096&&width>0&&width<=4096&&
+                         sh.d.size()==size_t(width)*sh.size;
+        if(!valid)return false;
+        if(shadowR16Support_<0){
+            VkFormatProperties p{};
+            vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R16_UNORM,&p);
+            const VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+            shadowR16Support_=(p.optimalTilingFeatures&needed)==needed?1:0;
+        }
+        return shadowR16Support_==1&&zshadow005::prefer16(sh);
+    }
     void updateShadow(const ShadowMap& sh){
         // The supplied immutable ShadowMap already represents a quantized
         // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
@@ -1694,16 +1713,12 @@ class VulkanRaster final {
         const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
                          sh.d.size()==size_t(requestedWidth)*sh.size;
         const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
-        if(shadowR16Support_<0){VkFormatProperties p{};vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R16_UNORM,&p);shadowR16Support_=(p.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)?1:0;}
-        const bool compact=valid&&shadowR16Support_==1&&zshadow005::prefer16(sh);
+        const bool compact=shadowCompactFor(sh);
         const uint32_t packedHeight=valid?uint32_t(zshadow005::packedHeight(sh)):1u;
-        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadowEdge_.image)return;
-                const bool refine=valid&&shadowEdgeReady(sh);
-        const auto* edgeData=refine?sh.edgeAtlas.data():nullptr;
-        const size_t edgeCount=refine?sh.edgeAtlas.size():0;
-        if(sh.immutableSerial==0&&shadowImmutableSerial_==0&&!zshadow005::globalReady(sh)&&compact==shadowCompact_&&sh.d.data()==shadowData_&&
-           height==shadowSize_&&width==shadowWidth_&&shadow_.image&&shadowEdge_.image&&
-           edgeData==shadowEdgeData_&&edgeCount==shadowEdgeCount_)return;
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadow_.height==packedHeight&&shadowEdge_.image)return;
+        // A mutable map (serial zero) may be edited in place or allocated at
+        // a recycled address. Only a published immutable serial can skip an upload.
+        const bool refine=valid&&shadowEdgeReady(sh);
         if(!shadow_.image||shadow_.width!=width||shadow_.height!=packedHeight||compact!=shadowCompact_){
             free(shadow_);
             shadow_=image(width,packedHeight,1,compact?VK_FORMAT_R16_UNORM:VK_FORMAT_R32_SFLOAT,
@@ -1723,7 +1738,6 @@ class VulkanRaster final {
         const std::array<float,4> noEdge{};
         uploadImage(shadowEdge_,refine?static_cast<const void*>(sh.edgeAtlas.data()):static_cast<const void*>(noEdge.data()),
                     size_t(ew)*eh*sizeof(std::array<float,4>));
-        shadowData_=sh.d.data();shadowEdgeData_=edgeData;shadowEdgeCount_=edgeCount;
         shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
         updateDescriptors();
     }
@@ -2108,6 +2122,14 @@ public:
                 int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
         const auto started=Clock::now();
         try {
+#ifdef __ANDROID__
+            const auto presentationEpoch=androidPresentationEpoch.snapshot();
+            const auto checkPresentation=[&]{
+                if(displaySurface_&&!androidPresentationEpoch.accepts(presentationEpoch))
+                    throw std::runtime_error("Android presentation interrupted by lifecycle");
+            };
+            checkPresentation();
+#endif
             if(w<1||h<1||w>4096||h>4096)throw std::runtime_error("Invalid render size");
             if(!started_)configure();
             cullingEnabled_=rasterQualitySettings().frustumCulling;
@@ -2117,11 +2139,9 @@ public:
                 const auto incoming=sceneKey(scene);
                 const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
                 const bool shadowModified=shadowSize_!=uint32_t(shadows.size)||shadowWidth_!=uint32_t(shadowWidth(shadows)) ||
-                    (shadows.immutableSerial!=0?shadowImmutableSerial_!=shadows.immutableSerial:
-                     (shadowImmutableSerial_!=0||zshadow005::globalReady(shadows)||shadowData_!=shadows.d.data()||
-                      shadowEdgeData_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.data():nullptr)||
-                      shadowEdgeCount_!=(shadowEdgeReady(shadows)?shadows.edgeAtlas.size():0)));
-                const bool resourceMutation=sceneModified||shadowModified||
+                    shadows.immutableSerial==0||shadowImmutableSerial_!=shadows.immutableSerial;
+                const bool shadowFormatModified=shadowCompactFor(shadows)!=shadowCompact_;
+                const bool resourceMutation=sceneModified||shadowModified||shadowFormatModified||
                     (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
                                             swapExtent_.height!=uint32_t(h)));
                 if(resourceMutation){
@@ -2167,17 +2187,20 @@ public:
             if(!activeDescriptorReady_)updateDescriptors();
             updateUniforms(scene,shadows,cam);
             const auto uniformsEnd=Clock::now();
+            #ifdef __ANDROID__
+            checkPresentation();
+            #endif
             const int acquiredIndex=displaySurface_?int(acquireSwapImage()):-1;
             const auto acquireEnd=Clock::now();
             VkViewport viewport{0.f,0.f,float(w),float(h),0.f,1.f};
             VkRect2D scissor{{0,0},{uint32_t(w),uint32_t(h)}};
             const auto recordingStart=Clock::now();
             // Same culling, same primitive order; share visibility across passes.
-            if(mergeVisibleDraws_){
+            {
                 const auto test=[&](const Chunk& c){return visible(c,cam);};
-                collectVisibleRanges(chunks_,visibleMesh_,test);
-                collectVisibleRanges(boxChunks_,visibleBoxes_,test);
-                collectVisibleRanges(foliageChunks_,visibleFoliage_,test);
+                collectVisibleRanges(chunks_,visibleMesh_,test,mergeVisibleDraws_);
+                collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_);
+                collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_);
             }
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
@@ -2209,8 +2232,7 @@ public:
                     else vkCmdDraw(cmd_,count,1,first,0);
                     ++drawCalls;
                 };
-                if(mergeVisibleDraws_){for(const auto& range:visibleMesh_)draw(range.first,range.count);}
-                else for(const Chunk& c:chunks_)if(visible(c,cam))draw(c.first,c.count);
+                for(const auto& range:visibleMesh_)draw(range.first,range.count);
             }
             if(boxCount_){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);
@@ -2218,8 +2240,7 @@ public:
                 VkDeviceSize boxOffsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,boxVBs,boxOffsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,36,count,0,first);++drawCalls;};
-                if(mergeVisibleDraws_){for(const auto& range:visibleBoxes_)draw(range.first,range.count);}
-                else for(const Chunk& chunk:boxChunks_)if(visible(chunk,cam))draw(chunk.first,chunk.count);
+                for(const auto& range:visibleBoxes_)draw(range.first,range.count);
             }
             if(foliageCount_){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthFoliage_:foliagePipeline_);
@@ -2227,8 +2248,7 @@ public:
                 VkDeviceSize offsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,buffers,offsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,foliageTemplateCount_,count,0,first);++drawCalls;};
-                if(mergeVisibleDraws_){for(const auto& range:visibleFoliage_)draw(range.first,range.count);}
-                else for(const Chunk& chunk:foliageChunks_)if(visible(chunk,cam))draw(chunk.first,chunk.count);
+                for(const auto& range:visibleFoliage_)draw(range.first,range.count);
             }
             };
             if(depthPrepassEnabled_)drawOpaque(true);
@@ -2282,10 +2302,20 @@ public:
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,2);
             const auto recordingEnd=Clock::now();
             double submissionMs=0,waitMs=0;
+            #ifdef __ANDROID__
+            checkPresentation();
+            #endif
             submit(&submissionMs,&waitMs,acquiredIndex);
             const auto copied=Clock::now();
             const auto presentingStart=Clock::now();
             if(acquiredIndex>=0){
+#ifdef __ANDROID__
+                // The driver may have taken tens of seconds on software Vulkan.
+                // Never send that old image to a surface invalidated meanwhile.
+                // Android normally has one synchronous frame; drain any async slot too.
+                waitActiveSlot();
+                checkPresentation();
+#endif
                 if(!presentSwapImage(uint32_t(acquiredIndex)))
                     throw std::runtime_error("Vulkan swapchain became out of date before presentation");
                 pixels.clear();
@@ -2447,7 +2477,10 @@ bool renderVulkanPreview(const Scene& scene,const ShadowMap& shadow,const Camera
 bool renderVulkanDirectPresent(const Scene& scene,const ShadowMap& shadow,const Camera& camera,
                                int w,int h,void* nativeWindow,Stats& stats,std::wstring& error,
                                void* sharedVulkanInstance,uintptr_t sharedVulkanSurface){
-    if(!nativeWindow){error=L"Null native HWND for Vulkan presentation";return false;}
+    if(!nativeWindow){error=L"Null native window for Vulkan presentation";return false;}
+#ifdef __ANDROID__
+    if(!androidVulkanForeground()){error=L"Android presentation interrupted by lifecycle";return false;}
+#endif
     if(!vulkanRuntimeAvailable(error))return false;
     if(!tlsDirectRenderer || !tlsDirectRenderer->matchesRequestedQuality() || tlsDirectWindow!=nativeWindow ||
        tlsDirectSharedInstance!=sharedVulkanInstance ||

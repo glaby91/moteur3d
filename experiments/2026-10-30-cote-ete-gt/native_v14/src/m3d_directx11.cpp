@@ -1554,10 +1554,12 @@ private:
         const bool cacheEnabled=!(bypass&&std::strcmp(bypass,"1")==0);
         if(cacheEnabled&&shadows.immutableSerial!=0&&shadowImmutableSerial_==shadows.immutableSerial)return true;
         const bool edgeReady=shadowEdgeReady(shadows);
-        const bool sameEdge=!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
+        const bool mayCompareMutable=cacheEnabled&&shadows.immutableSerial==0&&!zshadow005::globalReady(shadows);
+        const bool sameEdge=mayCompareMutable&&(!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
             (shadowEdgeSrv_&&shadowEdgeUploadCache_.size()==shadows.edgeAtlas.size()&&
-             std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0);
-        if(cacheEnabled&&shadows.immutableSerial==0&&!zshadow005::globalReady(shadows)&&shadowUploadCache_.size()==count&&sameEdge&&
+             std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0));
+        if(mayCompareMutable&&(!compact||shadowDepthScale_==shadows.depthRange)&&
+           shadowUploadCache_.size()==count&&sameEdge&&
            std::memcmp(shadowUploadCache_.data(),shadows.d.data(),count*sizeof(float))==0)return true;
         ID3D11ShaderResourceView* emptyEdge=nullptr;context_->PSSetShaderResources(40,1,&emptyEdge);
         shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
@@ -1577,9 +1579,12 @@ private:
         shadowDepthScale_=compact?shadows.depthRange:1.f;
         ++shadowRevision_;
         shadowImmutableSerial_=cacheEnabled?shadows.immutableSerial:0;
-        if(cacheEnabled&&shadows.immutableSerial==0)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
+        // Mutable global maps deliberately bypass content caching. Do not retain
+        // a fine-only copy that cannot ever yield a cache hit for those maps.
+        const bool cacheMutableFine=mayCompareMutable;
+        if(cacheMutableFine)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
         else std::vector<float>().swap(shadowUploadCache_);
-        if(cacheEnabled&&shadows.immutableSerial==0&&shadowEdgeSrv_)shadowEdgeUploadCache_=shadows.edgeAtlas;
+        if(cacheMutableFine&&shadowEdgeSrv_)shadowEdgeUploadCache_=shadows.edgeAtlas;
         else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
         return true;
     }
@@ -1991,7 +1996,7 @@ private:
             mesh.currentReceiverId=lumaTrace&&scene.escargotReceiverIds.size()==scene.obj.size()?scene.escargotReceiverIds[objectIndex]:0u;
             const uint32_t m=o.mat;
             if(m>=scene.mat.size()){error=L"DirectX 11 : indice de matériau invalide.";return false;}
-            const float uvScale=uvScaleForMaterial(scene,m);
+            const float uvScale=(o.kind==Kind::Box||o.kind==Kind::RoundBox)?uvScaleForMaterial(scene,m):0.f;
             const bool waterSurface=m<scene.mat.size() && (scene.mat[m].waterSurface ||
                 (!scene.mat[m].surfaceAuthored && scene.mat[m].name=="cse_pool_water"));
             mesh.transparentMaterial=m<scene.mat.size() && (scene.mat[m].transmissionPercent>0 || waterSurface);
@@ -2781,10 +2786,13 @@ private:
     const Obj* sceneKey_=nullptr;size_t objectCount_=0;uint64_t sceneIdentity_=0,sceneRevision_=0;UINT vertexCount_=0;UINT sampleCount_=1,sampleQuality_=0;int width_=0,height_=0;
 };
 }
-static DirectX11Preview& rasterThreadContext(){
-    // Reconstruct only after an unsuccessful device initialization. This
-    // releases all partially created COM resources as one transaction.
+static std::optional<DirectX11Preview>& rasterThreadStorage(){
     thread_local std::optional<DirectX11Preview> renderer;
+    return renderer;
+}
+static DirectX11Preview& rasterThreadContext(){
+    // Only actual rendering creates a context. Release paths never construct it.
+    auto& renderer=rasterThreadStorage();
     if(!renderer||renderer->startupFailed())renderer.emplace();
     return *renderer;
 }
@@ -2849,7 +2857,12 @@ bool renderLumaTraceNative(const Scene& scene,const LumaTraceBvh4& bvh,const Sha
         reinterpret_cast<HWND>(hwnd),stats,error,&bvh);
 }
 void releaseDirectX11NativeForCurrentThread(){
-    rasterThreadContext().releasePresenter();
+    auto& renderer=rasterThreadStorage();
+    if(renderer)renderer->releasePresenter();
+}
+void releaseDirectX11ResourcesForCurrentThread(){
+    auto& renderer=rasterThreadStorage();
+    if(renderer){renderer->releasePresenter();renderer.reset();}
 }
 bool enqueueDirectX11Preview(const Scene& scene,const ShadowMap& shadows,const Camera& cam,
                             int w,int h,unsigned depth,std::wstring& error){
@@ -2873,6 +2886,7 @@ bool renderLumaTraceEscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,co
 bool renderLumaTraceEscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"Escargot native GPU build Windows only";return false;}
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Escargot GPU resident Windows only";return false;}
 void releaseDirectX11NativeForCurrentThread(){}
+void releaseDirectX11ResourcesForCurrentThread(){}
 bool enqueueDirectX11Preview(const Scene&,const ShadowMap&,const Camera&,int,int,unsigned,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}
 bool receiveDirectX11Preview(std::vector<uint32_t>&,Stats&,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}
 }

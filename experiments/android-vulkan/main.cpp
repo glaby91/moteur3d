@@ -4,9 +4,11 @@
 #include "src/m3d_v16_bridge.h"
 #include "src/m3d_walk_controller.h"
 #include "reference_views.h"
+#include "wsi_recovery.h"
 #include "../../v17/exploration_motion.h"
 #include <QElapsedTimer>
 #include <QJniObject>
+#include <jni.h>
 #include <QCoreApplication>
 #include <QSettings>
 #include <QKeyEvent>
@@ -34,6 +36,10 @@
 #endif
 
 using namespace m3d;
+extern "C" JNIEXPORT void JNICALL Java_org_csewarp_androidprobe_WarpActivity_nativeSetRenderForeground(JNIEnv*,jclass,jboolean active){
+    // Java UI thread: atomics only, never wait on the Qt/GPU worker.
+    setAndroidVulkanForeground(active==JNI_TRUE);
+}
 #ifdef CSE_ANDROID_EMULATOR_TEST
 int cseAndroidWalkRegression();
 #endif
@@ -102,6 +108,8 @@ class PortWindow final:public QWindow{
     double fps_=0.;
     Stats lastStats_{};
     bool ready_=false,reported_=false,scheduled_=false,touchPending_=false,failed_=false;
+    bool surfaceAvailable_=true;
+    cse::android_wsi::Recovery wsiRecovery_;
     walk::State walker_{};
     QElapsedTimer tick_;
     QTimer motionTimer_;
@@ -208,7 +216,7 @@ class PortWindow final:public QWindow{
         }
     }
     void schedule(){
-        if(!active_||!ready_||failed_||scheduled_||!isExposed())return;
+        if(!androidVulkanForeground()||!active_||!surfaceAvailable_||!ready_||failed_||scheduled_||!isExposed()||QGuiApplication::applicationState()!=Qt::ApplicationActive)return;
 #ifdef CSE_ANDROID_EMULATOR_TEST
         // SwiftShader Full HD takes many seconds per frame. Keep the Qt input
         // loop responsive throughout a gesture, then present its final pose.
@@ -224,7 +232,7 @@ class PortWindow final:public QWindow{
         });
     }
     void draw(){
-        if(!active_||!isExposed()||!ready_||failed_||width()<1||height()<1)return;
+        if(!androidVulkanForeground()||!active_||!surfaceAvailable_||!isExposed()||!ready_||failed_||width()<1||height()<1||QGuiApplication::applicationState()!=Qt::ApplicationActive)return;
         try{
             auto surface=QVulkanInstance::surfaceForWindow(this);
             require(surface!=VK_NULL_HANDLE,"Qt Android Vulkan surface unavailable");
@@ -235,6 +243,7 @@ class PortWindow final:public QWindow{
                     reinterpret_cast<void*>(vulkanInstance()->vkInstance()),reinterpret_cast<uintptr_t>(surface)))
                 throw std::runtime_error(QString::fromStdWString(error).toStdString());
             require(st.gpu&&st.gpuDrawCalls>0&&st.readbackBufferCount==0,"native Vulkan frame missing or CPU readback");
+            wsiRecovery_.reset();
             lastStats_=st;
             if(!frameClock_.isValid())frameClock_.start();
             ++frameCount_;
@@ -256,17 +265,39 @@ class PortWindow final:public QWindow{
             if(jumpPending_&&walker_.feet.y>jumpStartY_+.01f){jumpPending_=false;qInfo().noquote()<<"CSE_ANDROID PASS JUMP_INPUT";}
             if(crouchPending_){crouchPending_=false;qInfo().noquote()<<"CSE_ANDROID PASS CROUCH_INPUT";}
         }catch(const std::exception& ex){
-            failed_=true;releaseVulkanDirectForCurrentThread();qCritical().noquote()<<"CSE_ANDROID FAIL WSI"<<ex.what();
+            releaseVulkanDirectForCurrentThread();
+            if(cse::android_wsi::transient(ex.what())){
+                // The native surface may disappear before Qt dispatches the pause event.
+                // Never report a dropped frame as a successful render or resume.
+                qInfo().noquote()<<"CSE_ANDROID WSI_TRANSIENT"<<ex.what();
+                if(!androidVulkanForeground()||!active_||!surfaceAvailable_||!isExposed()||
+                   QGuiApplication::applicationState()!=Qt::ApplicationActive)return;
+                if(wsiRecovery_.retry()){
+                    scheduled_=true;
+                    QTimer::singleShot(250,this,[this]{scheduled_=false;schedule();});
+                    return;
+                }
+            }
+            failed_=true;qCritical().noquote()<<"CSE_ANDROID FAIL WSI"<<ex.what();
         }
     }
 protected:
-    void exposeEvent(QExposeEvent*) override{if(!isExposed()){stopInput();releaseVulkanDirectForCurrentThread();}else schedule();}
+    void exposeEvent(QExposeEvent*) override{if(!isExposed()){stopInput();releaseVulkanDirectForCurrentThread();wsiRecovery_.reset();}else schedule();}
     void resizeEvent(QResizeEvent*) override{schedule();}
     bool event(QEvent* e) override{
         if(e->type()==QEvent::PlatformSurface){
             auto* p=static_cast<QPlatformSurfaceEvent*>(e);
-            if(p->surfaceEventType()==QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
+            if(p->surfaceEventType()==QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed){
+                surfaceAvailable_=false;
                 releaseVulkanDirectForCurrentThread();
+                wsiRecovery_.reset();
+            }else if(p->surfaceEventType()==QPlatformSurfaceEvent::SurfaceCreated){
+                surfaceAvailable_=true;
+                wsiRecovery_.reset();
+                const bool handled=QWindow::event(e);
+                schedule();
+                return handled;
+            }
         }
         if(e->type()==QEvent::TouchCancel){stopInput();publishHud(true);schedule();e->accept();return true;}
         if(e->type()==QEvent::TouchBegin||e->type()==QEvent::TouchUpdate||e->type()==QEvent::TouchEnd){
@@ -344,8 +375,12 @@ public:
     }
     void applicationState(Qt::ApplicationState state){
         const bool next=state==Qt::ApplicationActive;
-        if(!next){active_=false;stopInput();releaseVulkanDirectForCurrentThread();qInfo().noquote()<<"CSE_ANDROID PAUSED";}
-        else if(!active_){active_=true;resumePending_=true;tick_.restart();frameClock_.invalidate();frameCount_=0;fps_=0;schedule();}
+        if(!next){
+            const bool wasActive=active_;active_=false;stopInput();releaseVulkanDirectForCurrentThread();wsiRecovery_.reset();
+            if(wasActive)qInfo().noquote()<<"CSE_ANDROID PAUSED";
+        }else if(!active_){active_=true;resumePending_=true;wsiRecovery_.reset();tick_.restart();frameClock_.invalidate();frameCount_=0;fps_=0;
+            QTimer::singleShot(100,this,[this]{schedule();});
+        }
     }
     ~PortWindow() override{motionTimer_.stop();releaseVulkanDirectForCurrentThread();}
 };
@@ -369,11 +404,12 @@ int main(int argc,char** argv){
         triangle(QDir(root).filePath("triangle.png"));
 #endif
         auto loaded=v16::loadScene(QDir(root).filePath("benchmark-civic/scene.json"));
-        require(bool(loaded),"load exact scene V17.634");
+        require(bool(loaded),"load packaged reference scene");
         auto built=v16::buildRuntime(loaded.scene,1024);
         require(bool(built)&&!built.runtime.cameras.isEmpty(),"build scene runtime");
         updateLighting(14.f);
         Stats shadowStats{};auto shadow=buildShadow(built.runtime.renderScene,shadowStats);
+        stampImmutableShadow(shadow);
         auto camera=v16::makeCamera(built.runtime.cameras.first(),640,360);
 #ifdef CSE_ANDROID_EMULATOR_TEST
         imageTest(built.runtime.renderScene,shadow,camera,640,360,QDir(root).filePath("scene.png"),false);

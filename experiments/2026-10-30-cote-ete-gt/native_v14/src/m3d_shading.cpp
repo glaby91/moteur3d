@@ -4,6 +4,19 @@
 #include "m3d_zshadow005.h"
 
 namespace m3d {
+void stampImmutableShadow(ShadowMap& shadow) noexcept {
+ // Shared by all frontend modules and the production host; no per-DLL collisions.
+ static std::atomic<uint64_t> next{1};
+ uint64_t serial=next.load(std::memory_order_relaxed);
+ // Saturate on exhaustion rather than reusing a potentially live cache key.
+ while(serial!=0){
+  const uint64_t successor=serial==UINT64_MAX?0:serial+1;
+  if(next.compare_exchange_weak(serial,successor,std::memory_order_relaxed)){
+   shadow.immutableSerial=serial;return;
+  }
+ }
+ shadow.immutableSerial=0;
+}
 ShadowMap buildShadow(const Scene&s,Stats&st){return buildShadow(s,st,sun);}
 ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
  ShadowMap m;zshadow::fit(m,s,projectionDirection);

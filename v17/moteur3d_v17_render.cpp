@@ -1,5 +1,7 @@
 #include "moteur3d_v17_render.h"
 #include "weather/solar_cycle.h"
+#include "backends/resource_lifecycle.h"
+#include "backends/backend_camera_policy.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -8,6 +10,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cmath>
+#include <limits>
+#include <exception>
+#include <new>
 #include <thread>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -25,22 +31,24 @@
 namespace cse::v17render {
 
 std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
-    const Request& request,double* buildMilliseconds,bool profileRasterBuild){
+    const Request& request,double* buildMilliseconds,bool profileRasterBuild,bool* reused){
     if(buildMilliseconds)*buildMilliseconds=0.0;
+    if(reused)*reused=false;
     if(!request.shadowCache||!request.scene)return {};
     auto& cache=*request.shadowCache;
     std::lock_guard<std::mutex> lock(cache.mutex);
     const auto& renderScene=request.scene->renderScene;
-    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==renderScene.gpuCacheRevision&&cache.shadow)
+    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==renderScene.gpuCacheRevision&&cache.shadow){
+        if(reused)*reused=true;
         return cache.shadow;
+    }
 
     m3d::Stats shadowStats;
     const auto start=std::chrono::steady_clock::now();
     const auto solar=cse::weather::solarMotion(request.shadowHour,request.scene->solarPolicy);
     auto shadow=std::make_shared<m3d::ShadowMap>(
         m3d::buildShadow(renderScene,shadowStats,m3d::V{solar.east,solar.up,solar.north}));
-    static std::atomic<uint64_t> nextShadowSerial{1};
-    shadow->immutableSerial=nextShadowSerial.fetch_add(1,std::memory_order_relaxed);
+    m3d::stampImmutableShadow(*shadow);
     const double elapsed=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-start).count();
     if(buildMilliseconds)*buildMilliseconds=elapsed;
@@ -50,7 +58,7 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
         if(!profilePath.isEmpty()){
             QFile log(QString::fromLocal8Bit(profilePath));
             if(log.open(QIODevice::WriteOnly|QIODevice::Append|QIODevice::Text)){
-                const QString backend=request.backend==5
+                const QString backend=isVulkan(request.backend)
                     ?QStringLiteral("Vulkan"):QStringLiteral("DX11");
                 const QString line=QStringLiteral(
                     "%1,shadow_build_ms=%2,solar_hour=%3,shadow_bin=%4,backend=%5\n")
@@ -72,6 +80,24 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
 
 
 namespace {
+
+bool currentRequest(const Request& request) noexcept {
+    return request.serial&&request.serial->load(std::memory_order_relaxed)==request.generation;
+}
+void switchResources(int backend){
+    // Production renderPool has one permanent worker. DX11 and LumaTrace
+    // deliberately share their context; only evict when leaving that family.
+    thread_local ResourceFamily previous=ResourceFamily::None;
+    const auto next=resourceFamily(backend);
+    const auto release=releaseOnSwitch(previous,next);
+    if(release.dx)m3d::releaseDirectX11ResourcesForCurrentThread();
+    if(release.compute)m3d::releaseCompute11SceneResources();
+    if(release.vulkan){
+        m3d::releaseVulkanDirectForCurrentThread();
+        m3d::releaseVulkanPreviewForCurrentThread();
+    }
+    previous=next;
+}
 
 struct RenderWork {
     m3d::Stats stats;
@@ -96,7 +122,7 @@ void initializeResult(const Request& request,Result& result){
     result.generation=request.generation;
     result.backendIndex=request.backend;
     result.nativeWindowDetails=request.nativeWindowDetails;
-    result.skyCompositing=request.backend>=4&&request.backend<=6;
+    result.skyCompositing=isRaster(request.backend);
     result.renderThread=reinterpret_cast<quintptr>(QThread::currentThreadId());
 #if defined(_WIN32)
     if(!result.nativeWindowDetails.isEmpty())
@@ -107,69 +133,75 @@ void initializeResult(const Request& request,Result& result){
 }
 
 bool validateRequest(const Request& request,Result& result){
-    if(request.scene&&request.serial&&request.width>0&&request.height>0)return true;
+    const auto finite=[](const m3d::V& v){
+        return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);
+    };
+    const bool dimensions=request.width>0&&request.height>0&&
+        uint64_t(request.width)*uint64_t(request.height)<=
+            uint64_t(std::numeric_limits<int>::max())/sizeof(uint32_t);
+    if(request.scene&&request.serial&&dimensions&&
+       validBackend(request.backend)&&request.sampleCount>0&&
+       std::isfinite(request.renderHour)&&std::isfinite(request.shadowHour)&&
+       std::isfinite(request.cameraPose.fov)&&finite(request.cameraPose.eye)&&
+       finite(request.cameraPose.target)&&cse::backends::validCameraDirection(
+           request.cameraPose.eye.x,request.cameraPose.eye.y,request.cameraPose.eye.z,
+           request.cameraPose.target.x,request.cameraPose.target.y,request.cameraPose.target.z))return true;
     result.error=QStringLiteral("Paramètres de rendu incomplets.");
     return false;
 }
 
 void configureRenderWork(const Request& request,RenderWork& work){
-    work.wantGpu=request.backend==1||request.backend==4||
-                  request.backend==5||request.backend==6;
-    work.raster=request.backend>=4&&request.backend<=6;
-    work.globalIllumination=request.backend==2||request.backend==3;
-    work.vulkan=request.backend==5;
-    work.lumaTrace=request.backend==6;
+    work.wantGpu=isGpu(request.backend);
+    work.raster=isRaster(request.backend);
+    work.globalIllumination=isGi(request.backend);
+    work.vulkan=isVulkan(request.backend);
+    work.lumaTrace=isLumaTrace(request.backend);
 }
 
-bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
-                      Result& result,RenderWork& work){
-    if(!work.wantGpu)return true;
-
-    BackendResult backend;
-    if(work.raster){
-        const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,true);
-        if(!shadow){
-            result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
-            return false;
-        }
-        if(work.lumaTrace){backend=renderLumaTrace(request,camera,*shadow);result.escargotTelemetry=backend.escargotTelemetry;}
-        else if(work.vulkan)backend=renderVulkanRaster(request,camera,*shadow);
-        else backend=renderD3D11Raster(request,camera,*shadow);
-
-        work.ok=backend.ok;
-        work.stats=backend.stats;
-        work.pixels=std::move(backend.pixels);
-        result.nativeFailure=std::move(backend.nativeFailure);
-        result.nativeFallback=backend.nativeFallback;
-        result.directPresented=work.ok&&request.directPresent&&!result.nativeFallback;
-        if(work.ok){
-            result.renderer=work.lumaTrace
-                ?(result.directPresented
-                    ?QStringLiteral("V17 LumaTrace BVH4 — Direct GPU (swapchain)")
-                    :QStringLiteral("V17 LumaTrace BVH4 — affichage Qt (QImage)"))
-                :work.vulkan
-                ?(result.directPresented
-                    ?QStringLiteral("V17 Vulkan Raster — Direct GPU (swapchain)")
-                    :QStringLiteral("V17 Vulkan Raster — affichage Qt (QImage)"))
-                :(result.directPresented
-                    ?QStringLiteral("V17 D3D11 Raster — Direct GPU (swapchain)")
-                    :QStringLiteral("V17 D3D11 Raster — affichage Qt (QImage)"));
-            if(!backend.renderer.isEmpty())result.renderer=std::move(backend.renderer);
-            if(!work.vulkan&&!work.lumaTrace&&m3d::rasterHybridLightingEnabled())
-                result.renderer+=m3d::rasterGiCacheLoaded()
-                    ?QStringLiteral(" — GI transport pré-calculée")
-                    :QStringLiteral(" — sondes approximatives (sans table GI)");
-        }
-    }else{
-        backend=renderD3D11Compute(request,camera);
-        work.ok=backend.ok;
-        work.stats=backend.stats;
-        work.pixels=std::move(backend.pixels);
-        result.renderer=std::move(backend.renderer);
+bool dispatchRaster(const Request& request,const m3d::Camera& camera,
+                    const m3d::ShadowMap& shadow,BackendResult& backend){
+    switch(static_cast<Backend>(request.backend)){
+    case Backend::LumaTrace: backend=renderLumaTrace(request,camera,shadow);return true;
+    case Backend::Vulkan: backend=renderVulkanRaster(request,camera,shadow);return true;
+    case Backend::D3D11Raster: backend=renderD3D11Raster(request,camera,shadow);return true;
+    default:return false;
     }
+}
 
-    if(work.ok)return true;
+QString rasterDescription(const RenderWork& work,bool direct){
+    if(work.lumaTrace)return direct
+        ?QStringLiteral("V17 LumaTrace BVH4 — Direct GPU (swapchain)")
+        :QStringLiteral("V17 LumaTrace BVH4 — affichage Qt (QImage)");
+    if(work.vulkan)return direct
+        ?QStringLiteral("V17 Vulkan Raster — Direct GPU (swapchain)")
+        :QStringLiteral("V17 Vulkan Raster — affichage Qt (QImage)");
+    return direct
+        ?QStringLiteral("V17 D3D11 Raster — Direct GPU (swapchain)")
+        :QStringLiteral("V17 D3D11 Raster — affichage Qt (QImage)");
+}
 
+void collectGpuResult(BackendResult& backend,RenderWork& work){
+    work.ok=backend.ok;
+    work.stats=backend.stats;
+    work.pixels=std::move(backend.pixels);
+}
+
+void collectRasterPresentation(const Request& request,BackendResult& backend,
+                               Result& result,const RenderWork& work){
+    if(work.lumaTrace)result.escargotTelemetry=backend.escargotTelemetry;
+    result.nativeFailure=std::move(backend.nativeFailure);
+    result.nativeFallback=backend.nativeFallback;
+    result.directPresented=work.ok&&request.directPresent&&!result.nativeFallback;
+    if(!work.ok)return;
+    result.renderer=backend.renderer.isEmpty()
+        ?rasterDescription(work,result.directPresented):std::move(backend.renderer);
+    if(!work.vulkan&&!work.lumaTrace&&m3d::rasterHybridLightingEnabled())
+        result.renderer+=m3d::rasterGiCacheLoaded()
+            ?QStringLiteral(" — GI transport pré-calculée")
+            :QStringLiteral(" — sondes approximatives (sans table GI)");
+}
+
+void reportGpuFailure(const BackendResult& backend,Result& result,const RenderWork& work){
     result.error=QStringLiteral(
         "Échec du rendu GPU %1 : %2. Aucun basculement automatique vers le CPU.")
         .arg(work.lumaTrace?QStringLiteral("LumaTrace BVH4"):
@@ -178,40 +210,68 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
     result.renderer=work.lumaTrace?QStringLiteral("V17 LumaTrace BVH4 — erreur"):
         (work.vulkan?QStringLiteral("V17 Vulkan — erreur")
                    :QStringLiteral("V17 GPU D3D11 — erreur"));
-    return false;
 }
 
-bool renderCpuFallback(const Request& request,const m3d::Camera& camera,
-                       Result& result,RenderWork& work){
-    if(!work.wantGpu){
-        m3d::releaseDirectX11NativeForCurrentThread();
-        m3d::releaseVulkanDirectForCurrentThread();
-        m3d::releaseVulkanPreviewForCurrentThread();
+bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
+                      Result& result,RenderWork& work){
+    if(!work.wantGpu)return true;
+    if(!currentRequest(request))return false;
+    BackendResult backend;
+    if(work.raster){
+        const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,true);
+        if(!shadow){
+            result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
+            return false;
+        }
+        if(!currentRequest(request))return false;
+        if(!dispatchRaster(request,camera,*shadow,backend)){
+            result.error=QStringLiteral("Backend raster non reconnu.");
+            return false;
+        }
+        collectGpuResult(backend,work);
+        collectRasterPresentation(request,backend,result,work);
+    }else{
+        backend=renderD3D11Compute(request,camera);
+        collectGpuResult(backend,work);
+        result.renderer=std::move(backend.renderer);
     }
+    if(!work.ok){
+        result.telemetryStats=work.stats;
+        result.telemetryShadowBuildMs=work.shadowBuildMs;
+        reportGpuFailure(backend,result,work);
+    }
+    return work.ok;
+}
+
+bool renderCpuBackend(const Request& request,const m3d::Camera& camera,
+                       Result& result,RenderWork& work){
     if(work.ok){
         result.gpu=true;
         return true;
     }
-
-    m3d::releaseDirectX11NativeForCurrentThread();
+    // Never enter the CPU renderer following a GPU failure.
+    if(work.wantGpu||!currentRequest(request))return false;
     bool shadowReused=false;
-    if(request.shadowCache){
-        std::lock_guard<std::mutex> lock(request.shadowCache->mutex);
-        shadowReused=request.shadowCache->scene.lock()==request.scene&&
-            request.shadowCache->hour==request.shadowHour&&
-            request.shadowCache->contentRevision==request.scene->renderScene.gpuCacheRevision&&request.shadowCache->shadow;
-    }
-    const auto shadow=getOrBuildShadow(request,nullptr,false);
+    // Cache lookup and reuse reporting are one transaction, not two locks.
+    const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,false,&shadowReused);
     if(!shadow){
         result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
         return false;
     }
+    if(!currentRequest(request))return false;
     BackendResult cpu=renderCpu(request,camera,*shadow,shadowReused);
     if(cpu.cancelled||request.serial->load()!=request.generation)return false;
+    if(!cpu.ok){
+        result.error=QString::fromStdWString(cpu.reason);
+        if(result.error.isEmpty())result.error=QStringLiteral("Échec du rendu CPU.");
+        return false;
+    }
     if(work.globalIllumination){
         result.image=std::move(cpu.image);
         result.renderer=std::move(cpu.renderer);
-        result.milliseconds=cpu.milliseconds;
+        result.telemetryStats=cpu.stats;
+        result.telemetryShadowBuildMs=work.shadowBuildMs;
+        result.milliseconds=cpu.milliseconds+work.shadowBuildMs;
         return false; // GI already produced its final QImage.
     }
     work.stats=cpu.stats;
@@ -224,7 +284,7 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
     result.telemetryStats=work.stats;result.telemetryShadowBuildMs=work.shadowBuildMs;
     result.milliseconds=work.stats.ms+work.shadowBuildMs;
     result.lumaTrace2Pending=work.stats.lumaTrace2Pending;
-    if(request.backend==6&&work.stats.gpu){
+    if(isLumaTrace(request.backend)&&work.stats.gpu){
         if(work.stats.lumaTrace15Enabled)result.renderer+=QStringLiteral(" — LT2 V15 / MEMORY 004 — %1 charts / %2 triangles").arg(work.stats.lumaTrace15Charts).arg(work.stats.lumaTrace15Mapped);
         else if(work.stats.lumaTrace2Enabled)result.renderer+=QStringLiteral(" — LT2 legacy");
         else result.renderer+=QStringLiteral(" — LT1");
@@ -253,6 +313,10 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
         return result;
     }
     QImage image(request.width,request.height,QImage::Format_ARGB32);
+    if(image.isNull()){
+        result.error=QStringLiteral("Allocation de l’image impossible.");
+        return result;
+    }
     for(int y=0;y<request.height;++y)
         std::memcpy(image.scanLine(y),work.pixels.data()+size_t(y)*request.width,
                     size_t(request.width)*4);
@@ -265,20 +329,46 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
 static Result executeImpl(const Request& request){
     Result result;
     initializeResult(request,result);
-    if(!validateRequest(request,result))return result;
-
+    if(!validateRequest(request,result)||!currentRequest(request))return result;
+    switchResources(request.backend);
+    if(!currentRequest(request))return result;
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
     const auto camera=m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
     RenderWork work;
     configureRenderWork(request,work);
 
     if(!renderGpuBackend(request,camera,result,work))return result;
-    if(!renderCpuFallback(request,camera,result,work))return result;
+    if(!renderCpuBackend(request,camera,result,work))return result;
     return finalizeResult(request,std::move(result),work);
 }
 Result execute(const Request& request){
     const auto start=std::chrono::steady_clock::now();
-    auto result=executeImpl(request);
+    Result result;
+    try {
+        const int id=resolveBackendId(request.backendKey,request.backend);
+        if(!validBackend(id)){
+            initializeResult(request,result);
+            result.error=QStringLiteral("Backend inconnu.");
+        }else if(id!=request.backend){
+            Request resolved=request;resolved.backend=id;
+            result=executeImpl(resolved);
+        }else{
+            result=executeImpl(request);
+        }
+    } catch(const std::bad_alloc&) {
+        initializeResult(request,result);
+        result.error=QStringLiteral("Mémoire insuffisante pour le rendu.");
+    } catch(const std::exception& e) {
+        initializeResult(request,result);
+        result.error=QStringLiteral("Exception de rendu : ")+QString::fromUtf8(e.what());
+    }
+    // Native presentation already submitted cannot be undone. Never report a
+    // superseded request as a valid current result to consumers/telemetry.
+    if(request.serial&&!currentRequest(request)&&result.error.isEmpty()){
+        result.image=QImage{};
+        result.directPresented=false;
+        result.error=QStringLiteral("Requête de rendu annulée (génération obsolète).");
+    }
     result.telemetryWallMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     return result;
 }
