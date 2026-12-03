@@ -4,12 +4,13 @@ layout(location=0) in vec3 inPosition;
 layout(location=1) in vec3 inNormal;
 layout(location=2) in vec2 inUV;
 layout(location=3) in uint unusedMaterial;
-layout(location=4) in vec3 boxLo;
-layout(location=5) in float uvScale;
-layout(location=6) in vec3 boxHi;
-layout(location=7) in uint boxMaterial;
-layout(location=8) in vec3 dimensions;
-layout(location=9) in uint uvMode;
+layout(location=4) in uint unusedReceiverId;
+layout(location=5) in vec3 boxLo;
+layout(location=6) in float uvScale;
+layout(location=7) in vec3 boxHi;
+layout(location=8) in uint boxMaterial;
+layout(location=9) in vec3 dimensions;
+layout(location=10) in uint uvMode;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
  vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
@@ -24,6 +25,7 @@ layout(location=0) out vec2 uv;
 layout(location=1) out vec3 normal;
 layout(location=2) out vec3 world;
 layout(location=3) flat out uint material;
+layout(location=4) flat out uint receiverId;
 void main(){
  vec3 p=mix(boxLo,boxHi,step(vec3(0.5),inPosition));
  vec3 n=inNormal;
@@ -45,5 +47,5 @@ void main(){
                  -dot(q,f.up.xyz)*f.forward.w/max(0.001,f.right.w),
                  f.eye.w/(f.eye.w-f.up.w)*z-f.eye.w*f.up.w/(f.eye.w-f.up.w),
                  z);
- normal=n;world=p;material=min(boxMaterial,255u);
+ normal=n;world=p;material=min(boxMaterial,255u);receiverId=0u;
 }
