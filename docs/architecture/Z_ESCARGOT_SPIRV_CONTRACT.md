@@ -4,9 +4,15 @@ This note records the source-level contract to preserve when implementing the Vu
 
 ## Active DX11 call path
 
-On the audited branch, `renderD3D11EscargotRaster()` calls `renderEscargotF16(..., rasterBackend=true)`. The validated projected path obtains a per-camera `EscargotPacketBuild` from `e::projected::Session::build()`, then calls the D3D11-specific preview or native renderer. The host planning code is in `v17/escargot/object_projected.h`; the D3D11 GPU resources and shader path are in the `m3d_escargot_*_d3d11.h` files.
+On the audited branch, `renderD3D11EscargotRaster()` calls `renderEscargotF16(..., rasterBackend=true)`. With the normal configuration (`CSE_WARP_ESCARGOT_OBJECT_GPU` unset and legacy mode unset), the validated path asks `e::projected::Session::build()` for an `EscargotPacketBuild`, then calls the D3D11 projected preview or native renderer. The host planning code is in `v17/escargot/object_projected.h`; the projected GPU pass is in `m3d_escargot_projected_d3d11.h`.
 
 The Vulkan port must call its own Vulkan implementation. It must not route Vulkan requests through `renderEscargotF16()` or change the LumaTrace dispatch in `moteur3d_v17_render_lumatrace.cpp`.
+
+## Keep the 008B path distinct from Object004
+
+The normal 008B path is a projected-geometry reflection. It reflects source triangles about a planar receiver, rasterizes them into a per-receiver optical layer, shades them from material textures and current lighting, and then composites the optical layer at eligible receivers. It does **not** trace a BVH ray through up to 16 transparent intersections for each pixel.
+
+That BVH fragment-tracing path belongs to the optional/legacy Object004 direct-raster route (`CSE_WARP_ESCARGOT_OBJECT_GPU=1`, or a legacy selection). Its `RasterOptics`/ `escRasterOptical` code is not the algorithm to use for a Vulkan port of the validated 008B mode.
 
 ## 008B planner invariants
 
@@ -20,35 +26,31 @@ The Vulkan port must call its own Vulkan implementation. It must not route Vulka
 
 The Vulkan implementation should reuse the existing CPU planner and `EscargotPacketBuild` where safe. It must translate its data into explicit Vulkan formats; it must not reinterpret a D3D11/HLSL buffer layout as Vulkan `std430`.
 
-## GPU pass invariants
+## 008B GPU pass invariants
 
-The D3D11 optical fragment path currently:
-1. Rejects non-receiver IDs and receiver IDs not in the authored eligibility table.
-2. Computes the reflected view direction and Fresnel/specular weight from the receiver material.
-3. Traverses the prepared BVH4 from the reflected world-space point, preserving original primitive IDs and explicit hit status. BVH stack/trace failure is an invalid result, not a miss.
-4. Traverses up to 16 transparent intersections. It accumulates color by transmittance and only resolves on a miss, an opaque hit, or the remaining-transmittance threshold. Exhausted/invalid paths do not produce a reflection.
-5. Shades hits from material albedo/UV, direct lighting, the existing shadow map, optional GI probes and material emission.
-6. Composites coverage and Fresnel weight with the receiver's raster material.
-
-The Vulkan shaders need equivalent behavior and explicit descriptor bindings for BVH nodes/order/geometry, object attributes, receiver eligibility, material textures, shadow/GI inputs and camera/light constants. Primitive indexing, layer ordering, alpha behavior, clip/depth conventions and output color space must be written into the module contract before parity is claimed.
+- For each receiver, use the planned resident source blocks and reflected camera/plane data to project the source geometry into that receiver's optical layer. Preserve the receiver-side clip rule, reflected-camera basis, perspective/depth conventions and block order.
+- Render opaque and transparent blocks with the same ordering and alpha policy. Each receiver needs its own optical depth target; the 75% backing allocation and roughness-selected viewport/scissor are separate values.
+- Preserve the projected pass's material UV/albedo lookup, existing shadow contribution, optional GI probe contribution and emission. Do not substitute the Object004 per-pixel BVH tracer.
+- The main scene pass needs an explicit receiver/object mapping to sample and composite the correct optical layer. The current Vulkan raster vertex/fragment interface only carries material ID, so the Vulkan integration must supply receiver identity without changing visible output when Escargot is disabled.
+- Keep GPU output resident through composition; do not read a full optical image to the CPU between the layer pass and the Vulkan frame.
 
 ## Vulkan host seam requirements
 
 The pass needs the Vulkan host to provide, with documented borrowing and synchronization rules:
 
 - active `VkDevice`, graphics queue family, current frame command buffer and frame/lifetime serial;
-- the scene's immutable geometry/BVH and material/texture data, or a versioned upload view owned by the add-on;
-- the current color target, depth target and compatible render-pass/dynamic-rendering format information;
-- camera, shadow, GI and lighting state corresponding to the same scene revision/frame;
-- viewport extent, sample count and a way to composite optical color without reading the full image back to the CPU.
+- the scene's immutable geometry, resident block plan and material/texture data, or a versioned upload view owned by the add-on;
+- current color/depth targets, sample count and compatible render-pass/subpass information;
+- camera, receiver planes, shadow, GI and lighting state corresponding to the same scene revision/frame;
+- viewport extent and a way to composite optical color without reading the full image back to the CPU.
 
-The existing `VulkanRaster` keeps these resources private. A small opt-in Vulkan-only seam is required. Keep its default path byte-for-byte unchanged where practical and prove the Escargot-disabled frame path does not invoke the add-on. The current native swapchain creation is Win32-only; Linux/macOS work must use a supported host surface or the existing offscreen route rather than claiming native-window portability from SPIR-V alone.
+The existing `VulkanRaster` keeps these resources private. A small opt-in Vulkan-only seam is required. Keep its default path unchanged and prove the Escargot-disabled frame path does not invoke the add-on. The current native swapchain creation is Win32-only; Linux/macOS work must use the supported offscreen/UI route or add and test a platform surface rather than claim native-window portability from SPIR-V alone.
 
 ## Failure behavior and completion gates
 
-- An absent shader, unsupported descriptor/format/sample-count feature, invalid scene revision, BVH traversal error, or resource allocation failure returns a clear Escargot/Vulkan failure.
+- An absent shader, unsupported descriptor/format/sample-count feature, invalid scene revision, or resource allocation failure returns a clear Escargot/Vulkan failure.
 - The opt-in Vulkan feature must never fall back to LT2, DX11, Z Reflect or CPU lighting while reporting Escargot success.
-- Release every add-on-owned buffer/image/pipeline before the Vulkan device is destroyed; invalidate scene-dependent resources on scene/device revision changes.
+- Release every add-on-owned buffer/image/pipeline before the Vulkan device is destroyed; invalidate scene-dependent resources on scene/device revision changes. Async frame slots must not share mutable optical targets or upload buffers.
 - Before a complete-port claim: compile SPIR-V for the declared Vulkan target; verify CPU policy and buffer-bound checks; run the same fixed-pose/day/night scene on Windows, Linux and macOS/MoltenVK; check moving-camera stability, visual parity, alpha, depth, resource lifetime/device loss and GPU timings.
 
 No native compilation, shader compilation, code changes or runtime tests were performed for this contract pass.
