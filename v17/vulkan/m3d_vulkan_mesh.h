@@ -23,12 +23,21 @@ class MeshBuilder {
 public:
     std::vector<GpuVertex> vertices;
     std::vector<TransparentTriangle> transparent;
-    bool transparentMaterial=false;
+    // Allocated only for the opt-in Escargot path; the standard mesh stays unchanged.
+    std::vector<uint32_t> receiverIds,transparentReceiverIds;
+    bool transparentMaterial=false,trackReceiverIds=false,receiverIdMapValid=true;
+    uint32_t activeReceiverId=0;
+
     void tri(V a,V b,V c,V na,V nb,V nc,float ua,float va,float ub,float vb,float uc,float vc,uint32_t mat) {
         if(vertices.size()+transparent.size()*3>12000000u)return;
-        GpuVertex v[3]{};put(v[0],a,na,ua,va,mat);put(v[1],b,nb,ub,vb,mat);put(v[2],c,nc,uc,vc,mat);
-        if(transparentMaterial){TransparentTriangle t{};std::copy(v,v+3,t.v);t.center=(a+b+c)/3.f;transparent.push_back(t);}
-        else vertices.insert(vertices.end(),v,v+3);
+        GpuVertex v[3]{};put(v[0],a,na,ua,va,mat);put(v[1],b,nb,ub,vb,mat);put(v[2],c,nc,uc,vv,mat);
+        if(transparentMaterial){
+            TransparentTriangle t{};std::copy(v,v+3,t.v);t.center=(a+b+c)/3.f;transparent.push_back(t);
+            if(trackReceiverIds)transparentReceiverIds.push_back(activeReceiverId);
+        } else {
+            vertices.insert(vertices.end(),v,v+3);
+            if(trackReceiverIds)receiverIds.insert(receiverIds.end(),3,activeReceiverId);
+        }
     }
 
     void face(V a,V b,V c,V d,V n,uint32_t mat,float uvScale) {
@@ -187,8 +196,17 @@ struct BoxInstance {
 };
 static_assert(sizeof(BoxInstance)==48,"Vulkan and DX11 box instance formats must match");
 inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=nullptr,
-                         std::vector<FoliageInstance>* canopies=nullptr) {
+                         std::vector<FoliageInstance>* canopies=nullptr,
+                         bool collectReceiverIds=false) {
     MeshBuilder mesh;
+    mesh.trackReceiverIds=collectReceiverIds;
+    if(collectReceiverIds){
+        mesh.receiverIdMapValid=scene.escargotReceiverIds.size()==scene.obj.size();
+        // Instanced templates have no per-source receiver identity. Expand them
+        // only for this opt-in path; the default renderer keeps its fast instances.
+        boxes=nullptr;
+        canopies=nullptr;
+    }
     std::vector<uint8_t> skip;
     if(boxes||canopies)skip.assign(scene.obj.size(),0);
     if(boxes) {
@@ -237,6 +255,8 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
     }
     for(size_t objectIndex=0;objectIndex<scene.obj.size();objectIndex++) {
         if(!skip.empty()&&skip[objectIndex])continue;
+        mesh.activeReceiverId=collectReceiverIds&&mesh.receiverIdMapValid
+            ?scene.escargotReceiverIds[objectIndex]:0u;
         const Obj& o=scene.obj[objectIndex];
         const uint32_t m=o.mat;
         const float scale=(o.kind==Kind::Box||o.kind==Kind::RoundBox)?uvScaleForMaterial(scene,m):0.f;
@@ -266,7 +286,12 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
         mesh.transparentMaterial=false;
         if(mesh.vertices.size()+mesh.transparent.size()*3 > 12000000u)break;
     }
+    mesh.activeReceiverId=0;
     mesh.ground(scene);
+    if(collectReceiverIds &&
+       (mesh.receiverIds.size()!=mesh.vertices.size() ||
+        mesh.transparentReceiverIds.size()!=mesh.transparent.size()))
+        mesh.receiverIdMapValid=false;
     return mesh;
 }
 
