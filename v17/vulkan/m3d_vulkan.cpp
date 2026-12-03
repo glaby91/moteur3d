@@ -1352,11 +1352,12 @@ class VulkanRaster final {
             stages[i].module=modules[i];stages[i].pName="main";
         }
         VkVertexInputBindingDescription vb{0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX};
-        VkVertexInputAttributeDescription attrs[4]{
+        VkVertexInputAttributeDescription attrs[5]{
             {0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,p)},
             {1,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,n)},
             {2,0,VK_FORMAT_R32G32_SFLOAT,offsetof(Vertex,uv)},
-            {3,0,VK_FORMAT_R32_UINT,offsetof(Vertex,material)}};
+            {3,0,VK_FORMAT_R32_UINT,offsetof(Vertex,material)},
+            {4,0,VK_FORMAT_R32_UINT,offsetof(Vertex,receiverId)}};
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         vi.vertexBindingDescriptionCount=1;vi.pVertexBindingDescriptions=&vb;
         vi.vertexAttributeDescriptionCount=4;vi.pVertexAttributeDescriptions=attrs;
@@ -1419,15 +1420,15 @@ class VulkanRaster final {
             {0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX},
             {1,sizeof(vkmesh::BoxInstance),VK_VERTEX_INPUT_RATE_INSTANCE}
         }};
-        std::array<VkVertexInputAttributeDescription,10> boxAttrs{};
-        for(size_t i=0;i<4;i++)boxAttrs[i]=attrs[i];
+        std::array<VkVertexInputAttributeDescription,11> boxAttrs{};
+        for(size_t i=0;i<5;i++)boxAttrs[i]=attrs[i];
         using Box=vkmesh::BoxInstance;
-        boxAttrs[4]={4,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,lo))};
-        boxAttrs[5]={5,1,VK_FORMAT_R32_SFLOAT,uint32_t(offsetof(Box,uvScale))};
-        boxAttrs[6]={6,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,hi))};
-        boxAttrs[7]={7,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Box,material))};
-        boxAttrs[8]={8,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,dimensions))};
-        boxAttrs[9]={9,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Box,uvMode))};
+        boxAttrs[5]={5,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,lo))};
+        boxAttrs[6]={6,1,VK_FORMAT_R32_SFLOAT,uint32_t(offsetof(Box,uvScale))};
+        boxAttrs[7]={7,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,hi))};
+        boxAttrs[8]={8,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Box,material))};
+        boxAttrs[9]={9,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,dimensions))};
+        boxAttrs[10]={10,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Box,uvMode))};
         vi.vertexBindingDescriptionCount=2;vi.pVertexBindingDescriptions=boxBindings.data();
         vi.vertexAttributeDescriptionCount=uint32_t(boxAttrs.size());vi.pVertexAttributeDescriptions=boxAttrs.data();
         ds.depthWriteEnable=VK_TRUE;
@@ -1446,13 +1447,13 @@ class VulkanRaster final {
             {0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX},
             {1,sizeof(vkmesh::FoliageInstance),VK_VERTEX_INPUT_RATE_INSTANCE}
         }};
-        std::array<VkVertexInputAttributeDescription,8> folAttrs{};
-        for(size_t i=0;i<4;i++)folAttrs[i]=attrs[i];
+        std::array<VkVertexInputAttributeDescription,9> folAttrs{};
+        for(size_t i=0;i<5;i++)folAttrs[i]=attrs[i];
         using Foliage=vkmesh::FoliageInstance;
-        folAttrs[4]={4,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Foliage,center))};
-        folAttrs[5]={5,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Foliage,material))};
-        folAttrs[6]={6,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Foliage,radii))};
-        folAttrs[7]={7,1,VK_FORMAT_R32_SFLOAT,uint32_t(offsetof(Foliage,padding))};
+        folAttrs[5]={5,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Foliage,center))};
+        folAttrs[6]={6,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Foliage,material))};
+        folAttrs[7]={7,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Foliage,radii))};
+        folAttrs[8]={8,1,VK_FORMAT_R32_SFLOAT,uint32_t(offsetof(Foliage,padding))};
         vi.vertexBindingDescriptionCount=2;vi.pVertexBindingDescriptions=folBindings.data();
         vi.vertexAttributeDescriptionCount=uint32_t(folAttrs.size());vi.pVertexAttributeDescriptions=folAttrs.data();
         vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&foliagePipeline_),"instanced foliage Vulkan pipeline");
