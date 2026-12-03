@@ -1,6 +1,6 @@
 # Z Escargot Vulkan port — audit and plan
 
-Status: port in progress. Pass 1 audit is recorded; Pass 2 now carries authored receiver IDs through Vulkan mesh construction. The shader does not consume them yet, so Escargot is not active on Vulkan. No compilation or runtime test has been run.
+Status: port in progress. Pass 1 audit is recorded; Pass 2 carries authored receiver IDs through the Vulkan raster interfaces. Pass 3 has added projected-layer GLSL and shader build rules, but Vulkan resources, packet upload, main-fragment sampling, and dispatch are not connected. Escargot is not active on Vulkan. No compilation or runtime test has been run.
 
 ## Scope
 
@@ -29,7 +29,11 @@ Port the already validated Z Escargot path from the dedicated DX11 branch to the
 
 ## Pass 2 checkpoint — Vulkan receiver IDs
 
-The Vulkan mesh builder now copies each triangle's authored Escargot receiver ID into its GPU vertex. Candidate receiver geometry is kept out of the box and foliage instancing shortcuts so its identity survives mesh conversion. The Vulkan raster, box, and foliage vertex layouts now pass a receiver ID to a matching fragment input; ordinary/instanced geometry carries ID zero. The fragment does not consume the ID yet. This is preparatory plumbing only: no Vulkan Escargot output path or UI option is enabled yet.
+The Vulkan mesh builder now copies each triangle's authored Escargot receiver ID into its GPU vertex. Candidate receiver geometry is kept out of the box and foliage instancing shortcuts so its identity survives mesh conversion. The Vulkan raster, box, and foliage vertex layouts now pass a receiver ID to a matching fragment input; ordinary/instanced geometry carries ID zero. The main fragment still does not consume the ID. This is preparatory plumbing only: no Vulkan Escargot output path or UI option is enabled yet.
+
+## Pass 3 checkpoint — projected layer shaders
+
+Added GLSL vertex/fragment stages matching the DX11 projected optical layer inputs, with Vulkan camera projection, receiver-plane clipping, albedo/preserved-albedo selection, illumination, emission, and opacity. CMake now includes these two shader sources in the Vulkan SPIR-V target. They are not loaded or dispatched by `VulkanRaster` yet; no projected image/depth targets, packet upload, or final Escargot sampling has been implemented.
 
 ## Work sequence
 
