@@ -409,7 +409,7 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v17"
       ],
@@ -420,7 +420,9 @@
         "z_escargot"
       ],
       "sources": [
-        "v17/vulkan/escargot_spirv/plan_session.h"
+        "v17/vulkan/escargot_spirv/plan_session.h",
+        "v17/vulkan/escargot_spirv/resident.vert",
+        "v17/vulkan/escargot_spirv/resident.frag"
       ]
     },
     {
