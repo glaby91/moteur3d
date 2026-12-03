@@ -13,7 +13,7 @@ Le socle d'optimisations Modular 003 et le correctif de test de la Beta 56 sont 
 
 | Cible | Résultat actuel | Exécution |
 |---|---|---|
-| Windows x64, benchmark court | En cours; workflow limité à 18 images (6 DX11, 6 Vulkan, 6 LT2) | [Build 7](https://github.com/glaby91/moteur3d/actions/runs/47062758360) |
+| Windows x64, benchmark court | Réussi, exactement 18 images : 6 DX11, 6 Vulkan, 6 LT2 | [Build 7](https://github.com/glaby91/moteur3d/actions/runs/47062758360) · [résultats ZIP](https://github.com/glaby91/moteur3d/actions/runs/47062758360/artifacts/15697917235) |
 | Linux Vulkan x86_64 | Réussie | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955079) |
 | macOS ARM64 MoltenVK | Réussie | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955092) |
 | Android ARM64 et x86_64 | APK compilés; test émulateur en cours | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955035) |
