@@ -394,15 +394,15 @@ public:
         return enqueue(scene,shadows,cam,w,h,1,error,nullptr,nullptr,&bvh)&&
                receive(pixels,stats,error);
     }
-    bool renderEscargotRaster(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+    bool renderEscargotRaster(const Scene& scene,const LumaTraceBvh4* bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
                 std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
         releasePresenter();
-        return enqueue(scene,shadows,cam,w,h,1,error,nullptr,nullptr,nullptr,&bvh)&&receive(pixels,stats,error);
+        return enqueue(scene,shadows,cam,w,h,1,error,nullptr,nullptr,nullptr,bvh)&&receive(pixels,stats,error);
     }
-    bool presentEscargotRaster(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+    bool presentEscargotRaster(const Scene& scene,const LumaTraceBvh4* bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
                  HWND hwnd,Stats& stats,std::wstring& error) {
         if(!hwnd || !IsWindow(hwnd)){error=L"Fenêtre native DirectX 11 indisponible.";return false;}
-        return enqueue(scene,shadows,cam,w,h,1,error,hwnd,&stats,nullptr,&bvh);
+        return enqueue(scene,shadows,cam,w,h,1,error,hwnd,&stats,nullptr,bvh);
     }
     bool present(const Scene& scene,const ShadowMap& shadows,const Camera& cam,int w,int h,
                  HWND hwnd,Stats& stats,std::wstring& error,
@@ -423,11 +423,12 @@ public:
                  const LumaTraceBvh4* lumaBvh=nullptr,
                  const LumaTraceBvh4* opticalBvh=nullptr) {
         const auto started=Clock::now();
-        if((opticalBvh&&(!escargotInput||!escargotInput->rasterOnly))||
-           (escargotInput&&escargotInput->rasterOnly&&!opticalBvh)){
+        const bool rasterEscargot=escargotInput&&escargotInput->rasterOnly;
+        if((opticalBvh&&!rasterEscargot)||
+           (rasterEscargot&&(!escargotInput->build||
+             (escargotInput->build->rasterDirect&&!opticalBvh)))){
             error=L"Mode Escargot raster DirectX 11 incomplet.";return false;
         }
-        const bool rasterEscargot=opticalBvh!=nullptr;
         const LumaTraceBvh4* queryBvh=lumaBvh?lumaBvh:opticalBvh;
         if(w<=0||h<=0){error=L"Résolution GPU invalide.";return false;}
         if(depth<1||depth>3){error=L"Profondeur des tampons GPU attendue : 1 à 3.";return false;}
@@ -450,7 +451,7 @@ public:
         const char* multiresEnv=peripheralSetting<0
             ?std::getenv("M3D_V17_PERIPHERAL_MULTIREZ"):nullptr;
         const float atmosphereDensity=scene.underwaterEnvironment?0.f:atmosphere::density();
-        const bool escEnabled=queryBvh&&escargotInput!=nullptr;
+        const bool escEnabled=escargotInput&&(queryBvh||rasterEscargot);
         // F16's stencil is defined in full-resolution pixel coordinates.
         const bool multires=!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
@@ -474,7 +475,7 @@ public:
             m3d::dx11::StartupTimer timing("device_and_scene",!device_||sceneKey_!=scene.obj.data()||
                 sceneIdentity_!=scene.gpuCacheIdentity||sceneRevision_!=scene.gpuCacheRevision||
                 lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
-            if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr))return false;
+            if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
         }
         char zValue[16]{};const DWORD zLength=GetEnvironmentVariableA("M3D_V17_ZREFLECT",zValue,DWORD(sizeof(zValue)));
         const char* zOpt=(zLength>0&&zLength<sizeof(zValue))?zValue:nullptr;
@@ -1851,9 +1852,8 @@ private:
         context_->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
     }
 
-    bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr) {
+    bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr,bool rasterOptics=false) {
         const bool lumaTrace=lumaBvh!=nullptr;
-        const bool rasterOptics=opticalBvh!=nullptr;
         const LumaTraceBvh4* queryBvh=lumaBvh?lumaBvh:opticalBvh;
         if(scene.mat.empty()||scene.mat.size()>256u){
             error=L"DirectX 11 : nombre de matériaux hors limite (1 à 256).";return false;
@@ -2864,14 +2864,14 @@ bool renderD3D11EscargotGpuBuiltPreview(const Scene& scene,const LumaTraceBvh4& 
     if(w<=0||h<=0||w>4096||h>4096||escargotInput||plan.capturePacket){error=L"Invalid DirectX 11 Escargot build request";return false;}
     const EscargotInput input{nullptr,nullptr,w,h,nullptr,false,&plan,&timing,true};
     struct Reset {~Reset(){escargotInput=nullptr;}} reset;escargotInput=&input;
-    return rasterThreadContext().renderEscargotRaster(scene,bvh,shadows,cam,w,h,pixels,stats,error);
+    return rasterThreadContext().renderEscargotRaster(scene,plan.rasterDirect?&bvh:nullptr,shadows,cam,w,h,pixels,stats,error);
 }
 bool renderD3D11EscargotGpuBuiltNative(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,void* hwnd,
     const EscargotPacketBuild& plan,Stats& stats,EscargotBuildTiming& timing,std::wstring& error){
     if(w<=0||h<=0||w>4096||h>4096||!hwnd||escargotInput||plan.capturePacket){error=L"Invalid native DirectX 11 Escargot build request";return false;}
     const EscargotInput input{nullptr,nullptr,w,h,nullptr,false,&plan,&timing,true};
     struct Reset {~Reset(){escargotInput=nullptr;}} reset;escargotInput=&input;
-    return rasterThreadContext().presentEscargotRaster(scene,bvh,shadows,cam,w,h,reinterpret_cast<HWND>(hwnd),stats,error);
+    return rasterThreadContext().presentEscargotRaster(scene,plan.rasterDirect?&bvh:nullptr,shadows,cam,w,h,reinterpret_cast<HWND>(hwnd),stats,error);
 }
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
     const std::vector<float>& packet,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
