@@ -70,12 +70,15 @@ check(rawStart >= 0 && rawEnd > rawStart, 'canonical compute HLSL raw string del
 const canonicalHlsl = hlsl.slice(rawStart + 7, rawEnd);
 check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeSelectedPoints'),
   'canonical HLSL contains the LT2 selected-points entry point');
+check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTriangles'),
+  'canonical HLSL contains the LT2 per-triangle radiance entry point');
 check(hlslExtractor.includes('R\\"HLSL(') && hlslExtractor.includes(')HLSL\\"'),
   'CMake extractor uses the exact canonical raw-string delimiters');
-check(cmake.includes('lumatrace_lt2_selected_points.comp.spv') &&
-      cmake.includes('-S comp -e CSShadeSelectedPoints') &&
-      cmake.includes('list(APPEND V17_VULKAN_SPIRV "${lt2_spv}")'),
-  'Vulkan build compiles and packages the existing LT2 compute entry point');
+check(cmake.includes('lumatrace_lt2_${lt2_kernel_name}.comp.spv') &&
+      cmake.includes('CSShadeTriangles CSShadeSelectedPoints') &&
+      cmake.includes('-S comp -e ${lt2_entry}') &&
+      cmake.includes('list(APPEND V17_VULKAN_SPIRV ${lt2_spv_outputs})'),
+  'Vulkan build compiles and packages both LT2 compute entry points');
 
 const budget = 4096;
 const defaultBudget = 512;
