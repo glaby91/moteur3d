@@ -125,3 +125,10 @@ Windows workflow run #19 on the first compact layout failed during compilation. 
 **Result:** no defect found in this path. `GpuVertex` includes `primitiveId`; the static mesh preparer hashes and compares every byte of the vertex, then emits a matching index for each original vertex. Therefore it cannot merge vertices belonging to different LT2 primitive IDs, and indexed preparation preserves the source triangle order/identity needed by the fragment shader.
 
 **Verification boundary:** source inspection only; no compilation or rendering was run.
+
+
+## Compatibility pass — 2026-12-03: preserve LT2 DX11
+
+**Result:** the Vulkan-specific fixes in commits `3d9cfb4`, `165c550` and `0be91a8` touch only Vulkan renderer/shader files; the shared audit record is in this document. The DX11 layout builder sets the index flag (bit 0), shared-ray flag (bit 1), and split-count bits starting at bit 3. It leaves bit 2 (`0x4`) clear. The compact Vulkan loader is selected only when bit 2 is set; otherwise it calls the existing `loadVertex`. The existing DX11 extended dispatch still uses the shared `Plan::schedule` and consumes a read-only `DispatchView`; this adapter does not replace the LT2 sampling policy.
+
+No DX11 code change was needed for the two Vulkan correctness fixes. No compilation or rendering was run for this compatibility pass.
