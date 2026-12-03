@@ -111,7 +111,7 @@
     },
     {
       "id": "vulkan_mesh",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
@@ -409,7 +409,7 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v17"
       ],
