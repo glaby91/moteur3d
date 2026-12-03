@@ -1266,6 +1266,7 @@ class VulkanRaster final {
         si.minFilter=VK_FILTER_LINEAR;si.magFilter=VK_FILTER_LINEAR;
         si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;si.maxLod=0.f;
         vkcheck(vkCreateSampler(device_,&si,nullptr,&giSampler_),"GI sampler");
+        vkcheck(vkCreateSampler(device_,&si,nullptr,&escargotSampler_),"Escargot layer sampler");
         escargotPacket_=buffer(sizeof(float)*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         std::memset(escargotPacket_.mapped,0,sizeof(float)*4);flush(escargotPacket_);
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
