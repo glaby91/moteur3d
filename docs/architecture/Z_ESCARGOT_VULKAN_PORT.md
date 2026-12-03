@@ -33,7 +33,7 @@ The Vulkan mesh builder now copies each triangle's authored Escargot receiver ID
 
 ## Pass 3 checkpoint — projected layer shaders
 
-Added GLSL vertex/fragment stages matching the DX11 projected optical layer inputs, with Vulkan camera projection, receiver-plane clipping, albedo/preserved-albedo selection, illumination, emission, and opacity. CMake now includes these two shader sources in the Vulkan SPIR-V target. They are not loaded or dispatched by `VulkanRaster` yet; no projected image/depth targets, packet upload, or final Escargot sampling has been implemented.
+Added GLSL vertex/fragment stages matching the DX11 projected optical layer inputs, with Vulkan camera projection, receiver-plane clipping, albedo/preserved-albedo selection, illumination, emission, and opacity. CMake now includes these two shader sources in the Vulkan SPIR-V target. The renderer now reserves descriptor bindings for the packet SSBO and projected layer array, creates a clamped sampler and valid 1×1 fallback resources, and releases them with the Vulkan context. The projected shaders are still not loaded or dispatched by `VulkanRaster`; no per-frame layer targets, packet upload, or final Escargot sampling has been implemented.
 
 ## Work sequence
 
