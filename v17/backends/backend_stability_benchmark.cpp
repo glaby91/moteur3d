@@ -129,7 +129,7 @@ int main(int argc,char** argv){
         auto result=execute(r);
         cse::telemetry::SnapshotContext ctx;ctx.sceneValid=true;ctx.textureResolution=2048;ctx.triangles=r.scene->renderScene.obj.size();ctx.materials=r.scene->renderScene.mat.size();ctx.lights=r.scene->renderScene.lights.size();
         auto q=m3d::rasterQualitySettings();ctx.msaa=int(q.msaaSamples);ctx.anisotropy=int(q.anisotropy);
-        auto row=cse::telemetry::frameSnapshot(result,"V17.639",ctx);
+        auto row=cse::telemetry::frameSnapshot(result,sceneRevision,ctx);
         const bool opticsOk=!p.esc||result.escargotTelemetry.available;
         const bool ltOk=p.vulkanLt2?result.telemetryStats.vulkanLt2Enabled:
             (p.backend!=6||result.telemetryStats.lumaTrace2Enabled==p.lt2);
@@ -148,7 +148,7 @@ int main(int argc,char** argv){
             const auto file=QString("%1_%2_%3.png").arg(p.name,pose.id,QString::number(hour));
             if(result.image.save(out.filePath(file)))row.insert("capture",file);else {row.insert("capture_failed",true);++errors;}}
         if(!append(rows,row))throw std::runtime_error("frame log write failed");
-        telemetry.record(result.milliseconds,result.telemetryWallMs,result.telemetryStats.gpuTimingValid,result.telemetryStats.gpuTotalMs,p.backend,"V17.639",[&]{return row;});
+        telemetry.record(result.milliseconds,result.telemetryWallMs,result.telemetryStats.gpuTimingValid,result.telemetryStats.gpuTotalMs,p.backend,sceneRevision,[&]{return row;});
         if(ok)telemetry.presented();telemetry.tick();
         if(!ok){++errors;qWarning().noquote()<<"FAIL"<<p.name<<pose.id<<hour<<result.error<<result.nativeFailure;}else ++frames;
         return ok;
