@@ -5,6 +5,7 @@
 // The Vulkan renderer owns GPU upload, shaders, synchronization and composition.
 #include "../../escargot/object_projected.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -88,8 +89,8 @@ public:
     static bool validate(const m3d::EscargotPacketBuild& plan,
                          int width, int height,
                          const Metrics& metrics,
-                         size_t sceneObjectCount,
-                         size_t sceneTriangleCount,
+                         std::size_t sceneObjectCount,
+                         std::size_t sceneTriangleCount,
                          std::string& error) {
         constexpr uint64_t maxReceivers = 4;
         constexpr uint64_t maxSubmittedTriangles = 120000;
@@ -116,10 +117,11 @@ public:
             const uint64_t blockEnd = blockBegin + opaqueBlocks + alphaBlocks;
             const int64_t right = int64_t(range.x) + int64_t(range.w);
             const int64_t bottom = int64_t(range.y) + int64_t(range.h);
+            const bool validResolution = range.resolutionPercent == 25u ||
+                range.resolutionPercent == 35u || range.resolutionPercent == 50u ||
+                range.resolutionPercent == 75u;
             if (!range.receiver || uint64_t(range.receiver) > objectCount ||
-                blockEnd > blockTotal || range.resolutionPercent != 25u &&
-                range.resolutionPercent != 35u && range.resolutionPercent != 50u &&
-                range.resolutionPercent != 75u ||
+                blockEnd > blockTotal || !validResolution ||
                 range.x < 0 || range.y < 0 || range.w <= 0 || range.h <= 0 ||
                 right > width || bottom > height) {
                 error = "Escargot-SPIR-V: invalid 008B receiver range";
