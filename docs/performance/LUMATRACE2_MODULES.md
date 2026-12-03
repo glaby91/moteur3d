@@ -21,7 +21,7 @@ Scheduler sequence: invalidate light epoch -> rebuild selection if required -> c
 
 ## Current branch audit — 2026-12-03
 
-Branch: `feature/lt2-backend-neutral-core-001`; PR #107. **LT2 Vulkan wiring is present in this branch, but the current branch head has not yet been validated by CI or on physical GPU hardware.** This implementation is an LT2 compute-assisted raster path. It does not port all LumaTrace GPU features or Escargot to Vulkan.
+Branch: `feature/lt2-backend-neutral-core-001`; PR #107. **LT2 Vulkan wiring is present in this branch, but the branch state documented here has not yet been validated by CI or on physical GPU hardware.** This implementation is an LT2 compute-assisted raster path. It does not port all LumaTrace GPU features or Escargot to Vulkan.
 
 ### Present in source
 
@@ -36,7 +36,7 @@ These source checks establish that the expected pieces are wired by name; they d
 
 Windows workflow run #12 passed at commit `ea4d8315c289277b5b651b9a1d755b74662572d5`. It compiled `lumatrace_lt2_selected_points.comp.spv` and passed the then-configured 18-frame benchmark, but that run used Vulkan Raster and LT2 DX11 profiles; it did **not** execute LT2 Vulkan.
 
-The current feature branch is six commits ahead of `master`, while run #12 used a commit three commits ahead of `master`. Therefore the successful run predates the current Vulkan dispatch, interpolation and dedicated `LT2_Vulkan` benchmark wiring. The PR description and earlier extraction notes that say there is no Vulkan executor are stale; the validation result remains a valid result for its older commit only.
+The current branch state includes additional Vulkan dispatch, interpolation and dedicated `LT2_Vulkan` benchmark wiring beyond the tested commit. Run #12 therefore does not validate the current branch state. The PR description and earlier extraction notes that say there is no Vulkan executor are stale; the validation result remains valid for its older commit only.
 
 ### Gates before calling LT2 Vulkan operational
 
