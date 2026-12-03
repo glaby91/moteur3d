@@ -21,7 +21,7 @@ Scheduler sequence: invalidate light epoch -> rebuild selection if required -> c
 
 ## Current branch audit — 2026-12-03
 
-Branch: `feature/lt2-backend-neutral-core-001`; PR #107. **LT2 Vulkan wiring is present in this branch, but the branch state documented here has not yet been validated by CI or on physical GPU hardware.** This implementation is an LT2 compute-assisted raster path. It does not port all LumaTrace GPU features or Escargot to Vulkan.
+Branch: `feature/lt2-backend-neutral-core-001`; PR #107. **The Vulkan LT2 renderer now compiles on Windows CI, but the 18-frame validation is still blocked by LT2 Vulkan initialization on the software Vulkan device.** This implementation is an LT2 compute-assisted raster path. It does not port all LumaTrace GPU features or Escargot to Vulkan.
 
 ### Present in source
 
@@ -36,7 +36,7 @@ These source checks establish that the expected pieces are wired by name; they d
 
 Windows workflow run #12 passed at commit `ea4d8315c289277b5b651b9a1d755b74662572d5`. It compiled `lumatrace_lt2_selected_points.comp.spv` and passed the then-configured 18-frame benchmark, but that run used Vulkan Raster and LT2 DX11 profiles; it did **not** execute LT2 Vulkan.
 
-The branch contains intended Vulkan LT2 dispatch, interpolation and `LT2_Vulkan` benchmark changes beyond the tested commit, but source integrity is currently broken: `v17/vulkan/m3d_vulkan.cpp` is stored as a one-line binary-like blob. The implementation cannot be treated as buildable or operational. Run #12 validates only its older commit and does not validate the current branch.
+The Run #15 source blob has since been restored as valid C++ in commit `765b40e6752a27608049bcf169e9be23ed8aaef9`. Run #18 compiled the Windows app and benchmark successfully at that commit, but runtime LT2 Vulkan validation failed. Run #12 validates only its older commit and does not validate LT2 Vulkan.
 
 ### Gates before calling LT2 Vulkan operational
 
@@ -82,3 +82,21 @@ The workflow log download endpoint currently fails with a transport-closed error
 2. Run source/static checks, then CMake configure and compile the app and benchmark on Windows with Qt and Vulkan SDK.
 3. Run all 18 requested frames in sequence: DX11 (4), Vulkan (4), LT2 DX11 (5), LT2 Vulkan (5). Confirm LT2 Vulkan reports active dispatch on all five requested frames.
 4. Preserve full build logs, benchmark images, and telemetry. Compare output and timings before describing LT2 Vulkan as validated.
+
+
+## Run #18 — compile succeeded, LT2 Vulkan initialization failed
+
+Workflow run [#18](https://github.com/glaby91/moteur3d/actions/runs/47143362307) at commit `765b40e6752a27608049bcf169e9be23ed8aaef9`:
+- Qt, Vulkan SDK/loader and the pinned V17.644 scene setup passed.
+- CMake configuration and compilation of the app and benchmark passed.
+- The benchmark produced 13 successful frames: DX11 (4), Vulkan (4), LT2 DX11 (5). The first LT2 Vulkan frame failed before an image was produced. Total frame records: 14/18; six PNG captures were preserved.
+- Runtime error: `LT2 Vulkan: geometry or dispatch exceeds device storage-buffer/workgroup limits.` Telemetry identifies llvmpipe and a scene with 1,475,911 triangles. The pre-fix Vulkan LT2 geometry layout used 36 bytes for each of three vertices per triangle (159,398,388 bytes). This is the likely storage-range trigger; the workflow did not record the exact `maxStorageBufferRange` value.
+
+### Follow-up correction now on the branch
+
+Commit `e01f6d5130407ad37fa9c79ad5aa77e76134a7c8` reduces Vulkan LT2 geometry to position+packed normal (16 bytes per vertex; 70,843,728 bytes for this scene) while leaving the DX11 vertex layout unchanged. Review of that change found three missing shader/ABI links, which are now fixed on the current branch:
+- Vulkan center-radiance kernel reads the compact vertex stream.
+- Raster fragment shader receives the compact-geometry flag and uses the matching 4-word stride.
+- GLSL bitcast uses `uvec3`; source preflight now checks these contracts.
+
+The first run on the compact layout, Windows workflow run #19, is still in progress at the time of this update and checks commit `e01f6d5130407ad37fa9c79ad5aa77e76134a7c8`, before those three follow-up fixes. The latest source corrections are pushed after #19 started; a passing compile and all 18 benchmark frames remain to be verified on a workflow run for the corrected head. All CI Vulkan captures so far use llvmpipe, not physical GPU hardware.
