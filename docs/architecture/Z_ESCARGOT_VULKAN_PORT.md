@@ -1,6 +1,6 @@
 # Z Escargot Vulkan port — audit and plan
 
-Status: static audit complete; Vulkan implementation not started. No compilation or runtime test has been run.
+Status: port in progress. Pass 1 audit is recorded; Pass 2 now carries authored receiver IDs through Vulkan mesh construction. The shader does not consume them yet, so Escargot is not active on Vulkan. No compilation or runtime test has been run.
 
 ## Scope
 
@@ -26,6 +26,10 @@ Port the already validated Z Escargot path from the dedicated DX11 branch to the
 5. Declare and enforce image layouts, access masks, and pipeline-stage dependencies between projected rendering, main-scene sampling, and swapchain output. Preserve zero CPU readback in native presentation.
 6. Make preview return a complete frame and make direct presentation use the same Escargot path. If Escargot was requested and its Vulkan path fails, report that failure; do not silently present ordinary Vulkan raster as if Escargot were active.
 7. Enable the Vulkan Escargot UI/launcher gate only after both Vulkan output modes dispatch to the new path.
+
+## Pass 2 checkpoint — Vulkan receiver IDs
+
+The Vulkan mesh builder now copies each triangle's authored Escargot receiver ID into its GPU vertex. Candidate receiver geometry is kept out of the box and foliage instancing shortcuts so its identity survives mesh conversion. Ordinary vertices carry ID zero, and the existing shaders still ignore the added field. This is preparatory plumbing only: no Vulkan Escargot output path or UI option is enabled yet.
 
 ## Work sequence
 
