@@ -1,6 +1,13 @@
 name: Z-Escargot-SPIR-V shader compile
 run-name: Z-Escargot-SPIR-V shaders — ${{ github.ref_name }} / ${{ github.run_number }}
 on:
+  push:
+    branches:
+      - feature/z-escargot-spirv-module
+    paths:
+      - 'v17/CMakeLists.txt'
+      - 'v17/vulkan/escargot_spirv/**'
+      - '.github/workflows/z-escargot-spirv-compile.yml'
   workflow_dispatch:
 permissions:
   contents: read
