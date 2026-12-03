@@ -305,6 +305,20 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster_foliage.vert"
                 VERBATIM)
             list(APPEND V17_VULKAN_SPIRV "${foliage_spv}")
+            # Projected optical layer shaders for the Z Escargot Vulkan pass.
+            foreach(stage IN ITEMS vert frag)
+                set(escargot_spv "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/escargot_projected.${stage}.spv")
+                add_custom_command(OUTPUT "${escargot_spv}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory
+                        "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}"
+                        -V --target-env vulkan1.3
+                        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/escargot_projected.${stage}"
+                        -o "${escargot_spv}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/escargot_projected.${stage}"
+                    VERBATIM)
+                list(APPEND V17_VULKAN_SPIRV "${escargot_spv}")
+            endforeach()
             add_custom_target(v17_vulkan_spirv DEPENDS ${V17_VULKAN_SPIRV})
             add_dependencies(moteur3d_v17 v17_vulkan_spirv)
             add_custom_command(TARGET moteur3d_v17 POST_BUILD
