@@ -79,7 +79,8 @@ public:
         }
 
         const auto& plan = planner_->build(camera, shadow, width, height, metrics);
-        if (!validate(plan, width, height, metrics, error))
+        if (!validate(plan, width, height, metrics,
+                      runtime_->objects.size(), runtime_->renderScene.obj.size(), error))
             return nullptr;
         return &plan;
     }
@@ -87,6 +88,8 @@ public:
     static bool validate(const m3d::EscargotPacketBuild& plan,
                          int width, int height,
                          const Metrics& metrics,
+                         size_t sceneObjectCount,
+                         size_t sceneTriangleCount,
                          std::string& error) {
         constexpr uint64_t maxReceivers = 4;
         constexpr uint64_t maxSubmittedTriangles = 120000;
@@ -103,8 +106,8 @@ public:
             return false;
         }
 
-        const uint64_t sceneTriangles = plan.data.empty() ? 0u
-            : static_cast<uint64_t>(plan.data[0] + 0.5f);
+        const uint64_t objectCount = sceneObjectCount;
+        const uint64_t triangleCount = sceneTriangleCount;
         const uint64_t blockTotal = plan.resident.blocks.size();
         for (const auto& range : plan.projectedRanges) {
             const uint64_t blockBegin = range.blockFirst;
@@ -113,7 +116,7 @@ public:
             const uint64_t blockEnd = blockBegin + opaqueBlocks + alphaBlocks;
             const int64_t right = int64_t(range.x) + int64_t(range.w);
             const int64_t bottom = int64_t(range.y) + int64_t(range.h);
-            if (!range.receiver || uint64_t(range.receiver) > sceneTriangles ||
+            if (!range.receiver || uint64_t(range.receiver) > objectCount ||
                 blockEnd > blockTotal || range.resolutionPercent != 25u &&
                 range.resolutionPercent != 35u && range.resolutionPercent != 50u &&
                 range.resolutionPercent != 75u ||
@@ -127,7 +130,7 @@ public:
                 const uint64_t sourceEnd = uint64_t(block.first) + block.count;
                 const bool alpha = i >= blockBegin + opaqueBlocks;
                 if (!block.count || block.count > maxBlockTriangles ||
-                    sourceEnd > sceneTriangles || (alpha && block.count != 1u)) {
+                    sourceEnd > triangleCount || (alpha && block.count != 1u)) {
                     error = "Escargot-SPIR-V: invalid resident source block";
                     return false;
                 }
