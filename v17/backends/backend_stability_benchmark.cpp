@@ -79,10 +79,14 @@ int main(int argc,char** argv){
     if(!QDir().mkpath(out.absolutePath()))return 3;
     QFile rows(out.filePath("frames.jsonl"));
     if(!rows.open(QIODevice::WriteOnly|QIODevice::Truncate))return 3;
+    QFile sceneMetadata(QString::fromLocal8Bit(argv[1]));
+    if(!sceneMetadata.open(QIODevice::ReadOnly))return 4;
+    const QString sceneRevision=QJsonDocument::fromJson(sceneMetadata.readAll()).object().value("revision").toString();
+    if(sceneRevision.isEmpty())return 4;
     auto& telemetry=cse::telemetry::session();
-    if(!telemetry.start({{"benchmark","modular-stability-003"},{"scene","V17.639"}}))return 4;
+    if(!telemetry.start({{"benchmark","modular-stability-003"},{"scene",sceneRevision}}))return 4;
     struct TelemetryGuard{cse::telemetry::Session& s;~TelemetryGuard(){s.stop();}} tg{telemetry};
-    append(rows,{{"type","start"},{"scene","V17.639"},{"commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))},{"telemetry_root",cse::telemetry::root()},{"os",QSysInfo::prettyProductName()}});
+    append(rows,{{"type","start"},{"scene",sceneRevision},{"commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))},{"telemetry_root",cse::telemetry::root()},{"os",QSysInfo::prettyProductName()}});
     option("M3D_V17_LT_STARTUP_PROFILE","1");
     option("M3D_V17_STATIC_GEOMETRY_PREP","1");option("CSE_WARP_DX_BENCH_PRESENT_INTERVAL","0");
     option("CSE_WARP_VK_BENCH_PRESENT_MODE","FIFO");option("M3D_V17_LUMATRACE2_AREA_POLICY","1");
