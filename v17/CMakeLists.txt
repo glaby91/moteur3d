@@ -344,6 +344,7 @@ add_test(NAME v17_vulkan_rgba_bgra_argb32_parity COMMAND v17_vulkan_readback_smo
 add_executable(v17_vulkan_mesh_smoke "vulkan/tests/mesh_smoke.cpp")
 target_include_directories(v17_vulkan_mesh_smoke PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/vulkan")
 # CPU-only mesh regression: deliberately do not load the full V16 GPU-enabled
 # shared DLL (and its DirectX/Qt/Vulkan loader dependencies) on CI runners.
