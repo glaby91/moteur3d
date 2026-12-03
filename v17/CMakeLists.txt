@@ -306,6 +306,26 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster_foliage.vert"
                 VERBATIM)
             list(APPEND V17_VULKAN_SPIRV "${foliage_spv}")
+            # Independent Z-Escargot-SPIR-V resident shaders. Compile them with the
+            # same Vulkan 1.3 toolchain on Windows, Linux and macOS/MoltenVK.
+            # They are packaged but remain inactive until the dedicated pass is wired.
+            set(V17_ESCARGOT_SPIRV)
+            foreach(stage IN ITEMS vert frag)
+                set(escargotSpv "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.resident.${stage}.spv")
+                add_custom_command(OUTPUT "${escargotSpv}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory
+                        "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}"
+                        -V --target-env vulkan1.3
+                        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/escargot_spirv/resident.${stage}"
+                        -o "${escargotSpv}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/escargot_spirv/resident.${stage}"
+                    VERBATIM)
+                list(APPEND V17_ESCARGOT_SPIRV "${escargotSpv}")
+                list(APPEND V17_VULKAN_SPIRV "${escargotSpv}")
+            endforeach()
+            add_custom_target(v17_z_escargot_spirv_shaders
+                DEPENDS ${V17_ESCARGOT_SPIRV})
             add_custom_target(v17_vulkan_spirv DEPENDS ${V17_VULKAN_SPIRV})
             add_dependencies(moteur3d_v17 v17_vulkan_spirv)
             add_custom_command(TARGET moteur3d_v17 POST_BUILD
