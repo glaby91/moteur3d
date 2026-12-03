@@ -91,10 +91,12 @@ jobs:
           Write-Host "Verified V17.644; engine baseline V17.037 / Modular 003."
       - name: Configure and compile only application and benchmark
         run: |
+          New-Item -ItemType Directory -Force benchmark-results | Out-Null
+          $buildLog = Join-Path $PWD 'benchmark-results/build.log'
           $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic").Path
-          cmake -S v17 -B build-bench -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          cmake -S v17 -B build-bench -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA" 2>&1 | Tee-Object -FilePath $buildLog
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4
+          cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4 2>&1 | Tee-Object -FilePath $buildLog -Append
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run selected modular benchmark
         timeout-minutes: 25
