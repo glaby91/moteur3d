@@ -1,0 +1,95 @@
+name: Z-Escargot-SPIR-V shader compile
+run-name: Z-Escargot-SPIR-V shaders — ${{ github.ref_name }} / ${{ github.run_number }}
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: z-escargot-spirv-compile-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  compile:
+    name: SPIR-V shaders (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            host: windows
+            qt_host: windows
+            qt_arch: win64_msvc2022_64
+            qt_version: '6.8.3'
+          - os: ubuntu-24.04
+            host: linux
+            qt_host: linux
+            qt_arch: linux_gcc_64
+            qt_version: '6.8.3'
+          - os: macos-26
+            host: macos
+            qt_host: mac
+            qt_arch: clang_64
+            qt_version: '6.10.3'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt_version }}
+          host: ${{ matrix.qt_host }}
+          target: desktop
+          arch: ${{ matrix.qt_arch }}
+          modules: qtmultimedia
+          cache: true
+      - name: Install Vulkan SDK (Windows)
+        if: runner.os == 'Windows'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Install Vulkan compiler (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libvulkan-dev glslang-tools
+      - name: Install Vulkan SDK (macOS / MoltenVK)
+        if: runner.os == 'macOS'
+        env:
+          VERSION: '1.4.363.1'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/vulkan-download"
+          mkdir -p "$work"
+          cd "$work"
+          curl --fail --location --retry 2 --max-time 240 "https://sdk.lunarg.com/sdk/download/$VERSION/mac/vulkansdk-macos-$VERSION.zip" -o sdk.zip
+          unzip -q sdk.zip
+          app="$(find "$work" -maxdepth 3 -name '*.app' -print -quit)"
+          test -n "$app"
+          exe="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          "$app/Contents/MacOS/$exe" --root "$RUNNER_TEMP/VulkanSDK" --accept-licenses --default-answer --confirm-command install copy_only=1
+          sdk="$RUNNER_TEMP/VulkanSDK/macOS"
+          test -d "$sdk/include/vulkan"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+      - name: Configure shader target (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cmake -S v17 -B build-spirv -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DM3D_REQUIRE_VULKAN=ON
+      - name: Configure shader target (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S v17 -B build-spirv -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" -DM3D_REQUIRE_VULKAN=ON
+      - name: Compile only the Z-Escargot-SPIR-V shader target
+        shell: bash
+        run: cmake --build build-spirv --config Release --parallel 2 --target v17_z_escargot_spirv_shaders
+      - name: Verify generated SPIR-V files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s build-spirv/vulkan-shaders/z_escargot_spirv.resident.vert.spv
+          test -s build-spirv/vulkan-shaders/z_escargot_spirv.resident.frag.spv
