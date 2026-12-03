@@ -280,14 +280,14 @@ void main() {
    vec3 localIrradiance=p.lightRgb[i].rgb*energy*max(0.0,dot(n,toLight));
    // Geometry outside LT2's opaque-triangle map (analytic shapes and
    // transparent surfaces) retains the ordinary local-light raster path.
-   bool lt2Mapped=f.misc.z>.5&&lt2PrimitiveId<f.lt2Bounds.x;
+   bool lt2Mapped=f.misc.z>.5&&f.lt2Controls.x!=0u&&lt2PrimitiveId<f.lt2Bounds.x;
    if(!lt2Mapped)color+=(balanced?base*localIrradiance:localIrradiance)*zmDiffuse;
    if(localSpecEligible&&energy!=0.0){
       float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),((authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0)))*((authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035))*energy;
       color+=tint*p.lightRgb[i].rgb*pointSpec*specFactor;
    }
  }
- if(f.misc.z>.5&&lt2PrimitiveId<f.lt2Bounds.x){
+ if(f.misc.z>.5&&f.lt2Controls.x!=0u&&lt2PrimitiveId<f.lt2Bounds.x){
    vec3 center=lt2CenterRadiance[lt2PrimitiveId].rgb;
    color+=diffuseBase*lt2Diffuse(lt2PrimitiveId,world,center);
  }
