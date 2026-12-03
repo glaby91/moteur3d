@@ -5,6 +5,8 @@
 #include "m3d_lumatrace_cpu.h"
 #include "m3d_lumatrace_adaptive.h"
 #include "m3d_lumatrace2_plan.h"
+#include "m3d_lumatrace2_dispatch.h"
+#include "m3d_lumatrace_shader_abi.h"
 #include "m3d_lumatrace2_safety.h"
 #include "m3d_lumatrace15_plan.h"
 #include <new>
@@ -97,18 +99,7 @@ public:
     void resetExtended() noexcept;
     void reset() noexcept;
 private:
-    struct alignas(16) Params {
-        uint32_t counts[4];
-        float lights[lumatrace_adaptive::maxLocalLights][4],colors[lumatrace_adaptive::maxLocalLights][4];
-        uint32_t probeDims[4];
-        float probeOrigin[4],probeSpan[4],sunDirection[4],sunColor[4];
-        uint32_t preservedLayers[64][4];
-        uint32_t geometryLayout[4];
-        uint32_t adaptiveZero[512];
-        uint32_t surfaceControls[4];
-        float cones[lumatrace_adaptive::maxLocalLights][4];
-    };
-    static_assert(sizeof(Params)==15488 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
+    using Params = lumatrace_shader_abi::Params;
 
     bool makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
                               UINT stride,UINT bind,D3D11_USAGE usage,
@@ -143,8 +134,8 @@ private:
     bool fallbackExtended(ID3D11Device* device,ID3D11DeviceContext* context,bool areaPolicy,const wchar_t* reason,std::wstring& error);
     static uint32_t extendedWorkBudget();
     bool submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
-                            ID3D11ShaderResourceView* indices,std::wstring& error);
-    void publishExtendedState(ID3D11DeviceContext* context);
+                            ID3D11ShaderResourceView* indices,const lumatrace2::DispatchView& view,std::wstring& error);
+    void publishExtendedState(ID3D11DeviceContext* context,const lumatrace2::DispatchView& view);
     bool dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,
                          const Scene& scene,const LumaTraceCpuScene* cpu,const LumaTraceBvh4* bvh,Params& p,std::wstring& error);
     lumatrace15::Plan surfacePlan_;
