@@ -13,12 +13,12 @@ Le socle d'optimisations Modular 003 et le correctif de test de la Beta 56 sont 
 
 | Cible | Résultat actuel | Exécution |
 |---|---|---|
-| Windows x64, benchmark court | Réussi, exactement 18 images : 6 DX11, 6 Vulkan, 6 LT2 | [Build 7](https://github.com/glaby91/moteur3d/actions/runs/47062758360) · [résultats ZIP](https://github.com/glaby91/moteur3d/actions/runs/47062758360/artifacts/15697917235) |
-| Linux Vulkan x86_64 | Réussie | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955079) |
-| macOS ARM64 MoltenVK | Réussie | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955092) |
-| Android ARM64 et x86_64 | APK compilés; test émulateur en cours | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955035) |
+| Windows x64, benchmark court | Réussi : 18 trames (6 par backend), 0 échec | [Build 8](https://github.com/glaby91/moteur3d/actions/runs/47065075436) · [résultats ZIP](https://github.com/glaby91/moteur3d/actions/runs/47065075436/artifacts/15698703783) |
+| Linux Vulkan x86_64 | Réussie | [Build 23](https://github.com/glaby91/moteur3d/actions/runs/47065075375) |
+| macOS ARM64 MoltenVK | Réussie | [Build 23](https://github.com/glaby91/moteur3d/actions/runs/47065075346) |
+| Android ARM64 et x86_64 | APK compilés; QA émulateur du Build 23 en cours. Build 22 : crash natif à l’arrêt (`pthread_mutex_lock` sur mutex détruit). | [Build 23](https://github.com/glaby91/moteur3d/actions/runs/47065075327) |
 
-La référence Beta 56 est le [build Windows 56](https://github.com/glaby91/moteur3d/actions/runs/46950916593), commit `c565b4a6`. La comparaison avec Modular 003 a montré un écart de test uniquement; le correctif de test est inclus dans `master`. La compilation en cours est un nouveau build de validation, pas une nouvelle version Beta. Ces validations CI ne remplacent pas une comparaison visuelle sur GPU physique.
+La référence Beta 56 est le [build Windows 56](https://github.com/glaby91/moteur3d/actions/runs/46950916593), commit `c565b4a6`. La comparaison avec Modular 003 a montré un écart de test uniquement; le correctif de test est inclus dans `master`. Le Build 8 lit maintenant la révision de scène depuis `scene.json` et a validé V17.644, exactement 18 trames (6 DX11, 6 Vulkan, 6 LT2), sans échec. Il produit six captures PNG en 640×360. Le runner utilise Microsoft Hyper-V Video et llvmpipe; ces données ne valident pas la parité visuelle sur GPU physique ni le rendu Full HD.
 
 Scène officielle : [V17.644](https://github.com/glaby91/moteur3d-scene/releases/tag/scene-reflect-V17.644) · [téléchargement direct](https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.644/V17-scene.zip).
 
@@ -32,7 +32,7 @@ Scène officielle : [V17.644](https://github.com/glaby91/moteur3d-scene/releases
 - Décomposition : une fonction par responsabilité, noms explicites, sans surcharge, sans copies ou synchronisations supplémentaires ; mutualisation des fonctions communes.
 - Démarrage LumaTrace : mesurer les coûts de préparation et de construction BVH/BVH4 ; privilégier le cache CSP001 associé à la scène. Aucun gain nouveau mesuré.
 - Parité DX11/Vulkan et optimisation HD620 : objectifs maintenus, à mesurer.
-- Validation : cinq passes documentées dans l’audit Modular 003, puis intégration dans `master`. Les builds Linux et macOS ont réussi; le benchmark Windows ciblé et le test émulateur Android sont en cours. Les modules optionnels restent soumis à leurs validations backend spécifiques.
+- Validation : audit Modular 003 intégré dans `master`; les nouvelles compilations Windows, Linux et macOS sont réussies. Les APK Android sont compilés; son QA émulateur reste à résoudre. Les modules optionnels restent soumis à leurs validations backend spécifiques.
 
 
 ## Chantiers en cours — 29 novembre 2026
