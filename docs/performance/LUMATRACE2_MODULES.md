@@ -118,3 +118,10 @@ Windows workflow run #19 on the first compact layout failed during compilation. 
 **Planned correction:** rebuild LT2 resources for `Geometry` and `Full` invalidations before rebuilding/drawing the raster mesh. Avoid a duplicate build on first enable, since that frame already prepared LT2 from the current scene. Parameter-only changes remain handled by the existing per-frame lighting-generation invalidation.
 
 **Verification boundary:** confirmed by static control-flow review of `render()`, `sceneKey()` and `vkdirty::classify()`. No compilation or rendering was run.
+
+
+## Static pass — 2026-12-03: primitive identity through indexed preparation
+
+**Result:** no defect found in this path. `GpuVertex` includes `primitiveId`; the static mesh preparer hashes and compares every byte of the vertex, then emits a matching index for each original vertex. Therefore it cannot merge vertices belonging to different LT2 primitive IDs, and indexed preparation preserves the source triangle order/identity needed by the fragment shader.
+
+**Verification boundary:** source inspection only; no compilation or rendering was run.
