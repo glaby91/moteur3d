@@ -1,0 +1,148 @@
+#pragma once
+
+// Portable CPU-side adapter for the validated projected 008B planner.
+// This file intentionally has no Direct3D, Qt or Vulkan API dependencies.
+// The Vulkan renderer owns GPU upload, shaders, synchronization and composition.
+#include "../../escargot/object_projected.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace m3d::vulkan::escargotSpirv {
+
+class PlanSession final {
+public:
+    using Metrics = m3d::escargot::projected::Metrics;
+
+    PlanSession() = default;
+    PlanSession(const PlanSession&) = delete;
+    PlanSession& operator=(const PlanSession&) = delete;
+
+    void reset() noexcept {
+        planner_.reset();
+        runtime_ = nullptr;
+        database_ = nullptr;
+        sceneRevision_ = 0;
+    }
+
+    bool prepare(const m3d::v16::Runtime& runtime,
+                 const m3d::v16::SceneDatabase& database,
+                 std::string& error) {
+        const auto& scene = runtime.renderScene;
+        if (scene.escargotReceiverIds.size() != scene.obj.size()) {
+            error = "Escargot-SPIR-V: authored receiver ownership is missing or stale";
+            reset();
+            return false;
+        }
+
+        const uint64_t revision = scene.gpuCacheRevision;
+        if (planner_ && runtime_ == &runtime && database_ == &database &&
+            sceneRevision_ == revision) {
+            error.clear();
+            return true;
+        }
+
+        reset();
+        runtime_ = &runtime;
+        database_ = &database;
+        sceneRevision_ = revision;
+        // These are the validated resident/adaptive 008B planner settings.
+        planner_ = std::make_unique<m3d::escargot::projected::Session>(
+            runtime, database, true, true);
+        if (!planner_->valid()) {
+            error = "Escargot-SPIR-V: 008B scene planner could not prepare this scene";
+            reset();
+            return false;
+        }
+        error.clear();
+        return true;
+    }
+
+    const m3d::EscargotPacketBuild* build(const m3d::Camera& camera,
+                                           const m3d::ShadowMap& shadow,
+                                           int width, int height,
+                                           Metrics& metrics,
+                                           std::string& error) {
+        metrics = Metrics{};
+        if (!planner_ || !runtime_) {
+            error = "Escargot-SPIR-V: planner is not prepared";
+            return nullptr;
+        }
+        if (runtime_->renderScene.gpuCacheRevision != sceneRevision_) {
+            error = "Escargot-SPIR-V: scene revision changed; prepare again";
+            return nullptr;
+        }
+        if (width < 1 || height < 1 || width > 4096 || height > 4096) {
+            error = "Escargot-SPIR-V: invalid viewport dimensions";
+            return nullptr;
+        }
+
+        const auto& plan = planner_->build(camera, shadow, width, height, metrics);
+        if (!validate(plan, width, height, metrics, error))
+            return nullptr;
+        return &plan;
+    }
+
+    static bool validate(const m3d::EscargotPacketBuild& plan,
+                         int width, int height,
+                         const Metrics& metrics,
+                         std::string& error) {
+        constexpr uint64_t maxReceivers = 4;
+        constexpr uint64_t maxSubmittedTriangles = 120000;
+        constexpr uint64_t maxBlockTriangles = 32;
+
+        if (!plan.rasterProjected || !plan.resident.enabled) {
+            error = "Escargot-SPIR-V: planner did not produce resident 008B geometry";
+            return false;
+        }
+        if (plan.projectedRanges.size() > maxReceivers ||
+            metrics.submittedTriangles > maxSubmittedTriangles ||
+            metrics.receivers != plan.projectedRanges.size()) {
+            error = "Escargot-SPIR-V: 008B receiver or triangle budget is invalid";
+            return false;
+        }
+
+        const uint64_t sceneTriangles = plan.data.empty() ? 0u
+            : static_cast<uint64_t>(plan.data[0] + 0.5f);
+        const uint64_t blockTotal = plan.resident.blocks.size();
+        for (const auto& range : plan.projectedRanges) {
+            const uint64_t blockBegin = range.blockFirst;
+            const uint64_t opaqueBlocks = range.blockOpaque;
+            const uint64_t alphaBlocks = range.blockTransparent;
+            const uint64_t blockEnd = blockBegin + opaqueBlocks + alphaBlocks;
+            const int64_t right = int64_t(range.x) + int64_t(range.w);
+            const int64_t bottom = int64_t(range.y) + int64_t(range.h);
+            if (!range.receiver || uint64_t(range.receiver) > sceneTriangles ||
+                blockEnd > blockTotal || range.resolutionPercent != 25u &&
+                range.resolutionPercent != 35u && range.resolutionPercent != 50u &&
+                range.resolutionPercent != 75u ||
+                range.x < 0 || range.y < 0 || range.w <= 0 || range.h <= 0 ||
+                right > width || bottom > height) {
+                error = "Escargot-SPIR-V: invalid 008B receiver range";
+                return false;
+            }
+            for (uint64_t i = blockBegin; i < blockEnd; ++i) {
+                const auto& block = plan.resident.blocks[size_t(i)];
+                const uint64_t sourceEnd = uint64_t(block.first) + block.count;
+                const bool alpha = i >= blockBegin + opaqueBlocks;
+                if (!block.count || block.count > maxBlockTriangles ||
+                    sourceEnd > sceneTriangles || (alpha && block.count != 1u)) {
+                    error = "Escargot-SPIR-V: invalid resident source block";
+                    return false;
+                }
+            }
+        }
+
+        error.clear();
+        return true;
+    }
+
+private:
+    const m3d::v16::Runtime* runtime_ = nullptr;
+    const m3d::v16::SceneDatabase* database_ = nullptr;
+    uint64_t sceneRevision_ = 0;
+    std::unique_ptr<m3d::escargot::projected::Session> planner_;
+};
+
+} // namespace m3d::vulkan::escargotSpirv
