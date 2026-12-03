@@ -200,6 +200,8 @@ class VulkanRaster final {
     VkPipeline opaquePipeline_=VK_NULL_HANDLE,alphaPipeline_=VK_NULL_HANDLE,boxPipeline_=VK_NULL_HANDLE,foliagePipeline_=VK_NULL_HANDLE;
     VkPipeline depthOpaque_=VK_NULL_HANDLE,depthBox_=VK_NULL_HANDLE,depthFoliage_=VK_NULL_HANDLE;
     VkPipeline skyPipeline_=VK_NULL_HANDLE,atmospherePipeline_=VK_NULL_HANDLE;
+    VkPipeline escargotOpaquePipeline_=VK_NULL_HANDLE,escargotAlphaPipeline_=VK_NULL_HANDLE;
+    VkRenderPass escargotRenderPass_=VK_NULL_HANDLE;
     VkPipelineCache pipelineCache_=VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool_=VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptorLayout_=VK_NULL_HANDLE;
@@ -1345,6 +1347,131 @@ class VulkanRaster final {
         writePipelineCache();
         started_=true;
     }
+    void buildEscargotPipelines(){
+        if(escargotRenderPass_&&escargotOpaquePipeline_&&escargotAlphaPipeline_)return;
+        VkFormatProperties formatProperties{};
+        vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R8G8B8A8_UNORM,&formatProperties);
+        constexpr VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if((formatProperties.optimalTilingFeatures&needed)!=needed)
+            throw std::runtime_error("Escargot Vulkan RGBA8 layer format lacks attachment/blend/sample support");
+        VkAttachmentDescription attachments[2]{};
+        attachments[0].format=VK_FORMAT_R8G8B8A8_UNORM;
+        attachments[0].samples=VK_SAMPLE_COUNT_1_BIT;
+        attachments[0].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachments[0].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        attachments[0].stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[0].stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[0].initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        attachments[0].finalLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        attachments[1].format=depthFormat_;
+        attachments[1].samples=VK_SAMPLE_COUNT_1_BIT;
+        attachments[1].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachments[1].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[1].stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[1].stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[1].initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        attachments[1].finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference color{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference depth{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.colorAttachmentCount=1;sub.pColorAttachments=&color;sub.pDepthStencilAttachment=&depth;
+        VkSubpassDependency dependencies[2]{};
+        dependencies[0].srcSubpass=VK_SUBPASS_EXTERNAL;dependencies[0].dstSubpass=0;
+        dependencies[0].srcStageMask=VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        dependencies[0].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        dependencies[0].dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dependencies[1].srcSubpass=0;dependencies[1].dstSubpass=VK_SUBPASS_EXTERNAL;
+        dependencies[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dependencies[1].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dependencies[1].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dependencies[1].dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        dependencies[1].dependencyFlags=VK_DEPENDENCY_BY_REGION_BIT;
+        VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        rp.attachmentCount=2;rp.pAttachments=attachments;rp.subpassCount=1;rp.pSubpasses=&sub;
+        rp.dependencyCount=2;rp.pDependencies=dependencies;
+        VkRenderPass pass=VK_NULL_HANDLE;
+        VkPipeline opaque=VK_NULL_HANDLE,alpha=VK_NULL_HANDLE;
+        VkShaderModule modules[2]{};
+        try{
+            vkcheck(vkCreateRenderPass(device_,&rp,nullptr,&pass),"Escargot projected render pass");
+            const auto code[2]={spirv(shaderFile("escargot_projected.vert.spv")),
+                                spirv(shaderFile("escargot_projected.frag.spv"))};
+            for(int i=0;i<2;i++){
+                VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                ci.codeSize=code[i].size()*sizeof(uint32_t);ci.pCode=code[i].data();
+                vkcheck(vkCreateShaderModule(device_,&ci,nullptr,&modules[i]),"Escargot projected shader module");
+            }
+            VkPipelineShaderStageCreateInfo stages[2]{};
+            for(int i=0;i<2;i++){
+                stages[i].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                stages[i].stage=i?VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_VERTEX_BIT;
+                stages[i].module=modules[i];stages[i].pName="main";
+            }
+            VkVertexInputBindingDescription binding{0,10u*sizeof(float),VK_VERTEX_INPUT_RATE_VERTEX};
+            VkVertexInputAttributeDescription attributes[3]={
+                {0,0,VK_FORMAT_R32G32B32A32_SFLOAT,0},
+                {1,0,VK_FORMAT_R32G32B32A32_SFLOAT,4u*sizeof(float)},
+                {2,0,VK_FORMAT_R32G32_SFLOAT,8u*sizeof(float)}};
+            VkPipelineVertexInputStateCreateInfo vertex{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+            vertex.vertexBindingDescriptionCount=1;vertex.pVertexBindingDescriptions=&binding;
+            vertex.vertexAttributeDescriptionCount=3;vertex.pVertexAttributeDescriptions=attributes;
+            VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+            assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+            viewport.viewportCount=1;viewport.scissorCount=1;
+            VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+            raster.polygonMode=VK_POLYGON_MODE_FILL;raster.lineWidth=1.f;raster.cullMode=VK_CULL_MODE_NONE;
+            raster.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+            samples.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineDepthStencilStateCreateInfo depthState{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+            depthState.depthTestEnable=VK_TRUE;depthState.depthWriteEnable=VK_TRUE;
+            depthState.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;
+            VkPipelineColorBlendAttachmentState opaqueBlend{};
+            opaqueBlend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|
+                VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+            VkPipelineColorBlendStateCreateInfo opaqueBlendState{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+            opaqueBlendState.attachmentCount=1;opaqueBlendState.pAttachments=&opaqueBlend;
+            VkDynamicState dynamicStates[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
+            VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            dynamic.dynamicStateCount=2;dynamic.pDynamicStates=dynamicStates;
+            VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+            info.stageCount=2;info.pStages=stages;info.pVertexInputState=&vertex;
+            info.pInputAssemblyState=&assembly;info.pViewportState=&viewport;
+            info.pRasterizationState=&raster;info.pMultisampleState=&samples;
+            info.pDepthStencilState=&depthState;info.pColorBlendState=&opaqueBlendState;
+            info.pDynamicState=&dynamic;info.layout=layout_;info.renderPass=pass;
+            vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&info,nullptr,&opaque),
+                    "Escargot projected opaque pipeline");
+            VkPipelineColorBlendAttachmentState alphaBlend=opaqueBlend;
+            alphaBlend.blendEnable=VK_TRUE;
+            alphaBlend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
+            alphaBlend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            alphaBlend.colorBlendOp=VK_BLEND_OP_ADD;
+            alphaBlend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;
+            alphaBlend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            alphaBlend.alphaBlendOp=VK_BLEND_OP_ADD;
+            VkPipelineColorBlendStateCreateInfo alphaBlendState=opaqueBlendState;
+            alphaBlendState.pAttachments=&alphaBlend;
+            VkPipelineDepthStencilStateCreateInfo alphaDepth=depthState;
+            alphaDepth.depthWriteEnable=VK_FALSE;
+            VkGraphicsPipelineCreateInfo alphaInfo=info;
+            alphaInfo.pDepthStencilState=&alphaDepth;alphaInfo.pColorBlendState=&alphaBlendState;
+            vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&alphaInfo,nullptr,&alpha),
+                    "Escargot projected alpha pipeline");
+        }catch(...){
+            for(auto module:modules)if(module)vkDestroyShaderModule(device_,module,nullptr);
+            if(alpha)vkDestroyPipeline(device_,alpha,nullptr);
+            if(opaque)vkDestroyPipeline(device_,opaque,nullptr);
+            if(pass)vkDestroyRenderPass(device_,pass,nullptr);
+            throw;
+        }
+        for(auto module:modules)if(module)vkDestroyShaderModule(device_,module,nullptr);
+        escargotRenderPass_=pass;escargotOpaquePipeline_=opaque;escargotAlphaPipeline_=alpha;
+    }
     void buildPipelines(){
         const auto vs=spirv(shaderFile("raster.vert.spv"));
         // Use the optimized profile by default for the HD620 exploration path.
@@ -1547,6 +1674,44 @@ class VulkanRaster final {
         std::clog<<"[CSE WARP Vulkan] Readback memory HOST_CACHED="
                  <<bool(readback_.flags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
                  <<" HOST_COHERENT="<<bool(readback_.flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)<<"\n";
+    }
+    void ensureEscargotTargets(uint32_t w,uint32_t h,uint32_t layers){
+        if(!layers||layers>4)throw std::runtime_error("Escargot Vulkan layer count must be between 1 and 4");
+        if(w==escargotWidth_&&h==escargotHeight_&&layers==escargotLayerCount_)return;
+        if(asyncFrames_&&frameSlotsReady_)drainPendingFrames();
+        VkImageFormatProperties limits{};
+        const VkImageUsageFlags usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
+        vkcheck(vkGetPhysicalDeviceImageFormatProperties(physical_,VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,usage,0,&limits),"Escargot projected image capabilities");
+        if(w>limits.maxExtent.width||h>limits.maxExtent.height||layers>limits.maxArrayLayers)
+            throw std::runtime_error("Escargot projected image exceeds Vulkan device limits");
+        buildEscargotPipelines();
+        for(auto& fb:escargotFramebuffers_){if(fb)vkDestroyFramebuffer(device_,fb,nullptr);fb=VK_NULL_HANDLE;}
+        for(auto& view:escargotLayerViews_){if(view)vkDestroyImageView(device_,view,nullptr);view=VK_NULL_HANDLE;}
+        free(escargotLayers_);free(escargotDepth_);
+        escargotLayers_=image(w,h,layers,VK_FORMAT_R8G8B8A8_UNORM,usage,
+            VK_IMAGE_ASPECT_COLOR_BIT,true);
+        escargotDepth_=image(w,h,1,depthFormat_,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT);
+        for(uint32_t i=0;i<layers;i++){
+            VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            view.image=escargotLayers_.image;view.viewType=VK_IMAGE_VIEW_TYPE_2D;
+            view.format=VK_FORMAT_R8G8B8A8_UNORM;
+            view.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+            view.subresourceRange.levelCount=1;view.subresourceRange.baseArrayLayer=i;
+            view.subresourceRange.layerCount=1;
+            vkcheck(vkCreateImageView(device_,&view,nullptr,&escargotLayerViews_[i]),
+                    "Escargot projected layer view");
+            VkImageView attachments[]={escargotLayerViews_[i],escargotDepth_.view};
+            VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fb.renderPass=escargotRenderPass_;fb.attachmentCount=2;fb.pAttachments=attachments;
+            fb.width=w;fb.height=h;fb.layers=1;
+            vkcheck(vkCreateFramebuffer(device_,&fb,nullptr,&escargotFramebuffers_[i]),
+                    "Escargot projected framebuffer");
+        }
+        escargotWidth_=w;escargotHeight_=h;escargotLayerCount_=layers;
+        activeDescriptorReady_=false;
+        for(auto& slot:frameSlots_)slot.descriptorReady=false;
     }
     void textures(const Scene& scene){
         free(albedo_);free(surface_);
@@ -2111,6 +2276,9 @@ public:
         free(gi0_);free(gi1_);
         checkpoint("BUFFERS_TEXTURES_RELEASED");
         if(atmospherePipeline_)vkDestroyPipeline(device_,atmospherePipeline_,nullptr);
+        if(escargotAlphaPipeline_)vkDestroyPipeline(device_,escargotAlphaPipeline_,nullptr);
+        if(escargotOpaquePipeline_)vkDestroyPipeline(device_,escargotOpaquePipeline_,nullptr);
+        if(escargotRenderPass_)vkDestroyRenderPass(device_,escargotRenderPass_,nullptr);
         if(skyPipeline_)vkDestroyPipeline(device_,skyPipeline_,nullptr);
         if(depthFoliage_)vkDestroyPipeline(device_,depthFoliage_,nullptr);
         if(depthBox_)vkDestroyPipeline(device_,depthBox_,nullptr);
