@@ -91,12 +91,14 @@ check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeSelectedPoints'),
 check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTriangles'),
   'canonical HLSL retains the existing DX11 per-triangle radiance entry point');
 check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTrianglesVulkan') &&
-      canonicalHlsl.includes('Radiance[id]=float4(localLightsAt(id,p,n),1);'),
+      canonicalHlsl.includes('Radiance[id]=float4(localLightsAt(id,p,n),1);') &&
+      canonicalHlsl.includes('Vertex a=loadVulkanLt2Vertex(id*3u)'),
   'Vulkan LT2 center radiance is computed from its shared light/BVH kernel');
 check(canonicalHlsl.includes('Vertex loadVulkanLt2Vertex') &&
       canonicalHlsl.includes('loadVulkanLt2Vertex(id*3u)') &&
       canonicalHlsl.includes('loadVulkanLt2Vertex(id*3u+corner)') &&
-      vkRaster.includes('flags&2u)!=0u?4u:9u'),
+      vkRaster.includes('flags&2u)!=0u?4u:9u') &&
+      vkRaster.includes('uintBitsToFloat(uvec3(lt2GeometryWords[address]'),
   'Vulkan LT2 kernels and raster must agree on the compact position/normal stride');
 check(hlslExtractor.includes('R\\"HLSL(') && hlslExtractor.includes(')HLSL\\"'),
   'CMake extractor uses the exact canonical raw-string delimiters');
