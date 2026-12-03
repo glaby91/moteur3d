@@ -28,7 +28,17 @@ Le moteur validé est **CSE WARP V17.037**, source **Beta 56** avec les optimisa
 - Benchmark de régression borné à 18 images : DX11, Vulkan et LT2, jour/nuit, six images par backend. Les contrôles CI confirment les trois profils et l’absence d’échec.
 - Environnement Vulkan Windows vérifié avant compilation : SDK 1.4.309, loader détecté et manifeste ICD Lavapipe trouvé.
 
-La run Windows 10 correspond au commit `0306906`, qui ne change que le workflow par rapport au code moteur compilé sur `1e1832f). La version produit reste **V17.037 / Modular 003** ; la scène testée est **V17.644**. Les images du runner logiciel servent au contrôle de fonctionnement et ne constituent pas une comparaison de qualité visuelle sur GPU réel.
+### Versions réellement sélectionnées
+
+| Élément | Version / choix |
+|---|---|
+| Application et produit compilés | CSE WARP V17.037 |
+| Base moteur | Source Beta 56 + optimisations Modular 003 ; code moteur au commit `1e1832f` |
+| Noyau partagé | Composants communs issus de V16, réutilisés par l’application V17 ; l’exécutable produit reste V17.037 |
+| Scène de benchmark | V17.644 |
+| Backends testés | DX11 Raster, Vulkan Raster et LumaTrace 2 (LT2) |
+
+La run Windows 10 est au commit `0306906` : il ne modifie que le workflow par rapport au code moteur compilé au commit `1e1832f`. Les images du runner logiciel contrôlent le fonctionnement, mais ne constituent pas une comparaison de qualité visuelle sur GPU réel.
 
 Scène officielle : [V17.644](https://github.com/glaby91/moteur3d-scene/releases/tag/scene-reflect-V17.644) · [téléchargement direct](https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.644/V17-scene.zip).
 
