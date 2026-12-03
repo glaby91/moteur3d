@@ -1,2499 +1,1 @@
-// CSE WARP V17 Vulkan Raster (experimental independent backend).
-// Requires Vulkan API 1.3.204, native GPU raster of the existing Scene and Camera.
-// Two paths: legacy offscreen QImage A/B tests, or native Win32 Vulkan swapchain.
-// The direct path sends rendered GPU pixels to the window without CPU readback.
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef VK_USE_PLATFORM_WIN32_KHR
-#define VK_USE_PLATFORM_WIN32_KHR 1
-#endif
-#include <windows.h>
-#endif
-#include "m3d_engine.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
-#include "m3d_vulkan_mesh.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
-#include "m3d_vulkan_version.h"
-#include "m3d_vulkan_readback.h"
-#include "m3d_vulkan_resources.h"
-#include "m3d_vulkan_mips.h"
-#include "khronos_capture.h"
-#include "vulkan_dirty_policy.h"
-#include "../weather/clouds.h"
-#include "../atmosphere/atmosphere.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
-#include <vulkan/vulkan.h>
-#ifdef __ANDROID__
-#include "../../experiments/android-vulkan/presentation_epoch.h"
-#endif
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cmath>
-#include <cstring>
-#include <cstdlib>
-#include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <memory>
-#include <numeric>
-#include <stdexcept>
-#include <type_traits>
-#include <utility>
-#include <vector>
-#if defined(__ANDROID__) && defined(__x86_64__) && defined(CSE_ANDROID_EMULATOR_TEST)
-#include <QDebug>
-#endif
-
-namespace m3d {
-#ifdef __ANDROID__
-namespace { cse::android_wsi::PresentationEpoch androidPresentationEpoch; }
-void setAndroidVulkanForeground(bool active) noexcept {androidPresentationEpoch.setForeground(active);}
-bool androidVulkanForeground() noexcept {return (androidPresentationEpoch.snapshot()&1u)!=0;}
-#endif
-namespace {
-namespace resources=vulkan::resources;
-using resources::Buffer;
-using resources::Texture;
-using Clock=std::chrono::steady_clock;
-template<class Handle>
-Handle vulkanHandleFromBits(uintptr_t bits) noexcept{
-    if constexpr(std::is_pointer_v<Handle>)return reinterpret_cast<Handle>(bits);
-    else return static_cast<Handle>(bits);
-}
-using Vertex=vkmesh::GpuVertex;
-constexpr uint32_t kMaxMaterials=256, kLights=64;
-void vkcheck(VkResult code,const char* name) {
-    if(code!=VK_SUCCESS)throw std::runtime_error(std::string(name)+" Vulkan error "+std::to_string(int(code)));
-}
-struct alignas(16) Uniforms {
-    float eye[4]{},forward[4]{},right[4]{},up[4]{},sunDir[4]{},sky[4]{};
-    float shadowBase[4]{},shadowRight[4]{},shadowUp[4]{},shadowDirection[4]{},shadowDualRight[4]{},shadowDualUp[4]{};
-    float material[kMaxMaterials][4]{},emission[kMaxMaterials][4]{};
-    float lightPos[kLights][4]{},lightRgb[kLights][4]{},lightCone[kLights][4]{},misc[4]{};
-    float textureDetail[kMaxMaterials][4]{}; // x = protected layer, -1 for auto
-    float skyZenith[4]{},skyHorizon[4]{},skyWind[4]{},skyViewport[4]{};
-    float giOrigin[4]{},giInvSpan[4]{},giInfo[4]{};
-    float atmosphereInfo[4]{};
-    atmosphere::Lights atmosphereLights{};
-    float shadowGlobal[4]{};
-};
-static_assert(sizeof(Uniforms)%16==0,"std140 uniform size must be aligned");
-// Keep existing Frame ABI (including atmosphere and vertex shaders).
-// New per-frame storage avoids exceeding the guaranteed 16 KiB UBO range.
-constexpr uint32_t kParityLights=raster_lights::maxLights;
-struct alignas(16) RasterParityData {
-    float diffuse[kMaxMaterials][4]{},specular[kMaxMaterials][4]{},glow[kMaxMaterials][4]{};
-    float lightPos[kParityLights][4]{},lightRgb[kParityLights][4]{},lightCone[kParityLights][4]{};
-    float controls[4]{}; // balanced, exposure, filmic, number of lights
-};
-static_assert(sizeof(RasterParityData)==24592,"std430 parity ABI");
-
-struct Chunk {uint32_t first=0,count=0;V lo{},hi{};};
-struct DrawRange {uint32_t first=0,count=0;};
-template<typename Visible>
-void collectVisibleRanges(const std::vector<Chunk>& chunks,std::vector<DrawRange>& ranges,Visible visible,bool merge){
-    ranges.clear();
-    for(const auto& chunk:chunks){
-        if(!chunk.count||!visible(chunk))continue;
-        if(merge && !ranges.empty() && uint64_t(ranges.back().first)+ranges.back().count==chunk.first &&
-           uint64_t(ranges.back().count)+chunk.count<=UINT32_MAX)
-            ranges.back().count+=chunk.count;
-        else ranges.push_back({chunk.first,chunk.count});
-    }
-}
-std::vector<uint32_t> spirv(const std::filesystem::path& file){
-    std::ifstream in(file,std::ios::binary|std::ios::ate);
-    if(!in)throw std::runtime_error("Missing Vulkan SPIR-V shader: "+file.u8string());
-    const std::streamoff byteCount=static_cast<std::streamoff>(in.tellg());
-    if(byteCount<=0||(byteCount%4)!=0)throw std::runtime_error("Invalid SPIR-V bytes: "+file.u8string());
-    std::vector<uint32_t> result(static_cast<size_t>(byteCount)/4u);
-    in.seekg(0);in.read(reinterpret_cast<char*>(result.data()),static_cast<std::streamsize>(byteCount));
-    if(!in)throw std::runtime_error("Incomplete SPIR-V shader: "+file.u8string());
-    return result;
-}
-std::filesystem::path shaderFile(const char* name){
-    std::vector<std::filesystem::path> roots;
-#ifdef _WIN32
-    wchar_t exe[MAX_PATH]{};
-    if(GetModuleFileNameW(nullptr,exe,MAX_PATH)){
-        auto p=std::filesystem::path(exe).parent_path();
-        roots.push_back(p/"vulkan");
-        roots.push_back(p);
-    }
-#elif defined(__linux__)
-    std::error_code ec;
-    const auto exe=std::filesystem::read_symlink("/proc/self/exe",ec);
-    if(!ec){roots.push_back(exe.parent_path()/"vulkan");roots.push_back(exe.parent_path());}
-#endif
-    roots.push_back(std::filesystem::current_path()/"vulkan");
-    roots.push_back(std::filesystem::current_path());
-    for(const auto& root:roots)if(std::filesystem::exists(root/name))return root/name;
-    throw std::runtime_error(std::string("Vulkan shader not installed: ")+name);
-}
-uint32_t rgba8(uint32_t rgb) {
-    // ColorLevel holds 0x00RRGGBB. Vk RGBA8 expects R in least-significant byte.
-    return (rgb>>16&255u)|((rgb>>8&255u)<<8)|((rgb&255u)<<16)|0xff000000u;
-}
-uint32_t unpack565(uint16_t c){
-    return ((uint32_t(c>>11&31)*255/31)<<16)|
-           ((uint32_t(c>>5&63)*255/63)<<8)|
-            (uint32_t(c&31)*255/31);
-}
-template<typename T>const T* nearestLevel(const std::vector<T>& levels,uint32_t size) {
-    if(levels.empty())return nullptr;
-    const T* found=&levels.front();
-    for(const T& level:levels)
-       if(level.size>0 && (found->size==0 || std::abs(int(level.size)-int(size))<std::abs(int(found->size)-int(size))))
-           found=&level;
-    return found;
-}
-class VulkanRaster final {
-    // Only the direct renderer creates a surface and swapchain. The existing
-    // preview/benchmark renderer remains completely offscreen.
-    void* presentWindow_=nullptr;
-    VkSurfaceKHR displaySurface_=VK_NULL_HANDLE;
-    VkSwapchainKHR swapchain_=VK_NULL_HANDLE;
-    struct RetiredSwapchain {
-        VkSwapchainKHR handle=VK_NULL_HANDLE;
-        std::vector<VkSemaphore> presentSemaphores;
-    };
-    std::vector<RetiredSwapchain> retiredSwapchains_;
-    std::vector<VkImage> swapImages_;
-    std::vector<VkSemaphore> imageReady_;
-    VkSemaphore imageAcquired_=VK_NULL_HANDLE;
-    VkFence imageAcquiredFence_=VK_NULL_HANDLE;
-    VkExtent2D swapExtent_{};
-    VkFormat swapFormat_=VK_FORMAT_UNDEFINED;
-    bool swapDirty_=false;
-    // Khronos' pre-maintenance1 retirement pattern: old swapchains and their
-    // present-wait semaphores survive until the first image from the new chain
-    // has itself been presented and reacquired.
-    bool retireMarkerPending_=false;
-    uint32_t retireMarkerImage_=UINT32_MAX;
-    VkPresentModeKHR swapMode_=VK_PRESENT_MODE_FIFO_KHR;
-    VkInstance instance_=VK_NULL_HANDLE;
-    bool ownsInstance_=true;
-    bool ownsSurface_=true;
-    VkPhysicalDevice physical_=VK_NULL_HANDLE;
-    VkDevice device_=VK_NULL_HANDLE;
-    VkQueue queue_=VK_NULL_HANDLE;
-    uint32_t family_=0;
-    VkPhysicalDeviceMemoryProperties memoryTypes_{};
-    VkPhysicalDeviceProperties props_{};
-    VkPhysicalDeviceFeatures features_{};
-    VkCommandPool commands_=VK_NULL_HANDLE;
-    VkCommandBuffer cmd_=VK_NULL_HANDLE;
-    VkFence fence_=VK_NULL_HANDLE;
-    VkQueryPool queries_=VK_NULL_HANDLE;
-    VkRenderPass renderPass_=VK_NULL_HANDLE;
-    VkPipelineLayout layout_=VK_NULL_HANDLE;
-    VkPipeline opaquePipeline_=VK_NULL_HANDLE,alphaPipeline_=VK_NULL_HANDLE,boxPipeline_=VK_NULL_HANDLE,foliagePipeline_=VK_NULL_HANDLE;
-    VkPipeline depthOpaque_=VK_NULL_HANDLE,depthBox_=VK_NULL_HANDLE,depthFoliage_=VK_NULL_HANDLE;
-    VkPipeline skyPipeline_=VK_NULL_HANDLE,atmospherePipeline_=VK_NULL_HANDLE;
-    VkPipelineCache pipelineCache_=VK_NULL_HANDLE;
-    VkDescriptorPool descriptorPool_=VK_NULL_HANDLE;
-    VkDescriptorSetLayout descriptorLayout_=VK_NULL_HANDLE;
-    VkDescriptorSet descriptor_=VK_NULL_HANDLE;
-    VkSampler albedoSampler_=VK_NULL_HANDLE,protectedSampler_=VK_NULL_HANDLE,shadowSampler_=VK_NULL_HANDLE;
-    Texture color_,msColor_,depth_,albedo_,surface_,shadow_,shadowEdge_,detailAlbedo_,detailSurface_;
-    Texture gi0_,gi1_;
-    VkSampler giSampler_=VK_NULL_HANDLE;
-    gibake::Table giTable_{};
-    std::filesystem::path giPath_{};
-    uint64_t giSceneHash_=0,giSceneIdentity_=0,giSceneRevision_=~uint64_t(0);
-    const Scene* giScenePointer_=nullptr;
-    bool giAvailable_=false,gi0Uploaded_=false,gi1Uploaded_=false;
-    int giHour0_=-1,giHour1_=-1;
-    float giMix_=0.f;
-    VkFramebuffer framebuffer_=VK_NULL_HANDLE;
-    Buffer vertices_,indices_,transparent_,boxTemplate_,boxInstances_,foliageTemplate_,foliageInstances_,uniform_,parity_,readback_;
-    uint32_t vertexCount_=0,indexCount_=0,transparentCount_=0,boxCount_=0,foliageCount_=0,foliageTemplateCount_=0;
-    bool staticGeometryPrepared_=false; double geometryPrepareMs_=0.,geometryUploadMs_=0.;
-    std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
-    std::vector<vkmesh::TransparentTriangle> glass_;
-    surface_continuity::TransparentSort glassSort_;
-    std::vector<Chunk> chunks_,boxChunks_,foliageChunks_;
-    std::vector<DrawRange> visibleMesh_,visibleBoxes_,visibleFoliage_;
-    bool mergeVisibleDraws_=false;
-    std::vector<uint32_t> stagingColors_;
-    std::array<int32_t,kMaxMaterials> protectedLayer_{};
-    uint32_t width_=0,height_=0;
-    uint64_t sceneIdentity_=0,sceneRevision_=~uint64_t(0);
-    size_t sceneObjects_=0,sceneMaterials_=0;
-    const Scene* scenePointer_=nullptr;
-    vkdirty::Key sceneKey_{};
-    // Persistent CPU copy and mapped instance buffer for mutable opaque boxes.
-    // Identical sizes/materials mean only altered 48-byte instances are written.
-    std::vector<vkmesh::BoxInstance> boxCpuCache_;
-    std::array<float,4> cachedGroundBounds_{};
-    bool fastBoxCache_=false;
-    static std::array<float,4> groundBounds(const Scene& scene){
-        if(scene.obj.empty())return {};
-        float minX=scene.obj.front().mn.x,maxX=scene.obj.front().mx.x;
-        float minZ=scene.obj.front().mn.z,maxZ=scene.obj.front().mx.z;
-        for(const auto& obj:scene.obj){
-            minX=std::min(minX,obj.mn.x);maxX=std::max(maxX,obj.mx.x);
-            minZ=std::min(minZ,obj.mn.z);maxZ=std::max(maxZ,obj.mx.z);
-        }
-        return {std::floor(minX-4.f),std::ceil(maxX+4.f),
-                std::floor(minZ-4.f),std::ceil(maxZ+4.f)};
-    }
-    static bool incrementalEnabled(){
-        const char* disabled=std::getenv("CSE_WARP_VK_OPT_INCREMENTAL");
-        return !disabled || std::strcmp(disabled,"0")!=0;
-    }
-    static vkdirty::Key sceneKey(const Scene& s){
-        return {&s,s.gpuCacheIdentity,s.gpuCacheRevision,
-                s.gpuGeometryRevision,s.gpuMaterialRevision,s.gpuParametersRevision,
-                s.obj.size(),s.mat.size()};
-    }
-    uint64_t shadowImmutableSerial_=0;
-    uint32_t shadowSize_=0,shadowWidth_=0;int shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;
-    std::string adapter_;
-    bool bgraReadback_=false;
-    bool srgbColorEnabled_=false;
-    VkFormat colorFormat_=VK_FORMAT_R8G8B8A8_UNORM;
-    bool started_=false;
-    bool depthPrepassEnabled_=false;
-    uint32_t msaaSetting_=2;
-    RasterQualitySettings configuredQuality_{};
-    float anisotropyActual_=1.f;
-    bool cullingEnabled_=true;
-    VkSampleCountFlagBits msaaSamples_=VK_SAMPLE_COUNT_1_BIT;
-    VkFormat depthFormat_=VK_FORMAT_D32_SFLOAT;
-    // Two GPU frames in flight without modifying the established shading path.
-    // All per-frame mutable state is owned by the slot rather than shared.
-    // Static meshes and material textures are reused; mutation drains pending
-    // frames before freeing or rewriting a shared GPU resource.
-    struct FrameSlot {
-        VkCommandPool commands=VK_NULL_HANDLE;
-        VkCommandBuffer cmd=VK_NULL_HANDLE;
-        VkFence fence=VK_NULL_HANDLE;
-        VkFence acquiredFence=VK_NULL_HANDLE;
-        VkQueryPool queries=VK_NULL_HANDLE;
-        VkSemaphore acquired=VK_NULL_HANDLE;
-        VkDescriptorSet descriptor=VK_NULL_HANDLE;
-        VkFramebuffer framebuffer=VK_NULL_HANDLE;
-        Texture color{},msColor{},depth{};
-        Buffer readback{},transparent{},uniform{},parity{};
-        uint32_t width=0,height=0;
-        bool pending=false,descriptorReady=false;
-    };
-    std::array<FrameSlot,2> frameSlots_{};
-    bool asyncFrames_=false,frameSlotsReady_=false;
-    int activeSlot_=0;
-    uint64_t submittedFrames_=0;
-    bool activePending_=false,activeDescriptorReady_=false;
-    double frameRetireWaitMs_=0.0,frameDrainWaitMs_=0.0;
-    Stats completedGpuStats_{};
-    void swapSlot(FrameSlot& slot){
-        using std::swap;
-        swap(commands_,slot.commands);swap(cmd_,slot.cmd);
-        swap(fence_,slot.fence);swap(imageAcquiredFence_,slot.acquiredFence);
-        swap(queries_,slot.queries);
-        swap(imageAcquired_,slot.acquired);swap(descriptor_,slot.descriptor);
-        swap(framebuffer_,slot.framebuffer);
-        swap(color_,slot.color);swap(msColor_,slot.msColor);swap(depth_,slot.depth);
-        swap(readback_,slot.readback);swap(transparent_,slot.transparent);
-        swap(uniform_,slot.uniform);swap(parity_,slot.parity);
-        swap(width_,slot.width);swap(height_,slot.height);
-        swap(activePending_,slot.pending);
-        swap(activeDescriptorReady_,slot.descriptorReady);
-    }
-    void collectCompletedGpuTiming(){
-        uint64_t stamp[3]{};
-        if(vkGetQueryPoolResults(device_,queries_,0,3,sizeof(stamp),stamp,
-                                 sizeof(uint64_t),VK_QUERY_RESULT_64_BIT)==VK_SUCCESS &&
-           stamp[2]>=stamp[1] && stamp[1]>=stamp[0]){
-            const double period=double(props_.limits.timestampPeriod)*1e-6;
-            completedGpuStats_.gpuDrawMs=double(stamp[1]-stamp[0])*period;
-            completedGpuStats_.gpuTransferMs=double(stamp[2]-stamp[1])*period;
-            completedGpuStats_.gpuTotalMs=double(stamp[2]-stamp[0])*period;
-            completedGpuStats_.gpuTimingValid=true;
-        }
-    }
-    void waitActiveSlot(){
-        if(!activePending_)return;
-        vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),
-                "retire in-flight frame");
-        collectCompletedGpuTiming();
-        activePending_=false;
-    }
-    void useFrameSlot(int slot){
-        if(activeSlot_==slot)return;
-        swapSlot(frameSlots_[activeSlot_]);
-        swapSlot(frameSlots_[slot]);
-        activeSlot_=slot;
-        const auto before=Clock::now();
-        waitActiveSlot();
-        frameRetireWaitMs_=ms(before,Clock::now());
-    }
-    void drainPendingFrames(){
-        if(!asyncFrames_ || !frameSlotsReady_)return;
-        // Expensive only for actual geometry/material/light resource changes,
-        // never for camera movement through a static scene.
-        const auto before=Clock::now();
-        vkcheck(vkDeviceWaitIdle(device_),"drain GPU before scene mutation");
-        frameDrainWaitMs_=ms(before,Clock::now());
-        if(activePending_){collectCompletedGpuTiming();activePending_=false;}
-        for(auto& slot:frameSlots_)slot.pending=false;
-    }
-    void allocateSecondFrame(){
-        if(!asyncFrames_ || frameSlotsReady_)return;
-        swapSlot(frameSlots_[0]); // preserve configured first slot
-        VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        ci.queueFamilyIndex=family_;
-        vkcheck(vkCreateCommandPool(device_,&ci,nullptr,&commands_),"second-frame pool");
-        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ca.commandPool=commands_;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
-        vkcheck(vkAllocateCommandBuffers(device_,&ca,&cmd_),"second-frame commands");
-        VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        vkcheck(vkCreateFence(device_,&fc,nullptr,&fence_),"second-frame fence");
-        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qi.queryType=VK_QUERY_TYPE_TIMESTAMP;qi.queryCount=3;
-        vkcheck(vkCreateQueryPool(device_,&qi,nullptr,&queries_),"second-frame timestamps");
-        VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        vkcheck(vkCreateSemaphore(device_,&sem,nullptr,&imageAcquired_),"second-frame image acquired");
-        VkFenceCreateInfo acquiredFence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        vkcheck(vkCreateFence(device_,&acquiredFence,nullptr,&imageAcquiredFence_),
-                "second-frame image acquired fence");
-        uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        da.descriptorPool=descriptorPool_;da.descriptorSetCount=1;da.pSetLayouts=&descriptorLayout_;
-        vkcheck(vkAllocateDescriptorSets(device_,&da,&descriptor_),"second-frame descriptor");
-        swapSlot(frameSlots_[1]); // both slots stored, current empty
-        swapSlot(frameSlots_[0]); // restore first slot
-        frameSlotsReady_=true;
-        std::clog<<"[CSE WARP Vulkan] Two frames in flight enabled (separate targets/UBO/queries/fences)\n";
-    }
-    static double ms(Clock::time_point start,Clock::time_point end) {
-        return std::chrono::duration<double,std::milli>(end-start).count();
-    }
-    uint32_t type(uint32_t bits,VkMemoryPropertyFlags required,bool cache=false)const {
-        return resources::findMemoryType(memoryTypes_,bits,required,cache);
-    }
-    Buffer buffer(VkDeviceSize bytes,VkBufferUsageFlags usage,VkMemoryPropertyFlags flags,bool preferCached=false){
-        return resources::createBuffer(device_,memoryTypes_,bytes,usage,flags,preferCached);
-    }
-    void flush(Buffer& b){resources::flushBuffer(device_,b);}
-    void invalidate(Buffer& b){resources::invalidateBuffer(device_,b);}
-    void free(Buffer& b){resources::destroyBuffer(device_,b);}
-    Texture image(uint32_t w,uint32_t h,uint32_t layers,VkFormat format,
-                  VkImageUsageFlags usage,VkImageAspectFlags aspect,bool forceArrayView=false,
-                  uint32_t mipLevels=1,VkSampleCountFlagBits samples=VK_SAMPLE_COUNT_1_BIT){
-        return resources::createImage(device_,memoryTypes_,w,h,layers,format,usage,aspect,
-                                      forceArrayView,mipLevels,samples);
-    }
-    Texture image3D(uint32_t w,uint32_t h,uint32_t d){
-#ifdef __APPLE__
-        // Keep RGBA32F and trilinear sampling: unsupported hardware must fail
-        // explicitly rather than silently lower GI precision or disable it.
-        constexpr VkFormat format=VK_FORMAT_R32G32B32A32_SFLOAT;
-        constexpr VkImageUsageFlags usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        VkFormatProperties formatProperties{};
-        vkGetPhysicalDeviceFormatProperties(physical_,format,&formatProperties);
-        constexpr VkFormatFeatureFlags required=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|
-            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        if((formatProperties.optimalTilingFeatures&required)!=required)
-            throw std::runtime_error("GI 3D RGBA32F sampled/linear/transfer format unsupported on macOS");
-        VkImageFormatProperties limits{};
-        vkcheck(vkGetPhysicalDeviceImageFormatProperties(physical_,format,VK_IMAGE_TYPE_3D,
-            VK_IMAGE_TILING_OPTIMAL,usage,0,&limits),"GI 3D RGBA32F image capabilities");
-        if(!w||!h||!d||w>limits.maxExtent.width||h>limits.maxExtent.height||d>limits.maxExtent.depth||
-           !(limits.sampleCounts&VK_SAMPLE_COUNT_1_BIT))
-            throw std::runtime_error("GI 3D dimensions or sample count unsupported on macOS");
-#endif
-        return resources::createImage3D(device_,memoryTypes_,w,h,d);
-    }
-    void uploadProbe(Texture& t,const float* data,size_t bytes,bool uploaded){
-        Buffer stage=buffer(VkDeviceSize(bytes),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        memcpy(stage.mapped,data,bytes);flush(stage);
-        begin();
-        barrier(t,uploaded?VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                uploaded?VK_ACCESS_SHADER_READ_BIT:0,VK_ACCESS_TRANSFER_WRITE_BIT,
-                uploaded?VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT:VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT);
-        VkBufferImageCopy region{};
-        region.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.layerCount=1;
-        region.imageExtent={t.width,t.height,t.depth};
-        vkCmdCopyBufferToImage(cmd_,stage.handle,t.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
-        barrier(t,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-        submit();free(stage);
-    }
-    void ensureGI(const Scene& scene){
-        giAvailable_=false;
-        if(!rasterHybridLightingEnabled())return;
-        const auto path=rasterGiCachePath();
-        if(path.empty())return;
-        const bool changed=path!=giPath_||giScenePointer_!=&scene||
-            giSceneIdentity_!=scene.gpuCacheIdentity||
-            giSceneRevision_!=scene.gpuCacheRevision||scene.gpuCacheIdentity==0;
-        if(changed){
-            giScenePointer_=&scene;giSceneIdentity_=scene.gpuCacheIdentity;
-            giSceneRevision_=scene.gpuCacheRevision;
-            const uint64_t hash=gibake::signature(scene);
-            giPath_=path;giSceneHash_=hash;
-            giTable_=gibake::Table{};
-            gibake::Table candidate;std::string reason;
-            if(gibake::readFile(path,candidate,reason)&&candidate.valid()&&
-                candidate.sceneHash==hash&&candidate.nx<=128&&
-                candidate.ny<=128&&candidate.nz<=128){
-                VkFormatProperties p{};
-                vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R32G32B32A32_SFLOAT,&p);
-                constexpr VkFormatFeatureFlags required=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|
-                    VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-                if((p.optimalTilingFeatures&required)==required)
-                    giTable_=std::move(candidate);
-                else std::clog<<"[CSE WARP Vulkan] GPU cannot linearly filter GI 3D float textures\n";
-            }else std::clog<<"[CSE WARP Vulkan] GI cache absent, invalid or different scene\n";
-            giHour0_=giHour1_=-1;
-            if(giTable_.valid()&&(gi0_.width!=giTable_.nx||gi0_.height!=giTable_.ny||
-                                   gi0_.depth!=giTable_.nz)){
-                free(gi0_);free(gi1_);
-                gi0_=image3D(giTable_.nx,giTable_.ny,giTable_.nz);
-                gi1_=image3D(giTable_.nx,giTable_.ny,giTable_.nz);
-                gi0Uploaded_=gi1Uploaded_=false;
-            }
-        }
-        if(!giTable_.valid())return;
-        unsigned h0=0,h1=0;float mix=0;
-        gibake::hourIndices(giTable_,solarHour,h0,h1,mix);
-        const size_t frame=giTable_.voxelCount()*4;
-        if(giHour0_!=int(h0)){
-            uploadProbe(gi0_,giTable_.rgba.data()+size_t(h0)*frame,
-                        frame*sizeof(float),gi0Uploaded_);
-            gi0Uploaded_=true;giHour0_=int(h0);
-        }
-        if(giHour1_!=int(h1)){
-            uploadProbe(gi1_,giTable_.rgba.data()+size_t(h1)*frame,
-                        frame*sizeof(float),gi1Uploaded_);
-            gi1Uploaded_=true;giHour1_=int(h1);
-        }
-        giMix_=mix;giAvailable_=true;updateDescriptors();
-    }
-    void free(Texture& t){resources::destroyTexture(device_,t);}
-
-    void destroyRetiredSwapchains(){
-        for(auto& retired:retiredSwapchains_){
-            for(VkSemaphore semaphore:retired.presentSemaphores)
-                if(semaphore)vkDestroySemaphore(device_,semaphore,nullptr);
-            if(retired.handle)vkDestroySwapchainKHR(device_,retired.handle,nullptr);
-        }
-        retiredSwapchains_.clear();
-        retireMarkerPending_=false;
-        retireMarkerImage_=UINT32_MAX;
-    }
-    // Pixels are presented by Vulkan, not by a QImage or CPU-mediated upload.
-    // The existing offscreen render pass remains intact and is blitted GPU-to-GPU.
-    void createSwapchain(uint32_t preferredW,uint32_t preferredH){
-        if(!displaySurface_)return;
-        VkSurfaceCapabilitiesKHR caps{};
-        vkcheck(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_,displaySurface_,&caps),
-                "surface capabilities");
-        if(!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
-            throw std::runtime_error("Win32 surface cannot accept Vulkan GPU transfer destination");
-        VkExtent2D extent=caps.currentExtent;
-        if(extent.width==UINT32_MAX){
-            extent.width=std::max(caps.minImageExtent.width,
-                         std::min(preferredW,caps.maxImageExtent.width));
-            extent.height=std::max(caps.minImageExtent.height,
-                          std::min(preferredH,caps.maxImageExtent.height));
-        }
-        if(extent.width==0||extent.height==0)
-            throw std::runtime_error("Native Vulkan viewport has no visible pixels");
-        if(swapchain_&&!swapDirty_&&swapExtent_.width==extent.width&&
-           swapExtent_.height==extent.height)return;
-
-        uint32_t nFormats=0;
-        vkcheck(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_,displaySurface_,&nFormats,nullptr),
-                "surface format count");
-        if(!nFormats)throw std::runtime_error("No Vulkan swapchain surface format");
-        std::vector<VkSurfaceFormatKHR> formats(nFormats);
-        vkcheck(vkGetPhysicalDeviceSurfaceFormatsKHR(physical_,displaySurface_,&nFormats,formats.data()),
-                "surface formats");
-        VkSurfaceFormatKHR chosen{};
-        for(const auto& f:formats){
-            if(f.colorSpace!=VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)continue;
-            if(f.format!=VK_FORMAT_B8G8R8A8_SRGB&&
-               f.format!=VK_FORMAT_R8G8B8A8_SRGB)continue;
-            VkFormatProperties properties{};
-            vkGetPhysicalDeviceFormatProperties(physical_,f.format,&properties);
-            if(properties.optimalTilingFeatures&VK_FORMAT_FEATURE_BLIT_DST_BIT){
-                chosen=f;break;
-            }
-        }
-        // Preserve sRGB. Do not silently substitute UNORM (would darken all
-        // pixels after the hardware sRGB framebuffer conversion).
-        if(chosen.format==VK_FORMAT_UNDEFINED)
-            throw std::runtime_error("No sRGB transfer-destination swapchain; use existing QImage mode");
-        VkFormatProperties sourceProperties{};
-        vkGetPhysicalDeviceFormatProperties(physical_,colorFormat_,&sourceProperties);
-        if(!(sourceProperties.optimalTilingFeatures&VK_FORMAT_FEATURE_BLIT_SRC_BIT))
-            throw std::runtime_error("GPU cannot blit Vulkan sRGB color to display");
-
-        uint32_t nModes=0;
-        vkcheck(vkGetPhysicalDeviceSurfacePresentModesKHR(physical_,displaySurface_,&nModes,nullptr),
-                "surface present-mode count");
-        std::vector<VkPresentModeKHR> modes(nModes);
-        if(nModes)vkcheck(vkGetPhysicalDeviceSurfacePresentModesKHR(physical_,displaySurface_,&nModes,
-                                                                    modes.data()),"present modes");
-        // Prefer uncapped native presentation. FIFO is the only mandatory mode.
-        // An explicit IMMEDIATE benchmark request must not silently fall back.
-        VkPresentModeKHR mode=VK_PRESENT_MODE_FIFO_KHR;
-        const char* requestedMode=std::getenv("CSE_WARP_VK_BENCH_PRESENT_MODE");
-        const bool immediate=std::find(modes.begin(),modes.end(),VK_PRESENT_MODE_IMMEDIATE_KHR)!=modes.end();
-        const bool mailbox=std::find(modes.begin(),modes.end(),VK_PRESENT_MODE_MAILBOX_KHR)!=modes.end();
-        if(requestedMode&&std::strcmp(requestedMode,"IMMEDIATE")==0){
-            if(!immediate)throw std::runtime_error("VSync OFF benchmark requires Vulkan IMMEDIATE present mode (unsupported by driver)");
-            mode=VK_PRESENT_MODE_IMMEDIATE_KHR;
-        }else if(!requestedMode||!*requestedMode){
-            if(immediate)mode=VK_PRESENT_MODE_IMMEDIATE_KHR;
-            else if(mailbox)mode=VK_PRESENT_MODE_MAILBOX_KHR;
-        }else if(std::strcmp(requestedMode,"FIFO")!=0&&mailbox)
-            mode=VK_PRESENT_MODE_MAILBOX_KHR;
-        uint32_t requestedImages=3;
-        if(const char* n=std::getenv("CSE_WARP_VK_BENCH_SWAP_IMAGES")){
-            if(std::strcmp(n,"2")==0)requestedImages=2;
-            else if(std::strcmp(n,"3")!=0)throw std::runtime_error("CSE_WARP_VK_BENCH_SWAP_IMAGES accepts 2 or 3");
-        }
-        const uint32_t imageCount=std::max(caps.minImageCount,requestedImages);
-        uint32_t actualCount=caps.maxImageCount?
-            std::min(imageCount,caps.maxImageCount):imageCount;
-        VkCompositeAlphaFlagBitsKHR alpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        if(!(caps.supportedCompositeAlpha&alpha)){
-            for(VkCompositeAlphaFlagBitsKHR candidate:{
-                VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
-                VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
-                VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR}){
-                if(caps.supportedCompositeAlpha&candidate){alpha=candidate;break;}
-            }
-        }
-        VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-        ci.surface=displaySurface_;ci.minImageCount=actualCount;
-        ci.imageFormat=chosen.format;ci.imageColorSpace=chosen.colorSpace;
-        ci.imageExtent=extent;ci.imageArrayLayers=1;
-        ci.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        ci.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
-        ci.preTransform=caps.currentTransform;
-        ci.compositeAlpha=alpha;ci.presentMode=mode;ci.clipped=VK_TRUE;
-        ci.oldSwapchain=swapchain_;
-        VkSwapchainKHR newSwapchain=VK_NULL_HANDLE;
-        vkcheck(vkCreateSwapchainKHR(device_,&ci,nullptr,&newSwapchain),"create WSI swapchain");
-        if(swapchain_){
-            // vkDeviceWaitIdle does not prove that the presentation engine has
-            // consumed every present-wait semaphore. Keep the retired chain and
-            // its semaphores until a new-chain present has completed and its
-            // image is reacquired (tracked by acquireSwapImage below).
-            retiredSwapchains_.push_back({swapchain_,std::move(imageReady_)});
-            imageReady_.clear();
-        }
-        swapchain_=newSwapchain;
-        retireMarkerPending_=!retiredSwapchains_.empty();
-        retireMarkerImage_=UINT32_MAX;
-        uint32_t nImages=0;
-        vkcheck(vkGetSwapchainImagesKHR(device_,swapchain_,&nImages,nullptr),
-                "swapchain image count");
-        swapImages_.resize(nImages);
-        vkcheck(vkGetSwapchainImagesKHR(device_,swapchain_,&nImages,swapImages_.data()),
-                "swapchain image list");
-        imageReady_.resize(nImages,VK_NULL_HANDLE);
-        VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        for(auto& slot:imageReady_)
-            vkcheck(vkCreateSemaphore(device_,&sem,nullptr,&slot),"per-image present semaphore");
-        swapExtent_=extent;swapFormat_=chosen.format;swapMode_=mode;swapDirty_=false;
-        std::clog<<"[CSE WARP Vulkan] DIRECT DISPLAY via Win32 Vulkan swapchain: "
-                 <<extent.width<<"x"<<extent.height
-                 <<" images="<<nImages<<" mode="<<(mode==VK_PRESENT_MODE_IMMEDIATE_KHR?"IMMEDIATE":mode==VK_PRESENT_MODE_MAILBOX_KHR?"MAILBOX":"FIFO")
-                 <<" GPU blit, no QImage, no mapped readback\n";
-    }
-    uint32_t acquireSwapImage(){
-        uint32_t index=0;
-        auto acquire=[&]{
-            vkcheck(vkResetFences(device_,1,&imageAcquiredFence_),
-                    "reset swapchain acquire retirement fence");
-            return vkAcquireNextImageKHR(device_,swapchain_,UINT64_MAX,
-                                         imageAcquired_,imageAcquiredFence_,&index);
-        };
-        VkResult status=acquire();
-        if(status==VK_ERROR_OUT_OF_DATE_KHR){
-            swapDirty_=true;
-            createSwapchain(swapExtent_.width,swapExtent_.height);
-            status=acquire();
-        }
-        if(status!=VK_SUCCESS&&status!=VK_SUBOPTIMAL_KHR)
-            throw std::runtime_error("Acquire native Vulkan display image: "+std::to_string(int(status)));
-        if(status==VK_SUBOPTIMAL_KHR)swapDirty_=true;
-        if(retireMarkerPending_&&index==retireMarkerImage_){
-            vkcheck(vkWaitForFences(device_,1,&imageAcquiredFence_,VK_TRUE,UINT64_MAX),
-                    "wait for first replacement-chain present before retirement");
-            destroyRetiredSwapchains();
-        }
-        return index;
-    }
-    void recordSwapchainBlit(uint32_t index){
-        VkImage image=swapImages_.at(index);
-        VkImageMemoryBarrier enter{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        enter.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;
-        enter.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        enter.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-        enter.srcQueueFamilyIndex=enter.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        enter.image=image;enter.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        enter.subresourceRange.levelCount=1;enter.subresourceRange.layerCount=1;
-        vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&enter);
-        VkImageBlit blit{};
-        blit.srcSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        blit.srcSubresource.layerCount=1;
-        blit.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        blit.dstSubresource.layerCount=1;
-        blit.srcOffsets[1]={int32_t(width_),int32_t(height_),1};
-        blit.dstOffsets[1]={int32_t(swapExtent_.width),int32_t(swapExtent_.height),1};
-        // Probe 1 clears the swapchain (WSI only). Probe 2 clears the actual
-        // scene framebuffer, then uses the exact production framebuffer->WSI
-        // blit. This separates presentation from scene rasterization.
-        const char* probe=std::getenv("CSE_WARP_VK_KHRONOS_VISUAL_PROBE");
-        if(probe && std::strcmp(probe,"1")==0){
-            const VkClearColorValue marker{{1.f,0.f,.85f,1.f}};
-            VkImageSubresourceRange range{};
-            range.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-            range.levelCount=1;range.layerCount=1;
-            vkCmdClearColorImage(cmd_,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                 &marker,1,&range);
-        }else{
-            if(probe && std::strcmp(probe,"2")==0){
-                VkImageMemoryBarrier sourceToWrite{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                sourceToWrite.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                sourceToWrite.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                sourceToWrite.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-                sourceToWrite.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-                sourceToWrite.srcQueueFamilyIndex=sourceToWrite.dstQueueFamilyIndex=
-                    VK_QUEUE_FAMILY_IGNORED;
-                sourceToWrite.image=color_.image;
-                sourceToWrite.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-                sourceToWrite.subresourceRange.levelCount=1;
-                sourceToWrite.subresourceRange.layerCount=1;
-                vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&sourceToWrite);
-                const VkClearColorValue sourceMarker{{0.f,1.f,.15f,1.f}};
-                VkImageSubresourceRange sourceRange{};
-                sourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-                sourceRange.levelCount=1;sourceRange.layerCount=1;
-                vkCmdClearColorImage(cmd_,color_.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                     &sourceMarker,1,&sourceRange);
-                VkImageMemoryBarrier sourceToRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                sourceToRead.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                sourceToRead.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                sourceToRead.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-                sourceToRead.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-                sourceToRead.srcQueueFamilyIndex=sourceToRead.dstQueueFamilyIndex=
-                    VK_QUEUE_FAMILY_IGNORED;
-                sourceToRead.image=color_.image;
-                sourceToRead.subresourceRange=sourceRange;
-                vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&sourceToRead);
-            }
-            vkCmdBlitImage(cmd_,color_.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_NEAREST);
-        }
-        VkImageMemoryBarrier exit{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        exit.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        exit.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        exit.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-        exit.srcQueueFamilyIndex=exit.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        exit.image=image;exit.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        exit.subresourceRange.levelCount=1;exit.subresourceRange.layerCount=1;
-        vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&exit);
-    }
-    bool presentSwapImage(uint32_t index){
-        VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-        present.waitSemaphoreCount=1;present.pWaitSemaphores=&imageReady_[index];
-        present.swapchainCount=1;present.pSwapchains=&swapchain_;
-        present.pImageIndices=&index;
-        const VkResult status=vkQueuePresentKHR(queue_,&present);
-        if(status==VK_ERROR_OUT_OF_DATE_KHR){
-            swapDirty_=true;
-            return false; // Do not report a frame that never reached the window.
-        }
-        if(status!=VK_SUCCESS&&status!=VK_SUBOPTIMAL_KHR)
-            vkcheck(status,"present swapchain image");
-        if(retireMarkerPending_&&retireMarkerImage_==UINT32_MAX)
-            retireMarkerImage_=index;
-        if(status==VK_SUBOPTIMAL_KHR){swapDirty_=true;return true;}
-        return true;
-    }
-    void begin(){
-        vkcheck(vkResetCommandPool(device_,commands_,0),"reset commands");
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkcheck(vkBeginCommandBuffer(cmd_,&bi),"begin commands");
-    }
-    void submit(double* submissionMs=nullptr,double* waitMs=nullptr,int presentIndex=-1){
-        vkcheck(vkEndCommandBuffer(cmd_),"end commands");
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount=1;si.pCommandBuffers=&cmd_;
-        // The acquired image is first touched by a TOP_OF_PIPE -> TRANSFER
-        // layout transition. Waiting only at TRANSFER can let the transition
-        // run before WSI has released the image on some drivers. Cover the
-        // complete command buffer so the first transition is also protected.
-        VkPipelineStageFlags acquireStage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        if(presentIndex>=0){
-            si.waitSemaphoreCount=1;si.pWaitSemaphores=&imageAcquired_;
-            si.pWaitDstStageMask=&acquireStage;
-            si.signalSemaphoreCount=1;si.pSignalSemaphores=&imageReady_.at(size_t(presentIndex));
-        }
-        const auto start=Clock::now();
-        const bool asyncSubmit=asyncFrames_ && frameSlotsReady_ && presentIndex>=0;
-        // After draining an asynchronous frame, a fence may remain signaled.
-        // Reset before *any* new submission, including synchronous uploads.
-        if(asyncFrames_ && frameSlotsReady_)
-            vkcheck(vkResetFences(device_,1,&fence_),"reset reusable frame fence");
-        vkcheck(vkQueueSubmit(queue_,1,&si,fence_),"submit commands");
-        const auto issued=Clock::now();
-        if(asyncSubmit){
-            activePending_=true;
-            if(submissionMs)*submissionMs=ms(start,issued);
-            if(waitMs)*waitMs=0.0; // GPU wait measured on slot retirement
-        }else{
-            vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),"wait GPU");
-            const auto completed=Clock::now();
-            vkcheck(vkResetFences(device_,1,&fence_),"reset fence");
-            if(submissionMs)*submissionMs=ms(start,issued);
-            if(waitMs)*waitMs=ms(issued,completed);
-        }
-    }
-    void barrier(Texture& t,VkImageLayout from,VkImageLayout to,
-                 VkAccessFlags src,VkAccessFlags dst,VkPipelineStageFlags srcStage,VkPipelineStageFlags dstStage){
-        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        b.oldLayout=from;b.newLayout=to;
-        b.srcAccessMask=src;b.dstAccessMask=dst;
-        b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        b.image=t.image;b.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        b.subresourceRange.levelCount=t.mips;b.subresourceRange.layerCount=t.layers;
-        vkCmdPipelineBarrier(cmd_,srcStage,dstStage,0,0,nullptr,0,nullptr,1,&b);
-    }
-    void uploadImage(Texture& tex,const void* src,size_t bytes){
-        Buffer stage=buffer(bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        std::memcpy(stage.mapped,src,bytes);flush(stage);
-        begin();
-        barrier(tex,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,0,VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
-        VkBufferImageCopy region{};
-        region.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.layerCount=tex.layers;
-        region.imageExtent={tex.width,tex.height,1};
-        vkCmdCopyBufferToImage(cmd_,stage.handle,tex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
-        if(tex.mips>1){
-            // Generate all layers once at texture upload. Never generate mips per frame.
-            auto moveLevel=[&](uint32_t level,VkImageLayout oldLayout,
-                 VkImageLayout newLayout,VkAccessFlags src,VkAccessFlags dst,
-                 VkPipelineStageFlags srcStage,VkPipelineStageFlags dstStage){
-                VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                b.oldLayout=oldLayout;b.newLayout=newLayout;
-                b.srcAccessMask=src;b.dstAccessMask=dst;
-                b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-                b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-                b.image=tex.image;b.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-                b.subresourceRange.baseMipLevel=level;b.subresourceRange.levelCount=1;
-                b.subresourceRange.layerCount=tex.layers;
-                vkCmdPipelineBarrier(cmd_,srcStage,dstStage,0,0,nullptr,0,nullptr,1,&b);
-            };
-            for(uint32_t i=1;i<tex.mips;i++){
-                moveLevel(i-1,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_ACCESS_TRANSFER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
-                VkImageBlit b{};
-                b.srcSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-                b.srcSubresource.mipLevel=i-1;b.srcSubresource.layerCount=tex.layers;
-                b.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-                b.dstSubresource.mipLevel=i;b.dstSubresource.layerCount=tex.layers;
-                b.srcOffsets[1]={int32_t(vkmips::extent(tex.width,i-1)),
-                                 int32_t(vkmips::extent(tex.height,i-1)),1};
-                b.dstOffsets[1]={int32_t(vkmips::extent(tex.width,i)),
-                                 int32_t(vkmips::extent(tex.height,i)),1};
-                vkCmdBlitImage(cmd_,tex.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               tex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&b,VK_FILTER_LINEAR);
-            }
-            for(uint32_t i=0;i<tex.mips;i++){
-                const bool final=i+1==tex.mips;
-                moveLevel(i,final?VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    final?VK_ACCESS_TRANSFER_WRITE_BIT:VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-            }
-        }else{
-            barrier(tex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-        }
-        submit();free(stage);
-    }
-    Buffer uploadBuffer(const void* src,size_t bytes,VkBufferUsageFlags usage,
-                        VkAccessFlags destinationAccess){
-        Buffer vertex=buffer(bytes,usage|VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        Buffer stage=buffer(bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        memcpy(stage.mapped,src,bytes);flush(stage);
-        begin();VkBufferCopy bc{};bc.size=bytes;
-        vkCmdCopyBuffer(cmd_,stage.handle,vertex.handle,1,&bc);
-        VkBufferMemoryBarrier b{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-        b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;b.dstAccessMask=destinationAccess;
-        b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        b.buffer=vertex.handle;b.size=VK_WHOLE_SIZE;
-        vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,0,0,nullptr,1,&b,0,nullptr);
-        submit();free(stage);return vertex;
-    }
-    Buffer uploadVertices(const void* src,size_t bytes){
-        return uploadBuffer(src,bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
-    }
-    Buffer uploadIndices(const void* src,size_t bytes){
-        return uploadBuffer(src,bytes,VK_BUFFER_USAGE_INDEX_BUFFER_BIT,VK_ACCESS_INDEX_READ_BIT);
-    }
-    void updateDescriptors(){
-        if(!uniform_.handle||!parity_.handle||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
-        VkDescriptorBufferInfo u{uniform_.handle,0,sizeof(Uniforms)};
-        VkDescriptorImageInfo a{albedoSampler_,albedo_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo n{albedoSampler_,surface_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo s{shadowSampler_,shadow_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo highAlbedo{protectedSampler_,detailAlbedo_.view?detailAlbedo_.view:albedo_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo highSurface{protectedSampler_,detailSurface_.view?detailSurface_.view:surface_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo giLow{giSampler_,gi0_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo giHigh{giSampler_,gi1_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo fogDepth{VK_NULL_HANDLE,depth_.view,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo edge{shadowSampler_,shadowEdge_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorBufferInfo parity{parity_.handle,0,sizeof(RasterParityData)};
-        std::array<VkWriteDescriptorSet,11> writes{};
-        for(uint32_t i=0;i<11;i++){
-            auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w.dstSet=descriptor_;w.dstBinding=i;w.descriptorCount=1;
-            w.descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        }
-        writes[0].pBufferInfo=&u;writes[1].pImageInfo=&a;writes[2].pImageInfo=&n;writes[3].pImageInfo=&s;
-        writes[4].pImageInfo=&highAlbedo;writes[5].pImageInfo=&highSurface;
-        writes[6].pImageInfo=&giLow;writes[7].pImageInfo=&giHigh;
-        writes[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;writes[8].pImageInfo=&fogDepth;writes[9].pImageInfo=&edge;
-        writes[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[10].pBufferInfo=&parity;
-        vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
-        activeDescriptorReady_=true;
-    }
-    // Pipeline cache is driver-specific but NEVER scene-specific. Cache is
-    // optional and never allowed to change the shader/pipeline parameters.
-    std::filesystem::path pipelineCacheFile() const {
-#ifdef _WIN32
-        wchar_t dir[32768]{};
-        const DWORD len=GetEnvironmentVariableW(L"LOCALAPPDATA",dir,32768);
-        if(len==0 || len>=32768)return {};
-        static constexpr char hex[]="0123456789abcdef";
-        std::string name=std::to_string(props_.vendorID)+"-"+
-            std::to_string(props_.deviceID)+"-"+
-            std::to_string(props_.driverVersion)+"-";
-        for(uint8_t b:props_.pipelineCacheUUID){
-            name.push_back(hex[b>>4]);name.push_back(hex[b&15]);
-        }
-        return std::filesystem::path(dir)/L"CSE-WARP"/L"VulkanCache"/(name+".bin");
-#else
-        return {};
-#endif
-    }
-    std::vector<uint8_t> readPipelineCache() const noexcept {
-        try{
-            const auto file=pipelineCacheFile();
-            if(file.empty())return {};
-            std::ifstream in(file,std::ios::binary|std::ios::ate);
-            if(!in)return {};
-            const auto n=in.tellg();
-            if(n<32 || n>32*1024*1024)return {};
-            std::vector<uint8_t> bytes(size_t(n),0);
-            in.seekg(0);
-            in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size()));
-            if(!in)return {};
-            uint32_t h[4]{};
-            std::memcpy(h,bytes.data(),sizeof(h));
-            if(h[0]<32 || h[0]>bytes.size() ||
-               h[1]!=uint32_t(VK_PIPELINE_CACHE_HEADER_VERSION_ONE) ||
-               h[2]!=props_.vendorID || h[3]!=props_.deviceID ||
-               std::memcmp(bytes.data()+16,props_.pipelineCacheUUID,VK_UUID_SIZE)!=0)
-                return {};
-            return bytes;
-        }catch(...){return {};}
-    }
-    void writePipelineCache() const noexcept {
-        if(!pipelineCache_)return;
-        try{
-            size_t n=0;
-            if(vkGetPipelineCacheData(device_,pipelineCache_,&n,nullptr)!=VK_SUCCESS ||
-               n<32 || n>32*1024*1024)return;
-            std::vector<uint8_t> bytes(n);
-            if(vkGetPipelineCacheData(device_,pipelineCache_,&n,bytes.data())!=VK_SUCCESS)
-                return;
-            bytes.resize(n);
-            const auto target=pipelineCacheFile();
-            if(target.empty())return;
-            std::error_code ec;
-            std::filesystem::create_directories(target.parent_path(),ec);
-            if(ec)return;
-#ifdef _WIN32
-            auto temporary=target;
-            temporary+=L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
-#else
-            auto temporary=target;
-            temporary+=".tmp";
-#endif
-            {
-                std::ofstream out(temporary,std::ios::binary|std::ios::trunc);
-                if(!out)return;
-                out.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));
-                if(!out)return;
-            }
-            std::filesystem::rename(temporary,target,ec);
-            if(ec){
-                std::filesystem::remove(target,ec);
-                ec.clear();
-                std::filesystem::rename(temporary,target,ec);
-            }
-            if(ec)std::filesystem::remove(temporary,ec);
-        }catch(...){/* A failed cache write must never affect rendering. */}
-    }
-    void configure(){
-        configuredQuality_=rasterQualitySettings();
-        msaaSetting_=configuredQuality_.msaaSamples;
-        // Explicit minimum selected for this experiment: Vulkan API 1.3.204.
-        // The installed SDK/loader and physical device versions are independent.
-        constexpr uint32_t kMinimumVulkanVersion=vulkanVersion::minimum;
-        uint32_t instanceVersion=VK_API_VERSION_1_0;
-        auto enumerateVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
-            vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
-        if(enumerateVersion)
-            vkcheck(enumerateVersion(&instanceVersion),"query Vulkan loader version");
-        if(!vulkanVersion::supported(instanceVersion))
-            throw std::runtime_error("Vulkan loader below required API 1.3.204; update Vulkan runtime / Intel graphics driver");
-        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName="CSE WARP V17 Vulkan Native Raster";
-        app.apiVersion=kMinimumVulkanVersion;
-        std::clog<<"[CSE WARP Vulkan] Loader="
-                 <<VK_VERSION_MAJOR(instanceVersion)<<"."
-                 <<VK_VERSION_MINOR(instanceVersion)<<"."
-                 <<VK_VERSION_PATCH(instanceVersion)
-                 <<" requested="<<VK_VERSION_MAJOR(app.apiVersion)<<"."
-                 <<VK_VERSION_MINOR(app.apiVersion)<<"."
-                 <<VK_VERSION_PATCH(app.apiVersion)<<"\n";
-        if(!instance_){
-            VkInstanceCreateInfo i{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};i.pApplicationInfo=&app;
-#ifdef _WIN32
-            const char* surfaceExtensions[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
-            if(presentWindow_){i.enabledExtensionCount=2;i.ppEnabledExtensionNames=surfaceExtensions;}
-#else
-            if(presentWindow_)throw std::runtime_error("Native Vulkan presentation is Windows-only");
-#endif
-#ifdef __APPLE__
-            uint32_t extensionCount=0;
-            vkcheck(vkEnumerateInstanceExtensionProperties(nullptr,&extensionCount,nullptr),"enumerate instance extensions");
-            std::vector<VkExtensionProperties> extensions(extensionCount);
-            vkcheck(vkEnumerateInstanceExtensionProperties(nullptr,&extensionCount,extensions.data()),"list instance extensions");
-            const char* portability=VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
-            for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,portability)==0){
-                i.flags|=VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-                i.enabledExtensionCount=1;i.ppEnabledExtensionNames=&portability;
-                break;
-            }
-#endif
-            vkcheck(vkCreateInstance(&i,nullptr,&instance_),"create instance");
-        }
-#ifdef _WIN32
-        if(presentWindow_&&!displaySurface_){
-            VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-            si.hinstance=reinterpret_cast<HINSTANCE>(
-                GetWindowLongPtrW(reinterpret_cast<HWND>(presentWindow_),GWLP_HINSTANCE));
-            si.hwnd=reinterpret_cast<HWND>(presentWindow_);
-            vkcheck(vkCreateWin32SurfaceKHR(instance_,&si,nullptr,&displaySurface_),"Win32 Vulkan surface");
-        }
-#endif
-        uint32_t n=0;vkcheck(vkEnumeratePhysicalDevices(instance_,&n,nullptr),"enumerate GPUs");
-        if(!n)throw std::runtime_error("No Vulkan GPU/driver installed");
-        std::vector<VkPhysicalDevice> devices(n);
-        vkcheck(vkEnumeratePhysicalDevices(instance_,&n,devices.data()),"list GPUs");
-        int best=-1;
-        const char* vendor=std::getenv("M3D_BENCH_GPU_VENDOR");
-        const uint32_t wanted=vendor&&*vendor?(std::strcmp(vendor,"intel")==0?0x8086u:std::strcmp(vendor,"nvidia")==0?0x10deu:0u):0u;
-        if(vendor&&*vendor&&!wanted)throw std::runtime_error("Invalid explicit GPU vendor");
-        unsigned matches=0;
-        for(auto pd:devices){
-            VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(pd,&props);
-            if(wanted&&props.vendorID!=wanted)continue;
-            if(wanted&&++matches>1)throw std::runtime_error("Multiple matching GPUs; explicit vendor is ambiguous");
-            // Software ICD is only permitted by explicit opt-in for Linux CI.
-            const char* software=std::getenv("CSE_WARP_VK_ALLOW_SOFTWARE_TEST");
-            if(props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU&&!(software&&std::strcmp(software,"1")==0))continue;
-            std::clog<<"[CSE WARP Vulkan] Candidate GPU "<<props.deviceName<<" API="
-                     <<VK_VERSION_MAJOR(props.apiVersion)<<"."
-                     <<VK_VERSION_MINOR(props.apiVersion)<<"."
-                     <<VK_VERSION_PATCH(props.apiVersion)<<"\n";
-            bool versionOk=vulkanVersion::supported(props.apiVersion);
-#if defined(__ANDROID__) && defined(__x86_64__) && defined(CSE_ANDROID_EMULATOR_TEST)
-            const bool swiftShaderCpu=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU &&
-                std::strcmp(props.deviceName,"SwiftShader Device (Subzero)")==0;
-            versionOk=vulkanVersion::diagnosticDeviceSupported(props.apiVersion,true,
-                software&&std::strcmp(software,"1")==0,swiftShaderCpu);
-#endif
-            if(!versionOk)continue;
-            uint32_t qn=0;vkGetPhysicalDeviceQueueFamilyProperties(pd,&qn,nullptr);
-            std::vector<VkQueueFamilyProperties> qs(qn);
-            vkGetPhysicalDeviceQueueFamilyProperties(pd,&qn,qs.data());
-            for(uint32_t j=0;j<qn;j++)if(qs[j].queueFlags&VK_QUEUE_GRAPHICS_BIT){
-                if(displaySurface_){
-                    VkBool32 supportsPresent=VK_FALSE;
-                    vkcheck(vkGetPhysicalDeviceSurfaceSupportKHR(pd,j,displaySurface_,&supportsPresent),
-                            "GPU graphics/present queue compatibility");
-                    if(!supportsPresent)continue;
-                }
-                const int score=(props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU?100:
-                                 props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU?90:10);
-                if(score>best){best=score;physical_=pd;family_=j;}
-                break;
-            }
-        }
-        if(!physical_)throw std::runtime_error("No hardware GPU exposing Vulkan API 1.3.204 or newer; the Vulkan SDK/loader version does not prove GPU compatibility. Try DirectX11 or check the Intel driver");
-        vkGetPhysicalDeviceProperties(physical_,&props_);
-        vkGetPhysicalDeviceMemoryProperties(physical_,&memoryTypes_);
-        vkGetPhysicalDeviceFeatures(physical_,&features_);
-        adapter_=props_.deviceName;
-#if defined(__ANDROID__) && defined(__x86_64__) && defined(CSE_ANDROID_EMULATOR_TEST)
-        qInfo().noquote()<<"CSE_ANDROID DIAGNOSTIC_DEVICE"<<props_.deviceName
-            <<VK_API_VERSION_MAJOR(props_.apiVersion)<<VK_API_VERSION_MINOR(props_.apiVersion)
-            <<VK_API_VERSION_PATCH(props_.apiVersion)
-            <<"strict_minimum_met"<<vulkanVersion::supported(props_.apiVersion);
-#endif
-        if(wanted){std::fprintf(stderr,"BENCH_GPU vendor=%04x device=%04x backend=vulkan\\n",unsigned(props_.vendorID),unsigned(props_.deviceID));std::fflush(stderr);}
-        // Optional color-format experiment: BGRA8 matches Qt ARGB32 byte order
-        // on little-endian Windows. Leave RGBA8 as the default reference.
-#ifdef __APPLE__
-        const char* mergeDraws=std::getenv("CSE_WARP_MAC_MERGE_DRAWS");
-        mergeVisibleDraws_=mergeDraws&&std::strcmp(mergeDraws,"1")==0;
-        std::clog<<"[CSE WARP Vulkan] macOS exact draw merging="<<mergeVisibleDraws_<<"\n";
-#endif
-        const char* requestedBgra=std::getenv("CSE_WARP_VK_BGRA_READBACK");
-        if(requestedBgra && std::strcmp(requestedBgra,"1")==0) {
-            VkFormatProperties format{};
-            vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_B8G8R8A8_UNORM,&format);
-            constexpr VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
-            if((format.optimalTilingFeatures & needed)!=needed)
-                throw std::runtime_error("BGRA8 readback unsupported by physical Vulkan GPU (COLOR_ATTACHMENT, BLEND and TRANSFER_SRC); unset CSE_WARP_VK_BGRA_READBACK");
-            bgraReadback_=true;
-            colorFormat_=VK_FORMAT_B8G8R8A8_UNORM;
-        }
-        // HD620 4-scene fidelity validation: sRGB hardware target is default.
-        // Explicit CSE_WARP_VK_SRGB_COLOR_TEST=0 restores old UNORM for diagnostics.
-        const char* requestedSrgb=std::getenv("CSE_WARP_VK_SRGB_COLOR_TEST");
-        if(requestedSrgb && std::strcmp(requestedSrgb,"0")!=0 &&
-           std::strcmp(requestedSrgb,"1")!=0)
-            throw std::runtime_error("CSE_WARP_VK_SRGB_COLOR_TEST accepts only 0 or 1");
-        srgbColorEnabled_=!requestedSrgb || std::strcmp(requestedSrgb,"0")!=0;
-        if(srgbColorEnabled_){
-            const VkFormat candidate=bgraReadback_?
-                VK_FORMAT_B8G8R8A8_SRGB:VK_FORMAT_R8G8B8A8_SRGB;
-            VkFormatProperties properties{};
-            vkGetPhysicalDeviceFormatProperties(physical_,candidate,&properties);
-            constexpr VkFormatFeatureFlags required=VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
-            if((properties.optimalTilingFeatures & required)!=required)
-                throw std::runtime_error("GPU lacks sRGB framebuffer support; use DirectX11 or set CSE_WARP_VK_SRGB_COLOR_TEST=0 for legacy diagnostics");
-            colorFormat_=candidate;
-        }
-        std::clog<<"[CSE WARP Vulkan] Readback color="<<(bgraReadback_?"BGRA8":"RGBA8")
-                 <<" transfer="<<(srgbColorEnabled_?"sRGB hardware default":"legacy UNORM diagnostic")
-                 <<" (no calibration, =0 legacy diagnostic)\n";
-        // Keep the measured Vulkan path as the default. An opt-out is available
-        // for controlled A/B comparisons on the same scene and camera.
-        const char* disableZPrepass=std::getenv("M3D_V17_DISABLE_Z_PREPASS");
-        depthPrepassEnabled_=!(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0);
-        std::clog<<"[CSE WARP Vulkan] Opaque Z-prepass="
-                 <<(depthPrepassEnabled_?"enabled (default)":"disabled (diagnostic)")<<"\n";
-        // Query the exact color and depth image sample counts as Khronos recommends.
-        VkFormatProperties dp{};
-        vkGetPhysicalDeviceFormatProperties(physical_,depthFormat_,&dp);
-        if(!(dp.optimalTilingFeatures&VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
-            depthFormat_=VK_FORMAT_D16_UNORM;
-        auto capabilities=[&](VkFormat fmt,VkImageUsageFlags usage){
-            VkImageFormatProperties result{};
-            return vkGetPhysicalDeviceImageFormatProperties(physical_,fmt,VK_IMAGE_TYPE_2D,
-                VK_IMAGE_TILING_OPTIMAL,usage,0,&result)==VK_SUCCESS
-                ?result.sampleCounts:VkSampleCountFlags(0);
-        };
-        const VkSampleCountFlags supported=props_.limits.framebufferColorSampleCounts&
-            props_.limits.framebufferDepthSampleCounts&
-            capabilities(colorFormat_,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)&
-            capabilities(depthFormat_,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
-        const char* msaa=std::getenv("CSE_WARP_VK_MSAA");
-        if(msaa){
-            if(std::strcmp(msaa,"1")==0)msaaSetting_=1;
-            else if(std::strcmp(msaa,"2")==0)msaaSetting_=2;
-            else if(std::strcmp(msaa,"4")==0)msaaSetting_=4;
-            else if(std::strcmp(msaa,"8")==0)msaaSetting_=8;
-            else throw std::runtime_error("CSE_WARP_VK_MSAA accepts 1, 2, 4, or 8");
-        }
-        msaaSamples_=(msaaSetting_>=8&&(supported&VK_SAMPLE_COUNT_8_BIT))?VK_SAMPLE_COUNT_8_BIT:
-            (msaaSetting_>=4&&(supported&VK_SAMPLE_COUNT_4_BIT))?
-            VK_SAMPLE_COUNT_4_BIT:(msaaSetting_>=2&&(supported&VK_SAMPLE_COUNT_2_BIT))?
-            VK_SAMPLE_COUNT_2_BIT:VK_SAMPLE_COUNT_1_BIT;
-        if(!(supported&msaaSamples_))
-            throw std::runtime_error("No supported Vulkan color/depth framebuffer sample count");
-        std::clog<<"[CSE WARP Vulkan] MSAA requested="<<msaaSetting_
-                 <<" active="<<uint32_t(msaaSamples_)<<" inline resolve\n";
-        std::clog<<"[CSE WARP Vulkan] GPU="<<adapter_
-                 <<" version="<<VK_VERSION_MAJOR(props_.apiVersion)<<"."
-                 <<VK_VERSION_MINOR(props_.apiVersion)<<"."
-                 <<VK_VERSION_PATCH(props_.apiVersion)<<" driver="<<props_.driverVersion<<"\n";
-        float priority=1.f;
-        VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-        queue.queueFamilyIndex=family_;queue.queueCount=1;queue.pQueuePriorities=&priority;
-        VkPhysicalDeviceFeatures enable{};
-        enable.samplerAnisotropy=features_.samplerAnisotropy;
-        VkDeviceCreateInfo d{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-        d.queueCreateInfoCount=1;d.pQueueCreateInfos=&queue;d.pEnabledFeatures=&enable;
-        const char* swapchainExtension=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-        if(displaySurface_){d.enabledExtensionCount=1;d.ppEnabledExtensionNames=&swapchainExtension;}
-#ifdef __APPLE__
-        uint32_t extensionCount=0;
-        vkcheck(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&extensionCount,nullptr),"enumerate device extensions");
-        std::vector<VkExtensionProperties> extensions(extensionCount);
-        vkcheck(vkEnumerateDeviceExtensionProperties(physical_,nullptr,&extensionCount,extensions.data()),"list device extensions");
-        std::vector<const char*> enabledExtensions;
-        if(displaySurface_)enabledExtensions.push_back(swapchainExtension);
-        for(const auto& extension:extensions)
-            if(std::strcmp(extension.extensionName,"VK_KHR_portability_subset")==0)
-                enabledExtensions.push_back("VK_KHR_portability_subset");
-        d.enabledExtensionCount=uint32_t(enabledExtensions.size());d.ppEnabledExtensionNames=enabledExtensions.data();
-#endif
-        vkcheck(vkCreateDevice(physical_,&d,nullptr,&device_),"create GPU device");
-        if(displaySurface_){
-            VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-            vkcheck(vkCreateSemaphore(device_,&sem,nullptr,&imageAcquired_),
-                    "swapchain acquire semaphore");
-            VkFenceCreateInfo acquireFence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            vkcheck(vkCreateFence(device_,&acquireFence,nullptr,&imageAcquiredFence_),
-                    "swapchain acquire retirement fence");
-            const char* requestedFrames=std::getenv("CSE_WARP_VK_FRAMES_IN_FLIGHT");
-            if(requestedFrames && std::strcmp(requestedFrames,"1")!=0 &&
-               std::strcmp(requestedFrames,"2")!=0)
-                throw std::runtime_error("CSE_WARP_VK_FRAMES_IN_FLIGHT accepts 1 or 2");
-            // Keep native presentation on the serial, fence-complete baseline
-            // unless two frames are explicitly requested for profiling. This
-            // avoids exposing the experimental async path as the default on
-            // drivers where WSI and camera-driven presents are not yet proven.
-            asyncFrames_=requestedFrames && std::strcmp(requestedFrames,"2")==0;
-            std::clog<<"[CSE WARP Vulkan] native frames in flight="
-                     <<(asyncFrames_?2:1)<<" (set CSE_WARP_VK_FRAMES_IN_FLIGHT=2 to profile async)\n";
-        }
-        vkGetDeviceQueue(device_,family_,0,&queue_);
-        VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};cp.queueFamilyIndex=family_;
-        vkcheck(vkCreateCommandPool(device_,&cp,nullptr,&commands_),"command pool");
-        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ca.commandPool=commands_;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
-        vkcheck(vkAllocateCommandBuffers(device_,&ca,&cmd_),"command buffer");
-        VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        vkcheck(vkCreateFence(device_,&fc,nullptr,&fence_),"fence");
-        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qi.queryType=VK_QUERY_TYPE_TIMESTAMP;qi.queryCount=3;
-        vkcheck(vkCreateQueryPool(device_,&qi,nullptr,&queries_),"GPU timestamps");
-        VkDescriptorSetLayoutBinding bindings[11]{};
-        for(uint32_t j=0;j<11;j++){
-            bindings[j].binding=j;bindings[j].descriptorCount=1;
-            bindings[j].descriptorType=j?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-            bindings[j].stageFlags=j?VK_SHADER_STAGE_FRAGMENT_BIT:(VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
-        }
-        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        bindings[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
-        bindings[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        li.bindingCount=11;li.pBindings=bindings;
-        vkcheck(vkCreateDescriptorSetLayout(device_,&li,nullptr,&descriptorLayout_),"descriptor layout");
-        VkDescriptorPoolSize pools[4]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2}};
-        VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        p.maxSets=2;p.poolSizeCount=4;p.pPoolSizes=pools;
-        vkcheck(vkCreateDescriptorPool(device_,&p,nullptr,&descriptorPool_),"descriptor pool");
-        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        da.descriptorPool=descriptorPool_;da.descriptorSetCount=1;da.pSetLayouts=&descriptorLayout_;
-        vkcheck(vkAllocateDescriptorSets(device_,&da,&descriptor_),"descriptor");
-        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pl.setLayoutCount=1;pl.pSetLayouts=&descriptorLayout_;
-        vkcheck(vkCreatePipelineLayout(device_,&pl,nullptr,&layout_),"pipeline layout");
-        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        si.magFilter=VK_FILTER_LINEAR;si.minFilter=VK_FILTER_LINEAR;
-        si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        si.addressModeU=VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.addressModeV=VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        si.anisotropyEnable=features_.samplerAnisotropy;
-        anisotropyActual_=features_.samplerAnisotropy?std::min(float(configuredQuality_.anisotropy),props_.limits.maxSamplerAnisotropy):1.f;
-        si.anisotropyEnable=anisotropyActual_>1.f?VK_TRUE:VK_FALSE;
-        si.maxAnisotropy=anisotropyActual_;
-        si.maxLod=32.f; // Auto tier: GPU trilinear down to last valid mip.
-        vkcheck(vkCreateSampler(device_,&si,nullptr,&albedoSampler_),"texture sampler");
-        si.maxLod=0.f;  // Preserve tier: never lower resolution with distance.
-        vkcheck(vkCreateSampler(device_,&si,nullptr,&protectedSampler_),"protected sampler");
-        si.addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        si.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        si.anisotropyEnable=VK_FALSE;si.minFilter=VK_FILTER_NEAREST;si.magFilter=VK_FILTER_NEAREST;
-        vkcheck(vkCreateSampler(device_,&si,nullptr,&shadowSampler_),"shadow sampler");
-        si.minFilter=VK_FILTER_LINEAR;si.magFilter=VK_FILTER_LINEAR;
-        si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;si.maxLod=0.f;
-        vkcheck(vkCreateSampler(device_,&si,nullptr,&giSampler_),"GI sampler");
-        uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        VkAttachmentDescription attach[3]{};
-        attach[0].format=colorFormat_;
-        attach[0].samples=msaaSamples_;
-        attach[0].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attach[0].storeOp=msaaSamples_==VK_SAMPLE_COUNT_1_BIT?VK_ATTACHMENT_STORE_OP_STORE:VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attach[0].initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
-        attach[0].finalLayout=msaaSamples_==VK_SAMPLE_COUNT_1_BIT?VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        attach[1].format=depthFormat_;attach[1].samples=msaaSamples_;
-        attach[1].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attach[1].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attach[1].initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
-        attach[1].finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        // MSAA color + MSAA depth + inline single-sample color resolve.
-        attach[2].format=colorFormat_;attach[2].samples=VK_SAMPLE_COUNT_1_BIT;
-        attach[2].loadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attach[2].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-        attach[2].initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
-        attach[2].finalLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        VkAttachmentReference refs[3]={{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                        {1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL},
-                                        {2,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
-        VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-        sub.colorAttachmentCount=1;sub.pColorAttachments=&refs[0];sub.pDepthStencilAttachment=&refs[1];
-        VkAttachmentReference fogDepthRef{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-        VkSubpassDescription fogSub{};fogSub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-        fogSub.colorAttachmentCount=1;fogSub.pColorAttachments=&refs[0];
-        fogSub.inputAttachmentCount=1;fogSub.pInputAttachments=&fogDepthRef;
-        fogSub.pResolveAttachments=msaaSamples_==VK_SAMPLE_COUNT_1_BIT?nullptr:&refs[2];
-        VkSubpassDescription subs[2]={sub,fogSub};
-        VkSubpassDependency dep[3]{};
-        dep[0].srcSubpass=VK_SUBPASS_EXTERNAL;dep[0].dstSubpass=0;
-        dep[0].srcStageMask=VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-        dep[0].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep[0].dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        dep[1].srcSubpass=0;dep[1].dstSubpass=1;
-        dep[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dep[1].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dep[1].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        dep[1].dstAccessMask=VK_ACCESS_INPUT_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        dep[1].dependencyFlags=VK_DEPENDENCY_BY_REGION_BIT;
-        dep[2].srcSubpass=1;dep[2].dstSubpass=VK_SUBPASS_EXTERNAL;
-        dep[2].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dep[2].dstStageMask=VK_PIPELINE_STAGE_TRANSFER_BIT;
-        dep[2].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        dep[2].dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-        VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        rp.attachmentCount=msaaSamples_==VK_SAMPLE_COUNT_1_BIT?2:3;rp.pAttachments=attach;rp.subpassCount=2;rp.pSubpasses=subs;
-        rp.dependencyCount=3;rp.pDependencies=dep;
-        vkcheck(vkCreateRenderPass(device_,&rp,nullptr,&renderPass_),"render pass");
-        VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        const std::vector<uint8_t> initialCache=readPipelineCache();
-        pc.initialDataSize=initialCache.size();
-        pc.pInitialData=initialCache.empty()?nullptr:initialCache.data();
-        VkResult cacheResult=vkCreatePipelineCache(device_,&pc,nullptr,&pipelineCache_);
-        if(cacheResult!=VK_SUCCESS){
-            // Driver may reject stale cache for reasons beyond UUID/version.
-            pc.initialDataSize=0;pc.pInitialData=nullptr;
-            vkcheck(vkCreatePipelineCache(device_,&pc,nullptr,&pipelineCache_),
-                    "create fresh pipeline cache");
-        }
-        buildPipelines();
-        gi0_=image3D(1,1,1);gi1_=image3D(1,1,1);
-        const float blackProbe[4]={0.f,0.f,0.f,1.f};
-        uploadProbe(gi0_,blackProbe,sizeof(blackProbe),false);
-        uploadProbe(gi1_,blackProbe,sizeof(blackProbe),false);
-        gi0Uploaded_=gi1Uploaded_=true;
-        // Pipelines are already created; cache I/O is outside the frame loop.
-        writePipelineCache();
-        started_=true;
-    }
-    void buildPipelines(){
-        const auto vs=spirv(shaderFile("raster.vert.spv"));
-        // Use the optimized profile by default for the HD620 exploration path.
-        // Set CSE_WARP_VK_FAST_FRAGMENT=0 to compare against the reference shader.
-        const char* selected=std::getenv("CSE_WARP_VK_FAST_FRAGMENT");
-        const bool fastFragment=!selected || std::strcmp(selected,"0")!=0;
-        std::clog<<"[CSE WARP Vulkan] Fragment profile="
-                 <<(fastFragment?"optimized":"baseline")<<"\n";
-        const auto fs=spirv(shaderFile(fastFragment?"raster_fast.frag.spv":"raster.frag.spv"));
-        VkShaderModule modules[2]{};
-        for(int i=0;i<2;i++){
-            const auto& code=i?fs:vs;
-            VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            ci.codeSize=code.size()*4;ci.pCode=code.data();
-            vkcheck(vkCreateShaderModule(device_,&ci,nullptr,&modules[i]),"shader module");
-        }
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        for(int i=0;i<2;i++){
-            stages[i].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stages[i].stage=i?VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_VERTEX_BIT;
-            stages[i].module=modules[i];stages[i].pName="main";
-        }
-        VkVertexInputBindingDescription vb{0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX};
-        VkVertexInputAttributeDescription attrs[4]{
-            {0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,p)},
-            {1,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,n)},
-            {2,0,VK_FORMAT_R32G32_SFLOAT,offsetof(Vertex,uv)},
-            {3,0,VK_FORMAT_R32_UINT,offsetof(Vertex,material)}};
-        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        vi.vertexBindingDescriptionCount=1;vi.pVertexBindingDescriptions=&vb;
-        vi.vertexAttributeDescriptionCount=4;vi.pVertexAttributeDescriptions=attrs;
-        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        vp.viewportCount=1;vp.scissorCount=1;
-        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        rs.polygonMode=VK_POLYGON_MODE_FILL;rs.lineWidth=1.f;rs.cullMode=VK_CULL_MODE_NONE;
-        rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples=msaaSamples_;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable=VK_TRUE;ds.depthWriteEnable=VK_TRUE;
-        ds.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount=1;cb.pAttachments=&blend;
-        VkDynamicState dynamicStates[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dy.dynamicStateCount=2;dy.pDynamicStates=dynamicStates;
-        VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pi.stageCount=2;pi.pStages=stages;pi.pVertexInputState=&vi;pi.pInputAssemblyState=&ia;
-        pi.pViewportState=&vp;pi.pRasterizationState=&rs;pi.pMultisampleState=&ms;
-        pi.pDepthStencilState=&ds;pi.pColorBlendState=&cb;pi.pDynamicState=&dy;
-        pi.layout=layout_;pi.renderPass=renderPass_;
-        // Optional opaque depth-only pipeline: same vertex shader and geometry,
-        // but NO fragment shader or color writes. Transparent draw is excluded.
-        // State is restored exactly for the normal color pass.
-        auto depthPipeline=[&](VkPipeline* result,const char* label){
-            const uint32_t stagesBefore=pi.stageCount;
-            const VkColorComponentFlags maskBefore=blend.colorWriteMask;
-            const VkBool32 writeBefore=ds.depthWriteEnable;
-            pi.stageCount=1; // vertex only; fragment shader never runs.
-            blend.colorWriteMask=0;
-            ds.depthWriteEnable=VK_TRUE;
-            vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,result),label);
-            ds.depthWriteEnable=writeBefore;
-            blend.colorWriteMask=maskBefore;
-            pi.stageCount=stagesBefore;
-        };
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&opaquePipeline_),"opaque Vulkan pipeline");
-        depthPipeline(&depthOpaque_,"opaque depth-only Vulkan pipeline");
-        blend.blendEnable=VK_TRUE;blend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        blend.colorBlendOp=VK_BLEND_OP_ADD;
-        blend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        blend.alphaBlendOp=VK_BLEND_OP_ADD;
-        ds.depthWriteEnable=VK_FALSE;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&alphaPipeline_),"transparent Vulkan pipeline");
-        // Third pipeline: original V17 instanced box geometry, no CPU tessellation per box.
-        const auto boxCode=spirv(shaderFile("raster_box.vert.spv"));
-        VkShaderModule boxModule=VK_NULL_HANDLE;
-        VkShaderModuleCreateInfo boxCI{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        boxCI.codeSize=boxCode.size()*4;boxCI.pCode=boxCode.data();
-        vkcheck(vkCreateShaderModule(device_,&boxCI,nullptr,&boxModule),"box shader module");
-        stages[0].module=boxModule;
-        std::array<VkVertexInputBindingDescription,2> boxBindings{{
-            {0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX},
-            {1,sizeof(vkmesh::BoxInstance),VK_VERTEX_INPUT_RATE_INSTANCE}
-        }};
-        std::array<VkVertexInputAttributeDescription,10> boxAttrs{};
-        for(size_t i=0;i<4;i++)boxAttrs[i]=attrs[i];
-        using Box=vkmesh::BoxInstance;
-        boxAttrs[4]={4,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,lo))};
-        boxAttrs[5]={5,1,VK_FORMAT_R32_SFLOAT,uint32_t(offsetof(Box,uvScale))};
-        boxAttrs[6]={6,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,hi))};
-        boxAttrs[7]={7,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Box,material))};
-        boxAttrs[8]={8,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Box,dimensions))};
-        boxAttrs[9]={9,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Box,uvMode))};
-        vi.vertexBindingDescriptionCount=2;vi.pVertexBindingDescriptions=boxBindings.data();
-        vi.vertexAttributeDescriptionCount=uint32_t(boxAttrs.size());vi.pVertexAttributeDescriptions=boxAttrs.data();
-        ds.depthWriteEnable=VK_TRUE;
-        blend.blendEnable=VK_FALSE;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&boxPipeline_),"instanced box Vulkan pipeline");
-        depthPipeline(&depthBox_,"instanced box depth-only Vulkan pipeline");
-        vkDestroyShaderModule(device_,boxModule,nullptr);
-        // Shared canopy geometry: V17 CPU-generated foliage uses a 32-byte instance.
-        const auto foliageCode=spirv(shaderFile("raster_foliage.vert.spv"));
-        VkShaderModule foliageModule=VK_NULL_HANDLE;
-        VkShaderModuleCreateInfo folCI{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        folCI.codeSize=foliageCode.size()*4;folCI.pCode=foliageCode.data();
-        vkcheck(vkCreateShaderModule(device_,&folCI,nullptr,&foliageModule),"foliage shader module");
-        stages[0].module=foliageModule;
-        std::array<VkVertexInputBindingDescription,2> folBindings{{
-            {0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX},
-            {1,sizeof(vkmesh::FoliageInstance),VK_VERTEX_INPUT_RATE_INSTANCE}
-        }};
-        std::array<VkVertexInputAttributeDescription,8> folAttrs{};
-        for(size_t i=0;i<4;i++)folAttrs[i]=attrs[i];
-        using Foliage=vkmesh::FoliageInstance;
-        folAttrs[4]={4,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Foliage,center))};
-        folAttrs[5]={5,1,VK_FORMAT_R32_UINT,uint32_t(offsetof(Foliage,material))};
-        folAttrs[6]={6,1,VK_FORMAT_R32G32B32_SFLOAT,uint32_t(offsetof(Foliage,radii))};
-        folAttrs[7]={7,1,VK_FORMAT_R32_SFLOAT,uint32_t(offsetof(Foliage,padding))};
-        vi.vertexBindingDescriptionCount=2;vi.pVertexBindingDescriptions=folBindings.data();
-        vi.vertexAttributeDescriptionCount=uint32_t(folAttrs.size());vi.pVertexAttributeDescriptions=folAttrs.data();
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&foliagePipeline_),"instanced foliage Vulkan pipeline");
-        depthPipeline(&depthFoliage_,"instanced foliage depth-only Vulkan pipeline");
-        vkDestroyShaderModule(device_,foliageModule,nullptr);
-
-        // Dedicated fullscreen sky pass (no vertex buffer, no depth test or write).
-        // Vulkan pipeline/descriptor layout follows the official Khronos contract.
-        const auto skyVsCode=spirv(shaderFile("sky.vert.spv"));
-        const auto skyFsCode=spirv(shaderFile("sky.frag.spv"));
-        VkShaderModule skyModules[2]{};
-        for(int i=0;i<2;++i){
-            const auto& code=i?skyFsCode:skyVsCode;
-            VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            info.codeSize=code.size()*sizeof(uint32_t);info.pCode=code.data();
-            vkcheck(vkCreateShaderModule(device_,&info,nullptr,&skyModules[i]),"sky SPIR-V shader");
-        }
-        VkPipelineShaderStageCreateInfo skyStages[2]={stages[0],stages[1]};
-        skyStages[0].module=skyModules[0];
-        skyStages[1].module=skyModules[1];
-        VkPipelineVertexInputStateCreateInfo emptyVertex{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineDepthStencilStateCreateInfo skyDepth=ds;
-        // With the optional prepass, shade only untouched background pixels.
-        // Otherwise draw the sky first and let the opaque color pass overwrite it.
-        skyDepth.depthTestEnable=depthPrepassEnabled_?VK_TRUE:VK_FALSE;
-        skyDepth.depthWriteEnable=VK_FALSE;
-        skyDepth.depthCompareOp=depthPrepassEnabled_?VK_COMPARE_OP_EQUAL:VK_COMPARE_OP_ALWAYS;
-        VkGraphicsPipelineCreateInfo skyPi=pi;
-        skyPi.pStages=skyStages;
-        skyPi.pVertexInputState=&emptyVertex;
-        skyPi.pDepthStencilState=&skyDepth;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&skyPi,nullptr,&skyPipeline_),
-                "atmospheric sky Vulkan graphics pipeline");
-        const auto fogCode=spirv(shaderFile(msaaSamples_==VK_SAMPLE_COUNT_1_BIT?"atmosphere.frag.spv":"atmosphere_ms.frag.spv"));
-        VkShaderModule fogModule=VK_NULL_HANDLE;VkShaderModuleCreateInfo fi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        fi.codeSize=fogCode.size()*sizeof(uint32_t);fi.pCode=fogCode.data();
-        vkcheck(vkCreateShaderModule(device_,&fi,nullptr,&fogModule),"Z Atmosphere SPIR-V");
-        VkPipelineShaderStageCreateInfo fogStages[2]={skyStages[0],skyStages[1]};fogStages[1].module=fogModule;
-        VkPipelineDepthStencilStateCreateInfo fogDs=skyDepth;fogDs.depthTestEnable=VK_FALSE;fogDs.depthWriteEnable=VK_FALSE;
-        VkPipelineColorBlendAttachmentState fogBlend{};fogBlend.blendEnable=VK_TRUE;
-        fogBlend.srcColorBlendFactor=VK_BLEND_FACTOR_ONE;fogBlend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE;
-        fogBlend.colorBlendOp=VK_BLEND_OP_ADD;fogBlend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ZERO;fogBlend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE;fogBlend.alphaBlendOp=VK_BLEND_OP_ADD;
-        fogBlend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo fogCb=cb;fogCb.pAttachments=&fogBlend;
-        VkGraphicsPipelineCreateInfo fogPi=skyPi;fogPi.pStages=fogStages;fogPi.subpass=1;fogPi.pDepthStencilState=&fogDs;fogPi.pColorBlendState=&fogCb;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&fogPi,nullptr,&atmospherePipeline_),"Z Atmosphere Vulkan pipeline");
-        vkDestroyShaderModule(device_,fogModule,nullptr);
-        vkDestroyShaderModule(device_,skyModules[0],nullptr);
-        vkDestroyShaderModule(device_,skyModules[1],nullptr);
-        vkDestroyShaderModule(device_,modules[0],nullptr);
-        vkDestroyShaderModule(device_,modules[1],nullptr);
-    }
-    void targets(uint32_t w,uint32_t h){
-        if(w==width_&&h==height_)return;
-        if(framebuffer_)vkDestroyFramebuffer(device_,framebuffer_,nullptr);
-        framebuffer_=VK_NULL_HANDLE;
-        free(color_);free(msColor_);free(depth_);free(readback_);
-        width_=w;height_=h;activeDescriptorReady_=false;
-        color_=image(w,h,1,colorFormat_,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|
-                     VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
-        if(msaaSamples_!=VK_SAMPLE_COUNT_1_BIT)
-            msColor_=image(w,h,1,colorFormat_,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-                           VK_IMAGE_ASPECT_COLOR_BIT,false,1,msaaSamples_);
-        depth_=image(w,h,1,depthFormat_,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
-                     VK_IMAGE_ASPECT_DEPTH_BIT,false,1,msaaSamples_);
-        VkImageView views[3]={msaaSamples_==VK_SAMPLE_COUNT_1_BIT?color_.view:msColor_.view,
-                              depth_.view,color_.view};
-        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fb.renderPass=renderPass_;
-        fb.attachmentCount=msaaSamples_==VK_SAMPLE_COUNT_1_BIT?2:3;
-        fb.pAttachments=views;fb.width=w;fb.height=h;fb.layers=1;
-        vkcheck(vkCreateFramebuffer(device_,&fb,nullptr,&framebuffer_),"Vulkan framebuffer");
-        if(!displaySurface_)readback_=buffer(VkDeviceSize(w)*h*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,true);
-        std::clog<<"[CSE WARP Vulkan] Readback memory HOST_CACHED="
-                 <<bool(readback_.flags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
-                 <<" HOST_COHERENT="<<bool(readback_.flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)<<"\n";
-    }
-    void textures(const Scene& scene){
-        free(albedo_);free(surface_);
-        free(detailAlbedo_);free(detailSurface_);
-        protectedLayer_.fill(-1);
-        const uint32_t layers=uint32_t(std::max<size_t>(1,std::min<size_t>(kMaxMaterials,scene.mat.size())));
-        if(layers>props_.limits.maxImageArrayLayers)
-            throw std::runtime_error("GPU maxImageArrayLayers insufficient for scene");
-        // Allocate within a fixed working set on shared-memory HD620. Keep full
-        // 2048 pixels when there are few materials; reduce only busy scenes.
-        uint64_t budget=128ull*1024ull*1024ull;
-        for(uint32_t i=0;i<memoryTypes_.memoryHeapCount;i++)
-            if(memoryTypes_.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-                budget=std::min(budget,std::max<uint64_t>(16ull*1024ull*1024ull,memoryTypes_.memoryHeaps[i].size/8));
-        uint32_t side=128;
-        for(uint32_t candidate:{256u,512u,1024u,2048u})
-            if(candidate<=props_.limits.maxImageDimension2D &&
-               uint64_t(candidate)*candidate*layers*8ull<=budget)side=candidate;
-        if(side>props_.limits.maxImageDimension2D)
-            throw std::runtime_error("GPU image dimensions too small");
-        auto supportsLinearBlit=[&](VkFormat format){
-            VkFormatProperties properties{};
-            vkGetPhysicalDeviceFormatProperties(physical_,format,&properties);
-            constexpr VkFormatFeatureFlags required=VK_FORMAT_FEATURE_BLIT_SRC_BIT |
-               VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-            return (properties.optimalTilingFeatures&required)==required;
-        };
-        const bool supported=supportsLinearBlit(VK_FORMAT_R8G8B8A8_SRGB) &&
-                             supportsLinearBlit(VK_FORMAT_R8G8B8A8_UNORM);
-        uint32_t levels=1;
-        if(supported){
-            for(uint32_t n=2;n<=vkmips::levelCount(side);n++){
-                if(vkmips::texelsForLevels(side,n)*layers*8ull<=budget)
-                    levels=n;
-                else break;
-            }
-        }
-        // Never reduce the original base texture resolution to fit mips.
-        // If the budget is tight, keep fewer mips; preserve level 0.
-        std::clog<<"[CSE WARP Vulkan] PBR array layers="<<layers
-                 <<" texture-side="<<side<<" pixels, mip-levels="<<levels
-                 <<" trilinear="<<(levels>1?"yes":"unsupported")<<", budget="
-                 <<budget/(1024*1024)<<" MiB\n";
-        const VkImageUsageFlags usage=VK_IMAGE_USAGE_SAMPLED_BIT |
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT | (levels>1?VK_IMAGE_USAGE_TRANSFER_SRC_BIT:0u);
-        albedo_=image(side,side,layers,VK_FORMAT_R8G8B8A8_SRGB,
-                      usage,VK_IMAGE_ASPECT_COLOR_BIT,true,levels);
-        surface_=image(side,side,layers,VK_FORMAT_R8G8B8A8_UNORM,
-                       usage,VK_IMAGE_ASPECT_COLOR_BIT,true,levels);
-        std::vector<uint32_t> alb(size_t(side)*side*layers,0xff808080u);
-        std::vector<uint32_t> surf(alb.size(),0xffFF8080u); // norm (128,128,255), roughness 255
-        for(uint32_t layer=0;layer<layers&&layer<scene.mat.size();layer++){
-            const Material& m=scene.mat[layer];
-            const ColorLevel* color=nearestLevel(m.colorMip,side);
-            const Level* legacy=nearestLevel(m.mip,side);
-            const Level* normal=nearestLevel(m.normalMip,side);
-            const Level* rough=nearestLevel(m.roughnessMip,side);
-            for(uint32_t y=0;y<side;y++)for(uint32_t x=0;x<side;x++){
-                const size_t index=size_t(layer)*side*side+size_t(y)*side+x;
-                uint32_t rgb=0x999999u;
-                if(color&&!color->p.empty()&&color->size){
-                    const size_t i=size_t(y*color->size/side)*color->size+(x*color->size/side);
-                    if(i<color->p.size())rgb=color->p[i]&0xffffffu;
-                }else if(legacy&&!legacy->p.empty()&&legacy->size){
-                    const size_t i=size_t(y*legacy->size/side)*legacy->size+(x*legacy->size/side);
-                    if(i<legacy->p.size())rgb=unpack565(legacy->p[i]);
-                }
-                alb[index]=rgba8(rgb);
-                uint32_t n=0x8080ffu;
-                if(normal&&!normal->p.empty()&&normal->size){
-                    const size_t i=size_t(y*normal->size/side)*normal->size+(x*normal->size/side);
-                    if(i<normal->p.size())n=unpack565(normal->p[i]);
-                }
-                uint32_t rv=255;
-                if(rough&&!rough->p.empty()&&rough->size){
-                    const size_t i=size_t(y*rough->size/side)*rough->size+(x*rough->size/side);
-                    if(i<rough->p.size()){
-                        const uint32_t c=unpack565(rough->p[i]);
-                        rv=((c>>16&255u)+(c>>8&255u)+(c&255u))/3;
-                    }
-                }
-                surf[index]=(n>>16&255u)|((n>>8&255u)<<8)|((n&255u)<<16)|(rv<<24);
-            }
-        }
-        uploadImage(albedo_,alb.data(),alb.size()*sizeof(uint32_t));
-        uploadImage(surface_,surf.data(),surf.size()*sizeof(uint32_t));
-
-        // A separate GPU texture tier for any scene-authored 'preserve' material.
-        // Only those materials consume high-resolution memory; default auto
-        // materials retain the exact historical budget, sampling and colors.
-        std::vector<uint32_t> protectedIds;
-        uint32_t highSide=0;
-        for(uint32_t m=0;m<scene.mat.size();++m){
-            const Material& material=scene.mat[m];
-            if(!material.preserveTextureDetail)continue;
-            if(material.colorMip.empty()||material.colorMip.front().size<material.minimumTextureResolution)
-                throw std::runtime_error("Texture preservation impossible: source mip missing for "+material.name);
-            highSide=std::max(highSide,material.colorMip.front().size);
-            protectedLayer_[m]=int32_t(protectedIds.size());
-            protectedIds.push_back(m);
-        }
-        if(!protectedIds.empty()){
-            if(highSide>props_.limits.maxImageDimension2D ||
-               protectedIds.size()>props_.limits.maxImageArrayLayers)
-                throw std::runtime_error("GPU cannot preserve requested texture resolution/layers");
-            const uint64_t needed=uint64_t(highSide)*highSide*protectedIds.size()*8ull;
-            // Hard guard protects smaller integrated GPUs: fail explicitly rather
-            // than ever silently downscale a protected material.
-            constexpr uint64_t kMaxProtectedBytes=256ull*1024ull*1024ull;
-            if(needed>kMaxProtectedBytes)
-                throw std::runtime_error("Protected PBR textures exceed 256 MiB budget; split assets or raise compatible GPU capacity");
-            detailAlbedo_=image(highSide,highSide,uint32_t(protectedIds.size()),
-                VK_FORMAT_R8G8B8A8_SRGB,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT,true);
-            detailSurface_=image(highSide,highSide,uint32_t(protectedIds.size()),
-                VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT,true);
-            const size_t layerPixels=size_t(highSide)*highSide;
-            std::vector<uint32_t> albedoHigh(layerPixels*protectedIds.size(),0xff808080u);
-            std::vector<uint32_t> surfaceHigh(layerPixels*protectedIds.size(),0xffff8080u);
-            for(size_t layer=0;layer<protectedIds.size();++layer){
-                const Material& mat=scene.mat[protectedIds[layer]];
-                const ColorLevel* color=nearestLevel(mat.colorMip,highSide);
-                const Level* legacy=nearestLevel(mat.mip,highSide);
-                const Level* normal=nearestLevel(mat.normalMip,highSide);
-                const Level* rough=nearestLevel(mat.roughnessMip,highSide);
-                if(!color || color->size<mat.minimumTextureResolution)
-                    throw std::runtime_error("Protected color mip resolution below descriptor minimum: "+mat.name);
-                for(uint32_t y=0;y<highSide;y++)for(uint32_t x=0;x<highSide;x++){
-                    const size_t dst=layer*layerPixels+size_t(y)*highSide+x;
-                    uint32_t rgb=0x999999u;
-                    if(color&&!color->p.empty()&&color->size){
-                        const size_t at=size_t(y*color->size/highSide)*color->size+(x*color->size/highSide);
-                        if(at<color->p.size())rgb=color->p[at]&0xffffffu;
-                    }else if(legacy&&!legacy->p.empty()&&legacy->size){
-                        const size_t at=size_t(y*legacy->size/highSide)*legacy->size+(x*legacy->size/highSide);
-                        if(at<legacy->p.size())rgb=unpack565(legacy->p[at]);
-                    }
-                    albedoHigh[dst]=rgba8(rgb);
-                    uint32_t n=0x8080ffu;
-                    if(normal&&!normal->p.empty()&&normal->size){
-                        const size_t at=size_t(y*normal->size/highSide)*normal->size+(x*normal->size/highSide);
-                        if(at<normal->p.size())n=unpack565(normal->p[at]);
-                    }
-                    uint32_t rv=255;
-                    if(rough&&!rough->p.empty()&&rough->size){
-                        const size_t at=size_t(y*rough->size/highSide)*rough->size+(x*rough->size/highSide);
-                        if(at<rough->p.size()){
-                            const uint32_t c=unpack565(rough->p[at]);
-                            rv=((c>>16&255u)+(c>>8&255u)+(c&255u))/3;
-                        }
-                    }
-                    surfaceHigh[dst]=(n>>16&255u)|((n>>8&255u)<<8)|((n&255u)<<16)|(rv<<24);
-                }
-            }
-            uploadImage(detailAlbedo_,albedoHigh.data(),albedoHigh.size()*sizeof(uint32_t));
-            uploadImage(detailSurface_,surfaceHigh.data(),surfaceHigh.size()*sizeof(uint32_t));
-            std::clog<<"[CSE WARP Vulkan] Protected texture tier: "<<protectedIds.size()
-                     <<" materials, "<<highSide<<"x"<<highSide<<", "<<needed/(1024*1024)
-                     <<" MiB, no distance-based LOD reduction\n";
-        }
-    }
-    bool shadowCompactFor(const ShadowMap& sh){
-        const int width=shadowWidth(sh);
-        const bool valid=sh.size>0&&sh.size<=4096&&width>0&&width<=4096&&
-                         sh.d.size()==size_t(width)*sh.size;
-        if(!valid)return false;
-        if(shadowR16Support_<0){
-            VkFormatProperties p{};
-            vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R16_UNORM,&p);
-            const VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-            shadowR16Support_=(p.optimalTilingFeatures&needed)==needed?1:0;
-        }
-        return shadowR16Support_==1&&zshadow005::prefer16(sh);
-    }
-    void updateShadow(const ShadowMap& sh){
-        // The supplied immutable ShadowMap already represents a quantized
-        // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
-        // without invalidating GPU shadow textures or draining the pipeline.
-        const int requestedWidth=shadowWidth(sh);
-        const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
-                         sh.d.size()==size_t(requestedWidth)*sh.size;
-        const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
-        const bool compact=shadowCompactFor(sh);
-        const uint32_t packedHeight=valid?uint32_t(zshadow005::packedHeight(sh)):1u;
-        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadow_.height==packedHeight&&shadowEdge_.image)return;
-        // A mutable map (serial zero) may be edited in place or allocated at
-        // a recycled address. Only a published immutable serial can skip an upload.
-        const bool refine=valid&&shadowEdgeReady(sh);
-        if(!shadow_.image||shadow_.width!=width||shadow_.height!=packedHeight||compact!=shadowCompact_){
-            free(shadow_);
-            shadow_=image(width,packedHeight,1,compact?VK_FORMAT_R16_UNORM:VK_FORMAT_R32_SFLOAT,
-                          VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
-        }
-        const float fallbackShadowDepth=1e9f;
-        const auto packed=valid?zshadow005::packDepth(sh,compact):zshadow005::Upload{};
-        uploadImage(shadow_,valid?packed.data(sh):static_cast<const void*>(&fallbackShadowDepth),
-                    size_t(width)*packedHeight*(compact?sizeof(uint16_t):sizeof(float)));
-        shadowCompact_=compact;shadowDepthScale_=compact?sh.depthRange:1.f;
-                const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
-        if(!shadowEdge_.image||shadowEdge_.width!=ew||shadowEdge_.height!=eh){
-            free(shadowEdge_);
-            shadowEdge_=image(ew,eh,1,VK_FORMAT_R32G32B32A32_SFLOAT,
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
-        }
-        const std::array<float,4> noEdge{};
-        uploadImage(shadowEdge_,refine?static_cast<const void*>(sh.edgeAtlas.data()):static_cast<const void*>(noEdge.data()),
-                    size_t(ew)*eh*sizeof(std::array<float,4>));
-        shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
-        updateDescriptors();
-    }
-    // No geometry generation, allocation or texture upload when a mutable
-    // scene contains only opaque instances of the already cached box mesh.
-    // Same byte layout, material UV mapping and chunk culling as vkmesh::build().
-    bool updateBoxInstances(const Scene& scene){
-        if(!fastBoxCache_ || !boxInstances_.mapped ||
-           !scene.sourceBoxes.empty() || !scene.sourceFoliage.empty() ||
-           scene.finiteGround || scene.mat.size()!=1 ||
-           cachedGroundBounds_!=groundBounds(scene) ||
-           scene.obj.size()!=boxCpuCache_.size() ||
-           scene.obj.size()!=boxCount_)return false;
-        bool dirty=false;
-        for(size_t i=0;i<scene.obj.size();++i){
-            const Obj& obj=scene.obj[i];
-            if(obj.kind!=Kind::Box || obj.mat>=scene.mat.size() ||
-               scene.mat[obj.mat].transmissionPercent>0)return false;
-            vkmesh::BoxInstance inst{};
-            inst.lo[0]=obj.mn.x;inst.lo[1]=obj.mn.y;inst.lo[2]=obj.mn.z;
-            inst.hi[0]=obj.mx.x;inst.hi[1]=obj.mx.y;inst.hi[2]=obj.mx.z;
-            inst.dimensions[0]=obj.mx.x-obj.mn.x;
-            inst.dimensions[1]=obj.mx.y-obj.mn.y;
-            inst.dimensions[2]=obj.mx.z-obj.mn.z;
-            inst.material=obj.mat;
-            inst.uvScale=vkmesh::uvScaleForMaterial(scene,obj.mat);
-            inst.uvMode=0;
-            if(std::memcmp(&inst,&boxCpuCache_[i],sizeof(inst))==0)continue;
-            std::memcpy(static_cast<char*>(boxInstances_.mapped)+i*sizeof(inst),
-                        &inst,sizeof(inst));
-            boxCpuCache_[i]=inst;
-            dirty=true;
-        }
-        if(dirty){
-            flush(boxInstances_); // host-coherent memory is already visible
-            // Refit the existing coarse bounds for correct moving-object culling.
-            for(Chunk& chunk:boxChunks_){
-                const size_t begin=chunk.first;
-                const size_t end=begin+chunk.count;
-                const auto& a=boxCpuCache_[begin];
-                chunk.lo={a.lo[0],a.lo[1],a.lo[2]};
-                chunk.hi={a.hi[0],a.hi[1],a.hi[2]};
-                for(size_t i=begin+1;i<end;++i){
-                    const auto& b=boxCpuCache_[i];
-                    chunk.lo.x=std::min(chunk.lo.x,b.lo[0]);
-                    chunk.lo.y=std::min(chunk.lo.y,b.lo[1]);
-                    chunk.lo.z=std::min(chunk.lo.z,b.lo[2]);
-                    chunk.hi.x=std::max(chunk.hi.x,b.hi[0]);
-                    chunk.hi.y=std::max(chunk.hi.y,b.hi[1]);
-                    chunk.hi.z=std::max(chunk.hi.z,b.hi[2]);
-                }
-            }
-        }
-        return true;
-    }
-    void rebuild(const Scene& scene,bool uploadPbr){
-        if(scene.mat.size()>kMaxMaterials)throw std::runtime_error("Vulkan port: more than 256 materials");
-        free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);
-        free(foliageTemplate_);free(foliageInstances_);
-        fastBoxCache_=false;boxCpuCache_.clear();
-        glass_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
-        boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
-        std::vector<vkmesh::BoxInstance> boxData;
-        std::vector<vkmesh::FoliageInstance> foliageData;
-        vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData);
-        if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&foliageData.empty())
-            throw std::runtime_error("Vulkan: scene contains no rasterizable geometry");
-        if(mesh.vertices.size()+mesh.transparent.size()*3>12000000u)
-            throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit");
-        const auto prepareStarted=Clock::now();
-        const char* prepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
-        const bool prepareEnabled=prepEnv&&std::strcmp(prepEnv,"1")==0;
-        auto prepared=static_geometry::prepareStaticMesh(mesh.vertices,prepareEnabled);
-        geometryPrepareMs_=ms(prepareStarted,Clock::now());
-        if(!prepared.valid)throw std::runtime_error("Vulkan static geometry preparation rejected an invalid triangle stream");
-        staticGeometryPrepared_=prepareEnabled;
-        sourceVertexCount_=prepared.sourceVertexCount;uniqueVertexCount_=prepared.uniqueVertexCount;
-        const auto& geometryVertices=prepareEnabled?prepared.vertices:mesh.vertices;
-        vertexCount_=uint32_t(geometryVertices.size());indexCount_=prepareEnabled?uint32_t(prepared.indices.size()):0u;
-        const auto uploadStarted=Clock::now();
-        if(vertexCount_)vertices_=uploadVertices(geometryVertices.data(),size_t(vertexCount_)*sizeof(Vertex));
-        if(prepareEnabled&&indexCount_)indices_=uploadIndices(prepared.indices.data(),size_t(indexCount_)*sizeof(std::uint32_t));
-        geometryUploadMs_=ms(uploadStarted,Clock::now());
-        if(!boxData.empty()){
-            // Only pure instanced boxes use a host-visible persistent buffer.
-            // Complex static scenes retain the faster GPU-local staging path.
-            const bool candidate=incrementalEnabled() && !scene.finiteGround &&
-                scene.sourceBoxes.empty() && scene.sourceFoliage.empty() &&
-                boxData.size()==scene.obj.size() && scene.mat.size()==1 &&
-                mesh.transparent.empty() && std::all_of(scene.obj.begin(),scene.obj.end(),
-                [&](const Obj& o){return o.kind==Kind::Box &&
-                    o.mat<scene.mat.size() && scene.mat[o.mat].transmissionPercent==0;});
-            vkmesh::MeshBuilder cube;
-            cube.box({0,0,0},{1,1,1},0,1.f);
-            if(cube.vertices.size()!=36u)throw std::runtime_error("Invalid V17 box template");
-            boxTemplate_=uploadVertices(cube.vertices.data(),cube.vertices.size()*sizeof(Vertex));
-            if(candidate){
-                boxInstances_=buffer(VkDeviceSize(boxData.size()*sizeof(vkmesh::BoxInstance)),
-                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-                std::memcpy(boxInstances_.mapped,boxData.data(),
-                    boxData.size()*sizeof(vkmesh::BoxInstance));
-                flush(boxInstances_);
-                boxCpuCache_=boxData;
-                cachedGroundBounds_=groundBounds(scene);
-                fastBoxCache_=true;
-            }else{
-                boxInstances_=uploadVertices(boxData.data(),boxData.size()*sizeof(vkmesh::BoxInstance));
-            }
-            boxCount_=uint32_t(boxData.size());
-            constexpr size_t boxBatch=128;
-            for(size_t first=0;first<boxData.size();first+=boxBatch){
-                const size_t end=std::min(first+boxBatch,boxData.size());
-                Chunk chunk;chunk.first=uint32_t(first);chunk.count=uint32_t(end-first);
-                chunk.lo={boxData[first].lo[0],boxData[first].lo[1],boxData[first].lo[2]};
-                chunk.hi={boxData[first].hi[0],boxData[first].hi[1],boxData[first].hi[2]};
-                for(size_t i=first+1;i<end;i++){
-                    const auto& box=boxData[i];
-                    for(int ax=0;ax<3;ax++){
-                        float* lo=ax==0?&chunk.lo.x:ax==1?&chunk.lo.y:&chunk.lo.z;
-                        float* hi=ax==0?&chunk.hi.x:ax==1?&chunk.hi.y:&chunk.hi.z;
-                        *lo=std::min(*lo,box.lo[ax]);
-                        *hi=std::max(*hi,box.hi[ax]);
-                    }
-                }
-                boxChunks_.push_back(chunk);
-            }
-        }
-        if(!foliageData.empty()){
-            auto tpl=vkmesh::makeFoliageTemplate(12,6,12);
-            if(tpl.empty()||tpl.size()%3)throw std::runtime_error("Foliage template invalid");
-            foliageTemplate_=uploadVertices(tpl.data(),tpl.size()*sizeof(Vertex));
-            foliageInstances_=uploadVertices(foliageData.data(),foliageData.size()*sizeof(vkmesh::FoliageInstance));
-            foliageTemplateCount_=uint32_t(tpl.size());foliageCount_=uint32_t(foliageData.size());
-            constexpr size_t foliageBatch=128;
-            for(size_t first=0;first<foliageData.size();first+=foliageBatch){
-                const size_t end=std::min(first+foliageBatch,foliageData.size());
-                Chunk chunk;chunk.first=uint32_t(first);chunk.count=uint32_t(end-first);
-                const auto& start=foliageData[first];
-                chunk.lo={start.center[0]-start.radii[0],start.center[1]-start.radii[1],start.center[2]-start.radii[2]};
-                chunk.hi={start.center[0]+start.radii[0],start.center[1]+start.radii[1],start.center[2]+start.radii[2]};
-                for(size_t i=first+1;i<end;i++){
-                    const auto& obj=foliageData[i];
-                    for(int a=0;a<3;a++){
-                        float* lo=a==0?&chunk.lo.x:a==1?&chunk.lo.y:&chunk.lo.z;
-                        float* hi=a==0?&chunk.hi.x:a==1?&chunk.hi.y:&chunk.hi.z;
-                        *lo=std::min(*lo,obj.center[a]-obj.radii[a]*1.25f);
-                        *hi=std::max(*hi,obj.center[a]+obj.radii[a]*1.25f);
-                    }
-                }
-                foliageChunks_.push_back(chunk);
-            }
-        }
-        glass_=std::move(mesh.transparent);
-        glassSort_.build(glass_);
-        transparentCount_=uint32_t(glass_.size()*3);
-        if(transparentCount_)transparent_=buffer(size_t(transparentCount_)*sizeof(Vertex),
-                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        constexpr size_t chunkSize=4096*3;
-        const size_t drawIndexCount=prepareEnabled?prepared.indices.size():geometryVertices.size();
-        for(size_t first=0;first<drawIndexCount;first+=chunkSize){
-            const size_t end=std::min(first+chunkSize,drawIndexCount);
-            Chunk c;c.first=uint32_t(first);c.count=uint32_t(end-first);
-            const auto vertexAt=[&](size_t i)->const Vertex&{
-                return prepareEnabled?prepared.vertices[prepared.indices[i]]:geometryVertices[i];
-            };
-            const Vertex& firstVertex=vertexAt(first);
-            c.lo=c.hi={firstVertex.p[0],firstVertex.p[1],firstVertex.p[2]};
-            for(size_t i=first;i<end;i++){
-                const Vertex& indexed=vertexAt(i);
-                for(int axis=0;axis<3;axis++){
-                    float* lo=axis==0?&c.lo.x:axis==1?&c.lo.y:&c.lo.z;
-                    float* hi=axis==0?&c.hi.x:axis==1?&c.hi.y:&c.hi.z;
-                    *lo=std::min(*lo,indexed.p[axis]);*hi=std::max(*hi,indexed.p[axis]);
-                }
-            }
-            chunks_.push_back(c);
-        }
-        // PBR arrays are immutable across geometry-only revisions. Avoid
-        // reallocating/uploading tens or hundreds of MiB for moving geometry.
-        if(uploadPbr || !albedo_.image){
-            textures(scene);
-            updateDescriptors();
-        }
-        sceneIdentity_=scene.gpuCacheIdentity;
-        sceneRevision_=scene.gpuCacheRevision;
-        sceneObjects_=scene.obj.size();sceneMaterials_=scene.mat.size();scenePointer_=&scene;
-    }
-    bool visible(const Chunk& c,const Camera& cam) const{
-        if(!cullingEnabled_)return true;
-        const V center=(c.lo+c.hi)*.5f;
-        const float radius=length(c.hi-c.lo)*.5f+.01f;
-        const V q=center-cam.eye;
-        const float z=dot(q,cam.f);
-        if(z+radius<.08f||z-radius>10000.f)return false;
-        const float x=dot(q,cam.r),y=dot(q,cam.u);
-        const float h=std::max(.001f,cam.tanHalf),v=h/std::max(.001f,cam.aspect);
-        if(std::abs(x)>z*h+radius*std::sqrt(1.f+h*h))return false;
-        if(std::abs(y)>z*v+radius*std::sqrt(1.f+v*v))return false;
-        return true;
-    }
-    void updateUniforms(const Scene& scene,const ShadowMap& shadows,const Camera& cam){
-        Uniforms f{};
-        f.eye[0]=cam.eye.x;f.eye[1]=cam.eye.y;f.eye[2]=cam.eye.z;f.eye[3]=10000.f;
-        f.forward[0]=cam.f.x;f.forward[1]=cam.f.y;f.forward[2]=cam.f.z;f.forward[3]=cam.aspect;
-        f.right[0]=cam.r.x;f.right[1]=cam.r.y;f.right[2]=cam.r.z;f.right[3]=cam.tanHalf;
-        f.up[0]=cam.u.x;f.up[1]=cam.u.y;f.up[2]=cam.u.z;f.up[3]=.08f;
-        f.sunDir[0]=sun.x;f.sunDir[1]=sun.y;f.sunDir[2]=sun.z;f.sunDir[3]=daylight;
-        const V sk=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
-        f.sky[0]=sk.x/255.f;f.sky[1]=sk.y/255.f;f.sky[2]=sk.z/255.f;
-        // Reuse the V17 weather model and DX11 atmospheric constants.
-        cse::weather::CloudState weather;
-        weather.coverage=.28f;weather.opacity=.65f;
-        weather.windEastMetersPerSecond=12.f;
-        weather.windNorthMetersPerSecond=3.5f;
-        static const auto cloudEpoch=Clock::now();
-        const char* animate=std::getenv("M3D_V17_ANIMATE_CLOUDS");
-        const double elapsed=(animate && std::strcmp(animate,"1")==0)?
-            std::chrono::duration<double>(Clock::now()-cloudEpoch).count():0.0;
-        const auto clouds=cse::weather::cirrusAt(
-            weather,elapsed,std::asin(clampf(sun.y,-1.f,1.f))*180.0f/3.14159265f);
-        f.skyZenith[0]=skyZenith.x/255.f;
-        f.skyZenith[1]=skyZenith.y/255.f;
-        f.skyZenith[2]=skyZenith.z/255.f;
-        f.skyZenith[3]=clouds.opacity;
-        f.skyHorizon[0]=skyHorizon.x/255.f;
-        f.skyHorizon[1]=skyHorizon.y/255.f;
-        f.skyHorizon[2]=skyHorizon.z/255.f;
-        f.skyHorizon[3]=clouds.coverage;
-        f.skyWind[0]=clouds.uOffset;
-        f.skyWind[1]=clouds.vOffset;
-        f.skyWind[2]=solarHour;
-        f.skyViewport[0]=float(width_);
-        f.skyViewport[1]=float(height_);
-        f.skyViewport[2]=scene.underwaterEnvironment?1.f:0.f;
-        f.shadowBase[0]=shadows.base.x;f.shadowBase[1]=shadows.base.y;f.shadowBase[2]=shadows.base.z;
-        f.shadowBase[3]=shadows.span;
-        f.shadowRight[0]=shadows.right.x;f.shadowRight[1]=shadows.right.y;f.shadowRight[2]=shadows.right.z;
-        f.shadowRight[3]=shadows.dist;
-        f.shadowUp[0]=shadows.up.x;f.shadowUp[1]=shadows.up.y;f.shadowUp[2]=shadows.up.z;
-        f.shadowUp[3]=float(shadowSize_);
-        const V projection=norm(cross(shadows.up,shadows.right));
-        f.shadowDirection[0]=projection.x;f.shadowDirection[1]=projection.y;f.shadowDirection[2]=projection.z;f.shadowDirection[3]=float(shadowWidth_);
-        const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
-        f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;f.shadowDualRight[3]=shadowEdge_.width==shadowEdgeAtlasWidth?1.f:0.f;
-        f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;f.shadowDualUp[3]=shadowDepthScale_;
-        if(zshadow005::globalReady(shadows)){f.shadowGlobal[0]=shadows.globalCenterX;f.shadowGlobal[1]=shadows.globalCenterY;f.shadowGlobal[2]=shadows.globalPitch;f.shadowGlobal[3]=float(zshadow005::globalSide);}
-        RasterParityData parity{};
-        const bool zMaterialOn=zmaterial::enabled();
-        parity.controls[0]=rasterColorEnergyBalanceEnabled()?1.f:0.f;
-        parity.controls[1]=rasterColorExposure();
-        parity.controls[2]=rasterFilmicTonemapEnabled()?1.f:0.f;
-        for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
-            const Material& m=scene.mat[i];
-            const auto p=raster_material::prepare(m,lampFactor,zMaterialOn);
-            f.textureDetail[i][0]=float(protectedLayer_[i]);
-            f.textureDetail[i][1]=p.emissionStrength<0.f?1.f:0.f;
-            f.textureDetail[i][2]=p.zm.metal;f.textureDetail[i][3]=p.zm.diffuse;
-            f.material[i][0]=p.metal;
-            f.material[i][1]=p.zm.roughScale;
-            f.material[i][2]=1.f-float(m.transmissionPercent)/100.f;
-            f.material[i][3]=m.normalMip.empty()?0.f:1.f;
-            f.emission[i][0]=p.emissionR;f.emission[i][1]=p.emissionG;f.emission[i][2]=p.emissionB;f.emission[i][3]=p.emissionStrength;
-            parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;parity.diffuse[i][3]=float(raster_material::authoredMask(m));
-            parity.specular[i][0]=p.spec;parity.specular[i][1]=p.power;
-            parity.specular[i][2]=(!m.roughnessMip.empty()&&m.rasterSpecularPower<0.f)?1.f:0.f;
-            parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;
-        }
-        uint32_t lights=0;
-        raster_lights::forEachReference(scene,[&](const Light& l,float scale){
-            const uint32_t j=lights++;
-            raster_lights::pack(l,scale,parity.lightPos[j],parity.lightRgb[j],parity.lightCone[j]);
-            if(j<kLights){
-                std::memcpy(f.lightPos[j],parity.lightPos[j],sizeof(parity.lightPos[j]));
-                std::memcpy(f.lightRgb[j],parity.lightRgb[j],sizeof(parity.lightRgb[j]));
-                std::memcpy(f.lightCone[j],parity.lightCone[j],sizeof(parity.lightCone[j]));
-            }
-        });
-        parity.controls[3]=float(lights);
-        std::memcpy(parity_.mapped,&parity,sizeof(parity));flush(parity_);
-        if(giAvailable_){
-            f.giOrigin[0]=giTable_.origin.x;f.giOrigin[1]=giTable_.origin.y;
-            f.giOrigin[2]=giTable_.origin.z;
-            f.giInvSpan[0]=1.f/std::max(.001f,giTable_.span.x);
-            f.giInvSpan[1]=1.f/std::max(.001f,giTable_.span.y);
-            f.giInvSpan[2]=1.f/std::max(.001f,giTable_.span.z);
-            f.giInfo[0]=1.f;f.giInfo[1]=giMix_;
-        }
-        f.misc[0]=float(std::min(lights,kLights));
-        f.misc[1]=srgbColorEnabled_?1.f:0.f; // linear shader -> sRGB framebuffer output
-        f.atmosphereInfo[0]=scene.underwaterEnvironment?0.f:atmosphere::density();
-        f.atmosphereInfo[1]=atmosphere::maxDistance;
-        if(f.atmosphereInfo[0]>0.f)f.atmosphereLights=atmosphere::selectLights(scene,cam,daylight,lampFactor);
-        memcpy(uniform_.mapped,&f,sizeof(f));flush(uniform_);
-    }
-public:
-    bool matchesRequestedQuality() const {
-        if(!started_)return true;
-        const auto q=rasterQualitySettings();
-        return q.msaaSamples==configuredQuality_.msaaSamples&&q.anisotropy==configuredQuality_.anisotropy;
-    }
-    explicit VulkanRaster(void* win32Window=nullptr,void* sharedInstance=nullptr,
-                          uintptr_t sharedSurface=0):presentWindow_(win32Window){
-        if(sharedInstance||sharedSurface){
-            if(!sharedInstance||!sharedSurface)
-                throw std::runtime_error("Qt Vulkan WSI requires both VkInstance and QWindow VkSurfaceKHR");
-            instance_=reinterpret_cast<VkInstance>(sharedInstance);
-            displaySurface_=vulkanHandleFromBits<VkSurfaceKHR>(sharedSurface);
-            ownsInstance_=false;
-            ownsSurface_=false;
-        }
-    }
-    ~VulkanRaster(){
-        // Opt-in teardown breadcrumbs to distinguish GPU shutdown from
-        // Windows CRT/thread-local runtime termination (0xC0000409).
-        const bool trace=std::getenv("CSE_WARP_VK_DIAG_TEARDOWN")!=nullptr;
-        auto checkpoint=[&](const char* stage){
-            if(trace)std::cerr<<"[WARP Vulkan] cleanup "<<stage<<std::endl;
-        };
-        checkpoint("BEGIN");
-        if(!device_){
-            if(ownsSurface_&&displaySurface_&&instance_)vkDestroySurfaceKHR(instance_,displaySurface_,nullptr);
-            if(ownsInstance_&&instance_)vkDestroyInstance(instance_,nullptr);
-            return;
-        }
-        checkpoint("DEVICE_IDLE_BEGIN");
-        const VkResult idleResult=vkDeviceWaitIdle(device_);
-        if(trace)std::cerr<<"[WARP Vulkan] cleanup DEVICE_IDLE_RESULT "<<int(idleResult)<<std::endl;
-        // The active slot lives in the original members. The inactive slot
-        // must be destroyed explicitly before the shared device/descriptors.
-        for(FrameSlot& slot:frameSlots_){
-            if(slot.framebuffer)vkDestroyFramebuffer(device_,slot.framebuffer,nullptr);
-            if(slot.acquired)vkDestroySemaphore(device_,slot.acquired,nullptr);
-            if(slot.acquiredFence)vkDestroyFence(device_,slot.acquiredFence,nullptr);
-            free(slot.readback);free(slot.uniform);free(slot.parity);free(slot.transparent);
-            free(slot.color);free(slot.msColor);free(slot.depth);
-            if(slot.queries)vkDestroyQueryPool(device_,slot.queries,nullptr);
-            if(slot.fence)vkDestroyFence(device_,slot.fence,nullptr);
-            if(slot.commands)vkDestroyCommandPool(device_,slot.commands,nullptr);
-            slot=FrameSlot{};
-        }
-        checkpoint("FRAME_SLOTS_RELEASED");
-        if(framebuffer_)vkDestroyFramebuffer(device_,framebuffer_,nullptr);
-        for(VkSemaphore sem:imageReady_)if(sem)vkDestroySemaphore(device_,sem,nullptr);
-        if(imageAcquired_)vkDestroySemaphore(device_,imageAcquired_,nullptr);
-        if(imageAcquiredFence_)vkDestroyFence(device_,imageAcquiredFence_,nullptr);
-        if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
-        destroyRetiredSwapchains();
-        free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
-        free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
-        free(detailAlbedo_);free(detailSurface_);
-        free(gi0_);free(gi1_);
-        checkpoint("BUFFERS_TEXTURES_RELEASED");
-        if(atmospherePipeline_)vkDestroyPipeline(device_,atmospherePipeline_,nullptr);
-        if(skyPipeline_)vkDestroyPipeline(device_,skyPipeline_,nullptr);
-        if(depthFoliage_)vkDestroyPipeline(device_,depthFoliage_,nullptr);
-        if(depthBox_)vkDestroyPipeline(device_,depthBox_,nullptr);
-        if(depthOpaque_)vkDestroyPipeline(device_,depthOpaque_,nullptr);
-        if(foliagePipeline_)vkDestroyPipeline(device_,foliagePipeline_,nullptr);
-        if(boxPipeline_)vkDestroyPipeline(device_,boxPipeline_,nullptr);
-        if(alphaPipeline_)vkDestroyPipeline(device_,alphaPipeline_,nullptr);
-        if(opaquePipeline_)vkDestroyPipeline(device_,opaquePipeline_,nullptr);
-        if(pipelineCache_)vkDestroyPipelineCache(device_,pipelineCache_,nullptr);
-        if(layout_)vkDestroyPipelineLayout(device_,layout_,nullptr);
-        if(renderPass_)vkDestroyRenderPass(device_,renderPass_,nullptr);
-        if(albedoSampler_)vkDestroySampler(device_,albedoSampler_,nullptr);
-        if(protectedSampler_)vkDestroySampler(device_,protectedSampler_,nullptr);
-        if(shadowSampler_)vkDestroySampler(device_,shadowSampler_,nullptr);
-        if(giSampler_)vkDestroySampler(device_,giSampler_,nullptr);
-        if(descriptorPool_)vkDestroyDescriptorPool(device_,descriptorPool_,nullptr);
-        if(descriptorLayout_)vkDestroyDescriptorSetLayout(device_,descriptorLayout_,nullptr);
-        if(queries_)vkDestroyQueryPool(device_,queries_,nullptr);
-        if(fence_)vkDestroyFence(device_,fence_,nullptr);
-        if(commands_)vkDestroyCommandPool(device_,commands_,nullptr);
-        checkpoint("DEVICE_OBJECTS_RELEASED");
-        vkDestroyDevice(device_,nullptr);
-        checkpoint("DEVICE_DESTROYED");
-        if(ownsSurface_&&displaySurface_)vkDestroySurfaceKHR(instance_,displaySurface_,nullptr);
-        if(ownsInstance_&&instance_)vkDestroyInstance(instance_,nullptr);
-        checkpoint("INSTANCE_DESTROYED");
-    }
-    bool render(const Scene& scene,const ShadowMap& shadows,const Camera& cam,
-                int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
-        const auto started=Clock::now();
-        try {
-#ifdef __ANDROID__
-            const auto presentationEpoch=androidPresentationEpoch.snapshot();
-            const auto checkPresentation=[&]{
-                if(displaySurface_&&!androidPresentationEpoch.accepts(presentationEpoch))
-                    throw std::runtime_error("Android presentation interrupted by lifecycle");
-            };
-            checkPresentation();
-#endif
-            if(w<1||h<1||w>4096||h>4096)throw std::runtime_error("Invalid render size");
-            if(!started_)configure();
-            cullingEnabled_=rasterQualitySettings().frustumCulling;
-            frameRetireWaitMs_=frameDrainWaitMs_=0.0;
-            if(asyncFrames_){
-                allocateSecondFrame();
-                const auto incoming=sceneKey(scene);
-                const bool sceneModified=vkdirty::classify(sceneKey_,incoming)!=vkdirty::Update::None;
-                const bool shadowModified=shadowSize_!=uint32_t(shadows.size)||shadowWidth_!=uint32_t(shadowWidth(shadows)) ||
-                    shadows.immutableSerial==0||shadowImmutableSerial_!=shadows.immutableSerial;
-                const bool shadowFormatModified=shadowCompactFor(shadows)!=shadowCompact_;
-                const bool resourceMutation=sceneModified||shadowModified||shadowFormatModified||
-                    (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
-                                            swapExtent_.height!=uint32_t(h)));
-                if(resourceMutation){
-                    drainPendingFrames();
-                    // Descriptor resources may have been reallocated after
-                    // the drain; refresh each frame's descriptor on next use.
-                    activeDescriptorReady_=false;
-                    for(auto& slot:frameSlots_)slot.descriptorReady=false;
-                }
-                useFrameSlot(int(submittedFrames_%2));
-            }
-            const auto setupEnd=Clock::now();
-            if(displaySurface_){
-                createSwapchain(uint32_t(w),uint32_t(h));
-                w=int(swapExtent_.width);h=int(swapExtent_.height);
-#ifdef __ANDROID__
-                const char* scale=std::getenv("CSE_WARP_ANDROID_RENDER_SCALE");
-                int percent=100;
-                if(scale&&std::strcmp(scale,"75")==0)percent=75;
-                else if(scale&&std::strcmp(scale,"50")==0)percent=50;
-                w=std::max(1,w*percent/100);h=std::max(1,h*percent/100);
-#endif
-            }
-            const auto swapchainEnd=Clock::now();
-            if(width_!=uint32_t(w)||height_!=uint32_t(h))targets(uint32_t(w),uint32_t(h));
-            const auto targetsEnd=Clock::now();
-            const auto nextKey=sceneKey(scene);
-            auto invalidation=vkdirty::classify(sceneKey_,nextKey);
-            // A/B opt-out retains the original all-or-nothing behavior.
-            if(!incrementalEnabled() && invalidation!=vkdirty::Update::None)
-                invalidation=vkdirty::Update::Full;
-            const bool changed=invalidation!=vkdirty::Update::None;
-            if(changed){
-                if(invalidation==vkdirty::Update::Full || !updateBoxInstances(scene))
-                    rebuild(scene,invalidation==vkdirty::Update::Full);
-                sceneKey_=nextKey;
-            }
-            const auto rebuiltEnd=Clock::now();
-            updateShadow(shadows);
-            const auto shadowEnd=Clock::now();
-            ensureGI(scene);
-            const auto giEnd=Clock::now();
-            if(!activeDescriptorReady_)updateDescriptors();
-            updateUniforms(scene,shadows,cam);
-            const auto uniformsEnd=Clock::now();
-            #ifdef __ANDROID__
-            checkPresentation();
-            #endif
-            const int acquiredIndex=displaySurface_?int(acquireSwapImage()):-1;
-            const auto acquireEnd=Clock::now();
-            VkViewport viewport{0.f,0.f,float(w),float(h),0.f,1.f};
-            VkRect2D scissor{{0,0},{uint32_t(w),uint32_t(h)}};
-            const auto recordingStart=Clock::now();
-            // Same culling, same primitive order; share visibility across passes.
-            {
-                const auto test=[&](const Chunk& c){return visible(c,cam);};
-                collectVisibleRanges(chunks_,visibleMesh_,test,mergeVisibleDraws_);
-                collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_);
-                collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_);
-            }
-            begin();
-            vkCmdResetQueryPool(cmd_,queries_,0,3);
-            vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
-            VkClearValue clears[3]{};
-            const V sky=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
-            clears[0].color={{sky.x/255.f,sky.y/255.f,sky.z/255.f,1.f}};
-            clears[1].depthStencil={1.f,0};
-            VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-            pass.renderPass=renderPass_;pass.framebuffer=framebuffer_;
-            pass.renderArea=scissor;pass.clearValueCount=msaaSamples_==VK_SAMPLE_COUNT_1_BIT?2:3;pass.pClearValues=clears;
-            vkCmdBeginRenderPass(cmd_,&pass,VK_SUBPASS_CONTENTS_INLINE);
-            vkCmdSetViewport(cmd_,0,1,&viewport);vkCmdSetScissor(cmd_,0,1,&scissor);
-            vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,0,1,&descriptor_,0,nullptr);
-            uint64_t drawCalls=0;
-            // Opaque depth is generated first. The sky then runs only for
-            // background pixels (depth still == 1) through early depth tests.
-            // No new visual approximation: opaque color and transparencies
-            // retain their exact passes, and sky runs under transparent glass.
-            // Transparent triangles are drawn once after the opaque color pass.
-            auto drawOpaque=[&](bool depthOnly){
-                if(vertexCount_){
-                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthOpaque_:opaquePipeline_);
-                VkDeviceSize off=0;VkBuffer vb=vertices_.handle;
-                vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
-                if(staticGeometryPrepared_)vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
-                const auto draw=[&](uint32_t first,uint32_t count){
-                    if(staticGeometryPrepared_)vkCmdDrawIndexed(cmd_,count,1,first,0,0);
-                    else vkCmdDraw(cmd_,count,1,first,0);
-                    ++drawCalls;
-                };
-                for(const auto& range:visibleMesh_)draw(range.first,range.count);
-            }
-            if(boxCount_){
-                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);
-                VkBuffer boxVBs[2]={boxTemplate_.handle,boxInstances_.handle};
-                VkDeviceSize boxOffsets[2]{0,0};
-                vkCmdBindVertexBuffers(cmd_,0,2,boxVBs,boxOffsets);
-                const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,36,count,0,first);++drawCalls;};
-                for(const auto& range:visibleBoxes_)draw(range.first,range.count);
-            }
-            if(foliageCount_){
-                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthFoliage_:foliagePipeline_);
-                VkBuffer buffers[2]={foliageTemplate_.handle,foliageInstances_.handle};
-                VkDeviceSize offsets[2]{0,0};
-                vkCmdBindVertexBuffers(cmd_,0,2,buffers,offsets);
-                const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,foliageTemplateCount_,count,0,first);++drawCalls;};
-                for(const auto& range:visibleFoliage_)draw(range.first,range.count);
-            }
-            };
-            if(depthPrepassEnabled_)drawOpaque(true);
-            // One fullscreen triangle; with the prepass, sky skips opaque pixels.
-            vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,skyPipeline_);
-            vkCmdDraw(cmd_,3,1,0,0);++drawCalls;
-            drawOpaque(false); // Identical opaque color pass; glass once afterwards.
-            if(transparentCount_){
-                // Each frame owns its transparent vertex storage while two
-                // command buffers are simultaneously in flight.
-                if(!transparent_.mapped ||
-                   transparent_.size<size_t(transparentCount_)*sizeof(Vertex)){
-                    free(transparent_);
-                    transparent_=buffer(size_t(transparentCount_)*sizeof(Vertex),
-                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-                }
-                // CPU depth-sort transparent triangles every frame, then draw with depth-test but no depth-write.
-                const auto& glassOrder_=glassSort_.sort(cam.f);
-                auto* dest=static_cast<Vertex*>(transparent_.mapped);
-                for(size_t i=0;i<glassOrder_.size();i++)
-                    memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));
-                flush(transparent_);
-                VkDeviceSize off=0;VkBuffer vb=transparent_.handle;
-                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,alphaPipeline_);
-                vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
-                vkCmdDraw(cmd_,transparentCount_,1,0,0);drawCalls++;
-            }
-            vkCmdNextSubpass(cmd_,VK_SUBPASS_CONTENTS_INLINE);
-            if(!scene.underwaterEnvironment&&atmosphere::density()>0.f){
-                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,atmospherePipeline_);
-                vkCmdDraw(cmd_,3,1,0,0);++drawCalls;
-            }
-            vkCmdEndRenderPass(cmd_);
-            vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,1);
-            if(acquiredIndex>=0)recordSwapchainBlit(uint32_t(acquiredIndex));
-            if(acquiredIndex<0){
-            VkBufferImageCopy bc{};
-            bc.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;bc.imageSubresource.layerCount=1;
-            bc.imageExtent={uint32_t(w),uint32_t(h),1};
-            vkCmdCopyImageToBuffer(cmd_,color_.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                   readback_.handle,1,&bc);
-            VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-            barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-            barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-            barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-            barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-            barrier.buffer=readback_.handle;barrier.size=VK_WHOLE_SIZE;
-            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,
-                                 0,nullptr,1,&barrier,0,nullptr);
-            }
-            vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,2);
-            const auto recordingEnd=Clock::now();
-            double submissionMs=0,waitMs=0;
-            #ifdef __ANDROID__
-            checkPresentation();
-            #endif
-            submit(&submissionMs,&waitMs,acquiredIndex);
-            const auto copied=Clock::now();
-            const auto presentingStart=Clock::now();
-            if(acquiredIndex>=0){
-#ifdef __ANDROID__
-                // The driver may have taken tens of seconds on software Vulkan.
-                // Never send that old image to a surface invalidated meanwhile.
-                // Android normally has one synchronous frame; drain any async slot too.
-                waitActiveSlot();
-                checkPresentation();
-#endif
-                if(!presentSwapImage(uint32_t(acquiredIndex)))
-                    throw std::runtime_error("Vulkan swapchain became out of date before presentation");
-                pixels.clear();
-            }else{
-                invalidate(readback_);
-                pixels.resize(size_t(w)*h);
-                const auto* mapped=static_cast<const uint32_t*>(readback_.mapped);
-                vkreadback::toArgb32(mapped,pixels.data(),pixels.size(),
-                    bgraReadback_?vkreadback::PixelBytes::Bgra8:vkreadback::PixelBytes::Rgba8);
-            }
-            const auto presentingEnd=Clock::now();
-            if(asyncFrames_ && frameSlotsReady_ && acquiredIndex>=0)
-                ++submittedFrames_;
-            stats=Stats{};
-            stats.gpu=true;stats.gpuDrawCalls=drawCalls;
-            stats.rasterMsaaActual=uint32_t(msaaSamples_);stats.rasterMsaaRequested=msaaSetting_;
-            stats.rasterAnisotropyActual=anisotropyActual_;
-            stats.rasterPresentMode=acquiredIndex<0?4u:swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?1u:swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?2u:3u;
-#ifdef __ANDROID__
-            stats.androidRenderWidth=uint32_t(w);stats.androidRenderHeight=uint32_t(h);
-            stats.androidSurfaceWidth=acquiredIndex>=0?swapExtent_.width:0;
-            stats.androidSurfaceHeight=acquiredIndex>=0?swapExtent_.height:0;
-            stats.androidMsaa=uint32_t(msaaSamples_);
-#endif
-            stats.geometryPreparationEnabled=staticGeometryPrepared_;
-            stats.geometrySourceVertices=sourceVertexCount_;stats.geometryUniqueVertices=uniqueVertexCount_;
-            stats.geometryIndexCount=indexCount_;stats.geometryVertexBytes=uint64_t(vertexCount_)*sizeof(Vertex);
-            stats.geometryIndexBytes=uint64_t(indexCount_)*sizeof(std::uint32_t);
-            stats.geometryPrepareMs=geometryPrepareMs_;stats.geometryUploadMs=geometryUploadMs_;
-            stats.gpuBoxInstances=boxCount_;
-            stats.gpuFoliageInstances=foliageCount_;
-            if(acquiredIndex>=0 && std::getenv("CSE_WARP_VK_SCENE_DIAGNOSTIC")){
-                static unsigned diagnosticFrames=0;
-                if(diagnosticFrames++<12){
-                    std::error_code ec;
-                    const auto logPath=std::filesystem::temp_directory_path(ec)/
-                        "CSE_WARP_VK_SCENE_DIAGNOSTIC.txt";
-                    if(!ec){
-                        std::ofstream log(logPath,std::ios::app);
-                        if(log)log<<"frame="<<diagnosticFrames
-                            <<" extent="<<w<<"x"<<h
-                            <<" drawCalls="<<drawCalls
-                            <<" meshVertices="<<vertexCount_<<" sourceVertices="<<sourceVertexCount_<<" indices="<<indexCount_<<" prep="<<(staticGeometryPrepared_?1:0)<<" prepMs="<<geometryPrepareMs_<<" uploadMs="<<geometryUploadMs_
-                            <<" drawCallCount="<<drawCalls
-                            <<" boxes="<<boxCount_<<" foliage="<<foliageCount_
-                            <<" eye=("<<cam.eye.x<<","<<cam.eye.y<<","<<cam.eye.z<<")"
-                            <<" forward=("<<cam.f.x<<","<<cam.f.y<<","<<cam.f.z<<")"
-                            <<" probe="<<(std::getenv("CSE_WARP_VK_KHRONOS_VISUAL_PROBE")?
-                                std::getenv("CSE_WARP_VK_KHRONOS_VISUAL_PROBE"):"0")<<"\\n";
-                    }
-                }
-            }
-            stats.cpuSubmitMs=submissionMs;
-            stats.cpuMapWaitMs=waitMs+frameRetireWaitMs_+frameDrainWaitMs_;
-            stats.cpuPixelConvertMs=acquiredIndex>=0?0.0:ms(copied,Clock::now());
-            stats.readbackBufferCount=acquiredIndex>=0?0:1;
-            stats.ms=ms(started,Clock::now());
-            const auto freq=props_.limits.timestampPeriod;
-            uint64_t stamps[3]{};
-            if(asyncFrames_ && frameSlotsReady_){
-                // Timestamps are harvested when the previous slot retires.
-                // Never block the render loop just to read a current-frame
-                // timestamp. GPU telemetry is delayed by up to two frames.
-                stats.gpuDrawMs=completedGpuStats_.gpuDrawMs;
-                stats.gpuTransferMs=completedGpuStats_.gpuTransferMs;
-                stats.gpuTotalMs=completedGpuStats_.gpuTotalMs;
-                stats.gpuTimingValid=completedGpuStats_.gpuTimingValid;
-            }else if(vkGetQueryPoolResults(device_,queries_,0,3,sizeof(stamps),stamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT)==VK_SUCCESS
-               &&stamps[2]>=stamps[1] && stamps[1]>=stamps[0]){
-                stats.gpuDrawMs=double(stamps[1]-stamps[0])*double(freq)*1e-6;
-                stats.gpuTransferMs=double(stamps[2]-stamps[1])*double(freq)*1e-6;
-                stats.gpuTotalMs=double(stamps[2]-stamps[0])*double(freq)*1e-6;
-                stats.gpuTimingValid=true;
-            }
-            if(const char* csv=std::getenv("CSE_WARP_VK_KHRONOS_CSV");csv&&*csv){
-                const auto frameEnd=Clock::now();
-                static thread_local Clock::time_point prevFrameEnd{};
-                khronos::Sample sample{};
-                sample.width=uint32_t(w);sample.height=uint32_t(h);
-                sample.direct=acquiredIndex>=0;sample.swapchainImages=uint32_t(swapImages_.size());
-                sample.presentMode=sample.direct?(swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?"IMMEDIATE":swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?"MAILBOX":"FIFO"):"OFFSCREEN";
-                sample.msaa=uint32_t(msaaSamples_);sample.objects=uint32_t(scene.obj.size());
-                sample.lights=uint32_t(std::min<size_t>(kLights,zlight::sourceCount(scene)));
-                sample.sceneRevision=scene.gpuCacheRevision;sample.rebuilt=changed;
-                sample.draws=drawCalls;sample.boxInstances=boxCount_;
-                sample.total=ms(started,frameEnd);sample.setup=ms(started,setupEnd);
-                sample.swapchain=ms(setupEnd,swapchainEnd);sample.targets=ms(swapchainEnd,targetsEnd);
-                sample.rebuild=ms(targetsEnd,rebuiltEnd);sample.shadow=ms(rebuiltEnd,shadowEnd);
-                sample.gi=ms(shadowEnd,giEnd);sample.uniforms=ms(giEnd,uniformsEnd);
-                sample.acquire=ms(uniformsEnd,acquireEnd);sample.record=ms(recordingStart,recordingEnd);
-                sample.submit=submissionMs;sample.fence=waitMs;
-                sample.present=sample.direct?ms(presentingStart,presentingEnd):0.0;
-                sample.readback=sample.direct?0.0:ms(presentingStart,presentingEnd);
-                sample.presentInterval=prevFrameEnd.time_since_epoch().count()?ms(prevFrameEnd,frameEnd):0.0;
-                prevFrameEnd=frameEnd;
-                sample.gpuDraw=stats.gpuDrawMs;sample.gpuTransfer=stats.gpuTransferMs;
-                sample.gpuTotal=stats.gpuTotalMs;sample.gpuValid=stats.gpuTimingValid;
-                khronos::capture(sample);
-            }
-            error.clear();return true;
-        }catch(const std::exception& e){
-            const std::string what=e.what();
-            error.assign(what.begin(),what.end());
-            return false;
-        }
-    }
-};
-} // namespace
-
-// Make Vulkan optional for CPU and DirectX11. The MSVC linker delay-loads
-// vulkan-1.dll; check explicitly before making ANY Vulkan API call to avoid
-// unhandled delayimp loader exceptions when a driver/runtime is absent.
-namespace {
-bool vulkanRuntimeAvailable(std::wstring& error){
-    // Keep the successful loader reference alive through renderer teardown.
-#ifdef _WIN32
-    static const HMODULE loader=LoadLibraryW(L"vulkan-1.dll");
-    if(!loader){
-        error=L"Vulkan runtime vulkan-1.dll unavailable. "
-              L"Install a Vulkan 1.3-capable display driver or select DirectX 11.";
-        return false;
-    }
-#else
-    // libvulkan.so.1 is an explicit ELF dependency on Linux.
-    (void)error;
-#endif
-    return true;
-}
-}
-// Explicit current-thread ownership, rather than an opaque thread_local
-// instance that can only be destroyed during DLL/CRT thread detach.
-namespace {
-thread_local std::unique_ptr<VulkanRaster> tlsPreviewRenderer;
-thread_local std::unique_ptr<VulkanRaster> tlsDirectRenderer;
-thread_local void* tlsDirectWindow=nullptr;
-thread_local void* tlsDirectSharedInstance=nullptr;
-thread_local uintptr_t tlsDirectSharedSurface=0;
-}
-void releaseVulkanPreviewForCurrentThread(){
-    tlsPreviewRenderer.reset();
-}
-void releaseVulkanDirectForCurrentThread(){
-    // Destroy device/swapchain objects while the Win32 HWND and borrowed Qt
-    // Vulkan surface are still alive. QVulkanInstance owns its VkSurfaceKHR.
-    tlsDirectRenderer.reset();
-    tlsDirectWindow=nullptr;
-    tlsDirectSharedInstance=nullptr;
-    tlsDirectSharedSurface=0;
-}
-bool renderVulkanPreview(const Scene& scene,const ShadowMap& shadow,const Camera& camera,
-                         int w,int h,std::vector<uint32_t>& out,Stats& stats,std::wstring& error){
-    // One Vulkan context per Qt worker; standalone tools may release early.
-    if(!vulkanRuntimeAvailable(error))return false;
-    if(tlsPreviewRenderer&&!tlsPreviewRenderer->matchesRequestedQuality())tlsPreviewRenderer.reset();
-    if(!tlsPreviewRenderer)tlsPreviewRenderer=std::make_unique<VulkanRaster>();
-    return tlsPreviewRenderer->render(scene,shadow,camera,w,h,out,stats,error);
-}
-
-bool renderVulkanDirectPresent(const Scene& scene,const ShadowMap& shadow,const Camera& camera,
-                               int w,int h,void* nativeWindow,Stats& stats,std::wstring& error,
-                               void* sharedVulkanInstance,uintptr_t sharedVulkanSurface){
-    if(!nativeWindow){error=L"Null native window for Vulkan presentation";return false;}
-#ifdef __ANDROID__
-    if(!androidVulkanForeground()){error=L"Android presentation interrupted by lifecycle";return false;}
-#endif
-    if(!vulkanRuntimeAvailable(error))return false;
-    if(!tlsDirectRenderer || !tlsDirectRenderer->matchesRequestedQuality() || tlsDirectWindow!=nativeWindow ||
-       tlsDirectSharedInstance!=sharedVulkanInstance ||
-       tlsDirectSharedSurface!=sharedVulkanSurface){
-        releaseVulkanDirectForCurrentThread();
-        tlsDirectRenderer=std::make_unique<VulkanRaster>(
-            nativeWindow,sharedVulkanInstance,sharedVulkanSurface);
-        tlsDirectWindow=nativeWindow;
-        tlsDirectSharedInstance=sharedVulkanInstance;
-        tlsDirectSharedSurface=sharedVulkanSurface;
-    }
-    std::vector<uint32_t> noCpuImage;
-    return tlsDirectRenderer->render(scene,shadow,camera,w,h,noCpuImage,stats,error);
-}
-
-} // namespace m3d
+YªçŠx-®éÜj×¢ëiºÚ+Š§j[h‘éÜ¢éíç½uñ:-jZ.¶›­–)Ş³Ròò54Rt%crgVÆ¶â&7FW"†W‡W&–ÖVçFÂ–æFWVæFVçB&6¶VæB’à¢òò&WV—&W2gVÆ¶â’ã2ã#BÂæF—fRuR&7FW"öbF†RW†—7F–ær66VæRæB6ÖW&à¢òòGvòF‡3¢ÆVv7’öfg67&VVâ–ÖvRô"FW7G2Â÷"æF—fRv–ã3"gVÆ¶â7v6†–âà¢òòF†RF—&V7BF‚6VæG2&VæFW&VBuR—†VÇ2FòF†Rv–æF÷rv—F†÷WB5R&VF&6²à¢6–fFVbõt”ã3 ¢6–fæFVbt”ã3%ôÄTåôäEôÔTà¢6FVf–æRt”ã3%ôÄTåôäEôÔTà¢6VæF–`¢6–fæFVbäôÔ”äÔ€¢6FVf–æRäôÔ”äÔ€¢6VæF–`¢6–fæFVbdµõU4UõÄDdõ$Õõt”ã3%ô´… ¢6FVf–æRdµõU4UõÄDdõ$Õõt”ã3%ô´…"¢6VæF–`¢6–æ6ÇVFRÇv–æF÷w2æƒà¢6VæF–`¢6–æ6ÇVFR&Ó6EöVæv–æRæ‚ ¢6–æ6ÇVFR"ââòââöW‡W&–ÖVçG2ó##bÓÓ3Ö6÷FRÖWFRÖwBöæF—fU÷cB÷7&2öÓ6E÷§6†F÷sRæ‚ ¢6–æ6ÇVFR&Ó6E÷gVÆ¶åöÖW6‚æ‚ ¢6–æ6ÇVFR&Ó6E÷gVÆ¶åöÇC%öFFæ‚ ¢6–æ6ÇVFR"ââòââöW‡W&–ÖVçG2ó##bÓÓ3Ö6÷FRÖWFRÖwBöæF—fU÷cB÷7&2öÓ6E÷7W&f6Uö6öçF–çV—G’æ‚ ¢6–æ6ÇVFR"ââòââöW‡W&–ÖVçG2ó##bÓÓ3Ö6÷FRÖWFRÖwBöæF—fU÷cB÷7&2öÓ6E÷7FF–5övVöÖWG'•÷&W&Ræ‚ ¢6–æ6ÇVFR&Ó6E÷gVÆ¶å÷fW'6–öâæ‚ ¢6–æ6ÇVFR&Ó6E÷gVÆ¶å÷&VF&6²æ‚ ¢6–æ6ÇVFR&Ó6E÷gVÆ¶å÷&W6÷W&6W2æ‚ ¢6–æ6ÇVFR&Ó6E÷gVÆ¶åöÖ—2æ‚ ¢6–æ6ÇVFR&¶‡&öæ÷5ö6GW&Ræ‚ ¢6–æ6ÇVFR'gVÆ¶åöF—'G•÷öÆ–7’æ‚ ¢6–æ6ÇVFR"ââ÷vVF†W"ö6Æ÷VG2æ‚ ¢6–æ6ÇVFR"ââöFÖ÷7†W&RöFÖ÷7†W&Ræ‚ ¢6–æ6ÇVFR"ââòââöW‡W&–ÖVçG2ó##bÓÓ3Ö6÷FRÖWFRÖwBöæF—fU÷cB÷7&2öÓ6E÷&7FW%öÖFW&–Âæ‚ ¢6–æ6ÇVFR"ââòââöW‡W&–ÖVçG2ó##bÓÓ3Ö6÷FRÖWFRÖwBöæF—fU÷cB÷7&2öÓ6E÷&7FW%öÆ–v‡G2æ‚ ¢6–æ6ÇVFR"ââòââöW‡W&–ÖVçG2ó##bÓÓ3Ö6÷FRÖWFRÖwBöæF—fU÷cB÷7&2öÓ6Eöv•ö&¶Ræ‚ ¢6–æ6ÇVFRÇgVÆ¶â÷gVÆ¶âæƒà¢6–fFVbõôäE$ô”Eõğ¢6–æ6ÇVFR"ââòââöW‡W&–ÖVçG2öæG&ö–B×gVÆ¶â÷&W6VçFF–öåöWö6‚æ‚ ¢6VæF–`¢6–æ6ÇVFRÆÆv÷&—F†Óà¢6–æ6ÇVFRÆ'&“à¢6–æ6ÇVFRÆ6‡&öæóà¢6–æ6ÇVFRÆ6ÖFƒà¢6–æ6ÇVFRÆ77G&–æsà¢6–æ6ÇVFRÆ77FFÆ–#à¢6–æ6ÇVFRÆ77FF–óà¢6–æ6ÇVFRÆf–ÆW7—7FVÓà¢6–æ6ÇVFRÆg7G&VÓà¢6–æ6ÇVFRÆ–÷7G&VÓà¢6–æ6ÇVFRÆÖVÖ÷'“à¢6–æ6ÇVFRÆçVÖW&–3à¢6–æ6ÇVFRÇ7FFW†6WCà¢6–æ6ÇVFRÇG—U÷G&—G3à¢6–æ6ÇVFRÇWF–Æ—G“à¢6–æ6ÇVFRÇfV7F÷#à¢6–bFVf–æVB…õôäE$ô”Eõò’bbFVf–æVB…õ÷ƒƒeócEõò’bbFVf–æVB„54UôäE$ô”EôTÕTÄDõ%õDU5B¢6–æ6ÇVFRÅFV'Vsà¢6VæF–` ¦æÖW76RÓ6B°¢6–fFVbõôäE$ô”Eõğ¦æÖW76R²76S£¦æG&ö–E÷w6“£¥&W6VçFF–öäWö6‚æG&ö–E&W6VçFF–öäWö6ƒ²Ğ§fö–B6WDæG&ö–EgVÆ¶äf÷&Vw&÷VæB†&ööÂ7F—fR’æöW†6WB¶æG&ö–E&W6VçFF–öäWö6‚ç6WDf÷&Vw&÷VæB†7F—fR“·Ğ¦&ööÂæG&ö–EgVÆ¶äf÷&Vw&÷VæB‚’æöW†6WB·&WGW&â†æG&ö–E&W6VçFF–öäWö6‚ç6æ6†÷B‚’cR’Ó·Ğ¢6VæF–`¦æÖW76R°¦æÖW76R&W6÷W&6W3×gVÆ¶ã£§&W6÷W&6W3°§W6–ær&W6÷W&6W3£¤'VffW#°§W6–ær&W6÷W&6W3£¥FW‡GW&S°§W6–ær6Æö6³×7FC£¦6‡&öæó£§7FVG•ö6Æö6³°§FV×ÆFSÆ6Æ72†æFÆSà¤†æFÆRgVÆ¶ä†æFÆTg&öÔ&—G2‡V–çGG%÷B&—G2’æöW†6WG°¢–b6öç7FW‡"‡7FC£¦—5÷ö–çFW%÷cÄ†æFÆSâ—&WGW&â&V–çFW'&WEö67CÄ†æFÆSâ†&—G2“°¢VÇ6R&WGW&â7FF–5ö67CÄ†æFÆSâ†&—G2“°§Ğ§W6–ærfW'FWƒ×f¶ÖW6ƒ£¤wUfW'FWƒ°¦6öç7FW‡"V–çC3%÷B´Ö„ÖFW&–Ç3Ó#SbÂ´Æ–v‡G3ÓcC°§fö–Bf¶6†V6²…fµ&W7VÇB6öFRÆ6öç7B6†"¢æÖR’°¢–b†6öFRÕdµõ5T44U52—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‡7FC£§7G&–ær†æÖR’²"gVÆ¶âW'&÷""·7FC£§Fõ÷7G&–ær†–çB†6öFR’’“°§Ğ§7G'V7BÆ–væ2ƒb’Væ–f÷&×2°¢fÆöBW–U³E×·ÒÆf÷'v&E³E×·ÒÇ&–v‡E³E×·ÒÇW³E×·ÒÇ7VäF—%³E×·ÒÇ6·•³E×·Ó°¢fÆöB6†F÷t&6U³E×·ÒÇ6†F÷u&–v‡E³E×·ÒÇ6†F÷uW³E×·ÒÇ6†F÷tF—&V7F–öå³E×·ÒÇ6†F÷tGVÅ&–v‡E³E×·ÒÇ6†F÷tGVÅW³E×·Ó°¢fÆöBÖFW&–Å¶´Ö„ÖFW&–Ç5Õ³E×·ÒÆVÖ—76–öå¶´Ö„ÖFW&–Ç5Õ³E×·Ó°¢fÆöBÆ–v‡E÷5¶´Æ–v‡G5Õ³E×·ÒÆÆ–v‡E&v%¶´Æ–v‡G5Õ³E×·ÒÆÆ–v‡D6öæU¶´Æ–v‡G5Õ³E×·ÒÆÖ—65³E×·Ó°¢fÆöBFW‡GW&TFWF–Å¶´Ö„ÖFW&–Ç5Õ³E×·Ó²òò‚Ò&÷FV7FVBÆ–W"ÂÓf÷"WFğ¢fÆöB6·•¦Væ—F…³E×·ÒÇ6·”†÷&—¦öå³E×·ÒÇ6·•v–æE³E×·ÒÇ6·•f–Ww÷'E³E×·Ó°¢fÆöBv”÷&–v–å³E×·ÒÆv”–çe7å³E×·ÒÆv”–æfõ³E×·Ó°¢fÆöBFÖ÷7†W&T–æfõ³E×·Ó°¢FÖ÷7†W&S£¤Æ–v‡G2FÖ÷7†W&TÆ–v‡G7·Ó°¢fÆöB6†F÷tvÆö&Å³E×·Ó°¢V–çC3%÷BÇC$&÷VæG5³E×·ÒÆÇC$–æFW„&÷VæG5³E×·ÒÆÇC$6öçG&öÇ5³E×·Ó°§Ó°§7FF–5ö76W'B‡6—¦Vöb…Væ–f÷&×2’ScÓÓÂ'7FCCVæ–f÷&Ò6—¦R×W7B&RÆ–væVB"“°§7FF–5ö76W'B‡6—¦Vöb…Væ–f÷&×2“ÃÓc3ƒBÂ%gVÆ¶âVæ–f÷&Ò&Æö6²W†6VVG2Ö–æ–×VÒwV&çFVVBT$ò&ævR"“°¢òò¶VWW†—7F–ærg&ÖR$’†–æ6ÇVF–ærFÖ÷7†W&RæBfW'FW‚6†FW'2’à¢òòæWrW"Ög&ÖR7F÷&vRfö–G2W†6VVF–ærF†RwV&çFVVBb¶”"T$ò&ævRà¦6öç7FW‡"V–çC3%÷Bµ&—G”Æ–v‡G3×&7FW%öÆ–v‡G3£¦Ö„Æ–v‡G3°§7G'V7BÆ–væ2ƒb’&7FW%&—G”FF°¢fÆöBF–fgW6U¶´Ö„ÖFW&–Ç5Õ³E×·ÒÇ7V7VÆ%¶´Ö„ÖFW&–Ç5Õ³E×·ÒÆvÆ÷u¶´Ö„ÖFW&–Ç5Õ³E×·Ó°¢fÆöBÆ–v‡E÷5¶µ&—G”Æ–v‡G5Õ³E×·ÒÆÆ–v‡E&v%¶µ&—G”Æ–v‡G5Õ³E×·ÒÆÆ–v‡D6öæU¶µ&—G”Æ–v‡G5Õ³E×·Ó°¢fÆöB6öçG&öÇ5³E×·Ó²òò&Ææ6VBÂW‡÷7W&RÂf–ÆÖ–2ÂçVÖ&W"öbÆ–v‡G0§Ó°§7FF–5ö76W'B‡6—¦Vöb…&7FW%&—G”FF“ÓÓ#CS“"Â'7FCC3&—G’$’"“° §7G'V7B6‡Væ²·V–çC3%÷Bf—'7CÓÆ6÷VçCÓµbÆ÷·ÒÆ†—·Ó·Ó°§7G'V7BG&u&ævR·V–çC3%÷Bf—'7CÓÆ6÷VçCÓ·Ó°§FV×ÆFSÇG—VæÖRf—6–&ÆSà§fö–B6öÆÆV7Ef—6–&ÆU&ævW2†6öç7B7FC£§fV7F÷#Ä6‡Væ³âb6‡Væ·2Ç7FC£§fV7F÷#ÄG&u&ævSâb&ævW2Åf—6–&ÆRf—6–&ÆRÆ&ööÂÖW&vR—°¢&ævW2æ6ÆV"‚“°¢f÷"†6öç7BWFòb6‡Væ³¦6‡Væ·2—°¢–b‚6‡Væ²æ6÷VçGÇÂf—6–&ÆR†6‡Væ²’–6öçF–çVS°¢–b†ÖW&vRbb&ævW2æV×G’‚’bbV–çCcE÷B‡&ævW2æ&6²‚’æf—'7B’·&ævW2æ&6²‚’æ6÷VçCÓÖ6‡Væ²æf—'7Bb`¢V–çCcE÷B‡&ævW2æ&6²‚’æ6÷VçB’¶6‡Væ²æ6÷VçCÃÕT”åC3%ôÔ‚¢&ævW2æ&6²‚’æ6÷VçB³Ö6‡Væ²æ6÷VçC°¢VÇ6R&ævW2çW6…ö&6²‡¶6‡Væ²æf—'7BÆ6‡Væ²æ6÷VçGÒ“°¢Ğ§Ğ§7FC£§fV7F÷#ÇV–çC3%÷Câ7—'b†6öç7B7FC£¦f–ÆW7—7FVÓ£§F‚bf–ÆR—°¢7FC£¦–g7G&VÒ–â†f–ÆRÇ7FC£¦–÷3£¦&–æ'—Ç7FC£¦–÷3£¦FR“°¢–b‚–â—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$Ö—76–ærgVÆ¶â5•"Õb6†FW#¢"¶f–ÆRçS‡7G&–ær‚’“°¢6öç7B7FC£§7G&VÖöfb'—FT6÷VçC×7FF–5ö67CÇ7FC£§7G&VÖöfcâ†–âçFVÆÆr‚’“°¢–b†'—FT6÷VçCÃÓÇÂ†'—FT6÷VçBSB’Ó—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$–çfÆ–B5•"Õb'—FW3¢"¶f–ÆRçS‡7G&–ær‚’“°¢7FC£§fV7F÷#ÇV–çC3%÷Câ&W7VÇB‡7FF–5ö67CÇ6—¦U÷Câ†'—FT6÷VçB’óGR“°¢–âç6VV¶rƒ“¶–âç&VB‡&V–çFW'&WEö67CÆ6†"£â‡&W7VÇBæFF‚’’Ç7FF–5ö67CÇ7FC£§7G&V×6—¦Sâ†'—FT6÷VçB’“°¢–b‚–â—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$–æ6ö×ÆWFR5•"Õb6†FW#¢"¶f–ÆRçS‡7G&–ær‚’“°¢&WGW&â&W7VÇC°§Ğ§7FC£¦f–ÆW7—7FVÓ£§F‚6†FW$f–ÆR†6öç7B6†"¢æÖR—°¢7FC£§fV7F÷#Ç7FC£¦f–ÆW7—7FVÓ£§Fƒâ&ö÷G3°¢6–fFVbõt”ã3 ¢v6†%÷BW†U´Ô…õD…×·Ó°¢–b„vWDÖöGVÆTf–ÆTæÖUr†çVÆÇG"ÆW†RÄÔ…õD‚’—°¢WFò×7FC£¦f–ÆW7—7FVÓ£§F‚†W†R’ç&VçE÷F‚‚“°¢&ö÷G2çW6…ö&6²‡ò'gVÆ¶â"“°¢&ö÷G2çW6…ö&6²‡“°¢Ğ¢6VÆ–bFVf–æVB…õöÆ–çW…õò¢7FC£¦W'&÷%ö6öFRV3°¢6öç7BWFòW†S×7FC£¦f–ÆW7—7FVÓ£§&VE÷7–ÖÆ–æ²‚"÷&ö2÷6VÆböW†R"ÆV2“°¢–b‚V2—·&ö÷G2çW6…ö&6²†W†Rç&VçE÷F‚‚’ò'gVÆ¶â"“·&ö÷G2çW6…ö&6²†W†Rç&VçE÷F‚‚’“·Ğ¢6VæF–`¢&ö÷G2çW6…ö&6²‡7FC£¦f–ÆW7—7FVÓ£¦7W'&VçE÷F‚‚’ò'gVÆ¶â"“°¢&ö÷G2çW6…ö&6²‡7FC£¦f–ÆW7—7FVÓ£¦7W'&VçE÷F‚‚’“°¢f÷"†6öç7BWFòb&ö÷C§&ö÷G2––b‡7FC£¦f–ÆW7—7FVÓ£¦W†—7G2‡&ö÷BöæÖR’—&WGW&â&ö÷BöæÖS°¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‡7FC£§7G&–ær‚%gVÆ¶â6†FW"æ÷B–ç7FÆÆVC¢"’¶æÖR“°§Ğ§V–çC3%÷B&v&‚‡V–çC3%÷B&v"’°¢òò6öÆ÷$ÆWfVÂ†öÆG2ƒ%$tt$"âf²$t$‚W‡V7G2"–âÆV7B×6–væ–f–6çB'—FRà¢&WGW&â‡&v#ããbc#SWR—Â‚‡&v#ãã‚c#SWR“ÃÃ‚—Â‚‡&v"c#SWR“ÃÃb—Ã†fcS°§Ğ§V–çC3%÷BVç6³ScR‡V–çCe÷B2—°¢&WGW&â‚‡V–çC3%÷B†3ããc3’£#SRó3“ÃÃb—À¢‚‡V–çC3%÷B†3ããRcc2’£#SRóc2“ÃÃ‚—À¢‡V–çC3%÷B†2c3’£#SRó3“°§Ğ§FV×ÆFSÇG—VæÖRCæ6öç7BB¢æV&W7DÆWfVÂ†6öç7B7FC£§fV7F÷#ÅCâbÆWfVÇ2ÇV–çC3%÷B6—¦R’°¢–b†ÆWfVÇ2æV×G’‚’—&WGW&âçVÆÇG#°¢6öç7BB¢f÷VæCÒfÆWfVÇ2æg&öçB‚“°¢f÷"†6öç7BBbÆWfVÃ¦ÆWfVÇ2¢–b†ÆWfVÂç6—¦Sãbb†f÷VæBÓç6—¦SÓÓÇÂ7FC£¦'2†–çB†ÆWfVÂç6—¦R’Ö–çB‡6—¦R’“Ç7FC£¦'2†–çB†f÷VæBÓç6—¦R’Ö–çB‡6—¦R’’’¢f÷VæCÒfÆWfVÃ°¢&WGW&âf÷VæC°§Ğ¦6Æ72gVÆ¶å&7FW"f–æÂ°¢òòöæÇ’F†RF—&V7B&VæFW&W"7&VFW27W&f6RæB7v6†–ââF†RW†—7F–æp¢òò&Wf–Wrö&Væ6†Ö&²&VæFW&W"&VÖ–ç26ö×ÆWFVÇ’öfg67&VVâà¢fö–B¢&W6VçEv–æF÷uóÖçVÆÇG#°¢fµ7W&f6T´…"F—7Æ•7W&f6UóÕdµôåTÄÅô„äDÄS°¢fµ7v6†–ä´…"7v6†–åóÕdµôåTÄÅô„äDÄS°¢7G'V7B&WF—&VE7v6†–â°¢fµ7v6†–ä´…"†æFÆSÕdµôåTÄÅô„äDÄS°¢7FC£§fV7F÷#Åfµ6VÖ†÷&Sâ&W6VçE6VÖ†÷&W3°¢Ó°¢7FC£§fV7F÷#Å&WF—&VE7v6†–ãâ&WF—&VE7v6†–ç5ó°¢7FC£§fV7F÷#Åf´–ÖvSâ7v–ÖvW5ó°¢7FC£§fV7F÷#Åfµ6VÖ†÷&Sâ–ÖvU&VG•ó°¢fµ6VÖ†÷&R–ÖvT7V—&VEóÕdµôåTÄÅô„äDÄS°¢f´fVæ6R–ÖvT7V—&VDfVæ6UóÕdµôåTÄÅô„äDÄS°¢f´W‡FVçC$B7vW‡FVçE÷·Ó°¢f´f÷&ÖB7vf÷&ÖEóÕdµôdõ$ÔEõTäDTd”äTC°¢&ööÂ7vF—'G•óÖfÇ6S°¢òò¶‡&öæ÷2r&RÖÖ–çFVææ6S&WF—&VÖVçBGFW&ã¢öÆB7v6†–ç2æBF†V— ¢òò&W6VçB×v—B6VÖ†÷&W27W'f—fRVçF–ÂF†Rf—'7B–ÖvRg&öÒF†RæWr6†–à¢òò†2—G6VÆb&VVâ&W6VçFVBæB&V7V—&VBà¢&ööÂ&WF—&TÖ&¶W%VæF–æuóÖfÇ6S°¢V–çC3%÷B&WF—&TÖ&¶W$–ÖvUóÕT”åC3%ôÔƒ°¢fµ&W6VçDÖöFT´…"7vÖöFUóÕdµõ$U4TåEôÔôDUôd”dõô´…#°¢f´–ç7Fæ6R–ç7Fæ6UóÕdµôåTÄÅô„äDÄS°¢&ööÂ÷vç4–ç7Fæ6Uó×G'VS°¢&ööÂ÷vç57W&f6Uó×G'VS°¢fµ‡—6–6ÄFWf–6R‡—6–6ÅóÕdµôåTÄÅô„äDÄS°¢f´FWf–6RFWf–6UóÕdµôåTÄÅô„äDÄS°¢fµVWVRVWVUóÕdµôåTÄÅô„äDÄS°¢V–çC3%÷BfÖ–Ç•óÓ°¢fµ‡—6–6ÄFWf–6TÖVÖ÷'•&÷W'F–W2ÖVÖ÷'•G—W5÷·Ó°¢fµ‡—6–6ÄFWf–6U&÷W'F–W2&÷5÷·Ó°¢fµ‡—6–6ÄFWf–6TfVGW&W2fVGW&W5÷·Ó°¢f´6öÖÖæEööÂ6öÖÖæG5óÕdµôåTÄÅô„äDÄS°¢f´6öÖÖæD'VffW"6ÖEóÕdµôåTÄÅô„äDÄS°¢f´fVæ6RfVæ6UóÕdµôåTÄÅô„äDÄS°¢fµVW'•ööÂVW&–W5óÕdµôåTÄÅô„äDÄS°¢fµ&VæFW%72&VæFW%75óÕdµôåTÄÅô„äDÄS°¢fµ—VÆ–æTÆ–÷WBÆ–÷WEóÕdµôåTÄÅô„äDÄS°¢fµ—VÆ–æTÆ–÷WBÇC$6ö×WFTÆ–÷WEóÕdµôåTÄÅô„äDÄS°¢fµ—VÆ–æR÷VU—VÆ–æUóÕdµôåTÄÅô„äDÄRÆÇ†—VÆ–æUóÕdµôåTÄÅô„äDÄRÆ&÷…—VÆ–æUóÕdµôåTÄÅô„äDÄRÆföÆ–vU—VÆ–æUóÕdµôåTÄÅô„äDÄS°¢fµ—VÆ–æRÇC%G&–ævÆU—VÆ–æUóÕdµôåTÄÅô„äDÄRÆÇC%6VÆV7FVE—VÆ–æUóÕdµôåTÄÅô„äDÄS°¢fµ—VÆ–æRFWF„÷VUóÕdµôåTÄÅô„äDÄRÆFWF„&÷…óÕdµôåTÄÅô„äDÄRÆFWF„föÆ–vUóÕdµôåTÄÅô„äDÄS°¢fµ—VÆ–æR6·•—VÆ–æUóÕdµôåTÄÅô„äDÄRÆFÖ÷7†W&U—VÆ–æUóÕdµôåTÄÅô„äDÄS°¢fµ—VÆ–æT66†R—VÆ–æT66†UóÕdµôåTÄÅô„äDÄS°¢f´FW67&—F÷%ööÂFW67&—F÷%ööÅóÕdµôåTÄÅô„äDÄS°¢f´FW67&—F÷%6WDÆ–÷WBFW67&—F÷$Æ–÷WEóÕdµôåTÄÅô„äDÄS°¢f´FW67&—F÷%6WBFW67&—F÷%óÕdµôåTÄÅô„äDÄS°¢f´FW67&—F÷%ööÂÇC$FW67&—F÷%ööÅóÕdµôåTÄÅô„äDÄS°¢f´FW67&—F÷%6WDÆ–÷WBÇC$FW67&—F÷$Æ–÷WEóÕdµôåTÄÅô„äDÄS°¢f´FW67&—F÷%6WBÇC$FW67&—F÷%óÕdµôåTÄÅô„äDÄS°¢fµ6×ÆW"Æ&VFõ6×ÆW%óÕdµôåTÄÅô„äDÄRÇ&÷FV7FVE6×ÆW%óÕdµôåTÄÅô„äDÄRÇ6†F÷u6×ÆW%óÕdµôåTÄÅô„äDÄS°¢FW‡GW&R6öÆ÷%òÆ×46öÆ÷%òÆFWF…òÆÆ&VFõòÇ7W&f6UòÇ6†F÷uòÇ6†F÷tVFvUòÆFWF–ÄÆ&VFõòÆFWF–Å7W&f6Uó°¢FW‡GW&Rv“òÆv“ó°¢fµ6×ÆW"v•6×ÆW%óÕdµôåTÄÅô„äDÄS°¢v–&¶S£¥F&ÆRv•F&ÆU÷·Ó°¢7FC£¦f–ÆW7—7FVÓ£§F‚v•F…÷·Ó°¢V–çCcE÷Bv•66VæT†6…óÓÆv•66VæT–FVçF—G•óÓÆv•66VæU&Wf—6–öåó×çV–çCcE÷Bƒ“°¢6öç7B66VæR¢v•66VæUö–çFW%óÖçVÆÇG#°¢&ööÂv”f–Æ&ÆUóÖfÇ6RÆv“WÆöFVEóÖfÇ6RÆv“WÆöFVEóÖfÇ6S°¢–çBv”†÷W#óÒÓÆv”†÷W#óÒÓ°¢fÆöBv”Ö—…óÓæc°¢f´g&ÖV'VffW"g&ÖV'VffW%óÕdµôåTÄÅô„äDÄS°¢'VffW"fW'F–6W5òÆ–æF–6W5òÇG&ç7&VçEòÆ&÷…FV×ÆFUòÆ&÷„–ç7Fæ6W5òÆföÆ–vUFV×ÆFUòÆföÆ–vT–ç7Fæ6W5òÇVæ–f÷&ÕòÇ&—G•òÇ&VF&6µó°¢'VffW"ÇC%&×4'VffW%òÆÇC$vVöÖWG'”'VffW%òÆÇC$÷&FW$'VffW%òÆÇC$'f„'VffW%òÆÇC$–æFW„'VffW%òÆÇC%&”'VffW%òÀ¢ÇC%v÷&´'VffW%òÆÇC$6VçFW%&F–æ6T'VffW%òÆÇC%6×ÆU&F–æ6T'VffW%òÆÇC$Ö'VffW%òÆÇC%7FFT'VffW%òÀ¢ÇC%6×ÆU7FFT'VffW%òÆÇC$GVÖ×”'VffW%ó°¢ÇVÖG&6T'fƒBÇC$'f…÷·Ó°¢ÇVÖG&6T7U66VæRÇC$7U66VæU÷·Ó°¢gVÆ¶åöÇC#£¤vVöÖWG'’ÇC$vVöÖWG'•÷·Ó°¢ÇVÖG&6S#£¥ÆâÇC%Æå÷·Ó°¢ÇVÖG&6S#£¤F—7F6…f–WrÇC$F—7F6…÷·Ó°¢ÇVÖG&6U÷6†FW%ö&“£¥&×2ÇC$Æ7DÆ–v‡E&×5÷·Ó°¢&ööÂÇC%&WVW7FVEóÖfÇ6RÆÇC%&W&VEóÖfÇ6RÆÇC$6VçFW%fÆ–EóÖfÇ6RÆÇC$'VffW'5&VG•óÖfÇ6S°¢&ööÂÇC$6VçFW%&V6÷&FVEF†—4g&ÖUóÖfÇ6S°¢V–çCcE÷BÇC$Æ–v‡DvVæW&F–öåóÓ°¢V–çC3%÷BfW'FW„6÷VçEóÓÆ–æFW„6÷VçEóÓÇG&ç7&VçD6÷VçEóÓÆ&÷„6÷VçEóÓÆföÆ–vT6÷VçEóÓÆföÆ–vUFV×ÆFT6÷VçEóÓ°¢&ööÂ7FF–4vVöÖWG'•&W&VEóÖfÇ6S²F÷V&ÆRvVöÖWG'•&W&T×5óÓâÆvVöÖWG'•WÆöD×5óÓã°¢7FC£§6—¦U÷B6÷W&6UfW'FW„6÷VçEóÓÇVæ—VUfW'FW„6÷VçEóÓ°¢7FC£§fV7F÷#Çf¶ÖW6ƒ£¥G&ç7&VçEG&–ævÆSâvÆ75ó°¢7W&f6Uö6öçF–çV—G“£¥G&ç7&VçE6÷'BvÆ756÷'Eó°¢7FC£§fV7F÷#Ä6‡Væ³â6‡Væ·5òÆ&÷„6‡Væ·5òÆföÆ–vT6‡Væ·5ó°¢7FC£§fV7F÷#ÄG&u&ævSâf—6–&ÆTÖW6…òÇf—6–&ÆT&÷†W5òÇf—6–&ÆTföÆ–vUó°¢&ööÂÖW&vUf—6–&ÆTG&w5óÖfÇ6S°¢7FC£§fV7F÷#ÇV–çC3%÷Câ7Fv–æt6öÆ÷'5ó°¢7FC£¦'&“Æ–çC3%÷BÆ´Ö„ÖFW&–Ç3â&÷FV7FVDÆ–W%÷·Ó°¢V–çC3%÷Bv–GF…óÓÆ†V–v‡EóÓ°¢V–çCcE÷B66VæT–FVçF—G•óÓÇ66VæU&Wf—6–öåó×çV–çCcE÷Bƒ“°¢6—¦U÷B66VæTö&¦V7G5óÓÇ66VæTÖFW&–Ç5óÓ°¢6öç7B66VæR¢66VæUö–çFW%óÖçVÆÇG#°¢f¶F—'G“£¤¶W’66VæT¶W•÷·Ó°¢òòW'6—7FVçB5R6÷’æBÖVB–ç7Fæ6R'VffW"f÷"×WF&ÆR÷VR&÷†W2à¢òò–FVçF–6Â6—¦W2öÖFW&–Ç2ÖVâöæÇ’ÇFW&VBC‚Ö'—FR–ç7Fæ6W2&Rw&—GFVâà¢7FC£§fV7F÷#Çf¶ÖW6ƒ£¤&÷„–ç7Fæ6Sâ&÷„7T66†Uó°¢7FC£¦'&“ÆfÆöBÃCâ66†VDw&÷VæD&÷VæG5÷·Ó°¢&ööÂf7D&÷„66†UóÖfÇ6S°¢7FF–27FC£¦'&“ÆfÆöBÃCâw&÷VæD&÷VæG2†6öç7B66VæRb66VæR—°¢–b‡66VæRæö&¢æV×G’‚’—&WGW&â·Ó°¢fÆöBÖ–åƒ×66VæRæö&¢æg&öçB‚’æÖâç‚ÆÖ…ƒ×66VæRæö&¢æg&öçB‚’æ×‚çƒ°¢fÆöBÖ–å£×66VæRæö&¢æg&öçB‚’æÖâç¢ÆÖ…£×66VæRæö&¢æg&öçB‚’æ×‚ç£°¢f÷"†6öç7BWFòbö&£§66VæRæö&¢—°¢Ö–åƒ×7FC£¦Ö–â†Ö–å‚Æö&¢æÖâç‚“¶Ö…ƒ×7FC£¦Ö‚†Ö…‚Æö&¢æ×‚ç‚“°¢Ö–å£×7FC£¦Ö–â†Ö–å¢Æö&¢æÖâç¢“¶Ö…£×7FC£¦Ö‚†Ö…¢Æö&¢æ×‚ç¢“°¢Ğ¢&WGW&â·7FC£¦fÆö÷"†Ö–å‚ÓBæb’Ç7FC£¦6V–Â†Ö…‚³Bæb’À¢7FC£¦fÆö÷"†Ö–å¢ÓBæb’Ç7FC£¦6V–Â†Ö…¢³Bæb—Ó°¢Ğ¢7FF–2&ööÂ–æ7&VÖVçFÄVæ&ÆVB‚—°¢6öç7B6†"¢F—6&ÆVC×7FC£¦vWFVçb‚$54Uõt%õdµôõEô”ä5$TÔTåDÂ"“°¢&WGW&âF—6&ÆVBÇÂ7FC£§7G&6×†F—6&ÆVBÂ#"’Ó°¢Ğ¢7FF–2f¶F—'G“£¤¶W’66VæT¶W’†6öç7B66VæRb2—°¢&WGW&â²g2Ç2æwT66†T–FVçF—G’Ç2æwT66†U&Wf—6–öâÀ¢2æwTvVöÖWG'•&Wf—6–öâÇ2æwTÖFW&–Å&Wf—6–öâÇ2æwU&ÖWFW'5&Wf—6–öâÀ¢2æö&¢ç6—¦R‚’Ç2æÖBç6—¦R‚—Ó°¢Ğ¢V–çCcE÷B6†F÷t–Ö×WF&ÆU6W&–ÅóÓ°¢V–çC3%÷B6†F÷u6—¦UóÓÇ6†F÷uv–GF…óÓ¶–çB6†F÷u#e7W÷'EóÒÓ¶&ööÂ6†F÷t6ö×7EóÖfÇ6S¶fÆöB6†F÷tFWF…66ÆUóÓæc°¢7FC£§7G&–ærFFW%ó°¢&ööÂ&w&&VF&6µóÖfÇ6S°¢&ööÂ7&v$6öÆ÷$Væ&ÆVEóÖfÇ6S°¢f´f÷&ÖB6öÆ÷$f÷&ÖEóÕdµôdõ$ÔEõ#„s„#„…õTäõ$Ó°¢&ööÂ7F'FVEóÖfÇ6S°¢&ööÂFWF…&W74Væ&ÆVEóÖfÇ6S°¢V–çC3%÷B×66WGF–æuóÓ#°¢&7FW%VÆ—G•6WGF–æw26öæf–wW&VEVÆ—G•÷·Ó°¢fÆöBæ—6÷G&÷”7GVÅóÓæc°¢&ööÂ7VÆÆ–ætVæ&ÆVEó×G'VS°¢fµ6×ÆT6÷VçDfÆt&—G2×66×ÆW5óÕdµõ4ÕÄUô4õTåEóô$•C°¢f´f÷&ÖBFWF„f÷&ÖEóÕdµôdõ$ÔEôC3%õ4dÄôC°¢òòGvòuRg&ÖW2–âfÆ–v‡Bv—F†÷WBÖöF–g––ærF†RW7F&Æ—6†VB6†F–ærF‚à¢òòÆÂW"Ög&ÖR×WF&ÆR7FFR—2÷væVB'’F†R6Æ÷B&F†W"F†â6†&VBà¢òò7FF–2ÖW6†W2æBÖFW&–ÂFW‡GW&W2&R&WW6VC²×WFF–öâG&–ç2VæF–æp¢òòg&ÖW2&Vf÷&Rg&VV–ær÷"&Ww&—F–ær6†&VBuR&W6÷W&6Rà¢7G'V7Bg&ÖU6Æ÷B°¢f´6öÖÖæEööÂ6öÖÖæG3ÕdµôåTÄÅô„äDÄS°¢f´6öÖÖæD'VffW"6ÖCÕdµôåTÄÅô„äDÄS°¢f´fVæ6RfVæ6SÕdµôåTÄÅô„äDÄS°¢f´fVæ6R7V—&VDfVæ6SÕdµôåTÄÅô„äDÄS°¢fµVW'•ööÂVW&–W3ÕdµôåTÄÅô„äDÄS°¢fµ6VÖ†÷&R7V—&VCÕdµôåTÄÅô„äDÄS°¢f´FW67&—F÷%6WBFW67&—F÷#ÕdµôåTÄÅô„äDÄS°¢f´g&ÖV'VffW"g&ÖV'VffW#ÕdµôåTÄÅô„äDÄS°¢FW‡GW&R6öÆ÷'·ÒÆ×46öÆ÷'·ÒÆFWF‡·Ó°¢'VffW"&VF&6··ÒÇG&ç7&VçG·ÒÇVæ–f÷&×·ÒÇ&—G—·Ó°¢V–çC3%÷Bv–GFƒÓÆ†V–v‡CÓ°¢&ööÂVæF–æsÖfÇ6RÆFW67&—F÷%&VG“ÖfÇ6S°¢Ó°¢7FC£¦'&“Äg&ÖU6Æ÷BÃ#âg&ÖU6Æ÷G5÷·Ó°¢&ööÂ7–æ4g&ÖW5óÖfÇ6RÆg&ÖU6Æ÷G5&VG•óÖfÇ6S°¢–çB7F—fU6Æ÷EóÓ°¢V–çCcE÷B7V&Ö—GFVDg&ÖW5óÓ°¢&ööÂ7F—fUVæF–æuóÖfÇ6RÆ7F—fTFW67&—F÷%&VG•óÖfÇ6S°¢F÷V&ÆRg&ÖU&WF—&Uv—D×5óÓãÆg&ÖTG&–åv—D×5óÓã°¢7FG26ö×ÆWFVDwU7FG5÷·Ó°¢fö–B7v6Æ÷B„g&ÖU6Æ÷Bb6Æ÷B—°¢W6–ær7FC£§7v°¢7v†6öÖÖæG5òÇ6Æ÷Bæ6öÖÖæG2“·7v†6ÖEòÇ6Æ÷Bæ6ÖB“°¢7v†fVæ6UòÇ6Æ÷BæfVæ6R“·7v†–ÖvT7V—&VDfVæ6UòÇ6Æ÷Bæ7V—&VDfVæ6R“°¢7v‡VW&–W5òÇ6Æ÷BçVW&–W2“°¢7v†–ÖvT7V—&VEòÇ6Æ÷Bæ7V—&VB“·7v†FW67&—F÷%òÇ6Æ÷BæFW67&—F÷"“°¢7v†g&ÖV'VffW%òÇ6Æ÷Bæg&ÖV'VffW"“°¢7v†6öÆ÷%òÇ6Æ÷Bæ6öÆ÷"“·7v†×46öÆ÷%òÇ6Æ÷Bæ×46öÆ÷"“·7v†FWF…òÇ6Æ÷BæFWF‚“°¢7v‡&VF&6µòÇ6Æ÷Bç&VF&6²“·7v‡G&ç7&VçEòÇ6Æ÷BçG&ç7&VçB“°¢7v‡Væ–f÷&ÕòÇ6Æ÷BçVæ–f÷&Ò“·7v‡&—G•òÇ6Æ÷Bç&—G’“°¢7v‡v–GF…òÇ6Æ÷Bçv–GF‚“·7v††V–v‡EòÇ6Æ÷Bæ†V–v‡B“°¢7v†7F—fUVæF–æuòÇ6Æ÷BçVæF–ær“°¢7v†7F—fTFW67&—F÷%&VG•òÇ6Æ÷BæFW67&—F÷%&VG’“°¢Ğ¢fö–B6öÆÆV7D6ö×ÆWFVDwUF–Ö–ær‚—°¢V–çCcE÷B7F×³5×·Ó°¢–b‡f´vWEVW'•ööÅ&W7VÇG2†FWf–6UòÇVW&–W5òÃÃ2Ç6—¦Vöb‡7F×’Ç7F×À¢6—¦Vöb‡V–çCcE÷B’ÅdµõTU%•õ$U5TÅEócEô$•B“ÓÕdµõ5T44U52b`¢7F×³%Óã×7F×³Òbb7F×³Óã×7F×³Ò—°¢6öç7BF÷V&ÆRW&–öCÖF÷V&ÆR‡&÷5òæÆ–Ö—G2çF–ÖW7F×W&–öB’£RÓc°¢6ö×ÆWFVDwU7FG5òæwTG&t×3ÖF÷V&ÆR‡7F×³Ò×7F×³Ò’§W&–öC°¢6ö×ÆWFVDwU7FG5òæwUG&ç6fW$×3ÖF÷V&ÆR‡7F×³%Ò×7F×³Ò’§W&–öC°¢6ö×ÆWFVDwU7FG5òæwUF÷FÄ×3ÖF÷V&ÆR‡7F×³%Ò×7F×³Ò’§W&–öC°¢6ö×ÆWFVDwU7FG5òæwUF–Ö–æufÆ–C×G'VS°¢Ğ¢Ğ¢fö–Bv—D7F—fU6Æ÷B‚—°¢–b‚7F—fUVæF–æuò—&WGW&ã°¢f¶6†V6²‡fµv—Df÷$fVæ6W2†FWf–6UòÃÂffVæ6UòÅdµõE%TRÅT”åCcEôÔ‚’À¢'&WF—&R–âÖfÆ–v‡Bg&ÖR"“°¢6öÆÆV7D6ö×ÆWFVDwUF–Ö–ær‚“°¢7F—fUVæF–æuóÖfÇ6S°¢Ğ¢fö–BW6Tg&ÖU6Æ÷B†–çB6Æ÷B—°¢–b†7F—fU6Æ÷EóÓ×6Æ÷B—&WGW&ã°¢7v6Æ÷B†g&ÖU6Æ÷G5õ¶7F—fU6Æ÷EõÒ“°¢7v6Æ÷B†g&ÖU6Æ÷G5õ·6Æ÷EÒ“°¢7F—fU6Æ÷Eó×6Æ÷C°¢6öç7BWFò&Vf÷&SÔ6Æö6³£¦æ÷r‚“°¢v—D7F—fU6Æ÷B‚“°¢g&ÖU&WF—&Uv—D×5óÖ×2†&Vf÷&RÄ6Æö6³£¦æ÷r‚’“°¢Ğ¢fö–BG&–åVæF–ætg&ÖW2‚—°¢–b‚7–æ4g&ÖW5òÇÂg&ÖU6Æ÷G5&VG•ò—&WGW&ã°¢òòW‡Vç6—fRöæÇ’f÷"7GVÂvVöÖWG'’öÖFW&–ÂöÆ–v‡B&W6÷W&6R6†ævW2À¢òòæWfW"f÷"6ÖW&Ö÷fVÖVçBF‡&÷Vv‚7FF–266VæRà¢6öç7BWFò&Vf÷&SÔ6Æö6³£¦æ÷r‚“°¢f¶6†V6²‡f´FWf–6Uv—D–FÆR†FWf–6Uò’Â&G&–âuR&Vf÷&R66VæR×WFF–öâ"“°¢g&ÖTG&–åv—D×5óÖ×2†&Vf÷&RÄ6Æö6³£¦æ÷r‚’“°¢–b†7F—fUVæF–æuò—¶6öÆÆV7D6ö×ÆWFVDwUF–Ö–ær‚“¶7F—fUVæF–æuóÖfÇ6S·Ğ¢f÷"†WFòb6Æ÷C¦g&ÖU6Æ÷G5ò—6Æ÷BçVæF–æsÖfÇ6S°¢Ğ¢fö–BÆÆö6FU6V6öæDg&ÖR‚—°¢–b‚7–æ4g&ÖW5òÇÂg&ÖU6Æ÷G5&VG•ò—&WGW&ã°¢7v6Æ÷B†g&ÖU6Æ÷G5õ³Ò“²òò&W6W'fR6öæf–wW&VBf—'7B6Æ÷@¢f´6öÖÖæEööÄ7&VFT–æfò6—µdµõ5E%T5EU$UõE•Uô4ôÔÔäEõôôÅô5$TDUô”äd÷Ó°¢6’çVWVTfÖ–Ç”–æFWƒÖfÖ–Ç•ó°¢f¶6†V6²‡f´7&VFT6öÖÖæEööÂ†FWf–6UòÂf6’ÆçVÆÇG"Âf6öÖÖæG5ò’Â'6V6öæBÖg&ÖRööÂ"“°¢f´6öÖÖæD'VffW$ÆÆö6FT–æfò6µdµõ5E%T5EU$UõE•Uô4ôÔÔäEô%TddU%ôÄÄô4DUô”äd÷Ó°¢6æ6öÖÖæEööÃÖ6öÖÖæG5ó¶6æÆWfVÃÕdµô4ôÔÔäEô%TddU%ôÄUdTÅõ$”Ô%“¶6æ6öÖÖæD'VffW$6÷VçCÓ°¢f¶6†V6²‡f´ÆÆö6FT6öÖÖæD'VffW'2†FWf–6UòÂf6Âf6ÖEò’Â'6V6öæBÖg&ÖR6öÖÖæG2"“°¢f´fVæ6T7&VFT–æfòf7µdµõ5E%T5EU$UõE•UôdTä4Uô5$TDUô”äd÷Ó°¢f¶6†V6²‡f´7&VFTfVæ6R†FWf–6UòÂff2ÆçVÆÇG"ÂffVæ6Uò’Â'6V6öæBÖg&ÖRfVæ6R"“°¢fµVW'•ööÄ7&VFT–æfò—µdµõ5E%T5EU$UõE•UõTU%•õôôÅô5$TDUô”äd÷Ó°¢’çVW'•G—SÕdµõTU%•õE•UõD”ÔU5DÕ·’çVW'”6÷VçCÓ3°¢f¶6†V6²‡f´7&VFUVW'•ööÂ†FWf–6UòÂg’ÆçVÆÇG"ÂgVW&–W5ò’Â'6V6öæBÖg&ÖRF–ÖW7F×2"“°¢fµ6VÖ†÷&T7&VFT–æfò6V×µdµõ5E%T5EU$UõE•Uõ4TÔ„õ$Uô5$TDUô”äd÷Ó°¢f¶6†V6²‡f´7&VFU6VÖ†÷&R†FWf–6UòÂg6VÒÆçVÆÇG"Âf–ÖvT7V—&VEò’Â'6V6öæBÖg&ÖR–ÖvR7V—&VB"“°¢f´fVæ6T7&VFT–æfò7V—&VDfVæ6Wµdµõ5E%T5EU$UõE•UôdTä4Uô5$TDUô”äd÷Ó°¢f¶6†V6²‡f´7&VFTfVæ6R†FWf–6UòÂf7V—&VDfVæ6RÆçVÆÇG"Âf–ÖvT7V—&VDfVæ6Uò’À¢'6V6öæBÖg&ÖR–ÖvR7V—&VBfVæ6R"“°¢Væ–f÷&ÕóÖ'VffW"‡6—¦Vöb…Væ–f÷&×2’Ådµô%TddU%õU4tUõTä”dõ$Õô%TddU%ô$•BÅdµôÔTÔõ%•õ$õU%E•ô„õ5Eõd•4”$ÄUô$•B“°¢&—G•óÖ'VffW"‡6—¦Vöb…&7FW%&—G”FF’Ådµô%TddU%õU4tUõ5Dõ$tUô%TddU%ô$•BÅdµôÔTÔõ%•õ$õU%E•ô„õ5Eõd•4”$ÄUô$•B“°¢f´FW67&—F÷%6WDÆÆö6FT–æfòFµdµõ5E%T5EU$UõE•UôDU45$•Dõ%õ4UEôÄÄô4DUô”äd÷Ó°¢FæFW67&—F÷%ööÃÖFW67&—F÷%ööÅó¶FæFW67&—F÷%6WD6÷VçCÓ¶Fç6WDÆ–÷WG3ÒfFW67&—F÷$Æ–÷WEó°¢f¶6†V6²‡f´ÆÆö6FTFW67&—F÷%6WG2†FWf–6UòÂfFÂfFW67&—F÷%ò’Â'6V6öæBÖg&ÖRFW67&—F÷""“°¢7v6Æ÷B†g&ÖU6Æ÷G5õ³Ò“²òò&÷F‚6Æ÷G27F÷&VBÂ7W'&VçBV×G¢7v6Æ÷B†g&ÖU6Æ÷G5õ³Ò“²òò&W7F÷&Rf—'7B6Æ÷@¢g&ÖU6Æ÷G5&VG•ó×G'VS°¢7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒGvòg&ÖW2–âfÆ–v‡BVæ&ÆVB‡6W&FRF&vWG2õT$ò÷VW&–W2öfVæ6W2•Æâ#°¢Ğ¢7FF–2F÷V&ÆR×2„6Æö6³£§F–ÖU÷ö–çB7F'BÄ6Æö6³£§F–ÖU÷ö–çBVæB’°¢&WGW&â7FC£¦6‡&öæó£¦GW&F–öãÆF÷V&ÆRÇ7FC£¦Ö–ÆÆ“â†VæB×7F'B’æ6÷VçB‚“°¢Ğ¢V–çC3%÷BG—R‡V–çC3%÷B&—G2Åf´ÖVÖ÷'•&÷W'G”fÆw2&WV—&VBÆ&ööÂ66†SÖfÇ6R–6öç7B°¢&WGW&â&W6÷W&6W3£¦f–æDÖVÖ÷'•G—R†ÖVÖ÷'•G—W5òÆ&—G2Ç&WV—&VBÆ66†R“°¢Ğ¢'VffW"'VffW"…f´FWf–6U6—¦R'—FW2Åf´'VffW%W6vTfÆw2W6vRÅf´ÖVÖ÷'•&÷W'G”fÆw2fÆw2Æ&ööÂ&VfW$66†VCÖfÇ6R—°¢&WGW&â&W6÷W&6W3£¦7&VFT'VffW"†FWf–6UòÆÖVÖ÷'•G—W5òÆ'—FW2ÇW6vRÆfÆw2Ç&VfW$66†VB“°¢Ğ¢fö–BfÇW6‚„'VffW"b"—·&W6÷W&6W3£¦fÇW6„'VffW"†FWf–6UòÆ"“·Ğ¢fö–B–çfÆ–FFR„'VffW"b"—·&W6÷W&6W3£¦–çfÆ–FFT'VffW"†FWf–6UòÆ"“·Ğ¢fö–Bg&VR„'VffW"b"—·&W6÷W&6W3£¦FW7G&÷”'VffW"†FWf–6UòÆ"“·Ğ¢FW‡GW&R–ÖvR‡V–çC3%÷BrÇV–çC3%÷B‚ÇV–çC3%÷BÆ–W'2Åf´f÷&ÖBf÷&ÖBÀ¢f´–ÖvUW6vTfÆw2W6vRÅf´–ÖvT7V7DfÆw27V7BÆ&ööÂf÷&6T'&•f–WsÖfÇ6RÀ¢V–çC3%÷BÖ—ÆWfVÇ3ÓÅfµ6×ÆT6÷VçDfÆt&—G26×ÆW3Õdµõ4ÕÄUô4õTåEóô$•B—°¢&WGW&â&W6÷W&6W3£¦7&VFT–ÖvR†FWf–6UòÆÖVÖ÷'•G—W5òÇrÆ‚ÆÆ–W'2Æf÷&ÖBÇW6vRÆ7V7BÀ¢f÷&6T'&•f–WrÆÖ—ÆWfVÇ2Ç6×ÆW2“°¢Ğ¢FW‡GW&R–ÖvS4B‡V–çC3%÷BrÇV–çC3%÷B‚ÇV–çC3%÷BB—°¢6–fFVbõôÄUõğ¢òò¶VW$t$3$bæBG&–Æ–æV"6×Æ–æs¢Vç7W÷'FVB†&Gv&R×W7Bf–À¢òòW‡Æ–6—FÇ’&F†W"F†â6–ÆVçFÇ’Æ÷vW"t’&V6—6–öâ÷"F—6&ÆR—Bà¢6öç7FW‡"f´f÷&ÖBf÷&ÖCÕdµôdõ$ÔEõ#3$s3$#3$3%õ4dÄôC°¢6öç7FW‡"f´–ÖvUW6vTfÆw2W6vSÕdµô”ÔtUõU4tUõ4ÕÄTEô$•GÅdµô”ÔtUõU4tUõE$å4dU%ôE5Eô$•C°¢f´f÷&ÖE&÷W'F–W2f÷&ÖE&÷W'F–W7·Ó°¢f´vWE‡—6–6ÄFWf–6Tf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÆf÷&ÖBÂff÷&ÖE&÷W'F–W2“°¢6öç7FW‡"f´f÷&ÖDfVGW&TfÆw2&WV—&VCÕdµôdõ$ÔEôdTEU$Uõ4ÕÄTEô”ÔtUô$•GÀ¢dµôdõ$ÔEôdTEU$Uõ4ÕÄTEô”ÔtUôd”ÅDU%ôÄ”äT%ô$•GÅdµôdõ$ÔEôdTEU$UõE$å4dU%ôE5Eô$•C°¢–b‚†f÷&ÖE&÷W'F–W2æ÷F–ÖÅF–Æ–ætfVGW&W2g&WV—&VB’×&WV—&VB¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$t’4B$t$3$b6×ÆVBöÆ–æV"÷G&ç6fW"f÷&ÖBVç7W÷'FVBöâÖ4õ2"“°¢f´–ÖvTf÷&ÖE&÷W'F–W2Æ–Ö—G7·Ó°¢f¶6†V6²‡f´vWE‡—6–6ÄFWf–6T–ÖvTf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÆf÷&ÖBÅdµô”ÔtUõE•Uó4BÀ¢dµô”ÔtUõD”Ä”äuôõD”ÔÂÇW6vRÃÂfÆ–Ö—G2’Â$t’4B$t$3$b–ÖvR6&–Æ—F–W2"“°¢–b‚wÇÂ‡ÇÂGÇÇsæÆ–Ö—G2æÖ„W‡FVçBçv–GF‡ÇÆƒæÆ–Ö—G2æÖ„W‡FVçBæ†V–v‡GÇÆCæÆ–Ö—G2æÖ„W‡FVçBæFWF‡ÇÀ¢†Æ–Ö—G2ç6×ÆT6÷VçG2edµõ4ÕÄUô4õTåEóô$•B’¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$t’4BF–ÖVç6–öç2÷"6×ÆR6÷VçBVç7W÷'FVBöâÖ4õ2"“°¢6VæF–`¢&WGW&â&W6÷W&6W3£¦7&VFT–ÖvS4B†FWf–6UòÆÖVÖ÷'•G—W5òÇrÆ‚ÆB“°¢Ğ¢fö–BWÆöE&ö&R…FW‡GW&RbBÆ6öç7BfÆöB¢FFÇ6—¦U÷B'—FW2Æ&ööÂWÆöFVB—°¢'VffW"7FvSÖ'VffW"…f´FWf–6U6—¦R†'—FW2’Ådµô%TddU%õU4tUõE$å4dU%õ5$5ô$•BÀ¢dµôÔTÔõ%•õ$õU%E•ô„õ5Eõd•4”$ÄUô$•B“°¢ÖVÖ7’‡7FvRæÖVBÆFFÆ'—FW2“¶fÇW6‚‡7FvR“°¢&Vv–â‚“°¢&'&–W"‡BÇWÆöFVCõdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÃ¥dµô”ÔtUôÄ”õUEõTäDTd”äTBÀ¢dµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÀ¢WÆöFVCõdµô44U55õ4„DU%õ$TEô$•C£Ådµô44U55õE$å4dU%õu$•DUô$•BÀ¢WÆöFVCõdµõ•TÄ”äUõ5DtUôe$tÔTåEõ4„DU%ô$•C¥dµõ•TÄ”äUõ5DtUõDõôôeõ•Uô$•BÀ¢dµõ•TÄ”äUõ5DtUõE$å4dU%ô$•B“°¢f´'VffW$–ÖvT6÷’&Vv–öç·Ó°¢&Vv–öâæ–ÖvU7V'&W6÷W&6Ræ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢&Vv–öâæ–ÖvU7V'&W6÷W&6RæÆ–W$6÷VçCÓ°¢&Vv–öâæ–ÖvTW‡FVçC×·Bçv–GF‚ÇBæ†V–v‡BÇBæFWF‡Ó°¢f´6ÖD6÷”'VffW%Fô–ÖvR†6ÖEòÇ7FvRæ†æFÆRÇBæ–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÃÂg&Vv–öâ“°¢&'&–W"‡BÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÂÀ¢dµô44U55õE$å4dU%õu$•DUô$•BÅdµô44U55õ4„DU%õ$TEô$•BÀ¢dµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÅdµõ•TÄ”äUõ5DtUôe$tÔTåEõ4„DU%ô$•B“°¢7V&Ö—B‚“¶g&VR‡7FvR“°¢Ğ¢fö–BVç7W&Tt’†6öç7B66VæRb66VæR—°¢v”f–Æ&ÆUóÖfÇ6S°¢–b‚&7FW$‡–'&–DÆ–v‡F–ætVæ&ÆVB‚’—&WGW&ã°¢6öç7BWFòFƒ×&7FW$v”66†UF‚‚“°¢–b‡F‚æV×G’‚’—&WGW&ã°¢6öç7B&ööÂ6†ævVC×F‚Öv•F…÷ÇÆv•66VæUö–çFW%òÒg66VæWÇÀ¢v•66VæT–FVçF—G•ò×66VæRæwT66†T–FVçF—G—ÇÀ¢v•66VæU&Wf—6–öåò×66VæRæwT66†U&Wf—6–öçÇÇ66VæRæwT66†T–FVçF—G“ÓÓ°¢–b†6†ævVB—°¢v•66VæUö–çFW%óÒg66VæS¶v•66VæT–FVçF—G•ó×66VæRæwT66†T–FVçF—G“°¢v•66VæU&Wf—6–öåó×66VæRæwT66†U&Wf—6–öã°¢6öç7BV–çCcE÷B†6ƒÖv–&¶S£§6–væGW&R‡66VæR“°¢v•F…ó×Fƒ¶v•66VæT†6…óÖ†6ƒ°¢v•F&ÆUóÖv–&¶S£¥F&ÆW·Ó°¢v–&¶S£¥F&ÆR6æF–FFS·7FC£§7G&–ær&V6öã°¢–b†v–&¶S£§&VDf–ÆR‡F‚Æ6æF–FFRÇ&V6öâ’bf6æF–FFRçfÆ–B‚’b`¢6æF–FFRç66VæT†6ƒÓÖ†6‚bf6æF–FFRæçƒÃÓ#‚b`¢6æF–FFRæç“ÃÓ#‚bf6æF–FFRæç£ÃÓ#‚—°¢f´f÷&ÖE&÷W'F–W2·Ó°¢f´vWE‡—6–6ÄFWf–6Tf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÅdµôdõ$ÔEõ#3$s3$#3$3%õ4dÄôBÂg“°¢6öç7FW‡"f´f÷&ÖDfVGW&TfÆw2&WV—&VCÕdµôdõ$ÔEôdTEU$Uõ4ÕÄTEô”ÔtUô$•GÀ¢dµôdõ$ÔEôdTEU$Uõ4ÕÄTEô”ÔtUôd”ÅDU%ôÄ”äT%ô$•C°¢–b‚‡æ÷F–ÖÅF–Æ–ætfVGW&W2g&WV—&VB“Ó×&WV—&VB¢v•F&ÆUó×7FC£¦Ö÷fR†6æF–FFR“°¢VÇ6R7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒuR6ææ÷BÆ–æV&Ç’f–ÇFW"t’4BfÆöBFW‡GW&W5Æâ#°¢ÖVÇ6R7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒt’66†R'6VçBÂ–çfÆ–B÷"F–ffW&VçB66VæUÆâ#°¢v”†÷W#óÖv”†÷W#óÒÓ°¢–b†v•F&ÆUòçfÆ–B‚’bb†v“òçv–GF‚Öv•F&ÆUòæç‡ÇÆv“òæ†V–v‡BÖv•F&ÆUòæç—ÇÀ¢v“òæFWF‚Öv•F&ÆUòæç¢’—°¢g&VR†v“ò“¶g&VR†v“ò“°¢v“óÖ–ÖvS4B†v•F&ÆUòæç‚Æv•F&ÆUòæç’Æv•F&ÆUòæç¢“°¢v“óÖ–ÖvS4B†v•F&ÆUòæç‚Æv•F&ÆUòæç’Æv•F&ÆUòæç¢“°¢v“WÆöFVEóÖv“WÆöFVEóÖfÇ6S°¢Ğ¢Ğ¢–b‚v•F&ÆUòçfÆ–B‚’—&WGW&ã°¢Vç6–væVBƒÓÆƒÓ¶fÆöBÖ—ƒÓ°¢v–&¶S£¦†÷W$–æF–6W2†v•F&ÆUòÇ6öÆ$†÷W"ÆƒÆƒÆÖ—‚“°¢6öç7B6—¦U÷Bg&ÖSÖv•F&ÆUòçf÷†VÄ6÷VçB‚’£C°¢–b†v”†÷W#òÖ–çB†ƒ’—°¢WÆöE&ö&R†v“òÆv•F&ÆUòç&v&æFF‚’·6—¦U÷B†ƒ’¦g&ÖRÀ¢g&ÖR§6—¦Vöb†fÆöB’Æv“WÆöFVEò“°¢v“WÆöFVEó×G'VS¶v”†÷W#óÖ–çB†ƒ“°¢Ğ¢–b†v”†÷W#òÖ–çB†ƒ’—°¢WÆöE&ö&R†v“òÆv•F&ÆUòç&v&æFF‚’·6—¦U÷B†ƒ’¦g&ÖRÀ¢g&ÖR§6—¦Vöb†fÆöB’Æv“WÆöFVEò“°¢v“WÆöFVEó×G'VS¶v”†÷W#óÖ–çB†ƒ“°¢Ğ¢v”Ö—…óÖÖ—ƒ¶v”f–Æ&ÆUó×G'VS·WFFTFW67&—F÷'2‚“°¢Ğ¢fö–Bg&VR…FW‡GW&RbB—·&W6÷W&6W3£¦FW7G&÷•FW‡GW&R†FWf–6UòÇB“·Ğ ¢fö–BFW7G&÷•&WF—&VE7v6†–ç2‚—°¢f÷"†WFòb&WF—&VC§&WF—&VE7v6†–ç5ò—°¢f÷"…fµ6VÖ†÷&R6VÖ†÷&S§&WF—&VBç&W6VçE6VÖ†÷&W2¢–b‡6VÖ†÷&R—f´FW7G&÷•6VÖ†÷&R†FWf–6UòÇ6VÖ†÷&RÆçVÆÇG"“°¢–b‡&WF—&VBæ†æFÆR—f´FW7G&÷•7v6†–ä´…"†FWf–6UòÇ&WF—&VBæ†æFÆRÆçVÆÇG"“°¢Ğ¢&WF—&VE7v6†–ç5òæ6ÆV"‚“°¢&WF—&TÖ&¶W%VæF–æuóÖfÇ6S°¢&WF—&TÖ&¶W$–ÖvUóÕT”åC3%ôÔƒ°¢Ğ¢òò—†VÇ2&R&W6VçFVB'’gVÆ¶âÂæ÷B'’–ÖvR÷"5RÖÖVF–FVBWÆöBà¢òòF†RW†—7F–æröfg67&VVâ&VæFW"72&VÖ–ç2–çF7BæB—2&Æ—GFVBuR×FòÔuRà¢fö–B7&VFU7v6†–â‡V–çC3%÷B&VfW'&VErÇV–çC3%÷B&VfW'&VD‚—°¢–b‚F—7Æ•7W&f6Uò—&WGW&ã°¢fµ7W&f6T6&–Æ—F–W4´…"67·Ó°¢f¶6†V6²‡f´vWE‡—6–6ÄFWf–6U7W&f6T6&–Æ—F–W4´…"‡‡—6–6ÅòÆF—7Æ•7W&f6UòÂf62’À¢'7W&f6R6&–Æ—F–W2"“°¢–b‚†62ç7W÷'FVEW6vTfÆw2bdµô”ÔtUõU4tUõE$å4dU%ôE5Eô$•B’¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚%v–ã3"7W&f6R6ææ÷B66WBgVÆ¶âuRG&ç6fW"FW7F–æF–öâ"“°¢f´W‡FVçC$BW‡FVçCÖ62æ7W'&VçDW‡FVçC°¢–b†W‡FVçBçv–GFƒÓÕT”åC3%ôÔ‚—°¢W‡FVçBçv–GFƒ×7FC£¦Ö‚†62æÖ–ä–ÖvTW‡FVçBçv–GF‚À¢7FC£¦Ö–â‡&VfW'&VErÆ62æÖ„–ÖvTW‡FVçBçv–GF‚’“°¢W‡FVçBæ†V–v‡C×7FC£¦Ö‚†62æÖ–ä–ÖvTW‡FVçBæ†V–v‡BÀ¢7FC£¦Ö–â‡&VfW'&VD‚Æ62æÖ„–ÖvTW‡FVçBæ†V–v‡B’“°¢Ğ¢–b†W‡FVçBçv–GFƒÓÓÇÆW‡FVçBæ†V–v‡CÓÓ¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$æF—fRgVÆ¶âf–Ww÷'B†2æòf—6–&ÆR—†VÇ2"“°¢–b‡7v6†–åòbb7vF—'G•òbg7vW‡FVçEòçv–GFƒÓÖW‡FVçBçv–GF‚b`¢7vW‡FVçEòæ†V–v‡CÓÖW‡FVçBæ†V–v‡B—&WGW&ã° ¢V–çC3%÷Bäf÷&ÖG3Ó°¢f¶6†V6²‡f´vWE‡—6–6ÄFWf–6U7W&f6Tf÷&ÖG4´…"‡‡—6–6ÅòÆF—7Æ•7W&f6UòÂfäf÷&ÖG2ÆçVÆÇG"’À¢'7W&f6Rf÷&ÖB6÷VçB"“°¢–b‚äf÷&ÖG2—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$æògVÆ¶â7v6†–â7W&f6Rf÷&ÖB"“°¢7FC£§fV7F÷#Åfµ7W&f6Tf÷&ÖD´…#âf÷&ÖG2†äf÷&ÖG2“°¢f¶6†V6²‡f´vWE‡—6–6ÄFWf–6U7W&f6Tf÷&ÖG4´…"‡‡—6–6ÅòÆF—7Æ•7W&f6UòÂfäf÷&ÖG2Æf÷&ÖG2æFF‚’’À¢'7W&f6Rf÷&ÖG2"“°¢fµ7W&f6Tf÷&ÖD´…"6†÷6Vç·Ó°¢f÷"†6öç7BWFòbc¦f÷&ÖG2—°¢–b†bæ6öÆ÷%76RÕdµô4ôÄõ%õ54Uõ5$t%ôäôäÄ”äT%ô´…"–6öçF–çVS°¢–b†bæf÷&ÖBÕdµôdõ$ÔEô#„s…#„…õ5$t"b`¢bæf÷&ÖBÕdµôdõ$ÔEõ#„s„#„…õ5$t"–6öçF–çVS°¢f´f÷&ÖE&÷W'F–W2&÷W'F–W7·Ó°¢f´vWE‡—6–6ÄFWf–6Tf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÆbæf÷&ÖBÂg&÷W'F–W2“°¢–b‡&÷W'F–W2æ÷F–ÖÅF–Æ–ætfVGW&W2edµôdõ$ÔEôdTEU$Uô$Ä•EôE5Eô$•B—°¢6†÷6VãÖc¶'&V³°¢Ğ¢Ğ¢òò&W6W'fR5$t"âFòæ÷B6–ÆVçFÇ’7V'7F—GWFRTäõ$Ò‡v÷VÆBF&¶VâÆÀ¢òò—†VÇ2gFW"F†R†&Gv&R5$t"g&ÖV'VffW"6öçfW'6–öâ’à¢–b†6†÷6Vâæf÷&ÖCÓÕdµôdõ$ÔEõTäDTd”äTB¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$æò5$t"G&ç6fW"ÖFW7F–æF–öâ7v6†–ã²W6RW†—7F–ær–ÖvRÖöFR"“°¢f´f÷&ÖE&÷W'F–W26÷W&6U&÷W'F–W7·Ó°¢f´vWE‡—6–6ÄFWf–6Tf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÆ6öÆ÷$f÷&ÖEòÂg6÷W&6U&÷W'F–W2“°¢–b‚‡6÷W&6U&÷W'F–W2æ÷F–ÖÅF–Æ–ætfVGW&W2edµôdõ$ÔEôdTEU$Uô$Ä•Eõ5$5ô$•B’¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$uR6ææ÷B&Æ—BgVÆ¶â5$t"6öÆ÷"FòF—7Æ’"“° ¢V–çC3%÷BäÖöFW3Ó°¢f¶6†V6²‡f´vWE‡—6–6ÄFWf–6U7W&f6U&W6VçDÖöFW4´…"‡‡—6–6ÅòÆF—7Æ•7W&f6UòÂfäÖöFW2ÆçVÆÇG"’À¢'7W&f6R&W6VçBÖÖöFR6÷VçB"“°¢7FC£§fV7F÷#Åfµ&W6VçDÖöFT´…#âÖöFW2†äÖöFW2“°¢–b†äÖöFW2—f¶6†V6²‡f´vWE‡—6–6ÄFWf–6U7W&f6U&W6VçDÖöFW4´…"‡‡—6–6ÅòÆF—7Æ•7W&f6UòÂfäÖöFW2À¢ÖöFW2æFF‚’’Â'&W6VçBÖöFW2"“°¢òò&VfW"Væ6VBæF—fR&W6VçFF–öââd”dò—2F†RöæÇ’ÖæFF÷'’ÖöFRà¢òòâW‡Æ–6—B”ÔÔTD”DR&Væ6†Ö&²&WVW7B×W7Bæ÷B6–ÆVçFÇ’fÆÂ&6²à¢fµ&W6VçDÖöFT´…"ÖöFSÕdµõ$U4TåEôÔôDUôd”dõô´…#°¢6öç7B6†"¢&WVW7FVDÖöFS×7FC£¦vWFVçb‚$54Uõt%õdµô$Tä4…õ$U4TåEôÔôDR"“°¢6öç7B&ööÂ–ÖÖVF–FS×7FC£¦f–æB†ÖöFW2æ&Vv–â‚’ÆÖöFW2æVæB‚’Ådµõ$U4TåEôÔôDUô”ÔÔTD”DUô´…"’ÖÖöFW2æVæB‚“°¢6öç7B&ööÂÖ–Æ&÷ƒ×7FC£¦f–æB†ÖöFW2æ&Vv–â‚’ÆÖöFW2æVæB‚’Ådµõ$U4TåEôÔôDUôÔ”Ä$õ…ô´…"’ÖÖöFW2æVæB‚“°¢–b‡&WVW7FVDÖöFRbg7FC£§7G&6×‡&WVW7FVDÖöFRÂ$”ÔÔTD”DR"“ÓÓ—°¢–b‚–ÖÖVF–FR—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚%e7–æ2ôdb&Væ6†Ö&²&WV—&W2gVÆ¶â”ÔÔTD”DR&W6VçBÖöFR‡Vç7W÷'FVB'’G&—fW"’"“°¢ÖöFSÕdµõ$U4TåEôÔôDUô”ÔÔTD”DUô´…#°¢ÖVÇ6R–b‚&WVW7FVDÖöFWÇÂ§&WVW7FVDÖöFR—°¢–b†–ÖÖVF–FR–ÖöFSÕdµõ$U4TåEôÔôDUô”ÔÔTD”DUô´…#°¢VÇ6R–b†Ö–Æ&÷‚–ÖöFSÕdµõ$U4TåEôÔôDUôÔ”Ä$õ…ô´…#°¢ÖVÇ6R–b‡7FC£§7G&6×‡&WVW7FVDÖöFRÂ$d”dò"’ÓbfÖ–Æ&÷‚¢ÖöFSÕdµõ$U4TåEôÔôDUôÔ”Ä$õ…ô´…#°¢V–çC3%÷B&WVW7FVD–ÖvW3Ó3°¢–b†6öç7B6†"¢ã×7FC£¦vWFVçb‚$54Uõt%õdµô$Tä4…õ5tô”ÔtU2"’—°¢–b‡7FC£§7G&6×†âÂ#""“ÓÓ—&WVW7FVD–ÖvW3Ó#°¢VÇ6R–b‡7FC£§7G&6×†âÂ#2"’Ó—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$54Uõt%õdµô$Tä4…õ5tô”ÔtU266WG2"÷"2"“°¢Ğ¢6öç7BV–çC3%÷B–ÖvT6÷VçC×7FC£¦Ö‚†62æÖ–ä–ÖvT6÷VçBÇ&WVW7FVD–ÖvW2“°¢V–çC3%÷B7GVÄ6÷VçCÖ62æÖ„–ÖvT6÷VçCğ¢7FC£¦Ö–â†–ÖvT6÷VçBÆ62æÖ„–ÖvT6÷VçB“¦–ÖvT6÷VçC°¢f´6ö×÷6—FTÇ†fÆt&—G4´…"Ç†Õdµô4ôÕõ4•DUôÅ„ôõTUô$•Eô´…#°¢–b‚†62ç7W÷'FVD6ö×÷6—FTÇ†fÇ†’—°¢f÷"…f´6ö×÷6—FTÇ†fÆt&—G4´…"6æF–FFS§°¢dµô4ôÕõ4•DUôÅ„õ$UôÕTÅD•Ä”TEô$•Eô´…"À¢dµô4ôÕõ4•DUôÅ„õõ5EôÕTÅD•Ä”TEô$•Eô´…"À¢dµô4ôÕõ4•DUôÅ„ô”ä„U$•Eô$•Eô´…'Ò—°¢–b†62ç7W÷'FVD6ö×÷6—FTÇ†f6æF–FFR—¶Ç†Ö6æF–FFS¶'&V³·Ğ¢Ğ¢Ğ¢fµ7v6†–ä7&VFT–æfô´…"6—µdµõ5E%T5EU$UõE•Uõ5t4„”åô5$TDUô”ädõô´…'Ó°¢6’ç7W&f6SÖF—7Æ•7W&f6Uó¶6’æÖ–ä–ÖvT6÷VçCÖ7GVÄ6÷VçC°¢6’æ–ÖvTf÷&ÖCÖ6†÷6Vâæf÷&ÖC¶6’æ–ÖvT6öÆ÷%76SÖ6†÷6Vâæ6öÆ÷%76S°¢6’æ–ÖvTW‡FVçCÖW‡FVçC¶6’æ–ÖvT'&”Æ–W'3Ó°¢6’æ–ÖvUW6vSÕdµô”ÔtUõU4tUõE$å4dU%ôE5Eô$•C°¢6’æ–ÖvU6†&–ætÖöFSÕdµõ4„$”äuôÔôDUôU„4ÅU4•dS°¢6’ç&UG&ç6f÷&ÓÖ62æ7W'&VçEG&ç6f÷&Ó°¢6’æ6ö×÷6—FTÇ†ÖÇ†¶6’ç&W6VçDÖöFSÖÖöFS¶6’æ6Æ—VCÕdµõE%TS°¢6’æöÆE7v6†–ã×7v6†–åó°¢fµ7v6†–ä´…"æWu7v6†–ãÕdµôåTÄÅô„äDÄS°¢f¶6†V6²‡f´7&VFU7v6†–ä´…"†FWf–6UòÂf6’ÆçVÆÇG"ÂfæWu7v6†–â’Â&7&VFRu4’7v6†–â"“°¢–b‡7v6†–åò—°¢òòf´FWf–6Uv—D–FÆRFöW2æ÷B&÷fRF†BF†R&W6VçFF–öâVæv–æR†0¢òò6öç7VÖVBWfW'’&W6VçB×v—B6VÖ†÷&Râ¶VWF†R&WF—&VB6†–âæ@¢òò—G26VÖ†÷&W2VçF–ÂæWrÖ6†–â&W6VçB†26ö×ÆWFVBæB—G0¢òò–ÖvR—2&V7V—&VB‡G&6¶VB'’7V—&U7v–ÖvR&VÆ÷r’à¢&WF—&VE7v6†–ç5òçW6…ö&6²‡·7v6†–åòÇ7FC£¦Ö÷fR†–ÖvU&VG•ò—Ò“°¢–ÖvU&VG•òæ6ÆV"‚“°¢Ğ¢7v6†–åóÖæWu7v6†–ã°¢&WF—&TÖ&¶W%VæF–æuóÒ&WF—&VE7v6†–ç5òæV×G’‚“°¢&WF—&TÖ&¶W$–ÖvUóÕT”åC3%ôÔƒ°¢V–çC3%÷Bä–ÖvW3Ó°¢f¶6†V6²‡f´vWE7v6†–ä–ÖvW4´…"†FWf–6UòÇ7v6†–åòÂfä–ÖvW2ÆçVÆÇG"’À¢'7v6†–â–ÖvR6÷VçB"“°¢7v–ÖvW5òç&W6—¦R†ä–ÖvW2“°¢f¶6†V6²‡f´vWE7v6†–ä–ÖvW4´…"†FWf–6UòÇ7v6†–åòÂfä–ÖvW2Ç7v–ÖvW5òæFF‚’’À¢'7v6†–â–ÖvRÆ—7B"“°¢–ÖvU&VG•òç&W6—¦R†ä–ÖvW2ÅdµôåTÄÅô„äDÄR“°¢fµ6VÖ†÷&T7&VFT–æfò6V×µdµõ5E%T5EU$UõE•Uõ4TÔ„õ$Uô5$TDUô”äd÷Ó°¢f÷"†WFòb6Æ÷C¦–ÖvU&VG•ò¢f¶6†V6²‡f´7&VFU6VÖ†÷&R†FWf–6UòÂg6VÒÆçVÆÇG"Âg6Æ÷B’Â'W"Ö–ÖvR&W6VçB6VÖ†÷&R"“°¢7vW‡FVçEóÖW‡FVçC·7vf÷&ÖEóÖ6†÷6Vâæf÷&ÖC·7vÖöFUóÖÖöFS·7vF—'G•óÖfÇ6S°¢7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒD•$T5BD•5Ä’f–v–ã3"gVÆ¶â7v6†–ã¢ ¢ÃÆW‡FVçBçv–GFƒÃÂ'‚#ÃÆW‡FVçBæ†V–v‡@¢ÃÂ"–ÖvW3Ò#ÃÆä–ÖvW3ÃÂ"ÖöFSÒ#ÃÂ†ÖöFSÓÕdµõ$U4TåEôÔôDUô”ÔÔTD”DUô´…#ò$”ÔÔTD”DR#¦ÖöFSÓÕdµõ$U4TåEôÔôDUôÔ”Ä$õ…ô´…#ò$Ô”Ä$õ‚#¢$d”dò"¢ÃÂ"uR&Æ—BÂæò–ÖvRÂæòÖVB&VF&6µÆâ#°¢Ğ¢V–çC3%÷B7V—&U7v–ÖvR‚—°¢V–çC3%÷B–æFWƒÓ°¢WFò7V—&SÕ²e×°¢f¶6†V6²‡fµ&W6WDfVæ6W2†FWf–6UòÃÂf–ÖvT7V—&VDfVæ6Uò’À¢'&W6WB7v6†–â7V—&R&WF—&VÖVçBfVæ6R"“°¢&WGW&âf´7V—&TæW‡D–ÖvT´…"†FWf–6UòÇ7v6†–åòÅT”åCcEôÔ‚À¢–ÖvT7V—&VEòÆ–ÖvT7V—&VDfVæ6UòÂf–æFW‚“°¢Ó°¢fµ&W7VÇB7FGW3Ö7V—&R‚“°¢–b‡7FGW3ÓÕdµôU%$õ%ôõUEôôeôDDUô´…"—°¢7vF—'G•ó×G'VS°¢7&VFU7v6†–â‡7vW‡FVçEòçv–GF‚Ç7vW‡FVçEòæ†V–v‡B“°¢7FGW3Ö7V—&R‚“°¢Ğ¢–b‡7FGW2Õdµõ5T44U52bg7FGW2Õdµõ5T$õD”ÔÅô´…"¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$7V—&RæF—fRgVÆ¶âF—7Æ’–ÖvS¢"·7FC£§Fõ÷7G&–ær†–çB‡7FGW2’’“°¢–b‡7FGW3ÓÕdµõ5T$õD”ÔÅô´…"—7vF—'G•ó×G'VS°¢–b‡&WF—&TÖ&¶W%VæF–æuòbf–æFWƒÓ×&WF—&TÖ&¶W$–ÖvUò—°¢f¶6†V6²‡fµv—Df÷$fVæ6W2†FWf–6UòÃÂf–ÖvT7V—&VDfVæ6UòÅdµõE%TRÅT”åCcEôÔ‚’À¢'v—Bf÷"f—'7B&WÆ6VÖVçBÖ6†–â&W6VçB&Vf÷&R&WF—&VÖVçB"“°¢FW7G&÷•&WF—&VE7v6†–ç2‚“°¢Ğ¢&WGW&â–æFWƒ°¢Ğ¢fö–B&V6÷&E7v6†–ä&Æ—B‡V–çC3%÷B–æFW‚—°¢f´–ÖvR–ÖvS×7v–ÖvW5òæB†–æFW‚“°¢f´–ÖvTÖVÖ÷'”&'&–W"VçFW'µdµõ5E%T5EU$UõE•Uô”ÔtUôÔTÔõ%•ô$%$”U'Ó°¢VçFW"æöÆDÆ–÷WCÕdµô”ÔtUôÄ”õUEõTäDTd”äTC°¢VçFW"ææWtÆ–÷WCÕdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÃ°¢VçFW"æG7D66W74Ö6³Õdµô44U55õE$å4dU%õu$•DUô$•C°¢VçFW"ç7&5VWVTfÖ–Ç”–æFWƒÖVçFW"æG7EVWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC°¢VçFW"æ–ÖvSÖ–ÖvS¶VçFW"ç7V'&W6÷W&6U&ævRæ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢VçFW"ç7V'&W6÷W&6U&ævRæÆWfVÄ6÷VçCÓ¶VçFW"ç7V'&W6÷W&6U&ævRæÆ–W$6÷VçCÓ°¢f´6ÖE—VÆ–æT&'&–W"†6ÖEòÅdµõ•TÄ”äUõ5DtUõDõôôeõ•Uô$•BÀ¢dµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÃÃÆçVÆÇG"ÃÆçVÆÇG"ÃÂfVçFW"“°¢f´–ÖvT&Æ—B&Æ—G·Ó°¢&Æ—Bç7&57V'&W6÷W&6Ræ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢&Æ—Bç7&57V'&W6÷W&6RæÆ–W$6÷VçCÓ°¢&Æ—BæG7E7V'&W6÷W&6Ræ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢&Æ—BæG7E7V'&W6÷W&6RæÆ–W$6÷VçCÓ°¢&Æ—Bç7&4öfg6WG5³Ó×¶–çC3%÷B‡v–GF…ò’Æ–çC3%÷B††V–v‡Eò’ÃÓ°¢&Æ—BæG7Döfg6WG5³Ó×¶–çC3%÷B‡7vW‡FVçEòçv–GF‚’Æ–çC3%÷B‡7vW‡FVçEòæ†V–v‡B’ÃÓ°¢òò&ö&R6ÆV'2F†R7v6†–â…u4’öæÇ’’â&ö&R"6ÆV'2F†R7GVÀ¢òò66VæRg&ÖV'VffW"ÂF†VâW6W2F†RW†7B&öGV7F–öâg&ÖV'VffW"Óåu4¢òò&Æ—BâF†—26W&FW2&W6VçFF–öâg&öÒ66VæR&7FW&—¦F–öâà¢6öç7B6†"¢&ö&S×7FC£¦vWFVçb‚$54Uõt%õdµô´…$ôäõ5õd•5TÅõ$ô$R"“°¢–b‡&ö&Rbb7FC£§7G&6×‡&ö&RÂ#"“ÓÓ—°¢6öç7Bf´6ÆV$6öÆ÷%fÇVRÖ&¶W'·³æbÃæbÂãƒVbÃæg×Ó°¢f´–ÖvU7V'&W6÷W&6U&ævR&ævW·Ó°¢&ævRæ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢&ævRæÆWfVÄ6÷VçCÓ·&ævRæÆ–W$6÷VçCÓ°¢f´6ÖD6ÆV$6öÆ÷$–ÖvR†6ÖEòÆ–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÀ¢fÖ&¶W"ÃÂg&ævR“°¢ÖVÇ6W°¢–b‡&ö&Rbb7FC£§7G&6×‡&ö&RÂ#""“ÓÓ—°¢f´–ÖvTÖVÖ÷'”&'&–W"6÷W&6UFõw&—FWµdµõ5E%T5EU$UõE•Uô”ÔtUôÔTÔõ%•ô$%$”U'Ó°¢6÷W&6UFõw&—FRæöÆDÆ–÷WCÕdµô”ÔtUôÄ”õUEõE$å4dU%õ5$5ôõD”ÔÃ°¢6÷W&6UFõw&—FRææWtÆ–÷WCÕdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÃ°¢6÷W&6UFõw&—FRç7&466W74Ö6³Õdµô44U55õE$å4dU%õ$TEô$•C°¢6÷W&6UFõw&—FRæG7D66W74Ö6³Õdµô44U55õE$å4dU%õu$•DUô$•C°¢6÷W&6UFõw&—FRç7&5VWVTfÖ–Ç”–æFWƒ×6÷W&6UFõw&—FRæG7EVWVTfÖ–Ç”–æFWƒĞ¢dµõTUTUôdÔ”Å•ô”täõ$TC°¢6÷W&6UFõw&—FRæ–ÖvSÖ6öÆ÷%òæ–ÖvS°¢6÷W&6UFõw&—FRç7V'&W6÷W&6U&ævRæ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢6÷W&6UFõw&—FRç7V'&W6÷W&6U&ævRæÆWfVÄ6÷VçCÓ°¢6÷W&6UFõw&—FRç7V'&W6÷W&6U&ævRæÆ–W$6÷VçCÓ°¢f´6ÖE—VÆ–æT&'&–W"†6ÖEòÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÀ¢dµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÃÃÆçVÆÇG"ÃÆçVÆÇG"ÃÂg6÷W&6UFõw&—FR“°¢6öç7Bf´6ÆV$6öÆ÷%fÇVR6÷W&6TÖ&¶W'·³æbÃæbÂãVbÃæg×Ó°¢f´–ÖvU7V'&W6÷W&6U&ævR6÷W&6U&ævW·Ó°¢6÷W&6U&ævRæ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢6÷W&6U&ævRæÆWfVÄ6÷VçCÓ·6÷W&6U&ævRæÆ–W$6÷VçCÓ°¢f´6ÖD6ÆV$6öÆ÷$–ÖvR†6ÖEòÆ6öÆ÷%òæ–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÀ¢g6÷W&6TÖ&¶W"ÃÂg6÷W&6U&ævR“°¢f´–ÖvTÖVÖ÷'”&'&–W"6÷W&6UFõ&VGµdµõ5E%T5EU$UõE•Uô”ÔtUôÔTÔõ%•ô$%$”U'Ó°¢6÷W&6UFõ&VBæöÆDÆ–÷WCÕdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÃ°¢6÷W&6UFõ&VBææWtÆ–÷WCÕdµô”ÔtUôÄ”õUEõE$å4dU%õ5$5ôõD”ÔÃ°¢6÷W&6UFõ&VBç7&466W74Ö6³Õdµô44U55õE$å4dU%õu$•DUô$•C°¢6÷W&6UFõ&VBæG7D66W74Ö6³Õdµô44U55õE$å4dU%õ$TEô$•C°¢6÷W&6UFõ&VBç7&5VWVTfÖ–Ç”–æFWƒ×6÷W&6UFõ&VBæG7EVWVTfÖ–Ç”–æFWƒĞ¢dµõTUTUôdÔ”Å•ô”täõ$TC°¢6÷W&6UFõ&VBæ–ÖvSÖ6öÆ÷%òæ–ÖvS°¢6÷W&6UFõ&VBç7V'&W6÷W&6U&ævS×6÷W&6U&ævS°¢f´6ÖE—VÆ–æT&'&–W"†6ÖEòÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÀ¢dµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÃÃÆçVÆÇG"ÃÆçVÆÇG"ÃÂg6÷W&6UFõ&VB“°¢Ğ¢f´6ÖD&Æ—D–ÖvR†6ÖEòÆ6öÆ÷%òæ–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%õ5$5ôõD”ÔÂÀ¢–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÃÂf&Æ—BÅdµôd”ÅDU%ôäT$U5B“°¢Ğ¢f´–ÖvTÖVÖ÷'”&'&–W"W†—Gµdµõ5E%T5EU$UõE•Uô”ÔtUôÔTÔõ%•ô$%$”U'Ó°¢W†—BæöÆDÆ–÷WCÕdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÃ°¢W†—BææWtÆ–÷WCÕdµô”ÔtUôÄ”õUEõ$U4TåEõ5$5ô´…#°¢W†—Bç7&466W74Ö6³Õdµô44U55õE$å4dU%õu$•DUô$•C°¢W†—Bç7&5VWVTfÖ–Ç”–æFWƒÖW†—BæG7EVWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC°¢W†—Bæ–ÖvSÖ–ÖvS¶W†—Bç7V'&W6÷W&6U&ævRæ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢W†—Bç7V'&W6÷W&6U&ævRæÆWfVÄ6÷VçCÓ¶W†—Bç7V'&W6÷W&6U&ævRæÆ–W$6÷VçCÓ°¢f´6ÖE—VÆ–æT&'&–W"†6ÖEòÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÀ¢dµõ•TÄ”äUõ5DtUô$õEDôÕôôeõ•Uô$•BÃÃÆçVÆÇG"ÃÆçVÆÇG"ÃÂfW†—B“°¢Ğ¢&ööÂ&W6VçE7v–ÖvR‡V–çC3%÷B–æFW‚—°¢fµ&W6VçD–æfô´…"&W6VçGµdµõ5E%T5EU$UõE•Uõ$U4TåEô”ädõô´…'Ó°¢&W6VçBçv—E6VÖ†÷&T6÷VçCÓ·&W6VçBçv—E6VÖ†÷&W3Òf–ÖvU&VG•õ¶–æFW…Ó°¢&W6VçBç7v6†–ä6÷VçCÓ·&W6VçBç7v6†–ç3Òg7v6†–åó°¢&W6VçBç–ÖvT–æF–6W3Òf–æFWƒ°¢6öç7Bfµ&W7VÇB7FGW3×fµVWVU&W6VçD´…"‡VWVUòÂg&W6VçB“°¢–b‡7FGW3ÓÕdµôU%$õ%ôõUEôôeôDDUô´…"—°¢7vF—'G•ó×G'VS°¢&WGW&âfÇ6S²òòFòæ÷B&W÷'Bg&ÖRF†BæWfW"&V6†VBF†Rv–æF÷rà¢Ğ¢–b‡7FGW2Õdµõ5T44U52bg7FGW2Õdµõ5T$õD”ÔÅô´…"¢f¶6†V6²‡7FGW2Â'&W6VçB7v6†–â–ÖvR"“°¢–b‡&WF—&TÖ&¶W%VæF–æuòbg&WF—&TÖ&¶W$–ÖvUóÓÕT”åC3%ôÔ‚¢&WF—&TÖ&¶W$–ÖvUóÖ–æFWƒ°¢–b‡7FGW3ÓÕdµõ5T$õD”ÔÅô´…"—·7vF—'G•ó×G'VS·&WGW&âG'VS·Ğ¢&WGW&âG'VS°¢Ğ¢fö–B&Vv–â‚—°¢f¶6†V6²‡fµ&W6WD6öÖÖæEööÂ†FWf–6UòÆ6öÖÖæG5òÃ’Â'&W6WB6öÖÖæG2"“°¢f´6öÖÖæD'VffW$&Vv–ä–æfò&—µdµõ5E%T5EU$UõE•Uô4ôÔÔäEô%TddU%ô$Tt”åô”äd÷Ó°¢&’æfÆw3Õdµô4ôÔÔäEô%TddU%õU4tUôôäUõD”ÔUõ5T$Ô•Eô$•C°¢f¶6†V6²‡f´&Vv–ä6öÖÖæD'VffW"†6ÖEòÂf&’’Â&&Vv–â6öÖÖæG2"“°¢Ğ¢fö–B7V&Ö—B†F÷V&ÆR¢7V&Ö—76–öä×3ÖçVÆÇG"ÆF÷V&ÆR¢v—D×3ÖçVÆÇG"Æ–çB&W6VçD–æFWƒÒÓ—°¢f¶6†V6²‡f´VæD6öÖÖæD'VffW"†6ÖEò’Â&VæB6öÖÖæG2"“°¢fµ7V&Ö—D–æfò6—µdµõ5E%T5EU$UõE•Uõ5T$Ô•Eô”äd÷Ó°¢6’æ6öÖÖæD'VffW$6÷VçCÓ·6’ç6öÖÖæD'VffW'3Òf6ÖEó°¢òòF†R7V—&VB–ÖvR—2f—'7BF÷V6†VB'’Dõôôeõ•RÓâE$å4dU ¢òòÆ–÷WBG&ç6—F–öââv—F–æröæÇ’BE$å4dU"6âÆWBF†RG&ç6—F–öà¢òò'Vâ&Vf÷&Ru4’†2&VÆV6VBF†R–ÖvRöâ6öÖRG&—fW'2â6÷fW"F†P¢òò6ö×ÆWFR6öÖÖæB'VffW"6òF†Rf—'7BG&ç6—F–öâ—2Ç6ò&÷FV7FVBà¢fµ—VÆ–æU7FvTfÆw27V—&U7FvSÕdµõ•TÄ”äUõ5DtUôÄÅô4ôÔÔäE5ô$•C°¢–b‡&W6VçD–æFWƒãÓ—°¢6’çv—E6VÖ†÷&T6÷VçCÓ·6’çv—E6VÖ†÷&W3Òf–ÖvT7V—&VEó°¢6’çv—DG7E7FvTÖ6³Òf7V—&U7FvS°¢6’ç6–væÅ6VÖ†÷&T6÷VçCÓ·6’ç6–væÅ6VÖ†÷&W3Òf–ÖvU&VG•òæB‡6—¦U÷B‡&W6VçD–æFW‚’“°¢Ğ¢6öç7BWFò7F'CÔ6Æö6³£¦æ÷r‚“°¢6öç7B&ööÂ7–æ57V&Ö—CÖ7–æ4g&ÖW5òbbg&ÖU6Æ÷G5&VG•òbb&W6VçD–æFWƒãÓ°¢òògFW"G&–æ–ærâ7–æ6‡&öæ÷W2g&ÖRÂfVæ6RÖ’&VÖ–â6–væÆVBà¢òò&W6WB&Vf÷&R¦ç’¢æWr7V&Ö—76–öâÂ–æ6ÇVF–ær7–æ6‡&öæ÷W2WÆöG2à¢–b†7–æ4g&ÖW5òbbg&ÖU6Æ÷G5&VG•ò¢f¶6†V6²‡fµ&W6WDfVæ6W2†FWf–6UòÃÂffVæ6Uò’Â'&W6WB&WW6&ÆRg&ÖRfVæ6R"“°¢f¶6†V6²‡fµVWVU7V&Ö—B‡VWVUòÃÂg6’ÆfVæ6Uò’Â'7V&Ö—B6öÖÖæG2"“°¢6öç7BWFò—77VVCÔ6Æö6³£¦æ÷r‚“°¢–b†7–æ57V&Ö—B—°¢7F—fUVæF–æuó×G'VS°¢–b‡7V&Ö—76–öä×2’§7V&Ö—76–öä×3Ö×2‡7F'BÆ—77VVB“°¢–b‡v—D×2’§v—D×3Óã²òòuRv—BÖV7W&VBöâ6Æ÷B&WF—&VÖVç@¢ÖVÇ6W°¢f¶6†V6²‡fµv—Df÷$fVæ6W2†FWf–6UòÃÂffVæ6UòÅdµõE%TRÅT”åCcEôÔ‚’Â'v—BuR"“°¢6öç7BWFò6ö×ÆWFVCÔ6Æö6³£¦æ÷r‚“°¢f¶6†V6²‡fµ&W6WDfVæ6W2†FWf–6UòÃÂffVæ6Uò’Â'&W6WBfVæ6R"“°¢–b‡7V&Ö—76–öä×2’§7V&Ö—76–öä×3Ö×2‡7F'BÆ—77VVB“°¢–b‡v—D×2’§v—D×3Ö×2†—77VVBÆ6ö×ÆWFVB“°¢Ğ¢Ğ¢fö–B&'&–W"…FW‡GW&RbBÅf´–ÖvTÆ–÷WBg&öÒÅf´–ÖvTÆ–÷WBFòÀ¢f´66W74fÆw27&2Åf´66W74fÆw2G7BÅfµ—VÆ–æU7FvTfÆw27&57FvRÅfµ—VÆ–æU7FvTfÆw2G7E7FvR—°¢f´–ÖvTÖVÖ÷'”&'&–W"'µdµõ5E%T5EU$UõE•Uô”ÔtUôÔTÔõ%•ô$%$”U'Ó°¢"æöÆDÆ–÷WCÖg&öÓ¶"ææWtÆ–÷WC×Fó°¢"ç7&466W74Ö6³×7&3¶"æG7D66W74Ö6³ÖG7C°¢"ç7&5VWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC°¢"æG7EVWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC°¢"æ–ÖvS×Bæ–ÖvS¶"ç7V'&W6÷W&6U&ævRæ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢"ç7V'&W6÷W&6U&ævRæÆWfVÄ6÷VçC×BæÖ—3¶"ç7V'&W6÷W&6U&ævRæÆ–W$6÷VçC×BæÆ–W'3°¢f´6ÖE—VÆ–æT&'&–W"†6ÖEòÇ7&57FvRÆG7E7FvRÃÃÆçVÆÇG"ÃÆçVÆÇG"ÃÂf"“°¢Ğ¢fö–BWÆöD–ÖvR…FW‡GW&RbFW‚Æ6öç7Bfö–B¢7&2Ç6—¦U÷B'—FW2—°¢'VffW"7FvSÖ'VffW"†'—FW2Ådµô%TddU%õU4tUõE$å4dU%õ5$5ô$•BÅdµôÔTÔõ%•õ$õU%E•ô„õ5Eõd•4”$ÄUô$•B“°¢7FC£¦ÖVÖ7’‡7FvRæÖVBÇ7&2Æ'—FW2“¶fÇW6‚‡7FvR“°¢&Vv–â‚“°¢&'&–W"‡FW‚Ådµô”ÔtUôÄ”õUEõTäDTd”äTBÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÃÅdµô44U55õE$å4dU%õu$•DUô$•BÀ¢dµõ•TÄ”äUõ5DtUõDõôôeõ•Uô$•BÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•B“°¢f´'VffW$–ÖvT6÷’&Vv–öç·Ó°¢&Vv–öâæ–ÖvU7V'&W6÷W&6Ræ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢&Vv–öâæ–ÖvU7V'&W6÷W&6RæÆ–W$6÷VçC×FW‚æÆ–W'3°¢&Vv–öâæ–ÖvTW‡FVçC×·FW‚çv–GF‚ÇFW‚æ†V–v‡BÃÓ°¢f´6ÖD6÷”'VffW%Fô–ÖvR†6ÖEòÇ7FvRæ†æFÆRÇFW‚æ–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÃÂg&Vv–öâ“°¢–b‡FW‚æÖ—3ã—°¢òòvVæW&FRÆÂÆ–W'2öæ6RBFW‡GW&RWÆöBâæWfW"vVæW&FRÖ—2W"g&ÖRà¢WFòÖ÷fTÆWfVÃÕ²eÒ‡V–çC3%÷BÆWfVÂÅf´–ÖvTÆ–÷WBöÆDÆ–÷WBÀ¢f´–ÖvTÆ–÷WBæWtÆ–÷WBÅf´66W74fÆw27&2Åf´66W74fÆw2G7BÀ¢fµ—VÆ–æU7FvTfÆw27&57FvRÅfµ—VÆ–æU7FvTfÆw2G7E7FvR—°¢f´–ÖvTÖVÖ÷'”&'&–W"'µdµõ5E%T5EU$UõE•Uô”ÔtUôÔTÔõ%•ô$%$”U'Ó°¢"æöÆDÆ–÷WCÖöÆDÆ–÷WC¶"ææWtÆ–÷WCÖæWtÆ–÷WC°¢"ç7&466W74Ö6³×7&3¶"æG7D66W74Ö6³ÖG7C°¢"ç7&5VWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC°¢"æG7EVWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC°¢"æ–ÖvS×FW‚æ–ÖvS¶"ç7V'&W6÷W&6U&ævRæ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢"ç7V'&W6÷W&6U&ævRæ&6TÖ—ÆWfVÃÖÆWfVÃ¶"ç7V'&W6÷W&6U&ævRæÆWfVÄ6÷VçCÓ°¢"ç7V'&W6÷W&6U&ævRæÆ–W$6÷VçC×FW‚æÆ–W'3°¢f´6ÖE—VÆ–æT&'&–W"†6ÖEòÇ7&57FvRÆG7E7FvRÃÃÆçVÆÇG"ÃÆçVÆÇG"ÃÂf"“°¢Ó°¢f÷"‡V–çC3%÷B“Ó¶“ÇFW‚æÖ—3¶’²²—°¢Ö÷fTÆWfVÂ†’ÓÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÀ¢dµô”ÔtUôÄ”õUEõE$å4dU%õ5$5ôõD”ÔÂÅdµô44U55õE$å4dU%õu$•DUô$•BÀ¢dµô44U55õE$å4dU%õ$TEô$•BÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•B“°¢f´–ÖvT&Æ—B'·Ó°¢"ç7&57V'&W6÷W&6Ræ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢"ç7&57V'&W6÷W&6RæÖ—ÆWfVÃÖ’Ó¶"ç7&57V'&W6÷W&6RæÆ–W$6÷VçC×FW‚æÆ–W'3°¢"æG7E7V'&W6÷W&6Ræ7V7DÖ6³Õdµô”ÔtUô5T5Eô4ôÄõ%ô$•C°¢"æG7E7V'&W6÷W&6RæÖ—ÆWfVÃÖ“¶"æG7E7V'&W6÷W&6RæÆ–W$6÷VçC×FW‚æÆ–W'3°¢"ç7&4öfg6WG5³Ó×¶–çC3%÷B‡f¶Ö—3£¦W‡FVçB‡FW‚çv–GF‚Æ’Ó’’À¢–çC3%÷B‡f¶Ö—3£¦W‡FVçB‡FW‚æ†V–v‡BÆ’Ó’’ÃÓ°¢"æG7Döfg6WG5³Ó×¶–çC3%÷B‡f¶Ö—3£¦W‡FVçB‡FW‚çv–GF‚Æ’’’À¢–çC3%÷B‡f¶Ö—3£¦W‡FVçB‡FW‚æ†V–v‡BÆ’’’ÃÓ°¢f´6ÖD&Æ—D–ÖvR†6ÖEòÇFW‚æ–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%õ5$5ôõD”ÔÂÀ¢FW‚æ–ÖvRÅdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÃÂf"Ådµôd”ÅDU%ôÄ”äT"“°¢Ğ¢f÷"‡V–çC3%÷B“Ó¶“ÇFW‚æÖ—3¶’²²—°¢6öç7B&ööÂf–æÃÖ’³Ó×FW‚æÖ—3°¢Ö÷fTÆWfVÂ†’Æf–æÃõdµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÃ¥dµô”ÔtUôÄ”õUEõE$å4dU%õ5$5ôõD”ÔÂÀ¢dµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÂÀ¢f–æÃõdµô44U55õE$å4dU%õu$•DUô$•C¥dµô44U55õE$å4dU%õ$TEô$•BÀ¢dµô44U55õ4„DU%õ$TEô$•BÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÀ¢dµõ•TÄ”äUõ5DtUôe$tÔTåEõ4„DU%ô$•B“°¢Ğ¢ÖVÇ6W°¢&'&–W"‡FW‚Ådµô”ÔtUôÄ”õUEõE$å4dU%ôE5EôõD”ÔÂÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÂÀ¢dµô44U55õE$å4dU%õu$•DUô$•BÅdµô44U55õ4„DU%õ$TEô$•BÀ¢dµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÅdµõ•TÄ”äUõ5DtUôe$tÔTåEõ4„DU%ô$•B“°¢Ğ¢7V&Ö—B‚“¶g&VR‡7FvR“°¢Ğ¢'VffW"WÆöD'VffW"†6öç7Bfö–B¢7&2Ç6—¦U÷B'—FW2Åf´'VffW%W6vTfÆw2W6vRÀ¢f´66W74fÆw2FW7F–æF–öä66W72—°¢'VffW"fW'FWƒÖ'VffW"†'—FW2ÇW6vWÅdµô%TddU%õU4tUõE$å4dU%ôE5Eô$•BÀ¢dµôÔTÔõ%•õ$õU%E•ôDUd”4UôÄô4Åô$•B“°¢'VffW"7FvSÖ'VffW"†'—FW2Ådµô%TddU%õU4tUõE$å4dU%õ5$5ô$•BÅdµôÔTÔõ%•õ$õU%E•ô„õ5Eõd•4”$ÄUô$•B“°¢ÖVÖ7’‡7FvRæÖVBÇ7&2Æ'—FW2“¶fÇW6‚‡7FvR“°¢&Vv–â‚“µf´'VffW$6÷’&7·Ó¶&2ç6—¦SÖ'—FW3°¢f´6ÖD6÷”'VffW"†6ÖEòÇ7FvRæ†æFÆRÇfW'FW‚æ†æFÆRÃÂf&2“°¢f´'VffW$ÖVÖ÷'”&'&–W"'µdµõ5E%T5EU$UõE•Uô%TddU%ôÔTÔõ%•ô$%$”U'Ó°¢"ç7&466W74Ö6³Õdµô44U55õE$å4dU%õu$•DUô$•C¶"æG7D66W74Ö6³ÖFW7F–æF–öä66W73°¢"ç7&5VWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC¶"æG7EVWVTfÖ–Ç”–æFWƒÕdµõTUTUôdÔ”Å•ô”täõ$TC°¢"æ'VffW#×fW'FW‚æ†æFÆS¶"ç6—¦SÕdµõt„ôÄUõ4•¤S°¢f´6ÖE—VÆ–æT&'&–W"†6ÖEòÅdµõ•TÄ”äUõ5DtUõE$å4dU%ô$•BÅdµõ•TÄ”äUõ5DtUõdU%DU…ô”åUEô$•BÃÃÆçVÆÇG"ÃÂf"ÃÆçVÆÇG"“°¢7V&Ö—B‚“¶g&VR‡7FvR“·&WGW&âfW'FWƒ°¢Ğ¢'VffW"WÆöEfW'F–6W2†6öç7Bfö–B¢7&2Ç6—¦U÷B'—FW2—°¢&WGW&âWÆöD'VffW"‡7&2Æ'—FW2Ådµô%TddU%õU4tUõdU%DU…ô%TddU%ô$•BÅdµô44U55õdU%DU…ôEE$”%UDUõ$TEô$•B“°¢Ğ¢'VffW"WÆöD–æF–6W2†6öç7Bfö–B¢7&2Ç6—¦U÷B'—FW2—°¢&WGW&âWÆöD'VffW"‡7&2Æ'—FW2Ådµô%TddU%õU4tUô”äDU…ô%TddU%ô$•BÅdµô44U55ô”äDU…õ$TEô$•B“°¢Ğ¢'VffW"†÷7E7F÷&vR†6öç7Bfö–B¢7&2Ç6—¦U÷B'—FW2Åf´'VffW%W6vTfÆw2W6vSÕdµô%TddU%õU4tUõ5Dõ$tUô%TddU%ô$•B—°¢–b‚'—FW2—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$ÅC"gVÆ¶ã¢¦W&ò×6—¦VB'VffW"&V¦V7FVB"“°¢'VffW"&W7VÇCÖ'VffW"…f´FWf–6U6—¦R†'—FW2’ÇW6vRÅdµôÔTÔõ%•õ$õU%E•ô„õ5Eõd•4”$ÄUô$•BÇG'VR“°¢–b‚&W7VÇBæ†æFÆWÇÂ&W7VÇBæÖVB—¶g&VR‡&W7VÇB“·F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$ÅC"gVÆ¶ã¢†÷7B×f—6–&ÆR7F÷&vRÆÆö6F–öâf–ÆVB"“·Ğ¢–b‡7&2—7FC£¦ÖVÖ7’‡&W7VÇBæÖVBÇ7&2Æ'—FW2“¶VÇ6R7FC£¦ÖV×6WB‡&W7VÇBæÖVBÃÆ'—FW2“°¢fÇW6‚‡&W7VÇB“·&WGW&â&W7VÇC°¢Ğ¢fö–B&VÆV6TÇC$'VffW'2‚—°¢g&VR†ÇC%&×4'VffW%ò“¶g&VR†ÇC$vVöÖWG'”'VffW%ò“¶g&VR†ÇC$÷&FW$'VffW%ò“¶g&VR†ÇC$'f„'VffW%ò“°¢g&VR†ÇC$–æFW„'VffW%ò“¶g&VR†ÇC%&”'VffW%ò“¶g&VR†ÇC%v÷&´'VffW%ò“¶g&VR†ÇC$6VçFW%&F–æ6T'VffW%ò“°¢g&VR†ÇC%6×ÆU&F–æ6T'VffW%ò“¶g&VR†ÇC$Ö'VffW%ò“¶g&VR†ÇC%7FFT'VffW%ò“¶g&VR†ÇC%6×ÆU7FFT'VffW%ò“°¢ÇC$'VffW'5&VG•óÖÇC$6VçFW%fÆ–EóÖfÇ6S¶ÇC$F—7F6…ó×·Ó°¢Ğ¢&ööÂ&W&TÇC"†6öç7B66VæRb66VæRÇ7FC£§w7G&–ærbW'&÷"—°¢&VÆV6TÇC$'VffW'2‚“¶ÇC$'f…ó×·Ó¶ÇC$7U66VæUó×·Ó¶ÇC$vVöÖWG'•ó×·Ó¶ÇC%Æåó×·Ó°¢–b‚'V–ÆDÇVÖG&6T'fƒB‡66VæRÆÇC$'f…òÆW'&÷"’—&WGW&âfÇ6S°¢–b‚&W&TÇVÖG&6T7U66VæR‡66VæRÆÇC$'f…òÆÇC$7U66VæUòÆW'&÷"’—&WGW&âfÇ6S°¢–b‚gVÆ¶åöÇC#£¦'V–ÆDvVöÖWG'’‡66VæRÆÇC$'f…òÆÇC$7U66VæUòÆÇC$vVöÖWG'•òÆW'&÷"’—&WGW&âfÇ6S°¢6öç7B6†"¢öÆ–7“×7FC£¦vWFVçb‚$Ó4EõcuôÅTÔE$4S%ô$TõôÄ”5’"“°¢6öç7B&ööÂ&VöÆ–7“ÒöÆ–7—ÇÇ7FC£§7G&6×‡öÆ–7’Â#"’Ó°¢–b‚ÇC%Æåòæ'V–ÆB‡66VæRÆÇC$7U66VæUòÆ&VöÆ–7’ÆÇC$'f…òææöFW2ç6—¦R‚’’—°¢W'&÷#ÔÂ$ÅC"gVÆ¶ã¢6†&VBÆææW"&V¦V7FVB66VæRF÷öÆöw’÷"ÖVÖ÷'’'VFvWBâ#·&WGW&âfÇ6S°¢Ğ¢6öç7BV–çCcE÷BÖ…&ævS×&÷5òæÆ–Ö—G2æÖ…7F÷&vT'VffW%&ævS°¢6öç7BV–çCcE÷BvVöÖWG'”'—FW3×V–çCcE÷B†ÇC$vVöÖWG'•òçfW'F–6W2ç6—¦R‚’’§6—¦Vöb‡gVÆ¶åöÇC#£¤†Ç6ÅfW'FW‚“°¢6öç7BV–çCcE÷B÷&FW$'—FW3×V–çCcE÷B†ÇC$7U66VæUòç&–Ö—F—fT÷&FW"ç6—¦R‚’’§6—¦Vöb‡V–çC3%÷B“°¢6öç7BV–çCcE÷B'f„'—FW3×V–çCcE÷B†ÇC$'f…òææöFW2ç6—¦R‚’’§6—¦Vöb„ÇVÖG&6T'fƒDæöFR“°¢6öç7BV–çCcE÷B6VçFW$'—FW3×V–çCcE÷B†ÇC$7U66VæUòçG&–ævÆT6÷VçB’§6—¦Vöb†fÆöB’£GS°¢6öç7BV–çCcE÷BÖ'—FW3×7FC£¦ÖƒÇV–çCcE÷CâƒGRÇV–çCcE÷B†ÇC%ÆåòæÖç6—¦R‚’’§6—¦Vöb‡V–çC3%÷B’“°¢6öç7BV–çCcE÷B7FFT'—FW3×7FC£¦ÖƒÇV–çCcE÷CâƒgRÇV–çCcE÷B†ÇC%Æåòç7FFW2ç6—¦R‚’’§6—¦Vöb†ÇVÖG&6S#£¥&7FW%7FFR’“°¢6öç7BV–çCcE÷B6×ÆT'—FW3×7FC£¦ÖƒÇV–çCcE÷CâƒGRÇV–çCcE÷B†ÇC%Æåòç6×ÆU7FFW2ç6—¦R‚’’§6—¦Vöb‡V–çC3%÷B’“°¢6öç7BV–çCcE÷B&F–æ6T'—FW3×7FC£¦ÖƒÇV–çCcE÷CâƒgRÇV–çCcE÷B†ÇC%ÆåòçfÆ–Bç6—¦R‚’’§6—¦Vöb†fÆöB’£GR“°¢–b‚vVöÖWG'”'—FW7ÇÆvVöÖWG'”'—FW3æÖ…&ævWÇÆ÷&FW$'—FW3æÖ…&ævWÇÆ'f„'—FW3æÖ…&ævWÇÀ¢6VçFW$'—FW3æÖ…&ævWÇÆÖ'—FW3æÖ…&ævWÇÇ7FFT'—FW3æÖ…&ævWÇÇ6×ÆT'—FW3æÖ…&ævWÇÇ&F–æ6T'—FW3æÖ…&ævWÇÀ¢V–çCcE÷B†ÇC$7U66VæUòçG&–ævÆT6÷VçB“çV–çCcE÷B‡&÷5òæÆ–Ö—G2æÖ„6ö×WFUv÷&´w&÷W6÷VçE³Ò’£cGR—°¢W'&÷#ÔÂ$ÅC"gVÆ¶ã¢vVöÖWG'’÷"F—7F6‚W†6VVG2FWf–6R7F÷&vRÖ'VffW"÷v÷&¶w&÷WÆ–Ö—G2â#·&WGW&âfÇ6S°¢Ğ¢G'—°¢ÇC%&×4'VffW%óÖ†÷7E7F÷&vR‚fÇC$vVöÖWG'•òç&×2Ç6—¦Vöb†ÇC$vVöÖWG'•òç&×2’À¢dµô%TddU%õU4tUõTä”dõ$Õô%TddU%ô$•GÅdµô%TddU%õU4tUõ5Dõ$tUô%TddU%ô$•B“°¢ÇC$vVöÖWG'”'VffW%óÖ†÷7E7F÷&vR†ÇC$vVöÖWG'•òçfW'F–6W2æFF‚’Ç6—¦U÷B†vVöÖWG'”'—FW2’“°¢ÇC$÷&FW$'VffW%óÖ†÷7E7F÷&vR†ÇC$7U66VæUòç&–Ö—F—fT÷&FW"æFF‚’Ç6—¦U÷B†÷&FW$'—FW2’“°¢ÇC$'f„'VffW%óÖ†÷7E7F÷&vR†ÇC$'f…òææöFW2æFF‚’Ç6—¦U÷B†'f„'—FW2’“°¢6öç7BV–çC3%÷B¦W&õv÷&G5³e×·Ó°¢ÇC$–æFW„'VffW%óÖ†÷7E7F÷&vR‡¦W&õv÷&G2Ç6—¦Vöb‡¦W&õv÷&G2’“°¢ÇC%&”'VffW%óÖ†÷7E7F÷&vR‡¦W&õv÷&G2Ç6—¦Vöb‡¦W&õv÷&G2’“°¢ÇC%v÷&´'VffW%óÖ†÷7E7F÷&vR†çVÆÇG"Ç6—¦U÷B†ÇVÖG&6S#£¦'VFvWB’§6—¦Vöb†ÇVÖG&6S#£¥v÷&²’“°¢ÇC$6VçFW%&F–æ6T'VffW%óÖ†÷7E7F÷&vR†çVÆÇG"Ç6—¦U÷B†6VçFW$'—FW2’“°¢ÇC%6×ÆU&F–æ6T'VffW%óÖ†÷7E7F÷&vR†çVÆÇG"Ç6—¦U÷B‡&F–æ6T'—FW2’“°¢ÇC$Ö'VffW%óÖ†÷7E7F÷&vR†ÇC%ÆåòæÖæV×G’‚“÷¦W&õv÷&G3¦ÇC%ÆåòæÖæFF‚’Ç6—¦U÷B†Ö'—FW2’“°¢ÇC%7FFT'VffW%óÖ†÷7E7F÷&vR†ÇC%Æåòç7FFW2æV×G’‚“÷¦W&õv÷&G3¦ÇC%Æåòç7FFW2æFF‚’Ç6—¦U÷B‡7FFT'—FW2’“°¢ÇC%6×ÆU7FFT'VffW%óÖ†÷7E7F÷&vR†ÇC%Æåòç6×ÆU7FFW2æV×G’‚“÷¦W&õv÷&G3¦ÇC%Æåòç6×ÆU7FFW2æFF‚’Ç6—¦U÷B‡6×ÆT'—FW2’“°¢Ö6F6‚†6öç7B7FC£¦W†6WF–öâb—·&VÆV6TÇC$'VffW'2‚“¶W'&÷#ÔÂ$ÅC"gVÆ¶â7F÷&vR'VffW"ÆÆö6F–öâf–ÆVBâ#·&WGW&âfÇ6S·Ğ¢ÇC$'VffW'5&VG•ó×G'VS¶ÇC$6VçFW%fÆ–EóÖfÇ6S°¢ÇC$Æ7DÆ–v‡E&×5ó×·Ó·WFFTÇC$6ö×WFTFW67&—F÷'2‚“°¢W'&÷"æ6ÆV"‚“·&WGW&âG'VS°¢Ğ¢&ööÂWFFTÇC$f÷$g&ÖR†6öç7B66VæRb66VæRÆ6öç7B6ÖW&b6ÖW&Ç7FC£§w7G&–ærbW'&÷"—°¢–b‚ÇC$'VffW'5&VG•ò—¶W'&÷#ÔÂ$ÅC"gVÆ¶â&W6÷W&6W2&Ræ÷B&W&VBâ#·&WGW&âfÇ6S·Ğ¢WFò&×3ÖÇC$vVöÖWG'•òç&×3°¢–b‚gVÆ¶åöÇC#£§WFFTÆ–v‡F–æu&×2‡66VæRÇ&×2’—°¢W'&÷#ÔÂ$ÅC"gVÆ¶ã¢Æö6ÂÖÆ–v‡B&ÖWFW'2f–ÆVBf–æ—FR×fÇVRfÆ–FF–öââ#·&WGW&âfÇ6S°¢Ğ¢6öç7BV–çC3%÷B'VFvWCÖÇVÖG&6S#£§'6Uv÷&´'VFvWB‡7FC£¦vWFVçb‚$Ó4EõcuôÅTÔE$4S%ô%TDtUB"’“°¢WFòÆ–v‡F–æt¶W“×&×3¶Æ–v‡F–æt¶W’ævVöÖWG'”Æ–÷WE³%ÓÓS°¢6öç7B&ööÂ6†ævVC×7FC£¦ÖVÖ6×‚fÆ–v‡F–æt¶W’ÂfÇC$Æ7DÆ–v‡E&×5òÇ6—¦Vöb†Æ–v‡F–æt¶W’’’Ó°¢–b†6†ævVB’²¶ÇC$Æ–v‡DvVæW&F–öåó°¢G'—¶ÇC%Æåòç66†VGVÆR†6ÖW&æW–RÆÇC$Æ–v‡DvVæW&F–öåòÆ'VFvWBÆçVÆÇG"ÆçVÆÇG"“·Ğ¢6F6‚†6öç7B7FC£¦&EöÆÆö2b—¶W'&÷#ÔÂ$ÅC"gVÆ¶ã¢6×ÆR66†VGVÆ–ærÆÆö6F–öâf–ÆVBâ#·&WGW&âfÇ6S·Ğ¢6F6‚†6öç7B7FC£¦ÆVæwF…öW'&÷"b—¶W'&÷#ÔÂ$ÅC"gVÆ¶ã¢6×ÆR66†VGVÆ–ærW†6VVFVBfV7F÷"66—G’â#·&WGW&âfÇ6S·Ğ¢ÇVÖG&6S#£¤F—7F6…f–Wrf–Ws°¢–b‚ÇVÖG&6S#£¦Ö¶TF—7F6…f–Wr†ÇC%ÆåòÇf–Wr’—°¢W'&÷#ÔÂ$ÅC"gVÆ¶ã¢æWWG&ÂF—7F6‚&÷VæG2f–ÆVBfÆ–FF–öââ#·&WGW&âfÇ6S°¢Ğ¢&×2ævVöÖWG'”Æ–÷WE³%Ó×f–Wrçv÷&´6÷VçC°¢7FC£¦ÖVÖ7’†ÇC%&×4'VffW%òæÖVBÂg&×2Ç6—¦Vöb‡&×2’“¶fÇW6‚†ÇC%&×4'VffW%ò“°¢–b‡f–Wrçv÷&´6÷VçB—°¢–b‚f–Wrçv÷&´FFÇÇV–çCcE÷B‡f–Wrçv÷&´6÷VçB’§6—¦Vöb†ÇVÖG&6S#£¥v÷&²“æÇC%v÷&´'VffW%òç6—¦R—°¢W'&÷#ÔÂ$ÅC"gVÆ¶ã¢v÷&²WÆöBW†6VVG2—G2f—†VB'VffW"â#·&WGW&âfÇ6S°¢Ğ¢7FC£¦ÖVÖ7’†ÇC%v÷&´'VffW%òæÖVBÇf–Wrçv÷&´FFÇ6—¦U÷B‡f–Wrçv÷&´6÷VçB’§6—¦Vöb†ÇVÖG&6S#£¥v÷&²’“°¢fÇW6‚†ÇC%v÷&´'VffW%ò“°¢Ğ¢–b‡f–Wrç7FFTF—'G’—°¢6öç7BV–çCcE÷B'—FW3×V–çCcE÷B‡f–WræF—'G”VæB×f–WræF—'G”&Vv–â’§6—¦Vöb‡V–çC3%÷B“°¢6öç7BV–çCcE÷Böfg6WC×V–çCcE÷B‡f–WræF—'G”&Vv–â’§6—¦Vöb‡V–çC3%÷B“°¢–b‚f–Wrç6×ÆU7FFTFFÇÆöfg6WB¶'—FW3æÇC%6×ÆU7FFT'VffW%òç6—¦R—°¢W'&÷#ÔÂ$ÅC"gVÆ¶ã¢6×ÆR×7FFRF—'G’–çFW'fÂW†6VVG2—G2'VffW"â#·&WGW&âfÇ6S°¢Ğ¢7FC£¦ÖVÖ7’‡7FF–5ö67CÇV–çC…÷B£â†ÇC%6×ÆU7FFT'VffW%òæÖVB’¶öfg6WBÀ¢f–Wrç6×ÆU7FFTFF·f–WræF—'G”&Vv–âÇ6—¦U÷B†'—FW2’“°¢fÇW6‚†ÇC%6×ÆU7FFT'VffW%ò“°¢ÇC%Æåòæ6ÆV$F—'G’‚“°¢Ğ¢ÇC$F—7F6…ó×f–Ws¶ÇC$Æ7DÆ–v‡E&×5óÖÆ–v‡F–æt¶W“°¢–b†6†ævVB–ÇC$6VçFW%fÆ–EóÖfÇ6S°¢W'&÷"æ6ÆV"‚“·&WGW&âG'VS°¢Ğ¢fö–BWFFTFW67&—F÷'2‚—°¢–b‚Væ–f÷&Õòæ†æFÆWÇÂ&—G•òæ†æFÆWÇÂÆ&VFõòçf–WwÇÂ7W&f6Uòçf–WwÇÂ6†F÷uòçf–WwÇÂ6†F÷tVFvUòçf–WwÇÂv“òçf–WwÇÂv“òçf–WwÇÂFWF…òçf–Wr—&WGW&ã°¢f´FW67&—F÷$'VffW$–æfòW·Væ–f÷&Õòæ†æFÆRÃÇ6—¦Vöb…Væ–f÷&×2—Ó°¢f´FW67&—F÷$–ÖvT–æfò¶Æ&VFõ6×ÆW%òÆÆ&VFõòçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfòç¶Æ&VFõ6×ÆW%òÇ7W&f6Uòçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfò7·6†F÷u6×ÆW%òÇ6†F÷uòçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfò†–v„Æ&VF÷·&÷FV7FVE6×ÆW%òÆFWF–ÄÆ&VFõòçf–WsöFWF–ÄÆ&VFõòçf–Ws¦Æ&VFõòçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfò†–v…7W&f6W·&÷FV7FVE6×ÆW%òÆFWF–Å7W&f6Uòçf–WsöFWF–Å7W&f6Uòçf–Ws§7W&f6Uòçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfòv”Æ÷w¶v•6×ÆW%òÆv“òçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfòv”†–v‡¶v•6×ÆW%òÆv“òçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfòfötFWF‡µdµôåTÄÅô„äDÄRÆFWF…òçf–WrÅdµô”ÔtUôÄ”õUEôDUD…õ5DTä4”Åõ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$–ÖvT–æfòVFvW·6†F÷u6×ÆW%òÇ6†F÷tVFvUòçf–WrÅdµô”ÔtUôÄ”õUEõ4„DU%õ$TEôôäÅ•ôõD”ÔÇÓ°¢f´FW67&—F÷$'VffW$–æfò&—G—·&—G•òæ†æFÆRÃÇ6—¦Vöb…&7FW%&—G”FF—Ó°¢7FC£¦'&“Åfµw&—FTFW67&—F÷%6WBÃƒâw&—FW7·Ó°¢f÷"‡V–çC3%÷B“Ó¶“Ã¶’²²—°¢WFòbs×w&—FW5¶•Ó·rç5G—SÕdµõ5E%T5EU$UõE•Uõu$•DUôDU45$•Dõ%õ4UC°¢ræG7E6WCÖFW67&—F÷%ó·ræG7D&–æF–æsÖ“·ræFW67&—F÷$6÷VçCÓ°¢ræFW67&—F÷%G—SÖ“õdµôDU45$•Dõ%õE•Uô4ôÔ$”äTEô”ÔtUõ4ÕÄU#¥dµôDU45$•Dõ%õE•UõTä”dõ$Õô%TddU#°¢Ğ¢6öç7B'VffW"¢ÇC$'VffW'5µÓ×²fÇC$Ö'VffW%òÂfÇC%6×ÆU&F–æ6T'VffW%òÂfÇC$vVöÖWG'”'VffW%òÀ¢fÇC$–æFW„'VffW%òÂfÇC%7FFT'VffW%òÂfÇC%6×ÆU7FFT'VffW%òÂfÇC$6VçFW%&F–æ6T'VffW%÷Ó°¢7FC£¦'&“Åf´FW67&—F÷$'VffW$–æfòÃsâÇC$–æf÷7·Ó°¢f÷"‡V–çC3%÷B“Ó¶“ÇV–çC3%÷B†ÇC$–æf÷2ç6—¦R‚’“²²¶’—°¢6öç7B'VffW"¢6÷W&6SÖÇC$'VffW'5&VG•òbfÇC$'VffW'5¶•ÒÓæ†æFÆSöÇC$'VffW'5¶•Ó¢fÇC$GVÖ×”'VffW%ó°¢ÇC$–æf÷5¶•Ó×·6÷W&6RÓæ†æFÆRÃÇ6÷W&6RÓç6—¦WÓ°¢WFòbs×w&—FW5³¶•Ó·rç5G—SÕdµõ5E%T5EU$UõE•Uõu$•DUôDU45$•Dõ%õ4UC°¢ræG7E6WCÖFW67&—F÷%ó·ræG7D&–æF–æsÓ3¶“·ræFW67&—F÷$6÷VçCÓ°¢ræFW67&—F÷%G—SÕdµôDU45$•Dõ%õE•Uõ5Dõ$tUô%TddU#·rç'VffW$–æfóÒfÇC$–æf÷5¶•Ó°¢Ğ¢w&—FW5³Òç'VffW$–æfóÒgS·w&—FW5³Òç–ÖvT–æfóÒf·w&—FW5³%Òç–ÖvT–æfóÒfã·w&—FW5³5Òç–ÖvT–æfóÒg3°¢w&—FW5³EÒç–ÖvT–æfóÒf†–v„Æ&VFó·w&—FW5³UÒç–ÖvT–æfóÒf†–v…7W&f6S°¢w&—FW5³eÒç–ÖvT–æfóÒfv”Æ÷s·w&—FW5³uÒç–ÖvT–æfóÒfv”†–vƒ°¢w&—FW5³…ÒæFW67&—F÷%G—SÕdµôDU45$•Dõ%õE•Uô”åUEôED4„ÔTåC·w&—FW5³…Òç–ÖvT–æfóÒffötFWFƒ·w&—FW5³•Òç–ÖvT–æfóÒfVFvS°¢w&—FW5³ÒæFW67&—F÷%G—SÕdµôDU45$•Dõ%õE•Uõ5Dõ$tUô%TddU#·w&—FW5³Òç'VffW$–æfóÒg&—G“°¢fµWFFTFW67&—F÷%6WG2†FWf–6UòÇV–çC3%÷B‡w&—FW2ç6—¦R‚’’Çw&—FW2æFF‚’ÃÆçVÆÇG"“°¢7F—fTFW67&—F÷%&VG•ó×G'VS°¢Ğ¢fö–BWFFTÇC$6ö×WFTFW67&—F÷'2‚—°¢–b‚ÇC%&×4'VffW%òæ†æFÆWÇÂÇC$GVÖ×”'VffW%òæ†æFÆR—&WGW&ã°¢6öç7BV–çC3%÷B&–æF–ætçVÖ&W'5µÓ×³ÃbÃrÃ‚Ã#2Ã#BÃ#RÃ3Ã3"Ã3WÓ°¢6öç7B'VffW"¢&W6÷W&6W5µÓ×²fÇC%&×4'VffW%òÂfÇC$vVöÖWG'”'VffW%òÂfÇC$÷&FW$'VffW%òÂfÇC$'f„'VffW%òÀ¢fÇC$–æFW„'VffW%òÂfÇC%v÷&´'VffW%òÂfÇC$GVÖ×”'VffW%òÂfÇC%&”'VffW%òÂfÇC$6VçFW%&F–æ6T'VffW%òÀ¢fÇC%6×ÆU&F–æ6T'VffW%÷Ó°¢7FC£¦'&“Åf´FW67&—F÷$'VffW$–æfòÃâ–æf÷7·Ó°¢7FC£¦'&“Åfµw&—FTFW67&—F÷%6WBÃâw&—FW7·Ó°¢f÷"‡V–çC3%÷B“Ó¶“ÇV–çC3%÷B†–æf÷2ç6—¦R‚’“²²¶’—°¢6öç7B'VffW"¢#×&W6÷W&6W5¶•ÒÓæ†æFÆS÷&W6÷W&6W5¶•Ó¢fÇC$GVÖ×”'VffW%ó°¢–æf÷5¶•Ó×¶"Óæ†æFÆRÃÆ“ÓÓõf´FWf–6U6—¦R‡6—¦Vöb†ÇVÖG&6U÷6†FW%ö&“£¥&×2’“¦"Óç6—¦WÓ°¢WFòbs×w&—FW5¶•Ó·rç5G—SÕdµõ5E%T5EU$UõE•Uõu$•DUôDU45$•Dõ%õ4UC·ræG7E6WCÖÇC$FW67&—F÷%ó°¢ræG7D&–æF–æsÖ&–æF–ætçVÖ&W'5¶•Ó·ræFW67&—F÷$6÷VçCÓ°¢ræFW67&—F÷%G—SÖ“ÓÓõdµôDU45$•Dõ%õE•UõTä”dõ$Õô%TddU#¥dµôDU45$•Dõ%õE•Uõ5Dõ$tUô%TddU#°¢rç'VffW$–æfóÒf–æf÷5¶•Ó°¢Ğ¢fµWFFTFW67&—F÷%6WG2†FWf–6UòÇV–çC3%÷B‡w&—FW2ç6—¦R‚’’Çw&—FW2æFF‚’ÃÆçVÆÇG"“°¢Ğ¢òò—VÆ–æR66†R—2G&—fW"×7V6–f–2'WBäUdU"66VæR×7V6–f–2â66†R—0¢òò÷F–öæÂæBæWfW"ÆÆ÷vVBFò6†ævRF†R6†FW"÷—VÆ–æR&ÖWFW'2à¢7FC£¦f–ÆW7—7FVÓ£§F‚—VÆ–æT66†Tf–ÆR‚’6öç7B°¢6–fFVbõt”ã3 ¢v6†%÷BF—%³3#sc…×·Ó°¢6öç7BEtõ$BÆVãÔvWDVçf—&öæÖVçEf&–&ÆUr„Â$Äô4ÄDD"ÆF—"Ã3#sc‚“°¢–b†ÆVãÓÓÇÂÆVããÓ3#sc‚—&WGW&â·Ó°¢7FF–26öç7FW‡"6†"†W…µÓÒ##3CScsƒ–&6FVb#°¢7FC£§7G&–æræÖS×7FC£§Fõ÷7G&–ær‡&÷5òçfVæF÷$”B’²"Ò"°¢7FC£§Fõ÷7G&–ær‡&÷5òæFWf–6T”B’²"Ò"°¢7FC£§Fõ÷7G&–ær‡&÷5òæG&—fW%fW'6–öâ’²"Ò#°¢f÷"‡V–çC…÷B#§&÷5òç—VÆ–æT66†UUT”B—°¢æÖRçW6…ö&6²††W…¶#ããEÒ“¶æÖRçW6…ö&6²††W…¶"cUÒ“°¢Ğ¢&WGW&â7FC£¦f–ÆW7—7FVÓ£§F‚†F—"’ôÂ$54RÕt%"ôÂ%gVÆ¶ä66†R"ò†æÖR²"æ&–â"“°¢6VÇ6P¢&WGW&â·Ó°¢6VæF–`¢Ğ¢7FC£§fV7F÷#ÇV–çC…÷Câ&VE—VÆ–æT66†R‚’6öç7BæöW†6WB°¢G'—°¢6öç7BWFòf–ÆS×—VÆ–æT66†Tf–ÆR‚“°¢–b†f–ÆRæV×G’‚’—&WGW&â·Ó°¢7FC£¦–g7G&VÒ–â†f–ÆRÇ7FC£¦–÷3£¦&–æ'—Ç7FC£¦–÷3£¦FR“°¢–b‚–â—&WGW&â·Ó°¢6öç7BWFòãÖ–âçFVÆÆr‚“°¢–b†ãÃ3"ÇÂãã3"£#B£#B—&WGW&â·Ó°¢7FC£§fV7F÷#ÇV–çC…÷Câ'—FW2‡6—¦U÷B†â’Ã“°¢–âç6VV¶rƒ“°¢–âç&VB‡&V–çFW'&WEö67CÆ6†"£â†'—FW2æFF‚’’Ç7FC£§7G&V×6—¦R†'—FW2ç6—¦R‚’’“°¢–b‚–â—&WGW&â·Ó°¢V–çC3%÷B…³E×·Ó°¢7FC£¦ÖVÖ7’†‚Æ'—FW2æFF‚’Ç6—¦Vöb†‚’“°¢–b†…³ÓÃ3"ÇÂ…³Óæ'—FW2ç6—¦R‚’ÇÀ¢…³Ò×V–çC3%÷B…dµõ•TÄ”äUô44„Uô„TDU%õdU%4”ôåôôäR’ÇÀ¢…³%Ò×&÷5òçfVæF÷$”BÇÂ…³5Ò×&÷5òæFWf–6T”BÇÀ¢7FC£¦ÖVÖ6×†'—FW2æFF‚’³bÇ&÷5òç—VÆ–æT66†UUT”BÅdµõUT”Eõ4•¤R’Ó¢&WGW&â·Ó°¢&WGW&â'—FW3°¢Ö6F6‚‚âââ—·&WGW&â·Ó·Ğ¢Ğ¢fö–Bw&—FU—VÆ–æT66†R‚’6öç7BæöW†6WB°¢–b‚—VÆ–æT66†Uò—&WGW&ã°¢G'—°¢6—¦U÷BãÓ°¢–b‡f´vWE—VÆ–æT66†TFF†FWf–6UòÇ—VÆ–æT66†UòÂfâÆçVÆÇG"’Õdµõ5T44U52ÇÀ¢ãÃ3"ÇÂãã3"£#B£#B—&WGW&ã°¢7FC£§fV7F÷#ÇV–çC…÷Câ'—FW2†â“°¢–b‡f´vWE—VÆ–æT66†TFF†FWf–6UòÇ—VÆ–æT66†UòÂfâÆ'—FW2æFF‚’’Õdµõ5T44U52¢&WGW&ã°¢'—FW2ç&W6—¦R†â“°¢6öç7BWFòF&vWC×—VÆ–æT66†Tf–ÆR‚“°¢–b‡F&vWBæV×G’‚’—&WGW&ã°¢7FC£¦W'&÷%ö6öFRV3°¢7FC£¦f–ÆW7—7FVÓ£¦7&VFUöF—&V7F÷&–W2‡F&vWBç&VçE÷F‚‚’ÆV2“°¢–b†V2—&WGW&ã°¢6–fFVbõt”ã3 ¢WFòFV×÷&'“×F&vWC°¢FV×÷&'’³ÔÂ"â"·7FC£§Fõ÷w7G&–ær„vWD7W'&VçE&ö6W74–B‚’’´Â"çF×#°¢6VÇ6P¢WFòFV×÷&'“×F&vWC°¢FV×÷&'’³Ò"çF×#°¢6VæF–`¢°¢7FC£¦ög7G&VÒ÷WB‡FV×÷&'’Ç7FC£¦–÷3£¦&–æ'—Ç7FC£¦–÷3£§G'Væ2“°¢–b‚÷WB—&WGW&ã°¢÷WBçw&—FR‡&V–çFW'&WEö67CÆ6öç7B6†"£â†'—FW2æFF‚’’Ç7FC£§7G&V×6—¦R†'—FW2ç6—¦R‚’’“°¢–b‚÷WB—&WGW&ã°¢Ğ¢7FC£¦f–ÆW7—7FVÓ£§&VæÖR‡FV×÷&'’ÇF&vWBÆV2“°¢–b†V2—°¢7FC£¦f–ÆW7—7FVÓ£§&VÖ÷fR‡F&vWBÆV2“°¢V2æ6ÆV"‚“°¢7FC£¦f–ÆW7—7FVÓ£§&VæÖR‡FV×÷&'’ÇF&vWBÆV2“°¢Ğ¢–b†V2—7FC£¦f–ÆW7—7FVÓ£§&VÖ÷fR‡FV×÷&'’ÆV2“°¢Ö6F6‚‚âââ—²ò¢f–ÆVB66†Rw&—FR×W7BæWfW"ffV7B&VæFW&–ærâ¢÷Ğ¢Ğ¢fö–B6öæf–wW&R‚—°¢6öæf–wW&VEVÆ—G•ó×&7FW%VÆ—G•6WGF–æw2‚“°¢×66WGF–æuóÖ6öæf–wW&VEVÆ—G•òæ×66×ÆW3°¢òòW‡Æ–6—BÖ–æ–×VÒ6VÆV7FVBf÷"F†—2W‡W&–ÖVçC¢gVÆ¶â’ã2ã#Bà¢òòF†R–ç7FÆÆVB4D²öÆöFW"æB‡—6–6ÂFWf–6RfW'6–öç2&R–æFWVæFVçBà¢6öç7FW‡"V–çC3%÷B´Ö–æ–×VÕgVÆ¶åfW'6–öã×gVÆ¶åfW'6–öã£¦Ö–æ–×VÓ°¢V–çC3%÷B–ç7Fæ6UfW'6–öãÕdµô•õdU%4”ôåóó°¢WFòVçVÖW&FUfW'6–öã×&V–çFW'&WEö67CÅdå÷f´VçVÖW&FT–ç7Fæ6UfW'6–öãâ€¢f´vWD–ç7Fæ6U&ö4FG"…dµôåTÄÅô„äDÄRÂ'f´VçVÖW&FT–ç7Fæ6UfW'6–öâ"’“°¢–b†VçVÖW&FUfW'6–öâ¢f¶6†V6²†VçVÖW&FUfW'6–öâ‚f–ç7Fæ6UfW'6–öâ’Â'VW'’gVÆ¶âÆöFW"fW'6–öâ"“°¢–b‚gVÆ¶åfW'6–öã£§7W÷'FVB†–ç7Fæ6UfW'6–öâ’¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚%gVÆ¶âÆöFW"&VÆ÷r&WV—&VB’ã2ã#C²WFFRgVÆ¶â'VçF–ÖRò–çFVÂw&†–72G&—fW""“°¢f´Æ–6F–öä–æfòµdµõ5E%T5EU$UõE•UôÄ”4D”ôåô”äd÷Ó°¢çÆ–6F–öäæÖSÒ$54Rt%crgVÆ¶âæF—fR&7FW"#°¢æ•fW'6–öãÖ´Ö–æ–×VÕgVÆ¶åfW'6–öã°¢7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒÆöFW#Ò ¢ÃÅdµõdU%4”ôåôÔ¤õ"†–ç7Fæ6UfW'6–öâ“ÃÂ"â ¢ÃÅdµõdU%4”ôåôÔ”äõ"†–ç7Fæ6UfW'6–öâ“ÃÂ"â ¢ÃÅdµõdU%4”ôåõD4‚†–ç7Fæ6UfW'6–öâ¢ÃÂ"&WVW7FVCÒ#ÃÅdµõdU%4”ôåôÔ¤õ"†æ•fW'6–öâ“ÃÂ"â ¢ÃÅdµõdU%4”ôåôÔ”äõ"†æ•fW'6–öâ“ÃÂ"â ¢ÃÅdµõdU%4”ôåõD4‚†æ•fW'6–öâ“ÃÂ%Æâ#°¢–b‚–ç7Fæ6Uò—°¢f´–ç7Fæ6T7&VFT–æfò—µdµõ5E%T5EU$UõE•Uô”å5Dä4Uô5$TDUô”äd÷Ó¶’çÆ–6F–öä–æfóÒf°¢6–fFVbõt”ã3 ¢6öç7B6†"¢7W&f6TW‡FVç6–öç5µÓ×µdµô´…%õ5U$d4UôU…DTå4”ôåôäÔRÅdµô´…%õt”ã3%õ5U$d4UôU…DTå4”ôåôäÔWÓ°¢–b‡&W6VçEv–æF÷uò—¶’æVæ&ÆVDW‡FVç6–öä6÷VçCÓ#¶’çVæ&ÆVDW‡FVç6–öäæÖW3×7W&f6TW‡FVç6–öç3·Ğ¢6VÇ6P¢–b‡&W6VçEv–æF÷uò—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$æF—fRgVÆ¶â&W6VçFF–öâ—2v–æF÷w2ÖöæÇ’"“°¢6VæF–`¢6–fFVbõôÄUõğ¢V–çC3%÷BW‡FVç6–öä6÷VçCÓ°¢f¶6†V6²‡f´VçVÖW&FT–ç7Fæ6TW‡FVç6–öå&÷W'F–W2†çVÆÇG"ÂfW‡FVç6–öä6÷VçBÆçVÆÇG"’Â&VçVÖW&FR–ç7Fæ6RW‡FVç6–öç2"“°¢7FC£§fV7F÷#Åf´W‡FVç6–öå&÷W'F–W3âW‡FVç6–öç2†W‡FVç6–öä6÷VçB“°¢f¶6†V6²‡f´VçVÖW&FT–ç7Fæ6TW‡FVç6–öå&÷W'F–W2†çVÆÇG"ÂfW‡FVç6–öä6÷VçBÆW‡FVç6–öç2æFF‚’’Â&Æ—7B–ç7Fæ6RW‡FVç6–öç2"“°¢6öç7B6†"¢÷'F&–Æ—G“Õdµô´…%õõ%D$”Ä•E•ôTåTÔU$D”ôåôU…DTå4”ôåôäÔS°¢f÷"†6öç7BWFòbW‡FVç6–öã¦W‡FVç6–öç2––b‡7FC£§7G&6×†W‡FVç6–öâæW‡FVç6–öäæÖRÇ÷'F&–Æ—G’“ÓÓ—°¢’æfÆw7ÃÕdµô”å5Dä4Uô5$TDUôTåTÔU$DUõõ%D$”Ä•E•ô$•Eô´…#°¢’æVæ&ÆVDW‡FVç6–öä6÷VçCÓ¶’çVæ&ÆVDW‡FVç6–öäæÖW3Òg÷'F&–Æ—G“°¢'&V³°¢Ğ¢6VæF–`¢f¶6†V6²‡f´7&VFT–ç7Fæ6R‚f’ÆçVÆÇG"Âf–ç7Fæ6Uò’Â&7&VFR–ç7Fæ6R"“°¢Ğ¢6–fFVbõt”ã3 ¢–b‡&W6VçEv–æF÷uòbbF—7Æ•7W&f6Uò—°¢fµv–ã3%7W&f6T7&VFT–æfô´…"6—µdµõ5E%T5EU$UõE•Uõt”ã3%õ5U$d4Uô5$TDUô”ädõô´…'Ó°¢6’æ†–ç7Fæ6S×&V–çFW'&WEö67CÄ„”å5Dä4Sâ€¢vWEv–æF÷tÆöæuG%r‡&V–çFW'&WEö67CÄ…täCâ‡&W6VçEv–æF÷uò’ÄutÅô„”å5Dä4R’“°¢6’æ‡væC×&V–çFW'&WEö67CÄ…täCâ‡&W6VçEv–æF÷uò“°¢f¶6†V6²‡f´7&VFUv–ã3%7W&f6T´…"†–ç7Fæ6UòÂg6’ÆçVÆÇG"ÂfF—7Æ•7W&f6Uò’Â%v–ã3"gVÆ¶â7W&f6R"“°¢Ğ¢6VæF–`¢V–çC3%÷BãÓ·f¶6†V6²‡f´VçVÖW&FU‡—6–6ÄFWf–6W2†–ç7Fæ6UòÂfâÆçVÆÇG"’Â&VçVÖW&FRuW2"“°¢–b‚â—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$æògVÆ¶âuRöG&—fW"–ç7FÆÆVB"“°¢7FC£§fV7F÷#Åfµ‡—6–6ÄFWf–6SâFWf–6W2†â“°¢f¶6†V6²‡f´VçVÖW&FU‡—6–6ÄFWf–6W2†–ç7Fæ6UòÂfâÆFWf–6W2æFF‚’’Â&Æ—7BuW2"“°¢–çB&W7CÒÓ°¢6öç7B6†"¢fVæF÷#×7FC£¦vWFVçb‚$Ó4Eô$Tä4…ôuUõdTäDõ""“°¢6öç7BV–çC3%÷BvçFVC×fVæF÷"bb§fVæF÷#ò‡7FC£§7G&6×‡fVæF÷"Â&–çFVÂ"“ÓÓóƒƒƒgS§7FC£§7G&6×‡fVæF÷"Â&çf–F–"“ÓÓóƒFWS£R“£S°¢–b‡fVæF÷"bb§fVæF÷"bbvçFVB—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$–çfÆ–BW‡Æ–6—BuRfVæF÷""“°¢Vç6–væVBÖF6†W3Ó°¢f÷"†WFòC¦FWf–6W2—°¢fµ‡—6–6ÄFWf–6U&÷W'F–W2&÷7·Ó·f´vWE‡—6–6ÄFWf–6U&÷W'F–W2‡BÂg&÷2“°¢–b‡vçFVBbg&÷2çfVæF÷$”B×vçFVB–6öçF–çVS°¢–b‡vçFVBbb²¶ÖF6†W3ã—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$×VÇF—ÆRÖF6†–æruW3²W‡Æ–6—BfVæF÷"—2Ö&–wV÷W2"“°¢òò6ögGv&R”4B—2öæÇ’W&Ö—GFVB'’W‡Æ–6—B÷BÖ–âf÷"Æ–çW‚4’à¢6öç7B6†"¢6ögGv&S×7FC£¦vWFVçb‚$54Uõt%õdµôÄÄõuõ4ôeEt$UõDU5B"“°¢–b‡&÷2æFWf–6UG—SÓÕdµõ…•4”4ÅôDUd”4UõE•Uô5Rbb‡6ögGv&Rbg7FC£§7G&6×‡6ögGv&RÂ#"“ÓÓ’–6öçF–çVS°¢7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒ6æF–FFRuR#ÃÇ&÷2æFWf–6TæÖSÃÂ"“Ò ¢ÃÅdµõdU%4”ôåôÔ¤õ"‡&÷2æ•fW'6–öâ“ÃÂ"â ¢ÃÅdµõdU%4”ôåôÔ”äõ"‡&÷2æ•fW'6–öâ“ÃÂ"â ¢ÃÅdµõdU%4”ôåõD4‚‡&÷2æ•fW'6–öâ“ÃÂ%Æâ#°¢&ööÂfW'6–öäö³×gVÆ¶åfW'6–öã£§7W÷'FVB‡&÷2æ•fW'6–öâ“°¢6–bFVf–æVB…õôäE$ô”Eõò’bbFVf–æVB…õ÷ƒƒeócEõò’bbFVf–æVB„54UôäE$ô”EôTÕTÄDõ%õDU5B¢6öç7B&ööÂ7v–gE6†FW$7S×&÷2æFWf–6UG—SÓÕdµõ…•4”4ÅôDUd”4UõE•Uô5Rb`¢7FC£§7G&6×‡&÷2æFWf–6TæÖRÂ%7v–gE6†FW"FWf–6R…7V'¦W&ò’"“ÓÓ°¢fW'6–öäö³×gVÆ¶åfW'6–öã£¦F–væ÷7F–4FWf–6U7W÷'FVB‡&÷2æ•fW'6–öâÇG'VRÀ¢6ögGv&Rbg7FC£§7G&6×‡6ögGv&RÂ#"“ÓÓÇ7v–gE6†FW$7R“°¢6VæF–`¢–b‚fW'6–öäö²–6öçF–çVS°¢V–çC3%÷BãÓ·f´vWE‡—6–6ÄFWf–6UVWVTfÖ–Ç•&÷W'F–W2‡BÂgâÆçVÆÇG"“°¢7FC£§fV7F÷#ÅfµVWVTfÖ–Ç•&÷W'F–W3â2‡â“°¢f´vWE‡—6–6ÄFWf–6UVWVTfÖ–Ç•&÷W'F–W2‡BÂgâÇ2æFF‚’“°¢f÷"‡V–çC3%÷B£Ó¶£Çã¶¢²²––b‡5¶¥ÒçVWVTfÆw2edµõTUTUôu$„”55ô$•B—°¢–b†F—7Æ•7W&f6Uò—°¢f´&ööÃ3"7W÷'G5&W6VçCÕdµôdÅ4S°¢f¶6†V6²‡f´vWE‡—6–6ÄFWf–6U7W&f6U7W÷'D´…"‡BÆ¢ÆF—7Æ•7W&f6UòÂg7W÷'G5&W6VçB’À¢$uRw&†–72÷&W6VçBVWVR6ö×F–&–Æ—G’"“°¢–b‚7W÷'G5&W6VçB–6öçF–çVS°¢Ğ¢6öç7B–çB66÷&SÒ‡&÷2æFWf–6UG—SÓÕdµõ…•4”4ÅôDUd”4UõE•Uô”åDTu$DTEôuSó ¢&÷2æFWf–6UG—SÓÕdµõ…•4”4ÅôDUd”4UõE•UôD•45$UDUôuSó“£“°¢–b‡66÷&Sæ&W7B—¶&W7C×66÷&S·‡—6–6Åó×C¶fÖ–Ç•óÖ£·Ğ¢'&V³°¢Ğ¢Ğ¢–b‚‡—6–6Åò—F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$æò†&Gv&RuRW‡÷6–ærgVÆ¶â’ã2ã#B÷"æWvW#²F†RgVÆ¶â4D²öÆöFW"fW'6–öâFöW2æ÷B&÷fRuR6ö×F–&–Æ—G’âG'’F—&V7Eƒ÷"6†V6²F†R–çFVÂG&—fW""“°¢f´vWE‡—6–6ÄFWf–6U&÷W'F–W2‡‡—6–6ÅòÂg&÷5ò“°¢f´vWE‡—6–6ÄFWf–6TÖVÖ÷'•&÷W'F–W2‡‡—6–6ÅòÂfÖVÖ÷'•G—W5ò“°¢f´vWE‡—6–6ÄFWf–6TfVGW&W2‡‡—6–6ÅòÂffVGW&W5ò“°¢FFW%ó×&÷5òæFWf–6TæÖS°¢6–bFVf–æVB…õôäE$ô”Eõò’bbFVf–æVB…õ÷ƒƒeócEõò’bbFVf–æVB„54UôäE$ô”EôTÕTÄDõ%õDU5B¢–æfò‚’ææ÷V÷FR‚“ÃÂ$54UôäE$ô”BD”täõ5D”5ôDUd”4R#ÃÇ&÷5òæFWf–6TæÖP¢ÃÅdµô•õdU%4”ôåôÔ¤õ"‡&÷5òæ•fW'6–öâ“ÃÅdµô•õdU%4”ôåôÔ”äõ"‡&÷5òæ•fW'6–öâ¢ÃÅdµô•õdU%4”ôåõD4‚‡&÷5òæ•fW'6–öâ¢ÃÂ'7G&–7EöÖ–æ–×VÕöÖWB#ÃÇgVÆ¶åfW'6–öã£§7W÷'FVB‡&÷5òæ•fW'6–öâ“°¢6VæF–`¢–b‡vçFVB—·7FC£¦g&–çFb‡7FFW'"Â$$Tä4…ôuRfVæF÷#ÒSG‚FWf–6SÒSG‚&6¶VæC×gVÆ¶åÅÆâ"ÇVç6–væVB‡&÷5òçfVæF÷$”B’ÇVç6–væVB‡&÷5òæFWf–6T”B’“·7FC£¦ffÇW6‚‡7FFW'"“·Ğ¢òò÷F–öæÂ6öÆ÷"Öf÷&ÖBW‡W&–ÖVçC¢$u$‚ÖF6†W2B$t#3"'—FR÷&FW ¢òòöâÆ—GFÆRÖVæF–âv–æF÷w2âÆVfR$t$‚2F†RFVfVÇB&VfW&Væ6Rà¢6–fFVbõôÄUõğ¢6öç7B6†"¢ÖW&vTG&w3×7FC£¦vWFVçb‚$54Uõt%ôÔ5ôÔU$tUôE$u2"“°¢ÖW&vUf—6–&ÆTG&w5óÖÖW&vTG&w2bg7FC£§7G&6×†ÖW&vTG&w2Â#"“ÓÓ°¢7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒÖ4õ2W†7BG&rÖW&v–æsÒ#ÃÆÖW&vUf—6–&ÆTG&w5óÃÂ%Æâ#°¢6VæF–`¢6öç7B6†"¢&WVW7FVD&w&×7FC£¦vWFVçb‚$54Uõt%õdµô$u$õ$TD$4²"“°¢–b‡&WVW7FVD&w&bb7FC£§7G&6×‡&WVW7FVD&w&Â#"“ÓÓ’°¢f´f÷&ÖE&÷W'F–W2f÷&ÖG·Ó°¢f´vWE‡—6–6ÄFWf–6Tf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÅdµôdõ$ÔEô#„s…#„…õTäõ$ÒÂff÷&ÖB“°¢6öç7FW‡"f´f÷&ÖDfVGW&TfÆw2æVVFVCÕdµôdõ$ÔEôdTEU$Uô4ôÄõ%ôED4„ÔTåEô$•BÀ¢dµôdõ$ÔEôdTEU$Uô4ôÄõ%ôED4„ÔTåEô$ÄTäEô$•BÂdµôdõ$ÔEôdTEU$UõE$å4dU%õ5$5ô$•C°¢–b‚†f÷&ÖBæ÷F–ÖÅF–Æ–ætfVGW&W2bæVVFVB’ÖæVVFVB¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$$u$‚&VF&6²Vç7W÷'FVB'’‡—6–6ÂgVÆ¶âuR„4ôÄõ%ôED4„ÔTåBÂ$ÄTäBæBE$å4dU%õ5$2“²Vç6WB54Uõt%õdµô$u$õ$TD$4²"“°¢&w&&VF&6µó×G'VS°¢6öÆ÷$f÷&ÖEóÕdµôdõ$ÔEô#„s…#„…õTäõ$Ó°¢Ğ¢òò„Cc#B×66VæRf–FVÆ—G’fÆ–FF–öã¢5$t"†&Gv&RF&vWB—2FVfVÇBà¢òòW‡Æ–6—B54Uõt%õdµõ5$t%ô4ôÄõ%õDU5CÓ&W7F÷&W2öÆBTäõ$Òf÷"F–væ÷7F–72à¢6öç7B6†"¢&WVW7FVE7&v#×7FC£¦vWFVçb‚$54Uõt%õdµõ5$t%ô4ôÄõ%õDU5B"“°¢–b‡&WVW7FVE7&v"bb7FC£§7G&6×‡&WVW7FVE7&v"Â#"’Ób`¢7FC£§7G&6×‡&WVW7FVE7&v"Â#"’Ó¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$54Uõt%õdµõ5$t%ô4ôÄõ%õDU5B66WG2öæÇ’÷""“°¢7&v$6öÆ÷$Væ&ÆVEóÒ&WVW7FVE7&v"ÇÂ7FC£§7G&6×‡&WVW7FVE7&v"Â#"’Ó°¢–b‡7&v$6öÆ÷$Væ&ÆVEò—°¢6öç7Bf´f÷&ÖB6æF–FFSÖ&w&&VF&6µóğ¢dµôdõ$ÔEô#„s…#„…õ5$t#¥dµôdõ$ÔEõ#„s„#„…õ5$t#°¢f´f÷&ÖE&÷W'F–W2&÷W'F–W7·Ó°¢f´vWE‡—6–6ÄFWf–6Tf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÆ6æF–FFRÂg&÷W'F–W2“°¢6öç7FW‡"f´f÷&ÖDfVGW&TfÆw2&WV—&VCÕdµôdõ$ÔEôdTEU$Uô4ôÄõ%ôED4„ÔTåEô$•BÀ¢dµôdõ$ÔEôdTEU$Uô4ôÄõ%ôED4„ÔTåEô$ÄTäEô$•BÂdµôdõ$ÔEôdTEU$UõE$å4dU%õ5$5ô$•C°¢–b‚‡&÷W'F–W2æ÷F–ÖÅF–Æ–ætfVGW&W2b&WV—&VB’×&WV—&VB¢F‡&÷r7FC£§'VçF–ÖUöW'&÷"‚$uRÆ6·25$t"g&ÖV'VffW"7W÷'C²W6RF—&V7Eƒ÷"6WB54Uõt%õdµõ5$t%ô4ôÄõ%õDU5CÓf÷"ÆVv7’F–væ÷7F–72"“°¢6öÆ÷$f÷&ÖEóÖ6æF–FFS°¢Ğ¢7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒ&VF&6²6öÆ÷#Ò#ÃÂ†&w&&VF&6µóò$$u$‚#¢%$t$‚"¢ÃÂ"G&ç6fW#Ò#ÃÂ‡7&v$6öÆ÷$Væ&ÆVEóò'5$t"†&Gv&RFVfVÇB#¢&ÆVv7’Täõ$ÒF–væ÷7F–2"¢ÃÂ"†æò6Æ–'&F–öâÂÓÆVv7’F–væ÷7F–2•Æâ#°¢òò¶VWF†RÖV7W&VBgVÆ¶âF‚2F†RFVfVÇBââ÷BÖ÷WB—2f–Æ&ÆP¢òòf÷"6öçG&öÆÆVBô"6ö×&—6öç2öâF†R6ÖR66VæRæB6ÖW&à¢6öç7B6†"¢F—6&ÆU¥&W73×7FC£¦vWFVçb‚$Ó4EõcuôD•4$ÄUõ¥õ$U52"“°¢FWF…&W74Væ&ÆVEóÒ†F—6&ÆU¥&W72bg7FC£§7G&6×†F—6&ÆU¥&W72Â#"“ÓÓ“°¢7FC£¦6ÆösÃÂ%´54Rt%gVÆ¶åÒ÷VR¢×&W73Ò ¢ÃÂ†FWF…&W74Væ&ÆVEóò&Væ&ÆVB†FVfVÇB’#¢&F—6&ÆVB†F–væ÷7F–2’"“ÃÂ%Æâ#°¢òòVW'’F†RW†7B6öÆ÷"æBFWF‚–ÖvR6×ÆR6÷VçG22¶‡&öæ÷2&V6öÖÖVæG2à¢f´f÷&ÖE&÷W'F–W2G·Ó°¢f´vWE‡—6–6ÄFWf–6Tf÷&ÖE&÷W'F–W2‡‡—6–6ÅòÆFWF„f÷&ÖEòÂfG“°¢–b‚†Gæ÷F–ÖÅF–Æ–ætfVGW&W2edµôdõ$ÔEôdTEU$UôDUD…õ5DTä4”ÅôED4„ÔTåEô$•B’¢FWF„f÷&ÖEóÕdµôdõ$ÔEôCeõTäõ$Ó°¢WFò6&–Æ—F–W3Õ²eÒ…f´f÷&ÖBf×BÎõ×Ëh‘éì¶»§q«^u‰±”ì(€€€€€€€€€€€Á¤¹ÍÑ…•½Õ¹ĞôÄì€¼¼Ù•ÉÑ•à½¹±äì™É…µ•¹ĞÍ¡…‘•È¹•Ù•ÈÉÕ¹Ì¸(€€€€€€€€€€€‰±•¹¹½±½É]É¥Ñ•5…Í¬ôÀì(€€€€€€€€€€€‘Ì¹‘•ÁÑ¡]É¥Ñ•¹…‰±”õY-}QIUì(€€€€€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…Á¡¥ÍA¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™Á¤±¹Õ±±ÁÑÈ±É•ÍÕ±Ğ¤±±…‰•°¤ì(€€€€€€€€€€€‘Ì¹‘•ÁÑ¡]É¥Ñ•¹…‰±”õİÉ¥Ñ•	•™½É”ì(€€€€€€€€€€€‰±•¹¹½±½É]É¥Ñ•5…Í¬õµ…Í­	•™½É”ì(€€€€€€€€€€€Á¤¹ÍÑ…•½Õ¹ĞõÍÑ…•Í	•™½É”ì(€€€€€€€ôì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…Á¡¥ÍA¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™Á¤±¹Õ±±ÁÑÈ°™½Á…ÅÕ•A¥Á•±¥¹•|¤°‰½Á…ÅÕ”YÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€‘•ÁÑ¡A¥Á•±¥¹” ™‘•ÁÑ¡=Á…ÅÕ•|°‰½Á…ÅÕ”‘•ÁÑ µ½¹±äYÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€‰±•¹¹‰±•¹‘¹…‰±”õY-}QIUí‰±•¹¹ÍÉ½±½É	±•¹‘…Ñ½ÈõY-}	19}Q=I}MI}1A!ì(€€€€€€€‰±•¹¹‘ÍÑ½±½É	±•¹‘…Ñ½ÈõY-}	19}Q=I}=9}5%9UM}MI}1A!ì(€€€€€€€‰±•¹¹½±½É	±•¹‘=ÀõY-}	19}=A}ì(€€€€€€€‰±•¹¹ÍÉ±Á¡…	±•¹‘…Ñ½ÈõY-}	19}Q=I}=9í‰±•¹¹‘ÍÑ±Á¡…	±•¹‘…Ñ½ÈõY-}	19}Q=I}=9}5%9UM}MI}1A!ì(€€€€€€€‰±•¹¹…±Á¡…	±•¹‘=ÀõY-}	19}=A}ì(€€€€€€€‘Ì¹‘•ÁÑ¡]É¥Ñ•¹…‰±”õY-}1Mì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…Á¡¥ÍA¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™Á¤±¹Õ±±ÁÑÈ°™…±Á¡…A¥Á•±¥¹•|¤°‰ÑÉ…¹ÍÁ…É•¹ĞYÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€€¼¼Q¡¥ÉÁ¥Á•±¥¹”è½É¥¥¹…°XÄÜ¥¹ÍÑ…¹•‰½à•½µ•ÑÉä°¹¼ATÑ•ÍÍ•±±…Ñ¥½¸Á•È‰½à¸(€€€€€€€½¹ÍĞ…ÕÑ¼‰½á½‘”õÍÁ¥ÉØ¡Í¡…‘•É¥±” ‰É…ÍÑ•É}‰½à¹Ù•ÉĞ¹ÍÁØˆ¤¤ì(€€€€€€€Y­M¡…‘•É5½‘Õ±”‰½á5½‘Õ±”õY-}9U11}!91ì(€€€€€€€Y­M¡…‘•É5½‘Õ±•É•…Ñ•%¹™¼‰½á%íY-}MQIUQUI}QeA}M!I}5=U1}IQ}%9=ôì(€€€€€€€‰½á$¹½‘•M¥é”õ‰½á½‘”¹Í¥é” ¤¨Ğí‰½á$¹Á½‘”õ‰½á½‘”¹‘…Ñ„ ¤ì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•M¡…‘•É5½‘Õ±”¡‘•Ù¥•|°™‰½á$±¹Õ±±ÁÑÈ°™‰½á5½‘Õ±”¤°‰‰½àÍ¡…‘•Èµ½‘Õ±”ˆ¤ì(€€€€€€€ÍÑ…•ÍlÁt¹µ½‘Õ±”õ‰½á5½‘Õ±”ì(€€€€€€€ÍÑèé…ÉÉ…äñY­Y•ÉÑ•á%¹ÁÕÑ	¥¹‘¥¹•ÍÉ¥ÁÑ¥½¸°Èø‰½á	¥¹‘¥¹Ííì(€€€€€€€€€€€ìÀ±Í¥é•½˜¡Y•ÉÑ•à¤±Y-}YIQa}%9AUQ}IQ}YIQaô°(€€€€€€€€€€€ìÄ±Í¥é•½˜¡Ù­µ•Í èé	½á%¹ÍÑ…¹”¤±Y-}YIQa}%9AUQ}IQ}%9MQ9ô(€€€€€€€õôì(€€€€€€€ÍÑèé…ÉÉ…äñY­Y•ÉÑ•á%¹ÁÕÑÑÑÉ¥‰ÕÑ••ÍÉ¥ÁÑ¥½¸°ÄÀø‰½áÑÑÉÍíôì(€€€€€€€™½È¡Í¥é•}Ğ¤ôÀí¤ğĞí¤¬¬¥‰½áÑÑÉÍm¥tõ…ÑÑÉÍm¥tì(€€€€€€€ÕÍ¥¹œ	½àõÙ­µ•Í èé	½á%¹ÍÑ…¹”ì(€€€€€€€‰½áÑÑÉÍlÑtõìĞ°Ä±Y-}=I5Q}HÌÉÌÉÌÉ}M1=P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡	½à±±¼¤¥ôì(€€€€€€€‰½áÑÑÉÍlÕtõìÔ°Ä±Y-}=I5Q}HÌÉ}M1=P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡	½à±ÕÙM…±”¤¥ôì(€€€€€€€‰½áÑÑÉÍlÙtõìØ°Ä±Y-}=I5Q}HÌÉÌÉÌÉ}M1=P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡	½à±¡¤¤¥ôì(€€€€€€€‰½áÑÑÉÍlİtõìÜ°Ä±Y-}=I5Q}HÌÉ}U%9P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡	½à±µ…Ñ•É¥…°¤¥ôì(€€€€€€€‰½áÑÑÉÍlátõìà°Ä±Y-}=I5Q}HÌÉÌÉÌÉ}M1=P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡	½à±‘¥µ•¹Í¥½¹Ì¤¥ôì(€€€€€€€‰½áÑÑÉÍlåtõìä°Ä±Y-}=I5Q}HÌÉ}U%9P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡	½à±ÕÙ5½‘”¤¥ôì(€€€€€€€Ù¤¹Ù•ÉÑ•á	¥¹‘¥¹•ÍÉ¥ÁÑ¥½¹½Õ¹ĞôÈíÙ¤¹ÁY•ÉÑ•á	¥¹‘¥¹•ÍÉ¥ÁÑ¥½¹Ìõ‰½á	¥¹‘¥¹Ì¹‘…Ñ„ ¤ì(€€€€€€€Ù¤¹Ù•ÉÑ•áÑÑÉ¥‰ÕÑ••ÍÉ¥ÁÑ¥½¹½Õ¹ĞõÕ¥¹ĞÌÉ}Ğ¡‰½áÑÑÉÌ¹Í¥é” ¤¤íÙ¤¹ÁY•ÉÑ•áÑÑÉ¥‰ÕÑ••ÍÉ¥ÁÑ¥½¹Ìõ‰½áÑÑÉÌ¹‘…Ñ„ ¤ì(€€€€€€€‘Ì¹‘•ÁÑ¡]É¥Ñ•¹…‰±”õY-}QIUì(€€€€€€€‰±•¹¹‰±•¹‘¹…‰±”õY-}1Mì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…Á¡¥ÍA¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™Á¤±¹Õ±±ÁÑÈ°™‰½áA¥Á•±¥¹•|¤°‰¥¹ÍÑ…¹•‰½àYÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€‘•ÁÑ¡A¥Á•±¥¹” ™‘•ÁÑ¡	½á|°‰¥¹ÍÑ…¹•‰½à‘•ÁÑ µ½¹±äYÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±‰½á5½‘Õ±”±¹Õ±±ÁÑÈ¤ì(€€€€€€€€¼¼M¡…É•…¹½Áä•½µ•ÑÉäèXÄÜATµ•¹•É…Ñ•™½±¥…”ÕÍ•Ì„€ÌÈµ‰åÑ”¥¹ÍÑ…¹”¸(€€€€€€€½¹ÍĞ…ÕÑ¼™½±¥…•½‘”õÍÁ¥ÉØ¡Í¡…‘•É¥±” ‰É…ÍÑ•É}™½±¥…”¹Ù•ÉĞ¹ÍÁØˆ¤¤ì(€€€€€€€Y­M¡…‘•É5½‘Õ±”™½±¥…•5½‘Õ±”õY-}9U11}!91ì(€€€€€€€Y­M¡…‘•É5½‘Õ±•É•…Ñ•%¹™¼™½±%íY-}MQIUQUI}QeA}M!I}5=U1}IQ}%9=ôì(€€€€€€€™½±$¹½‘•M¥é”õ™½±¥…•½‘”¹Í¥é” ¤¨Ğí™½±$¹Á½‘”õ™½±¥…•½‘”¹‘…Ñ„ ¤ì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•M¡…‘•É5½‘Õ±”¡‘•Ù¥•|°™™½±$±¹Õ±±ÁÑÈ°™™½±¥…•5½‘Õ±”¤°‰™½±¥…”Í¡…‘•Èµ½‘Õ±”ˆ¤ì(€€€€€€€ÍÑ…•ÍlÁt¹µ½‘Õ±”õ™½±¥…•5½‘Õ±”ì(€€€€€€€ÍÑèé…ÉÉ…äñY­Y•ÉÑ•á%¹ÁÕÑ	¥¹‘¥¹•ÍÉ¥ÁÑ¥½¸°Èø™½±	¥¹‘¥¹Ííì(€€€€€€€€€€€ìÀ±Í¥é•½˜¡Y•ÉÑ•à¤±Y-}YIQa}%9AUQ}IQ}YIQaô°(€€€€€€€€€€€ìÄ±Í¥é•½˜¡Ù­µ•Í èé½±¥…•%¹ÍÑ…¹”¤±Y-}YIQa}%9AUQ}IQ}%9MQ9ô(€€€€€€€õôì(€€€€€€€ÍÑèé…ÉÉ…äñY­Y•ÉÑ•á%¹ÁÕÑÑÑÉ¥‰ÕÑ••ÍÉ¥ÁÑ¥½¸°àø™½±ÑÑÉÍíôì(€€€€€€€™½È¡Í¥é•}Ğ¤ôÀí¤ğĞí¤¬¬¥™½±ÑÑÉÍm¥tõ…ÑÑÉÍm¥tì(€€€€€€€ÕÍ¥¹œ½±¥…”õÙ­µ•Í èé½±¥…•%¹ÍÑ…¹”ì(€€€€€€€™½±ÑÑÉÍlÑtõìĞ°Ä±Y-}=I5Q}HÌÉÌÉÌÉ}M1=P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡½±¥…”±•¹Ñ•È¤¥ôì(€€€€€€€™½±ÑÑÉÍlÕtõìÔ°Ä±Y-}=I5Q}HÌÉ}U%9P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡½±¥…”±µ…Ñ•É¥…°¤¥ôì(€€€€€€€™½±ÑÑÉÍlÙtõìØ°Ä±Y-}=I5Q}HÌÉÌÉÌÉ}M1=P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡½±¥…”±É…‘¥¤¤¥ôì(€€€€€€€™½±ÑÑÉÍlİtõìÜ°Ä±Y-}=I5Q}HÌÉ}M1=P±Õ¥¹ĞÌÉ}Ğ¡½™™Í•Ñ½˜¡½±¥…”±Á…‘‘¥¹œ¤¥ôì(€€€€€€€Ù¤¹Ù•ÉÑ•á	¥¹‘¥¹•ÍÉ¥ÁÑ¥½¹½Õ¹ĞôÈíÙ¤¹ÁY•ÉÑ•á	¥¹‘¥¹•ÍÉ¥ÁÑ¥½¹Ìõ™½±	¥¹‘¥¹Ì¹‘…Ñ„ ¤ì(€€€€€€€Ù¤¹Ù•ÉÑ•áÑÑÉ¥‰ÕÑ••ÍÉ¥ÁÑ¥½¹½Õ¹ĞõÕ¥¹ĞÌÉ}Ğ¡™½±ÑÑÉÌ¹Í¥é” ¤¤íÙ¤¹ÁY•ÉÑ•áÑÑÉ¥‰ÕÑ••ÍÉ¥ÁÑ¥½¹Ìõ™½±ÑÑÉÌ¹‘…Ñ„ ¤ì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…Á¡¥ÍA¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™Á¤±¹Õ±±ÁÑÈ°™™½±¥…•A¥Á•±¥¹•|¤°‰¥¹ÍÑ…¹•™½±¥…”YÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€‘•ÁÑ¡A¥Á•±¥¹” ™‘•ÁÑ¡½±¥…•|°‰¥¹ÍÑ…¹•™½±¥…”‘•ÁÑ µ½¹±äYÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±™½±¥…•5½‘Õ±”±¹Õ±±ÁÑÈ¤ì((€€€€€€€€¼¼•‘¥…Ñ•™Õ±±ÍÉ••¸Í­äÁ…ÍÌ€¡¹¼Ù•ÉÑ•à‰Õ™™•È°¹¼‘•ÁÑ Ñ•ÍĞ½ÈİÉ¥Ñ”¤¸(€€€€€€€€¼¼YÕ±­…¸Á¥Á•±¥¹”½‘•ÍÉ¥ÁÑ½È±…å½ÕĞ™½±±½İÌÑ¡”½™™¥¥…°-¡É½¹½Ì½¹ÑÉ…Ğ¸(€€€€€€€½¹ÍĞ…ÕÑ¼Í­åYÍ½‘”õÍÁ¥ÉØ¡Í¡…‘•É¥±” ‰Í­ä¹Ù•ÉĞ¹ÍÁØˆ¤¤ì(€€€€€€€½¹ÍĞ…ÕÑ¼Í­åÍ½‘”õÍÁ¥ÉØ¡Í¡…‘•É¥±” ‰Í­ä¹™É…œ¹ÍÁØˆ¤¤ì(€€€€€€€Y­M¡…‘•É5½‘Õ±”Í­å5½‘Õ±•ÍlÉuíôì(€€€€€€€™½È¡¥¹Ğ¤ôÀí¤ğÈì¬­¤¥ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼˜½‘”õ¤ıÍ­åÍ½‘”éÍ­åYÍ½‘”ì(€€€€€€€€€€€Y­M¡…‘•É5½‘Õ±•É•…Ñ•%¹™¼¥¹™½íY-}MQIUQUI}QeA}M!I}5=U1}IQ}%9=ôì(€€€€€€€€€€€¥¹™¼¹½‘•M¥é”õ½‘”¹Í¥é” ¤©Í¥é•½˜¡Õ¥¹ĞÌÉ}Ğ¤í¥¹™¼¹Á½‘”õ½‘”¹‘…Ñ„ ¤ì(€€€€€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•M¡…‘•É5½‘Õ±”¡‘•Ù¥•|°™¥¹™¼±¹Õ±±ÁÑÈ°™Í­å5½‘Õ±•Ím¥t¤°‰Í­äMA%HµXÍ¡…‘•Èˆ¤ì(€€€€€€€ô(€€€€€€€Y­A¥Á•±¥¹•M¡…‘•ÉMÑ…•É•…Ñ•%¹™¼Í­åMÑ…•ÍlÉtõíÍÑ…•ÍlÁt±ÍÑ…•ÍlÅuôì(€€€€€€€Í­åMÑ…•ÍlÁt¹µ½‘Õ±”õÍ­å5½‘Õ±•ÍlÁtì(€€€€€€€Í­åMÑ…•ÍlÅt¹µ½‘Õ±”õÍ­å5½‘Õ±•ÍlÅtì(€€€€€€€Y­A¥Á•±¥¹•Y•ÉÑ•á%¹ÁÕÑMÑ…Ñ•É•…Ñ•%¹™¼•µÁÑåY•ÉÑ•áíY-}MQIUQUI}QeA}A%A1%9}YIQa}%9AUQ}MQQ}IQ}%9=ôì(€€€€€€€Y­A¥Á•±¥¹••ÁÑ¡MÑ•¹¥±MÑ…Ñ•É•…Ñ•%¹™¼Í­å•ÁÑ õ‘Ìì(€€€€€€€€¼¼]¥Ñ Ñ¡”½ÁÑ¥½¹…°ÁÉ•Á…ÍÌ°Í¡…‘”½¹±äÕ¹Ñ½Õ¡•‰…­É½Õ¹Á¥á•±Ì¸(€€€€€€€€¼¼=Ñ¡•Éİ¥Í”‘É…ÜÑ¡”Í­ä™¥ÉÍĞ…¹±•ĞÑ¡”½Á…ÅÕ”½±½ÈÁ…ÍÌ½Ù•ÉİÉ¥Ñ”¥Ğ¸(€€€€€€€Í­å•ÁÑ ¹‘•ÁÑ¡Q•ÍÑ¹…‰±”õ‘•ÁÑ¡AÉ•Á…ÍÍ¹…‰±•‘|ıY-}QIUéY-}1Mì(€€€€€€€Í­å•ÁÑ ¹‘•ÁÑ¡]É¥Ñ•¹…‰±”õY-}1Mì(€€€€€€€Í­å•ÁÑ ¹‘•ÁÑ¡½µÁ…É•=Àõ‘•ÁÑ¡AÉ•Á…ÍÍ¹…‰±•‘|ıY-}=5AI}=A}EU0éY-}=5AI}=A}1]eLì(€€€€€€€Y­É…Á¡¥ÍA¥Á•±¥¹•É•…Ñ•%¹™¼Í­åA¤õÁ¤ì(€€€€€€€Í­åA¤¹ÁMÑ…•ÌõÍ­åMÑ…•Ìì(€€€€€€€Í­åA¤¹ÁY•ÉÑ•á%¹ÁÕÑMÑ…Ñ”ô™•µÁÑåY•ÉÑ•àì(€€€€€€€Í­åA¤¹Á•ÁÑ¡MÑ•¹¥±MÑ…Ñ”ô™Í­å•ÁÑ ì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…Á¡¥ÍA¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™Í­åA¤±¹Õ±±ÁÑÈ°™Í­åA¥Á•±¥¹•|¤°(€€€€€€€€€€€€€€€€‰…Ñµ½ÍÁ¡•É¥ŒÍ­äYÕ±­…¸É…Á¡¥ÌÁ¥Á•±¥¹”ˆ¤ì(€€€€€€€½¹ÍĞ…ÕÑ¼™½½‘”õÍÁ¥ÉØ¡Í¡…‘•É¥±”¡µÍ……M…µÁ±•Í|ôõY-}M5A1}=U9Q|Å}	%Pü‰…Ñµ½ÍÁ¡•É”¹™É…œ¹ÍÁØˆè‰…Ñµ½ÍÁ¡•É•}µÌ¹™É…œ¹ÍÁØˆ¤¤ì(€€€€€€€Y­M¡…‘•É5½‘Õ±”™½5½‘Õ±”õY-}9U11}!91íY­M¡…‘•É5½‘Õ±•É•…Ñ•%¹™¼™¥íY-}MQIUQUI}QeA}M!I}5=U1}IQ}%9=ôì(€€€€€€€™¤¹½‘•M¥é”õ™½½‘”¹Í¥é” ¤©Í¥é•½˜¡Õ¥¹ĞÌÉ}Ğ¤í™¤¹Á½‘”õ™½½‘”¹‘…Ñ„ ¤ì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•M¡…‘•É5½‘Õ±”¡‘•Ù¥•|°™™¤±¹Õ±±ÁÑÈ°™™½5½‘Õ±”¤°‰hÑµ½ÍÁ¡•É”MA%HµXˆ¤ì(€€€€€€€Y­A¥Á•±¥¹•M¡…‘•ÉMÑ…•É•…Ñ•%¹™¼™½MÑ…•ÍlÉtõíÍ­åMÑ…•ÍlÁt±Í­åMÑ…•ÍlÅuôí™½MÑ…•ÍlÅt¹µ½‘Õ±”õ™½5½‘Õ±”ì(€€€€€€€Y­A¥Á•±¥¹••ÁÑ¡MÑ•¹¥±MÑ…Ñ•É•…Ñ•%¹™¼™½ÌõÍ­å•ÁÑ í™½Ì¹‘•ÁÑ¡Q•ÍÑ¹…‰±”õY-}1Mí™½Ì¹‘•ÁÑ¡]É¥Ñ•¹…‰±”õY-}1Mì(€€€€€€€Y­A¥Á•±¥¹•½±½É	±•¹‘ÑÑ…¡µ•¹ÑMÑ…Ñ”™½	±•¹‘íôí™½	±•¹¹‰±•¹‘¹…‰±”õY-}QIUì(€€€€€€€™½	±•¹¹ÍÉ½±½É	±•¹‘…Ñ½ÈõY-}	19}Q=I}=9í™½	±•¹¹‘ÍÑ½±½É	±•¹‘…Ñ½ÈõY-}	19}Q=I}=9ì(€€€€€€€™½	±•¹¹½±½É	±•¹‘=ÀõY-}	19}=A}í™½	±•¹¹ÍÉ±Á¡…	±•¹‘…Ñ½ÈõY-}	19}Q=I}iI<í™½	±•¹¹‘ÍÑ±Á¡…	±•¹‘…Ñ½ÈõY-}	19}Q=I}=9í™½	±•¹¹…±Á¡…	±•¹‘=ÀõY-}	19}=A}ì(€€€€€€€™½	±•¹¹½±½É]É¥Ñ•5…Í¬õY-}=1=I}=5A=99Q}I}	%QñY-}=1=I}=5A=99Q}}	%QñY-}=1=I}=5A=99Q}	}	%QñY-}=1=I}=5A=99Q}}	%Pì(€€€€€€€Y­A¥Á•±¥¹•½±½É	±•¹‘MÑ…Ñ•É•…Ñ•%¹™¼™½ˆõˆí™½ˆ¹ÁÑÑ…¡µ•¹ÑÌô™™½	±•¹ì(€€€€€€€Y­É…Á¡¥ÍA¥Á•±¥¹•É•…Ñ•%¹™¼™½A¤õÍ­åA¤í™½A¤¹ÁMÑ…•Ìõ™½MÑ…•Ìí™½A¤¹ÍÕ‰Á…ÍÌôÄí™½A¤¹Á•ÁÑ¡MÑ•¹¥±MÑ…Ñ”ô™™½Ìí™½A¤¹Á½±½É	±•¹‘MÑ…Ñ”ô™™½ˆì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…Á¡¥ÍA¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™™½A¤±¹Õ±±ÁÑÈ°™…Ñµ½ÍÁ¡•É•A¥Á•±¥¹•|¤°‰hÑµ½ÍÁ¡•É”YÕ±­…¸Á¥Á•±¥¹”ˆ¤ì(€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±™½5½‘Õ±”±¹Õ±±ÁÑÈ¤ì(€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±Í­å5½‘Õ±•ÍlÁt±¹Õ±±ÁÑÈ¤ì(€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±Í­å5½‘Õ±•ÍlÅt±¹Õ±±ÁÑÈ¤ì(€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±µ½‘Õ±•ÍlÁt±¹Õ±±ÁÑÈ¤ì(€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±µ½‘Õ±•ÍlÅt±¹Õ±±ÁÑÈ¤ì(€€€€€€€…ÕÑ¼É•…Ñ•1ĞÉ½µÁÕÑ”õl™t¡½¹ÍĞ¡…È¨™¥±”±½¹ÍĞ¡…È¨•¹ÑÉä±Y­A¥Á•±¥¹”˜Á¥Á•±¥¹”¥ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼½‘”õÍÁ¥ÉØ¡Í¡…‘•É¥±”¡™¥±”¤¤íY­M¡…‘•É5½‘Õ±”µ½‘Õ±”õY-}9U11}!91ì(€€€€€€€€€€€Y­M¡…‘•É5½‘Õ±•É•…Ñ•%¹™¼Í¡…‘•É%¹™½íY-}MQIUQUI}QeA}M!I}5=U1}IQ}%9=ôì(€€€€€€€€€€€Í¡…‘•É%¹™¼¹½‘•M¥é”õ½‘”¹Í¥é” ¤©Í¥é•½˜¡Õ¥¹ĞÌÉ}Ğ¤íÍ¡…‘•É%¹™¼¹Á½‘”õ½‘”¹‘…Ñ„ ¤ì(€€€€€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•M¡…‘•É5½‘Õ±”¡‘•Ù¥•|°™Í¡…‘•É%¹™¼±¹Õ±±ÁÑÈ°™µ½‘Õ±”¤°‰1PÈ½µÁÕÑ”MA%HµXµ½‘Õ±”ˆ¤ì(€€€€€€€€€€€Y­½µÁÕÑ•A¥Á•±¥¹•É•…Ñ•%¹™¼¥¹™½íY-}MQIUQUI}QeA}=5AUQ}A%A1%9}IQ}%9=ôì(€€€€€€€€€€€¥¹™¼¹ÍÑ…”¹ÍQåÁ”õY-}MQIUQUI}QeA}A%A1%9}M!I}MQ}IQ}%9<ì(€€€€€€€€€€€¥¹™¼¹ÍÑ…”¹ÍÑ…”õY-}M!I}MQ}=5AUQ}	%Pí¥¹™¼¹ÍÑ…”¹µ½‘Õ±”õµ½‘Õ±”í¥¹™¼¹ÍÑ…”¹Á9…µ”õ•¹ÑÉäì(€€€€€€€€€€€¥¹™¼¹±…å½ÕĞõ±ĞÉ½µÁÕÑ•1…å½ÕÑ|ì(€€€€€€€€€€€½¹ÍĞY­I•ÍÕ±ĞÉ•ÍÕ±ĞõÙ­É•…Ñ•½µÁÕÑ•A¥Á•±¥¹•Ì¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|°Ä°™¥¹™¼±¹Õ±±ÁÑÈ°™Á¥Á•±¥¹”¤ì(€€€€€€€€€€€Ù­•ÍÑÉ½åM¡…‘•É5½‘Õ±”¡‘•Ù¥•|±µ½‘Õ±”±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€Ù­¡•¬¡É•ÍÕ±Ğ°‰1PÈ½µÁÕÑ”Á¥Á•±¥¹”ˆ¤ì(€€€€€€€ôì(€€€€€€€€€€€€€€€É•…Ñ•1ĞÉ½µÁÕÑ” ‰±Õµ…ÑÉ…•}±ĞÉ}ÑÉ¥…¹±•}É…‘¥…¹”¹½µÀ¹ÍÁØˆ°‰MM¡…‘•QÉ¥…¹±•ÍYÕ±­…¸ˆ±±ĞÉQÉ¥…¹±•A¥Á•±¥¹•|¤ì(€€€€€€€É•…Ñ•1ĞÉ½µÁÕÑ” ‰±Õµ…ÑÉ…•}±ĞÉ}Í•±•Ñ•‘}Á½¥¹ÑÌ¹½µÀ¹ÍÁØˆ°‰MM¡…‘•M•±•Ñ•‘A½¥¹ÑÌˆ±±ĞÉM•±•Ñ•‘A¥Á•±¥¹•|¤ì(€€€ô(€€€Ù½¥Ñ…É•ÑÌ¡Õ¥¹ĞÌÉ}ĞÜ±Õ¥¹ĞÌÉ}Ğ ¥ì(€€€€€€€¥˜¡Üôõİ¥‘Ñ¡|˜™ ôõ¡•¥¡Ñ|¥É•ÑÕÉ¸ì(€€€€€€€¥˜¡™É…µ•‰Õ™™•É|¥Ù­•ÍÑÉ½åÉ…µ•‰Õ™™•È¡‘•Ù¥•|±™É…µ•‰Õ™™•É|±¹Õ±±ÁÑÈ¤ì(€€€€€€€™É…µ•‰Õ™™•É|õY-}9U11}!91ì(€€€€€€€™É•”¡½±½É|¤í™É•”¡µÍ½±½É|¤í™É•”¡‘•ÁÑ¡|¤í™É•”¡É•…‘‰…­|¤ì(€€€€€€€İ¥‘Ñ¡|õÜí¡•¥¡Ñ|õ í…Ñ¥Ù••ÍÉ¥ÁÑ½ÉI•…‘å|õ™…±Í”ì(€€€€€€€½±½É|õ¥µ…”¡Ü± °Ä±½±½É½Éµ…Ñ|°(€€€€€€€€€€€€€€€€€€€€Y-}%5}UM}=1=I}QQ!59Q}	%QñY-}%5}UM}QI9MI}MI}	%Qğ(€€€€€€€€€€€€€€€€€€€€Y-}%5}UM}QI9MI}MQ}	%P±Y-}%5}MAQ}=1=I}	%P¤ì(€€€€€€€¥˜¡µÍ……M…µÁ±•Í|„õY-}M5A1}=U9Q|Å}	%P¤(€€€€€€€€€€€µÍ½±½É|õ¥µ…”¡Ü± °Ä±½±½É½Éµ…Ñ|±Y-}%5}UM}=1=I}QQ!59Q}	%P°(€€€€€€€€€€€€€€€€€€€€€€€€€€Y-}%5}MAQ}=1=I}	%P±™…±Í”°Ä±µÍ……M…µÁ±•Í|¤ì(€€€€€€€‘•ÁÑ¡|õ¥µ…”¡Ü± °Ä±‘•ÁÑ¡½Éµ…Ñ|±Y-}%5}UM}AQ!}MQ9%1}QQ!59Q}	%QñY-}%5}UM}%9AUQ}QQ!59Q}	%P°(€€€€€€€€€€€€€€€€€€€€Y-}%5}MAQ}AQ!}	%P±™…±Í”°Ä±µÍ……M…µÁ±•Í|¤ì(€€€€€€€Y­%µ…•Y¥•ÜÙ¥•İÍlÍtõíµÍ……M…µÁ±•Í|ôõY-}M5A1}=U9Q|Å}	%Pı½±½É|¹Ù¥•ÜéµÍ½±½É|¹Ù¥•Ü°(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€‘•ÁÑ¡|¹Ù¥•Ü±½±½É|¹Ù¥•İôì(€€€€€€€Y­É…µ•‰Õ™™•ÉÉ•…Ñ•%¹™¼™‰íY-}MQIUQUI}QeA}I5	UI}IQ}%9=ôì(€€€€€€€™ˆ¹É•¹‘•ÉA…ÍÌõÉ•¹‘•ÉA…ÍÍ|ì(€€€€€€€™ˆ¹…ÑÑ…¡µ•¹Ñ½Õ¹ĞõµÍ……M…µÁ±•Í|ôõY-}M5A1}=U9Q|Å}	%PüÈèÌì(€€€€€€€™ˆ¹ÁÑÑ…¡µ•¹ÑÌõÙ¥•İÌí™ˆ¹İ¥‘Ñ õÜí™ˆ¹¡•¥¡Ğõ í™ˆ¹±…å•ÉÌôÄì(€€€€€€€Ù­¡•¬¡Ù­É•…Ñ•É…µ•‰Õ™™•È¡‘•Ù¥•|°™™ˆ±¹Õ±±ÁÑÈ°™™É…µ•‰Õ™™•É|¤°‰YÕ±­…¸™É…µ•‰Õ™™•Èˆ¤ì(€€€€€€€¥˜ …‘¥ÍÁ±…åMÕÉ™…•|¥É•…‘‰…­|õ‰Õ™™•È¡Y­•Ù¥•M¥é”¡Ü¤© ¨Ğ±Y-}	UI}UM}QI9MI}MQ}	%P±Y-}55=Ie}AI=AIQe}!=MQ}Y%M%	1}	%P±ÑÉÕ”¤ì(€€€€€€€ÍÑèé±½œğğ‰mM]I@YÕ±­…¹tI•…‘‰…¬µ•µ½Éä!=MQ}!ôˆ(€€€€€€€€€€€€€€€€€ğñ‰½½°¡É•…‘‰…­|¹™±…Ì™Y-}55=Ie}AI=AIQe}!=MQ}!}	%P¤(€€€€€€€€€€€€€€€€€ğğˆ!=MQ}=!I9Pôˆğñ‰½½°¡É•…‘‰…­|¹™±…Ì™Y-}55=Ie}AI=AIQe}!=MQ}=!I9Q}	%P¤ğğ‰q¸ˆì(€€€ô(€€€Ù½¥Ñ•áÑÕÉ•Ì¡½¹ÍĞM•¹”˜Í•¹”¥ì(€€€€€€€™É•”¡…±‰•‘½|¤í™É•”¡ÍÕÉ™…•|¤ì(€€€€€€€™É•”¡‘•Ñ…¥±±‰•‘½|¤í™É•”¡‘•Ñ…¥±MÕÉ™…•|¤ì(€€€€€€€ÁÉ½Ñ•Ñ•‘1…å•É|¹™¥±° ´Ä¤ì(€€€€€€€½¹ÍĞÕ¥¹ĞÌÉ}Ğ±…å•ÉÌõÕ¥¹ĞÌÉ}Ğ¡ÍÑèéµ…àñÍ¥é•}Ğø Ä±ÍÑèéµ¥¸ñÍ¥é•}Ğø¡­5…á5…Ñ•É¥…±Ì±Í•¹”¹µ…Ğ¹Í¥é” ¤¤¤¤ì(€€€€€€€¥˜¡±…å•ÉÌùÁÉ½ÁÍ|¹±¥µ¥ÑÌ¹µ…á%µ…•ÉÉ…å1…å•ÉÌ¤(€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰ATµ…á%µ…•ÉÉ…å1…å•ÉÌ¥¹ÍÕ™™¥¥•¹Ğ™½ÈÍ•¹”ˆ¤ì(€€€€€€€€¼¼±±½…Ñ”İ¥Ñ¡¥¸„™¥á•İ½É­¥¹œÍ•Ğ½¸Í¡…É•µµ•µ½Éä!ØÈÀ¸-••À™Õ±°(€€€€€€€€¼¼€ÈÀĞàÁ¥á•±Ìİ¡•¸Ñ¡•É”…É”™•Üµ…Ñ•É¥…±ÌìÉ•‘Õ”½¹±ä‰ÕÍäÍ•¹•Ì¸(€€€€€€€Õ¥¹ĞØÑ}Ğ‰Õ‘•ĞôÄÈáÕ±°¨ÄÀÈÑÕ±°¨ÄÀÈÑÕ±°ì(€€€€€€€™½È¡Õ¥¹ĞÌÉ}Ğ¤ôÀí¤ñµ•µ½ÉåQåÁ•Í|¹µ•µ½Éå!•…Á½Õ¹Ğí¤¬¬¤(€€€€€€€€€€€¥˜¡µ•µ½ÉåQåÁ•Í|¹µ•µ½Éå!•…ÁÍm¥t¹™±…Ì™Y-}55=Ie}!A}Y%}1=1}	%P¤(€€€€€€€€€€€€€€€‰Õ‘•ĞõÍÑèéµ¥¸¡‰Õ‘•Ğ±ÍÑèéµ…àñÕ¥¹ĞØÑ}Ğø ÄÙÕ±°¨ÄÀÈÑÕ±°¨ÄÀÈÑÕ±°±µ•µ½ÉåQåÁ•Í|¹µ•µ½Éå!•…ÁÍm¥t¹Í¥é”¼à¤¤ì(€€€€€€€Õ¥¹ĞÌÉ}ĞÍ¥‘”ôÄÈàì(€€€€€€€™½È¡Õ¥¹ĞÌÉ}Ğ…¹‘¥‘…Ñ”éìÈÔÙÔ°ÔÄÉÔ°ÄÀÈÑÔ°ÈÀĞáÕô¤(€€€€€€€€€€€¥˜¡…¹‘¥‘…Ñ”ğõÁÉ½ÁÍ|¹±¥µ¥ÑÌ¹µ…á%µ…•¥µ•¹Í¥½¸É€˜˜(€€€€€€€€€€€€€€Õ¥¹ĞØÑ}Ğ¡…¹‘¥‘…Ñ”¤©…¹‘¥‘…Ñ”©±…å•ÉÌ¨áÕ±°ğõ‰Õ‘•Ğ¥Í¥‘”õ…¹‘¥‘…Ñ”ì(€€€€€€€¥˜¡Í¥‘”ùÁÉ½ÁÍ|¹±¥µ¥ÑÌ¹µ…á%µ…•¥µ•¹Í¥½¸É¤(€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰AT¥µ…”‘¥µ•¹Í¥½¹ÌÑ½¼Íµ…±°ˆ¤ì(€€€€€€€…ÕÑ¼ÍÕÁÁ½ÉÑÍ1¥¹•…É	±¥Ğõl™t¡Y­½Éµ…Ğ™½Éµ…Ğ¥ì(€€€€€€€€€€€Y­½Éµ…ÑAÉ½Á•ÉÑ¥•ÌÁÉ½Á•ÉÑ¥•Ííôì(€€€€€€€€€€€Ù­•ÑA¡åÍ¥…±•Ù¥•½Éµ…ÑAÉ½Á•ÉÑ¥•Ì¡Á¡åÍ¥…±|±™½Éµ…Ğ°™ÁÉ½Á•ÉÑ¥•Ì¤ì(€€€€€€€€€€€½¹ÍÑ•áÁÈY­½Éµ…Ñ•…ÑÕÉ•±…ÌÉ•ÅÕ¥É•õY-}=I5Q}QUI}	1%Q}MI}	%Pğ(€€€€€€€€€€€€€€Y-}=I5Q}QUI}	1%Q}MQ}	%PğY-}=I5Q}QUI}M5A1}%5}%1QI}1%9I}	%Pì(€€€€€€€€€€€É•ÑÕÉ¸€¡ÁÉ½Á•ÉÑ¥•Ì¹½ÁÑ¥µ…±Q¥±¥¹•…ÑÕÉ•Ì™É•ÅÕ¥É•¤ôõÉ•ÅÕ¥É•ì(€€€€€€€ôì(€€€€€€€½¹ÍĞ‰½½°ÍÕÁÁ½ÉÑ•õÍÕÁÁ½ÉÑÍ1¥¹•…É	±¥Ğ¡Y-}=I5Q}Háááá}MI¤€˜˜(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ÍÕÁÁ½ÉÑÍ1¥¹•…É	±¥Ğ¡Y-}=I5Q}Háááá}U9=I4¤ì(€€€€€€€Õ¥¹ĞÌÉ}Ğ±•Ù•±ÌôÄì(€€€€€€€¥˜¡ÍÕÁÁ½ÉÑ•¥ì(€€€€€€€€€€€™½È¡Õ¥¹ĞÌÉ}Ğ¸ôÈí¸ğõÙ­µ¥ÁÌèé±•Ù•±½Õ¹Ğ¡Í¥‘”¤í¸¬¬¥ì(€€€€€€€€€€€€€€€¥˜¡Ù­µ¥ÁÌèéÑ•á•±Í½É1•Ù•±Ì¡Í¥‘”±¸¤©±…å•ÉÌ¨áÕ±°ğõ‰Õ‘•Ğ¤(€€€€€€€€€€€€€€€€€€€±•Ù•±Ìõ¸ì(€€€€€€€€€€€€€€€•±Í”‰É•…¬ì(€€€€€€€€€€€ô(€€€€€€€ô(€€€€€€€€¼¼9•Ù•ÈÉ•‘Õ”Ñ¡”½É¥¥¹…°‰…Í”Ñ•áÑÕÉ”É•Í½±ÕÑ¥½¸Ñ¼™¥Ğµ¥ÁÌ¸(€€€€€€€€¼¼%˜Ñ¡”‰Õ‘•Ğ¥ÌÑ¥¡Ğ°­••À™•İ•Èµ¥ÁÌìÁÉ•Í•ÉÙ”±•Ù•°€À¸(€€€€€€€ÍÑèé±½œğğ‰mM]I@YÕ±­…¹tA	H…ÉÉ…ä±…å•ÉÌôˆğñ±…å•ÉÌ(€€€€€€€€€€€€€€€€€ğğˆÑ•áÑÕÉ”µÍ¥‘”ôˆğñÍ¥‘”ğğˆÁ¥á•±Ì°µ¥Àµ±•Ù•±Ìôˆğñ±•Ù•±Ì(€€€€€€€€€€€€€€€€€ğğˆÑÉ¥±¥¹•…Èôˆğğ¡±•Ù•±ÌøÄü‰å•Ìˆè‰Õ¹ÍÕÁÁ½ÉÑ•ˆ¤ğğˆ°‰Õ‘•Ğôˆ(€€€€€€€€€€€€€€€€€ğñ‰Õ‘•Ğ¼ ÄÀÈĞ¨ÄÀÈĞ¤ğğˆ5¥	q¸ˆì(€€€€€€€½¹ÍĞY­%µ…•UÍ…•±…ÌÕÍ…”õY-}%5}UM}M5A1}	%Pğ(€€€€€€€€€€€Y-}%5}UM}QI9MI}MQ}	%Pğ€¡±•Ù•±ÌøÄıY-}%5}UM}QI9MI}MI}	%PèÁÔ¤ì(€€€€€€€…±‰•‘½|õ¥µ…”¡Í¥‘”±Í¥‘”±±…å•ÉÌ±Y-}=I5Q}Háááá}MI°(€€€€€€€€€€€€€€€€€€€€€ÕÍ…”±Y-}%5}MAQ}=1=I}	%P±ÑÉÕ”±±•Ù•±Ì¤ì(€€€€€€€ÍÕÉ™…•|õ¥µ…”¡Í¥‘”±Í¥‘”±±…å•ÉÌ±Y-}=I5Q}Háááá}U9=I4°(€€€€€€€€€€€€€€€€€€€€€€ÕÍ…”±Y-}%5}MAQ}=1=I}	%P±ÑÉÕ”±±•Ù•±Ì¤ì(€€€€€€€ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}Ğø…±ˆ¡Í¥é•}Ğ¡Í¥‘”¤©Í¥‘”©±…å•ÉÌ°Áá™˜àÀàÀàÁÔ¤ì(€€€€€€€ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}ĞøÍÕÉ˜¡…±ˆ¹Í¥é” ¤°Áá™™àÀàÁÔ¤ì€¼¼¹½É´€ ÄÈà°ÄÈà°ÈÔÔ¤°É½Õ¡¹•ÍÌ€ÈÔÔ(€€€€€€€™½È¡Õ¥¹ĞÌÉ}Ğ±…å•ÈôÀí±…å•Èñ±…å•ÉÌ˜™±…å•ÈñÍ•¹”¹µ…Ğ¹Í¥é” ¤í±…å•È¬¬¥ì(€€€€€€€€€€€½¹ÍĞ5…Ñ•É¥…°˜´õÍ•¹”¹µ…Ñm±…å•Étì(€€€€€€€€€€€½¹ÍĞ½±½É1•Ù•°¨½±½Èõ¹•…É•ÍÑ1•Ù•°¡´¹½±½É5¥À±Í¥‘”¤ì(€€€€€€€€€€€½¹ÍĞ1•Ù•°¨±•…äõ¹•…É•ÍÑ1•Ù•°¡´¹µ¥À±Í¥‘”¤ì(€€€€€€€€€€€½¹ÍĞ1•Ù•°¨¹½Éµ…°õ¹•…É•ÍÑ1•Ù•°¡´¹¹½Éµ…±5¥À±Í¥‘”¤ì(€€€€€€€€€€€½¹ÍĞ1•Ù•°¨É½Õ õ¹•…É•ÍÑ1•Ù•°¡´¹É½Õ¡¹•ÍÍ5¥À±Í¥‘”¤ì(€€€€€€€€€€€™½È¡Õ¥¹ĞÌÉ}ĞäôÀíäñÍ¥‘”íä¬¬¥™½È¡Õ¥¹ĞÌÉ}ĞàôÀíàñÍ¥‘”íà¬¬¥ì(€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ¥¹‘•àõÍ¥é•}Ğ¡±…å•È¤©Í¥‘”©Í¥‘”­Í¥é•}Ğ¡ä¤©Í¥‘”­àì(€€€€€€€€€€€€€€€Õ¥¹ĞÌÉ}ĞÉˆôÁàäääääåÔì(€€€€€€€€€€€€€€€¥˜¡½±½È˜˜…½±½È´ùÀ¹•µÁÑä ¤˜™½±½È´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ¤õÍ¥é•}Ğ¡ä©½±½È´ùÍ¥é”½Í¥‘”¤©½±½È´ùÍ¥é”¬¡à©½±½È´ùÍ¥é”½Í¥‘”¤ì(€€€€€€€€€€€€€€€€€€€¥˜¡¤ñ½±½È´ùÀ¹Í¥é” ¤¥Éˆõ½±½È´ùÁm¥t˜Áá™™™™™™Ôì(€€€€€€€€€€€€€€€õ•±Í”¥˜¡±•…ä˜˜…±•…ä´ùÀ¹•µÁÑä ¤˜™±•…ä´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ¤õÍ¥é•}Ğ¡ä©±•…ä´ùÍ¥é”½Í¥‘”¤©±•…ä´ùÍ¥é”¬¡à©±•…ä´ùÍ¥é”½Í¥‘”¤ì(€€€€€€€€€€€€€€€€€€€¥˜¡¤ñ±•…ä´ùÀ¹Í¥é” ¤¥ÉˆõÕ¹Á…¬ÔØÔ¡±•…ä´ùÁm¥t¤ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€…±‰m¥¹‘•átõÉ‰„à¡Éˆ¤ì(€€€€€€€€€€€€€€€Õ¥¹ĞÌÉ}Ğ¸ôÁààÀàÁ™™Ôì(€€€€€€€€€€€€€€€¥˜¡¹½Éµ…°˜˜…¹½Éµ…°´ùÀ¹•µÁÑä ¤˜™¹½Éµ…°´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ¤õÍ¥é•}Ğ¡ä©¹½Éµ…°´ùÍ¥é”½Í¥‘”¤©¹½Éµ…°´ùÍ¥é”¬¡à©¹½Éµ…°´ùÍ¥é”½Í¥‘”¤ì(€€€€€€€€€€€€€€€€€€€¥˜¡¤ñ¹½Éµ…°´ùÀ¹Í¥é” ¤¥¸õÕ¹Á…¬ÔØÔ¡¹½Éµ…°´ùÁm¥t¤ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€Õ¥¹ĞÌÉ}ĞÉØôÈÔÔì(€€€€€€€€€€€€€€€¥˜¡É½Õ ˜˜…É½Õ ´ùÀ¹•µÁÑä ¤˜™É½Õ ´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ¤õÍ¥é•}Ğ¡ä©É½Õ ´ùÍ¥é”½Í¥‘”¤©É½Õ ´ùÍ¥é”¬¡à©É½Õ ´ùÍ¥é”½Í¥‘”¤ì(€€€€€€€€€€€€€€€€€€€¥˜¡¤ñÉ½Õ ´ùÀ¹Í¥é” ¤¥ì(€€€€€€€€€€€€€€€€€€€€€€€½¹ÍĞÕ¥¹ĞÌÉ}ĞŒõÕ¹Á…¬ÔØÔ¡É½Õ ´ùÁm¥t¤ì(€€€€€€€€€€€€€€€€€€€€€€€ÉØô ¡ŒøøÄØ˜ÈÔÕÔ¤¬¡Œøøà˜ÈÔÕÔ¤¬¡Œ˜ÈÔÕÔ¤¤¼Ìì(€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€ÍÕÉ™m¥¹‘•átô¡¸øøÄØ˜ÈÔÕÔ¥ğ ¡¸øøà˜ÈÔÕÔ¤ğğà¥ğ ¡¸˜ÈÔÕÔ¤ğğÄØ¥ğ¡ÉØğğÈĞ¤ì(€€€€€€€€€€€ô(€€€€€€€ô(€€€€€€€ÕÁ±½…‘%µ…”¡…±‰•‘½|±…±ˆ¹‘…Ñ„ ¤±…±ˆ¹Í¥é” ¤©Í¥é•½˜¡Õ¥¹ĞÌÉ}Ğ¤¤ì(€€€€€€€ÕÁ±½…‘%µ…”¡ÍÕÉ™…•|±ÍÕÉ˜¹‘…Ñ„ ¤±ÍÕÉ˜¹Í¥é” ¤©Í¥é•½˜¡Õ¥¹ĞÌÉ}Ğ¤¤ì((€€€€€€€€¼¼Í•Á…É…Ñ”ATÑ•áÑÕÉ”Ñ¥•È™½È…¹äÍ•¹”µ…ÕÑ¡½É•€ÁÉ•Í•ÉÙ”œµ…Ñ•É¥…°¸(€€€€€€€€¼¼=¹±äÑ¡½Í”µ…Ñ•É¥…±Ì½¹ÍÕµ”¡¥ µÉ•Í½±ÕÑ¥½¸µ•µ½Éäì‘•™…Õ±Ğ…ÕÑ¼(€€€€€€€€¼¼µ…Ñ•É¥…±ÌÉ•Ñ…¥¸Ñ¡”•á…Ğ¡¥ÍÑ½É¥…°‰Õ‘•Ğ°Í…µÁ±¥¹œ…¹½±½ÉÌ¸(€€€€€€€ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}ĞøÁÉ½Ñ•Ñ•‘%‘Ìì(€€€€€€€Õ¥¹ĞÌÉ}Ğ¡¥¡M¥‘”ôÀì(€€€€€€€™½È¡Õ¥¹ĞÌÉ}Ğ´ôÀí´ñÍ•¹”¹µ…Ğ¹Í¥é” ¤ì¬­´¥ì(€€€€€€€€€€€½¹ÍĞ5…Ñ•É¥…°˜µ…Ñ•É¥…°õÍ•¹”¹µ…Ñmµtì(€€€€€€€€€€€¥˜ …µ…Ñ•É¥…°¹ÁÉ•Í•ÉÙ•Q•áÑÕÉ••Ñ…¥°¥½¹Ñ¥¹Õ”ì(€€€€€€€€€€€¥˜¡µ…Ñ•É¥…°¹½±½É5¥À¹•µÁÑä ¥ññµ…Ñ•É¥…°¹½±½É5¥À¹™É½¹Ğ ¤¹Í¥é”ñµ…Ñ•É¥…°¹µ¥¹¥µÕµQ•áÑÕÉ•I•Í½±ÕÑ¥½¸¤(€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰Q•áÑÕÉ”ÁÉ•Í•ÉÙ…Ñ¥½¸¥µÁ½ÍÍ¥‰±”èÍ½ÕÉ”µ¥Àµ¥ÍÍ¥¹œ™½È€ˆ­µ…Ñ•É¥…°¹¹…µ”¤ì(€€€€€€€€€€€¡¥¡M¥‘”õÍÑèéµ…à¡¡¥¡M¥‘”±µ…Ñ•É¥…°¹½±½É5¥À¹™É½¹Ğ ¤¹Í¥é”¤ì(€€€€€€€€€€€ÁÉ½Ñ•Ñ•‘1…å•É}mµtõ¥¹ĞÌÉ}Ğ¡ÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤¤ì(€€€€€€€€€€€ÁÉ½Ñ•Ñ•‘%‘Ì¹ÁÕÍ¡}‰…¬¡´¤ì(€€€€€€€ô(€€€€€€€¥˜ …ÁÉ½Ñ•Ñ•‘%‘Ì¹•µÁÑä ¤¥ì(€€€€€€€€€€€¥˜¡¡¥¡M¥‘”ùÁÉ½ÁÍ|¹±¥µ¥ÑÌ¹µ…á%µ…•¥µ•¹Í¥½¸Éñğ(€€€€€€€€€€€€€€ÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤ùÁÉ½ÁÍ|¹±¥µ¥ÑÌ¹µ…á%µ…•ÉÉ…å1…å•ÉÌ¤(€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰AT…¹¹½ĞÁÉ•Í•ÉÙ”É•ÅÕ•ÍÑ•Ñ•áÑÕÉ”É•Í½±ÕÑ¥½¸½±…å•ÉÌˆ¤ì(€€€€€€€€€€€½¹ÍĞÕ¥¹ĞØÑ}Ğ¹••‘•õÕ¥¹ĞØÑ}Ğ¡¡¥¡M¥‘”¤©¡¥¡M¥‘”©ÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤¨áÕ±°ì(€€€€€€€€€€€€¼¼!…ÉÕ…ÉÁÉ½Ñ•ÑÌÍµ…±±•È¥¹Ñ•É…Ñ•AUÌè™…¥°•áÁ±¥¥Ñ±äÉ…Ñ¡•È(€€€€€€€€€€€€¼¼Ñ¡…¸•Ù•ÈÍ¥±•¹Ñ±ä‘½İ¹Í…±”„ÁÉ½Ñ•Ñ•µ…Ñ•É¥…°¸(€€€€€€€€€€€½¹ÍÑ•áÁÈÕ¥¹ĞØÑ}Ğ­5…áAÉ½Ñ•Ñ•‘	åÑ•ÌôÈÔÙÕ±°¨ÄÀÈÑÕ±°¨ÄÀÈÑÕ±°ì(€€€€€€€€€€€¥˜¡¹••‘•ù­5…áAÉ½Ñ•Ñ•‘	åÑ•Ì¤(€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰AÉ½Ñ•Ñ•A	HÑ•áÑÕÉ•Ì•á••€ÈÔØ5¥‰Õ‘•ĞìÍÁ±¥Ğ…ÍÍ•ÑÌ½ÈÉ…¥Í”½µÁ…Ñ¥‰±”AT…Á…¥Ñäˆ¤ì(€€€€€€€€€€€‘•Ñ…¥±±‰•‘½|õ¥µ…”¡¡¥¡M¥‘”±¡¥¡M¥‘”±Õ¥¹ĞÌÉ}Ğ¡ÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤¤°(€€€€€€€€€€€€€€€Y-}=I5Q}Háááá}MI±Y-}%5}UM}M5A1}	%QñY-}%5}UM}QI9MI}MQ}	%P°(€€€€€€€€€€€€€€€Y-}%5}MAQ}=1=I}	%P±ÑÉÕ”¤ì(€€€€€€€€€€€‘•Ñ…¥±MÕÉ™…•|õ¥µ…”¡¡¥¡M¥‘”±¡¥¡M¥‘”±Õ¥¹ĞÌÉ}Ğ¡ÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤¤°(€€€€€€€€€€€€€€€Y-}=I5Q}Háááá}U9=I4±Y-}%5}UM}M5A1}	%QñY-}%5}UM}QI9MI}MQ}	%P°(€€€€€€€€€€€€€€€Y-}%5}MAQ}=1=I}	%P±ÑÉÕ”¤ì(€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ±…å•ÉA¥á•±ÌõÍ¥é•}Ğ¡¡¥¡M¥‘”¤©¡¥¡M¥‘”ì(€€€€€€€€€€€ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}Ğø…±‰•‘½!¥ ¡±…å•ÉA¥á•±Ì©ÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤°Áá™˜àÀàÀàÁÔ¤ì(€€€€€€€€€€€ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}ĞøÍÕÉ™…•!¥ ¡±…å•ÉA¥á•±Ì©ÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤°Áá™™™˜àÀàÁÔ¤ì(€€€€€€€€€€€™½È¡Í¥é•}Ğ±…å•ÈôÀí±…å•ÈñÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤ì¬­±…å•È¥ì(€€€€€€€€€€€€€€€½¹ÍĞ5…Ñ•É¥…°˜µ…ĞõÍ•¹”¹µ…ÑmÁÉ½Ñ•Ñ•‘%‘Ím±…å•Éutì(€€€€€€€€€€€€€€€½¹ÍĞ½±½É1•Ù•°¨½±½Èõ¹•…É•ÍÑ1•Ù•°¡µ…Ğ¹½±½É5¥À±¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€½¹ÍĞ1•Ù•°¨±•…äõ¹•…É•ÍÑ1•Ù•°¡µ…Ğ¹µ¥À±¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€½¹ÍĞ1•Ù•°¨¹½Éµ…°õ¹•…É•ÍÑ1•Ù•°¡µ…Ğ¹¹½Éµ…±5¥À±¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€½¹ÍĞ1•Ù•°¨É½Õ õ¹•…É•ÍÑ1•Ù•°¡µ…Ğ¹É½Õ¡¹•ÍÍ5¥À±¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€¥˜ …½±½Èñğ½±½È´ùÍ¥é”ñµ…Ğ¹µ¥¹¥µÕµQ•áÑÕÉ•I•Í½±ÕÑ¥½¸¤(€€€€€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰AÉ½Ñ•Ñ•½±½Èµ¥ÀÉ•Í½±ÕÑ¥½¸‰•±½Ü‘•ÍÉ¥ÁÑ½Èµ¥¹¥µÕ´è€ˆ­µ…Ğ¹¹…µ”¤ì(€€€€€€€€€€€€€€€™½È¡Õ¥¹ĞÌÉ}ĞäôÀíäñ¡¥¡M¥‘”íä¬¬¥™½È¡Õ¥¹ĞÌÉ}ĞàôÀíàñ¡¥¡M¥‘”íà¬¬¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ‘ÍĞõ±…å•È©±…å•ÉA¥á•±Ì­Í¥é•}Ğ¡ä¤©¡¥¡M¥‘”­àì(€€€€€€€€€€€€€€€€€€€Õ¥¹ĞÌÉ}ĞÉˆôÁàäääääåÔì(€€€€€€€€€€€€€€€€€€€¥˜¡½±½È˜˜…½±½È´ùÀ¹•µÁÑä ¤˜™½±½È´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ…ĞõÍ¥é•}Ğ¡ä©½±½È´ùÍ¥é”½¡¥¡M¥‘”¤©½±½È´ùÍ¥é”¬¡à©½±½È´ùÍ¥é”½¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€€€€€€€€€¥˜¡…Ğñ½±½È´ùÀ¹Í¥é” ¤¥Éˆõ½±½È´ùÁm…Ñt˜Áá™™™™™™Ôì(€€€€€€€€€€€€€€€€€€€õ•±Í”¥˜¡±•…ä˜˜…±•…ä´ùÀ¹•µÁÑä ¤˜™±•…ä´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ…ĞõÍ¥é•}Ğ¡ä©±•…ä´ùÍ¥é”½¡¥¡M¥‘”¤©±•…ä´ùÍ¥é”¬¡à©±•…ä´ùÍ¥é”½¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€€€€€€€€€¥˜¡…Ğñ±•…ä´ùÀ¹Í¥é” ¤¥ÉˆõÕ¹Á…¬ÔØÔ¡±•…ä´ùÁm…Ñt¤ì(€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€€€€€…±‰•‘½!¥¡m‘ÍÑtõÉ‰„à¡Éˆ¤ì(€€€€€€€€€€€€€€€€€€€Õ¥¹ĞÌÉ}Ğ¸ôÁààÀàÁ™™Ôì(€€€€€€€€€€€€€€€€€€€¥˜¡¹½Éµ…°˜˜…¹½Éµ…°´ùÀ¹•µÁÑä ¤˜™¹½Éµ…°´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ…ĞõÍ¥é•}Ğ¡ä©¹½Éµ…°´ùÍ¥é”½¡¥¡M¥‘”¤©¹½Éµ…°´ùÍ¥é”¬¡à©¹½Éµ…°´ùÍ¥é”½¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€€€€€€€€€¥˜¡…Ğñ¹½Éµ…°´ùÀ¹Í¥é” ¤¥¸õÕ¹Á…¬ÔØÔ¡¹½Éµ…°´ùÁm…Ñt¤ì(€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€€€€€Õ¥¹ĞÌÉ}ĞÉØôÈÔÔì(€€€€€€€€€€€€€€€€€€€¥˜¡É½Õ ˜˜…É½Õ ´ùÀ¹•µÁÑä ¤˜™É½Õ ´ùÍ¥é”¥ì(€€€€€€€€€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ…ĞõÍ¥é•}Ğ¡ä©É½Õ ´ùÍ¥é”½¡¥¡M¥‘”¤©É½Õ ´ùÍ¥é”¬¡à©É½Õ ´ùÍ¥é”½¡¥¡M¥‘”¤ì(€€€€€€€€€€€€€€€€€€€€€€€¥˜¡…ĞñÉ½Õ ´ùÀ¹Í¥é” ¤¥ì(€€€€€€€€€€€€€€€€€€€€€€€€€€€½¹ÍĞÕ¥¹ĞÌÉ}ĞŒõÕ¹Á…¬ÔØÔ¡É½Õ ´ùÁm…Ñt¤ì(€€€€€€€€€€€€€€€€€€€€€€€€€€€ÉØô ¡ŒøøÄØ˜ÈÔÕÔ¤¬¡Œøøà˜ÈÔÕÔ¤¬¡Œ˜ÈÔÕÔ¤¤¼Ìì(€€€€€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€€€€€ÍÕÉ™…•!¥¡m‘ÍÑtô¡¸øøÄØ˜ÈÔÕÔ¥ğ ¡¸øøà˜ÈÔÕÔ¤ğğà¥ğ ¡¸˜ÈÔÕÔ¤ğğÄØ¥ğ¡ÉØğğÈĞ¤ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€ô(€€€€€€€€€€€ÕÁ±½…‘%µ…”¡‘•Ñ…¥±±‰•‘½|±…±‰•‘½!¥ ¹‘…Ñ„ ¤±…±‰•‘½!¥ ¹Í¥é” ¤©Í¥é•½˜¡Õ¥¹ĞÌÉ}Ğ¤¤ì(€€€€€€€€€€€ÕÁ±½…‘%µ…”¡‘•Ñ…¥±MÕÉ™…•|±ÍÕÉ™…•!¥ ¹‘…Ñ„ ¤±ÍÕÉ™…•!¥ ¹Í¥é” ¤©Í¥é•½˜¡Õ¥¹ĞÌÉ}Ğ¤¤ì(€€€€€€€€€€€ÍÑèé±½œğğ‰mM]I@YÕ±­…¹tAÉ½Ñ•Ñ•Ñ•áÑÕÉ”Ñ¥•Èè€ˆğñÁÉ½Ñ•Ñ•‘%‘Ì¹Í¥é” ¤(€€€€€€€€€€€€€€€€€€€€€ğğˆµ…Ñ•É¥…±Ì°€ˆğñ¡¥¡M¥‘”ğğ‰àˆğñ¡¥¡M¥‘”ğğˆ°€ˆğñ¹••‘•¼ ÄÀÈĞ¨ÄÀÈĞ¤(€€€€€€€€€€€€€€€€€€€€€ğğˆ5¥°¹¼‘¥ÍÑ…¹”µ‰…Í•1=É•‘ÕÑ¥½¹q¸ˆì(€€€€€€€ô(€€€ô(€€€‰½½°Í¡…‘½İ½µÁ…Ñ½È¡½¹ÍĞM¡…‘½İ5…À˜Í ¥ì(€€€€€€€½¹ÍĞ¥¹Ğİ¥‘Ñ õÍ¡…‘½İ]¥‘Ñ ¡Í ¤ì(€€€€€€€½¹ÍĞ‰½½°Ù…±¥õÍ ¹Í¥é”øÀ˜™Í ¹Í¥é”ğôĞÀäØ˜™İ¥‘Ñ øÀ˜™İ¥‘Ñ ğôĞÀäØ˜˜(€€€€€€€€€€€€€€€€€€€€€€€€Í ¹¹Í¥é” ¤ôõÍ¥é•}Ğ¡İ¥‘Ñ ¤©Í ¹Í¥é”ì(€€€€€€€¥˜ …Ù…±¥¥É•ÑÕÉ¸™…±Í”ì(€€€€€€€¥˜¡Í¡…‘½İHÄÙMÕÁÁ½ÉÑ|ğÀ¥ì(€€€€€€€€€€€Y­½Éµ…ÑAÉ½Á•ÉÑ¥•ÌÁíôì(€€€€€€€€€€€Ù­•ÑA¡åÍ¥…±•Ù¥•½Éµ…ÑAÉ½Á•ÉÑ¥•Ì¡Á¡åÍ¥…±|±Y-}=I5Q}HÄÙ}U9=I4°™À¤ì(€€€€€€€€€€€½¹ÍĞY­½Éµ…Ñ•…ÑÕÉ•±…Ì¹••‘•õY-}=I5Q}QUI}M5A1}%5}	%QñY-}=I5Q}QUI}QI9MI}MQ}	%Pì(€€€€€€€€€€€Í¡…‘½İHÄÙMÕÁÁ½ÉÑ|ô¡À¹½ÁÑ¥µ…±Q¥±¥¹•…ÑÕÉ•Ì™¹••‘•¤ôõ¹••‘•üÄèÀì(€€€€€€€ô(€€€€€€€É•ÑÕÉ¸Í¡…‘½İHÄÙMÕÁÁ½ÉÑ|ôôÄ˜™éÍ¡…‘½ÜÀÀÔèéÁÉ•™•ÈÄØ¡Í ¤ì(€€€ô(€€€Ù½¥ÕÁ‘…Ñ•M¡…‘½Ü¡½¹ÍĞM¡…‘½İ5…À˜Í ¥ì(€€€€€€€€¼¼Q¡”ÍÕÁÁ±¥•¥µµÕÑ…‰±”M¡…‘½İ5…À…±É•…‘äÉ•ÁÉ•Í•¹ÑÌ„ÅÕ…¹Ñ¥é•(€€€€€€€€¼¼XÄÜ¸ĞäÌ€ÄÔµµ¥¹ÕÑ”ÍÕ¸‰¥¸¸MÕ¸½Í­äU	=Ìµ…ä¡…¹”•Ù•Éä™É…µ”(€€€€€€€€¼¼İ¥Ñ¡½ÕĞ¥¹Ù…±¥‘…Ñ¥¹œATÍ¡…‘½ÜÑ•áÑÕÉ•Ì½È‘É…¥¹¥¹œÑ¡”Á¥Á•±¥¹”¸(€€€€€€€½¹ÍĞ¥¹ĞÉ•ÅÕ•ÍÑ•‘]¥‘Ñ õÍ¡…‘½İ]¥‘Ñ ¡Í ¤ì(€€€€€€€½¹ÍĞ‰½½°Ù…±¥õÍ ¹Í¥é”øÀ˜™Í ¹Í¥é”ğôĞÀäØ˜™É•ÅÕ•ÍÑ•‘]¥‘Ñ øÀ˜™É•ÅÕ•ÍÑ•‘]¥‘Ñ ğôĞÀäØ˜˜(€€€€€€€€€€€€€€€€€€€€€€€€Í ¹¹Í¥é” ¤ôõÍ¥é•}Ğ¡É•ÅÕ•ÍÑ•‘]¥‘Ñ ¤©Í ¹Í¥é”ì(€€€€€€€½¹ÍĞÕ¥¹ĞÌÉ}Ğ¡•¥¡ĞõÙ…±¥ıÕ¥¹ĞÌÉ}Ğ¡Í ¹Í¥é”¤èÄ±İ¥‘Ñ õÙ…±¥ıÕ¥¹ĞÌÉ}Ğ¡É•ÅÕ•ÍÑ•‘]¥‘Ñ ¤èÄì(€€€€€€€½¹ÍĞ‰½½°½µÁ…ĞõÍ¡…‘½İ½µÁ…Ñ½È¡Í ¤ì(€€€€€€€½¹ÍĞÕ¥¹ĞÌÉ}ĞÁ…­•‘!•¥¡ĞõÙ…±¥ıÕ¥¹ĞÌÉ}Ğ¡éÍ¡…‘½ÜÀÀÔèéÁ…­•‘!•¥¡Ğ¡Í ¤¤èÅÔì(€€€€€€€¥˜¡Í ¹¥µµÕÑ…‰±•M•É¥…°„ôÀ˜™Í ¹¥µµÕÑ…‰±•M•É¥…°ôõÍ¡…‘½İ%µµÕÑ…‰±•M•É¥…±|˜™¡•¥¡ĞôõÍ¡…‘½İM¥é•|˜™İ¥‘Ñ ôõÍ¡…‘½İ]¥‘Ñ¡|˜™½µÁ…ĞôõÍ¡…‘½İ½µÁ…Ñ|˜™Í¡…‘½İ|¹¥µ…”˜™Í¡…‘½İ|¹¡•¥¡ĞôõÁ…­•‘!•¥¡Ğ˜™Í¡…‘½İ‘•|¹¥µ…”¥É•ÑÕÉ¸ì(€€€€€€€€¼¼µÕÑ…‰±”µ…À€¡Í•É¥…°é•É¼¤µ…ä‰”•‘¥Ñ•¥¸Á±…”½È…±±½…Ñ•…Ğ(€€€€€€€€¼¼„É•å±•…‘‘É•ÍÌ¸=¹±ä„ÁÕ‰±¥Í¡•¥µµÕÑ…‰±”Í•É¥…°…¸Í­¥À…¸ÕÁ±½…¸(€€€€€€€½¹ÍĞ‰½½°É•™¥¹”õÙ…±¥˜™Í¡…‘½İ‘•I•…‘ä¡Í ¤ì(€€€€€€€¥˜ …Í¡…‘½İ|¹¥µ…•ññÍ¡…‘½İ|¹İ¥‘Ñ „õİ¥‘Ñ¡ññÍ¡…‘½İ|¹¡•¥¡Ğ„õÁ…­•‘!•¥¡Ñññ½µÁ…Ğ„õÍ¡…‘½İ½µÁ…Ñ|¥ì(€€€€€€€€€€€™É•”¡Í¡…‘½İ|¤ì(€€€€€€€€€€€Í¡…‘½İ|õ¥µ…”¡İ¥‘Ñ ±Á…­•‘!•¥¡Ğ°Ä±½µÁ…ĞıY-}=I5Q}HÄÙ}U9=I4éY-}=I5Q}HÌÉ}M1=P°(€€€€€€€€€€€€€€€€€€€€€€€€€Y-}%5}UM}QI9MI}MQ}	%QñY-}%5}UM}M5A1}	%P±Y-}%5}MAQ}=1=I}	%P¤ì(€€€€€€€ô(€€€€€€€½¹ÍĞ™±½…Ğ™…±±‰…­M¡…‘½İ•ÁÑ ôÅ”å˜ì(€€€€€€€½¹ÍĞ…ÕÑ¼Á…­•õÙ…±¥ıéÍ¡…‘½ÜÀÀÔèéÁ…­•ÁÑ ¡Í ±½µÁ…Ğ¤ééÍ¡…‘½ÜÀÀÔèéUÁ±½…‘íôì(€€€€€€€ÕÁ±½…‘%µ…”¡Í¡…‘½İ|±Ù…±¥ıÁ…­•¹‘…Ñ„¡Í ¤éÍÑ…Ñ¥}…ÍĞñ½¹ÍĞÙ½¥¨ø ™™…±±‰…­M¡…‘½İ•ÁÑ ¤°(€€€€€€€€€€€€€€€€€€€Í¥é•}Ğ¡İ¥‘Ñ ¤©Á…­•‘!•¥¡Ğ¨¡½µÁ…ĞıÍ¥é•½˜¡Õ¥¹ĞÄÙ}Ğ¤éÍ¥é•½˜¡™±½…Ğ¤¤¤ì(€€€€€€€Í¡…‘½İ½µÁ…Ñ|õ½µÁ…ĞíÍ¡…‘½İ•ÁÑ¡M…±•|õ½µÁ…ĞıÍ ¹‘•ÁÑ¡I…¹”èÄ¹˜ì(€€€€€€€€€€€€€€€½¹ÍĞÕ¥¹ĞÌÉ}Ğ•ÜõÉ•™¥¹”ıÍ¡…‘½İ‘•Ñ±…Í]¥‘Ñ èÅÔ±• õÉ•™¥¹”ıÍ ¹•‘•Ñ±…Í!•¥¡ĞèÅÔì(€€€€€€€¥˜ …Í¡…‘½İ‘•|¹¥µ…•ññÍ¡…‘½İ‘•|¹İ¥‘Ñ „õ•İññÍ¡…‘½İ‘•|¹¡•¥¡Ğ„õ• ¥ì(€€€€€€€€€€€™É•”¡Í¡…‘½İ‘•|¤ì(€€€€€€€€€€€Í¡…‘½İ‘•|õ¥µ…”¡•Ü±• °Ä±Y-}=I5Q}HÌÉÌÉÌÉÌÉ}M1=P°(€€€€€€€€€€€€€€€Y-}%5}UM}QI9MI}MQ}	%QñY-}%5}UM}M5A1}	%P±Y-}%5}MAQ}=1=I}	%P¤ì(€€€€€€€ô(€€€€€€€½¹ÍĞÍÑèé…ÉÉ…äñ™±½…Ğ°Ğø¹½‘•íôì(€€€€€€€ÕÁ±½…‘%µ…”¡Í¡…‘½İ‘•|±É•™¥¹”ıÍÑ…Ñ¥}…ÍĞñ½¹ÍĞÙ½¥¨ø¡Í ¹•‘•Ñ±…Ì¹‘…Ñ„ ¤¤éÍÑ…Ñ¥}…ÍĞñ½¹ÍĞÙ½¥¨ø¡¹½‘”¹‘…Ñ„ ¤¤°(€€€€€€€€€€€€€€€€€€€Í¥é•}Ğ¡•Ü¤©• ©Í¥é•½˜¡ÍÑèé…ÉÉ…äñ™±½…Ğ°Ğø¤¤ì(€€€€€€€Í¡…‘½İM¥é•|õ¡•¥¡ĞíÍ¡…‘½İ]¥‘Ñ¡|õİ¥‘Ñ íÍ¡…‘½İ%µµÕÑ…‰±•M•É¥…±|õÍ ¹¥µµÕÑ…‰±•M•É¥…°ì(€€€€€€€ÕÁ‘…Ñ••ÍÉ¥ÁÑ½ÉÌ ¤ì(€€€ô(€€€€¼¼9¼•½µ•ÑÉä•¹•É…Ñ¥½¸°…±±½…Ñ¥½¸½ÈÑ•áÑÕÉ”ÕÁ±½…İ¡•¸„µÕÑ…‰±”(€€€€¼¼Í•¹”½¹Ñ…¥¹Ì½¹±ä½Á…ÅÕ”¥¹ÍÑ…¹•Ì½˜Ñ¡”…±É•…‘ä…¡•‰½àµ•Í ¸(€€€€¼¼M…µ”‰åÑ”±…å½ÕĞ°µ…Ñ•É¥…°UXµ…ÁÁ¥¹œ…¹¡Õ¹¬Õ±±¥¹œ…ÌÙ­µ•Í èé‰Õ¥± ¤¸(€€€‰½½°ÕÁ‘…Ñ•	½á%¹ÍÑ…¹•Ì¡½¹ÍĞM•¹”˜Í•¹”¥ì(€€€€€€€¥˜ …™…ÍÑ	½á…¡•|ñğ€…‰½á%¹ÍÑ…¹•Í|¹µ…ÁÁ•ñğ(€€€€€€€€€€€…Í•¹”¹Í½ÕÉ•	½á•Ì¹•µÁÑä ¤ñğ€…Í•¹”¹Í½ÕÉ•½±¥…”¹•µÁÑä ¤ñğ(€€€€€€€€€€Í•¹”¹™¥¹¥Ñ•É½Õ¹ñğÍ•¹”¹µ…Ğ¹Í¥é” ¤„ôÄñğ(€€€€€€€€€€…¡•‘É½Õ¹‘	½Õ¹‘Í|„õÉ½Õ¹‘	½Õ¹‘Ì¡Í•¹”¤ñğ(€€€€€€€€€€Í•¹”¹½‰¨¹Í¥é” ¤„õ‰½áÁÕ…¡•|¹Í¥é” ¤ñğ(€€€€€€€€€€Í•¹”¹½‰¨¹Í¥é” ¤„õ‰½á½Õ¹Ñ|¥É•ÑÕÉ¸™…±Í”ì(€€€€€€€‰½½°‘¥ÉÑäõ™…±Í”ì(€€€€€€€™½È¡Í¥é•}Ğ¤ôÀí¤ñÍ•¹”¹½‰¨¹Í¥é” ¤ì¬­¤¥ì(€€€€€€€€€€€½¹ÍĞ=‰¨˜½‰¨õÍ•¹”¹½‰©m¥tì(€€€€€€€€€€€¥˜¡½‰¨¹­¥¹„õ-¥¹èé	½àñğ½‰¨¹µ…ĞøõÍ•¹”¹µ…Ğ¹Í¥é” ¤ñğ(€€€€€€€€€€€€€€Í•¹”¹µ…Ñm½‰¨¹µ…Ñt¹ÑÉ…¹Íµ¥ÍÍ¥½¹A•É•¹ĞøÀ¥É•ÑÕÉ¸™…±Í”ì(€€€€€€€€€€€Ù­µ•Í èé	½á%¹ÍÑ…¹”¥¹ÍÑíôì(€€€€€€€€€€€¥¹ÍĞ¹±½lÁtõ½‰¨¹µ¸¹àí¥¹ÍĞ¹±½lÅtõ½‰¨¹µ¸¹äí¥¹ÍĞ¹±½lÉtõ½‰¨¹µ¸¹èì(€€€€€€€€€€€¥¹ÍĞ¹¡¥lÁtõ½‰¨¹µà¹àí¥¹ÍĞ¹¡¥lÅtõ½‰¨¹µà¹äí¥¹ÍĞ¹¡¥lÉtõ½‰¨¹µà¹èì(€€€€€€€€€€€¥¹ÍĞ¹‘¥µ•¹Í¥½¹ÍlÁtõ½‰¨¹µà¹àµ½‰¨¹µ¸¹àì(€€€€€€€€€€€¥¹ÍĞ¹‘¥µ•¹Í¥½¹ÍlÅtõ½‰¨¹µà¹äµ½‰¨¹µ¸¹äì(€€€€€€€€€€€¥¹ÍĞ¹‘¥µ•¹Í¥½¹ÍlÉtõ½‰¨¹µà¹èµ½‰¨¹µ¸¹èì(€€€€€€€€€€€¥¹ÍĞ¹µ…Ñ•É¥…°õ½‰¨¹µ…Ğì(€€€€€€€€€€€¥¹ÍĞ¹ÕÙM…±”õÙ­µ•Í èéÕÙM…±•½É5…Ñ•É¥…°¡Í•¹”±½‰¨¹µ…Ğ¤ì(€€€€€€€€€€€¥¹ÍĞ¹ÕÙ5½‘”ôÀì(€€€€€€€€€€€¥˜¡ÍÑèéµ•µµÀ ™¥¹ÍĞ°™‰½áÁÕ…¡•}m¥t±Í¥é•½˜¡¥¹ÍĞ¤¤ôôÀ¥½¹Ñ¥¹Õ”ì(€€€€€€€€€€€ÍÑèéµ•µÁä¡ÍÑ…Ñ¥}…ÍĞñ¡…È¨ø¡‰½á%¹ÍÑ…¹•Í|¹µ…ÁÁ•¤­¤©Í¥é•½˜¡¥¹ÍĞ¤°(€€€€€€€€€€€€€€€€€€€€€€€€™¥¹ÍĞ±Í¥é•½˜¡¥¹ÍĞ¤¤ì(€€€€€€€€€€€‰½áÁÕ…¡•}m¥tõ¥¹ÍĞì(€€€€€€€€€€€‘¥ÉÑäõÑÉÕ”ì(€€€€€€€ô(€€€€€€€¥˜¡‘¥ÉÑä¥ì(€€€€€€€€€€€™±ÕÍ ¡‰½á%¹ÍÑ…¹•Í|¤ì€¼¼¡½ÍĞµ½¡•É•¹Ğµ•µ½Éä¥Ì…±É•…‘äÙ¥Í¥‰±”(€€€€€€€€€€€€¼¼I•™¥ĞÑ¡”•á¥ÍÑ¥¹œ½…ÉÍ”‰½Õ¹‘Ì™½È½ÉÉ•Ğµ½Ù¥¹œµ½‰©•ĞÕ±±¥¹œ¸(€€€€€€€€€€€™½È¡¡Õ¹¬˜¡Õ¹¬é‰½á¡Õ¹­Í|¥ì(€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ‰•¥¸õ¡Õ¹¬¹™¥ÉÍĞì(€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ•¹õ‰•¥¸­¡Õ¹¬¹½Õ¹Ğì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼˜„õ‰½áÁÕ…¡•}m‰•¥¹tì(€€€€€€€€€€€€€€€¡Õ¹¬¹±¼õí„¹±½lÁt±„¹±½lÅt±„¹±½lÉuôì(€€€€€€€€€€€€€€€¡Õ¹¬¹¡¤õí„¹¡¥lÁt±„¹¡¥lÅt±„¹¡¥lÉuôì(€€€€€€€€€€€€€€€™½È¡Í¥é•}Ğ¤õ‰•¥¸¬Äí¤ñ•¹ì¬­¤¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼˜ˆõ‰½áÁÕ…¡•}m¥tì(€€€€€€€€€€€€€€€€€€€¡Õ¹¬¹±¼¹àõÍÑèéµ¥¸¡¡Õ¹¬¹±¼¹à±ˆ¹±½lÁt¤ì(€€€€€€€€€€€€€€€€€€€¡Õ¹¬¹±¼¹äõÍÑèéµ¥¸¡¡Õ¹¬¹±¼¹ä±ˆ¹±½lÅt¤ì(€€€€€€€€€€€€€€€€€€€¡Õ¹¬¹±¼¹èõÍÑèéµ¥¸¡¡Õ¹¬¹±¼¹è±ˆ¹±½lÉt¤ì(€€€€€€€€€€€€€€€€€€€¡Õ¹¬¹¡¤¹àõÍÑèéµ…à¡¡Õ¹¬¹¡¤¹à±ˆ¹¡¥lÁt¤ì(€€€€€€€€€€€€€€€€€€€¡Õ¹¬¹¡¤¹äõÍÑèéµ…à¡¡Õ¹¬¹¡¤¹ä±ˆ¹¡¥lÅt¤ì(€€€€€€€€€€€€€€€€€€€¡Õ¹¬¹¡¤¹èõÍÑèéµ…à¡¡Õ¹¬¹¡¤¹è±ˆ¹¡¥lÉt¤ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€ô(€€€€€€€ô(€€€€€€€É•ÑÕÉ¸ÑÉÕ”ì(€€€ô(€€€Ù½¥É•‰Õ¥±¡½¹ÍĞM•¹”˜Í•¹”±‰½½°ÕÁ±½…‘A‰È¥ì(€€€€€€€¥˜¡Í•¹”¹µ…Ğ¹Í¥é” ¤ù­5…á5…Ñ•É¥…±Ì¥Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰YÕ±­…¸Á½ÉĞèµ½É”Ñ¡…¸€ÈÔØµ…Ñ•É¥…±Ìˆ¤ì(€€€€€€€™É•”¡Ù•ÉÑ¥•Í|¤í™É•”¡¥¹‘¥•Í|¤í™É•”¡ÑÉ…¹ÍÁ…É•¹Ñ|¤í™É•”¡‰½áQ•µÁ±…Ñ•|¤í™É•”¡‰½á%¹ÍÑ…¹•Í|¤ì(€€€€€€€™É•”¡™½±¥…•Q•µÁ±…Ñ•|¤í™É•”¡™½±¥…•%¹ÍÑ…¹•Í|¤ì(€€€€€€€™…ÍÑ	½á…¡•|õ™…±Í”í‰½áÁÕ…¡•|¹±•…È ¤ì(€€€€€€€±…ÍÍ|¹±•…È ¤í±…ÍÍM½ÉÑ|õíôí¡Õ¹­Í|¹±•…È ¤í‰½á¡Õ¹­Í|¹±•…È ¤í™½±¥…•¡Õ¹­Í|¹±•…È ¤ì(€€€€€€€‰½á½Õ¹Ñ|ôÀí™½±¥…•½Õ¹Ñ|ôÀí™½±¥…•Q•µÁ±…Ñ•½Õ¹Ñ|ôÀì(€€€€€€€ÍÑèéÙ•Ñ½ÈñÙ­µ•Í èé	½á%¹ÍÑ…¹”ø‰½á…Ñ„ì(€€€€€€€ÍÑèéÙ•Ñ½ÈñÙ­µ•Í èé½±¥…•%¹ÍÑ…¹”ø™½±¥…•…Ñ„ì(€€€€€€€€¼¼1PÈ¹••‘Ì½µÁ…ĞÑÉ¥…¹±”¥‘•¹Ñ¥Ñä½¸É…ÍÑ•ÈÙ•ÉÑ¥•Ì¸-••ÀÑ¡”(€€€€€€€€¼¼•ÍÑ…‰±¥Í¡•¥¹ÍÑ…¹•‰½à½™½±¥…”Á…Ñ Õ¹¡…¹•İ¡•¸1PÈ¥Ì½™˜¸(€€€€€€€Ù­µ•Í èé5•Í¡	Õ¥±‘•Èµ•Í õ±ĞÉI•ÅÕ•ÍÑ•‘|(€€€€€€€€€€€€ıÙ­µ•Í èé‰Õ¥±¡Í•¹”±¹Õ±±ÁÑÈ±¹Õ±±ÁÑÈ°™±ĞÉÁÕM•¹•|¹½‰©•ÑQ½QÉ¥…¹±”¤(€€€€€€€€€€€€éÙ­µ•Í èé‰Õ¥±¡Í•¹”°™‰½á…Ñ„°™™½±¥…•…Ñ„¤ì(€€€€€€€¥˜¡µ•Í ¹Ù•ÉÑ¥•Ì¹•µÁÑä ¤˜™µ•Í ¹ÑÉ…¹ÍÁ…É•¹Ğ¹•µÁÑä ¤˜™‰½á…Ñ„¹•µÁÑä ¤˜™™½±¥…•…Ñ„¹•µÁÑä ¤¤(€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰YÕ±­…¸èÍ•¹”½¹Ñ…¥¹Ì¹¼É…ÍÑ•É¥é…‰±”•½µ•ÑÉäˆ¤ì(€€€€€€€¥˜¡µ•Í ¹Ù•ÉÑ¥•Ì¹Í¥é” ¤­µ•Í ¹ÑÉ…¹ÍÁ…É•¹Ğ¹Í¥é” ¤¨ÌøÄÈÀÀÀÀÀÁÔ¤(€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰YÕ±­…¸Í•¹”•á••‘Ì€ÄÉ4Ù•ÉÑ•àÍ…™•Ñä±¥µ¥Ğˆ¤ì(€€€€€€€½¹ÍĞ…ÕÑ¼ÁÉ•Á…É•MÑ…ÉÑ•õ±½¬èé¹½Ü ¤ì(€€€€€€€½¹ÍĞ¡…È¨ÁÉ•Á¹ØõÍÑèé•Ñ•¹Ø ‰4Í}XÄİ}MQQ%}=5QIe}AI@ˆ¤ì(€€€€€€€½¹ÍĞ‰½½°ÁÉ•Á…É•¹…‰±•õÁÉ•Á¹Ø˜™ÍÑèéÍÑÉµÀ¡ÁÉ•Á¹Ø°ˆÄˆ¤ôôÀì(€€€€€€€…ÕÑ¼ÁÉ•Á…É•õÍÑ…Ñ¥}•½µ•ÑÉäèéÁÉ•Á…É•MÑ…Ñ¥5•Í ¡µ•Í ¹Ù•ÉÑ¥•Ì±ÁÉ•Á…É•¹…‰±•¤ì(€€€€€€€•½µ•ÑÉåAÉ•Á…É•5Í|õµÌ¡ÁÉ•Á…É•MÑ…ÉÑ•±±½¬èé¹½Ü ¤¤ì(€€€€€€€¥˜ …ÁÉ•Á…É•¹Ù…±¥¥Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰YÕ±­…¸ÍÑ…Ñ¥Œ•½µ•ÑÉäÁÉ•Á…É…Ñ¥½¸É•©•Ñ•…¸¥¹Ù…±¥ÑÉ¥…¹±”ÍÑÉ•…´ˆ¤ì(€€€€€€€ÍÑ…Ñ¥•½µ•ÑÉåAÉ•Á…É•‘|õÁÉ•Á…É•¹…‰±•ì(€€€€€€€Í½ÕÉ•Y•ÉÑ•á½Õ¹Ñ|õÁÉ•Á…É•¹Í½ÕÉ•Y•ÉÑ•á½Õ¹ĞíÕ¹¥ÅÕ•Y•ÉÑ•á½Õ¹Ñ|õÁÉ•Á…É•¹Õ¹¥ÅÕ•Y•ÉÑ•á½Õ¹Ğì(€€€€€€€½¹ÍĞ…ÕÑ¼˜•½µ•ÑÉåY•ÉÑ¥•ÌõÁÉ•Á…É•¹…‰±•ıÁÉ•Á…É•¹Ù•ÉÑ¥•Ìéµ•Í ¹Ù•ÉÑ¥•Ìì(€€€€€€€Ù•ÉÑ•á½Õ¹Ñ|õÕ¥¹ĞÌÉ}Ğ¡•½µ•ÑÉåY•ÉÑ¥•Ì¹Í¥é” ¤¤í¥¹‘•á½Õ¹Ñ|õÁÉ•Á…É•¹…‰±•ıÕ¥¹ĞÌÉ}Ğ¡ÁÉ•Á…É•¹¥¹‘¥•Ì¹Í¥é” ¤¤èÁÔì(€€€€€€€½¹ÍĞ…ÕÑ¼ÕÁ±½…‘MÑ…ÉÑ•õ±½¬èé¹½Ü ¤ì(€€€€€€€¥˜¡Ù•ÉÑ•á½Õ¹Ñ|¥Ù•ÉÑ¥•Í|õÕÁ±½…‘Y•ÉÑ¥•Ì¡•½µ•ÑÉåY•ÉÑ¥•Ì¹‘…Ñ„ ¤±Í¥é•}Ğ¡Ù•ÉÑ•á½Õ¹Ñ|¤©Í¥é•½˜¡Y•ÉÑ•à¤¤ì(€€€€€€€¥˜¡ÁÉ•Á…É•¹…‰±•˜™¥¹‘•á½Õ¹Ñ|¥¥¹‘¥•Í|õÕÁ±½…‘%¹‘¥•Ì¡ÁÉ•Á…É•¹¥¹‘¥•Ì¹‘…Ñ„ ¤±Í¥é•}Ğ¡¥¹‘•á½Õ¹Ñ|¤©Í¥é•½˜¡ÍÑèéÕ¥¹ĞÌÉ}Ğ¤¤ì(€€€€€€€•½µ•ÑÉåUÁ±½…‘5Í|õµÌ¡ÕÁ±½…‘MÑ…ÉÑ•±±½¬èé¹½Ü ¤¤ì(€€€€€€€¥˜ …‰½á…Ñ„¹•µÁÑä ¤¥ì(€€€€€€€€€€€€¼¼=¹±äÁÕÉ”¥¹ÍÑ…¹•‰½á•ÌÕÍ”„¡½ÍĞµÙ¥Í¥‰±”Á•ÉÍ¥ÍÑ•¹Ğ‰Õ™™•È¸(€€€€€€€€€€€€¼¼½µÁ±•àÍÑ…Ñ¥ŒÍ•¹•ÌÉ•Ñ…¥¸Ñ¡”™…ÍÑ•ÈATµ±½…°ÍÑ…¥¹œÁ…Ñ ¸(€€€€€€€€€€€½¹ÍĞ‰½½°…¹‘¥‘…Ñ”õ¥¹É•µ•¹Ñ…±¹…‰±• ¤€˜˜€…Í•¹”¹™¥¹¥Ñ•É½Õ¹€˜˜(€€€€€€€€€€€€€€€Í•¹”¹Í½ÕÉ•	½á•Ì¹•µÁÑä ¤€˜˜Í•¹”¹Í½ÕÉ•½±¥…”¹•µÁÑä ¤€˜˜(€€€€€€€€€€€€€€€‰½á…Ñ„¹Í¥é” ¤ôõÍ•¹”¹½‰¨¹Í¥é” ¤€˜˜Í•¹”¹µ…Ğ¹Í¥é” ¤ôôÄ€˜˜(€€€€€€€€€€€€€€€µ•Í ¹ÑÉ…¹ÍÁ…É•¹Ğ¹•µÁÑä ¤€˜˜ÍÑèé…±±}½˜¡Í•¹”¹½‰¨¹‰•¥¸ ¤±Í•¹”¹½‰¨¹•¹ ¤°(€€€€€€€€€€€€€€€l™t¡½¹ÍĞ=‰¨˜¼¥íÉ•ÑÕÉ¸¼¹­¥¹ôõ-¥¹èé	½à€˜˜(€€€€€€€€€€€€€€€€€€€¼¹µ…ĞñÍ•¹”¹µ…Ğ¹Í¥é” ¤€˜˜Í•¹”¹µ…Ñm¼¹µ…Ñt¹ÑÉ…¹Íµ¥ÍÍ¥½¹A•É•¹ĞôôÀíô¤ì(€€€€€€€€€€€Ù­µ•Í èé5•Í¡	Õ¥±‘•ÈÕ‰”ì(€€€€€€€€€€€Õ‰”¹‰½à¡ìÀ°À°Áô±ìÄ°Ä°Åô°À°Ä¹˜¤ì(€€€€€€€€€€€¥˜¡Õ‰”¹Ù•ÉÑ¥•Ì¹Í¥é” ¤„ôÌÙÔ¥Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰%¹Ù…±¥XÄÜ‰½àÑ•µÁ±…Ñ”ˆ¤ì(€€€€€€€€€€€‰½áQ•µÁ±…Ñ•|õÕÁ±½…‘Y•ÉÑ¥•Ì¡Õ‰”¹Ù•ÉÑ¥•Ì¹‘…Ñ„ ¤±Õ‰”¹Ù•ÉÑ¥•Ì¹Í¥é” ¤©Í¥é•½˜¡Y•ÉÑ•à¤¤ì(€€€€€€€€€€€¥˜¡…¹‘¥‘…Ñ”¥ì(€€€€€€€€€€€€€€€‰½á%¹ÍÑ…¹•Í|õ‰Õ™™•È¡Y­•Ù¥•M¥é”¡‰½á…Ñ„¹Í¥é” ¤©Í¥é•½˜¡Ù­µ•Í èé	½á%¹ÍÑ…¹”¤¤°(€€€€€€€€€€€€€€€€€€€Y-}	UI}UM}YIQa}	UI}	%P±Y-}55=Ie}AI=AIQe}!=MQ}Y%M%	1}	%P¤ì(€€€€€€€€€€€€€€€ÍÑèéµ•µÁä¡‰½á%¹ÍÑ…¹•Í|¹µ…ÁÁ•±‰½á…Ñ„¹‘…Ñ„ ¤°(€€€€€€€€€€€€€€€€€€€‰½á…Ñ„¹Í¥é” ¤©Í¥é•½˜¡Ù­µ•Í èé	½á%¹ÍÑ…¹”¤¤ì(€€€€€€€€€€€€€€€™±ÕÍ ¡‰½á%¹ÍÑ…¹•Í|¤ì(€€€€€€€€€€€€€€€‰½áÁÕ…¡•|õ‰½á…Ñ„ì(€€€€€€€€€€€€€€€…¡•‘É½Õ¹‘	½Õ¹‘Í|õÉ½Õ¹‘	½Õ¹‘Ì¡Í•¹”¤ì(€€€€€€€€€€€€€€€™…ÍÑ	½á…¡•|õÑÉÕ”ì(€€€€€€€€€€€õ•±Í•ì(€€€€€€€€€€€€€€€‰½á%¹ÍÑ…¹•Í|õÕÁ±½…‘Y•ÉÑ¥•Ì¡‰½á…Ñ„¹‘…Ñ„ ¤±‰½á…Ñ„¹Í¥é” ¤©Í¥é•½˜¡Ù­µ•Í èé	½á%¹ÍÑ…¹”¤¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€‰½á½Õ¹Ñ|õÕ¥¹ĞÌÉ}Ğ¡‰½á…Ñ„¹Í¥é” ¤¤ì(€€€€€€€€€€€½¹ÍÑ•áÁÈÍ¥é•}Ğ‰½á	…Ñ ôÄÈàì(€€€€€€€€€€€™½È¡Í¥é•}Ğ™¥ÉÍĞôÀí™¥ÉÍĞñ‰½á…Ñ„¹Í¥é” ¤í™¥ÉÍĞ¬õ‰½á	…Ñ ¥ì(€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ•¹õÍÑèéµ¥¸¡™¥ÉÍĞ­‰½á	…Ñ ±‰½á…Ñ„¹Í¥é” ¤¤ì(€€€€€€€€€€€€€€€¡Õ¹¬¡Õ¹¬í¡Õ¹¬¹™¥ÉÍĞõÕ¥¹ĞÌÉ}Ğ¡™¥ÉÍĞ¤í¡Õ¹¬¹½Õ¹ĞõÕ¥¹ĞÌÉ}Ğ¡•¹µ™¥ÉÍĞ¤ì(€€€€€€€€€€€€€€€¡Õ¹¬¹±¼õí‰½á…Ñ…m™¥ÉÍÑt¹±½lÁt±‰½á…Ñ…m™¥ÉÍÑt¹±½lÅt±‰½á…Ñ…m™¥ÉÍÑt¹±½lÉuôì(€€€€€€€€€€€€€€€¡Õ¹¬¹¡¤õí‰½á…Ñ…m™¥ÉÍÑt¹¡¥lÁt±‰½á…Ñ…m™¥ÉÍÑt¹¡¥lÅt±‰½á…Ñ…m™¥ÉÍÑt¹¡¥lÉuôì(€€€€€€€€€€€€€€€™½È¡Í¥é•}Ğ¤õ™¥ÉÍĞ¬Äí¤ñ•¹í¤¬¬¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼˜‰½àõ‰½á…Ñ…m¥tì(€€€€€€€€€€€€€€€€€€€™½È¡¥¹Ğ…àôÀí…àğÌí…à¬¬¥ì(€€€€€€€€€€€€€€€€€€€€€€€™±½…Ğ¨±¼õ…àôôÀü™¡Õ¹¬¹±¼¹àé…àôôÄü™¡Õ¹¬¹±¼¹äè™¡Õ¹¬¹±¼¹èì(€€€€€€€€€€€€€€€€€€€€€€€™±½…Ğ¨¡¤õ…àôôÀü™¡Õ¹¬¹¡¤¹àé…àôôÄü™¡Õ¹¬¹¡¤¹äè™¡Õ¹¬¹¡¤¹èì(€€€€€€€€€€€€€€€€€€€€€€€€©±¼õÍÑèéµ¥¸ ©±¼±‰½à¹±½m…át¤ì(€€€€€€€€€€€€€€€€€€€€€€€€©¡¤õÍÑèéµ…à ©¡¤±‰½à¹¡¥m…át¤ì(€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€‰½á¡Õ¹­Í|¹ÁÕÍ¡}‰…¬¡¡Õ¹¬¤ì(€€€€€€€€€€€ô(€€€€€€€ô(€€€€€€€¥˜ …™½±¥…•…Ñ„¹•µÁÑä ¤¥ì(€€€€€€€€€€€…ÕÑ¼ÑÁ°õÙ­µ•Í èéµ…­•½±¥…•Q•µÁ±…Ñ” ÄÈ°Ø°ÄÈ¤ì(€€€€€€€€€€€¥˜¡ÑÁ°¹•µÁÑä ¥ññÑÁ°¹Í¥é” ¤”Ì¥Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰½±¥…”Ñ•µÁ±…Ñ”¥¹Ù…±¥ˆ¤ì(€€€€€€€€€€€™½±¥…•Q•µÁ±…Ñ•|õÕÁ±½…‘Y•ÉÑ¥•Ì¡ÑÁ°¹‘…Ñ„ ¤±ÑÁ°¹Í¥é” ¤©Í¥é•½˜¡Y•ÉÑ•à¤¤ì(€€€€€€€€€€€™½±¥…•%¹ÍÑ…¹•Í|õÕÁ±½…‘Y•ÉÑ¥•Ì¡™½±¥…•…Ñ„¹‘…Ñ„ ¤±™½±¥…•…Ñ„¹Í¥é” ¤©Í¥é•½˜¡Ù­µ•Í èé½±¥…•%¹ÍÑ…¹”¤¤ì(€€€€€€€€€€€™½±¥…•Q•µÁ±…Ñ•½Õ¹Ñ|õÕ¥¹ĞÌÉ}Ğ¡ÑÁ°¹Í¥é” ¤¤í™½±¥…•½Õ¹Ñ|õÕ¥¹ĞÌÉ}Ğ¡™½±¥…•…Ñ„¹Í¥é” ¤¤ì(€€€€€€€€€€€½¹ÍÑ•áÁÈÍ¥é•}Ğ™½±¥…•	…Ñ ôÄÈàì(€€€€€€€€€€€™½È¡Í¥é•}Ğ™¥ÉÍĞôÀí™¥ÉÍĞñ™½±¥…•…Ñ„¹Í¥é” ¤í™¥ÉÍĞ¬õ™½±¥…•	…Ñ ¥ì(€€€€€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ•¹õÍÑèéµ¥¸¡™¥ÉÍĞ­™½±¥…•	…Ñ ±™½±¥…•…Ñ„¹Í¥é” ¤¤ì(€€€€€€€€€€€€€€€¡Õ¹¬¡Õ¹¬í¡Õ¹¬¹™¥ÉÍĞõÕ¥¹ĞÌÉ}Ğ¡™¥ÉÍĞ¤í¡Õ¹¬¹½Õ¹ĞõÕ¥¹ĞÌÉ}Ğ¡•¹µ™¥ÉÍĞ¤ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼˜ÍÑ…ÉĞõ™½±¥…•…Ñ…m™¥ÉÍÑtì(€€€€€€€€€€€€€€€¡Õ¹¬¹±¼õíÍÑ…ÉĞ¹•¹Ñ•ÉlÁtµÍÑ…ÉĞ¹É…‘¥¥lÁt±ÍÑ…ÉĞ¹•¹Ñ•ÉlÅtµÍÑ…ÉĞ¹É…‘¥¥lÅt±ÍÑ…ÉĞ¹•¹Ñ•ÉlÉtµÍÑ…ÉĞ¹É…‘¥¥lÉuôì(€€€€€€€€€€€€€€€¡Õ¹¬¹¡¤õíÍÑ…ÉĞ¹•¹Ñ•ÉlÁt­ÍÑ…ÉĞ¹É…‘¥¥lÁt±ÍÑ…ÉĞ¹•¹Ñ•ÉlÅt­ÍÑ…ÉĞ¹É…‘¥¥lÅt±ÍÑ…ÉĞ¹•¹Ñ•ÉlÉt­ÍÑ…ÉĞ¹É…‘¥¥lÉuôì(€€€€€€€€€€€€€€€™½È¡Í¥é•}Ğ¤õ™¥ÉÍĞ¬Äí¤ñ•¹í¤¬¬¥ì(€€€€€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼˜½‰¨õ™½±¥…•…Ñ…m¥tì(€€€€€€€€€€€€€€€€€€€™½È¡¥¹Ğ„ôÀí„ğÌí„¬¬¥ì(€€€€€€€€€€€€€€€€€€€€€€€™±½…Ğ¨±¼õ„ôôÀü™¡Õ¹¬¹±¼¹àé„ôôÄü™¡Õ¹¬¹±¼¹äè™¡Õ¹¬¹±¼¹èì(€€€€€€€€€€€€€€€€€€€€€€€™±½…Ğ¨¡¤õ„ôôÀü™¡Õ¹¬¹¡¤¹àé„ôôÄü™¡Õ¹¬¹¡¤¹äè™¡Õ¹¬¹¡¤¹èì(€€€€€€€€€€€€€€€€€€€€€€€€©±¼õÍÑèéµ¥¸ ©±¼±½‰¨¹•¹Ñ•Ém…tµ½‰¨¹É…‘¥¥m…t¨Ä¸ÈÕ˜¤ì(€€€€€€€€€€€€€€€€€€€€€€€€©¡¤õÍÑèéµ…à ©¡¤±½‰¨¹•¹Ñ•Ém…t­½‰¨¹É…‘¥¥m…t¨Ä¸ÈÕ˜¤ì(€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€™½±¥…•¡Õ¹­Í|¹ÁÕÍ¡}‰…¬¡¡Õ¹¬¤ì(€€€€€€€€€€€ô(€€€€€€€ô(€€€€€€€±…ÍÍ|õÍÑèéµ½Ù”¡µ•Í ¹ÑÉ…¹ÍÁ…É•¹Ğ¤ì(€€€€€€€±…ÍÍM½ÉÑ|¹‰Õ¥±¡±…ÍÍ|¤ì(€€€€€€€ÑÉ…¹ÍÁ…É•¹Ñ½Õ¹Ñ|õÕ¥¹ĞÌÉ}Ğ¡±…ÍÍ|¹Í¥é” ¤¨Ì¤ì(€€€€€€€¥˜¡ÑÉ…¹ÍÁ…É•¹Ñ½Õ¹Ñ|¥ÑÉ…¹ÍÁ…É•¹Ñ|õ‰Õ™™•È¡Í¥é•}Ğ¡ÑÉ…¹ÍÁ…É•¹Ñ½Õ¹Ñ|¤©Í¥é•½˜¡Y•ÉÑ•à¤°(€€€€€€€€€€€€€€€€€Y-}	UI}UM}YIQa}	UI}	%P±Y-}55=Ie}AI=AIQe}!=MQ}Y%M%	1}	%P¤ì(€€€€€€€½¹ÍÑ•áÁÈÍ¥é•}Ğ¡Õ¹­M¥é”ôĞÀäØ¨Ìì(€€€€€€€½¹ÍĞÍ¥é•}Ğ‘É…İ%¹‘•á½Õ¹ĞõÁÉ•Á…É•¹…‰±•ıÁÉ•Á…É•¹¥¹‘¥•Ì¹Í¥é” ¤é•½µ•ÑÉåY•ÉÑ¥•Ì¹Í¥é” ¤ì(€€€€€€€™½È¡Í¥é•}Ğ™¥ÉÍĞôÀí™¥ÉÍĞñ‘É…İ%¹‘•á½Õ¹Ğí™¥ÉÍĞ¬õ¡Õ¹­M¥é”¥ì(€€€€€€€€€€€½¹ÍĞÍ¥é•}Ğ•¹õÍÑèéµ¥¸¡™¥ÉÍĞ­¡Õ¹­M¥é”±‘É…İ%¹‘•á½Õ¹Ğ¤ì(€€€€€€€€€€€¡Õ¹¬ŒíŒ¹™¥ÉÍĞõÕ¥¹ĞÌÉ}Ğ¡™¥ÉÍĞ¤íŒ¹½Õ¹ĞõÕ¥¹ĞÌÉ}Ğ¡•¹µ™¥ÉÍĞ¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼Ù•ÉÑ•áĞõl™t¡Í¥é•}Ğ¤¤´ù½¹ÍĞY•ÉÑ•à™ì(€€€€€€€€€€€€€€€É•ÑÕÉ¸ÁÉ•Á…É•¹…‰±•ıÁÉ•Á…É•¹Ù•ÉÑ¥•ÍmÁÉ•Á…É•¹¥¹‘¥•Ím¥uté•½µ•ÑÉåY•ÉÑ¥•Ím¥tì(€€€€€€€€€€€ôì(€€€€€€€€€€€½¹ÍĞY•ÉÑ•à˜™¥ÉÍÑY•ÉÑ•àõÙ•ÉÑ•áĞ¡™¥ÉÍĞ¤ì(€€€€€€€€€€€Œ¹±¼õŒ¹¡¤õí™¥ÉÍÑY•ÉÑ•à¹ÁlÁt±™¥ÉÍÑY•ÉÑ•à¹ÁlÅt±™¥ÉÍÑY•ÉÑ•à¹ÁlÉuôì(€€€€€€€€€€€™½È¡Í¥é•}Ğ¤õ™¥ÉÍĞí¤ñ•¹í¤¬¬¥ì(€€€€€€€€€€€€€€€½¹ÍĞY•ÉÑ•à˜¥¹‘•á•õÙ•ÉÑ•áĞ¡¤¤ì(€€€€€€€€€€€€€€€™½È¡¥¹Ğ…á¥ÌôÀí…á¥ÌğÌí…á¥Ì¬¬¥ì(€€€€€€€€€€€€€€€€€€€™±½…Ğ¨±¼õ…á¥ÌôôÀü™Œ¹±¼¹àé…á¥ÌôôÄü™Œ¹±¼¹äè™Œ¹±¼¹èì(€€€€€€€€€€€€€€€€€€€™±½…Ğ¨¡¤õ…á¥ÌôôÀü™Œ¹¡¤¹àé…á¥ÌôôÄü™Œ¹¡¤¹äè™Œ¹¡¤¹èì(€€€€€€€€€€€€€€€€€€€€©±¼õÍÑèéµ¥¸ ©±¼±¥¹‘•á•¹Ám…á¥Ít¤ì©¡¤õÍÑèéµ…à ©¡¤±¥¹‘•á•¹Ám…á¥Ít¤ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€ô(€€€€€€€€€€€¡Õ¹­Í|¹ÁÕÍ¡}‰…¬¡Œ¤ì(€€€€€€€ô(€€€€€€€€¼¼A	H…ÉÉ…åÌ…É”¥µµÕÑ…‰±”…É½ÍÌ•½µ•ÑÉäµ½¹±äÉ•Ù¥Í¥½¹Ì¸Ù½¥(€€€€€€€€¼¼É•…±±½…Ñ¥¹œ½ÕÁ±½…‘¥¹œÑ•¹Ì½È¡Õ¹‘É•‘Ì½˜5¥™½Èµ½Ù¥¹œ•½µ•ÑÉä¸(€€€€€€€¥˜¡ÕÁ±½…‘A‰Èñğ€……±‰•‘½|¹¥µ…”¥ì(€€€€€€€€€€€Ñ•áÑÕÉ•Ì¡Í•¹”¤ì(€€€€€€€€€€€ÕÁ‘…Ñ••ÍÉ¥ÁÑ½ÉÌ ¤ì(€€€€€€€ô(€€€€€€€Í•¹•%‘•¹Ñ¥Ñå|õÍ•¹”¹ÁÕ…¡•%‘•¹Ñ¥Ñäì(€€€€€€€Í•¹•I•Ù¥Í¥½¹|õÍ•¹”¹ÁÕ…¡•I•Ù¥Í¥½¸ì(€€€€€€€Í•¹•=‰©•ÑÍ|õÍ•¹”¹½‰¨¹Í¥é” ¤íÍ•¹•5…Ñ•É¥…±Í|õÍ•¹”¹µ…Ğ¹Í¥é” ¤íÍ•¹•A½¥¹Ñ•É|ô™Í•¹”ì(€€€ô(€€€‰½½°Ù¥Í¥‰±”¡½¹ÍĞ¡Õ¹¬˜Œ±½¹ÍĞ…µ•É„˜…´¤½¹ÍÑì(€€€€€€€¥˜ …Õ±±¥¹¹…‰±•‘|¥É•ÑÕÉ¸ÑÉÕ”ì(€€€€€€€½¹ÍĞX•¹Ñ•Èô¡Œ¹±¼­Œ¹¡¤¤¨¸Õ˜ì(€€€€€€€½¹ÍĞ™±½…ĞÉ…‘¥ÕÌõ±•¹Ñ ¡Œ¹¡¤µŒ¹±¼¤¨¸Õ˜¬¸ÀÅ˜ì(€€€€€€€½¹ÍĞXÄõ•¹Ñ•Èµ…´¹•å”ì(€€€€€€€½¹ÍĞ™±½…Ğèõ‘½Ğ¡Ä±…´¹˜¤ì(€€€€€€€¥˜¡è­É…‘¥ÕÌğ¸Àá™ññèµÉ…‘¥ÕÌøÄÀÀÀÀ¹˜¥É•ÑÕÉ¸™…±Í”ì(€€€€€€€½¹ÍĞ™±½…Ğàõ‘½Ğ¡Ä±…´¹È¤±äõ‘½Ğ¡Ä±…´¹Ô¤ì(€€€€€€€½¹ÍĞ™±½…Ğ õÍÑèéµ…à ¸ÀÀÅ˜±…´¹Ñ…¹!…±˜¤±Øõ ½ÍÑèéµ…à ¸ÀÀÅ˜±…´¹…ÍÁ•Ğ¤ì(€€€€€€€¥˜¡ÍÑèé…‰Ì¡à¤ùè© ­É…‘¥ÕÌ©ÍÑèéÍÅÉĞ Ä¹˜­ © ¤¥É•ÑÕÉ¸™…±Í”ì(€€€€€€€¥˜¡ÍÑèé…‰Ì¡ä¤ùè©Ø­É…‘¥ÕÌ©ÍÑèéÍÅÉĞ Ä¹˜­Ø©Ø¤¥É•ÑÕÉ¸™…±Í”ì(€€€€€€€É•ÑÕÉ¸ÑÉÕ”ì(€€€ô(€€€Ù½¥ÕÁ‘…Ñ•U¹¥™½ÉµÌ¡½¹ÍĞM•¹”˜Í•¹”±½¹ÍĞM¡…‘½İ5…À˜Í¡…‘½İÌ±½¹ÍĞ…µ•É„˜…´¥ì(€€€€€€€U¹¥™½ÉµÌ™íôì(€€€€€€€˜¹•å•lÁtõ…´¹•å”¹àí˜¹•å•lÅtõ…´¹•å”¹äí˜¹•å•lÉtõ…´¹•å”¹èí˜¹•å•lÍtôÄÀÀÀÀ¹˜ì(€€€€€€€˜¹™½Éİ…É‘lÁtõ…´¹˜¹àí˜¹™½Éİ…É‘lÅtõ…´¹˜¹äí˜¹™½Éİ…É‘lÉtõ…´¹˜¹èí˜¹™½Éİ…É‘lÍtõ…´¹…ÍÁ•Ğì(€€€€€€€˜¹É¥¡ÑlÁtõ…´¹È¹àí˜¹É¥¡ÑlÅtõ…´¹È¹äí˜¹É¥¡ÑlÉtõ…´¹È¹èí˜¹É¥¡ÑlÍtõ…´¹Ñ…¹!…±˜ì(€€€€€€€˜¹ÕÁlÁtõ…´¹Ô¹àí˜¹ÕÁlÅtõ…´¹Ô¹äí˜¹ÕÁlÉtõ…´¹Ô¹èí˜¹ÕÁlÍtô¸Àá˜ì(€€€€€€€˜¹ÍÕ¹¥ÉlÁtõÍÕ¸¹àí˜¹ÍÕ¹¥ÉlÅtõÍÕ¸¹äí˜¹ÍÕ¹¥ÉlÉtõÍÕ¸¹èí˜¹ÍÕ¹¥ÉlÍtõ‘…å±¥¡Ğì(€€€€€€€½¹ÍĞXÍ¬õÍ•¹”¹Õ¹‘•Éİ…Ñ•É¹Ù¥É½¹µ•¹ĞıYìÜ°ÈÜ°ÌåôéÍ­å!½É¥é½¸¨¸ØÕ˜­Í­åi•¹¥Ñ ¨¸ÌÕ˜ì(€€€€€€€˜¹Í­ålÁtõÍ¬¹à¼ÈÔÔ¹˜í˜¹Í­ålÅtõÍ¬¹ä¼ÈÔÔ¹˜í˜¹Í­ålÉtõÍ¬¹è¼ÈÔÔ¹˜ì(€€€€€€€€¼¼I•ÕÍ”Ñ¡”XÄÜİ•…Ñ¡•Èµ½‘•°…¹`ÄÄ…Ñµ½ÍÁ¡•É¥Œ½¹ÍÑ…¹ÑÌ¸(€€€€€€€Í”èéİ•…Ñ¡•Èèé±½Õ‘MÑ…Ñ”İ•…Ñ¡•Èì(€€€€€€€İ•…Ñ¡•È¹½Ù•É…”ô¸Èá˜íİ•…Ñ¡•È¹½Á…¥Ñäô¸ØÕ˜ì(€€€€€€€İ•…Ñ¡•È¹İ¥¹‘…ÍÑ5•Ñ•ÉÍA•ÉM•½¹ôÄÈ¹˜ì(€€€€€€€İ•…Ñ¡•È¹İ¥¹‘9½ÉÑ¡5•Ñ•ÉÍA•ÉM•½¹ôÌ¸Õ˜ì(€€€€€€€ÍÑ…Ñ¥Œ½¹ÍĞ…ÕÑ¼±½Õ‘Á½ õ±½¬èé¹½Ü ¤ì(€€€€€€€½¹ÍĞ¡…È¨…¹¥µ…Ñ”õÍÑèé•Ñ•¹Ø ‰4Í}XÄİ}9%5Q}1=ULˆ¤ì(€€€€€€€½¹ÍĞ‘½Õ‰±”•±…ÁÍ•ô¡…¹¥µ…Ñ”€˜˜ÍÑèéÍÑÉµÀ¡…¹¥µ…Ñ”°ˆÄˆ¤ôôÀ¤ü(€€€€€€€€€€€ÍÑèé¡É½¹¼èé‘ÕÉ…Ñ¥½¸ñ‘½Õ‰±”ø¡±½¬èé¹½Ü ¤µ±½Õ‘Á½ ¤¹½Õ¹Ğ ¤èÀ¸Àì(€€€€€€€½¹ÍĞ…ÕÑ¼±½Õ‘ÌõÍ”èéİ•…Ñ¡•Èèé¥ÉÉÕÍĞ (€€€€€€€€€€€İ•…Ñ¡•È±•±…ÁÍ•±ÍÑèé…Í¥¸¡±…µÁ˜¡ÍÕ¸¹ä°´Ä¹˜°Ä¹˜¤¤¨ÄàÀ¸Á˜¼Ì¸ÄĞÄÔäÈØÕ˜¤ì(€€€€€€€˜¹Í­åi•¹¥Ñ¡lÁtõÍ­åi•¹¥Ñ ¹à¼ÈÔÔ¹˜ì(€€€€€€€˜¹Í­åi•¹¥Ñ¡lÅtõÍ­åi•¹¥Ñ ¹ä¼ÈÔÔ¹˜ì(€€€€€€€˜¹Í­åi•¹¥Ñ¡lÉtõÍ­åi•¹¥Ñ ¹è¼ÈÔÔ¹˜ì(€€€€€€€˜¹Í­åi•¹¥Ñ¡lÍtõ±½Õ‘Ì¹½Á…¥Ñäì(€€€€€€€˜¹Í­å!½É¥é½¹lÁtõÍ­å!½É¥é½¸¹à¼ÈÔÔ¹˜ì(€€€€€€€˜¹Í­å!½É¥é½¹lÅtõÍ­å!½É¥é½¸¹ä¼ÈÔÔ¹˜ì(€€€€€€€˜¹Í­å!½É¥é½¹lÉtõÍ­å!½É¥é½¸¹è¼ÈÔÔ¹˜ì(€€€€€€€˜¹Í­å!½É¥é½¹lÍtõ±½Õ‘Ì¹½Ù•É…”ì(€€€€€€€˜¹Í­å]¥¹‘lÁtõ±½Õ‘Ì¹Õ=™™Í•Ğì(€€€€€€€˜¹Í­å]¥¹‘lÅtõ±½Õ‘Ì¹Ù=™™Í•Ğì(€€€€€€€˜¹Í­å]¥¹‘lÉtõÍ½±…É!½ÕÈì(€€€€€€€˜¹Í­åY¥•İÁ½ÉÑlÁtõ™±½…Ğ¡İ¥‘Ñ¡|¤ì(€€€€€€€˜¹Í­åY¥•İÁ½ÉÑlÅtõ™±½…Ğ¡¡•¥¡Ñ|¤ì(€€€€€€€˜¹Í­åY¥•İÁ½ÉÑlÉtõÍ•¹”¹Õ¹‘•Éİ…Ñ•É¹Ù¥É½¹µ•¹ĞüÄ¹˜èÀ¹˜ì(€€€€€€€˜¹Í¡…‘½İ	…Í•lÁtõÍ¡…‘½İÌ¹‰…Í”¹àí˜¹Í¡…‘½İ	…Í•lÅtõÍ¡…‘½İÌ¹‰…Í”¹äí˜¹Í¡…‘½İ	…Í•lÉtõÍ¡…‘½İÌ¹‰…Í”¹èì(€€€€€€€˜¹Í¡…‘½İ	…Í•lÍtõÍ¡…‘½İÌ¹ÍÁ…¸ì(€€€€€€€˜¹Í¡…‘½İI¥¡ÑlÁtõÍ¡…‘½İÌ¹É¥¡Ğ¹àí˜¹Í¡…‘½İI¥¡ÑlÅtõÍ¡…‘½İÌ¹É¥¡Ğ¹äí˜¹Í¡…‘½İI¥¡ÑlÉtõÍ¡…‘½İÌ¹É¥¡Ğ¹èì(€€€€€€€˜¹Í¡…‘½İI¥¡ÑlÍtõÍ¡…‘½İÌ¹‘¥ÍĞì(€€€€€€€˜¹Í¡…‘½İUÁlÁtõÍ¡…‘½İÌ¹ÕÀ¹àí˜¹Í¡…‘½İUÁlÅtõÍ¡…‘½İÌ¹ÕÀ¹äí˜¹Í¡…‘½İUÁlÉtõÍ¡…‘½İÌ¹ÕÀ¹èì(€€€€€€€˜¹Í¡…‘½İUÁlÍtõ™±½…Ğ¡Í¡…‘½İM¥é•|¤ì(€€€€€€€½¹ÍĞXÁÉ½©•Ñ¥½¸õ¹½É´¡É½ÍÌ¡Í¡…‘½İÌ¹ÕÀ±Í¡…‘½İÌ¹É¥¡Ğ¤¤ì(€€€€€€€˜¹Í¡…‘½İ¥É•Ñ¥½¹lÁtõÁÉ½©•Ñ¥½¸¹àí˜¹Í¡…‘½İ¥É•Ñ¥½¹lÅtõÁÉ½©•Ñ¥½¸¹äí˜¹Í¡…‘½İ¥É•Ñ¥½¹lÉtõÁÉ½©•Ñ¥½¸¹èí˜¹Í¡…‘½İ¥É•Ñ¥½¹lÍtõ™±½…Ğ¡Í¡…‘½İ]¥‘Ñ¡|¤ì(€€€€€€€½¹ÍĞX‘ÈõÍ¡…‘½İÕ…±I¥¡Ğ¡Í¡…‘½İÌ¤±‘ÔõÍ¡…‘½İÕ…±UÀ¡Í¡…‘½İÌ¤ì(€€€€€€€˜¹Í¡…‘½İÕ…±I¥¡ÑlÁtõ‘È¹àí˜¹Í¡…‘½İÕ…±I¥¡ÑlÅtõ‘È¹äí˜¹Í¡…‘½İÕ…±I¥¡ÑlÉtõ‘È¹èí˜¹Í¡…‘½İÕ…±I¥¡ÑlÍtõÍ¡…‘½İ‘•|¹İ¥‘Ñ ôõÍ¡…‘½İ‘•Ñ±…Í]¥‘Ñ üÄ¹˜èÀ¹˜ì(€€€€€€€˜¹Í¡…‘½İÕ…±UÁlÁtõ‘Ô¹àí˜¹Í¡…‘½İÕ…±UÁlÅtõ‘Ô¹äí˜¹Í¡…‘½İÕ…±UÁlÉtõ‘Ô¹èí˜¹Í¡…‘½İÕ…±UÁlÍtõÍ¡…‘½İ•ÁÑ¡M…±•|ì(€€€€€€€¥˜¡éÍ¡…‘½ÜÀÀÔèé±½‰…±I•…‘ä¡Í¡…‘½İÌ¤¥í˜¹Í¡…‘½İ±½‰…±lÁtõÍ¡…‘½İÌ¹±½‰…±•¹Ñ•É`í˜¹Í¡…‘½İ±½‰…±lÅtõÍ¡…‘½İÌ¹±½‰…±•¹Ñ•Édí˜¹Í¡…‘½İ±½‰…±lÉtõÍ¡…‘½İÌ¹±½‰…±A¥Ñ í˜¹Í¡…‘½İ±½‰…±lÍtõ™±½…Ğ¡éÍ¡…‘½ÜÀÀÔèé±½‰…±M¥‘”¤íô(€€€€€€€I…ÍÑ•ÉA…É¥Ñå…Ñ„Á…É¥Ñåíôì(€€€€€€€½¹ÍĞ‰½½°é5…Ñ•É¥…±=¸õéµ…Ñ•É¥…°èé•¹…‰±• ¤ì(€€€€€€€Á…É¥Ñä¹½¹ÑÉ½±ÍlÁtõÉ…ÍÑ•É½±½É¹•Éå	…±…¹•¹…‰±• ¤üÄ¹˜èÀ¹˜ì(€€€€€€€Á…É¥Ñä¹½¹ÑÉ½±ÍlÅtõÉ…ÍÑ•É½±½ÉáÁ½ÍÕÉ” ¤ì(€€€€€€€Á…É¥Ñä¹½¹ÑÉ½±ÍlÉtõÉ…ÍÑ•É¥±µ¥Q½¹•µ…Á¹…‰±• ¤üÄ¹˜èÀ¹˜ì(€€€€€€€™½È¡Í¥é•}Ğ¤ôÀí¤ñÍ•¹”¹µ…Ğ¹Í¥é” ¤˜™¤ñ­5…á5…Ñ•É¥…±Ìí¤¬¬¥ì(€€€€€€€€€€€½¹ÍĞ5…Ñ•É¥…°˜´õÍ•¹”¹µ…Ñm¥tì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼ÀõÉ…ÍÑ•É}µ…Ñ•É¥…°èéÁÉ•Á…É”¡´±±…µÁ…Ñ½È±é5…Ñ•É¥…±=¸¤ì(€€€€€€€€€€€˜¹Ñ•áÑÕÉ••Ñ…¥±m¥ulÁtõ™±½…Ğ¡ÁÉ½Ñ•Ñ•‘1…å•É}m¥t¤ì(€€€€€€€€€€€˜¹Ñ•áÑÕÉ••Ñ…¥±m¥ulÅtõÀ¹•µ¥ÍÍ¥½¹MÑÉ•¹Ñ ğÀ¹˜üÄ¹˜èÀ¹˜ì(€€€€€€€€€€€˜¹Ñ•áÑÕÉ••Ñ…¥±m¥ulÉtõÀ¹é´¹µ•Ñ…°í˜¹Ñ•áÑÕÉ••Ñ…¥±m¥ulÍtõÀ¹é´¹‘¥™™ÕÍ”ì(€€€€€€€€€€€˜¹µ…Ñ•É¥…±m¥ulÁtõÀ¹µ•Ñ…°ì(€€€€€€€€€€€˜¹µ…Ñ•É¥…±m¥ulÅtõÀ¹é´¹É½Õ¡M…±”ì(€€€€€€€€€€€˜¹µ…Ñ•É¥…±m¥ulÉtôÄ¹˜µ™±½…Ğ¡´¹ÑÉ…¹Íµ¥ÍÍ¥½¹A•É•¹Ğ¤¼ÄÀÀ¹˜ì(€€€€€€€€€€€˜¹µ…Ñ•É¥…±m¥ulÍtõ´¹¹½Éµ…±5¥À¹•µÁÑä ¤üÀ¹˜èÄ¹˜ì(€€€€€€€€€€€˜¹•µ¥ÍÍ¥½¹m¥ulÁtõÀ¹•µ¥ÍÍ¥½¹Hí˜¹•µ¥ÍÍ¥½¹m¥ulÅtõÀ¹•µ¥ÍÍ¥½¹í˜¹•µ¥ÍÍ¥½¹m¥ulÉtõÀ¹•µ¥ÍÍ¥½¹í˜¹•µ¥ÍÍ¥½¹m¥ulÍtõÀ¹•µ¥ÍÍ¥½¹MÑÉ•¹Ñ ì(€€€€€€€€€€€Á…É¥Ñä¹‘¥™™ÕÍ•m¥ulÁtõÀ¹‘¥™™ÕÍ•	…Í”íÁ…É¥Ñä¹‘¥™™ÕÍ•m¥ulÅtõÀ¹‘¥™™ÕÍ•…äíÁ…É¥Ñä¹‘¥™™ÕÍ•m¥ulÉtõÀ¹‘¥™™ÕÍ•¥É•ĞíÁ…É¥Ñä¹‘¥™™ÕÍ•m¥ulÍtõ™±½…Ğ¡É…ÍÑ•É}µ…Ñ•É¥…°èé…ÕÑ¡½É•‘5…Í¬¡´¤¤ì(€€€€€€€€€€€Á…É¥Ñä¹ÍÁ•Õ±…Ém¥ulÁtõÀ¹ÍÁ•ŒíÁ…É¥Ñä¹ÍÁ•Õ±…Ém¥ulÅtõÀ¹Á½İ•Èì(€€€€€€€€€€€Á…É¥Ñä¹ÍÁ•Õ±…Ém¥ulÉtô …´¹É½Õ¡¹•ÍÍ5¥À¹•µÁÑä ¤˜™´¹É…ÍÑ•ÉMÁ•Õ±…ÉA½İ•ÈğÀ¹˜¤üÄ¹˜èÀ¹˜ì(€€€€€€€€€€€Á…É¥Ñä¹±½İm¥ulÁtõÀ¹±½İHíÁ…É¥Ñä¹±½İm¥ulÅtõÀ¹±½İíÁ…É¥Ñä¹±½İm¥ulÉtõÀ¹±½İíÁ…É¥Ñä¹±½İm¥ulÍtõÀ¹±½İMÑÉ•¹Ñ ì(€€€€€€€ô(€€€€€€€Õ¥¹ĞÌÉ}Ğ±¥¡ÑÌôÀì(€€€€€€€É…ÍÑ•É}±¥¡ÑÌèé™½É…¡I•™•É•¹”¡Í•¹”±l™t¡½¹ÍĞ1¥¡Ğ˜°±™±½…ĞÍ…±”¥ì(€€€€€€€€€€€½¹ÍĞÕ¥¹ĞÌÉ}Ğ¨õ±¥¡ÑÌ¬¬ì(€€€€€€€€€€€É…ÍÑ•É}±¥¡ÑÌèéÁ…¬¡°±Í…±”±Á…É¥Ñä¹±¥¡ÑA½Ím©t±Á…É¥Ñä¹±¥¡ÑI‰m©t±Á…É¥Ñä¹±¥¡Ñ½¹•m©t¤ì(€€€€€€€€€€€¥˜¡¨ñ­1¥¡ÑÌ¥ì(€€€€€€€€€€€€€€€ÍÑèéµ•µÁä¡˜¹±¥¡ÑA½Ím©t±Á…É¥Ñä¹±¥¡ÑA½Ím©t±Í¥é•½˜¡Á…É¥Ñä¹±¥¡ÑA½Ím©t¤¤ì(€€€€€€€€€€€€€€€ÍÑèéµ•µÁä¡˜¹±¥¡ÑI‰m©t±Á…É¥Ñä¹±¥¡ÑI‰m©t±Í¥é•½˜¡Á…É¥Ñä¹±¥¡ÑI‰m©t¤¤ì(€€€€€€€€€€€€€€€ÍÑèéµ•µÁä¡˜¹±¥¡Ñ½¹•m©t±Á…É¥Ñä¹±¥¡Ñ½¹•m©t±Í¥é•½˜¡Á…É¥Ñä¹±¥¡Ñ½¹•m©t¤¤ì(€€€€€€€€€€€ô(€€€€€€€ô¤ì(€€€€€€€Á…É¥Ñä¹½¹ÑÉ½±ÍlÍtõ™±½…Ğ¡±¥¡ÑÌ¤ì(€€€€€€€ÍÑèéµ•µÁä¡Á…É¥Ñå|¹µ…ÁÁ•°™Á…É¥Ñä±Í¥é•½˜¡Á…É¥Ñä¤¤í™±ÕÍ ¡Á…É¥Ñå|¤ì(€€€€€€€¥˜¡¥Ù…¥±…‰±•|¥ì(€€€€€€€€€€€˜¹¥=É¥¥¹lÁtõ¥Q…‰±•|¹½É¥¥¸¹àí˜¹¥=É¥¥¹lÅtõ¥Q…‰±•|¹½É¥¥¸¹äì(€€€€€€€€€€€˜¹¥=É¥¥¹lÉtõ¥Q…‰±•|¹½É¥¥¸¹èì(€€€€€€€€€€€˜¹¥%¹ÙMÁ…¹lÁtôÄ¹˜½ÍÑèéµ…à ¸ÀÀÅ˜±¥Q…‰±•|¹ÍÁ…¸¹à¤ì(€€€€€€€€€€€˜¹¥%¹ÙMÁ…¹lÅtôÄ¹˜½ÍÑèéµ…à ¸ÀÀÅ˜±¥Q…‰±•|¹ÍÁ…¸¹ä¤ì(€€€€€€€€€€€˜¹¥%¹ÙMÁ…¹lÉtôÄ¹˜½ÍÑèéµ…à ¸ÀÀÅ˜±¥Q…‰±•|¹ÍÁ…¸¹è¤ì(€€€€€€€€€€€˜¹¥%¹™½lÁtôÄ¹˜í˜¹¥%¹™½lÅtõ¥5¥á|ì(€€€€€€€ô(€€€€€€€˜¹µ¥ÍlÁtõ™±½…Ğ¡ÍÑèéµ¥¸¡±¥¡ÑÌ±­1¥¡ÑÌ¤¤ì(€€€€€€€˜¹µ¥ÍlÅtõÍÉ‰½±½É¹…‰±•‘|üÄ¹˜èÀ¹˜ì€¼¼±¥¹•…ÈÍ¡…‘•È€´øÍI™É…µ•‰Õ™™•È½ÕÑÁÕĞ(€€€€€€€˜¹µ¥ÍlÉtõ±ĞÉI•ÅÕ•ÍÑ•‘|˜™±ĞÉ	Õ™™•ÉÍI•…‘å|üÄ¹˜èÀ¹˜ì(€€€€€€€¥˜¡˜¹µ¥ÍlÉtø¸Õ˜¥ì(€€€€€€€€€€€˜¹±ĞÉ	½Õ¹‘ÍlÁtõ±ĞÉÁÕM•¹•|¹ÑÉ¥…¹±•½Õ¹Ğì(€€€€€€€€€€€˜¹±ĞÉ	½Õ¹‘ÍlÅtõÕ¥¹ĞÌÉ}Ğ¡±ĞÉA±…¹|¹ÍÑ…Ñ•Ì¹Í¥é” ¤¤ì(€€€€€€€€€€€˜¹±ĞÉ	½Õ¹‘ÍlÉtõÕ¥¹ĞÌÉ}Ğ¡±ĞÉA±…¹|¹Í…µÁ±•MÑ…Ñ•Ì¹Í¥é” ¤¤ì(€€€€€€€€€€€˜¹±ĞÉ	½Õ¹‘ÍlÍtõÕ¥¹ĞÌÉ}Ğ¡±ĞÉ•½µ•ÑÉå|¹Ù•ÉÑ¥•Ì¹Í¥é” ¤¤ì(€€€€€€€ô(€€€€€€€˜¹…Ñµ½ÍÁ¡•É•%¹™½lÁtõÍ•¹”¹Õ¹‘•Éİ…Ñ•É¹Ù¥É½¹µ•¹ĞüÀ¹˜é…Ñµ½ÍÁ¡•É”èé‘•¹Í¥Ñä ¤ì(€€€€€€€˜¹…Ñµ½ÍÁ¡•É•%¹™½lÅtõ…Ñµ½ÍÁ¡•É”èéµ…á¥ÍÑ…¹”ì(€€€€€€€¥˜¡˜¹…Ñµ½ÍÁ¡•É•%¹™½lÁtøÀ¹˜¥˜¹…Ñµ½ÍÁ¡•É•1¥¡ÑÌõ…Ñµ½ÍÁ¡•É”èéÍ•±•Ñ1¥¡ÑÌ¡Í•¹”±…´±‘…å±¥¡Ğ±±…µÁ…Ñ½È¤ì(€€€€€€€µ•µÁä¡Õ¹¥™½Éµ|¹µ…ÁÁ•°™˜±Í¥é•½˜¡˜¤¤í™±ÕÍ ¡Õ¹¥™½Éµ|¤ì(€€€ô)ÁÕ‰±¥Œè(€€€‰½½°µ…Ñ¡•ÍI•ÅÕ•ÍÑ•‘EÕ…±¥Ñä ¤½¹ÍĞì(€€€€€€€¥˜ …ÍÑ…ÉÑ•‘|¥É•ÑÕÉ¸ÑÉÕ”ì(€€€€€€€½¹ÍĞ…ÕÑ¼ÄõÉ…ÍÑ•ÉEÕ…±¥ÑåM•ÑÑ¥¹Ì ¤ì(€€€€€€€É•ÑÕÉ¸Ä¹µÍ……M…µÁ±•Ìôõ½¹™¥ÕÉ•‘EÕ…±¥Ñå|¹µÍ……M…µÁ±•Ì˜™Ä¹…¹¥Í½ÑÉ½Áäôõ½¹™¥ÕÉ•‘EÕ…±¥Ñå|¹…¹¥Í½ÑÉ½Áäì(€€€ô(€€€•áÁ±¥¥ĞYÕ±­…¹I…ÍÑ•È¡Ù½¥¨İ¥¸ÌÉ]¥¹‘½Üõ¹Õ±±ÁÑÈ±Ù½¥¨Í¡…É•‘%¹ÍÑ…¹”õ¹Õ±±ÁÑÈ°(€€€€€€€€€€€€€€€€€€€€€€€€€Õ¥¹ÑÁÑÉ}ĞÍ¡…É•‘MÕÉ™…”ôÀ¤éÁÉ•Í•¹Ñ]¥¹‘½İ|¡İ¥¸ÌÉ]¥¹‘½Ü¥ì(€€€€€€€¥˜¡Í¡…É•‘%¹ÍÑ…¹•ññÍ¡…É•‘MÕÉ™…”¥ì(€€€€€€€€€€€¥˜ …Í¡…É•‘%¹ÍÑ…¹•ñğ…Í¡…É•‘MÕÉ™…”¤(€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰EĞYÕ±­…¸]M$É•ÅÕ¥É•Ì‰½Ñ Y­%¹ÍÑ…¹”…¹E]¥¹‘½ÜY­MÕÉ™…•-!Hˆ¤ì(€€€€€€€€€€€¥¹ÍÑ…¹•|õÉ•¥¹Ñ•ÉÁÉ•Ñ}…ÍĞñY­%¹ÍÑ…¹”ø¡Í¡…É•‘%¹ÍÑ…¹”¤ì(€€€€€€€€€€€‘¥ÍÁ±…åMÕÉ™…•|õÙÕ±­…¹!…¹‘±•É½µ	¥ÑÌñY­MÕÉ™…•-!Hø¡Í¡…É•‘MÕÉ™…”¤ì(€€€€€€€€€€€½İ¹Í%¹ÍÑ…¹•|õ™…±Í”ì(€€€€€€€€€€€½İ¹ÍMÕÉ™…•|õ™…±Í”ì(€€€€€€€ô(€€€ô(€€€ùYÕ±­…¹I…ÍÑ•È ¥ì(€€€€€€€€¼¼=ÁĞµ¥¸Ñ•…É‘½İ¸‰É•…‘ÉÕµ‰ÌÑ¼‘¥ÍÑ¥¹Õ¥Í ATÍ¡ÕÑ‘½İ¸™É½´(€€€€€€€€¼¼]¥¹‘½İÌIP½Ñ¡É•…µ±½…°ÉÕ¹Ñ¥µ”Ñ•Éµ¥¹…Ñ¥½¸€ ÁáÀÀÀÀĞÀä¤¸(€€€€€€€½¹ÍĞ‰½½°ÑÉ…”õÍÑèé•Ñ•¹Ø ‰M}]IA}Y-}%}QI=]8ˆ¤„õ¹Õ±±ÁÑÈì(€€€€€€€…ÕÑ¼¡•­Á½¥¹Ğõl™t¡½¹ÍĞ¡…È¨ÍÑ…”¥ì(€€€€€€€€€€€¥˜¡ÑÉ…”¥ÍÑèé•ÉÈğğ‰m]I@YÕ±­…¹t±•…¹ÕÀ€ˆğñÍÑ…”ğñÍÑèé•¹‘°ì(€€€€€€€ôì(€€€€€€€¡•­Á½¥¹Ğ ‰	%8ˆ¤ì(€€€€€€€¥˜ …‘•Ù¥•|¥ì(€€€€€€€€€€€¥˜¡½İ¹ÍMÕÉ™…•|˜™‘¥ÍÁ±…åMÕÉ™…•|˜™¥¹ÍÑ…¹•|¥Ù­•ÍÑÉ½åMÕÉ™…•-!H¡¥¹ÍÑ…¹•|±‘¥ÍÁ±…åMÕÉ™…•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€¥˜¡½İ¹Í%¹ÍÑ…¹•|˜™¥¹ÍÑ…¹•|¥Ù­•ÍÑÉ½å%¹ÍÑ…¹”¡¥¹ÍÑ…¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€É•ÑÕÉ¸ì(€€€€€€€ô(€€€€€€€¡•­Á½¥¹Ğ ‰Y%}%1}	%8ˆ¤ì(€€€€€€€½¹ÍĞY­I•ÍÕ±Ğ¥‘±•I•ÍÕ±ĞõÙ­•Ù¥•]…¥Ñ%‘±”¡‘•Ù¥•|¤ì(€€€€€€€¥˜¡ÑÉ…”¥ÍÑèé•ÉÈğğ‰m]I@YÕ±­…¹t±•…¹ÕÀY%}%1}IMU1P€ˆğñ¥¹Ğ¡¥‘±•I•ÍÕ±Ğ¤ğñÍÑèé•¹‘°ì(€€€€€€€€¼¼Q¡”…Ñ¥Ù”Í±½Ğ±¥Ù•Ì¥¸Ñ¡”½É¥¥¹…°µ•µ‰•ÉÌ¸Q¡”¥¹…Ñ¥Ù”Í±½Ğ(€€€€€€€€¼¼µÕÍĞ‰”‘•ÍÑÉ½å••áÁ±¥¥Ñ±ä‰•™½É”Ñ¡”Í¡…É•‘•Ù¥”½‘•ÍÉ¥ÁÑ½ÉÌ¸(€€€€€€€™½È¡É…µ•M±½Ğ˜Í±½Ğé™É…µ•M±½ÑÍ|¥ì(€€€€€€€€€€€¥˜¡Í±½Ğ¹™É…µ•‰Õ™™•È¥Ù­•ÍÑÉ½åÉ…µ•‰Õ™™•È¡‘•Ù¥•|±Í±½Ğ¹™É…µ•‰Õ™™•È±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€¥˜¡Í±½Ğ¹…ÅÕ¥É•¥Ù­•ÍÑÉ½åM•µ…Á¡½É”¡‘•Ù¥•|±Í±½Ğ¹…ÅÕ¥É•±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€¥˜¡Í±½Ğ¹…ÅÕ¥É•‘•¹”¥Ù­•ÍÑÉ½å•¹”¡‘•Ù¥•|±Í±½Ğ¹…ÅÕ¥É•‘•¹”±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€™É•”¡Í±½Ğ¹É•…‘‰…¬¤í™É•”¡Í±½Ğ¹Õ¹¥™½É´¤í™É•”¡Í±½Ğ¹Á…É¥Ñä¤í™É•”¡Í±½Ğ¹ÑÉ…¹ÍÁ…É•¹Ğ¤ì(€€€€€€€€€€€™É•”¡Í±½Ğ¹½±½È¤í™É•”¡Í±½Ğ¹µÍ½±½È¤í™É•”¡Í±½Ğ¹‘•ÁÑ ¤ì(€€€€€€€€€€€¥˜¡Í±½Ğ¹ÅÕ•É¥•Ì¥Ù­•ÍÑÉ½åEÕ•ÉåA½½°¡‘•Ù¥•|±Í±½Ğ¹ÅÕ•É¥•Ì±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€¥˜¡Í±½Ğ¹™•¹”¥Ù­•ÍÑÉ½å•¹”¡‘•Ù¥•|±Í±½Ğ¹™•¹”±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€¥˜¡Í±½Ğ¹½µµ…¹‘Ì¥Ù­•ÍÑÉ½å½µµ…¹‘A½½°¡‘•Ù¥•|±Í±½Ğ¹½µµ…¹‘Ì±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€Í±½ĞõÉ…µ•M±½Ñíôì(€€€€€€€ô(€€€€€€€¡•­Á½¥¹Ğ ‰I5}M1=QM}I1Mˆ¤ì(€€€€€€€¥˜¡™É…µ•‰Õ™™•É|¥Ù­•ÍÑÉ½åÉ…µ•‰Õ™™•È¡‘•Ù¥•|±™É…µ•‰Õ™™•É|±¹Õ±±ÁÑÈ¤ì(€€€€€€€™½È¡Y­M•µ…Á¡½É”Í•´é¥µ…•I•…‘å|¥¥˜¡Í•´¥Ù­•ÍÑÉ½åM•µ…Á¡½É”¡‘•Ù¥•|±Í•´±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡¥µ…•ÅÕ¥É•‘|¥Ù­•ÍÑÉ½åM•µ…Á¡½É”¡‘•Ù¥•|±¥µ…•ÅÕ¥É•‘|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡¥µ…•ÅÕ¥É•‘•¹•|¥Ù­•ÍÑÉ½å•¹”¡‘•Ù¥•|±¥µ…•ÅÕ¥É•‘•¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡Íİ…Á¡…¥¹|¥Ù­•ÍÑÉ½åMİ…Á¡…¥¹-!H¡‘•Ù¥•|±Íİ…Á¡…¥¹|±¹Õ±±ÁÑÈ¤ì(€€€€€€€‘•ÍÑÉ½åI•Ñ¥É•‘Mİ…Á¡…¥¹Ì ¤ì(€€€€€€€™É•”¡É•…‘‰…­|¤í™É•”¡Õ¹¥™½Éµ|¤í™É•”¡Á…É¥Ñå|¤í™É•”¡Ù•ÉÑ¥•Í|¤í™É•”¡¥¹‘¥•Í|¤í™É•”¡ÑÉ…¹ÍÁ…É•¹Ñ|¤í™É•”¡‰½áQ•µÁ±…Ñ•|¤í™É•”¡‰½á%¹ÍÑ…¹•Í|¤í™É•”¡™½±¥…•Q•µÁ±…Ñ•|¤í™É•”¡™½±¥…•%¹ÍÑ…¹•Í|¤ì(€€€€€€€™É•”¡±ĞÉA…É…µÍ	Õ™™•É|¤í™É•”¡±ĞÉ•½µ•ÑÉå	Õ™™•É|¤í™É•”¡±ĞÉ=É‘•É	Õ™™•É|¤í™É•”¡±ĞÉ	Ù¡	Õ™™•É|¤ì(€€€€€€€™É•”¡±ĞÉ%¹‘•á	Õ™™•É|¤í™É•”¡±ĞÉI…å	Õ™™•É|¤í™É•”¡±ĞÉ]½É­	Õ™™•É|¤í™É•”¡±ĞÉ•¹Ñ•ÉI…‘¥…¹•	Õ™™•É|¤ì(€€€€€€€™É•”¡±ĞÉM…µÁ±•I…‘¥…¹•	Õ™™•É|¤í™É•”¡±ĞÉ5…Á	Õ™™•É|¤í™É•”¡±ĞÉMÑ…Ñ•	Õ™™•É|¤í™É•”¡±ĞÉM…µÁ±•MÑ…Ñ•	Õ™™•É|¤í™É•”¡±ĞÉÕµµå	Õ™™•É|¤ì(€€€€€€€™É•”¡½±½É|¤í™É•”¡µÍ½±½É|¤í™É•”¡‘•ÁÑ¡|¤í™É•”¡…±‰•‘½|¤í™É•”¡ÍÕÉ™…•|¤í™É•”¡Í¡…‘½İ|¤í™É•”¡Í¡…‘½İ‘•|¤ì(€€€€€€€™É•”¡‘•Ñ…¥±±‰•‘½|¤í™É•”¡‘•Ñ…¥±MÕÉ™…•|¤ì(€€€€€€€™É•”¡¤Á|¤í™É•”¡¤Å|¤ì(€€€€€€€¡•­Á½¥¹Ğ ‰	UIM}QaQUIM}I1Mˆ¤ì(€€€€€€€¥˜¡…Ñµ½ÍÁ¡•É•A¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±…Ñµ½ÍÁ¡•É•A¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡±ĞÉM•±•Ñ•‘A¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±±ĞÉM•±•Ñ•‘A¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡±ĞÉQÉ¥…¹±•A¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±±ĞÉQÉ¥…¹±•A¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡Í­åA¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±Í­åA¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡‘•ÁÑ¡½±¥…•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±‘•ÁÑ¡½±¥…•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡‘•ÁÑ¡	½á|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±‘•ÁÑ¡	½á|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡‘•ÁÑ¡=Á…ÅÕ•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±‘•ÁÑ¡=Á…ÅÕ•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡™½±¥…•A¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±™½±¥…•A¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡‰½áA¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±‰½áA¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡…±Á¡…A¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±…±Á¡…A¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡½Á…ÅÕ•A¥Á•±¥¹•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹”¡‘•Ù¥•|±½Á…ÅÕ•A¥Á•±¥¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡Á¥Á•±¥¹•…¡•|¥Ù­•ÍÑÉ½åA¥Á•±¥¹•…¡”¡‘•Ù¥•|±Á¥Á•±¥¹•…¡•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡±…å½ÕÑ|¥Ù­•ÍÑÉ½åA¥Á•±¥¹•1…å½ÕĞ¡‘•Ù¥•|±±…å½ÕÑ|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡±ĞÉ½µÁÕÑ•1…å½ÕÑ|¥Ù­•ÍÑÉ½åA¥Á•±¥¹•1…å½ÕĞ¡‘•Ù¥•|±±ĞÉ½µÁÕÑ•1…å½ÕÑ|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡É•¹‘•ÉA…ÍÍ|¥Ù­•ÍÑÉ½åI•¹‘•ÉA…ÍÌ¡‘•Ù¥•|±É•¹‘•ÉA…ÍÍ|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡…±‰•‘½M…µÁ±•É|¥Ù­•ÍÑÉ½åM…µÁ±•È¡‘•Ù¥•|±…±‰•‘½M…µÁ±•É|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡ÁÉ½Ñ•Ñ•‘M…µÁ±•É|¥Ù­•ÍÑÉ½åM…µÁ±•È¡‘•Ù¥•|±ÁÉ½Ñ•Ñ•‘M…µÁ±•É|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡Í¡…‘½İM…µÁ±•É|¥Ù­•ÍÑÉ½åM…µÁ±•È¡‘•Ù¥•|±Í¡…‘½İM…µÁ±•É|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡¥M…µÁ±•É|¥Ù­•ÍÑÉ½åM…µÁ±•È¡‘•Ù¥•|±¥M…µÁ±•É|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡‘•ÍÉ¥ÁÑ½ÉA½½±|¥Ù­•ÍÑÉ½å•ÍÉ¥ÁÑ½ÉA½½°¡‘•Ù¥•|±‘•ÍÉ¥ÁÑ½ÉA½½±|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡±ĞÉ•ÍÉ¥ÁÑ½ÉA½½±|¥Ù­•ÍÑÉ½å•ÍÉ¥ÁÑ½ÉA½½°¡‘•Ù¥•|±±ĞÉ•ÍÉ¥ÁÑ½ÉA½½±|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡‘•ÍÉ¥ÁÑ½É1…å½ÕÑ|¥Ù­•ÍÑÉ½å•ÍÉ¥ÁÑ½ÉM•Ñ1…å½ÕĞ¡‘•Ù¥•|±‘•ÍÉ¥ÁÑ½É1…å½ÕÑ|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡±ĞÉ•ÍÉ¥ÁÑ½É1…å½ÕÑ|¥Ù­•ÍÑÉ½å•ÍÉ¥ÁÑ½ÉM•Ñ1…å½ÕĞ¡‘•Ù¥•|±±ĞÉ•ÍÉ¥ÁÑ½É1…å½ÕÑ|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡ÅÕ•É¥•Í|¥Ù­•ÍÑÉ½åEÕ•ÉåA½½°¡‘•Ù¥•|±ÅÕ•É¥•Í|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡™•¹•|¥Ù­•ÍÑÉ½å•¹”¡‘•Ù¥•|±™•¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡½µµ…¹‘Í|¥Ù­•ÍÑÉ½å½µµ…¹‘A½½°¡‘•Ù¥•|±½µµ…¹‘Í|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¡•­Á½¥¹Ğ ‰Y%}=	)QM}I1Mˆ¤ì(€€€€€€€Ù­•ÍÑÉ½å•Ù¥”¡‘•Ù¥•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¡•­Á½¥¹Ğ ‰Y%}MQI=eˆ¤ì(€€€€€€€¥˜¡½İ¹ÍMÕÉ™…•|˜™‘¥ÍÁ±…åMÕÉ™…•|¥Ù­•ÍÑÉ½åMÕÉ™…•-!H¡¥¹ÍÑ…¹•|±‘¥ÍÁ±…åMÕÉ™…•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¥˜¡½İ¹Í%¹ÍÑ…¹•|˜™¥¹ÍÑ…¹•|¥Ù­•ÍÑÉ½å%¹ÍÑ…¹”¡¥¹ÍÑ…¹•|±¹Õ±±ÁÑÈ¤ì(€€€€€€€¡•­Á½¥¹Ğ ‰%9MQ9}MQI=eˆ¤ì(€€€ô(€€€‰½½°É•¹‘•È¡½¹ÍĞM•¹”˜Í•¹”±½¹ÍĞM¡…‘½İ5…À˜Í¡…‘½İÌ±½¹ÍĞ…µ•É„˜…´°(€€€€€€€€€€€€€€€¥¹ĞÜ±¥¹Ğ ±ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}Ğø˜Á¥á•±Ì±MÑ…ÑÌ˜ÍÑ…ÑÌ±ÍÑèéİÍÑÉ¥¹œ˜•ÉÉ½È¥ì(€€€€€€€½¹ÍĞ…ÕÑ¼ÍÑ…ÉÑ•õ±½¬èé¹½Ü ¤ì(€€€€€€€ÑÉäì(¥™‘•˜}}9I=%}|(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼ÁÉ•Í•¹Ñ…Ñ¥½¹Á½ õ…¹‘É½¥‘AÉ•Í•¹Ñ…Ñ¥½¹Á½ ¹Í¹…ÁÍ¡½Ğ ¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼¡•­AÉ•Í•¹Ñ…Ñ¥½¸õl™uì(€€€€€€€€€€€€€€€¥˜¡‘¥ÍÁ±…åMÕÉ™…•|˜˜……¹‘É½¥‘AÉ•Í•¹Ñ…Ñ¥½¹Á½ ¹…•ÁÑÌ¡ÁÉ•Í•¹Ñ…Ñ¥½¹Á½ ¤¤(€€€€€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰¹‘É½¥ÁÉ•Í•¹Ñ…Ñ¥½¸¥¹Ñ•ÉÉÕÁÑ•‰ä±¥™•å±”ˆ¤ì(€€€€€€€€€€€ôì(€€€€€€€€€€€¡•­AÉ•Í•¹Ñ…Ñ¥½¸ ¤ì(•¹‘¥˜(€€€€€€€€€€€¥˜¡ÜğÅññ ğÅññÜøĞÀäÙññ øĞÀäØ¥Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰%¹Ù…±¥É•¹‘•ÈÍ¥é”ˆ¤ì(€€€€€€€€€€€¥˜ …ÍÑ…ÉÑ•‘|¥½¹™¥ÕÉ” ¤ì(€€€€€€€€€€€½¹ÍĞ¡…È¨±ĞÉMİ¥Ñ õÍÑèé•Ñ•¹Ø ‰4Í}XÄİ}1U5QIÉ}YU1-8ˆ¤ì(€€€€€€€€€€€½¹ÍĞ‰½½°É•ÅÕ•ÍÑ1ĞÈõ±ĞÉMİ¥Ñ ˜™ÍÑèéÍÑÉµÀ¡±ĞÉMİ¥Ñ °ˆÄˆ¤ôôÀì(€€€€€€€€€€€¥˜¡É•ÅÕ•ÍÑ1ĞÈ„õ±ĞÉI•ÅÕ•ÍÑ•‘|¥ì(€€€€€€€€€€€€€€€¥˜¡…Ñ¥Ù•A•¹‘¥¹}ññ™É…µ•M±½ÑÍI•…‘å|¥‘É…¥¹A•¹‘¥¹É…µ•Ì ¤ì(€€€€€€€€€€€€€€€±ĞÉI•ÅÕ•ÍÑ•‘|õÉ•ÅÕ•ÍÑ1ĞÈí±ĞÉAÉ•Á…É•‘|õ™…±Í”íÍ•¹•-•å|õíôì(€€€€€€€€€€€€€€€¥˜ …±ĞÉI•ÅÕ•ÍÑ•‘|¥É•±•…Í•1ĞÉ	Õ™™•ÉÌ ¤ì(€€€€€€€€€€€€€€€…Ñ¥Ù••ÍÉ¥ÁÑ½ÉI•…‘å|õ™…±Í”ì(€€€€€€€€€€€€€€€™½È¡…ÕÑ¼˜Í±½Ğé™É…µ•M±½ÑÍ|¥Í±½Ğ¹‘•ÍÉ¥ÁÑ½ÉI•…‘äõ™…±Í”ì(€€€€€€€€€€€ô(€€€€€€€€€€€¥˜¡±ĞÉI•ÅÕ•ÍÑ•‘|˜™…Íå¹É…µ•Í|¥‘É…¥¹A•¹‘¥¹É…µ•Ì ¤ì(€€€€€€€€€€€Õ±±¥¹¹…‰±•‘|õÉ…ÍÑ•ÉEÕ…±¥ÑåM•ÑÑ¥¹Ì ¤¹™ÉÕÍÑÕµÕ±±¥¹œì(€€€€€€€€€€€™É…µ•I•Ñ¥É•]…¥Ñ5Í|õ™É…µ•É…¥¹]…¥Ñ5Í|ôÀ¸Àì(€€€€€€€€€€€¥˜¡…Íå¹É…µ•Í|¥ì(€€€€€€€€€€€€€€€…±±½…Ñ•M•½¹‘É…µ” ¤ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼¥¹½µ¥¹œõÍ•¹•-•ä¡Í•¹”¤ì(€€€€€€€€€€€€€€€½¹ÍĞ‰½½°Í•¹•5½‘¥™¥•õÙ­‘¥ÉÑäèé±…ÍÍ¥™ä¡Í•¹•-•å|±¥¹½µ¥¹œ¤„õÙ­‘¥ÉÑäèéUÁ‘…Ñ”èé9½¹”ì(€€€€€€€€€€€€€€€½¹ÍĞ‰½½°Í¡…‘½İ5½‘¥™¥•õÍ¡…‘½İM¥é•|„õÕ¥¹ĞÌÉ}Ğ¡Í¡…‘½İÌ¹Í¥é”¥ññÍ¡…‘½İ]¥‘Ñ¡|„õÕ¥¹ĞÌÉ}Ğ¡Í¡…‘½İ]¥‘Ñ ¡Í¡…‘½İÌ¤¤ñğ(€€€€€€€€€€€€€€€€€€€Í¡…‘½İÌ¹¥µµÕÑ…‰±•M•É¥…°ôôÁññÍ¡…‘½İ%µµÕÑ…‰±•M•É¥…±|„õÍ¡…‘½İÌ¹¥µµÕÑ…‰±•M•É¥…°ì(€€€€€€€€€€€€€€€½¹ÍĞ‰½½°Í¡…‘½İ½Éµ…Ñ5½‘¥™¥•õÍ¡…‘½İ½µÁ…Ñ½È¡Í¡…‘½İÌ¤„õÍ¡…‘½İ½µÁ…Ñ|ì(€€€€€€€€€€€€€€€½¹ÍĞ‰½½°É•Í½ÕÉ•5ÕÑ…Ñ¥½¸õÍ•¹•5½‘¥™¥•‘ññÍ¡…‘½İ5½‘¥™¥•‘ññÍ¡…‘½İ½Éµ…Ñ5½‘¥™¥•‘ñğ(€€€€€€€€€€€€€€€€€€€€¡Íİ…ÁáÑ•¹Ñ|¹İ¥‘Ñ €˜˜€¡Íİ…ÁáÑ•¹Ñ|¹İ¥‘Ñ „õÕ¥¹ĞÌÉ}Ğ¡Ü¥ñğ(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€Íİ…ÁáÑ•¹Ñ|¹¡•¥¡Ğ„õÕ¥¹ĞÌÉ}Ğ¡ ¤¤¤ì(€€€€€€€€€€€€€€€¥˜¡É•Í½ÕÉ•5ÕÑ…Ñ¥½¸¥ì(€€€€€€€€€€€€€€€€€€€‘É…¥¹A•¹‘¥¹É…µ•Ì ¤ì(€€€€€€€€€€€€€€€€€€€€¼¼•ÍÉ¥ÁÑ½ÈÉ•Í½ÕÉ•Ìµ…ä¡…Ù”‰••¸É•…±±½…Ñ•…™Ñ•È(€€€€€€€€€€€€€€€€€€€€¼¼Ñ¡”‘É…¥¸ìÉ•™É•Í •… ™É…µ”Ì‘•ÍÉ¥ÁÑ½È½¸¹•áĞÕÍ”¸(€€€€€€€€€€€€€€€€€€€…Ñ¥Ù••ÍÉ¥ÁÑ½ÉI•…‘å|õ™…±Í”ì(€€€€€€€€€€€€€€€€€€€™½È¡…ÕÑ¼˜Í±½Ğé™É…µ•M±½ÑÍ|¥Í±½Ğ¹‘•ÍÉ¥ÁÑ½ÉI•…‘äõ™…±Í”ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€ÕÍ•É…µ•M±½Ğ¡¥¹Ğ¡ÍÕ‰µ¥ÑÑ•‘É…µ•Í|”È¤¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼Í•ÑÕÁ¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€¥˜¡‘¥ÍÁ±…åMÕÉ™…•|¥ì(€€€€€€€€€€€€€€€É•…Ñ•Mİ…Á¡…¥¸¡Õ¥¹ĞÌÉ}Ğ¡Ü¤±Õ¥¹ĞÌÉ}Ğ¡ ¤¤ì(€€€€€€€€€€€€€€€Üõ¥¹Ğ¡Íİ…ÁáÑ•¹Ñ|¹İ¥‘Ñ ¤í õ¥¹Ğ¡Íİ…ÁáÑ•¹Ñ|¹¡•¥¡Ğ¤ì(¥™‘•˜}}9I=%}|(€€€€€€€€€€€€€€€½¹ÍĞ¡…È¨Í…±”õÍÑèé•Ñ•¹Ø ‰M}]IA}9I=%}I9I}M1ˆ¤ì(€€€€€€€€€€€€€€€¥¹ĞÁ•É•¹ĞôÄÀÀì(€€€€€€€€€€€€€€€¥˜¡Í…±”˜™ÍÑèéÍÑÉµÀ¡Í…±”°ˆÜÔˆ¤ôôÀ¥Á•É•¹ĞôÜÔì(€€€€€€€€€€€€€€€•±Í”¥˜¡Í…±”˜™ÍÑèéÍÑÉµÀ¡Í…±”°ˆÔÀˆ¤ôôÀ¥Á•É•¹ĞôÔÀì(€€€€€€€€€€€€€€€ÜõÍÑèéµ…à Ä±Ü©Á•É•¹Ğ¼ÄÀÀ¤í õÍÑèéµ…à Ä± ©Á•É•¹Ğ¼ÄÀÀ¤ì(•¹‘¥˜(€€€€€€€€€€€ô(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼Íİ…Á¡…¥¹¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€¥˜¡İ¥‘Ñ¡|„õÕ¥¹ĞÌÉ}Ğ¡Ü¥ññ¡•¥¡Ñ|„õÕ¥¹ĞÌÉ}Ğ¡ ¤¥Ñ…É•ÑÌ¡Õ¥¹ĞÌÉ}Ğ¡Ü¤±Õ¥¹ĞÌÉ}Ğ¡ ¤¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼Ñ…É•ÑÍ¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€¥˜¡±ĞÉI•ÅÕ•ÍÑ•‘|˜˜…±ĞÉAÉ•Á…É•‘|¥ì(€€€€€€€€€€€€€€€¥˜ …ÁÉ•Á…É•1ĞÈ¡Í•¹”±•ÉÉ½È¤¥Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È¡ÍÑèéÍÑÉ¥¹œ ‰1PÈYÕ±­…¸ÁÉ•Á…É…Ñ¥½¸™…¥±•è€ˆ¤­ÍÑèéÍÑÉ¥¹œ¡•ÉÉ½È¹‰•¥¸ ¤±•ÉÉ½È¹•¹ ¤¤¤ì(€€€€€€€€€€€€€€€±ĞÉAÉ•Á…É•‘|õÑÉÕ”ì(€€€€€€€€€€€€€€€€¼¼9•Ü1PÈ‰Õ™™•ÉÌ…É”Á…ÉĞ½˜‰½Ñ É…Á¡¥Ì…¹½µÁÕÑ”Í•ÑÌ¸(€€€€€€€€€€€€€€€…Ñ¥Ù••ÍÉ¥ÁÑ½ÉI•…‘å|õ™…±Í”ì(€€€€€€€€€€€€€€€™½È¡…ÕÑ¼˜Í±½Ğé™É…µ•M±½ÑÍ|¥Í±½Ğ¹‘•ÍÉ¥ÁÑ½ÉI•…‘äõ™…±Í”ì(€€€€€€€€€€€ô(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼¹•áÑ-•äõÍ•¹•-•ä¡Í•¹”¤ì(€€€€€€€€€€€…ÕÑ¼¥¹Ù…±¥‘…Ñ¥½¸õÙ­‘¥ÉÑäèé±…ÍÍ¥™ä¡Í•¹•-•å|±¹•áÑ-•ä¤ì(€€€€€€€€€€€€¼¼½½ÁĞµ½ÕĞÉ•Ñ…¥¹ÌÑ¡”½É¥¥¹…°…±°µ½Èµ¹½Ñ¡¥¹œ‰•¡…Ù¥½È¸(€€€€€€€€€€€¥˜ …¥¹É•µ•¹Ñ…±¹…‰±• ¤€˜˜¥¹Ù…±¥‘…Ñ¥½¸„õÙ­‘¥ÉÑäèéUÁ‘…Ñ”èé9½¹”¤(€€€€€€€€€€€€€€€¥¹Ù…±¥‘…Ñ¥½¸õÙ­‘¥ÉÑäèéUÁ‘…Ñ”èéÕ±°ì(€€€€€€€€€€€½¹ÍĞ‰½½°¡…¹•õ¥¹Ù…±¥‘…Ñ¥½¸„õÙ­‘¥ÉÑäèéUÁ‘…Ñ”èé9½¹”ì(€€€€€€€€€€€¥˜¡¡…¹•¥ì(€€€€€€€€€€€€€€€¥˜¡¥¹Ù…±¥‘…Ñ¥½¸ôõÙ­‘¥ÉÑäèéUÁ‘…Ñ”èéÕ±°ñğ€…ÕÁ‘…Ñ•	½á%¹ÍÑ…¹•Ì¡Í•¹”¤¤(€€€€€€€€€€€€€€€€€€€É•‰Õ¥±¡Í•¹”±¥¹Ù…±¥‘…Ñ¥½¸ôõÙ­‘¥ÉÑäèéUÁ‘…Ñ”èéÕ±°¤ì(€€€€€€€€€€€€€€€Í•¹•-•å|õ¹•áÑ-•äì(€€€€€€€€€€€ô(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼É•‰Õ¥±Ñ¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€¥˜¡±ĞÉI•ÅÕ•ÍÑ•‘|˜˜…ÕÁ‘…Ñ•1ĞÉ½ÉÉ…µ”¡Í•¹”±…´±•ÉÉ½È¤¤(€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È¡ÍÑèéÍÑÉ¥¹œ ‰1PÈYÕ±­…¸‘¥ÍÁ…Ñ ÁÉ•Á…É…Ñ¥½¸™…¥±•è€ˆ¤­ÍÑèéÍÑÉ¥¹œ¡•ÉÉ½È¹‰•¥¸ ¤±•ÉÉ½È¹•¹ ¤¤¤ì(€€€€€€€€€€€ÕÁ‘…Ñ•M¡…‘½Ü¡Í¡…‘½İÌ¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼Í¡…‘½İ¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€•¹ÍÕÉ•$¡Í•¹”¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼¥¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€¥˜ ……Ñ¥Ù••ÍÉ¥ÁÑ½ÉI•…‘å|¥ÕÁ‘…Ñ••ÍÉ¥ÁÑ½ÉÌ ¤ì(€€€€€€€€€€€ÕÁ‘…Ñ•U¹¥™½ÉµÌ¡Í•¹”±Í¡…‘½İÌ±…´¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼Õ¹¥™½ÉµÍ¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€€¥™‘•˜}}9I=%}|(€€€€€€€€€€€¡•­AÉ•Í•¹Ñ…Ñ¥½¸ ¤ì(€€€€€€€€€€€€•¹‘¥˜(€€€€€€€€€€€½¹ÍĞ¥¹Ğ…ÅÕ¥É•‘%¹‘•àõ‘¥ÍÁ±…åMÕÉ™…•|ı¥¹Ğ¡…ÅÕ¥É•Mİ…Á%µ…” ¤¤è´Äì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼…ÅÕ¥É•¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€Y­Y¥•İÁ½ÉĞÙ¥•İÁ½ÉÑìÀ¹˜°À¹˜±™±½…Ğ¡Ü¤±™±½…Ğ¡ ¤°À¹˜°Ä¹™ôì(€€€€€€€€€€€Y­I•ĞÉÍ¥ÍÍ½ÉíìÀ°Áô±íÕ¥¹ĞÌÉ}Ğ¡Ü¤±Õ¥¹ĞÌÉ}Ğ¡ ¥õôì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼É•½É‘¥¹MÑ…ÉĞõ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€€¼¼M…µ”Õ±±¥¹œ°Í…µ”ÁÉ¥µ¥Ñ¥Ù”½É‘•ÈìÍ¡…É”Ù¥Í¥‰¥±¥Ñä…É½ÍÌÁ…ÍÍ•Ì¸(€€€€€€€€€€€ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼Ñ•ÍĞõl™t¡½¹ÍĞ¡Õ¹¬˜Œ¥íÉ•ÑÕÉ¸Ù¥Í¥‰±”¡Œ±…´¤íôì(€€€€€€€€€€€€€€€½±±•ÑY¥Í¥‰±•I…¹•Ì¡¡Õ¹­Í|±Ù¥Í¥‰±•5•Í¡|±Ñ•ÍĞ±µ•É•Y¥Í¥‰±•É…İÍ|¤ì(€€€€€€€€€€€€€€€½±±•ÑY¥Í¥‰±•I…¹•Ì¡‰½á¡Õ¹­Í|±Ù¥Í¥‰±•	½á•Í|±Ñ•ÍĞ±µ•É•Y¥Í¥‰±•É…İÍ|¤ì(€€€€€€€€€€€€€€€½±±•ÑY¥Í¥‰±•I…¹•Ì¡™½±¥…•¡Õ¹­Í|±Ù¥Í¥‰±•½±¥…•|±Ñ•ÍĞ±µ•É•Y¥Í¥‰±•É…İÍ|¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€‰•¥¸ ¤ì(€€€€€€€€€€€Ù­µ‘I•Í•ÑEÕ•ÉåA½½°¡µ‘|±ÅÕ•É¥•Í|°À°Ì¤ì(€€€€€€€€€€€Ù­µ‘]É¥Ñ•Q¥µ•ÍÑ…µÀ¡µ‘|±Y-}A%A1%9}MQ}Q=A}=}A%A}	%P±ÅÕ•É¥•Í|°À¤ì(€€€€€€€€€€€±ĞÉ•¹Ñ•ÉI•½É‘•‘Q¡¥ÍÉ…µ•|õ™…±Í”ì(€€€€€€€€€€€¥˜¡±ĞÉI•ÅÕ•ÍÑ•‘|˜™±ĞÉ	Õ™™•ÉÍI•…‘å|¥ì(€€€€€€€€€€€€€€€Y­5•µ½Éå	…ÉÉ¥•È¡½ÍÑ]É¥Ñ•ÍíY-}MQIUQUI}QeA}55=Ie}	II%Iôì(€€€€€€€€€€€€€€€¡½ÍÑ]É¥Ñ•Ì¹ÍÉ•ÍÍ5…Í¬õY-}MM}!=MQ}]I%Q}	%Pì(€€€€€€€€€€€€€€€¡½ÍÑ]É¥Ñ•Ì¹‘ÍÑ•ÍÍ5…Í¬õY-}MM}M!I}I}	%Pì(€€€€€€€€€€€€€€€Ù­µ‘A¥Á•±¥¹•	…ÉÉ¥•È¡µ‘|±Y-}A%A1%9}MQ}!=MQ}	%P±Y-}A%A1%9}MQ}=5AUQ}M!I}	%P°(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€À°Ä°™¡½ÍÑ]É¥Ñ•Ì°À±¹Õ±±ÁÑÈ°À±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€€€€€¥˜ …±ĞÉ•¹Ñ•ÉY…±¥‘|¥ì(€€€€€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}=5AUQ±±ĞÉQÉ¥…¹±•A¥Á•±¥¹•|¤ì(€€€€€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘•ÍÉ¥ÁÑ½ÉM•ÑÌ¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}=5AUQ±±ĞÉ½µÁÕÑ•1…å½ÕÑ|°À°Ä°™±ĞÉ•ÍÉ¥ÁÑ½É|°À±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€€€€€€€€€Ù­µ‘¥ÍÁ…Ñ ¡µ‘|°¡±ĞÉÁÕM•¹•|¹ÑÉ¥…¹±•½Õ¹Ğ¬ØÍÔ¤¼ØÑÔ°Ä°Ä¤ì(€€€€€€€€€€€€€€€€€€€±ĞÉ•¹Ñ•ÉI•½É‘•‘Q¡¥ÍÉ…µ•|õÑÉÕ”ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€¥˜¡±ĞÉ¥ÍÁ…Ñ¡|¹É½ÕÁ½Õ¹Ñ`¥ì(€€€€€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}=5AUQ±±ĞÉM•±•Ñ•‘A¥Á•±¥¹•|¤ì(€€€€€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘•ÍÉ¥ÁÑ½ÉM•ÑÌ¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}=5AUQ±±ĞÉ½µÁÕÑ•1…å½ÕÑ|°À°Ä°™±ĞÉ•ÍÉ¥ÁÑ½É|°À±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€€€€€€€€€Ù­µ‘¥ÍÁ…Ñ ¡µ‘|±±ĞÉ¥ÍÁ…Ñ¡|¹É½ÕÁ½Õ¹Ñ`°Ä°Ä¤ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€Y­5•µ½Éå	…ÉÉ¥•È½µÁÕÑ•Q½É…µ•¹ÑíY-}MQIUQUI}QeA}55=Ie}	II%Iôì(€€€€€€€€€€€€€€€½µÁÕÑ•Q½É…µ•¹Ğ¹ÍÉ•ÍÍ5…Í¬õY-}MM}M!I}]I%Q}	%Pì(€€€€€€€€€€€€€€€½µÁÕÑ•Q½É…µ•¹Ğ¹‘ÍÑ•ÍÍ5…Í¬õY-}MM}M!I}I}	%Pì(€€€€€€€€€€€€€€€Ù­µ‘A¥Á•±¥¹•	…ÉÉ¥•È¡µ‘|±Y-}A%A1%9}MQ}=5AUQ}M!I}	%P±Y-}A%A1%9}MQ}I59Q}M!I}	%P°(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€À°Ä°™½µÁÕÑ•Q½É…µ•¹Ğ°À±¹Õ±±ÁÑÈ°À±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€Y­±•…ÉY…±Õ”±•…ÉÍlÍuíôì(€€€€€€€€€€€½¹ÍĞXÍ­äõÍ•¹”¹Õ¹‘•Éİ…Ñ•É¹Ù¥É½¹µ•¹ĞıYìÜ°ÈÜ°ÌåôéÍ­å!½É¥é½¸¨¸ØÕ˜­Í­åi•¹¥Ñ ¨¸ÌÕ˜ì(€€€€€€€€€€€±•…ÉÍlÁt¹½±½ÈõííÍ­ä¹à¼ÈÔÔ¹˜±Í­ä¹ä¼ÈÔÔ¹˜±Í­ä¹è¼ÈÔÔ¹˜°Ä¹™õôì(€€€€€€€€€€€±•…ÉÍlÅt¹‘•ÁÑ¡MÑ•¹¥°õìÄ¹˜°Áôì(€€€€€€€€€€€Y­I•¹‘•ÉA…ÍÍ	•¥¹%¹™¼Á…ÍÍíY-}MQIUQUI}QeA}I9I}AMM}	%9}%9=ôì(€€€€€€€€€€€Á…ÍÌ¹É•¹‘•ÉA…ÍÌõÉ•¹‘•ÉA…ÍÍ|íÁ…ÍÌ¹™É…µ•‰Õ™™•Èõ™É…µ•‰Õ™™•É|ì(€€€€€€€€€€€Á…ÍÌ¹É•¹‘•ÉÉ•„õÍ¥ÍÍ½ÈíÁ…ÍÌ¹±•…ÉY…±Õ•½Õ¹ĞõµÍ……M…µÁ±•Í|ôõY-}M5A1}=U9Q|Å}	%PüÈèÌíÁ…ÍÌ¹Á±•…ÉY…±Õ•Ìõ±•…ÉÌì(€€€€€€€€€€€Ù­µ‘	•¥¹I•¹‘•ÉA…ÍÌ¡µ‘|°™Á…ÍÌ±Y-}MU	AMM}=9Q9QM}%91%9¤ì(€€€€€€€€€€€Ù­µ‘M•ÑY¥•İÁ½ÉĞ¡µ‘|°À°Ä°™Ù¥•İÁ½ÉĞ¤íÙ­µ‘M•ÑM¥ÍÍ½È¡µ‘|°À°Ä°™Í¥ÍÍ½È¤ì(€€€€€€€€€€€Ù­µ‘	¥¹‘•ÍÉ¥ÁÑ½ÉM•ÑÌ¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}IA!%L±±…å½ÕÑ|°À°Ä°™‘•ÍÉ¥ÁÑ½É|°À±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€Õ¥¹ĞØÑ}Ğ‘É…İ…±±ÌôÀì(€€€€€€€€€€€€¼¼=Á…ÅÕ”‘•ÁÑ ¥Ì•¹•É…Ñ•™¥ÉÍĞ¸Q¡”Í­äÑ¡•¸ÉÕ¹Ì½¹±ä™½È(€€€€€€€€€€€€¼¼‰…­É½Õ¹Á¥á•±Ì€¡‘•ÁÑ ÍÑ¥±°€ôô€Ä¤Ñ¡É½Õ •…É±ä‘•ÁÑ Ñ•ÍÑÌ¸(€€€€€€€€€€€€¼¼9¼¹•ÜÙ¥ÍÕ…°…ÁÁÉ½á¥µ…Ñ¥½¸è½Á…ÅÕ”½±½È…¹ÑÉ…¹ÍÁ…É•¹¥•Ì(€€€€€€€€€€€€¼¼É•Ñ…¥¸Ñ¡•¥È•á…ĞÁ…ÍÍ•Ì°…¹Í­äÉÕ¹ÌÕ¹‘•ÈÑÉ…¹ÍÁ…É•¹Ğ±…ÍÌ¸(€€€€€€€€€€€€¼¼QÉ…¹ÍÁ…É•¹ĞÑÉ¥…¹±•Ì…É”‘É…İ¸½¹”…™Ñ•ÈÑ¡”½Á…ÅÕ”½±½ÈÁ…ÍÌ¸(€€€€€€€€€€€…ÕÑ¼‘É…İ=Á…ÅÕ”õl™t¡‰½½°‘•ÁÑ¡=¹±ä¥ì(€€€€€€€€€€€€€€€¥˜¡Ù•ÉÑ•á½Õ¹Ñ|¥ì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}IA!%L±‘•ÁÑ¡=¹±äı‘•ÁÑ¡=Á…ÅÕ•|é½Á…ÅÕ•A¥Á•±¥¹•|¤ì(€€€€€€€€€€€€€€€Y­•Ù¥•M¥é”½™˜ôÀíY­	Õ™™•ÈÙˆõÙ•ÉÑ¥•Í|¹¡…¹‘±”ì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘Y•ÉÑ•á	Õ™™•ÉÌ¡µ‘|°À°Ä°™Ùˆ°™½™˜¤ì(€€€€€€€€€€€€€€€¥˜¡ÍÑ…Ñ¥•½µ•ÑÉåAÉ•Á…É•‘|¥Ù­µ‘	¥¹‘%¹‘•á	Õ™™•È¡µ‘|±¥¹‘¥•Í|¹¡…¹‘±”°À±Y-}%9a}QeA}U%9PÌÈ¤ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼‘É…Üõl™t¡Õ¥¹ĞÌÉ}Ğ™¥ÉÍĞ±Õ¥¹ĞÌÉ}Ğ½Õ¹Ğ¥ì(€€€€€€€€€€€€€€€€€€€¥˜¡ÍÑ…Ñ¥•½µ•ÑÉåAÉ•Á…É•‘|¥Ù­µ‘É…İ%¹‘•á•¡µ‘|±½Õ¹Ğ°Ä±™¥ÉÍĞ°À°À¤ì(€€€€€€€€€€€€€€€€€€€•±Í”Ù­µ‘É…Ü¡µ‘|±½Õ¹Ğ°Ä±™¥ÉÍĞ°À¤ì(€€€€€€€€€€€€€€€€€€€€¬­‘É…İ…±±Ìì(€€€€€€€€€€€€€€€ôì(€€€€€€€€€€€€€€€™½È¡½¹ÍĞ…ÕÑ¼˜É…¹”éÙ¥Í¥‰±•5•Í¡|¥‘É…Ü¡É…¹”¹™¥ÉÍĞ±É…¹”¹½Õ¹Ğ¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€¥˜¡‰½á½Õ¹Ñ|¥ì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}IA!%L±‘•ÁÑ¡=¹±äı‘•ÁÑ¡	½á|é‰½áA¥Á•±¥¹•|¤ì(€€€€€€€€€€€€€€€Y­	Õ™™•È‰½áY	ÍlÉtõí‰½áQ•µÁ±…Ñ•|¹¡…¹‘±”±‰½á%¹ÍÑ…¹•Í|¹¡…¹‘±•ôì(€€€€€€€€€€€€€€€Y­•Ù¥•M¥é”‰½á=™™Í•ÑÍlÉuìÀ°Áôì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘Y•ÉÑ•á	Õ™™•ÉÌ¡µ‘|°À°È±‰½áY	Ì±‰½á=™™Í•ÑÌ¤ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼‘É…Üõl™t¡Õ¥¹ĞÌÉ}Ğ™¥ÉÍĞ±Õ¥¹ĞÌÉ}Ğ½Õ¹Ğ¥íÙ­µ‘É…Ü¡µ‘|°ÌØ±½Õ¹Ğ°À±™¥ÉÍĞ¤ì¬­‘É…İ…±±Ìíôì(€€€€€€€€€€€€€€€™½È¡½¹ÍĞ…ÕÑ¼˜É…¹”éÙ¥Í¥‰±•	½á•Í|¥‘É…Ü¡É…¹”¹™¥ÉÍĞ±É…¹”¹½Õ¹Ğ¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€¥˜¡™½±¥…•½Õ¹Ñ|¥ì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}IA!%L±‘•ÁÑ¡=¹±äı‘•ÁÑ¡½±¥…•|é™½±¥…•A¥Á•±¥¹•|¤ì(€€€€€€€€€€€€€€€Y­	Õ™™•È‰Õ™™•ÉÍlÉtõí™½±¥…•Q•µÁ±…Ñ•|¹¡…¹‘±”±™½±¥…•%¹ÍÑ…¹•Í|¹¡…¹‘±•ôì(€€€€€€€€€€€€€€€Y­•Ù¥•M¥é”½™™Í•ÑÍlÉuìÀ°Áôì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘Y•ÉÑ•á	Õ™™•ÉÌ¡µ‘|°À°È±‰Õ™™•ÉÌ±½™™Í•ÑÌ¤ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼‘É…Üõl™t¡Õ¥¹ĞÌÉ}Ğ™¥ÉÍĞ±Õ¥¹ĞÌÉ}Ğ½Õ¹Ğ¥íÙ­µ‘É…Ü¡µ‘|±™½±¥…•Q•µÁ±…Ñ•½Õ¹Ñ|±½Õ¹Ğ°À±™¥ÉÍĞ¤ì¬­‘É…İ…±±Ìíôì(€€€€€€€€€€€€€€€™½È¡½¹ÍĞ…ÕÑ¼˜É…¹”éÙ¥Í¥‰±•½±¥…•|¥‘É…Ü¡É…¹”¹™¥ÉÍĞ±É…¹”¹½Õ¹Ğ¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€ôì(€€€€€€€€€€€¥˜¡‘•ÁÑ¡AÉ•Á…ÍÍ¹…‰±•‘|¥‘É…İ=Á…ÅÕ”¡ÑÉÕ”¤ì(€€€€€€€€€€€€¼¼=¹”™Õ±±ÍÉ••¸ÑÉ¥…¹±”ìİ¥Ñ Ñ¡”ÁÉ•Á…ÍÌ°Í­äÍ­¥ÁÌ½Á…ÅÕ”Á¥á•±Ì¸(€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}IA!%L±Í­åA¥Á•±¥¹•|¤ì(€€€€€€€€€€€Ù­µ‘É…Ü¡µ‘|°Ì°Ä°À°À¤ì¬­‘É…İ…±±Ìì(€€€€€€€€€€€‘É…İ=Á…ÅÕ”¡™…±Í”¤ì€¼¼%‘•¹Ñ¥…°½Á…ÅÕ”½±½ÈÁ…ÍÌì±…ÍÌ½¹”…™Ñ•Éİ…É‘Ì¸(€€€€€€€€€€€¥˜¡ÑÉ…¹ÍÁ…É•¹Ñ½Õ¹Ñ|¥ì(€€€€€€€€€€€€€€€€¼¼… ™É…µ”½İ¹Ì¥ÑÌÑÉ…¹ÍÁ…É•¹ĞÙ•ÉÑ•àÍÑ½É…”İ¡¥±”Ñİ¼(€€€€€€€€€€€€€€€€¼¼½µµ…¹‰Õ™™•ÉÌ…É”Í¥µÕ±Ñ…¹•½ÕÍ±ä¥¸™±¥¡Ğ¸(€€€€€€€€€€€€€€€¥˜ …ÑÉ…¹ÍÁ…É•¹Ñ|¹µ…ÁÁ•ñğ(€€€€€€€€€€€€€€€€€€ÑÉ…¹ÍÁ…É•¹Ñ|¹Í¥é”ñÍ¥é•}Ğ¡ÑÉ…¹ÍÁ…É•¹Ñ½Õ¹Ñ|¤©Í¥é•½˜¡Y•ÉÑ•à¤¥ì(€€€€€€€€€€€€€€€€€€€™É•”¡ÑÉ…¹ÍÁ…É•¹Ñ|¤ì(€€€€€€€€€€€€€€€€€€€ÑÉ…¹ÍÁ…É•¹Ñ|õ‰Õ™™•È¡Í¥é•}Ğ¡ÑÉ…¹ÍÁ…É•¹Ñ½Õ¹Ñ|¤©Í¥é•½˜¡Y•ÉÑ•à¤°(€€€€€€€€€€€€€€€€€€€€€€€Y-}	UI}UM}YIQa}	UI}	%P±Y-}55=Ie}AI=AIQe}!=MQ}Y%M%	1}	%P¤ì(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€€¼¼AT‘•ÁÑ µÍ½ÉĞÑÉ…¹ÍÁ…É•¹ĞÑÉ¥…¹±•Ì•Ù•Éä™É…µ”°Ñ¡•¸‘É…Üİ¥Ñ ‘•ÁÑ µÑ•ÍĞ‰ÕĞ¹¼‘•ÁÑ µİÉ¥Ñ”¸(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼˜±…ÍÍ=É‘•É|õ±…ÍÍM½ÉÑ|¹Í½ÉĞ¡…´¹˜¤ì(€€€€€€€€€€€€€€€…ÕÑ¼¨‘•ÍĞõÍÑ…Ñ¥}…ÍĞñY•ÉÑ•à¨ø¡ÑÉ…¹ÍÁ…É•¹Ñ|¹µ…ÁÁ•¤ì(€€€€€€€€€€€€€€€™½È¡Í¥é•}Ğ¤ôÀí¤ñ±…ÍÍ=É‘•É|¹Í¥é” ¤í¤¬¬¤(€€€€€€€€€€€€€€€€€€€µ•µÁä¡‘•ÍĞ¬Ì©¤±±…ÍÍ}m±…ÍÍ=É‘•É}m¥ut¹Ø°Ì©Í¥é•½˜¡Y•ÉÑ•à¤¤ì(€€€€€€€€€€€€€€€™±ÕÍ ¡ÑÉ…¹ÍÁ…É•¹Ñ|¤ì(€€€€€€€€€€€€€€€Y­•Ù¥•M¥é”½™˜ôÀíY­	Õ™™•ÈÙˆõÑÉ…¹ÍÁ…É•¹Ñ|¹¡…¹‘±”ì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}IA!%L±…±Á¡…A¥Á•±¥¹•|¤ì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘Y•ÉÑ•á	Õ™™•ÉÌ¡µ‘|°À°Ä°™Ùˆ°™½™˜¤ì(€€€€€€€€€€€€€€€Ù­µ‘É…Ü¡µ‘|±ÑÉ…¹ÍÁ…É•¹Ñ½Õ¹Ñ|°Ä°À°À¤í‘É…İ…±±Ì¬¬ì(€€€€€€€€€€€ô(€€€€€€€€€€€Ù­µ‘9•áÑMÕ‰Á…ÍÌ¡µ‘|±Y-}MU	AMM}=9Q9QM}%91%9¤ì(€€€€€€€€€€€¥˜ …Í•¹”¹Õ¹‘•Éİ…Ñ•É¹Ù¥É½¹µ•¹Ğ˜™…Ñµ½ÍÁ¡•É”èé‘•¹Í¥Ñä ¤øÀ¹˜¥ì(€€€€€€€€€€€€€€€Ù­µ‘	¥¹‘A¥Á•±¥¹”¡µ‘|±Y-}A%A1%9}	%9}A=%9Q}IA!%L±…Ñµ½ÍÁ¡•É•A¥Á•±¥¹•|¤ì(€€€€€€€€€€€€€€€Ù­µ‘É…Ü¡µ‘|°Ì°Ä°À°À¤ì¬­‘É…İ…±±Ìì(€€€€€€€€€€€ô(€€€€€€€€€€€Ù­µ‘¹‘I•¹‘•ÉA…ÍÌ¡µ‘|¤ì(€€€€€€€€€€€Ù­µ‘]É¥Ñ•Q¥µ•ÍÑ…µÀ¡µ‘|±Y-}A%A1%9}MQ}	=QQ=5}=}A%A}	%P±ÅÕ•É¥•Í|°Ä¤ì(€€€€€€€€€€€¥˜¡…ÅÕ¥É•‘%¹‘•àøôÀ¥É•½É‘Mİ…Á¡…¥¹	±¥Ğ¡Õ¥¹ĞÌÉ}Ğ¡…ÅÕ¥É•‘%¹‘•à¤¤ì(€€€€€€€€€€€¥˜¡…ÅÕ¥É•‘%¹‘•àğÀ¥ì(€€€€€€€€€€€Y­	Õ™™•É%µ…•½Áä‰íôì(€€€€€€€€€€€‰Œ¹¥µ…•MÕ‰É•Í½ÕÉ”¹…ÍÁ•Ñ5…Í¬õY-}%5}MAQ}=1=I}	%Pí‰Œ¹¥µ…•MÕ‰É•Í½ÕÉ”¹±…å•É½Õ¹ĞôÄì(€€€€€€€€€€€‰Œ¹¥µ…•áÑ•¹ĞõíÕ¥¹ĞÌÉ}Ğ¡Ü¤±Õ¥¹ĞÌÉ}Ğ¡ ¤°Åôì(€€€€€€€€€€€Ù­µ‘½Áå%µ…•Q½	Õ™™•È¡µ‘|±½±½É|¹¥µ…”±Y-}%5}1e=UQ}QI9MI}MI}=AQ%50°(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€É•…‘‰…­|¹¡…¹‘±”°Ä°™‰Œ¤ì(€€€€€€€€€€€Y­	Õ™™•É5•µ½Éå	…ÉÉ¥•È‰…ÉÉ¥•ÉíY-}MQIUQUI}QeA}	UI}55=Ie}	II%Iôì(€€€€€€€€€€€‰…ÉÉ¥•È¹ÍÉ•ÍÍ5…Í¬õY-}MM}QI9MI}]I%Q}	%Pì(€€€€€€€€€€€‰…ÉÉ¥•È¹‘ÍÑ•ÍÍ5…Í¬õY-}MM}!=MQ}I}	%Pì(€€€€€€€€€€€‰…ÉÉ¥•È¹ÍÉEÕ•Õ•…µ¥±å%¹‘•àõY-}EUU}5%1e}%9=Iì(€€€€€€€€€€€‰…ÉÉ¥•È¹‘ÍÑEÕ•Õ•…µ¥±å%¹‘•àõY-}EUU}5%1e}%9=Iì(€€€€€€€€€€€‰…ÉÉ¥•È¹‰Õ™™•ÈõÉ•…‘‰…­|¹¡…¹‘±”í‰…ÉÉ¥•È¹Í¥é”õY-}]!=1}M%iì(€€€€€€€€€€€Ù­µ‘A¥Á•±¥¹•	…ÉÉ¥•È¡µ‘|±Y-}A%A1%9}MQ}QI9MI}	%P±Y-}A%A1%9}MQ}!=MQ}	%P°À°(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€À±¹Õ±±ÁÑÈ°Ä°™‰…ÉÉ¥•È°À±¹Õ±±ÁÑÈ¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€Ù­µ‘]É¥Ñ•Q¥µ•ÍÑ…µÀ¡µ‘|±Y-}A%A1%9}MQ}	=QQ=5}=}A%A}	%P±ÅÕ•É¥•Í|°È¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼É•½É‘¥¹¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€‘½Õ‰±”ÍÕ‰µ¥ÍÍ¥½¹5ÌôÀ±İ…¥Ñ5ÌôÀì(€€€€€€€€€€€€¥™‘•˜}}9I=%}|(€€€€€€€€€€€¡•­AÉ•Í•¹Ñ…Ñ¥½¸ ¤ì(€€€€€€€€€€€€•¹‘¥˜(€€€€€€€€€€€ÍÕ‰µ¥Ğ ™ÍÕ‰µ¥ÍÍ¥½¹5Ì°™İ…¥Ñ5Ì±…ÅÕ¥É•‘%¹‘•à¤ì(€€€€€€€€€€€¥˜¡±ĞÉ•¹Ñ•ÉI•½É‘•‘Q¡¥ÍÉ…µ•|¥±ĞÉ•¹Ñ•ÉY…±¥‘|õÑÉÕ”ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼½Á¥•õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼ÁÉ•Í•¹Ñ¥¹MÑ…ÉĞõ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€¥˜¡…ÅÕ¥É•‘%¹‘•àøôÀ¥ì(¥™‘•˜}}9I=%}|(€€€€€€€€€€€€€€€€¼¼Q¡”‘É¥Ù•Èµ…ä¡…Ù”Ñ…­•¸Ñ•¹Ì½˜Í•½¹‘Ì½¸Í½™Ñİ…É”YÕ±­…¸¸(€€€€€€€€€€€€€€€€¼¼9•Ù•ÈÍ•¹Ñ¡…Ğ½±¥µ…”Ñ¼„ÍÕÉ™…”¥¹Ù…±¥‘…Ñ•µ•…¹İ¡¥±”¸(€€€€€€€€€€€€€€€€¼¼¹‘É½¥¹½Éµ…±±ä¡…Ì½¹”Íå¹¡É½¹½ÕÌ™É…µ”ì‘É…¥¸…¹ä…Íå¹ŒÍ±½ĞÑ½¼¸(€€€€€€€€€€€€€€€İ…¥ÑÑ¥Ù•M±½Ğ ¤ì(€€€€€€€€€€€€€€€¡•­AÉ•Í•¹Ñ…Ñ¥½¸ ¤ì(•¹‘¥˜(€€€€€€€€€€€€€€€¥˜ …ÁÉ•Í•¹ÑMİ…Á%µ…”¡Õ¥¹ĞÌÉ}Ğ¡…ÅÕ¥É•‘%¹‘•à¤¤¤(€€€€€€€€€€€€€€€€€€€Ñ¡É½ÜÍÑèéÉÕ¹Ñ¥µ•}•ÉÉ½È ‰YÕ±­…¸Íİ…Á¡…¥¸‰•…µ”½ÕĞ½˜‘…Ñ”‰•™½É”ÁÉ•Í•¹Ñ…Ñ¥½¸ˆ¤ì(€€€€€€€€€€€€€€€Á¥á•±Ì¹±•…È ¤ì(€€€€€€€€€€€õ•±Í•ì(€€€€€€€€€€€€€€€¥¹Ù…±¥‘…Ñ”¡É•…‘‰…­|¤ì(€€€€€€€€€€€€€€€Á¥á•±Ì¹É•Í¥é”¡Í¥é•}Ğ¡Ü¤© ¤ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼¨µ…ÁÁ•õÍÑ…Ñ¥}…ÍĞñ½¹ÍĞÕ¥¹ĞÌÉ}Ğ¨ø¡É•…‘‰…­|¹µ…ÁÁ•¤ì(€€€€€€€€€€€€€€€Ù­É•…‘‰…¬èéÑ½ÉˆÌÈ¡µ…ÁÁ•±Á¥á•±Ì¹‘…Ñ„ ¤±Á¥á•±Ì¹Í¥é” ¤°(€€€€€€€€€€€€€€€€€€€‰É…I•…‘‰…­|ıÙ­É•…‘‰…¬èéA¥á•±	åÑ•Ìèé	É„àéÙ­É•…‘‰…¬èéA¥á•±	åÑ•ÌèéI‰„à¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼ÁÉ•Í•¹Ñ¥¹¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€¥˜¡…Íå¹É…µ•Í|€˜˜™É…µ•M±½ÑÍI•…‘å|€˜˜…ÅÕ¥É•‘%¹‘•àøôÀ¤(€€€€€€€€€€€€€€€€¬­ÍÕ‰µ¥ÑÑ•‘É…µ•Í|ì(€€€€€€€€€€€ÍÑ…ÑÌõMÑ…ÑÍíôì(€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÔõÑÉÕ”íÍÑ…ÑÌ¹ÁÕÉ…İ…±±Ìõ‘É…İ…±±Ìì(€€€€€€€€€€€ÍÑ…ÑÌ¹ÙÕ±­…¹1ĞÉ¹…‰±•õ±ĞÉI•ÅÕ•ÍÑ•‘|˜™±ĞÉ	Õ™™•ÉÍI•…‘å|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹É…ÍÑ•É5Í……ÑÕ…°õÕ¥¹ĞÌÉ}Ğ¡µÍ……M…µÁ±•Í|¤íÍÑ…ÑÌ¹É…ÍÑ•É5Í……I•ÅÕ•ÍÑ•õµÍ……M•ÑÑ¥¹|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹É…ÍÑ•É¹¥Í½ÑÉ½ÁåÑÕ…°õ…¹¥Í½ÑÉ½ÁåÑÕ…±|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹É…ÍÑ•ÉAÉ•Í•¹Ñ5½‘”õ…ÅÕ¥É•‘%¹‘•àğÀüÑÔéÍİ…Á5½‘•|ôõY-}AIM9Q}5=}%55%Q}-!HüÅÔéÍİ…Á5½‘•|ôõY-}AIM9Q}5=}5%1	=a}-!HüÉÔèÍÔì(¥™‘•˜}}9I=%}|(€€€€€€€€€€€ÍÑ…ÑÌ¹…¹‘É½¥‘I•¹‘•É]¥‘Ñ õÕ¥¹ĞÌÉ}Ğ¡Ü¤íÍÑ…ÑÌ¹…¹‘É½¥‘I•¹‘•É!•¥¡ĞõÕ¥¹ĞÌÉ}Ğ¡ ¤ì(€€€€€€€€€€€ÍÑ…ÑÌ¹…¹‘É½¥‘MÕÉ™…•]¥‘Ñ õ…ÅÕ¥É•‘%¹‘•àøôÀıÍİ…ÁáÑ•¹Ñ|¹İ¥‘Ñ èÀì(€€€€€€€€€€€ÍÑ…ÑÌ¹…¹‘É½¥‘MÕÉ™…•!•¥¡Ğõ…ÅÕ¥É•‘%¹‘•àøôÀıÍİ…ÁáÑ•¹Ñ|¹¡•¥¡ĞèÀì(€€€€€€€€€€€ÍÑ…ÑÌ¹…¹‘É½¥‘5Í…„õÕ¥¹ĞÌÉ}Ğ¡µÍ……M…µÁ±•Í|¤ì(•¹‘¥˜(€€€€€€€€€€€ÍÑ…ÑÌ¹•½µ•ÑÉåAÉ•Á…É…Ñ¥½¹¹…‰±•õÍÑ…Ñ¥•½µ•ÑÉåAÉ•Á…É•‘|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹•½µ•ÑÉåM½ÕÉ•Y•ÉÑ¥•ÌõÍ½ÕÉ•Y•ÉÑ•á½Õ¹Ñ|íÍÑ…ÑÌ¹•½µ•ÑÉåU¹¥ÅÕ•Y•ÉÑ¥•ÌõÕ¹¥ÅÕ•Y•ÉÑ•á½Õ¹Ñ|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹•½µ•ÑÉå%¹‘•á½Õ¹Ğõ¥¹‘•á½Õ¹Ñ|íÍÑ…ÑÌ¹•½µ•ÑÉåY•ÉÑ•á	åÑ•ÌõÕ¥¹ĞØÑ}Ğ¡Ù•ÉÑ•á½Õ¹Ñ|¤©Í¥é•½˜¡Y•ÉÑ•à¤ì(€€€€€€€€€€€ÍÑ…ÑÌ¹•½µ•ÑÉå%¹‘•á	åÑ•ÌõÕ¥¹ĞØÑ}Ğ¡¥¹‘•á½Õ¹Ñ|¤©Í¥é•½˜¡ÍÑèéÕ¥¹ĞÌÉ}Ğ¤ì(€€€€€€€€€€€ÍÑ…ÑÌ¹•½µ•ÑÉåAÉ•Á…É•5Ìõ•½µ•ÑÉåAÉ•Á…É•5Í|íÍÑ…ÑÌ¹•½µ•ÑÉåUÁ±½…‘5Ìõ•½µ•ÑÉåUÁ±½…‘5Í|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕ	½á%¹ÍÑ…¹•Ìõ‰½á½Õ¹Ñ|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕ½±¥…•%¹ÍÑ…¹•Ìõ™½±¥…•½Õ¹Ñ|ì(€€€€€€€€€€€¥˜¡…ÅÕ¥É•‘%¹‘•àøôÀ€˜˜ÍÑèé•Ñ•¹Ø ‰M}]IA}Y-}M9}%9=MQ%ˆ¤¥ì(€€€€€€€€€€€€€€€ÍÑ…Ñ¥ŒÕ¹Í¥¹•‘¥…¹½ÍÑ¥É…µ•ÌôÀì(€€€€€€€€€€€€€€€¥˜¡‘¥…¹½ÍÑ¥É…µ•Ì¬¬ğÄÈ¥ì(€€€€€€€€€€€€€€€€€€€ÍÑèé•ÉÉ½É}½‘”•Œì(€€€€€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼±½A…Ñ õÍÑèé™¥±•ÍåÍÑ•´èéÑ•µÁ}‘¥É•Ñ½Éå}Á…Ñ ¡•Œ¤¼(€€€€€€€€€€€€€€€€€€€€€€€€‰M}]IA}Y-}M9}%9=MQ%¹ÑáĞˆì(€€€€€€€€€€€€€€€€€€€¥˜ …•Œ¥ì(€€€€€€€€€€€€€€€€€€€€€€€ÍÑèé½™ÍÑÉ•…´±½œ¡±½A…Ñ ±ÍÑèé¥½Ìèé…ÁÀ¤ì(€€€€€€€€€€€€€€€€€€€€€€€¥˜¡±½œ¥±½œğğ‰™É…µ”ôˆğñ‘¥…¹½ÍÑ¥É…µ•Ì(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆ•áÑ•¹ĞôˆğñÜğğ‰àˆğñ (€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆ‘É…İ…±±Ìôˆğñ‘É…İ…±±Ì(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆµ•Í¡Y•ÉÑ¥•ÌôˆğñÙ•ÉÑ•á½Õ¹Ñ|ğğˆÍ½ÕÉ•Y•ÉÑ¥•ÌôˆğñÍ½ÕÉ•Y•ÉÑ•á½Õ¹Ñ|ğğˆ¥¹‘¥•Ìôˆğñ¥¹‘•á½Õ¹Ñ|ğğˆÁÉ•Àôˆğğ¡ÍÑ…Ñ¥•½µ•ÑÉåAÉ•Á…É•‘|üÄèÀ¤ğğˆÁÉ•Á5Ìôˆğñ•½µ•ÑÉåAÉ•Á…É•5Í|ğğˆÕÁ±½…‘5Ìôˆğñ•½µ•ÑÉåUÁ±½…‘5Í|(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆ‘É…İ…±±½Õ¹Ğôˆğñ‘É…İ…±±Ì(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆ‰½á•Ìôˆğñ‰½á½Õ¹Ñ|ğğˆ™½±¥…”ôˆğñ™½±¥…•½Õ¹Ñ|(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆ•å”ô ˆğñ…´¹•å”¹àğğˆ°ˆğñ…´¹•å”¹äğğˆ°ˆğñ…´¹•å”¹èğğˆ¤ˆ(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆ™½Éİ…Éô ˆğñ…´¹˜¹àğğˆ°ˆğñ…´¹˜¹äğğˆ°ˆğñ…´¹˜¹èğğˆ¤ˆ(€€€€€€€€€€€€€€€€€€€€€€€€€€€€ğğˆÁÉ½‰”ôˆğğ¡ÍÑèé•Ñ•¹Ø ‰M}]IA}Y-}-!I=9=M}Y%MU1}AI=	ˆ¤ü(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ÍÑèé•Ñ•¹Ø ‰M}]IA}Y-}-!I=9=M}Y%MU1}AI=	ˆ¤èˆÀˆ¤ğğ‰qq¸ˆì(€€€€€€€€€€€€€€€€€€€ô(€€€€€€€€€€€€€€€ô(€€€€€€€€€€€ô(€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕMÕ‰µ¥Ñ5ÌõÍÕ‰µ¥ÍÍ¥½¹5Ìì(€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕ5…Á]…¥Ñ5Ìõİ…¥Ñ5Ì­™É…µ•I•Ñ¥É•]…¥Ñ5Í|­™É…µ•É…¥¹]…¥Ñ5Í|ì(€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕA¥á•±½¹Ù•ÉÑ5Ìõ…ÅÕ¥É•‘%¹‘•àøôÀüÀ¸ÀéµÌ¡½Á¥•±±½¬èé¹½Ü ¤¤ì(€€€€€€€€€€€ÍÑ…ÑÌ¹É•…‘‰…­	Õ™™•É½Õ¹Ğõ…ÅÕ¥É•‘%¹‘•àøôÀüÀèÄì(€€€€€€€€€€€ÍÑ…ÑÌ¹µÌõµÌ¡ÍÑ…ÉÑ•±±½¬èé¹½Ü ¤¤ì(€€€€€€€€€€€½¹ÍĞ…ÕÑ¼™É•ÄõÁÉ½ÁÍ|¹±¥µ¥ÑÌ¹Ñ¥µ•ÍÑ…µÁA•É¥½ì(€€€€€€€€€€€Õ¥¹ĞØÑ}ĞÍÑ…µÁÍlÍuíôì(€€€€€€€€€€€¥˜¡…Íå¹É…µ•Í|€˜˜™É…µ•M±½ÑÍI•…‘å|¥ì(€€€€€€€€€€€€€€€€¼¼Q¥µ•ÍÑ…µÁÌ…É”¡…ÉÙ•ÍÑ•İ¡•¸Ñ¡”ÁÉ•Ù¥½ÕÌÍ±½ĞÉ•Ñ¥É•Ì¸(€€€€€€€€€€€€€€€€¼¼9•Ù•È‰±½¬Ñ¡”É•¹‘•È±½½À©ÕÍĞÑ¼É•…„ÕÉÉ•¹Ğµ™É…µ”(€€€€€€€€€€€€€€€€¼¼Ñ¥µ•ÍÑ…µÀ¸ATÑ•±•µ•ÑÉä¥Ì‘•±…å•‰äÕÀÑ¼Ñİ¼™É…µ•Ì¸(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕÉ…İ5Ìõ½µÁ±•Ñ•‘ÁÕMÑ…ÑÍ|¹ÁÕÉ…İ5Ìì(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕQÉ…¹Í™•É5Ìõ½µÁ±•Ñ•‘ÁÕMÑ…ÑÍ|¹ÁÕQÉ…¹Í™•É5Ìì(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕQ½Ñ…±5Ìõ½µÁ±•Ñ•‘ÁÕMÑ…ÑÍ|¹ÁÕQ½Ñ…±5Ìì(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕQ¥µ¥¹Y…±¥õ½µÁ±•Ñ•‘ÁÕMÑ…ÑÍ|¹ÁÕQ¥µ¥¹Y…±¥ì(€€€€€€€€€€€õ•±Í”¥˜¡Ù­•ÑEÕ•ÉåA½½±I•ÍÕ±ÑÌ¡‘•Ù¥•|±ÅÕ•É¥•Í|°À°Ì±Í¥é•½˜¡ÍÑ…µÁÌ¤±ÍÑ…µÁÌ±Í¥é•½˜¡Õ¥¹ĞØÑ}Ğ¤±Y-}EUIe}IMU1Q|ØÑ}	%P¤ôõY-}MUML(€€€€€€€€€€€€€€€˜™ÍÑ…µÁÍlÉtøõÍÑ…µÁÍlÅt€˜˜ÍÑ…µÁÍlÅtøõÍÑ…µÁÍlÁt¥ì(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕÉ…İ5Ìõ‘½Õ‰±”¡ÍÑ…µÁÍlÅtµÍÑ…µÁÍlÁt¤©‘½Õ‰±”¡™É•Ä¤¨Å”´Øì(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕQÉ…¹Í™•É5Ìõ‘½Õ‰±”¡ÍÑ…µÁÍlÉtµÍÑ…µÁÍlÅt¤©‘½Õ‰±”¡™É•Ä¤¨Å”´Øì(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕQ½Ñ…±5Ìõ‘½Õ‰±”¡ÍÑ…µÁÍlÉtµÍÑ…µÁÍlÁt¤©‘½Õ‰±”¡™É•Ä¤¨Å”´Øì(€€€€€€€€€€€€€€€ÍÑ…ÑÌ¹ÁÕQ¥µ¥¹Y…±¥õÑÉÕ”ì(€€€€€€€€€€€ô(€€€€€€€€€€€¥˜¡½¹ÍĞ¡…È¨ÍØõÍÑèé•Ñ•¹Ø ‰M}]IA}Y-}-!I=9=M}MXˆ¤íÍØ˜˜©ÍØ¥ì(€€€€€€€€€€€€€€€½¹ÍĞ…ÕÑ¼™É…µ•¹õ±½¬èé¹½Ü ¤ì(€€€€€€€€€€€€€€€ÍÑ…Ñ¥ŒÑ¡É•…‘}±½…°±½¬èéÑ¥µ•}Á½¥¹ĞÁÉ•ÙÉ…µ•¹‘íôì(€€€€€€€€€€€€€€€­¡É½¹½ÌèéM…µÁ±”Í…µÁ±•íôì(€€€€€€€€€€€€€€€Í…µÁ±”¹İ¥‘Ñ õÕ¥¹ĞÌÉ}Ğ¡Ü¤íÍ…µÁ±”¹¡•¥¡ĞõÕ¥¹ĞÌÉ}Ğ¡ ¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹‘¥É•Ğõ…ÅÕ¥É•‘%¹‘•àøôÀíÍ…µÁ±”¹Íİ…Á¡…¥¹%µ…•ÌõÕ¥¹ĞÌÉ}Ğ¡Íİ…Á%µ…•Í|¹Í¥é” ¤¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹ÁÉ•Í•¹Ñ5½‘”õÍ…µÁ±”¹‘¥É•Ğü¡Íİ…Á5½‘•|ôõY-}AIM9Q}5=}%55%Q}-!Hü‰%55%QˆéÍİ…Á5½‘•|ôõY-}AIM9Q}5=}5%1	=a}-!Hü‰5%1	=`ˆè‰%<ˆ¤è‰=MI8ˆì(€€€€€€€€€€€€€€€Í…µÁ±”¹µÍ…„õÕ¥¹ĞÌÉ}Ğ¡µÍ……M…µÁ±•Í|¤íÍ…µÁ±”¹½‰©•ÑÌõÕ¥¹ĞÌÉ}Ğ¡Í•¹”¹½‰¨¹Í¥é” ¤¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹±¥¡ÑÌõÕ¥¹ĞÌÉ}Ğ¡ÍÑèéµ¥¸ñÍ¥é•}Ğø¡­1¥¡ÑÌ±é±¥¡ĞèéÍ½ÕÉ•½Õ¹Ğ¡Í•¹”¤¤¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹Í•¹•I•Ù¥Í¥½¸õÍ•¹”¹ÁÕ…¡•I•Ù¥Í¥½¸íÍ…µÁ±”¹É•‰Õ¥±Ğõ¡…¹•ì(€€€€€€€€€€€€€€€Í…µÁ±”¹‘É…İÌõ‘É…İ…±±ÌíÍ…µÁ±”¹‰½á%¹ÍÑ…¹•Ìõ‰½á½Õ¹Ñ|ì(€€€€€€€€€€€€€€€Í…µÁ±”¹Ñ½Ñ…°õµÌ¡ÍÑ…ÉÑ•±™É…µ•¹¤íÍ…µÁ±”¹Í•ÑÕÀõµÌ¡ÍÑ…ÉÑ•±Í•ÑÕÁ¹¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹Íİ…Á¡…¥¸õµÌ¡Í•ÑÕÁ¹±Íİ…Á¡…¥¹¹¤íÍ…µÁ±”¹Ñ…É•ÑÌõµÌ¡Íİ…Á¡…¥¹¹±Ñ…É•ÑÍ¹¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹É•‰Õ¥±õµÌ¡Ñ…É•ÑÍ¹±É•‰Õ¥±Ñ¹¤íÍ…µÁ±”¹Í¡…‘½ÜõµÌ¡É•‰Õ¥±Ñ¹±Í¡…‘½İ¹¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹¤õµÌ¡Í¡…‘½İ¹±¥¹¤íÍ…µÁ±”¹Õ¹¥™½ÉµÌõµÌ¡¥¹±Õ¹¥™½ÉµÍ¹¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹…ÅÕ¥É”õµÌ¡Õ¹¥™½ÉµÍ¹±…ÅÕ¥É•¹¤íÍ…µÁ±”¹É•½ÉõµÌ¡É•½É‘¥¹MÑ…ÉĞ±É•½É‘¥¹¹¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹ÍÕ‰µ¥ĞõÍÕ‰µ¥ÍÍ¥½¹5ÌíÍ…µÁ±”¹™•¹”õİ…¥Ñ5Ìì(€€€€€€€€€€€€€€€Í…µÁ±”¹ÁÉ•Í•¹ĞõÍ…µÁ±”¹‘¥É•ĞıµÌ¡ÁÉ•Í•¹Ñ¥¹MÑ…ÉĞ±ÁÉ•Í•¹Ñ¥¹¹¤èÀ¸Àì(€€€€€€€€€€€€€€€Í…µÁ±”¹É•…‘‰…¬õÍ…µÁ±”¹‘¥É•ĞüÀ¸ÀéµÌ¡ÁÉ•Í•¹Ñ¥¹MÑ…ÉĞ±ÁÉ•Í•¹Ñ¥¹¹¤ì(€€€€€€€€€€€€€€€Í…µÁ±”¹ÁÉ•Í•¹Ñ%¹Ñ•ÉÙ…°õÁÉ•ÙÉ…µ•¹¹Ñ¥µ•}Í¥¹•}•Á½  ¤¹½Õ¹Ğ ¤ıµÌ¡ÁÉ•ÙÉ…µ•¹±™É…µ•¹¤èÀ¸Àì(€€€€€€€€€€€€€€€ÁÉ•ÙÉ…µ•¹õ™É…µ•¹ì(€€€€€€€€€€€€€€€Í…µÁ±”¹ÁÕÉ…ÜõÍÑ…ÑÌ¹ÁÕÉ…İ5ÌíÍ…µÁ±”¹ÁÕQÉ…¹Í™•ÈõÍÑ…ÑÌ¹ÁÕQÉ…¹Í™•É5Ìì(€€€€€€€€€€€€€€€Í…µÁ±”¹ÁÕQ½Ñ…°õÍÑ…ÑÌ¹ÁÕQ½Ñ…±5ÌíÍ…µÁ±”¹ÁÕY…±¥õÍÑ…ÑÌ¹ÁÕQ¥µ¥¹Y…±¥ì(€€€€€€€€€€€€€€€­¡É½¹½Ìèé…ÁÑÕÉ”¡Í…µÁ±”¤ì(€€€€€€€€€€€ô(€€€€€€€€€€€•ÉÉ½È¹±•…È ¤íÉ•ÑÕÉ¸ÑÉÕ”ì(€€€€€€€õ…Ñ ¡½¹ÍĞÍÑèé•á•ÁÑ¥½¸˜”¥ì(€€€€€€€€€€€½¹ÍĞÍÑèéÍÑÉ¥¹œİ¡…Ğõ”¹İ¡…Ğ ¤ì(€€€€€€€€€€€•ÉÉ½È¹…ÍÍ¥¸¡İ¡…Ğ¹‰•¥¸ ¤±İ¡…Ğ¹•¹ ¤¤ì(€€€€€€€€€€€É•ÑÕÉ¸™…±Í”ì(€€€€€€€ô(€€€ô)ôì)ô€¼¼¹…µ•ÍÁ…”((¼¼5…­”YÕ±­…¸½ÁÑ¥½¹…°™½ÈAT…¹¥É•Ñ`ÄÄ¸Q¡”5MY±¥¹­•È‘•±…äµ±½…‘Ì(¼¼ÙÕ±­…¸´Ä¹‘±°ì¡•¬•áÁ±¥¥Ñ±ä‰•™½É”µ…­¥¹œ9dYÕ±­…¸A$…±°Ñ¼…Ù½¥(¼¼Õ¹¡…¹‘±•‘•±…å¥µÀ±½…‘•È•á•ÁÑ¥½¹Ìİ¡•¸„‘É¥Ù•È½ÉÕ¹Ñ¥µ”¥Ì…‰Í•¹Ğ¸)¹…µ•ÍÁ…”ì)‰½½°ÙÕ±­…¹IÕ¹Ñ¥µ•Ù…¥±…‰±”¡ÍÑèéİÍÑÉ¥¹œ˜•ÉÉ½È¥ì(€€€€¼¼-••ÀÑ¡”ÍÕ•ÍÍ™Õ°±½…‘•ÈÉ•™•É•¹”…±¥Ù”Ñ¡É½Õ É•¹‘•É•ÈÑ•…É‘½İ¸¸(¥™‘•˜}]%8ÌÈ(€€€ÍÑ…Ñ¥Œ½¹ÍĞ!5=U1±½…‘•Èõ1½…‘1¥‰É…Éå\¡0‰ÙÕ±­…¸´Ä¹‘±°ˆ¤ì(€€€¥˜ …±½…‘•È¥ì(€€€€€€€•ÉÉ½Èõ0‰YÕ±­…¸ÉÕ¹Ñ¥µ”ÙÕ±­…¸´Ä¹‘±°Õ¹…Ù…¥±…‰±”¸€ˆ(€€€€€€€€€€€€€0‰%¹ÍÑ…±°„YÕ±­…¸€Ä¸Ìµ…Á…‰±”‘¥ÍÁ±…ä‘É¥Ù•È½ÈÍ•±•Ğ¥É•Ñ`€ÄÄ¸ˆì(€€€€€€€É•ÑÕÉ¸™…±Í”ì(€€€ô(•±Í”(€€€€¼¼±¥‰ÙÕ±­…¸¹Í¼¸Ä¥Ì…¸•áÁ±¥¥Ğ1‘•Á•¹‘•¹ä½¸1¥¹Õà¸(€€€€¡Ù½¥¥•ÉÉ½Èì(•¹‘¥˜(€€€É•ÑÕÉ¸ÑÉÕ”ì)ô)ô(¼¼áÁ±¥¥ĞÕÉÉ•¹ĞµÑ¡É•…½İ¹•ÉÍ¡¥À°É…Ñ¡•ÈÑ¡…¸…¸½Á…ÅÕ”Ñ¡É•…‘}±½…°(¼¼¥¹ÍÑ…¹”Ñ¡…Ğ…¸½¹±ä‰”‘•ÍÑÉ½å•‘ÕÉ¥¹œ10½IPÑ¡É•…‘•Ñ… ¸)¹…µ•ÍÁ…”ì)Ñ¡É•…‘}±½…°ÍÑèéÕ¹¥ÅÕ•}ÁÑÈñYÕ±­…¹I…ÍÑ•ÈøÑ±ÍAÉ•Ù¥•İI•¹‘•É•Èì)Ñ¡É•…‘}±½…°ÍÑèéÕ¹¥ÅÕ•}ÁÑÈñYÕ±­…¹I…ÍÑ•ÈøÑ±Í¥É•ÑI•¹‘•É•Èì)Ñ¡É•…‘}±½…°Ù½¥¨Ñ±Í¥É•Ñ]¥¹‘½Üõ¹Õ±±ÁÑÈì)Ñ¡É•…‘}±½…°Ù½¥¨Ñ±Í¥É•ÑM¡…É•‘%¹ÍÑ…¹”õ¹Õ±±ÁÑÈì)Ñ¡É•…‘}±½…°Õ¥¹ÑÁÑÉ}ĞÑ±Í¥É•ÑM¡…É•‘MÕÉ™…”ôÀì)ô)Ù½¥É•±•…Í•YÕ±­…¹AÉ•Ù¥•İ½ÉÕÉÉ•¹ÑQ¡É•… ¥ì(€€€Ñ±ÍAÉ•Ù¥•İI•¹‘•É•È¹É•Í•Ğ ¤ì)ô)Ù½¥É•±•…Í•YÕ±­…¹¥É•Ñ½ÉÕÉÉ•¹ÑQ¡É•… ¥ì(€€€€¼¼•ÍÑÉ½ä‘•Ù¥”½Íİ…Á¡…¥¸½‰©•ÑÌİ¡¥±”Ñ¡”]¥¸ÌÈ!]9…¹‰½ÉÉ½İ•EĞ(€€€€¼¼YÕ±­…¸ÍÕÉ™…”…É”ÍÑ¥±°…±¥Ù”¸EYÕ±­…¹%¹ÍÑ…¹”½İ¹Ì¥ÑÌY­MÕÉ™…•-!H¸(€€€Ñ±Í¥É•ÑI•¹‘•É•È¹É•Í•Ğ ¤ì(€€€Ñ±Í¥É•Ñ]¥¹‘½Üõ¹Õ±±ÁÑÈì(€€€Ñ±Í¥É•ÑM¡…É•‘%¹ÍÑ…¹”õ¹Õ±±ÁÑÈì(€€€Ñ±Í¥É•ÑM¡…É•‘MÕÉ™…”ôÀì)ô)‰½½°É•¹‘•ÉYÕ±­…¹AÉ•Ù¥•Ü¡½¹ÍĞM•¹”˜Í•¹”±½¹ÍĞM¡…‘½İ5…À˜Í¡…‘½Ü±½¹ÍĞ…µ•É„˜…µ•É„°(€€€€€€€€€€€€€€€€€€€€€€€€¥¹ĞÜ±¥¹Ğ ±ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}Ğø˜½ÕĞ±MÑ…ÑÌ˜ÍÑ…ÑÌ±ÍÑèéİÍÑÉ¥¹œ˜•ÉÉ½È¥ì(€€€€¼¼=¹”YÕ±­…¸½¹Ñ•áĞÁ•ÈEĞİ½É­•ÈìÍÑ…¹‘…±½¹”Ñ½½±Ìµ…äÉ•±•…Í”•…É±ä¸(€€€¥˜ …ÙÕ±­…¹IÕ¹Ñ¥µ•Ù…¥±…‰±”¡•ÉÉ½È¤¥É•ÑÕÉ¸™…±Í”ì(€€€¥˜¡Ñ±ÍAÉ•Ù¥•İI•¹‘•É•È˜˜…Ñ±ÍAÉ•Ù¥•İI•¹‘•É•È´ùµ…Ñ¡•ÍI•ÅÕ•ÍÑ•‘EÕ…±¥Ñä ¤¥Ñ±ÍAÉ•Ù¥•İI•¹‘•É•È¹É•Í•Ğ ¤ì(€€€¥˜ …Ñ±ÍAÉ•Ù¥•İI•¹‘•É•È¥Ñ±ÍAÉ•Ù¥•İI•¹‘•É•ÈõÍÑèéµ…­•}Õ¹¥ÅÕ”ñYÕ±­…¹I…ÍÑ•Èø ¤ì(€€€É•ÑÕÉ¸Ñ±ÍAÉ•Ù¥•İI•¹‘•É•È´ùÉ•¹‘•È¡Í•¹”±Í¡…‘½Ü±…µ•É„±Ü± ±½ÕĞ±ÍÑ…ÑÌ±•ÉÉ½È¤ì)ô()‰½½°É•¹‘•ÉYÕ±­…¹¥É•ÑAÉ•Í•¹Ğ¡½¹ÍĞM•¹”˜Í•¹”±½¹ÍĞM¡…‘½İ5…À˜Í¡…‘½Ü±½¹ÍĞ…µ•É„˜…µ•É„°(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€¥¹ĞÜ±¥¹Ğ ±Ù½¥¨¹…Ñ¥Ù•]¥¹‘½Ü±MÑ…ÑÌ˜ÍÑ…ÑÌ±ÍÑèéİÍÑÉ¥¹œ˜•ÉÉ½È°(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€Ù½¥¨Í¡…É•‘YÕ±­…¹%¹ÍÑ…¹”±Õ¥¹ÑÁÑÉ}ĞÍ¡…É•‘YÕ±­…¹MÕÉ™…”¥ì(€€€¥˜ …¹…Ñ¥Ù•]¥¹‘½Ü¥í•ÉÉ½Èõ0‰9Õ±°¹…Ñ¥Ù”İ¥¹‘½Ü™½ÈYÕ±­…¸ÁÉ•Í•¹Ñ…Ñ¥½¸ˆíÉ•ÑÕÉ¸™…±Í”íô(¥™‘•˜}}9I=%}|(€€€¥˜ ……¹‘É½¥‘YÕ±­…¹½É•É½Õ¹ ¤¥í•ÉÉ½Èõ0‰¹‘É½¥ÁÉ•Í•¹Ñ…Ñ¥½¸¥¹Ñ•ÉÉÕÁÑ•‰ä±¥™•å±”ˆíÉ•ÑÕÉ¸™…±Í”íô(•¹‘¥˜(€€€¥˜ …ÙÕ±­…¹IÕ¹Ñ¥µ•Ù…¥±…‰±”¡•ÉÉ½È¤¥É•ÑÕÉ¸™…±Í”ì(€€€¥˜ …Ñ±Í¥É•ÑI•¹‘•É•Èñğ€…Ñ±Í¥É•ÑI•¹‘•É•È´ùµ…Ñ¡•ÍI•ÅÕ•ÍÑ•‘EÕ…±¥Ñä ¤ñğÑ±Í¥É•Ñ]¥¹‘½Ü„õ¹…Ñ¥Ù•]¥¹‘½Üñğ(€€€€€€Ñ±Í¥É•ÑM¡…É•‘%¹ÍÑ…¹”„õÍ¡…É•‘YÕ±­…¹%¹ÍÑ…¹”ñğ(€€€€€€Ñ±Í¥É•ÑM¡…É•‘MÕÉ™…”„õÍ¡…É•‘YÕ±­…¹MÕÉ™…”¥ì(€€€€€€€É•±•…Í•YÕ±­…¹¥É•Ñ½ÉÕÉÉ•¹ÑQ¡É•… ¤ì(€€€€€€€Ñ±Í¥É•ÑI•¹‘•É•ÈõÍÑèéµ…­•}Õ¹¥ÅÕ”ñYÕ±­…¹I…ÍÑ•Èø (€€€€€€€€€€€¹…Ñ¥Ù•]¥¹‘½Ü±Í¡…É•‘YÕ±­…¹%¹ÍÑ…¹”±Í¡…É•‘YÕ±­…¹MÕÉ™…”¤ì(€€€€€€€Ñ±Í¥É•Ñ]¥¹‘½Üõ¹…Ñ¥Ù•]¥¹‘½Üì(€€€€€€€Ñ±Í¥É•ÑM¡…É•‘%¹ÍÑ…¹”õÍ¡…É•‘YÕ±­…¹%¹ÍÑ…¹”ì(€€€€€€€Ñ±Í¥É•ÑM¡…É•‘MÕÉ™…”õÍ¡…É•‘YÕ±­…¹MÕÉ™…”ì(€€€ô(€€€ÍÑèéÙ•Ñ½ÈñÕ¥¹ĞÌÉ}Ğø¹½ÁÕ%µ…”ì(€€€É•ÑÕÉ¸Ñ±Í¥É•ÑI•¹‘•É•È´ùÉ•¹‘•È¡Í•¹”±Í¡…‘½Ü±…µ•É„±Ü± ±¹½ÁÕ%µ…”±ÍÑ…ÑÌ±•ÉÉ½È¤ì)ô()ô€¼¼¹…µ•ÍÁ…”´Í

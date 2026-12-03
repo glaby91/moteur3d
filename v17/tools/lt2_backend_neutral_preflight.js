@@ -15,6 +15,12 @@ const limits = fs.readFileSync(path.join(native, 'm3d_lumatrace2_limits.h'), 'ut
 const hlsl = fs.readFileSync(path.join(native, 'm3d_lumatrace_shader.h'), 'utf8');
 const cmake = fs.readFileSync(path.join(root, 'v17/CMakeLists.txt'), 'utf8');
 const hlslExtractor = fs.readFileSync(path.join(root, 'cmake/ExtractRawHlsl.cmake'), 'utf8');
+const vkLt2Data = fs.readFileSync(path.join(root, 'v17/vulkan/m3d_vulkan_lt2_data.h'), 'utf8');
+const vkRenderer = fs.readFileSync(path.join(root, 'v17/vulkan/m3d_vulkan.cpp'), 'utf8');
+const vkMesh = fs.readFileSync(path.join(root, 'v17/vulkan/m3d_vulkan_mesh.h'), 'utf8');
+const vkRaster = fs.readFileSync(path.join(root, 'v17/vulkan/shaders/raster.frag'), 'utf8');
+const benchmark = fs.readFileSync(path.join(root, 'v17/backends/backend_stability_benchmark.cpp'), 'utf8');
+const workflow = fs.readFileSync(path.join(root, '.github/workflows/benchmark-v17-modular-windows.yml'), 'utf8');
 
 let assertions = 0;
 function check(value, message) {
@@ -62,6 +68,16 @@ check(d3dInl.includes('view.groupCountX') && d3dInl.includes('view.workData'),
   'DX11 dispatch must consume shared work pointer and group count');
 check(d3dInl.includes('validLocalLights(extendedParams_)'),
   'DX11 light validation must use the neutral contract');
+check(vkLt2Data.includes('struct HlslVertex') && vkLt2Data.includes('sizeof(HlslVertex)==36'),
+  'Vulkan LT2 geometry must preserve the canonical 36-byte HLSL vertex stride');
+for (const offset of ['normalPacked)==12', 'uv)==16', 'material)==24', 'primitiveId)==28'])
+  check(vkLt2Data.includes(offset), 'Vulkan LT2 vertex ABI offset changed: ' + offset);
+check(vkLt2Data.includes('cpu.objectToTriangle.size()!=scene.obj.size()') &&
+      vkLt2Data.includes('bvh.primitiveCount') && vkLt2Data.includes('cpu.primitiveOrder.size()'),
+  'Vulkan LT2 geometry packer must validate scene, compact map and BVH bounds');
+check(vkLt2Data.includes('surface_continuity::forEachLumaLight') &&
+      vkLt2Data.includes('lumatrace_shader_abi::validLocalLights(p)'),
+  'Vulkan LT2 must reuse shared light enumeration and the common ABI validator');
 check(limits.includes('parseWorkBudget(const char* raw)'),
   'work-budget parser must be backend neutral');
 const rawStart = hlsl.indexOf('R"HLSL(');
@@ -71,14 +87,33 @@ const canonicalHlsl = hlsl.slice(rawStart + 7, rawEnd);
 check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeSelectedPoints'),
   'canonical HLSL contains the LT2 selected-points entry point');
 check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTriangles'),
-  'canonical HLSL contains the LT2 per-triangle radiance entry point');
+  'canonical HLSL retains the existing DX11 per-triangle radiance entry point');
+check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTrianglesVulkan') &&
+      canonicalHlsl.includes('Radiance[id]=float4(localLightsAt(id,p,n),1);'),
+  'Vulkan LT2 center radiance is computed from its shared light/BVH kernel');
 check(hlslExtractor.includes('R\\"HLSL(') && hlslExtractor.includes(')HLSL\\"'),
   'CMake extractor uses the exact canonical raw-string delimiters');
 check(cmake.includes('lumatrace_lt2_${lt2_kernel_name}.comp.spv') &&
-      cmake.includes('CSShadeTriangles CSShadeSelectedPoints') &&
+      cmake.includes('CSShadeTrianglesVulkan CSShadeSelectedPoints') &&
       cmake.includes('-S comp -e ${lt2_entry}') &&
+      cmake.includes('--shift-ubo-binding comp 0 0') &&
+      cmake.includes('--shift-ssbo-binding comp 16 0') &&
+      cmake.includes('--shift-uav-binding comp 32 0') &&
       cmake.includes('list(APPEND V17_VULKAN_SPIRV ${lt2_spv_outputs})'),
-  'Vulkan build compiles and packages both LT2 compute entry points');
+  'Vulkan build compiles both LT2 kernels with disjoint explicit descriptor binding ranges');
+check(vkRenderer.includes('CSShadeTrianglesVulkan') &&
+      vkRenderer.includes('M3D_V17_LUMATRACE2_VULKAN') &&
+      vkRenderer.includes('vkCmdDispatch(cmd_,(lt2CpuScene_.triangleCount+63u)/64u,1,1)'),
+  'Vulkan LT2 selects and dispatches its native center-radiance kernel');
+check(vkRenderer.includes('&lt2CpuScene_.objectToTriangle') &&
+      vkRenderer.includes('stats.vulkanLt2Enabled=lt2Requested_&&lt2BuffersReady_'),
+  'LT2 compact triangle identity reaches raster vertices and is reported as active');
+check(vkMesh.includes('uint32_t primitiveId=UINT32_MAX') && vkRaster.includes('lt2PrimitiveId'),
+  'raster primitive identity is carried from the Vulkan mesh to the LT2 fragment stage');
+check(benchmark.includes('"LT2_Vulkan",5,true,false,false,false,false,true') &&
+      benchmark.includes('M3D_V17_LUMATRACE2_VULKAN') &&
+      workflow.includes("@('DX11', 'LT2_DX11', 'LT2_Vulkan', 'Vulkan')"),
+  '18-frame Windows benchmark contains a separately validated LT2 Vulkan profile');
 
 const budget = 4096;
 const defaultBudget = 512;

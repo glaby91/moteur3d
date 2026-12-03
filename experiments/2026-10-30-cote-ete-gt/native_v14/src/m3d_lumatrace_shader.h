@@ -211,6 +211,14 @@ float3 surfaceAtHit(uint id,float3 p){
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));float3 sum=0;
  sum=localLightsAt(id,p,n);Radiance[id]=float4(sum,1);}
+// Vulkan raster consumes LT2's canonical center/selected-point radiance
+// field. Keep this dedicated entry point independent of the legacy DirectRadiance
+// input used by CSShadeTriangles and its surface-atlas branch.
+[numthreads(64,1,1)] void CSShadeTrianglesVulkan(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
+ Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
+ float3 na=decodeNormal(a.normalPacked);
+ float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));
+ Radiance[id]=float4(localLightsAt(id,p,n),1);}
 // Dedicated registers: t3 remains DirectRadiance for GI.
 StructuredBuffer<uint2> ExtendedWork : register(t8);
 RWStructuredBuffer<float4> ExtendedRadiance : register(u3);

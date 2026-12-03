@@ -123,11 +123,16 @@ jobs:
           $frames = @(Get-Content "$out/frames.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'frame' })
           if ($frames.Count -ne 18) { throw "Expected exactly 18 benchmark frames, got $($frames.Count)" }
           $profiles = @($frames | ForEach-Object { $_.profile } | Sort-Object -Unique)
-          $expected = @('DX11', 'LT2', 'Vulkan')
+          $expected = @('DX11', 'LT2_DX11', 'LT2_Vulkan', 'Vulkan')
           if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $profiles).Count -ne 0) { throw "Unexpected benchmark profiles: $($profiles -join ', ')" }
+          $expectedCounts = @{ DX11=4; Vulkan=4; LT2_DX11=5; LT2_Vulkan=5 }
           foreach ($profile in $expected) {
             $count = @($frames | Where-Object profile -eq $profile).Count
-            if ($count -ne 6) { throw "Expected six frames for $profile, got $count" }
+            if ($count -ne $expectedCounts[$profile]) { throw "Expected $($expectedCounts[$profile]) frames for $profile, got $count" }
+          }
+          $lt2Vulkan = @($frames | Where-Object profile -eq 'LT2_Vulkan')
+          if (@($lt2Vulkan | Where-Object { !$_.lt2_vulkan_active -or !$_.lt_mode_matches -or !$_.ok }).Count -ne 0) {
+            throw 'Vulkan LT2 dispatch was not active and healthy for every measured/capture frame'
           }
       - name: Summarize and preserve telemetry
         if: always()
@@ -141,7 +146,7 @@ jobs:
             source_commit=$env:GITHUB_SHA
             scene='V17.644'
             expected_frames=18
-            profiles=@('DX11','Vulkan','LT2')
+            profiles=@('DX11','Vulkan','LT2_DX11','LT2_Vulkan')
           } | ConvertTo-Json -Depth 4 | Set-Content benchmark-results/build-source.json
           if (Test-Path benchmark-results/frames.jsonl) {
             $rows = @(Get-Content benchmark-results/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })

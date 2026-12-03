@@ -70,6 +70,7 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     double zReflectSelectUs=0,zReflectSubmitMs=0,zReflectGpuMs=0; uint32_t zReflectGpuSamples=0; bool zReflectEnabled=false;
     bool lumaAdaptiveEnabled=false;
     bool lumaTrace2Enabled=false,lumaTrace2Pending=false,lumaTrace2ScreenActive=false;
+    bool vulkanLt2Enabled=false;
     uint32_t lumaTrace2AppliedBudget=0;
     bool lumaTrace15Enabled=false,lumaTrace15Updated=false;
     uint32_t lumaTrace15Charts=0,lumaTrace15Mapped=0,lumaTrace15VisibilityCells=0,lumaTrace15LightJobs=0;

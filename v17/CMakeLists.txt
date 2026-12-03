@@ -256,8 +256,8 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ExtractRawHlsl.cmake"
                 VERBATIM)
-            foreach(lt2_entry IN ITEMS CSShadeTriangles CSShadeSelectedPoints)
-                if(lt2_entry STREQUAL "CSShadeTriangles")
+            foreach(lt2_entry IN ITEMS CSShadeTrianglesVulkan CSShadeSelectedPoints)
+                if(lt2_entry STREQUAL "CSShadeTrianglesVulkan")
                     set(lt2_kernel_name "triangle_radiance")
                 else()
                     set(lt2_kernel_name "selected_points")
@@ -266,6 +266,9 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 add_custom_command(OUTPUT "${lt2_spv}"
                     COMMAND "${V17_GLSLANG_VALIDATOR}"
                         -D -V --target-env vulkan1.3 --auto-map-bindings
+                        --shift-ubo-binding comp 0 0
+                        --shift-ssbo-binding comp 16 0
+                        --shift-uav-binding comp 32 0
                         -S comp -e ${lt2_entry} "${lt2_hlsl}" -o "${lt2_spv}"
                     DEPENDS "${lt2_hlsl}"
                     VERBATIM)
