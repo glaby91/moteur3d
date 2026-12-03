@@ -13,6 +13,8 @@ const d3dHeader = fs.readFileSync(path.join(native, 'm3d_lumatrace_gpu_d3d11.h')
 const d3dInl = fs.readFileSync(path.join(native, 'm3d_lumatrace2_gpu_d3d11.inl'), 'utf8');
 const limits = fs.readFileSync(path.join(native, 'm3d_lumatrace2_limits.h'), 'utf8');
 const hlsl = fs.readFileSync(path.join(native, 'm3d_lumatrace_shader.h'), 'utf8');
+const cmake = fs.readFileSync(path.join(root, 'v17/CMakeLists.txt'), 'utf8');
+const hlslExtractor = fs.readFileSync(path.join(root, 'cmake/ExtractRawHlsl.cmake'), 'utf8');
 
 let assertions = 0;
 function check(value, message) {
@@ -62,6 +64,18 @@ check(d3dInl.includes('validLocalLights(extendedParams_)'),
   'DX11 light validation must use the neutral contract');
 check(limits.includes('parseWorkBudget(const char* raw)'),
   'work-budget parser must be backend neutral');
+const rawStart = hlsl.indexOf('R"HLSL(');
+const rawEnd = hlsl.indexOf(')HLSL"', rawStart + 7);
+check(rawStart >= 0 && rawEnd > rawStart, 'canonical compute HLSL raw string delimiters are intact');
+const canonicalHlsl = hlsl.slice(rawStart + 7, rawEnd);
+check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeSelectedPoints'),
+  'canonical HLSL contains the LT2 selected-points entry point');
+check(hlslExtractor.includes('R\\"HLSL(') && hlslExtractor.includes(')HLSL\\"'),
+  'CMake extractor uses the exact canonical raw-string delimiters');
+check(cmake.includes('lumatrace_lt2_selected_points.comp.spv') &&
+      cmake.includes('-S comp -e CSShadeSelectedPoints') &&
+      cmake.includes('list(APPEND V17_VULKAN_SPIRV "${lt2_spv}")'),
+  'Vulkan build compiles and packages the existing LT2 compute entry point');
 
 const budget = 4096;
 const defaultBudget = 512;

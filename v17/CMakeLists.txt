@@ -239,6 +239,30 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     VERBATIM)
                 list(APPEND V17_VULKAN_SPIRV "${spv}")
             endforeach()
+            # Cross-compile the existing LT2 selected-point kernel from the
+            # exact HLSL raw string used by DX11. This stage validates and
+            # packages the SPIR-V entry point; Vulkan dispatch/resource binding
+            # is enabled separately by the LT2 Vulkan backend adapter.
+            set(lt2_hlsl "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/lumatrace_compute.hlsl")
+            set(lt2_spv "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/lumatrace_lt2_selected_points.comp.spv")
+            add_custom_command(OUTPUT "${lt2_hlsl}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                COMMAND ${CMAKE_COMMAND}
+                    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h"
+                    "-DOUTPUT=${lt2_hlsl}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ExtractRawHlsl.cmake"
+                DEPENDS
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ExtractRawHlsl.cmake"
+                VERBATIM)
+            add_custom_command(OUTPUT "${lt2_spv}"
+                COMMAND "${V17_GLSLANG_VALIDATOR}"
+                    -D -V --target-env vulkan1.3 --auto-map-bindings
+                    -S comp -e CSShadeSelectedPoints "${lt2_hlsl}" -o "${lt2_spv}"
+                DEPENDS "${lt2_hlsl}"
+                VERBATIM)
+            list(APPEND V17_VULKAN_SPIRV "${lt2_spv}")
             # Fullscreen atmospheric sky: V17 DX11 model ported to native GLSL.
             set(sky_spv)
             foreach(stage IN ITEMS vert frag)
