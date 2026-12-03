@@ -5,6 +5,7 @@
 // The Vulkan renderer owns GPU upload, shaders, synchronization and composition.
 #include "../../escargot/object_projected.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -94,6 +95,7 @@ public:
                          std::string& error) {
         constexpr uint64_t maxReceivers = 4;
         constexpr uint64_t maxSubmittedTriangles = 120000;
+        constexpr uint64_t maxResidentBlocks = 120000;
         constexpr uint64_t maxBlockTriangles = 32;
 
         if (!plan.rasterProjected || !plan.resident.enabled) {
@@ -101,6 +103,7 @@ public:
             return false;
         }
         if (plan.projectedRanges.size() > maxReceivers ||
+            plan.resident.blocks.size() > maxResidentBlocks ||
             metrics.submittedTriangles > maxSubmittedTriangles ||
             metrics.receivers != plan.projectedRanges.size()) {
             error = "Escargot-SPIR-V: 008B receiver or triangle budget is invalid";
@@ -110,6 +113,10 @@ public:
         const uint64_t objectCount = sceneObjectCount;
         const uint64_t triangleCount = sceneTriangleCount;
         const uint64_t blockTotal = plan.resident.blocks.size();
+        uint64_t nextBlock = 0;
+        uint64_t actualTriangles = 0;
+        std::array<uint32_t, 4> receiverIds{};
+        size_t receiverCount = 0;
         for (const auto& range : plan.projectedRanges) {
             const uint64_t blockBegin = range.blockFirst;
             const uint64_t opaqueBlocks = range.blockOpaque;
@@ -121,12 +128,22 @@ public:
                 range.resolutionPercent == 35u || range.resolutionPercent == 50u ||
                 range.resolutionPercent == 75u;
             if (!range.receiver || uint64_t(range.receiver) > objectCount ||
-                blockEnd > blockTotal || !validResolution ||
+                blockBegin != nextBlock || blockEnd > blockTotal || !validResolution ||
                 range.x < 0 || range.y < 0 || range.w <= 0 || range.h <= 0 ||
                 right > width || bottom > height) {
                 error = "Escargot-SPIR-V: invalid 008B receiver range";
                 return false;
             }
+            for (size_t i = 0; i < receiverCount; ++i) {
+                if (receiverIds[i] == range.receiver) {
+                    error = "Escargot-SPIR-V: duplicate 008B receiver range";
+                    return false;
+                }
+            }
+            receiverIds[receiverCount++] = range.receiver;
+
+            uint64_t opaqueTriangles = 0;
+            uint64_t alphaTriangles = 0;
             for (uint64_t i = blockBegin; i < blockEnd; ++i) {
                 const auto& block = plan.resident.blocks[size_t(i)];
                 const uint64_t sourceEnd = uint64_t(block.first) + block.count;
@@ -136,7 +153,20 @@ public:
                     error = "Escargot-SPIR-V: invalid resident source block";
                     return false;
                 }
+                (alpha ? alphaTriangles : opaqueTriangles) += block.count;
             }
+            if (opaqueTriangles * 3u != uint64_t(range.opaque) ||
+                alphaTriangles * 3u != uint64_t(range.transparent)) {
+                error = "Escargot-SPIR-V: resident blocks do not match receiver geometry";
+                return false;
+            }
+            actualTriangles += opaqueTriangles + alphaTriangles;
+            nextBlock = blockEnd;
+        }
+        if (nextBlock != blockTotal || actualTriangles != uint64_t(metrics.triangles) ||
+            uint64_t(metrics.submittedTriangles) < actualTriangles) {
+            error = "Escargot-SPIR-V: resident geometry accounting is inconsistent";
+            return false;
         }
 
         error.clear();
