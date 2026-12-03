@@ -2426,11 +2426,14 @@ public:
                 throw std::runtime_error(std::string("LT2 Vulkan dispatch preparation failed: ")+std::string(error.begin(),error.end()));
             if(lt2Requested_)std::clog<<"[LT2 Vulkan] dispatch update complete"<<std::endl;
             updateShadow(shadows);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] shadow update complete"<<std::endl;
             const auto shadowEnd=Clock::now();
             ensureGI(scene);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] GI update complete"<<std::endl;
             const auto giEnd=Clock::now();
             if(!activeDescriptorReady_)updateDescriptors();
             updateUniforms(scene,shadows,cam);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] uniforms ready"<<std::endl;
             const auto uniformsEnd=Clock::now();
             #ifdef __ANDROID__
             checkPresentation();
@@ -2452,6 +2455,7 @@ public:
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
             lt2CenterRecordedThisFrame_=false;
             if(lt2Requested_&&lt2BuffersReady_){
+                std::clog<<"[LT2 Vulkan] compute command recording begin"<<std::endl;
                 VkMemoryBarrier hostWrites{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
                 hostWrites.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
                 hostWrites.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -2461,18 +2465,21 @@ public:
                     vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2TrianglePipeline_);
                     vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2ComputeLayout_,0,1,&lt2Descriptor_,0,nullptr);
                     vkCmdDispatch(cmd_,(lt2CpuScene_.triangleCount+63u)/64u,1,1);
+                    std::clog<<"[LT2 Vulkan] center dispatch recorded groups="<<((lt2CpuScene_.triangleCount+63u)/64u)<<std::endl;
                     lt2CenterRecordedThisFrame_=true;
                 }
                 if(lt2Dispatch_.groupCountX){
                     vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2SelectedPipeline_);
                     vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2ComputeLayout_,0,1,&lt2Descriptor_,0,nullptr);
                     vkCmdDispatch(cmd_,lt2Dispatch_.groupCountX,1,1);
+                    std::clog<<"[LT2 Vulkan] selected dispatch recorded groups="<<lt2Dispatch_.groupCountX<<std::endl;
                 }
                 VkMemoryBarrier computeToFragment{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
                 computeToFragment.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
                 computeToFragment.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
                 vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                      0,1,&computeToFragment,0,nullptr,0,nullptr);
+                std::clog<<"[LT2 Vulkan] compute commands recorded"<<std::endl;
             }
             VkClearValue clears[3]{};
             const V sky=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
@@ -2574,7 +2581,9 @@ public:
             #ifdef __ANDROID__
             checkPresentation();
             #endif
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] queue submit begin"<<std::endl;
             submit(&submissionMs,&waitMs,acquiredIndex);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] queue submit complete"<<std::endl;
             if(lt2CenterRecordedThisFrame_)lt2CenterValid_=true;
             const auto copied=Clock::now();
             const auto presentingStart=Clock::now();
