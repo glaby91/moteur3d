@@ -12,7 +12,7 @@ The Vulkan port must call its own Vulkan implementation. It must not route Vulka
 
 The normal 008B path is a projected-geometry reflection. It reflects source triangles about a planar receiver, rasterizes them into a per-receiver optical layer, shades them from material textures and current lighting, and then composites the optical layer at eligible receivers. It does **not** trace a BVH ray through up to 16 transparent intersections for each pixel.
 
-That BVH fragment-tracing path belongs to the optional/legacy Object004 direct-raster route (`CSE_WARP_ESCARGOT_OBJECT_GPU=1`, or a legacy selection). Its `RasterOptics`/ `escRasterOptical` code is not the algorithm to use for a Vulkan port of the validated 008B mode.
+That BVH fragment-tracing path belongs to the optional/legacy Object004 direct-raster route (`CSE_WARP_ESCARGOT_OBJECT_GPU=1`, or a legacy selection). Its `RasterOptics`/`escRasterOptical` code is not the algorithm to use for a Vulkan port of the validated 008B mode.
 
 ## 008B planner invariants
 
@@ -34,6 +34,12 @@ The Vulkan implementation should reuse the existing CPU planner and `EscargotPac
 - The main scene pass needs an explicit receiver/object mapping to sample and composite the correct optical layer. The current Vulkan raster vertex/fragment interface only carries material ID, so the Vulkan integration must supply receiver identity without changing visible output when Escargot is disabled.
 - Keep GPU output resident through composition; do not read a full optical image to the CPU between the layer pass and the Vulkan frame.
 
+## Vulkan descriptor and source ABI
+
+The current Vulkan descriptor set uses bindings 0–10: frame uniforms at 0, albedo and surface maps at 1–2, shadow map at 3, preserved albedo/surface at 4–5, GI volumes at 6–7, depth input attachment at 8, shadow edge atlas at 9, and raster parity storage at 10. Therefore the DX11 projected texture slot `t8` cannot be copied to Vulkan binding 8. The Escargot optical array and receiver metadata need module-owned descriptor bindings (planned as an additional set), leaving the standard Vulkan binding layout intact.
+
+The portable CPU adapter now packs each source vertex as a 40-byte record: position (3 floats), normal (3), UV (2), material (uint32) and alpha (float). This matches the validated resident source fields and is guarded by a compile-time size assertion. Resident blocks are pairs of 32-bit integers (8 bytes). Vulkan shader-side reads must use explicitly matched layouts; do not assume that a default GLSL structure has the DX11 byte-address layout. The packer and planner validator are implemented, but neither is connected to a Vulkan GPU upload or pipeline yet.
+
 ## Vulkan host seam requirements
 
 The pass needs the Vulkan host to provide, with documented borrowing and synchronization rules:
@@ -53,4 +59,4 @@ The existing `VulkanRaster` keeps these resources private. A small opt-in Vulkan
 - Release every add-on-owned buffer/image/pipeline before the Vulkan device is destroyed; invalidate scene-dependent resources on scene/device revision changes. Async frame slots must not share mutable optical targets or upload buffers.
 - Before a complete-port claim: compile SPIR-V for the declared Vulkan target; verify CPU policy and buffer-bound checks; run the same fixed-pose/day/night scene on Windows, Linux and macOS/MoltenVK; check moving-camera stability, visual parity, alpha, depth, resource lifetime/device loss and GPU timings.
 
-No native compilation, shader compilation, code changes or runtime tests were performed for this contract pass.
+Compilation is intentionally deferred. The source packer and packet validator are implemented on `feature/z-escargot-spirv-module`; GPU rendering, selection and platform validation remain outstanding.
