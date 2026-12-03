@@ -106,8 +106,9 @@ check(vkRenderer.includes('CSShadeTrianglesVulkan') &&
       vkRenderer.includes('vkCmdDispatch(cmd_,(lt2CpuScene_.triangleCount+63u)/64u,1,1)'),
   'Vulkan LT2 selects and dispatches its native center-radiance kernel');
 check(vkRenderer.includes('&lt2CpuScene_.objectToTriangle') &&
+      vkRenderer.includes('static_cast<const void*>(lt2Plan_.states.data())') &&
       vkRenderer.includes('stats.vulkanLt2Enabled=lt2Requested_&&lt2BuffersReady_'),
-  'LT2 compact triangle identity reaches raster vertices and is reported as active');
+  'LT2 compact identity, type-safe state uploads and active dispatch reporting are wired');
 check(vkMesh.includes('uint32_t primitiveId=UINT32_MAX') && vkRaster.includes('lt2PrimitiveId'),
   'raster primitive identity is carried from the Vulkan mesh to the LT2 fragment stage');
 check(benchmark.includes('"LT2_Vulkan",5,true,false,false,false,false,true') &&
