@@ -2240,6 +2240,7 @@ class VulkanRaster final {
             f.lt2Bounds[2]=uint32_t(lt2Plan_.sampleStates.size());
             f.lt2Bounds[3]=uint32_t(lt2Geometry_.vertices.size());
             f.lt2IndexBounds[2]=lt2Geometry_.params.geometryLayout[0];
+            f.lt2Controls[0]=lt2CenterValid_?1u:0u;
         }
         f.atmosphereInfo[0]=scene.underwaterEnvironment?0.f:atmosphere::density();
         f.atmosphereInfo[1]=atmosphere::maxDistance;
