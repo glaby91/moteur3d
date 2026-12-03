@@ -5,13 +5,88 @@
 // The Vulkan renderer owns GPU upload, shaders, synchronization and composition.
 #include "../../escargot/object_projected.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <vector>
+#include <limits>
 
 namespace m3d::vulkan::escargotSpirv {
+
+struct SourceVertex {
+    float position[3];
+    float normal[3];
+    float uv[2];
+    uint32_t material;
+    float alpha;
+};
+static_assert(sizeof(SourceVertex) == 40,
+              "Escargot SPIR-V resident vertex ABI must stay 40 bytes");
+static_assert(std::is_trivially_copyable<SourceVertex>::value,
+              "Escargot SPIR-V source vertices are copied to GPU storage");
+
+template <typename SceneT>
+bool buildSourceGeometry(const SceneT& scene,
+                         std::vector<SourceVertex>& output,
+                         std::string& error) {
+    if (scene.obj.empty() ||
+        scene.obj.size() > std::numeric_limits<size_t>::max() / 3u ||
+        scene.obj.size() * 3u >
+            std::numeric_limits<size_t>::max() / sizeof(SourceVertex)) {
+        error = "Escargot-SPIR-V: invalid resident geometry size";
+        return false;
+    }
+
+    std::vector<SourceVertex> packed;
+    packed.reserve(scene.obj.size() * 3u);
+    for (const auto& triangle : scene.obj) {
+        if (triangle.kind != decltype(triangle.kind)::Triangle ||
+            uint64_t(triangle.mat) >= uint64_t(scene.mat.size())) {
+            error = "Escargot-SPIR-V: resident geometry contains an invalid triangle";
+            return false;
+        }
+
+        const auto& material = scene.mat[triangle.mat];
+        const bool water = material.surfaceAuthored
+            ? material.waterSurface
+            : (material.waterSurface || material.name == "cse_pool_water");
+        const float alpha = water ? 0.f : 1.f - std::clamp(
+            float(material.transmissionPercent) / 100.f, 0.f, 1.f);
+
+        const float positions[3][3] = {
+            {triangle.a.x, triangle.a.y, triangle.a.z},
+            {triangle.b.x, triangle.b.y, triangle.b.z},
+            {triangle.c.x, triangle.c.y, triangle.c.z}
+        };
+        const float normals[3][3] = {
+            {triangle.n0.x, triangle.n0.y, triangle.n0.z},
+            {triangle.n1.x, triangle.n1.y, triangle.n1.z},
+            {triangle.n2.x, triangle.n2.y, triangle.n2.z}
+        };
+        const float uvs[3][2] = {
+            {triangle.uv0.x, triangle.uv0.y},
+            {triangle.uv1.x, triangle.uv1.y},
+            {triangle.uv2.x, triangle.uv2.y}
+        };
+        for (size_t vertex = 0; vertex < 3; ++vertex) {
+            packed.push_back({
+                {positions[vertex][0], positions[vertex][1], positions[vertex][2]},
+                {normals[vertex][0], normals[vertex][1], normals[vertex][2]},
+                {uvs[vertex][0], uvs[vertex][1]},
+                uint32_t(triangle.mat),
+                alpha
+            });
+        }
+    }
+
+    output.swap(packed);
+    error.clear();
+    return true;
+}
 
 class PlanSession final {
 public:
