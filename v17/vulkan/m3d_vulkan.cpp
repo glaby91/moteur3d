@@ -17,6 +17,7 @@
 #include "m3d_engine.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
 #include "m3d_vulkan_mesh.h"
+#include "m3d_vulkan_lt2_data.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
 #include "m3d_vulkan_version.h"
@@ -86,8 +87,10 @@ struct alignas(16) Uniforms {
     float atmosphereInfo[4]{};
     atmosphere::Lights atmosphereLights{};
     float shadowGlobal[4]{};
+    uint32_t lt2Bounds[4]{},lt2IndexBounds[4]{},lt2Controls[4]{};
 };
 static_assert(sizeof(Uniforms)%16==0,"std140 uniform size must be aligned");
+static_assert(sizeof(Uniforms)<=16384,"Vulkan uniform block exceeds minimum guaranteed UBO range");
 // Keep existing Frame ABI (including atmosphere and vertex shaders).
 // New per-frame storage avoids exceeding the guaranteed 16 KiB UBO range.
 constexpr uint32_t kParityLights=raster_lights::maxLights;
@@ -197,13 +200,18 @@ class VulkanRaster final {
     VkQueryPool queries_=VK_NULL_HANDLE;
     VkRenderPass renderPass_=VK_NULL_HANDLE;
     VkPipelineLayout layout_=VK_NULL_HANDLE;
+    VkPipelineLayout lt2ComputeLayout_=VK_NULL_HANDLE;
     VkPipeline opaquePipeline_=VK_NULL_HANDLE,alphaPipeline_=VK_NULL_HANDLE,boxPipeline_=VK_NULL_HANDLE,foliagePipeline_=VK_NULL_HANDLE;
+    VkPipeline lt2TrianglePipeline_=VK_NULL_HANDLE,lt2SelectedPipeline_=VK_NULL_HANDLE;
     VkPipeline depthOpaque_=VK_NULL_HANDLE,depthBox_=VK_NULL_HANDLE,depthFoliage_=VK_NULL_HANDLE;
     VkPipeline skyPipeline_=VK_NULL_HANDLE,atmospherePipeline_=VK_NULL_HANDLE;
     VkPipelineCache pipelineCache_=VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool_=VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptorLayout_=VK_NULL_HANDLE;
     VkDescriptorSet descriptor_=VK_NULL_HANDLE;
+    VkDescriptorPool lt2DescriptorPool_=VK_NULL_HANDLE;
+    VkDescriptorSetLayout lt2DescriptorLayout_=VK_NULL_HANDLE;
+    VkDescriptorSet lt2Descriptor_=VK_NULL_HANDLE;
     VkSampler albedoSampler_=VK_NULL_HANDLE,protectedSampler_=VK_NULL_HANDLE,shadowSampler_=VK_NULL_HANDLE;
     Texture color_,msColor_,depth_,albedo_,surface_,shadow_,shadowEdge_,detailAlbedo_,detailSurface_;
     Texture gi0_,gi1_;
@@ -217,6 +225,18 @@ class VulkanRaster final {
     float giMix_=0.f;
     VkFramebuffer framebuffer_=VK_NULL_HANDLE;
     Buffer vertices_,indices_,transparent_,boxTemplate_,boxInstances_,foliageTemplate_,foliageInstances_,uniform_,parity_,readback_;
+    Buffer lt2ParamsBuffer_,lt2GeometryBuffer_,lt2OrderBuffer_,lt2BvhBuffer_,lt2IndexBuffer_,lt2RayBuffer_,
+           lt2WorkBuffer_,lt2CenterRadianceBuffer_,lt2SampleRadianceBuffer_,lt2MapBuffer_,lt2StateBuffer_,
+           lt2SampleStateBuffer_,lt2DummyBuffer_;
+    LumaTraceBvh4 lt2Bvh_{};
+    LumaTraceCpuScene lt2CpuScene_{};
+    vulkan_lt2::Geometry lt2Geometry_{};
+    lumatrace2::Plan lt2Plan_{};
+    lumatrace2::DispatchView lt2Dispatch_{};
+    lumatrace_shader_abi::Params lt2LastLightParams_{};
+    bool lt2Requested_=false,lt2Prepared_=false,lt2CenterValid_=false,lt2BuffersReady_=false;
+    bool lt2CenterRecordedThisFrame_=false;
+    uint64_t lt2LightGeneration_=0;
     uint32_t vertexCount_=0,indexCount_=0,transparentCount_=0,boxCount_=0,foliageCount_=0,foliageTemplateCount_=0;
     bool staticGeometryPrepared_=false; double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
@@ -745,7 +765,11 @@ class VulkanRaster final {
         vkcheck(vkBeginCommandBuffer(cmd_,&bi),"begin commands");
     }
     void submit(double* submissionMs=nullptr,double* waitMs=nullptr,int presentIndex=-1){
-        vkcheck(vkEndCommandBuffer(cmd_),"end commands");
+        const bool traceLt2=lt2Requested_;
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit end-command-buffer begin"<<std::endl;
+        const VkResult endResult=vkEndCommandBuffer(cmd_);
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit end-command-buffer result="<<int(endResult)<<std::endl;
+        vkcheck(endResult,"end commands");
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount=1;si.pCommandBuffers=&cmd_;
         // The acquired image is first touched by a TOP_OF_PIPE -> TRANSFER
@@ -762,18 +786,31 @@ class VulkanRaster final {
         const bool asyncSubmit=asyncFrames_ && frameSlotsReady_ && presentIndex>=0;
         // After draining an asynchronous frame, a fence may remain signaled.
         // Reset before *any* new submission, including synchronous uploads.
-        if(asyncFrames_ && frameSlotsReady_)
-            vkcheck(vkResetFences(device_,1,&fence_),"reset reusable frame fence");
-        vkcheck(vkQueueSubmit(queue_,1,&si,fence_),"submit commands");
+        if(asyncFrames_ && frameSlotsReady_){
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-before begin"<<std::endl;
+            const VkResult resetBeforeResult=vkResetFences(device_,1,&fence_);
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-before result="<<int(resetBeforeResult)<<std::endl;
+            vkcheck(resetBeforeResult,"reset reusable frame fence");
+        }
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit queue-submit begin"<<std::endl;
+        const VkResult queueSubmitResult=vkQueueSubmit(queue_,1,&si,fence_);
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit queue-submit result="<<int(queueSubmitResult)<<std::endl;
+        vkcheck(queueSubmitResult,"submit commands");
         const auto issued=Clock::now();
         if(asyncSubmit){
             activePending_=true;
             if(submissionMs)*submissionMs=ms(start,issued);
             if(waitMs)*waitMs=0.0; // GPU wait measured on slot retirement
         }else{
-            vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),"wait GPU");
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit fence-wait begin"<<std::endl;
+            const VkResult waitResult=vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX);
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit fence-wait result="<<int(waitResult)<<std::endl;
+            vkcheck(waitResult,"wait GPU");
             const auto completed=Clock::now();
-            vkcheck(vkResetFences(device_,1,&fence_),"reset fence");
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-after begin"<<std::endl;
+            const VkResult resetAfterResult=vkResetFences(device_,1,&fence_);
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-after result="<<int(resetAfterResult)<<std::endl;
+            vkcheck(resetAfterResult,"reset fence");
             if(submissionMs)*submissionMs=ms(start,issued);
             if(waitMs)*waitMs=ms(issued,completed);
         }
@@ -867,6 +904,114 @@ class VulkanRaster final {
     Buffer uploadIndices(const void* src,size_t bytes){
         return uploadBuffer(src,bytes,VK_BUFFER_USAGE_INDEX_BUFFER_BIT,VK_ACCESS_INDEX_READ_BIT);
     }
+    Buffer hostStorage(const void* src,size_t bytes,VkBufferUsageFlags usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT){
+        if(!bytes)throw std::runtime_error("LT2 Vulkan: zero-sized buffer rejected");
+        Buffer result=buffer(VkDeviceSize(bytes),usage,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,true);
+        if(!result.handle||!result.mapped){free(result);throw std::runtime_error("LT2 Vulkan: host-visible storage allocation failed");}
+        if(src)std::memcpy(result.mapped,src,bytes);else std::memset(result.mapped,0,bytes);
+        flush(result);return result;
+    }
+    void releaseLt2Buffers(){
+        free(lt2ParamsBuffer_);free(lt2GeometryBuffer_);free(lt2OrderBuffer_);free(lt2BvhBuffer_);
+        free(lt2IndexBuffer_);free(lt2RayBuffer_);free(lt2WorkBuffer_);free(lt2CenterRadianceBuffer_);
+        free(lt2SampleRadianceBuffer_);free(lt2MapBuffer_);free(lt2StateBuffer_);free(lt2SampleStateBuffer_);
+        lt2BuffersReady_=lt2CenterValid_=false;lt2Dispatch_={};
+    }
+    bool prepareLt2(const Scene& scene,std::wstring& error){
+        releaseLt2Buffers();lt2Bvh_={};lt2CpuScene_={};lt2Geometry_={};lt2Plan_={};
+        std::clog<<"[LT2 Vulkan] prepare begin triangles="<<scene.obj.size()<<std::endl;
+        if(!buildLumaTraceBvh4(scene,lt2Bvh_,error))return false;
+        std::clog<<"[LT2 Vulkan] BVH ready nodes="<<lt2Bvh_.nodes.size()<<std::endl;
+        if(!prepareLumaTraceCpuScene(scene,lt2Bvh_,lt2CpuScene_,error))return false;
+        std::clog<<"[LT2 Vulkan] CPU scene ready triangles="<<lt2CpuScene_.triangleCount<<std::endl;
+        if(!vulkan_lt2::buildGeometry(scene,lt2Bvh_,lt2CpuScene_,lt2Geometry_,error))return false;
+        std::clog<<"[LT2 Vulkan] geometry ready vertices="<<lt2Geometry_.vertices.size()<<std::endl;
+        const char* policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
+        const bool areaPolicy=!policy||std::strcmp(policy,"0")!=0;
+        std::clog<<"[LT2 Vulkan] planner begin"<<std::endl;
+        if(!lt2Plan_.build(scene,lt2CpuScene_,areaPolicy,lt2Bvh_.nodes.size())){
+            error=L"LT2 Vulkan: shared planner rejected scene topology or memory budget.";return false;
+        }
+        std::clog<<"[LT2 Vulkan] planner ready samples="<<lt2Plan_.valid.size()<<std::endl;
+        const uint64_t maxRange=props_.limits.maxStorageBufferRange;
+        const uint64_t geometryBytes=uint64_t(lt2Geometry_.vertices.size())*sizeof(vulkan_lt2::HlslVertex);
+        const uint64_t orderBytes=uint64_t(lt2CpuScene_.primitiveOrder.size())*sizeof(uint32_t);
+        const uint64_t bvhBytes=uint64_t(lt2Bvh_.nodes.size())*sizeof(LumaTraceBvh4Node);
+        const uint64_t centerBytes=uint64_t(lt2CpuScene_.triangleCount)*sizeof(float)*4u;
+        const uint64_t mapBytes=std::max<uint64_t>(4u,uint64_t(lt2Plan_.map.size())*sizeof(uint32_t));
+        const uint64_t stateBytes=std::max<uint64_t>(16u,uint64_t(lt2Plan_.states.size())*sizeof(lumatrace2::RasterState));
+        const uint64_t sampleBytes=std::max<uint64_t>(4u,uint64_t(lt2Plan_.sampleStates.size())*sizeof(uint32_t));
+        const uint64_t radianceBytes=std::max<uint64_t>(16u,uint64_t(lt2Plan_.valid.size())*sizeof(float)*4u);
+        if(!geometryBytes||geometryBytes>maxRange||orderBytes>maxRange||bvhBytes>maxRange||
+           centerBytes>maxRange||mapBytes>maxRange||stateBytes>maxRange||sampleBytes>maxRange||radianceBytes>maxRange||
+           uint64_t(lt2CpuScene_.triangleCount)>uint64_t(props_.limits.maxComputeWorkGroupCount[0])*64u){
+            error=L"LT2 Vulkan: geometry or dispatch exceeds device storage-buffer/workgroup limits.";return false;
+        }
+        std::clog<<"[LT2 Vulkan] buffers begin geometry_bytes="<<geometryBytes<<" max_range="<<maxRange<<std::endl;
+        try{
+            lt2ParamsBuffer_=hostStorage(&lt2Geometry_.params,sizeof(lt2Geometry_.params),
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            lt2GeometryBuffer_=hostStorage(lt2Geometry_.vertices.data(),size_t(geometryBytes));
+            lt2OrderBuffer_=hostStorage(lt2CpuScene_.primitiveOrder.data(),size_t(orderBytes));
+            lt2BvhBuffer_=hostStorage(lt2Bvh_.nodes.data(),size_t(bvhBytes));
+            const uint32_t zeroWords[16]{};
+            lt2IndexBuffer_=hostStorage(zeroWords,sizeof(zeroWords));
+            lt2RayBuffer_=hostStorage(zeroWords,sizeof(zeroWords));
+            lt2WorkBuffer_=hostStorage(nullptr,size_t(lumatrace2::budget)*sizeof(lumatrace2::Work));
+            lt2CenterRadianceBuffer_=hostStorage(nullptr,size_t(centerBytes));
+            lt2SampleRadianceBuffer_=hostStorage(nullptr,size_t(radianceBytes));
+            lt2MapBuffer_=hostStorage(lt2Plan_.map.empty()?zeroWords:lt2Plan_.map.data(),size_t(mapBytes));
+            lt2StateBuffer_=hostStorage(lt2Plan_.states.empty()?static_cast<const void*>(zeroWords):
+                static_cast<const void*>(lt2Plan_.states.data()),size_t(stateBytes));
+            lt2SampleStateBuffer_=hostStorage(lt2Plan_.sampleStates.empty()?zeroWords:lt2Plan_.sampleStates.data(),size_t(sampleBytes));
+        }catch(const std::exception&){releaseLt2Buffers();error=L"LT2 Vulkan storage buffer allocation failed.";return false;}
+        std::clog<<"[LT2 Vulkan] buffers allocated"<<std::endl;
+        lt2BuffersReady_=true;lt2CenterValid_=false;
+        lt2LastLightParams_={};updateLt2ComputeDescriptors();
+        std::clog<<"[LT2 Vulkan] descriptors updated"<<std::endl;
+        error.clear();return true;
+    }
+    bool updateLt2ForFrame(const Scene& scene,const Camera& camera,std::wstring& error){
+        if(!lt2BuffersReady_){error=L"LT2 Vulkan resources are not prepared.";return false;}
+        auto params=lt2Geometry_.params;
+        if(!vulkan_lt2::updateLightingParams(scene,params)){
+            error=L"LT2 Vulkan: local-light parameters failed finite-value validation.";return false;
+        }
+        const uint32_t budget=lumatrace2::parseWorkBudget(std::getenv("M3D_V17_LUMATRACE2_BUDGET"));
+        auto lightingKey=params;lightingKey.geometryLayout[2]=0u;
+        const bool changed=std::memcmp(&lightingKey,&lt2LastLightParams_,sizeof(lightingKey))!=0;
+        if(changed)++lt2LightGeneration_;
+        try{lt2Plan_.schedule(camera.eye,lt2LightGeneration_,budget,nullptr,nullptr);}
+        catch(const std::bad_alloc&){error=L"LT2 Vulkan: sample scheduling allocation failed.";return false;}
+        catch(const std::length_error&){error=L"LT2 Vulkan: sample scheduling exceeded vector capacity.";return false;}
+        lumatrace2::DispatchView view;
+        if(!lumatrace2::makeDispatchView(lt2Plan_,view)){
+            error=L"LT2 Vulkan: neutral dispatch bounds failed validation.";return false;
+        }
+        params.geometryLayout[2]=view.workCount;
+        std::memcpy(lt2ParamsBuffer_.mapped,&params,sizeof(params));flush(lt2ParamsBuffer_);
+        if(view.workCount){
+            if(!view.workData||uint64_t(view.workCount)*sizeof(lumatrace2::Work)>lt2WorkBuffer_.size){
+                error=L"LT2 Vulkan: work upload exceeds its fixed buffer.";return false;
+            }
+            std::memcpy(lt2WorkBuffer_.mapped,view.workData,size_t(view.workCount)*sizeof(lumatrace2::Work));
+            flush(lt2WorkBuffer_);
+        }
+        if(view.stateDirty){
+            const uint64_t bytes=uint64_t(view.dirtyEnd-view.dirtyBegin)*sizeof(uint32_t);
+            const uint64_t offset=uint64_t(view.dirtyBegin)*sizeof(uint32_t);
+            if(!view.sampleStateData||offset+bytes>lt2SampleStateBuffer_.size){
+                error=L"LT2 Vulkan: sample-state dirty interval exceeds its buffer.";return false;
+            }
+            std::memcpy(static_cast<uint8_t*>(lt2SampleStateBuffer_.mapped)+offset,
+                        view.sampleStateData+view.dirtyBegin,size_t(bytes));
+            flush(lt2SampleStateBuffer_);
+            lt2Plan_.clearDirty();
+        }
+        lt2Dispatch_=view;lt2LastLightParams_=lightingKey;
+        if(changed)lt2CenterValid_=false;
+        error.clear();return true;
+    }
     void updateDescriptors(){
         if(!uniform_.handle||!parity_.handle||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
         VkDescriptorBufferInfo u{uniform_.handle,0,sizeof(Uniforms)};
@@ -880,11 +1025,21 @@ class VulkanRaster final {
         VkDescriptorImageInfo fogDepth{VK_NULL_HANDLE,depth_.view,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo edge{shadowSampler_,shadowEdge_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorBufferInfo parity{parity_.handle,0,sizeof(RasterParityData)};
-        std::array<VkWriteDescriptorSet,11> writes{};
+        std::array<VkWriteDescriptorSet,18> writes{};
         for(uint32_t i=0;i<11;i++){
             auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet=descriptor_;w.dstBinding=i;w.descriptorCount=1;
             w.descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        }
+        const Buffer* lt2Buffers[]={&lt2MapBuffer_,&lt2SampleRadianceBuffer_,&lt2GeometryBuffer_,
+            &lt2IndexBuffer_,&lt2StateBuffer_,&lt2SampleStateBuffer_,&lt2CenterRadianceBuffer_};
+        std::array<VkDescriptorBufferInfo,7> lt2Infos{};
+        for(uint32_t i=0;i<uint32_t(lt2Infos.size());++i){
+            const Buffer* source=lt2BuffersReady_&&lt2Buffers[i]->handle?lt2Buffers[i]:&lt2DummyBuffer_;
+            lt2Infos[i]={source->handle,0,source->size};
+            auto& w=writes[11+i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet=descriptor_;w.dstBinding=30+i;w.descriptorCount=1;
+            w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&lt2Infos[i];
         }
         writes[0].pBufferInfo=&u;writes[1].pImageInfo=&a;writes[2].pImageInfo=&n;writes[3].pImageInfo=&s;
         writes[4].pImageInfo=&highAlbedo;writes[5].pImageInfo=&highSurface;
@@ -893,6 +1048,24 @@ class VulkanRaster final {
         writes[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[10].pBufferInfo=&parity;
         vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
         activeDescriptorReady_=true;
+    }
+    void updateLt2ComputeDescriptors(){
+        if(!lt2ParamsBuffer_.handle||!lt2DummyBuffer_.handle)return;
+        const uint32_t bindingNumbers[]={0,16,17,18,23,24,25,31,32,35};
+        const Buffer* resources[]={&lt2ParamsBuffer_,&lt2GeometryBuffer_,&lt2OrderBuffer_,&lt2BvhBuffer_,
+            &lt2IndexBuffer_,&lt2WorkBuffer_,&lt2DummyBuffer_,&lt2RayBuffer_,&lt2CenterRadianceBuffer_,
+            &lt2SampleRadianceBuffer_};
+        std::array<VkDescriptorBufferInfo,10> infos{};
+        std::array<VkWriteDescriptorSet,10> writes{};
+        for(uint32_t i=0;i<uint32_t(infos.size());++i){
+            const Buffer* b=resources[i]->handle?resources[i]:&lt2DummyBuffer_;
+            infos[i]={b->handle,0,i==0?VkDeviceSize(sizeof(lumatrace_shader_abi::Params)):b->size};
+            auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=lt2Descriptor_;
+            w.dstBinding=bindingNumbers[i];w.descriptorCount=1;
+            w.descriptorType=i==0?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            w.pBufferInfo=&infos[i];
+        }
+        vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
     }
     // Pipeline cache is driver-specific but NEVER scene-specific. Cache is
     // optional and never allowed to change the shader/pipeline parameters.
@@ -1214,28 +1387,58 @@ class VulkanRaster final {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType=VK_QUERY_TYPE_TIMESTAMP;qi.queryCount=3;
         vkcheck(vkCreateQueryPool(device_,&qi,nullptr,&queries_),"GPU timestamps");
-        VkDescriptorSetLayoutBinding bindings[11]{};
+        VkDescriptorSetLayoutBinding bindings[18]{};
         for(uint32_t j=0;j<11;j++){
             bindings[j].binding=j;bindings[j].descriptorCount=1;
             bindings[j].descriptorType=j?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             bindings[j].stageFlags=j?VK_SHADER_STAGE_FRAGMENT_BIT:(VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
         }
+        for(uint32_t j=0;j<7;j++){
+            bindings[11+j].binding=30+j;bindings[11+j].descriptorCount=1;
+            bindings[11+j].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[11+j].stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         bindings[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
         bindings[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        li.bindingCount=11;li.pBindings=bindings;
+        li.bindingCount=uint32_t(std::size(bindings));li.pBindings=bindings;
         vkcheck(vkCreateDescriptorSetLayout(device_,&li,nullptr,&descriptorLayout_),"descriptor layout");
         VkDescriptorPoolSize pools[4]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2}};
+                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,18}};
         VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         p.maxSets=2;p.poolSizeCount=4;p.pPoolSizes=pools;
         vkcheck(vkCreateDescriptorPool(device_,&p,nullptr,&descriptorPool_),"descriptor pool");
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         da.descriptorPool=descriptorPool_;da.descriptorSetCount=1;da.pSetLayouts=&descriptorLayout_;
         vkcheck(vkAllocateDescriptorSets(device_,&da,&descriptor_),"descriptor");
+        // Both normal and async frame descriptors bind the disabled LT2
+        // storage slots to a valid zero buffer until LT2 resources are ready.
+        lt2DummyBuffer_=buffer(64,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,true);
+        std::memset(lt2DummyBuffer_.mapped,0,size_t(lt2DummyBuffer_.size));flush(lt2DummyBuffer_);
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount=1;pl.pSetLayouts=&descriptorLayout_;
         vkcheck(vkCreatePipelineLayout(device_,&pl,nullptr,&layout_),"pipeline layout");
+        const uint32_t lt2BindingNumbers[]={0,16,17,18,23,24,25,31,32,35};
+        VkDescriptorSetLayoutBinding lt2Bindings[10]{};
+        for(uint32_t i=0;i<uint32_t(std::size(lt2BindingNumbers));++i){
+            lt2Bindings[i].binding=lt2BindingNumbers[i];lt2Bindings[i].descriptorCount=1;
+            lt2Bindings[i].descriptorType=i?VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            lt2Bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo lt2LayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        lt2LayoutInfo.bindingCount=uint32_t(std::size(lt2Bindings));lt2LayoutInfo.pBindings=lt2Bindings;
+        vkcheck(vkCreateDescriptorSetLayout(device_,&lt2LayoutInfo,nullptr,&lt2DescriptorLayout_),"LT2 compute descriptor layout");
+        VkDescriptorPoolSize lt2Pools[2]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,9}};
+        VkDescriptorPoolCreateInfo lt2PoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        lt2PoolInfo.maxSets=1;lt2PoolInfo.poolSizeCount=2;lt2PoolInfo.pPoolSizes=lt2Pools;
+        vkcheck(vkCreateDescriptorPool(device_,&lt2PoolInfo,nullptr,&lt2DescriptorPool_),"LT2 compute descriptor pool");
+        VkDescriptorSetAllocateInfo lt2Allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        lt2Allocate.descriptorPool=lt2DescriptorPool_;lt2Allocate.descriptorSetCount=1;lt2Allocate.pSetLayouts=&lt2DescriptorLayout_;
+        vkcheck(vkAllocateDescriptorSets(device_,&lt2Allocate,&lt2Descriptor_),"LT2 compute descriptor set");
+        VkPipelineLayoutCreateInfo lt2PipelineLayout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        lt2PipelineLayout.setLayoutCount=1;lt2PipelineLayout.pSetLayouts=&lt2DescriptorLayout_;
+        vkcheck(vkCreatePipelineLayout(device_,&lt2PipelineLayout,nullptr,&lt2ComputeLayout_),"LT2 compute pipeline layout");
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.magFilter=VK_FILTER_LINEAR;si.minFilter=VK_FILTER_LINEAR;
         si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
@@ -1352,14 +1555,15 @@ class VulkanRaster final {
             stages[i].module=modules[i];stages[i].pName="main";
         }
         VkVertexInputBindingDescription vb{0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX};
-        VkVertexInputAttributeDescription attrs[4]{
+        VkVertexInputAttributeDescription attrs[5]{
             {0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,p)},
             {1,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,n)},
             {2,0,VK_FORMAT_R32G32_SFLOAT,offsetof(Vertex,uv)},
-            {3,0,VK_FORMAT_R32_UINT,offsetof(Vertex,material)}};
+            {3,0,VK_FORMAT_R32_UINT,offsetof(Vertex,material)},
+            {4,0,VK_FORMAT_R32_UINT,offsetof(Vertex,primitiveId)}};
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         vi.vertexBindingDescriptionCount=1;vi.pVertexBindingDescriptions=&vb;
-        vi.vertexAttributeDescriptionCount=4;vi.pVertexAttributeDescriptions=attrs;
+        vi.vertexAttributeDescriptionCount=5;vi.pVertexAttributeDescriptions=attrs;
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -1504,6 +1708,21 @@ class VulkanRaster final {
         vkDestroyShaderModule(device_,skyModules[1],nullptr);
         vkDestroyShaderModule(device_,modules[0],nullptr);
         vkDestroyShaderModule(device_,modules[1],nullptr);
+        auto createLt2Compute=[&](const char* file,const char* entry,VkPipeline& pipeline){
+            const auto code=spirv(shaderFile(file));VkShaderModule module=VK_NULL_HANDLE;
+            VkShaderModuleCreateInfo shaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            shaderInfo.codeSize=code.size()*sizeof(uint32_t);shaderInfo.pCode=code.data();
+            vkcheck(vkCreateShaderModule(device_,&shaderInfo,nullptr,&module),"LT2 compute SPIR-V module");
+            VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            info.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            info.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;info.stage.module=module;info.stage.pName=entry;
+            info.layout=lt2ComputeLayout_;
+            const VkResult result=vkCreateComputePipelines(device_,pipelineCache_,1,&info,nullptr,&pipeline);
+            vkDestroyShaderModule(device_,module,nullptr);
+            vkcheck(result,"LT2 compute pipeline");
+        };
+                createLt2Compute("lumatrace_lt2_triangle_radiance.comp.spv","CSShadeTrianglesVulkan",lt2TrianglePipeline_);
+        createLt2Compute("lumatrace_lt2_selected_points.comp.spv","CSShadeSelectedPoints",lt2SelectedPipeline_);
     }
     void targets(uint32_t w,uint32_t h){
         if(w==width_&&h==height_)return;
@@ -1802,7 +2021,11 @@ class VulkanRaster final {
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
-        vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData);
+        // LT2 needs compact triangle identity on raster vertices. Keep the
+        // established instanced box/foliage path unchanged when LT2 is off.
+        vkmesh::MeshBuilder mesh=lt2Requested_
+            ?vkmesh::build(scene,nullptr,nullptr,&lt2CpuScene_.objectToTriangle)
+            :vkmesh::build(scene,&boxData,&foliageData);
         if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&foliageData.empty())
             throw std::runtime_error("Vulkan: scene contains no rasterizable geometry");
         if(mesh.vertices.size()+mesh.transparent.size()*3>12000000u)
@@ -2027,6 +2250,15 @@ class VulkanRaster final {
         }
         f.misc[0]=float(std::min(lights,kLights));
         f.misc[1]=srgbColorEnabled_?1.f:0.f; // linear shader -> sRGB framebuffer output
+        f.misc[2]=lt2Requested_&&lt2BuffersReady_?1.f:0.f;
+        if(f.misc[2]>.5f){
+            f.lt2Bounds[0]=lt2CpuScene_.triangleCount;
+            f.lt2Bounds[1]=uint32_t(lt2Plan_.states.size());
+            f.lt2Bounds[2]=uint32_t(lt2Plan_.sampleStates.size());
+            f.lt2Bounds[3]=uint32_t(lt2Geometry_.vertices.size());
+            f.lt2IndexBounds[2]=lt2Geometry_.params.geometryLayout[0];
+            f.lt2Controls[0]=lt2CenterValid_?1u:0u;
+        }
         f.atmosphereInfo[0]=scene.underwaterEnvironment?0.f:atmosphere::density();
         f.atmosphereInfo[1]=atmosphere::maxDistance;
         if(f.atmosphereInfo[0]>0.f)f.atmosphereLights=atmosphere::selectLights(scene,cam,daylight,lampFactor);
@@ -2086,11 +2318,16 @@ public:
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
         free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
+        free(lt2ParamsBuffer_);free(lt2GeometryBuffer_);free(lt2OrderBuffer_);free(lt2BvhBuffer_);
+        free(lt2IndexBuffer_);free(lt2RayBuffer_);free(lt2WorkBuffer_);free(lt2CenterRadianceBuffer_);
+        free(lt2SampleRadianceBuffer_);free(lt2MapBuffer_);free(lt2StateBuffer_);free(lt2SampleStateBuffer_);free(lt2DummyBuffer_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
         free(gi0_);free(gi1_);
         checkpoint("BUFFERS_TEXTURES_RELEASED");
         if(atmospherePipeline_)vkDestroyPipeline(device_,atmospherePipeline_,nullptr);
+        if(lt2SelectedPipeline_)vkDestroyPipeline(device_,lt2SelectedPipeline_,nullptr);
+        if(lt2TrianglePipeline_)vkDestroyPipeline(device_,lt2TrianglePipeline_,nullptr);
         if(skyPipeline_)vkDestroyPipeline(device_,skyPipeline_,nullptr);
         if(depthFoliage_)vkDestroyPipeline(device_,depthFoliage_,nullptr);
         if(depthBox_)vkDestroyPipeline(device_,depthBox_,nullptr);
@@ -2101,13 +2338,16 @@ public:
         if(opaquePipeline_)vkDestroyPipeline(device_,opaquePipeline_,nullptr);
         if(pipelineCache_)vkDestroyPipelineCache(device_,pipelineCache_,nullptr);
         if(layout_)vkDestroyPipelineLayout(device_,layout_,nullptr);
+        if(lt2ComputeLayout_)vkDestroyPipelineLayout(device_,lt2ComputeLayout_,nullptr);
         if(renderPass_)vkDestroyRenderPass(device_,renderPass_,nullptr);
         if(albedoSampler_)vkDestroySampler(device_,albedoSampler_,nullptr);
         if(protectedSampler_)vkDestroySampler(device_,protectedSampler_,nullptr);
         if(shadowSampler_)vkDestroySampler(device_,shadowSampler_,nullptr);
         if(giSampler_)vkDestroySampler(device_,giSampler_,nullptr);
         if(descriptorPool_)vkDestroyDescriptorPool(device_,descriptorPool_,nullptr);
+        if(lt2DescriptorPool_)vkDestroyDescriptorPool(device_,lt2DescriptorPool_,nullptr);
         if(descriptorLayout_)vkDestroyDescriptorSetLayout(device_,descriptorLayout_,nullptr);
+        if(lt2DescriptorLayout_)vkDestroyDescriptorSetLayout(device_,lt2DescriptorLayout_,nullptr);
         if(queries_)vkDestroyQueryPool(device_,queries_,nullptr);
         if(fence_)vkDestroyFence(device_,fence_,nullptr);
         if(commands_)vkDestroyCommandPool(device_,commands_,nullptr);
@@ -2132,6 +2372,16 @@ public:
 #endif
             if(w<1||h<1||w>4096||h>4096)throw std::runtime_error("Invalid render size");
             if(!started_)configure();
+            const char* lt2Switch=std::getenv("M3D_V17_LUMATRACE2_VULKAN");
+            const bool requestLt2=lt2Switch&&std::strcmp(lt2Switch,"1")==0;
+            if(requestLt2!=lt2Requested_){
+                if(activePending_||frameSlotsReady_)drainPendingFrames();
+                lt2Requested_=requestLt2;lt2Prepared_=false;sceneKey_={};
+                if(!lt2Requested_)releaseLt2Buffers();
+                activeDescriptorReady_=false;
+                for(auto& slot:frameSlots_)slot.descriptorReady=false;
+            }
+            if(lt2Requested_&&asyncFrames_)drainPendingFrames();
             cullingEnabled_=rasterQualitySettings().frustumCulling;
             frameRetireWaitMs_=frameDrainWaitMs_=0.0;
             if(asyncFrames_){
@@ -2168,6 +2418,17 @@ public:
             const auto swapchainEnd=Clock::now();
             if(width_!=uint32_t(w)||height_!=uint32_t(h))targets(uint32_t(w),uint32_t(h));
             const auto targetsEnd=Clock::now();
+            bool lt2PreparedThisFrame=false;
+            if(lt2Requested_&&!lt2Prepared_){
+                std::clog<<"[LT2 Vulkan] frame preparation begin"<<std::endl;
+                if(!prepareLt2(scene,error))throw std::runtime_error(std::string("LT2 Vulkan preparation failed: ")+std::string(error.begin(),error.end()));
+                lt2Prepared_=true;
+                lt2PreparedThisFrame=true;
+                std::clog<<"[LT2 Vulkan] frame preparation complete"<<std::endl;
+                // New LT2 buffers are part of both graphics and compute sets.
+                activeDescriptorReady_=false;
+                for(auto& slot:frameSlots_)slot.descriptorReady=false;
+            }
             const auto nextKey=sceneKey(scene);
             auto invalidation=vkdirty::classify(sceneKey_,nextKey);
             // A/B opt-out retains the original all-or-nothing behavior.
@@ -2175,17 +2436,37 @@ public:
                 invalidation=vkdirty::Update::Full;
             const bool changed=invalidation!=vkdirty::Update::None;
             if(changed){
+                // Keep LT2's BVH, compact triangle IDs and sampling plan in
+                // lockstep with the scene before rebuilding the raster mesh.
+                // The first-enable path above already prepared this scene.
+                if(lt2Requested_&&lt2Prepared_&&!lt2PreparedThisFrame){
+                    lt2Prepared_=false;
+                    std::clog<<"[LT2 Vulkan] scene invalidation rebuild begin"<<std::endl;
+                    if(!prepareLt2(scene,error))
+                        throw std::runtime_error(std::string("LT2 Vulkan scene rebuild failed: ")+std::string(error.begin(),error.end()));
+                    lt2Prepared_=true;
+                    activeDescriptorReady_=false;
+                    for(auto& slot:frameSlots_)slot.descriptorReady=false;
+                    std::clog<<"[LT2 Vulkan] scene invalidation rebuild complete"<<std::endl;
+                }
                 if(invalidation==vkdirty::Update::Full || !updateBoxInstances(scene))
                     rebuild(scene,invalidation==vkdirty::Update::Full);
                 sceneKey_=nextKey;
             }
             const auto rebuiltEnd=Clock::now();
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] dispatch update begin"<<std::endl;
+            if(lt2Requested_&&!updateLt2ForFrame(scene,cam,error))
+                throw std::runtime_error(std::string("LT2 Vulkan dispatch preparation failed: ")+std::string(error.begin(),error.end()));
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] dispatch update complete"<<std::endl;
             updateShadow(shadows);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] shadow update complete"<<std::endl;
             const auto shadowEnd=Clock::now();
             ensureGI(scene);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] GI update complete"<<std::endl;
             const auto giEnd=Clock::now();
             if(!activeDescriptorReady_)updateDescriptors();
             updateUniforms(scene,shadows,cam);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] uniforms ready"<<std::endl;
             const auto uniformsEnd=Clock::now();
             #ifdef __ANDROID__
             checkPresentation();
@@ -2205,6 +2486,38 @@ public:
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
+            lt2CenterRecordedThisFrame_=false;
+            if(lt2Requested_&&lt2BuffersReady_){
+                std::clog<<"[LT2 Vulkan] compute command recording begin"<<std::endl;
+                VkMemoryBarrier hostWrites{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                hostWrites.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+                hostWrites.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+                vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0,1,&hostWrites,0,nullptr,0,nullptr);
+                const char* skipCenter=std::getenv("M3D_V17_LUMATRACE2_VULKAN_SKIP_CENTER");
+                const bool runCenter=!skipCenter||std::strcmp(skipCenter,"1")!=0;
+                if(!lt2CenterValid_&&runCenter){
+                    vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2TrianglePipeline_);
+                    vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2ComputeLayout_,0,1,&lt2Descriptor_,0,nullptr);
+                    vkCmdDispatch(cmd_,(lt2CpuScene_.triangleCount+63u)/64u,1,1);
+                    std::clog<<"[LT2 Vulkan] center dispatch recorded groups="<<((lt2CpuScene_.triangleCount+63u)/64u)<<std::endl;
+                    lt2CenterRecordedThisFrame_=true;
+                }
+                const char* skipSelected=std::getenv("M3D_V17_LUMATRACE2_VULKAN_SKIP_SELECTED");
+                const bool runSelected=!skipSelected||std::strcmp(skipSelected,"1")!=0;
+                if(lt2Dispatch_.groupCountX&&runSelected){
+                    vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2SelectedPipeline_);
+                    vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2ComputeLayout_,0,1,&lt2Descriptor_,0,nullptr);
+                    vkCmdDispatch(cmd_,lt2Dispatch_.groupCountX,1,1);
+                    std::clog<<"[LT2 Vulkan] selected dispatch recorded groups="<<lt2Dispatch_.groupCountX<<std::endl;
+                }
+                VkMemoryBarrier computeToFragment{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                computeToFragment.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+                computeToFragment.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     0,1,&computeToFragment,0,nullptr,0,nullptr);
+                std::clog<<"[LT2 Vulkan] compute commands recorded"<<std::endl;
+            }
             VkClearValue clears[3]{};
             const V sky=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
             clears[0].color={{sky.x/255.f,sky.y/255.f,sky.z/255.f,1.f}};
@@ -2305,7 +2618,10 @@ public:
             #ifdef __ANDROID__
             checkPresentation();
             #endif
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] queue submit begin"<<std::endl;
             submit(&submissionMs,&waitMs,acquiredIndex);
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] queue submit complete"<<std::endl;
+            if(lt2CenterRecordedThisFrame_)lt2CenterValid_=true;
             const auto copied=Clock::now();
             const auto presentingStart=Clock::now();
             if(acquiredIndex>=0){
@@ -2331,6 +2647,7 @@ public:
                 ++submittedFrames_;
             stats=Stats{};
             stats.gpu=true;stats.gpuDrawCalls=drawCalls;
+            stats.vulkanLt2Enabled=lt2Requested_&&lt2BuffersReady_;
             stats.rasterMsaaActual=uint32_t(msaaSamples_);stats.rasterMsaaRequested=msaaSetting_;
             stats.rasterAnisotropyActual=anisotropyActual_;
             stats.rasterPresentMode=acquiredIndex<0?4u:swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?1u:swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?2u:3u;

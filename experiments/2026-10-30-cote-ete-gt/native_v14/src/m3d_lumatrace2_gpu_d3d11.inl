@@ -55,21 +55,19 @@ bool Compute::dispatchExtended(ID3D11DeviceContext* context,ID3D11ShaderResource
     };
     if(!context||!vertices||!lumatrace2::finitePosition(eye))return fail(L"LumaTrace2: invalid dispatch input.");
     const uint32_t limit=extendedWorkBudget();
-    if(extendedParams_.counts[3]>lumatrace_adaptive::maxLocalLights)return fail(L"LumaTrace2: light count overflow.");
-    for(uint32_t i=0;i<extendedParams_.counts[3];++i)
-        for(unsigned k=0;k<4;++k)if(!std::isfinite(extendedParams_.lights[i][k])||!std::isfinite(extendedParams_.colors[i][k])||!std::isfinite(extendedParams_.cones[i][k]))
-            return fail(L"LumaTrace2: nonfinite light parameters.");
+    if(!lumatrace_shader_abi::validLocalLights(extendedParams_))return fail(L"LumaTrace2: invalid light count or nonfinite light parameters.");
     try {
         extendedPlan_.schedule(eye,lightGeneration_,limit,adaptiveEnabled_?&zeroMask_:nullptr,screen);
     }catch(const std::bad_alloc&){return fail(L"LumaTrace2: scheduling allocation failed.");}
      catch(const std::length_error&){return fail(L"LumaTrace2: scheduling vector limit exceeded.");}
-    if(!extendedPlan_.validUpload())return fail(L"LumaTrace2: invalid upload bounds.");
-    if(!extendedPlan_.stateDirty&&extendedPlan_.work.empty())return true;
+    lumatrace2::DispatchView view;
+    if(!lumatrace2::makeDispatchView(extendedPlan_,view))return fail(L"LumaTrace2: invalid upload bounds.");
+    if(!view.stateDirty&&view.workCount==0u)return true;
     ID3D11ShaderResourceView* none[6]{};context->PSSetShaderResources(30,6,none);
-    if(!extendedPlan_.work.empty()&&!submitExtendedWork(context,vertices,indices,error)){
+    if(view.workCount&&!submitExtendedWork(context,vertices,indices,view,error)){
         error.clear();return fail(L"LumaTrace2: work submission failed.");
     }
-    publishExtendedState(context);
+    publishExtendedState(context,view);
     return true;
 }
 
@@ -97,40 +95,36 @@ bool Compute::allocateExtendedResources(ID3D11Device* device){
     return true;
 }
 uint32_t Compute::extendedWorkBudget(){
-    uint32_t limit=lumatrace2::defaultBudget;
-    if(const char* value=std::getenv("M3D_V17_LUMATRACE2_BUDGET")){
-        char* end=nullptr;const long parsed=std::strtol(value,&end,10);
-        if(end!=value&&*end=='\0'&&parsed>=64&&parsed<=long(lumatrace2::budget))limit=uint32_t(parsed);
-    }
-    return limit;
+    return lumatrace2::parseWorkBudget(std::getenv("M3D_V17_LUMATRACE2_BUDGET"));
 }
 bool Compute::submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,
-                                 ID3D11ShaderResourceView* indices,std::wstring& error){
-        if(extendedPlan_.work.size()>lumatrace2::budget){error=L"LumaTrace2 : dépassement du buffer de travail.";return false;}
-        Params p=extendedParams_;p.geometryLayout[2]=uint32_t(extendedPlan_.work.size());
+                                 ID3D11ShaderResourceView* indices,const lumatrace2::DispatchView& view,std::wstring& error){
+        if(view.workCount>lumatrace2::budget||(view.workCount&&(!view.workData||!view.groupCountX))){
+            error=L"LumaTrace2 : invalid neutral dispatch view.";return false;
+        }
+        Params p=extendedParams_;p.geometryLayout[2]=view.workCount;
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
             // A failed submission must not publish CPU-marked valid samples.
             error=L"Upload constantes LumaTrace2 impossible.";return false;
         }
         std::memcpy(mapped.pData,&p,sizeof(p));context->Unmap(paramsBuffer_.Get(),0);
-        D3D11_BOX range{};range.right=UINT(extendedPlan_.work.size()*sizeof(lumatrace2::Work));range.bottom=range.back=1;
-        context->UpdateSubresource(extendedWork_.Get(),0,&range,extendedPlan_.work.data(),0,0);
+        D3D11_BOX range{};range.right=UINT(view.workCount*sizeof(lumatrace2::Work));range.bottom=range.back=1;
+        context->UpdateSubresource(extendedWork_.Get(),0,&range,view.workData,0,0);
         ID3D11Buffer* constants[]={paramsBuffer_.Get()};
         ID3D11ShaderResourceView* srvs[10]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,extendedWorkSrv_.Get(),p.geometryLayout[3]?lightIndexSrv_.Get():nullptr};
         ID3D11UnorderedAccessView* uavs[]={extendedUav_.Get()};
         context->CSSetShader(extendedShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
         context->CSSetShaderResources(0,10,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);context->CSSetUnorderedAccessViews(3,1,uavs,nullptr);
-        context->Dispatch((UINT(extendedPlan_.work.size())+63)/64,1,1);
+        context->Dispatch(view.groupCountX,1,1);
         ID3D11ShaderResourceView* clear[10]{};ID3D11UnorderedAccessView* clearU=nullptr;
         context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,10,clear);ID3D11ShaderResourceView* noRay=nullptr;context->CSSetShaderResources(15,1,&noRay);context->CSSetShader(nullptr,nullptr,0);
     return true;
 }
-void Compute::publishExtendedState(ID3D11DeviceContext* context){
-    if(extendedPlan_.stateDirty){
-        const uint32_t begin=extendedPlan_.dirtyBegin,end=extendedPlan_.dirtyEnd;
-        D3D11_BOX range{};range.left=begin*4u;range.right=end*4u;range.bottom=range.back=1;
-        context->UpdateSubresource(extendedSampleState_.Get(),0,&range,extendedPlan_.sampleStates.data()+begin,0,0);
+void Compute::publishExtendedState(ID3D11DeviceContext* context,const lumatrace2::DispatchView& view){
+    if(view.stateDirty){
+        D3D11_BOX range{};range.left=view.dirtyBegin*4u;range.right=view.dirtyEnd*4u;range.bottom=range.back=1;
+        context->UpdateSubresource(extendedSampleState_.Get(),0,&range,view.sampleStateData+view.dirtyBegin,0,0);
         extendedPlan_.clearDirty();
     }
 }

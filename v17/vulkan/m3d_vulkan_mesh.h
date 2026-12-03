@@ -10,12 +10,13 @@
 
 namespace m3d { namespace vkmesh {
 
-struct GpuVertex { float p[3], n[3], uv[2]; uint32_t material; };
+struct GpuVertex { float p[3], n[3], uv[2]; uint32_t material,primitiveId; };
+static_assert(sizeof(GpuVertex)==40,"Vulkan vertex ABI includes LT2 primitive identity");
 
 struct TransparentTriangle { GpuVertex v[3]; V center; };
 
 void put(GpuVertex& v,V p,V n,float u,float vv,uint32_t mat) {
-    v={{p.x,p.y,p.z},{n.x,n.y,n.z},{u,vv},mat};
+    v={{p.x,p.y,p.z},{n.x,n.y,n.z},{u,vv},mat,UINT32_MAX};
 }
 using surface_cpu::uvScaleForMaterial;
 
@@ -24,9 +25,11 @@ public:
     std::vector<GpuVertex> vertices;
     std::vector<TransparentTriangle> transparent;
     bool transparentMaterial=false;
-    void tri(V a,V b,V c,V na,V nb,V nc,float ua,float va,float ub,float vb,float uc,float vc,uint32_t mat) {
+    void tri(V a,V b,V c,V na,V nb,V nc,float ua,float va,float ub,float vb,float uc,float vc,uint32_t mat,
+             uint32_t primitiveId=UINT32_MAX) {
         if(vertices.size()+transparent.size()*3>12000000u)return;
         GpuVertex v[3]{};put(v[0],a,na,ua,va,mat);put(v[1],b,nb,ub,vb,mat);put(v[2],c,nc,uc,vc,mat);
+        for(auto& vertex:v)vertex.primitiveId=primitiveId;
         if(transparentMaterial){TransparentTriangle t{};std::copy(v,v+3,t.v);t.center=(a+b+c)/3.f;transparent.push_back(t);}
         else vertices.insert(vertices.end(),v,v+3);
     }
@@ -187,7 +190,8 @@ struct BoxInstance {
 };
 static_assert(sizeof(BoxInstance)==48,"Vulkan and DX11 box instance formats must match");
 inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=nullptr,
-                         std::vector<FoliageInstance>* canopies=nullptr) {
+                         std::vector<FoliageInstance>* canopies=nullptr,
+                         const std::vector<uint32_t>* compactTriangleMap=nullptr) {
     MeshBuilder mesh;
     std::vector<uint8_t> skip;
     if(boxes||canopies)skip.assign(scene.obj.size(),0);
@@ -244,7 +248,9 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
         switch(o.kind) {
           case Kind::Triangle:
             mesh.tri(o.a,o.b,o.c,o.n0,o.n1,o.n2,
-                     o.uv0.x,o.uv0.y,o.uv1.x,o.uv1.y,o.uv2.x,o.uv2.y,m);
+                     o.uv0.x,o.uv0.y,o.uv1.x,o.uv1.y,o.uv2.x,o.uv2.y,m,
+                     compactTriangleMap&&objectIndex<compactTriangleMap->size()
+                         ?(*compactTriangleMap)[objectIndex]:UINT32_MAX);
             break;
           case Kind::Box:
             if(boxes&&!mesh.transparentMaterial){

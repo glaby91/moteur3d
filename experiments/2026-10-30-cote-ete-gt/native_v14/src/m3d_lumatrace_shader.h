@@ -28,8 +28,8 @@ cbuffer Params : register(b0) {
 Buffer<uint> VertexIndices : register(t7);
 struct SharedRayTriangle {float3 a,b,c;};
 StructuredBuffer<SharedRayTriangle> SharedRayGeometry : register(t15);
-// Lower three bits retain existing flags; upper bits contain split vertex count.
-uint positionAddress(uint id){return id*((GeometryLayout.x>>3u)!=0u?12u:36u);}
+// Flags are low bits; split vertex count is in upper bits.
+uint positionAddress(uint id){return id*((GeometryLayout.x&4u)!=0u?16u:(GeometryLayout.x>>3u)!=0u?12u:36u);}
 float3 loadPosition(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(positionAddress(id)));}
 Vertex loadVertex(uint sourceIndex){
  uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;
@@ -37,6 +37,13 @@ Vertex loadVertex(uint sourceIndex){
  uint pa=positionAddress(id),aa=count!=0u?count*12u+id*20u:pa+12u;
  Vertex v;v.p=asfloat(V.Load3(pa));v.normalPacked=V.Load(aa);v.uv=asfloat(V.Load2(aa+4u));
  uint material=V.Load(aa+12u);v.material=count!=0u?(material&255u):material;v.primitiveId=V.Load(aa+16u);return v;
+}
+// Compact Vulkan LT2 position/normal stream.
+Vertex loadVulkanLt2Vertex(uint sourceIndex){
+ if((GeometryLayout.x&4u)==0u)return loadVertex(sourceIndex);
+ uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;
+ uint pa=id*16u;Vertex v;v.p=asfloat(V.Load3(pa));v.normalPacked=V.Load(pa+12u);
+ v.uv=0;v.material=0;v.primitiveId=id;return v;
 }
 StructuredBuffer<uint> Order : register(t1);
 StructuredBuffer<Node> Bvh : register(t2);
@@ -66,24 +73,24 @@ bool triangleHit(uint id,uint slot,float3 o,float3 d,float maxT,out float hitT,o
 bool traceClosest(float3 o,float3 d,float maxT,uint source,out uint hitId,out float hitT,out float hitU,out float hitV){
  float3 sd=float3(abs(d.x)<1.e-8?1.e-8:d.x,abs(d.y)<1.e-8?1.e-8:d.y,abs(d.z)<1.e-8?1.e-8:d.z);float3 invD=rcp(sd);
  uint stack[64];uint top=1;stack[0]=0;hitId=0xffffffff;hitT=maxT;hitU=0;hitV=0;
- [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,hitT,nt))continue;
-  if(n.count){[loop]for(uint j=0;j<n.count;++j){uint id=Order[n.first+j];float t,u,v;
-   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,n.first+j,o,d,hitT,t,u,v)&&t>.20){hitId=id;hitT=t;hitU=u;hitV=v;}}}
-  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
+ [loop]while(top){uint ni=stack[--top];if(ni>=Counts.z)continue;Node n=Bvh[ni];float nt;if(!bounds(n,o,invD,hitT,nt))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){if(n.first>=Counts.y||j>=Counts.y-n.first)break;uint oi=n.first+j;uint id=Order[oi];float t,u,v;
+   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,oi,o,d,hitT,t,u,v)&&t>.20){hitId=id;hitT=t;hitU=u;hitV=v;}}}
+  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<min(n.children,4u)&&top<60;++k)if(kids[k]<Counts.z)stack[top++]=kids[k];}}
  return hitId!=0xffffffff;}
 bool occluded(float3 o,float3 d,float maxT,uint source){
  float3 sd=float3(abs(d.x)<1.e-8?1.e-8:d.x,abs(d.y)<1.e-8?1.e-8:d.y,abs(d.z)<1.e-8?1.e-8:d.z);float3 invD=rcp(sd);
- uint stack[64];uint top=1;stack[0]=0;
- [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,maxT,nt))continue;
-  if(n.count){[loop]for(uint j=0;j<n.count;++j){uint id=Order[n.first+j];float t,u,v;
-   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,n.first+j,o,d,maxT,t,u,v))return true;}}
-  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
+ uint stack[64];uint top=1,visited=0;stack[0]=0;
+ [loop]while(top&&visited<Counts.z){++visited;uint ni=stack[--top];if(ni>=Counts.z)continue;Node n=Bvh[ni];float nt;if(!bounds(n,o,invD,maxT,nt))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){if(n.first>=Counts.y||j>=Counts.y-n.first)break;uint oi=n.first+j;uint id=Order[oi];float t,u,v;
+   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,oi,o,d,maxT,t,u,v))return true;}}
+  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<min(n.children,4u)&&top<60;++k)if(kids[k]<Counts.z)stack[top++]=kids[k];}}
  return false;}
 float beamFactor(float4 cone,float3 fromLight){return cone.w<0.0?1.0:saturate((dot(cone.xyz,fromLight)-cone.w)*4.0);}
 float3 light(uint source,float3 p,float3 n,float4 l,float4 c,float4 cone){
  if(c.a==0.0||all(c.rgb==0.0))return 0;
  float3 dv=l.xyz-p;float radius=max(l.w,.05);float d2=dot(dv,dv);
- // Conservative broad rejection before sqrt/BVH; retain original exact test.
+ // Conservative rejection; the exact test follows.
  if(d2>radius*radius*1.000001)return 0;
  float d=length(dv);if(d<1.e-4||d>=radius)return 0;
  float3 dir=dv/d;float beam=beamFactor(cone,-dir);float ndl=saturate(dot(n,dir));if(beam<=0||ndl<=0||occluded(p+n*.018,dir,max(.001,d-.035),source))return 0;
@@ -124,8 +131,7 @@ float3 albedoAtHit(float2 uv,uint material){
  return saturate(color);}
 float3 directAtHit(uint id,float3 p,float3 n){
  return sunlight(id,p,n)+localLightsAt(id,p,n);}
-// V15: shared light field, with a separate bounded visibility grid for each
-// chart/light. The atlas is a Texture2DArray, never a per-triangle interpolant.
+// V15 shares bounded visibility per chart/light.
 struct SurfaceChart {float4 originK,u,v,normal,crop;uint4 range;};
 struct SurfaceJob {float4 crop;uint4 info;};
 StructuredBuffer<uint> SurfaceMap : register(t10);
@@ -174,8 +180,7 @@ float surfaceVis(SurfaceJob j,float2 uv){
  if(tid.y>=SurfaceControls.w||tid.x>=1089u)return;
  uint chartId=SurfaceCharts[tid.y].range.z;if(chartId>=SurfaceControls.x)return;
  SurfaceChart c=SurfaceCharts[chartId];uint2 xy=uint2(tid.x%33u,tid.x/33u);uint k=(uint)c.originK.w;
- // Both existing atlas readers reject k<2 before sampling this slice.
- // An active slice still receives its complete original 33x33 update.
+ // Atlas readers reject k<2 before sampling.
  if(c.originK.w==0.0 && c.range.y==0u)return;
  float3 sum=0;
  if(k>=2&&k<=33&&all(xy<k)&&c.range.x<=SurfaceControls.y&&c.range.y<=SurfaceControls.y-c.range.x){
@@ -207,11 +212,17 @@ float3 surfaceAtHit(uint id,float3 p){
  [branch]if(SurfaceControls.x>0){uint m=surfaceChartId(id);if(m>0&&m<=SurfaceControls.x){Radiance[id]=float4(0,0,0,1);return;}}
  if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=float4(0,0,0,1);return;}}
- Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
+ Vertex a=loadVulkanLt2Vertex(id*3u),b=loadVulkanLt2Vertex(id*3u+1u),c=loadVulkanLt2Vertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));float3 sum=0;
  sum=localLightsAt(id,p,n);Radiance[id]=float4(sum,1);}
-// Dedicated registers: t3 remains DirectRadiance for GI.
+// Vulkan consumes shared center/selected-point radiance.
+[numthreads(64,1,1)] void CSShadeTrianglesVulkan(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
+ Vertex a=loadVulkanLt2Vertex(id*3u),b=loadVulkanLt2Vertex(id*3u+1u),c=loadVulkanLt2Vertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
+ float3 na=decodeNormal(a.normalPacked);
+ float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));
+ Radiance[id]=float4(localLightsAt(id,p,n),1);}
+// Keep t3 reserved for legacy GI.
 StructuredBuffer<uint2> ExtendedWork : register(t8);
 RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
 [numthreads(64,1,1)] void CSShadeSelectedPoints(uint3 tid:SV_DispatchThreadID){
@@ -222,7 +233,7 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
  if(id>=Counts.x||corner>=3u||item.y>=radCount)return;
  if(GeometryLayout.y!=0u){uint group=id>>8,word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){ExtendedRadiance[item.y]=float4(0,0,0,1);return;}}
- Vertex a=loadVertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
+ Vertex a=loadVulkanLt2Vertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
  sum=localLightsAt(id,a.p,n);
  ExtendedRadiance[item.y]=float4(all(isfinite(sum))?sum:float3(0,0,0),1);
 }
@@ -236,27 +247,24 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
  float rotation=(float)(id*747796405u+2891336453u)*2.3283064365386963e-10;
  const uint sampleCount=refine?kProbeRefineRayCount:kProbeCoarseRayCount;
  [unroll]for(uint s=0;s<sampleCount;++s){
-  // Interleave coarse and refinement samples across the same deterministic
-  // six-direction set so the first pass covers both hemispheres.
+  // Deterministically interleave coarse/refinement directions.
   uint sampleIndex=refine?(s==0?0u:s==1?2u:s==2?3u:5u):(s==0?1u:4u);
   float y=1-2*((sampleIndex+.5)/kProbeTotalRayCount);
   float r=sqrt(max(0,1-y*y));float phi=2*kPi*frac(rotation+sampleIndex*.61803398875);
   float3 d=float3(cos(phi)*r,y,sin(phi)*r);uint hit;float t,u,v;
   if(!traceClosest(origin,d,1.e20,0xffffffff,hit,t,u,v))continue;
   float2 hitUV;uint hitMaterial;float3 p=origin+d*t,n=normalAtHit(hit,u,v,d,hitUV,hitMaterial);float facing=saturate(dot(n,-d));if(facing<=0)continue;
-  // The raster shader lights surfaces with ambient fill, lamps and sun.
-  // Record the hit surface's outgoing energy and its receiver zone.
+  // Accumulate bounced energy for raster lighting.
   float3 irradiance=surfaceAtHit(hit,p)+sunlight(hit,p,n)+float3(.24,.24,.24);
   if(max(irradiance.x,max(irradiance.y,irradiance.z))<=1.e-5)continue;
   sum+=albedoAtHit(hitUV,hitMaterial)*irradiance*facing;++hits;
  }
  if(!refine){
-  // Coarse estimate; alpha stores the lit-hit fraction for the refinement gate.
+  // Alpha records lit-hit coverage for refinement.
   CoarseProbeOutput[cell]=float4(sum*(4.0/kProbeCoarseRayCount),
                                   (float)hits/kProbeCoarseRayCount);
  }else{
-  // Restore the coarse sum from its normalized estimate, add the local samples,
-  // then write one combined estimate for all six directions.
+  // Recombine the coarse estimate and selected local samples.
   float coarseHits=coarse.a*(float)kProbeCoarseRayCount;
   float coarseWeight=(float)kProbeCoarseRayCount*.25;
   float3 total=coarse.rgb*coarseWeight+sum;

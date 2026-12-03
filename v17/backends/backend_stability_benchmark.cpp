@@ -57,7 +57,7 @@ struct Audio{
     }
     void update(const m3d::v16::CameraPreset& p){if(started){const float e[]={p.eye.x,p.eye.y,p.eye.z},t[]={p.target.x,p.target.y,p.target.z};radio.update(e,t);}}
 };
-struct Profile{QString name;int backend;bool lt2=false,esc=false,reflect=false,stress=false,peripheral=false;};
+struct Profile{QString name;int backend;bool lt2=false,esc=false,reflect=false,stress=false,peripheral=false,vulkanLt2=false;};
 void apply(const Profile& p){
     auto q=m3d::rasterQualityProfile(p.stress?m3d::RasterQualityProfile::Ultra:m3d::RasterQualityProfile::High);
     q.msaaSamples=p.stress?8:1;q.anisotropy=p.stress?16:8;q.dynamicLod=!p.stress;q.frustumCulling=true;
@@ -67,7 +67,8 @@ void apply(const Profile& p){
     m3d::setRasterCloudsEnabled(p.stress);m3d::setRasterPeripheralMultiresOverride(p.peripheral?1:0);
     option("M3D_V17_ZREFLECT",p.reflect?"1":"0");
     option("M3D_V17_ZATMOSPHERE",p.stress?"1":"0");
-    option("M3D_V17_LUMATRACE2_V15",p.lt2?"1":"0");
+    option("M3D_V17_LUMATRACE2_V15",p.lt2&&!p.vulkanLt2?"1":"0");
+    option("M3D_V17_LUMATRACE2_VULKAN",p.vulkanLt2?"1":"0");
 }
 }
 int main(int argc,char** argv){
@@ -128,9 +129,10 @@ int main(int argc,char** argv){
         auto result=execute(r);
         cse::telemetry::SnapshotContext ctx;ctx.sceneValid=true;ctx.textureResolution=2048;ctx.triangles=r.scene->renderScene.obj.size();ctx.materials=r.scene->renderScene.mat.size();ctx.lights=r.scene->renderScene.lights.size();
         auto q=m3d::rasterQualitySettings();ctx.msaa=int(q.msaaSamples);ctx.anisotropy=int(q.anisotropy);
-        auto row=cse::telemetry::frameSnapshot(result,"V17.639",ctx);
+        auto row=cse::telemetry::frameSnapshot(result,sceneRevision,ctx);
         const bool opticsOk=!p.esc||result.escargotTelemetry.available;
-        const bool ltOk=p.backend!=6||result.telemetryStats.lumaTrace2Enabled==p.lt2;
+        const bool ltOk=p.vulkanLt2?result.telemetryStats.vulkanLt2Enabled:
+            (p.backend!=6||result.telemetryStats.lumaTrace2Enabled==p.lt2);
         const bool ok=opticsOk&&ltOk&&result.error.isEmpty()&&(!isGpu(p.backend)||result.gpu)&&
           (r.directPresent?(result.directPresented&&!result.nativeFallback&&result.telemetryStats.readbackBufferCount==0):
             (!result.image.isNull()&&result.image.width()==r.width&&result.image.height()==r.height));
@@ -139,28 +141,29 @@ int main(int argc,char** argv){
         previousFrameOk=ok;
         row.insert("render_hour",double(hour));
         row.insert("preview",forcePreview);row.insert("audio_active",audio.radio.playing());row.insert("ok",ok);
-        row.insert("lt_mode_matches",ltOk);row.insert("escargot_active",result.escargotTelemetry.available);
+        row.insert("lt_mode_matches",ltOk);row.insert("lt2_vulkan_active",result.telemetryStats.vulkanLt2Enabled);row.insert("escargot_active",result.escargotTelemetry.available);
         row.insert("error",result.error);row.insert("native_failure",result.nativeFailure);row.insert("renderer",result.renderer);
         row.insert("memory",memory());row.insert("lt2_requested",p.lt2);row.insert("escargot_requested",p.esc);row.insert("reflect_requested",p.reflect);
         if(capture&&ok&&!result.image.isNull()){
             const auto file=QString("%1_%2_%3.png").arg(p.name,pose.id,QString::number(hour));
             if(result.image.save(out.filePath(file)))row.insert("capture",file);else {row.insert("capture_failed",true);++errors;}}
         if(!append(rows,row))throw std::runtime_error("frame log write failed");
-        telemetry.record(result.milliseconds,result.telemetryWallMs,result.telemetryStats.gpuTimingValid,result.telemetryStats.gpuTotalMs,p.backend,"V17.639",[&]{return row;});
+        telemetry.record(result.milliseconds,result.telemetryWallMs,result.telemetryStats.gpuTimingValid,result.telemetryStats.gpuTotalMs,p.backend,sceneRevision,[&]{return row;});
         if(ok)telemetry.presented();telemetry.tick();
         if(!ok){++errors;qWarning().noquote()<<"FAIL"<<p.name<<pose.id<<hour<<result.error<<result.nativeFailure;}else ++frames;
         return ok;
     };
-    const std::vector<Profile> base{{"DX11",4},{"Vulkan",5},{"LT2",6,true}};
+    const std::vector<Profile> base{{"DX11",4},{"Vulkan",5},{"LT2_DX11",6,true},
+                                    {"LT2_Vulkan",5,true,false,false,false,false,true}};
     if(quick){
         for(const auto& p:base){
-            apply(p);
-            bool healthy=true;
+            apply(p);bool healthy=true;int index=0;
             for(float hour:{14.75f,22.f}){
                 if(!healthy)break;
-                for(int i=0;i<2;++i){
-                    if(!draw(p,poses[0],hour,i,false)){healthy=false;break;}
-                }
+                if(!draw(p,poses[0],hour,index++,false))healthy=false;
+                // One additional repeated LT2 sample gives exactly five frames
+                // for each LT2 profile while keeping the full CI run at 18.
+                if(healthy&&p.lt2&&hour==14.75f&&!draw(p,poses[0],hour,index++,false))healthy=false;
                 if(healthy)healthy=draw(p,poses[0],hour,0,true,true);
             }
         }

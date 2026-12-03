@@ -1,6 +1,7 @@
 #pragma once
 #include "m3d_lumatrace2_policy.h"
 #include <cstdint>
+#include <cstdlib>
 namespace m3d::lumatrace2 {
 constexpr uint64_t MiB=1024ull*1024ull;
 constexpr uint64_t maxResourceBytes=128ull*MiB;
@@ -29,6 +30,13 @@ constexpr bool gpuFits(uint64_t t,uint64_t c,uint64_t s,uint64_t cap){
         t*4u<=maxResourceBytes&&s*4u<=maxResourceBytes&&gpuBytes(t,c,s)<=cap;
 }
 constexpr uint64_t gpuCap(uint64_t available){return available/4u<maxGpuPlan?available/4u:maxGpuPlan;}
+inline uint32_t parseWorkBudget(const char* raw) noexcept {
+    if(!raw)return defaultBudget;
+    char* end=nullptr;
+    const long parsed=std::strtol(raw,&end,10);
+    return end!=raw&&end&&*end=='\0'&&parsed>=64&&parsed<=long(budget)
+        ?uint32_t(parsed):defaultBudget;
+}
 inline bool safePosition(V v){
     // Limit only the optional extension; protects float32 subtraction,
     // cross products, squared barycentric denominators and edge comparisons.

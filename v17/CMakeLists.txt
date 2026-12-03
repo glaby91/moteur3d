@@ -239,6 +239,42 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     VERBATIM)
                 list(APPEND V17_VULKAN_SPIRV "${spv}")
             endforeach()
+            # Cross-compile the exact HLSL kernels used by DX11. LT2 needs the
+            # per-triangle center radiance kernel as well as the selected-point
+            # kernel: the latter alone cannot produce the raster interpolation
+            # field consumed by LT2.
+            set(lt2_hlsl "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/lumatrace_compute.hlsl")
+            set(lt2_spv_outputs)
+            add_custom_command(OUTPUT "${lt2_hlsl}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                COMMAND ${CMAKE_COMMAND}
+                    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h"
+                    "-DOUTPUT=${lt2_hlsl}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ExtractRawHlsl.cmake"
+                DEPENDS
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ExtractRawHlsl.cmake"
+                VERBATIM)
+            foreach(lt2_entry IN ITEMS CSShadeTrianglesVulkan CSShadeSelectedPoints)
+                if(lt2_entry STREQUAL "CSShadeTrianglesVulkan")
+                    set(lt2_kernel_name "triangle_radiance")
+                else()
+                    set(lt2_kernel_name "selected_points")
+                endif()
+                set(lt2_spv "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/lumatrace_lt2_${lt2_kernel_name}.comp.spv")
+                add_custom_command(OUTPUT "${lt2_spv}"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}"
+                        -D -V --target-env vulkan1.3 --auto-map-bindings
+                        --shift-ubo-binding comp 0 0
+                        --shift-ssbo-binding comp 16 0
+                        --shift-uav-binding comp 32 0
+                        -S comp -e ${lt2_entry} "${lt2_hlsl}" -o "${lt2_spv}"
+                    DEPENDS "${lt2_hlsl}"
+                    VERBATIM)
+                list(APPEND lt2_spv_outputs "${lt2_spv}")
+            endforeach()
+            list(APPEND V17_VULKAN_SPIRV ${lt2_spv_outputs})
             # Fullscreen atmospheric sky: V17 DX11 model ported to native GLSL.
             set(sky_spv)
             foreach(stage IN ITEMS vert frag)

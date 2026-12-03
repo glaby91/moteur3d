@@ -2,7 +2,7 @@ name: CSE WARP Windows modular benchmark
 run-name: CSE WARP V17.037 — Beta 56 source + Modular 003 — Windows ${{ github.run_number }}
 on:
   push:
-    branches: [master]
+    branches: [master, 'feature/**', 'audit/**']
     paths:
       - '.github/workflows/benchmark-v17-modular-windows.yml'
       - 'engine/**'
@@ -91,10 +91,12 @@ jobs:
           Write-Host "Verified V17.644; engine baseline V17.037 / Modular 003."
       - name: Configure and compile only application and benchmark
         run: |
+          New-Item -ItemType Directory -Force benchmark-results | Out-Null
+          $buildLog = Join-Path $PWD 'benchmark-results/build.log'
           $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic").Path
-          cmake -S v17 -B build-bench -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          cmake -S v17 -B build-bench -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA" 2>&1 | Tee-Object -FilePath $buildLog
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4
+          cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4 2>&1 | Tee-Object -FilePath $buildLog -Append
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run selected modular benchmark
         timeout-minutes: 25
@@ -103,6 +105,8 @@ jobs:
           M3D_V16_FORCE_WARP: '1'
           CSE_WARP_VK_ALLOW_SOFTWARE_TEST: '1'
           CSE_WARP_BENCH_QUICK: '1'
+          M3D_V17_LUMATRACE2_VULKAN_SKIP_SELECTED: '0'
+          M3D_V17_LUMATRACE2_VULKAN_SKIP_CENTER: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $PWD 'benchmark-results'
@@ -123,11 +127,16 @@ jobs:
           $frames = @(Get-Content "$out/frames.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'frame' })
           if ($frames.Count -ne 18) { throw "Expected exactly 18 benchmark frames, got $($frames.Count)" }
           $profiles = @($frames | ForEach-Object { $_.profile } | Sort-Object -Unique)
-          $expected = @('DX11', 'LT2', 'Vulkan')
+          $expected = @('DX11', 'LT2_DX11', 'LT2_Vulkan', 'Vulkan')
           if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $profiles).Count -ne 0) { throw "Unexpected benchmark profiles: $($profiles -join ', ')" }
+          $expectedCounts = @{ DX11=4; Vulkan=4; LT2_DX11=5; LT2_Vulkan=5 }
           foreach ($profile in $expected) {
             $count = @($frames | Where-Object profile -eq $profile).Count
-            if ($count -ne 6) { throw "Expected six frames for $profile, got $count" }
+            if ($count -ne $expectedCounts[$profile]) { throw "Expected $($expectedCounts[$profile]) frames for $profile, got $count" }
+          }
+          $lt2Vulkan = @($frames | Where-Object profile -eq 'LT2_Vulkan')
+          if (@($lt2Vulkan | Where-Object { !$_.lt2_vulkan_active -or !$_.lt_mode_matches -or !$_.ok }).Count -ne 0) {
+            throw 'Vulkan LT2 dispatch was not active and healthy for every measured/capture frame'
           }
       - name: Summarize and preserve telemetry
         if: always()
@@ -141,7 +150,7 @@ jobs:
             source_commit=$env:GITHUB_SHA
             scene='V17.644'
             expected_frames=18
-            profiles=@('DX11','Vulkan','LT2')
+            profiles=@('DX11','Vulkan','LT2_DX11','LT2_Vulkan')
           } | ConvertTo-Json -Depth 4 | Set-Content benchmark-results/build-source.json
           if (Test-Path benchmark-results/frames.jsonl) {
             $rows = @(Get-Content benchmark-results/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })

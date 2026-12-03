@@ -3,6 +3,7 @@ layout(location=0) in vec2 uv;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 world;
 layout(location=3) flat in uint material;
+layout(location=4) flat in uint lt2PrimitiveId;
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
@@ -15,6 +16,7 @@ layout(set=0,binding=0,std140) uniform Frame {
  vec4 giOrigin,giInvSpan,giInfo;
  vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
  vec4 shadowGlobal;
+ uvec4 lt2Bounds,lt2IndexBounds,lt2Controls;
 } f;
 layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=2) uniform sampler2DArray normalRough;
@@ -31,7 +33,74 @@ layout(set=0,binding=4) uniform sampler2DArray preservedAlbedo;
 layout(set=0,binding=5) uniform sampler2DArray preservedNormalRough;
 layout(set=0,binding=6) uniform sampler3D giCurrent;
 layout(set=0,binding=7) uniform sampler3D giNext;
+layout(set=0,binding=30,std430) readonly buffer Lt2Map { uint lt2Map[]; };
+layout(set=0,binding=31,std430) readonly buffer Lt2Radiance { vec4 lt2Radiance[]; };
+layout(set=0,binding=32,std430) readonly buffer Lt2Geometry { uint lt2GeometryWords[]; };
+layout(set=0,binding=33,std430) readonly buffer Lt2Indices { uint lt2Indices[]; };
+layout(set=0,binding=34,std430) readonly buffer Lt2State { uvec4 lt2State[]; };
+layout(set=0,binding=35,std430) readonly buffer Lt2SampleState { uint lt2SampleState[]; };
+layout(set=0,binding=36,std430) readonly buffer Lt2CenterRadiance { vec4 lt2CenterRadiance[]; };
 const float pi=3.14159265;
+
+bool lt2Position(uint id,out vec3 p){
+ uint index=id;p=vec3(0.0);uint flags=f.lt2IndexBounds.z;
+ if((flags&1u)!=0u){if(id>=f.lt2IndexBounds.x)return false;index=lt2Indices[id];}
+ if(index>=f.lt2Bounds.w||index>=12000000u)return false;
+ uint address=index*((flags&4u)!=0u?4u:9u);
+ p=uintBitsToFloat(uvec3(lt2GeometryWords[address],lt2GeometryWords[address+1u],lt2GeometryWords[address+2u]));
+ return !any(isnan(p))&&!any(isinf(p));
+}
+bool lt2Barycentric(uint id,vec3 world,out vec3 bary){
+ bary=vec3(0.0);if(id>=f.lt2Bounds.x||id>=4000000u)return false;
+ vec3 a,b,c;if(!lt2Position(id*3u,a)||!lt2Position(id*3u+1u,b)||!lt2Position(id*3u+2u,c))return false;
+ vec3 e0=b-a,e1=c-a,q=world-a;float aa=dot(e0,e0),ab=dot(e0,e1),bb=dot(e1,e1);
+ float qa=dot(q,e0),qb=dot(q,e1),den=aa*bb-ab*ab;
+ if(isnan(den)||isinf(den)||den<=1.e-7*aa*bb||den<=0.0)return false;
+ float v=(bb*qa-ab*qb)/den,w=(aa*qb-ab*qa)/den;vec3 raw=vec3(1.0-v-w,v,w);
+ if(any(isnan(raw))||any(isinf(raw)))return false;
+ bary=max(raw,vec3(0.0));float total=bary.x+bary.y+bary.z;
+ if(total<=1.e-8)return false;bary/=total;return true;
+}
+vec3 lt2Interpolate(vec3 bary,vec3 center,vec3 v0,vec3 v1,vec3 v2){
+ vec3 blend=v0*bary.x+v1*bary.y+v2*bary.z,mean=(v0+v1+v2)/3.0;
+ float bubble=clamp(27.0*bary.x*bary.y*bary.z,0.0,1.0);
+ vec3 lo=min(center,min(v0,min(v1,v2))),hi=max(center,max(v0,max(v1,v2)));
+ return clamp(blend+bubble*(center-mean),lo,hi);
+}
+bool lt2Corner(uint id,uint sampleId,vec3 center,out vec3 value){
+ value=center;if(sampleId==0xffffffffu)return true;
+ if(sampleId>=f.lt2Bounds.z)return false;
+ uint state=lt2SampleState[sampleId],owner=state&0x003fffffu,weight=state>>22u;
+ if(owner>=f.lt2Bounds.x||weight>8u)return false;
+ vec3 base=owner==id?center:lt2CenterRadiance[owner].rgb;
+ if(any(isnan(base))||any(isinf(base)))return false;
+ if(weight>0u){vec3 sampleValue=lt2Radiance[sampleId].rgb;
+   if(any(isnan(sampleValue))||any(isinf(sampleValue)))return false;
+   base=mix(base,sampleValue,float(weight)*.125);}
+ value=base;return true;
+}
+vec3 lt2Quad(vec3 bary,uint own,vec3 v0,vec3 v1,vec3 v2,vec3 v3){
+ if(own==0u)return mix(mix(v0,v1,bary.y),mix(v2,v3,bary.y),bary.z);
+ if(own==1u)return mix(mix(v1,v2,bary.z),mix(v0,v3,bary.z),bary.x);
+ return mix(mix(v2,v0,bary.x),mix(v1,v3,bary.x),bary.y);
+}
+vec3 lt2Diffuse(uint id,vec3 world,vec3 center){
+ if(f.misc.z<.5||id>=f.lt2Bounds.x||id>=lt2Map.length()||any(isnan(center))||any(isinf(center)))return center;
+ uint candidate=lt2Map[id];if(candidate==0u||candidate>f.lt2Bounds.y)return center;
+ uvec4 slots=lt2State[candidate-1u];vec3 v0,v1,v2;
+ if(!lt2Corner(id,slots.x,center,v0)||!lt2Corner(id,slots.y,center,v1)||!lt2Corner(id,slots.z,center,v2))return center;
+ if((slots.w&0x80000000u)!=0u){
+   uint own=(slots.w>>24u)&3u,sampleId=slots.w&0x00ffffffu;vec3 v3,bary;
+   if((slots.w&0xfc000000u)!=0x80000000u||own>=3u||sampleId>=f.lt2Bounds.z||
+      !lt2Corner(id,sampleId,center,v3)||!lt2Barycentric(id,world,bary))return center;
+   vec3 q=lt2Quad(bary,own,v0,v1,v2,v3);
+   return any(isnan(q))||any(isinf(q))?center:q;
+ }
+ if(all(equal(v0,center))&&all(equal(v1,center))&&all(equal(v2,center)))return center;
+ vec3 bary;if(!lt2Barycentric(id,world,bary))return center;
+ vec3 result=lt2Interpolate(bary,center,v0,v1,v2);
+ return any(isnan(result))||any(isinf(result))?center:result;
+}
 float zShadow004Cell(ivec2 tap,float receiver,vec2 slope,float bias){
  uint tw=(uint(f.shadowDirection.w)+3u)/4u,th=(uint(f.shadowUp.w)+3u)/4u;
  uint tile=uint(tap.y/4)*tw+uint(tap.x/4);
@@ -209,11 +278,18 @@ void main() {
    float beam=p.lightCone[i].w<0.0?1.0:clamp((dot(p.lightCone[i].xyz,-toLight)-p.lightCone[i].w)*4.0,0.0,1.0);
    float energy=edge*edge*p.lightRgb[i].a*.27*beam;
    vec3 localIrradiance=p.lightRgb[i].rgb*energy*max(0.0,dot(n,toLight));
-   color+=(balanced?base*localIrradiance:localIrradiance)*zmDiffuse;
+   // Geometry outside LT2's opaque-triangle map (analytic shapes and
+   // transparent surfaces) retains the ordinary local-light raster path.
+   bool lt2Mapped=f.misc.z>.5&&f.lt2Controls.x!=0u&&lt2PrimitiveId<f.lt2Bounds.x;
+   if(!lt2Mapped)color+=(balanced?base*localIrradiance:localIrradiance)*zmDiffuse;
    if(localSpecEligible&&energy!=0.0){
       float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),((authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0)))*((authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035))*energy;
       color+=tint*p.lightRgb[i].rgb*pointSpec*specFactor;
    }
+ }
+ if(f.misc.z>.5&&f.lt2Controls.x!=0u&&lt2PrimitiveId<f.lt2Bounds.x){
+   vec3 center=lt2CenterRadiance[lt2PrimitiveId].rgb;
+   color+=diffuseBase*lt2Diffuse(lt2PrimitiveId,world,center);
  }
  if(f.giInfo.x>.5){
    vec3 probePos=clamp((world-f.giOrigin.xyz)*f.giInvSpan.xyz,vec3(0.0),vec3(1.0));
