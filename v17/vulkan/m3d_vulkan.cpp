@@ -902,7 +902,7 @@ class VulkanRaster final {
     }
     bool prepareLt2(const Scene& scene,std::wstring& error){
         releaseLt2Buffers();lt2Bvh_={};lt2CpuScene_={};lt2Geometry_={};lt2Plan_={};
-        std::clog<<"[LT2 Vulkan] prepare begin triangles="<<scene.meshes.size()<<std::endl;
+        std::clog<<"[LT2 Vulkan] prepare begin triangles="<<scene.obj.size()<<std::endl;
         if(!buildLumaTraceBvh4(scene,lt2Bvh_,error))return false;
         std::clog<<"[LT2 Vulkan] BVH ready nodes="<<lt2Bvh_.nodes.size()<<std::endl;
         if(!prepareLumaTraceCpuScene(scene,lt2Bvh_,lt2CpuScene_,error))return false;
