@@ -17,7 +17,7 @@ Add a separately selectable `Z-Escargot-SPIR-V` Vulkan feature for Windows, Linu
 - Vulkan GLSL is compiled to SPIR-V by the V17 CMake rules. The current native swapchain path contains Win32-specific presentation code; the preview/off-screen route is the cross-platform starting point.
 - The optional backend loader externalizes whole render wrappers and is experimental. Its Vulkan module is still a wrapper around the full renderer, not a GPU-pass extension interface. Escargot preparation is currently LumaTrace-specific.
 - The prior `feature/z-escargot-vulkan` prototype changes the shared Vulkan raster target, mesh inputs and existing raster shaders. It is not the implementation base for an independently selectable module and remains untouched.
-- The branch has a portable CPU planner adapter, strict packet bounds/accounting validation, a guarded 40-byte source-geometry packer, and initial resident-layer GLSL stages; module revision `004`. The shaders are source only: they are not in CMake and are not called by Vulkan yet, so the feature remains inactive.
+- The branch has a portable CPU planner adapter, strict packet validation, a guarded 40-byte source packer, initial resident-layer GLSL sources, and an opt-in Vulkan receiver-ID mesh sidecar; `vulkan_mesh` revision `002`, `z_escargot_spirv` revision `005`. The shaders and sidecar are not yet uploaded or called by a Vulkan pipeline, so the feature remains inactive.
 
 ## Proposed separation
 
@@ -40,7 +40,7 @@ Windows is an explicit target alongside Linux and macOS. The module must not dep
 
 1. **Audit and boundary — complete:** record the stable base, isolated scope, architecture mismatch, and platform limits.
 2. **008B contract and CPU adapter — complete as a first code pass:** validate receiver ownership, scene/cache identity, viewport bounds, receiver count, block ranges, source ranges and resident geometry budgets. The adapter has no Direct3D, Qt or Vulkan API dependency.
-3. **Isolated Vulkan optical pass — in progress:** add module-owned resources and GLSL/SPIR-V stages without editing LT2 or DX11. The first resident-layer vertex/fragment GLSL sources are recorded, but have no CMake shader target, GPU resources, pipeline creation or render call yet. Keep the feature unselected by default.
+3. **Isolated Vulkan optical pass — in progress:** add module-owned resources and GLSL/SPIR-V stages without editing LT2 or DX11. The first resident-layer vertex/fragment GLSL sources and an opt-in receiver-ID sidecar are recorded, but have no CMake shader target, GPU uploads, pipeline creation or render call yet. Keep the feature unselected by default.
 4. **Vulkan host seam and selection — not started:** add the smallest Vulkan-only opt-in hook needed to upload/build layers and compose them into the scene. Prove the disabled route is unchanged and report capability errors explicitly.
 5. **Platform validation — not started:** build and exercise Windows, Linux and macOS/MoltenVK separately; verify preview and native presentation where supported, device/resource lifetime, image parity, moving-camera stability, memory use and performance on real GPUs.
 
