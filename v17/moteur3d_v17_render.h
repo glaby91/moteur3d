@@ -129,6 +129,8 @@ struct BackendResult {
 };
 
 BackendResult renderD3D11Raster(const Request&,const m3d::Camera&,const m3d::ShadowMap&);
+// D3D11 raster rendering with the optional Z Escargot optical overlay.
+BackendResult renderD3D11EscargotRaster(const Request&,const m3d::Camera&,const m3d::ShadowMap&);
 BackendResult renderVulkanRaster(const Request&,const m3d::Camera&,const m3d::ShadowMap&);
 // Install exact receiver IDs once, before publishing the runtime to render workers.
 bool prepareEscargotScene(m3d::v16::Runtime&);
