@@ -36,7 +36,7 @@ These source checks establish that the expected pieces are wired by name; they d
 
 Windows workflow run #12 passed at commit `ea4d8315c289277b5b651b9a1d755b74662572d5`. It compiled `lumatrace_lt2_selected_points.comp.spv` and passed the then-configured 18-frame benchmark, but that run used Vulkan Raster and LT2 DX11 profiles; it did **not** execute LT2 Vulkan.
 
-The current branch state includes additional Vulkan dispatch, interpolation and dedicated `LT2_Vulkan` benchmark wiring beyond the tested commit. Run #12 therefore does not validate the current branch state. The PR description and earlier extraction notes that say there is no Vulkan executor are stale; the validation result remains valid for its older commit only.
+The branch contains intended Vulkan LT2 dispatch, interpolation and `LT2_Vulkan` benchmark changes beyond the tested commit, but source integrity is currently broken: `v17/vulkan/m3d_vulkan.cpp` is stored as a one-line binary-like blob. The implementation cannot be treated as buildable or operational. Run #12 validates only its older commit and does not validate the current branch.
 
 ### Gates before calling LT2 Vulkan operational
 
@@ -66,3 +66,19 @@ Escargot's GPU trace/projected passes are still a separate Vulkan porting task. 
 - noWorkflowChange: PASS
 
 The earlier independent JavaScript model covered 75 policy cases, 100000 ABI cases, 2000 hysteresis cases, 8192 triangles / 96 frames, and 100000 interpolation cases. The later backend-neutral preflight models 1000 deterministic dispatch/budget cases and checks source contracts. These are model/static checks, not native C++ execution or GPU rendering.
+
+
+## Run #15 failure and source integrity deviation
+
+Run #15 (workflow run `47119354410`, head `3898a6eab4883412ccb495c0f580a26d74b49717`) completed Qt/Vulkan SDK setup and scene V17.644 retrieval/verification. Its combined configure/build step failed; the 18-frame benchmark was skipped. The uploaded metadata artifact is only 406 bytes and contains the requested profile list, not rendered images.
+
+Commit comparison identifies a source integrity regression earlier in this branch history. At commit `8c104bdefe37132c9e4be0ec7ee2bdae754b83aa`, `v17/vulkan/m3d_vulkan.cpp` changed from the valid 2,499-line C++ file at parent `3913d1bfd03be518fa632f3763fb9a72f4df7e23` (152,625 characters) to a one-line binary-like blob (75,030 decoded characters). It remains in that form at the Run #15 head. The GitHub commit comparison reports a binary replacement (1 addition, 2,499 deletions), so the change cannot be recovered from a text patch. This invalid source is the concrete cause to address before another CMake/build attempt.
+
+The workflow log download endpoint currently fails with a transport-closed error, and the job annotation reports only exit code 1. Therefore the exact first CMake/compiler diagnostic is unavailable from the connector. Do not mark the build failure resolved based on this diagnosis alone.
+
+### Recovery and validation required
+
+1. Recover/reconstruct the Vulkan renderer source and reapply the intended LT2 changes as normal UTF-8 C++; the pre-regression parent restores the older renderer only and does not contain the new LT2 implementation.
+2. Run source/static checks, then CMake configure and compile the app and benchmark on Windows with Qt and Vulkan SDK.
+3. Run all 18 requested frames in sequence: DX11 (4), Vulkan (4), LT2 DX11 (5), LT2 Vulkan (5). Confirm LT2 Vulkan reports active dispatch on all five requested frames.
+4. Preserve full build logs, benchmark images, and telemetry. Compare output and timings before describing LT2 Vulkan as validated.
