@@ -2,7 +2,7 @@ name: CSE WARP Windows modular benchmark
 run-name: CSE WARP V17.037 — Beta 56 source + Modular 003 — Windows ${{ github.run_number }}
 on:
   push:
-    branches: [master]
+    branches: [master, 'feature/**', 'audit/**']
     paths:
       - '.github/workflows/benchmark-v17-modular-windows.yml'
       - 'engine/**'
