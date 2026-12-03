@@ -7,18 +7,28 @@ CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu,
 
 **Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Télécharger les quatre versions](#distributions-v17031--quatre-plateformes) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
 
-## Dernier bilan CI — intégration Beta 56 + Modular 003 (3 décembre 2026)
+## Dernier bilan CI — Beta 56 + Modular 003 (3 décembre 2026)
 
-Le socle d'optimisations Modular 003 et le correctif de test de la Beta 56 sont intégrés dans `master`. La version produit reste V17.037. La scène est versionnée séparément : V17.644.
+Le moteur validé est **CSE WARP V17.037**, source **Beta 56** avec les optimisations **Modular 003**. La scène est versionnée indépendamment : **V17.644**. Le correctif C++ du commit `1e1832f` rend explicite la conversion en `float` ; le commit de workflow `0306906` passe le benchmark Windows à `setup-python@v6` (Node 24).
 
-| Cible | Résultat actuel | Exécution |
+| Plateforme | Résultat vérifié | Run |
 |---|---|---|
-| Windows x64, benchmark court | Réussi : 18 trames (6 par backend), 0 échec | [Build 8](https://github.com/glaby91/moteur3d/actions/runs/47065075436) · [résultats ZIP](https://github.com/glaby91/moteur3d/actions/runs/47065075436/artifacts/15698703783) |
-| Linux Vulkan x86_64 | Réussie | [Build 23](https://github.com/glaby91/moteur3d/actions/runs/47065075375) |
-| macOS ARM64 MoltenVK | Réussie | [Build 23](https://github.com/glaby91/moteur3d/actions/runs/47065075346) |
-| Android ARM64 et x86_64 | APK compilés; QA émulateur du Build 23 en cours. Build 22 : crash natif à l’arrêt (`pthread_mutex_lock` sur mutex détruit). | [Build 23](https://github.com/glaby91/moteur3d/actions/runs/47065075327) |
+| Windows x64 | Compilation réussie ; benchmark court réussi : 18 images, 6 par backend (DX11, Vulkan, LT2) ; artefact téléversé. Aucun avertissement Node 20 dans les logs de cette run. | [Run 10](https://github.com/glaby91/moteur3d/actions/runs/47070431270) · [Artefact ZIP](https://github.com/glaby91/moteur3d/actions/runs/47070431270/artifacts/15701443789) |
+| Linux Vulkan x86_64 | Compilation réussie. | [Build 24](https://github.com/glaby91/moteur3d/actions/runs/47069558660) |
+| macOS ARM64 MoltenVK | Compilation réussie. | [Build 24](https://github.com/glaby91/moteur3d/actions/runs/47069558780) |
+| Android | APK x86_64 et ARM64 compilés. La QA émulateur a échoué sur un crash natif ; le job de repli et la comparaison ont été ignorés. | [Build 24 et logs](https://github.com/glaby91/moteur3d/actions/runs/47069558892) |
 
-La référence Beta 56 est le [build Windows 56](https://github.com/glaby91/moteur3d/actions/runs/46950916593), commit `c565b4a6`. La comparaison avec Modular 003 a montré un écart de test uniquement; le correctif de test est inclus dans `master`. Le Build 8 lit maintenant la révision de scène depuis `scene.json` et a validé V17.644, exactement 18 trames (6 DX11, 6 Vulkan, 6 LT2), sans échec. Il produit six captures PNG en 640×360. Le runner utilise Microsoft Hyper-V Video et llvmpipe; ces données ne valident pas la parité visuelle sur GPU physique ni le rendu Full HD.
+**Bilan plateformes :** les compilations des quatre cibles sont réussies. Android n’est pas encore validé à l’exécution sur émulateur. Linux utilise Lavapipe ; macOS utilise MoltenVK. Ces runs ne prouvent pas la parité visuelle sur GPU physique.
+
+### Ce que Modular 003 apporte
+
+- Fonctions CPU ciblées extraites et partagées : émission commune, mise à l’échelle UV/projection boîte du raster, conversion sRGB et transparence de rayons côté LumaTrace.
+- Contrats propres à chaque moteur préservés : layouts GPU DX11/Vulkan inchangés, transparence raster distincte de la transparence des rayons, shaders et algorithmes spécifiques LT2 conservés.
+- Chemin raster allégé : DX11 et Vulkan évitent les recherches de noms UV inutiles hors Box/RoundBox ; Vulkan collecte une fois par image les plages visibles. Le modèle déterministe de vérification compte environ moitié moins d’évaluations de prédicat, **sans prétendre à un gain de FPS mesuré**.
+- Benchmark de régression borné à 18 images : DX11, Vulkan et LT2, jour/nuit, six images par backend. Les contrôles CI confirment les trois profils et l’absence d’échec.
+- Environnement Vulkan Windows vérifié avant compilation : SDK 1.4.309, loader détecté et manifeste ICD Lavapipe trouvé.
+
+La run Windows 10 correspond au commit `0306906`, qui ne change que le workflow par rapport au code moteur compilé sur `1e1832f). La version produit reste **V17.037 / Modular 003** ; la scène testée est **V17.644**. Les images du runner logiciel servent au contrôle de fonctionnement et ne constituent pas une comparaison de qualité visuelle sur GPU réel.
 
 Scène officielle : [V17.644](https://github.com/glaby91/moteur3d-scene/releases/tag/scene-reflect-V17.644) · [téléchargement direct](https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.644/V17-scene.zip).
 
