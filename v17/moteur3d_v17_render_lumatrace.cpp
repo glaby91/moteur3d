@@ -109,8 +109,14 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         if(session.objectReceivers.empty()){session.objectReceivers.assign(size_t(rt.objects.size())+1,0);for(const auto& c:e::staticCandidates(rt,*request.sceneDatabase,e::Mode::Reflection)){if(size_t(c.object)>=session.objectReceivers.size()){session.objectReceivers.clear();result.reason=L"Escargot: invalid receiver index.";return result;}session.objectReceivers[c.object]=1;}}
         m3d::EscargotPacketBuild plan;plan.rasterDirect=true;plan.rasterReceivers=session.objectReceivers;
         m3d::EscargotBuildTiming timing;
-        if(request.directPresent)result.ok=m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
-        else result.ok=m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
+        if(request.directPresent)
+            result.ok=rasterBackend
+                ?m3d::renderD3D11EscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason)
+                :m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
+        else
+            result.ok=rasterBackend
+                ?m3d::renderD3D11EscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason)
+                :m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(result.ok&&!result.stats.zReflectActive&&(request.directPresent?result.stats.readbackBufferCount==0:result.pixels.size()==size_t(request.width)*request.height)){
             result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
             result.renderer=backendLabel+QStringLiteral(" — Z Escargot Object 004 — %1").arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"));
