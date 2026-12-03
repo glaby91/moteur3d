@@ -94,6 +94,9 @@ check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTrianglesVulkan')
       canonicalHlsl.includes('Radiance[id]=float4(localLightsAt(id,p,n),1);') &&
       canonicalHlsl.includes('Vertex a=loadVulkanLt2Vertex(id*3u)'),
   'Vulkan LT2 center radiance is computed from its shared light/BVH kernel');
+check(canonicalHlsl.includes('ni>=Counts.z') && canonicalHlsl.includes('j>=Counts.y-n.first') &&
+      canonicalHlsl.includes('kids[k]<Counts.z'),
+  'LT2 Vulkan BVH traversal guards node and primitive-order bounds');
 check(canonicalHlsl.includes('Vertex loadVulkanLt2Vertex') &&
       canonicalHlsl.includes('(GeometryLayout.x&4u)!=0u?16u:') &&
       canonicalHlsl.includes('loadVulkanLt2Vertex(id*3u)') &&

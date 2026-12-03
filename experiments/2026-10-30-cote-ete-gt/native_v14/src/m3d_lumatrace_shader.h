@@ -73,18 +73,18 @@ bool triangleHit(uint id,uint slot,float3 o,float3 d,float maxT,out float hitT,o
 bool traceClosest(float3 o,float3 d,float maxT,uint source,out uint hitId,out float hitT,out float hitU,out float hitV){
  float3 sd=float3(abs(d.x)<1.e-8?1.e-8:d.x,abs(d.y)<1.e-8?1.e-8:d.y,abs(d.z)<1.e-8?1.e-8:d.z);float3 invD=rcp(sd);
  uint stack[64];uint top=1;stack[0]=0;hitId=0xffffffff;hitT=maxT;hitU=0;hitV=0;
- [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,hitT,nt))continue;
-  if(n.count){[loop]for(uint j=0;j<n.count;++j){uint id=Order[n.first+j];float t,u,v;
-   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,n.first+j,o,d,hitT,t,u,v)&&t>.20){hitId=id;hitT=t;hitU=u;hitV=v;}}}
-  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
+ [loop]while(top){uint ni=stack[--top];if(ni>=Counts.z)continue;Node n=Bvh[ni];float nt;if(!bounds(n,o,invD,hitT,nt))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){if(n.first>=Counts.y||j>=Counts.y-n.first)break;uint oi=n.first+j;uint id=Order[oi];float t,u,v;
+   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,oi,o,d,hitT,t,u,v)&&t>.20){hitId=id;hitT=t;hitU=u;hitV=v;}}}
+  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<min(n.children,4u)&&top<60;++k)if(kids[k]<Counts.z)stack[top++]=kids[k];}}
  return hitId!=0xffffffff;}
 bool occluded(float3 o,float3 d,float maxT,uint source){
  float3 sd=float3(abs(d.x)<1.e-8?1.e-8:d.x,abs(d.y)<1.e-8?1.e-8:d.y,abs(d.z)<1.e-8?1.e-8:d.z);float3 invD=rcp(sd);
  uint stack[64];uint top=1;stack[0]=0;
- [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,maxT,nt))continue;
-  if(n.count){[loop]for(uint j=0;j<n.count;++j){uint id=Order[n.first+j];float t,u,v;
-   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,n.first+j,o,d,maxT,t,u,v))return true;}}
-  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
+ [loop]while(top){uint ni=stack[--top];if(ni>=Counts.z)continue;Node n=Bvh[ni];float nt;if(!bounds(n,o,invD,maxT,nt))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){if(n.first>=Counts.y||j>=Counts.y-n.first)break;uint oi=n.first+j;uint id=Order[oi];float t,u,v;
+   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,oi,o,d,maxT,t,u,v))return true;}}
+  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<min(n.children,4u)&&top<60;++k)if(kids[k]<Counts.z)stack[top++]=kids[k];}}
  return false;}
 float beamFactor(float4 cone,float3 fromLight){return cone.w<0.0?1.0:saturate((dot(cone.xyz,fromLight)-cone.w)*4.0);}
 float3 light(uint source,float3 p,float3 n,float4 l,float4 c,float4 cone){
