@@ -902,14 +902,20 @@ class VulkanRaster final {
     }
     bool prepareLt2(const Scene& scene,std::wstring& error){
         releaseLt2Buffers();lt2Bvh_={};lt2CpuScene_={};lt2Geometry_={};lt2Plan_={};
+        std::clog<<"[LT2 Vulkan] prepare begin triangles="<<scene.meshes.size()<<std::endl;
         if(!buildLumaTraceBvh4(scene,lt2Bvh_,error))return false;
+        std::clog<<"[LT2 Vulkan] BVH ready nodes="<<lt2Bvh_.nodes.size()<<std::endl;
         if(!prepareLumaTraceCpuScene(scene,lt2Bvh_,lt2CpuScene_,error))return false;
+        std::clog<<"[LT2 Vulkan] CPU scene ready triangles="<<lt2CpuScene_.triangleCount<<std::endl;
         if(!vulkan_lt2::buildGeometry(scene,lt2Bvh_,lt2CpuScene_,lt2Geometry_,error))return false;
+        std::clog<<"[LT2 Vulkan] geometry ready vertices="<<lt2Geometry_.vertices.size()<<std::endl;
         const char* policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
         const bool areaPolicy=!policy||std::strcmp(policy,"0")!=0;
+        std::clog<<"[LT2 Vulkan] planner begin"<<std::endl;
         if(!lt2Plan_.build(scene,lt2CpuScene_,areaPolicy,lt2Bvh_.nodes.size())){
             error=L"LT2 Vulkan: shared planner rejected scene topology or memory budget.";return false;
         }
+        std::clog<<"[LT2 Vulkan] planner ready samples="<<lt2Plan_.valid.size()<<std::endl;
         const uint64_t maxRange=props_.limits.maxStorageBufferRange;
         const uint64_t geometryBytes=uint64_t(lt2Geometry_.vertices.size())*sizeof(vulkan_lt2::HlslVertex);
         const uint64_t orderBytes=uint64_t(lt2CpuScene_.primitiveOrder.size())*sizeof(uint32_t);
@@ -924,6 +930,7 @@ class VulkanRaster final {
            uint64_t(lt2CpuScene_.triangleCount)>uint64_t(props_.limits.maxComputeWorkGroupCount[0])*64u){
             error=L"LT2 Vulkan: geometry or dispatch exceeds device storage-buffer/workgroup limits.";return false;
         }
+        std::clog<<"[LT2 Vulkan] buffers begin geometry_bytes="<<geometryBytes<<" max_range="<<maxRange<<std::endl;
         try{
             lt2ParamsBuffer_=hostStorage(&lt2Geometry_.params,sizeof(lt2Geometry_.params),
                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -941,8 +948,10 @@ class VulkanRaster final {
                 static_cast<const void*>(lt2Plan_.states.data()),size_t(stateBytes));
             lt2SampleStateBuffer_=hostStorage(lt2Plan_.sampleStates.empty()?zeroWords:lt2Plan_.sampleStates.data(),size_t(sampleBytes));
         }catch(const std::exception&){releaseLt2Buffers();error=L"LT2 Vulkan storage buffer allocation failed.";return false;}
+        std::clog<<"[LT2 Vulkan] buffers allocated"<<std::endl;
         lt2BuffersReady_=true;lt2CenterValid_=false;
         lt2LastLightParams_={};updateLt2ComputeDescriptors();
+        std::clog<<"[LT2 Vulkan] descriptors updated"<<std::endl;
         error.clear();return true;
     }
     bool updateLt2ForFrame(const Scene& scene,const Camera& camera,std::wstring& error){
@@ -2392,8 +2401,10 @@ public:
             if(width_!=uint32_t(w)||height_!=uint32_t(h))targets(uint32_t(w),uint32_t(h));
             const auto targetsEnd=Clock::now();
             if(lt2Requested_&&!lt2Prepared_){
+                std::clog<<"[LT2 Vulkan] frame preparation begin"<<std::endl;
                 if(!prepareLt2(scene,error))throw std::runtime_error(std::string("LT2 Vulkan preparation failed: ")+std::string(error.begin(),error.end()));
                 lt2Prepared_=true;
+                std::clog<<"[LT2 Vulkan] frame preparation complete"<<std::endl;
                 // New LT2 buffers are part of both graphics and compute sets.
                 activeDescriptorReady_=false;
                 for(auto& slot:frameSlots_)slot.descriptorReady=false;
@@ -2410,8 +2421,10 @@ public:
                 sceneKey_=nextKey;
             }
             const auto rebuiltEnd=Clock::now();
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] dispatch update begin"<<std::endl;
             if(lt2Requested_&&!updateLt2ForFrame(scene,cam,error))
                 throw std::runtime_error(std::string("LT2 Vulkan dispatch preparation failed: ")+std::string(error.begin(),error.end()));
+            if(lt2Requested_)std::clog<<"[LT2 Vulkan] dispatch update complete"<<std::endl;
             updateShadow(shadows);
             const auto shadowEnd=Clock::now();
             ensureGI(scene);
