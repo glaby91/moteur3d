@@ -1,12 +1,30 @@
 name: CSE WARP Windows modular benchmark
-run-name: V17.037 modular benchmark — Windows ${{ github.run_number }}
+run-name: CSE WARP V17.037 — Beta 56 source + Modular 003 — Windows ${{ github.run_number }}
 on:
   push:
-    branches: ['audit/v17-core-stability-003']
-    paths: ['v17/backends/BUILD_REQUEST_003.txt']
+    branches: [master]
+    paths:
+      - '.github/workflows/benchmark-v17-modular-windows.yml'
+      - 'engine/**'
+      - 'cmake/**'
+      - 'v16/CMakeLists.txt'
+      - 'v17/CMakeLists.txt'
+      - 'v17/version.json'
+      - 'v17/moteur3d_v17_*.cpp'
+      - 'v17/moteur3d_v17_*.h'
+      - 'v17/vulkan/**'
+      - 'v17/backends/*.cpp'
+      - 'v17/backends/*.h'
+      - 'v17/backends/BUILD_REQUEST_003.txt'
+      - 'v17/tests/**'
+      - 'v17/materials/test_zmaterial.py'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/**'
   workflow_dispatch: {}
 permissions:
   contents: read
+concurrency:
+  group: v17-modular-windows-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   benchmark:
     runs-on: windows-2022
@@ -46,14 +64,35 @@ jobs:
           "VK_DRIVER_FILES=$icd" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Vulkan loader: $loader; ICD: $icd"
           Split-Path $loader | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Fetch and verify V17.639 pool scene
+      - name: Fetch and verify the exact V17.644 scene
         run: |
-          python v17/backends/fetch_reference_scene.py "$env:RUNNER_TEMP/native-reference"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'native-reference'
+          $sceneRoot = Join-Path $root 'scene'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          $base = 'https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.644'
+          $zip = Join-Path $root 'V17-scene.zip'
+          $manifestPath = Join-Path $root 'SCENE_VERSION.json'
+          Invoke-WebRequest -Uri "$base/V17-scene.zip" -OutFile $zip
+          Invoke-WebRequest -Uri "$base/SCENE_VERSION.json" -OutFile $manifestPath
+          $zipSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifestSha = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($zipSha -ne 'ad40afb8da3ecda813c3523607b0e279a096f35e97ca2e8a2c039682499df154') { throw "V17.644 scene ZIP digest mismatch: $zipSha" }
+          if ($manifestSha -ne '0ef3a8a0fa12368149ef571d2010d09269c053cde3edd09f322e79b2019be0ae') { throw "V17.644 manifest digest mismatch: $manifestSha" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $sceneRoot -Force
+          $embeddedManifest = Join-Path $sceneRoot 'SCENE_VERSION.json'
+          if (!(Test-Path -LiteralPath $embeddedManifest -PathType Leaf)) { throw 'Scene archive manifest missing' }
+          if ((Get-FileHash -LiteralPath $embeddedManifest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifestSha) { throw 'Scene archive manifest differs from the pinned release manifest' }
+          $meta = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $sceneJson = Get-Content -LiteralPath (Join-Path $sceneRoot 'benchmark-civic/scene.json') -Raw | ConvertFrom-Json
+          if ($meta.tag -ne 'scene-reflect-V17.644' -or $meta.revision -ne 'V17.644' -or $sceneJson.revision -ne 'V17.644') { throw 'Wrong scene revision' }
+          if ($meta.sourceCommit -ne 'ee54f7b481ab05bcaa83cfdd3ecc0ab5dad0f1a8') { throw 'Wrong V17.644 scene source commit' }
+          if ($meta.engineCommit -ne '0582b22e3749b531a91cea543dd25a3e9e775e49') { throw 'Wrong V17.037 compiler commit for V17.644' }
+          Write-Host "Verified V17.644; engine baseline V17.037 / Modular 003."
       - name: Configure and compile only application and benchmark
         run: |
           $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic").Path
-          cmake -S v17 -B build-bench -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          cmake -S v17 -B build-bench -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -86,10 +125,24 @@ jobs:
           $profiles = @($frames | ForEach-Object { $_.profile } | Sort-Object -Unique)
           $expected = @('DX11', 'LT2', 'Vulkan')
           if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $profiles).Count -ne 0) { throw "Unexpected benchmark profiles: $($profiles -join ', ')" }
+          foreach ($profile in $expected) {
+            $count = @($frames | Where-Object profile -eq $profile).Count
+            if ($count -ne 6) { throw "Expected six frames for $profile, got $count" }
+          }
       - name: Summarize and preserve telemetry
         if: always()
         run: |
           New-Item -ItemType Directory -Force benchmark-results | Out-Null
+          [pscustomobject]@{
+            product='CSE WARP V17.037'
+            baseline='Beta 56'
+            baseline_commit='c565b4a6d0b4eecac37d501fd8d80534596d7ab7'
+            integrated_modular_commit='0582b22e3749b531a91cea543dd25a3e9e775e49'
+            source_commit=$env:GITHUB_SHA
+            scene='V17.644'
+            expected_frames=18
+            profiles=@('DX11','Vulkan','LT2')
+          } | ConvertTo-Json -Depth 4 | Set-Content benchmark-results/build-source.json
           if (Test-Path benchmark-results/frames.jsonl) {
             $rows = @(Get-Content benchmark-results/frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json })
             $start = $rows | Where-Object type -eq start | Select-Object -First 1
@@ -108,7 +161,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: CSE-WARP-Windows-modular-benchmark-${{ github.run_number }}
+          name: CSE-WARP-V17.037-Beta56-Modular003-Windows-${{ github.run_number }}
           path: benchmark-results/
           if-no-files-found: warn
           compression-level: 1
