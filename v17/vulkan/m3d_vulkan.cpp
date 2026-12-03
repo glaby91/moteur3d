@@ -765,7 +765,11 @@ class VulkanRaster final {
         vkcheck(vkBeginCommandBuffer(cmd_,&bi),"begin commands");
     }
     void submit(double* submissionMs=nullptr,double* waitMs=nullptr,int presentIndex=-1){
-        vkcheck(vkEndCommandBuffer(cmd_),"end commands");
+        const bool traceLt2=lt2Requested_;
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit end-command-buffer begin"<<std::endl;
+        const VkResult endResult=vkEndCommandBuffer(cmd_);
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit end-command-buffer result="<<int(endResult)<<std::endl;
+        vkcheck(endResult,"end commands");
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount=1;si.pCommandBuffers=&cmd_;
         // The acquired image is first touched by a TOP_OF_PIPE -> TRANSFER
@@ -782,18 +786,31 @@ class VulkanRaster final {
         const bool asyncSubmit=asyncFrames_ && frameSlotsReady_ && presentIndex>=0;
         // After draining an asynchronous frame, a fence may remain signaled.
         // Reset before *any* new submission, including synchronous uploads.
-        if(asyncFrames_ && frameSlotsReady_)
-            vkcheck(vkResetFences(device_,1,&fence_),"reset reusable frame fence");
-        vkcheck(vkQueueSubmit(queue_,1,&si,fence_),"submit commands");
+        if(asyncFrames_ && frameSlotsReady_){
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-before begin"<<std::endl;
+            const VkResult resetBeforeResult=vkResetFences(device_,1,&fence_);
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-before result="<<int(resetBeforeResult)<<std::endl;
+            vkcheck(resetBeforeResult,"reset reusable frame fence");
+        }
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit queue-submit begin"<<std::endl;
+        const VkResult queueSubmitResult=vkQueueSubmit(queue_,1,&si,fence_);
+        if(traceLt2)std::clog<<"[LT2 Vulkan] submit queue-submit result="<<int(queueSubmitResult)<<std::endl;
+        vkcheck(queueSubmitResult,"submit commands");
         const auto issued=Clock::now();
         if(asyncSubmit){
             activePending_=true;
             if(submissionMs)*submissionMs=ms(start,issued);
             if(waitMs)*waitMs=0.0; // GPU wait measured on slot retirement
         }else{
-            vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),"wait GPU");
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit fence-wait begin"<<std::endl;
+            const VkResult waitResult=vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX);
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit fence-wait result="<<int(waitResult)<<std::endl;
+            vkcheck(waitResult,"wait GPU");
             const auto completed=Clock::now();
-            vkcheck(vkResetFences(device_,1,&fence_),"reset fence");
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-after begin"<<std::endl;
+            const VkResult resetAfterResult=vkResetFences(device_,1,&fence_);
+            if(traceLt2)std::clog<<"[LT2 Vulkan] submit reset-fence-after result="<<int(resetAfterResult)<<std::endl;
+            vkcheck(resetAfterResult,"reset fence");
             if(submissionMs)*submissionMs=ms(start,issued);
             if(waitMs)*waitMs=ms(issued,completed);
         }
