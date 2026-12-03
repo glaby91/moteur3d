@@ -3,6 +3,7 @@ layout(location=0) in vec2 uv;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 world;
 layout(location=3) flat in uint material;
+layout(location=4) flat in uint receiverId;
 layout(location=0) out vec4 result;
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
