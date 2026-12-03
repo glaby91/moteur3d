@@ -2491,7 +2491,7 @@ public:
                 std::clog<<"[LT2 Vulkan] compute command recording begin"<<std::endl;
                 VkMemoryBarrier hostWrites{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
                 hostWrites.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
-                hostWrites.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+                hostWrites.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
                 vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                      0,1,&hostWrites,0,nullptr,0,nullptr);
                 const char* skipCenter=std::getenv("M3D_V17_LUMATRACE2_VULKAN_SKIP_CENTER");
