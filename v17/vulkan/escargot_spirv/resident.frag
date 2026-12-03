@@ -8,6 +8,7 @@ layout(location=2) in vec3 sourceWorld;
 layout(location=3) flat in uint sourceMaterial;
 layout(location=4) in float sourceAlpha;
 layout(location=5) in float receiverPlaneDistance;
+layout(location=6) in float sourceIllumination;
 layout(location=0) out vec4 opticalColor;
 
 layout(set=0,binding=0,std140) uniform Frame {
@@ -24,34 +25,7 @@ layout(set=0,binding=0,std140) uniform Frame {
 } f;
 
 layout(set=0,binding=1) uniform sampler2DArray albedo;
-layout(set=0,binding=3) uniform sampler2D shadowMap;
 layout(set=0,binding=4) uniform sampler2DArray preservedAlbedo;
-
-float opticalShadow(vec3 worldPosition) {
-    float shadowSize = f.shadowUp.w;
-    float shadowWidth = f.shadowDirection.w;
-    float shadowSpan = f.shadowBase.w;
-    if (shadowSize <= 0.0 || shadowWidth <= 0.0 || shadowSpan <= 0.0)
-        return 1.0;
-
-    vec3 delta = worldPosition - f.shadowBase.xyz;
-    float scale = shadowSize / (2.0 * shadowSpan);
-    vec2 projected = vec2(
-        dot(delta, f.shadowRight.xyz),
-        dot(delta, f.shadowUp.xyz)) * scale +
-        vec2(shadowWidth, shadowSize) * 0.5;
-    ivec2 coord = ivec2(floor(projected));
-    ivec2 dimensions = textureSize(shadowMap, 0);
-    if (any(lessThan(coord, ivec2(0))) ||
-        any(greaterThanEqual(coord, dimensions)))
-        return 1.0;
-
-    float receiverDepth = f.shadowRight.w -
-                         dot(delta, f.shadowDirection.xyz);
-    float storedDepth = texelFetch(shadowMap, coord, 0).r *
-                        f.shadowDualUp.w;
-    return receiverDepth <= storedDepth + 0.045 ? 1.0 : 0.22;
-}
 
 void main() {
     if (receiverPlaneDistance < 0.0)
@@ -67,13 +41,8 @@ void main() {
         baseColor = texture(albedo, vec3(sourceUv, float(material))).rgb;
     }
 
-    float daylight = clamp(f.sun.w, 0.0, 1.0);
-    float shadow = opticalShadow(sourceWorld);
-    float direct = max(dot(normalize(sourceNormal), normalize(f.sun.xyz)), 0.0);
-    float illumination = 0.16 + 0.34 * daylight +
-                         0.50 * daylight * direct * shadow;
     vec4 materialEmission = f.emission[material];
-    vec3 color = baseColor * max(illumination, 0.0) +
+    vec3 color = baseColor * max(sourceIllumination, 0.0) +
                  materialEmission.rgb * max(materialEmission.a, 0.0);
     opticalColor = vec4(color, clamp(sourceAlpha, 0.0, 1.0));
 }
