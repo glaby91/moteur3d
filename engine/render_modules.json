@@ -408,6 +408,22 @@
       ]
     },
     {
+      "id": "z_escargot_spirv",
+      "revision": "001",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Separate Vulkan/SPIR-V implementation of projected Z Escargot 008B; independent from LT2 and DX11 selection",
+      "dependencies": [
+        "vulkan_raster",
+        "z_escargot"
+      ],
+      "sources": [
+        "v17/vulkan/escargot_spirv/plan_session.h"
+      ]
+    },
+    {
       "id": "z_escargot",
       "revision": "009",
       "engines": [
