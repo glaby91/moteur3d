@@ -2468,7 +2468,9 @@ public:
                     std::clog<<"[LT2 Vulkan] center dispatch recorded groups="<<((lt2CpuScene_.triangleCount+63u)/64u)<<std::endl;
                     lt2CenterRecordedThisFrame_=true;
                 }
-                if(lt2Dispatch_.groupCountX){
+                const char* skipSelected=std::getenv("M3D_V17_LUMATRACE2_VULKAN_SKIP_SELECTED");
+                const bool runSelected=!skipSelected||std::strcmp(skipSelected,"1")!=0;
+                if(lt2Dispatch_.groupCountX&&runSelected){
                     vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2SelectedPipeline_);
                     vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2ComputeLayout_,0,1,&lt2Descriptor_,0,nullptr);
                     vkCmdDispatch(cmd_,lt2Dispatch_.groupCountX,1,1);

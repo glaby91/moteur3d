@@ -105,6 +105,7 @@ jobs:
           M3D_V16_FORCE_WARP: '1'
           CSE_WARP_VK_ALLOW_SOFTWARE_TEST: '1'
           CSE_WARP_BENCH_QUICK: '1'
+          M3D_V17_LUMATRACE2_VULKAN_SKIP_SELECTED: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $PWD 'benchmark-results'
