@@ -70,7 +70,7 @@ check(d3dInl.includes('validLocalLights(extendedParams_)'),
   'DX11 light validation must use the neutral contract');
 check(vkLt2Data.includes('struct HlslVertex') && vkLt2Data.includes('sizeof(HlslVertex)==16'),
   'Vulkan LT2 must use a compact 16-byte vertex stream');
-check(vkLt2Data.includes('geometryLayout[0]=2u'),
+check(vkLt2Data.includes('geometryLayout[0]=4u'),
   'Vulkan LT2 compact position/normal layout flag changed');
 check(vkLt2Data.includes('normalPacked)==12') && hlsl.includes('loadVulkanLt2Vertex'),
   'Vulkan LT2 compact vertex offsets and shader loader must agree');
@@ -95,9 +95,10 @@ check(canonicalHlsl.includes('[numthreads(64,1,1)] void CSShadeTrianglesVulkan')
       canonicalHlsl.includes('Vertex a=loadVulkanLt2Vertex(id*3u)'),
   'Vulkan LT2 center radiance is computed from its shared light/BVH kernel');
 check(canonicalHlsl.includes('Vertex loadVulkanLt2Vertex') &&
+      canonicalHlsl.includes('(GeometryLayout.x&4u)!=0u?16u:') &&
       canonicalHlsl.includes('loadVulkanLt2Vertex(id*3u)') &&
       canonicalHlsl.includes('loadVulkanLt2Vertex(id*3u+corner)') &&
-      vkRaster.includes('flags&2u)!=0u?4u:9u') &&
+      vkRaster.includes('flags&4u)!=0u?4u:9u') &&
       vkRaster.includes('uintBitsToFloat(uvec3(lt2GeometryWords[address]'),
   'Vulkan LT2 kernels and raster must agree on the compact position/normal stride');
 check(hlslExtractor.includes('R\\"HLSL(') && hlslExtractor.includes(')HLSL\\"'),

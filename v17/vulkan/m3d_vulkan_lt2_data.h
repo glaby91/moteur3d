@@ -106,7 +106,7 @@ inline bool buildGeometry(const Scene& scene,const LumaTraceBvh4& bvh,const Luma
     p.counts[0]=cpu.triangleCount;
     p.counts[1]=uint32_t(cpu.primitiveOrder.size());
     p.counts[2]=uint32_t(bvh.nodes.size());
-    p.geometryLayout[0]=2u; // Vulkan LT2 compact position/normal stream, 16 bytes per vertex.
+    p.geometryLayout[0]=4u; // bit 2 remains shared ray geometry; bit 4 selects compact LT2 vertices.
     if(!updateLightingParams(scene,p)) {
         out={};error=L"LT2 Vulkan: non-finite local-light ABI data.";return false;
     }

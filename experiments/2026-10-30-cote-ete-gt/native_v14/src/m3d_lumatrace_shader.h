@@ -29,7 +29,7 @@ Buffer<uint> VertexIndices : register(t7);
 struct SharedRayTriangle {float3 a,b,c;};
 StructuredBuffer<SharedRayTriangle> SharedRayGeometry : register(t15);
 // Flags are low bits; split vertex count is in upper bits.
-uint positionAddress(uint id){return id*((GeometryLayout.x>>3u)!=0u?12u:36u);}
+uint positionAddress(uint id){return id*((GeometryLayout.x&4u)!=0u?16u:(GeometryLayout.x>>3u)!=0u?12u:36u);}
 float3 loadPosition(uint sourceIndex){uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;return asfloat(V.Load3(positionAddress(id)));}
 Vertex loadVertex(uint sourceIndex){
  uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;
@@ -40,7 +40,7 @@ Vertex loadVertex(uint sourceIndex){
 }
 // Compact Vulkan LT2 position/normal stream.
 Vertex loadVulkanLt2Vertex(uint sourceIndex){
- if((GeometryLayout.x&2u)==0u)return loadVertex(sourceIndex);
+ if((GeometryLayout.x&4u)==0u)return loadVertex(sourceIndex);
  uint id=(GeometryLayout.x&1u)!=0u?VertexIndices[sourceIndex]:sourceIndex;
  uint pa=id*16u;Vertex v;v.p=asfloat(V.Load3(pa));v.normalPacked=V.Load(pa+12u);
  v.uv=0;v.material=0;v.primitiveId=id;return v;
