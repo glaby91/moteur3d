@@ -29,7 +29,7 @@ Port the already validated Z Escargot path from the dedicated DX11 branch to the
 
 ## Pass 2 checkpoint — Vulkan receiver IDs
 
-The Vulkan mesh builder now copies each triangle's authored Escargot receiver ID into its GPU vertex. Candidate receiver geometry is kept out of the box and foliage instancing shortcuts so its identity survives mesh conversion. Ordinary vertices carry ID zero, and the existing shaders still ignore the added field. This is preparatory plumbing only: no Vulkan Escargot output path or UI option is enabled yet.
+The Vulkan mesh builder now copies each triangle's authored Escargot receiver ID into its GPU vertex. Candidate receiver geometry is kept out of the box and foliage instancing shortcuts so its identity survives mesh conversion. The Vulkan raster, box, and foliage vertex layouts now pass a receiver ID to a matching fragment input; ordinary/instanced geometry carries ID zero. The fragment does not consume the ID yet. This is preparatory plumbing only: no Vulkan Escargot output path or UI option is enabled yet.
 
 ## Work sequence
 
