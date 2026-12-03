@@ -10,12 +10,12 @@
 
 namespace m3d { namespace vkmesh {
 
-struct GpuVertex { float p[3], n[3], uv[2]; uint32_t material; };
+struct GpuVertex { float p[3], n[3], uv[2]; uint32_t material,receiverId; };
 
 struct TransparentTriangle { GpuVertex v[3]; V center; };
 
 void put(GpuVertex& v,V p,V n,float u,float vv,uint32_t mat) {
-    v={{p.x,p.y,p.z},{n.x,n.y,n.z},{u,vv},mat};
+    v={{p.x,p.y,p.z},{n.x,n.y,n.z},{u,vv},mat,0u};
 }
 using surface_cpu::uvScaleForMaterial;
 
@@ -24,9 +24,12 @@ public:
     std::vector<GpuVertex> vertices;
     std::vector<TransparentTriangle> transparent;
     bool transparentMaterial=false;
+    // Per-triangle authored receiver ID for Escargot; zero means ordinary surface.
+    uint32_t receiverId=0;
     void tri(V a,V b,V c,V na,V nb,V nc,float ua,float va,float ub,float vb,float uc,float vc,uint32_t mat) {
         if(vertices.size()+transparent.size()*3>12000000u)return;
         GpuVertex v[3]{};put(v[0],a,na,ua,va,mat);put(v[1],b,nb,ub,vb,mat);put(v[2],c,nc,uc,vc,mat);
+        for(auto& vertex:v)vertex.receiverId=receiverId;
         if(transparentMaterial){TransparentTriangle t{};std::copy(v,v+3,t.v);t.center=(a+b+c)/3.f;transparent.push_back(t);}
         else vertices.insert(vertices.end(),v,v+3);
     }
@@ -199,7 +202,8 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
             bool valid=true;
             for(size_t k=source.firstTriangle;k<size_t(source.firstTriangle)+12;k++) {
                 if(skip[k] || scene.obj[k].kind!=Kind::Triangle ||
-                   uint32_t(scene.obj[k].mat)!=source.material){valid=false;break;}
+                   uint32_t(scene.obj[k].mat)!=source.material ||
+                   (scene.escargotReceiverIds.size()==scene.obj.size()&&scene.escargotReceiverIds[k])){valid=false;break;}
             }
             if(!valid)continue;
             BoxInstance inst{};
@@ -225,7 +229,8 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
                source.radii.x<=0.f||source.radii.y<=0.f||source.radii.z<=0.f)continue;
             bool valid=true;
             for(size_t k=start;k<end;k++)if(skip[k] || scene.obj[k].kind!=Kind::Triangle ||
-                uint32_t(scene.obj[k].mat)!=source.material){valid=false;break;}
+                uint32_t(scene.obj[k].mat)!=source.material ||
+                (scene.escargotReceiverIds.size()==scene.obj.size()&&scene.escargotReceiverIds[k])){valid=false;break;}
             if(!valid)continue;
             FoliageInstance inst{};
             inst.center[0]=source.center.x;inst.center[1]=source.center.y;inst.center[2]=source.center.z;
@@ -238,6 +243,8 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
     for(size_t objectIndex=0;objectIndex<scene.obj.size();objectIndex++) {
         if(!skip.empty()&&skip[objectIndex])continue;
         const Obj& o=scene.obj[objectIndex];
+        mesh.receiverId=scene.escargotReceiverIds.size()==scene.obj.size()
+            ?scene.escargotReceiverIds[objectIndex]:0u;
         const uint32_t m=o.mat;
         const float scale=(o.kind==Kind::Box||o.kind==Kind::RoundBox)?uvScaleForMaterial(scene,m):0.f;
         mesh.transparentMaterial=m<scene.mat.size() && scene.mat[m].transmissionPercent>0;
@@ -247,7 +254,7 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
                      o.uv0.x,o.uv0.y,o.uv1.x,o.uv1.y,o.uv2.x,o.uv2.y,m);
             break;
           case Kind::Box:
-            if(boxes&&!mesh.transparentMaterial){
+            if(boxes&&!mesh.transparentMaterial&&!mesh.receiverId){
                 BoxInstance inst{};
                 inst.lo[0]=o.mn.x;inst.lo[1]=o.mn.y;inst.lo[2]=o.mn.z;
                 inst.hi[0]=o.mx.x;inst.hi[1]=o.mx.y;inst.hi[2]=o.mx.z;
@@ -266,6 +273,7 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
         mesh.transparentMaterial=false;
         if(mesh.vertices.size()+mesh.transparent.size()*3 > 12000000u)break;
     }
+    mesh.receiverId=0;
     mesh.ground(scene);
     return mesh;
 }
