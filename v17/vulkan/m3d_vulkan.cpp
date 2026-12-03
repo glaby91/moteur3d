@@ -204,9 +204,13 @@ class VulkanRaster final {
     VkDescriptorPool descriptorPool_=VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptorLayout_=VK_NULL_HANDLE;
     VkDescriptorSet descriptor_=VK_NULL_HANDLE;
-    VkSampler albedoSampler_=VK_NULL_HANDLE,protectedSampler_=VK_NULL_HANDLE,shadowSampler_=VK_NULL_HANDLE;
+    VkSampler albedoSampler_=VK_NULL_HANDLE,protectedSampler_=VK_NULL_HANDLE,shadowSampler_=VK_NULL_HANDLE,escargotSampler_=VK_NULL_HANDLE;
     Texture color_,msColor_,depth_,albedo_,surface_,shadow_,shadowEdge_,detailAlbedo_,detailSurface_;
-    Texture gi0_,gi1_;
+    Texture gi0_,gi1_,escargotLayers_,escargotDepth_;
+    Buffer escargotPacket_;
+    std::array<VkImageView,4> escargotLayerViews_{};
+    std::array<VkFramebuffer,4> escargotFramebuffers_{};
+    uint32_t escargotWidth_=0,escargotHeight_=0,escargotLayerCount_=0;
     VkSampler giSampler_=VK_NULL_HANDLE;
     gibake::Table giTable_{};
     std::filesystem::path giPath_{};
@@ -868,7 +872,7 @@ class VulkanRaster final {
         return uploadBuffer(src,bytes,VK_BUFFER_USAGE_INDEX_BUFFER_BIT,VK_ACCESS_INDEX_READ_BIT);
     }
     void updateDescriptors(){
-        if(!uniform_.handle||!parity_.handle||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
+        if(!uniform_.handle||!parity_.handle||!escargotPacket_.handle||!escargotSampler_||!escargotLayers_.view||!albedo_.view||!surface_.view||!shadow_.view||!shadowEdge_.view||!gi0_.view||!gi1_.view||!depth_.view)return;
         VkDescriptorBufferInfo u{uniform_.handle,0,sizeof(Uniforms)};
         VkDescriptorImageInfo a{albedoSampler_,albedo_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo n{albedoSampler_,surface_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -880,8 +884,8 @@ class VulkanRaster final {
         VkDescriptorImageInfo fogDepth{VK_NULL_HANDLE,depth_.view,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo edge{shadowSampler_,shadowEdge_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorBufferInfo parity{parity_.handle,0,sizeof(RasterParityData)};
-        std::array<VkWriteDescriptorSet,11> writes{};
-        for(uint32_t i=0;i<11;i++){
+        std::array<VkWriteDescriptorSet,13> writes{};
+        for(uint32_t i=0;i<13;i++){
             auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet=descriptor_;w.dstBinding=i;w.descriptorCount=1;
             w.descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -891,6 +895,10 @@ class VulkanRaster final {
         writes[6].pImageInfo=&giLow;writes[7].pImageInfo=&giHigh;
         writes[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;writes[8].pImageInfo=&fogDepth;writes[9].pImageInfo=&edge;
         writes[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[10].pBufferInfo=&parity;
+        VkDescriptorBufferInfo escargotPacket{escargotPacket_.handle,0,escargotPacket_.size};
+        VkDescriptorImageInfo escargotLayers{escargotSampler_,escargotLayers_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        writes[11].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[11].pBufferInfo=&escargotPacket;
+        writes[12].pImageInfo=&escargotLayers;
         vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
         activeDescriptorReady_=true;
     }
@@ -1214,8 +1222,8 @@ class VulkanRaster final {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType=VK_QUERY_TYPE_TIMESTAMP;qi.queryCount=3;
         vkcheck(vkCreateQueryPool(device_,&qi,nullptr,&queries_),"GPU timestamps");
-        VkDescriptorSetLayoutBinding bindings[11]{};
-        for(uint32_t j=0;j<11;j++){
+        VkDescriptorSetLayoutBinding bindings[13]{};
+        for(uint32_t j=0;j<13;j++){
             bindings[j].binding=j;bindings[j].descriptorCount=1;
             bindings[j].descriptorType=j?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             bindings[j].stageFlags=j?VK_SHADER_STAGE_FRAGMENT_BIT:(VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -1223,10 +1231,11 @@ class VulkanRaster final {
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         bindings[8].descriptorType=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
         bindings[10].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        li.bindingCount=11;li.pBindings=bindings;
+        bindings[11].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        li.bindingCount=13;li.pBindings=bindings;
         vkcheck(vkCreateDescriptorSetLayout(device_,&li,nullptr,&descriptorLayout_),"descriptor layout");
         VkDescriptorPoolSize pools[4]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2}};
+                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,18},{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4}};
         VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         p.maxSets=2;p.poolSizeCount=4;p.pPoolSizes=pools;
         vkcheck(vkCreateDescriptorPool(device_,&p,nullptr,&descriptorPool_),"descriptor pool");
@@ -1257,6 +1266,8 @@ class VulkanRaster final {
         si.minFilter=VK_FILTER_LINEAR;si.magFilter=VK_FILTER_LINEAR;
         si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;si.maxLod=0.f;
         vkcheck(vkCreateSampler(device_,&si,nullptr,&giSampler_),"GI sampler");
+        escargotPacket_=buffer(sizeof(float)*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        std::memset(escargotPacket_.mapped,0,sizeof(float)*4);flush(escargotPacket_);
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         VkAttachmentDescription attach[3]{};
@@ -1325,6 +1336,10 @@ class VulkanRaster final {
         uploadProbe(gi0_,blackProbe,sizeof(blackProbe),false);
         uploadProbe(gi1_,blackProbe,sizeof(blackProbe),false);
         gi0Uploaded_=gi1Uploaded_=true;
+        escargotLayers_=image(1,1,1,VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_IMAGE_ASPECT_COLOR_BIT,true);
+        const uint32_t emptyOpticalPixel=0u;
+        uploadImage(escargotLayers_,&emptyOpticalPixel,sizeof(emptyOpticalPixel));
         // Pipelines are already created; cache I/O is outside the frame loop.
         writePipelineCache();
         started_=true;
@@ -2089,6 +2104,9 @@ public:
         free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
+        for(auto& fb:escargotFramebuffers_)if(fb)vkDestroyFramebuffer(device_,fb,nullptr);
+        for(auto& view:escargotLayerViews_)if(view)vkDestroyImageView(device_,view,nullptr);
+        free(escargotPacket_);free(escargotLayers_);free(escargotDepth_);
         free(gi0_);free(gi1_);
         checkpoint("BUFFERS_TEXTURES_RELEASED");
         if(atmospherePipeline_)vkDestroyPipeline(device_,atmospherePipeline_,nullptr);
@@ -2107,6 +2125,7 @@ public:
         if(protectedSampler_)vkDestroySampler(device_,protectedSampler_,nullptr);
         if(shadowSampler_)vkDestroySampler(device_,shadowSampler_,nullptr);
         if(giSampler_)vkDestroySampler(device_,giSampler_,nullptr);
+        if(escargotSampler_)vkDestroySampler(device_,escargotSampler_,nullptr);
         if(descriptorPool_)vkDestroyDescriptorPool(device_,descriptorPool_,nullptr);
         if(descriptorLayout_)vkDestroyDescriptorSetLayout(device_,descriptorLayout_,nullptr);
         if(queries_)vkDestroyQueryPool(device_,queries_,nullptr);
