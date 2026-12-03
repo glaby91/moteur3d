@@ -100,3 +100,12 @@ Commit `e01f6d5130407ad37fa9c79ad5aa77e76134a7c8` reduces Vulkan LT2 geometry to
 - GLSL bitcast uses `uvec3`; source preflight now checks these contracts.
 
 Windows workflow run #19 on the first compact layout failed during compilation. Logs identified both an invalid GLSL bitcast in `raster.frag` (`uintBitsToFloat(vec3(...))`) and MSVC `C2026` for the oversized embedded HLSL string. The GLSL input type and compact-kernel routing were corrected. Run #22 then confirmed the remaining compile blocker was only `C2026`. The embedded HLSL literal was shortened to 15,848 characters (from 16,673) without changing shader operations. Run #23 on this corrected revision is pending/in progress; no validation of all 18 benchmark frames has passed yet. All CI Vulkan runs use llvmpipe, not physical GPU hardware.
+
+
+## Static pass — 2026-12-03: center-radiance validity gate
+
+**Finding:** the Vulkan fragment shader suppresses ordinary local diffuse lighting and adds LT2 center/interpolated radiance whenever `f.misc.z` enables LT2 and the primitive is mapped. It does not check `lt2CenterValid_`. The center buffer is zero-initialized, and the workflow explicitly sets `M3D_V17_LUMATRACE2_VULKAN_SKIP_CENTER=1`; therefore mapped geometry can be rendered with zero/stale LT2 radiance while the profile still reports LT2 active. Lighting invalidation also clears `lt2CenterValid_` while the fragment path remains enabled.
+
+**Planned correction:** publish center-radiance validity through the existing `lt2Controls` frame uniform and require it in both fragment-shader LT2 branches. Until center data is valid, retain the established Vulkan raster diffuse-light path. This keeps skip-center runs useful for dispatch testing without misrepresenting an uncomputed buffer as rendered LT2 lighting.
+
+**Verification boundary:** reviewed the PR head source and workflow configuration statically. No compilation or rendering was run; this pass does not validate Vulkan synchronization or image quality.
