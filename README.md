@@ -1,27 +1,28 @@
 # CSE WARP — moteur 3D V17
 
-**Dernier bilan CI : V17.037 · référence historique : V17.031 · scène de démarrage de référence : V17.634 · scène CI Z Reflect : V17.631 (version de scène indépendante)**
+**Intégration master : V17.037 · source Beta 56 + Modular 003 · scène indépendante V17.644.**
 CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu, le noyau moteur partagé avec V16, les outils de benchmark et un mécanisme de mise à jour de scène. La V17 reste une version expérimentale : les performances et la présentation native doivent être mesurées sur le GPU visé.
 
 > La branche principale du moteur est `master`. [État des branches](BRANCH_STATUS.md) · [Validation L01/L02 V17.029](v17/docs/L01_SOLAR_PCF_V17029.md) · [Build V17.031 validée](https://github.com/glaby91/moteur3d/actions/runs/46068889675).
 
 **Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Télécharger les quatre versions](#distributions-v17031--quatre-plateformes) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
 
-## Dernier bilan CI — V17.037 (2 décembre 2026)
+## Dernier bilan CI — intégration Beta 56 + Modular 003 (3 décembre 2026)
 
-Sources testées : [master, commit ceb5ca36](https://github.com/glaby91/moteur3d/commit/ceb5ca36e4798c39127fc59acf5b5bb4328944e6). Les validations V17.031 ci-dessous sont conservées comme historique.
+Le socle d'optimisations Modular 003 et le correctif de test de la Beta 56 sont intégrés dans `master`. La version produit reste V17.037. La scène est versionnée séparément : V17.644.
 
-| Plateforme | Build | Validation CI | Package |
-|---|---:|---|---|
-| Windows x64 | 54 | Réussie | [ZIP](https://github.com/glaby91/moteur3d/actions/runs/46893435172/artifacts/15611970563) |
-| Linux Vulkan x86_64 | 19 | Réussie | [ZIP](https://github.com/glaby91/moteur3d/actions/runs/46893435168/artifacts/15608874961) |
-| macOS ARM64 MoltenVK | 19 | Réussie après relance | [Package](https://github.com/glaby91/moteur3d/actions/runs/46893435324/artifacts/15619740790) |
-| Android ARM64 | 15 | APK compilé, simulation non validée | [APK](https://github.com/glaby91/moteur3d/actions/runs/46893435200/artifacts/15610027076) |
-| Android x86_64 | 15 | APK compilé, simulation non validée | [APK](https://github.com/glaby91/moteur3d/actions/runs/46893435200/artifacts/15614818810) |
+| Cible | Résultat actuel | Exécution |
+|---|---|---|
+| Windows x64, benchmark court | En cours; workflow limité à 18 images (6 DX11, 6 Vulkan, 6 LT2) | [Build 7](https://github.com/glaby91/moteur3d/actions/runs/47062758360) |
+| Linux Vulkan x86_64 | Réussie | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955079) |
+| macOS ARM64 MoltenVK | Réussie | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955092) |
+| Android ARM64 et x86_64 | APK compilés; test émulateur en cours | [Build 22](https://github.com/glaby91/moteur3d/actions/runs/47061955035) |
 
-Android : échec de l'étape Enable KVM, commande `test -r /dev/kvm -a -w /dev/kvm`, code de sortie 1 ; comparaison ignorée. [Journal](https://github.com/glaby91/moteur3d/actions/runs/46893435200/job/143531242535). La cause exacte (absence du périphérique ou permissions) reste à établir. macOS : [diagnostics](https://github.com/glaby91/moteur3d/actions/runs/46893435324/artifacts/15619332741). Les résultats CI ne constituent pas une validation exhaustive sur GPU physique.
+La référence Beta 56 est le [build Windows 56](https://github.com/glaby91/moteur3d/actions/runs/46950916593), commit `c565b4a6`. La comparaison avec Modular 003 a montré un écart de test uniquement; le correctif de test est inclus dans `master`. La compilation en cours est un nouveau build de validation, pas une nouvelle version Beta. Ces validations CI ne remplacent pas une comparaison visuelle sur GPU physique.
 
-### Audit et restructuration — branche expérimentale
+Scène officielle : [V17.644](https://github.com/glaby91/moteur3d-scene/releases/tag/scene-reflect-V17.644) · [téléchargement direct](https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.644/V17-scene.zip).
+
+### Audit et restructuration — Modular 003 intégré
 
 [Branche audit/v17-core-stability-001](https://github.com/glaby91/moteur3d/tree/audit/v17-core-stability-001) · [Contrat Z Render et plan de migration](https://github.com/glaby91/moteur3d/blob/audit/v17-core-stability-001/v17/backends/README.md).
 
@@ -31,12 +32,12 @@ Android : échec de l'étape Enable KVM, commande `test -r /dev/kvm -a -w /dev/k
 - Décomposition : une fonction par responsabilité, noms explicites, sans surcharge, sans copies ou synchronisations supplémentaires ; mutualisation des fonctions communes.
 - Démarrage LumaTrace : mesurer les coûts de préparation et de construction BVH/BVH4 ; privilégier le cache CSP001 associé à la scène. Aucun gain nouveau mesuré.
 - Parité DX11/Vulkan et optimisation HD620 : objectifs maintenus, à mesurer.
-- Validation avant intégration : cinq passes (architecture, consolidation, optimisation, sûreté mémoire/overflow, contre-audit et non-régression). Les nouveaux modules ne sont ni compilés ni validés et ne font pas partie des packages ci-dessus.
+- Validation : cinq passes documentées dans l’audit Modular 003, puis intégration dans `master`. Les builds Linux et macOS ont réussi; le benchmark Windows ciblé et le test émulateur Android sont en cours. Les modules optionnels restent soumis à leurs validations backend spécifiques.
 
 
 ## Chantiers en cours — 29 novembre 2026
 
-La référence stable reste V17.031 ; aucune fusion des codes expérimentaux.
+Les optimisations Modular 003 sont intégrées dans `master`. Les validations et mesures associées sont récapitulées en tête de ce README.
 
 **Philosophie de rendu : DX11 et Vulkan doivent fournir une qualité graphique équivalente à réglages comparables. LumaTrace est le backend le plus poussé, libre de dépasser les deux en qualité et en vitesse.** L'innovation LT doit privilégier les approximations crédibles et économes, sans limitation artificielle au niveau du Raster.
 
