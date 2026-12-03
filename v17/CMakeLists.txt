@@ -17,6 +17,7 @@ m3d_render_module_revision("${V17_MODULE_MANIFEST}" vulkan_raster V17_COMPONENT_
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_cpu V17_COMPONENT_LUMATRACE)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_gpu_compute V17_COMPONENT_LUMATRACE_GPU)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_escargot V17_COMPONENT_ESCARGOT)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_escargot_spirv V17_COMPONENT_ESCARGOT_SPIRV)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_telemetry V17_COMPONENT_TELEMETRY)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace2 V17_COMPONENT_LT2)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_memory V17_COMPONENT_ZMEMORY)
