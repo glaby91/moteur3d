@@ -2461,7 +2461,9 @@ public:
                 hostWrites.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
                 vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                      0,1,&hostWrites,0,nullptr,0,nullptr);
-                if(!lt2CenterValid_){
+                const char* skipCenter=std::getenv("M3D_V17_LUMATRACE2_VULKAN_SKIP_CENTER");
+                const bool runCenter=!skipCenter||std::strcmp(skipCenter,"1")!=0;
+                if(!lt2CenterValid_&&runCenter){
                     vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2TrianglePipeline_);
                     vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,lt2ComputeLayout_,0,1,&lt2Descriptor_,0,nullptr);
                     vkCmdDispatch(cmd_,(lt2CpuScene_.triangleCount+63u)/64u,1,1);
