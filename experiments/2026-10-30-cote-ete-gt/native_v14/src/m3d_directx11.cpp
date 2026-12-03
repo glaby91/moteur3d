@@ -150,7 +150,7 @@ using d3d11::DrawChunk;
 using d3d11::makeFoliageTemplate;
 using d3d11::uvScaleForMaterial;
 using d3d11::visibleChunk;
-struct EscargotInput {const std::vector<float>* color;const std::vector<float>* meta;int w,h;const std::vector<float>* packet=nullptr;bool resident=false;const EscargotPacketBuild* build=nullptr;EscargotBuildTiming* buildTiming=nullptr;};
+struct EscargotInput {const std::vector<float>* color;const std::vector<float>* meta;int w,h;const std::vector<float>* packet=nullptr;bool resident=false;const EscargotPacketBuild* build=nullptr;EscargotBuildTiming* buildTiming=nullptr;bool rasterOnly=false;};
 thread_local const EscargotInput* escargotInput=nullptr;
 struct HourlyIrradiance { V sky,bounce,sun; };
 // Bake 25 half-hour samples once. This is a temporal irradiance LUT, not
@@ -394,6 +394,16 @@ public:
         return enqueue(scene,shadows,cam,w,h,1,error,nullptr,nullptr,&bvh)&&
                receive(pixels,stats,error);
     }
+    bool renderEscargotRaster(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+                std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
+        releasePresenter();
+        return enqueue(scene,shadows,cam,w,h,1,error,nullptr,nullptr,nullptr,&bvh)&&receive(pixels,stats,error);
+    }
+    bool presentEscargotRaster(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+                 HWND hwnd,Stats& stats,std::wstring& error) {
+        if(!hwnd || !IsWindow(hwnd)){error=L"Fenêtre native DirectX 11 indisponible.";return false;}
+        return enqueue(scene,shadows,cam,w,h,1,error,hwnd,&stats,nullptr,&bvh);
+    }
     bool present(const Scene& scene,const ShadowMap& shadows,const Camera& cam,int w,int h,
                  HWND hwnd,Stats& stats,std::wstring& error,
                  const LumaTraceBvh4* lumaBvh=nullptr) {
@@ -410,8 +420,15 @@ public:
     bool enqueue(const Scene& scene,const ShadowMap& shadows,const Camera& cam,int w,int h,
                  unsigned depth,std::wstring& error,
                  HWND nativeHwnd=nullptr,Stats* nativeStats=nullptr,
-                 const LumaTraceBvh4* lumaBvh=nullptr) {
+                 const LumaTraceBvh4* lumaBvh=nullptr,
+                 const LumaTraceBvh4* opticalBvh=nullptr) {
         const auto started=Clock::now();
+        if((opticalBvh&&(!escargotInput||!escargotInput->rasterOnly))||
+           (escargotInput&&escargotInput->rasterOnly&&!opticalBvh)){
+            error=L"Mode Escargot raster DirectX 11 incomplet.";return false;
+        }
+        const bool rasterEscargot=opticalBvh!=nullptr;
+        const LumaTraceBvh4* queryBvh=lumaBvh?lumaBvh:opticalBvh;
         if(w<=0||h<=0){error=L"Résolution GPU invalide.";return false;}
         if(depth<1||depth>3){error=L"Profondeur des tampons GPU attendue : 1 à 3.";return false;}
         if(pending_.size()>=depth || (!pending_.empty()&&depth!=readbackDepth_)){
@@ -433,7 +450,7 @@ public:
         const char* multiresEnv=peripheralSetting<0
             ?std::getenv("M3D_V17_PERIPHERAL_MULTIREZ"):nullptr;
         const float atmosphereDensity=scene.underwaterEnvironment?0.f:atmosphere::density();
-        const bool escEnabled=lumaBvh&&escargotInput!=nullptr;
+        const bool escEnabled=queryBvh&&escargotInput!=nullptr;
         // F16's stencil is defined in full-resolution pixel coordinates.
         const bool multires=!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
@@ -450,14 +467,14 @@ public:
             error=L"Vider les lectures différées avant de changer de scène ou de qualité.";
             return false;
         }
-        if(lumaBvh&&(lumaBvh->nodes.empty()||lumaBvh->primitiveCount==0)){
-            error=L"Le BVH4 LumaTrace n’a pas été préparé pour cette scène.";return false;
+        if(queryBvh&&(queryBvh->nodes.empty()||queryBvh->primitiveCount==0)){
+            error=L"Le BVH4 requis par Escargot n’a pas été préparé pour cette scène.";return false;
         }
         {
             m3d::dx11::StartupTimer timing("device_and_scene",!device_||sceneKey_!=scene.obj.data()||
                 sceneIdentity_!=scene.gpuCacheIdentity||sceneRevision_!=scene.gpuCacheRevision||
                 lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
-            if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh))return false;
+            if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr))return false;
         }
         char zValue[16]{};const DWORD zLength=GetEnvironmentVariableA("M3D_V17_ZREFLECT",zValue,DWORD(sizeof(zValue)));
         const char* zOpt=(zLength>0&&zLength<sizeof(zValue))?zValue:nullptr;
@@ -507,14 +524,14 @@ public:
                         !ensureReadback(depth,w,h,error)))return false;
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
         const bool adaptiveRequested=lumaBvh&&adaptiveEnv&&std::strcmp(adaptiveEnv,"1")==0;
-        if(lumaBvh){
+        if(queryBvh){
             m3d::dx11::StartupTimer timing("lt_prepare_and_bvh_upload",lumaTraceCompute_.triangleCount()==0);
-            if(!lumaTraceCompute_.prepare(device_.Get(),*lumaBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
+            if(!lumaTraceCompute_.prepare(device_.Get(),*queryBvh,lumaCpuScene_,scene,adaptiveRequested,error))return false;
         }
-        if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*lumaBvh,escargotInput->build->rasterReceivers,error,&rayGeometry_))return false;
+        if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*queryBvh,escargotInput->build->rasterReceivers,error,&rayGeometry_))return false;
         const char* sharedOpt=std::getenv("M3D_V17_ZMEMORY_SHARED_RAYS");
-        const bool sharedRayUsed=lumaBvh&&escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene);
-        if(lumaBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
+        const bool sharedRayUsed=queryBvh&&escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene);
+        if(queryBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
         slot.cpuStarted=started;
@@ -1834,13 +1851,15 @@ private:
         context_->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
     }
 
-    bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh) {
+    bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr) {
         const bool lumaTrace=lumaBvh!=nullptr;
+        const bool rasterOptics=opticalBvh!=nullptr;
+        const LumaTraceBvh4* queryBvh=lumaBvh?lumaBvh:opticalBvh;
         if(scene.mat.empty()||scene.mat.size()>256u){
             error=L"DirectX 11 : nombre de matériaux hors limite (1 à 256).";return false;
         }
         const char* disableInstancing=std::getenv("M3D_V17_DISABLE_GPU_INSTANCING");
-        const bool useInstancing=!lumaTrace &&
+        const bool useInstancing=!lumaTrace && !rasterOptics &&
             !(disableInstancing && std::strcmp(disableInstancing,"1")==0);
         const char* disableBoxes=std::getenv("M3D_V17_DISABLE_BOX_INSTANCING");
         const char* disableEllipses=std::getenv("M3D_V17_DISABLE_ELLIPSE_INSTANCING");
@@ -1866,6 +1885,7 @@ private:
            splitRequested_==wantSplit &&
            zMemoryTexturesCompact_==compactTextures &&
            lumaTraceGeometryEnabled_==lumaTrace &&
+           escargotReceiverGeometryEnabled_==rasterOptics &&
            sceneIdentity_==scene.gpuCacheIdentity &&
            sceneRevision_==scene.gpuCacheRevision)return true;
         if(!pending_.empty()){
@@ -1912,9 +1932,9 @@ private:
         foliageVertexCounts_.fill(0);foliage_.clear();foliageInstanceCount_=0;
         zMemoryTiming_.invalidate();lumaTraceCompute_.reset();ID3D11ShaderResourceView* noGrid=nullptr;context_->PSSetShaderResources(39,1,&noGrid);zMemoryGrid_=zmemory::LightGridGpu{};rayGeometry_=escargot_gpu::SharedRayGeometry{};escResidentPacket_.clear();escTrace_=escargot_gpu::TraceBatch{};escBuild_=escargot_gpu::PacketBuilder{};objectOptics_=escargot_gpu::RasterOptics{};projectedOptics_.invalidate(); // shaders belong to the device, not the scene
         lumaCpuScene_={};
-        if(lumaTrace){
+        if(queryBvh){
             m3d::dx11::StartupTimer timing("lt_cpu_primitive_tables");
-            if(!prepareLumaTraceCpuScene(scene,*lumaBvh,lumaCpuScene_,error))return false;
+            if(!prepareLumaTraceCpuScene(scene,*queryBvh,lumaCpuScene_,error))return false;
         }
         const uint32_t lumaTriangleCount=lumaTrace?lumaCpuScene_.triangleCount:0;
         zRuntime_.build(scene);
@@ -1993,7 +2013,7 @@ private:
         for(size_t objectIndex=0;objectIndex<scene.obj.size();++objectIndex){
             if(!skipSource.empty() && skipSource[objectIndex])continue;
             const Obj& o=scene.obj[objectIndex];
-            mesh.currentReceiverId=lumaTrace&&scene.escargotReceiverIds.size()==scene.obj.size()?scene.escargotReceiverIds[objectIndex]:0u;
+            mesh.currentReceiverId=(lumaTrace||rasterOptics)&&scene.escargotReceiverIds.size()==scene.obj.size()?scene.escargotReceiverIds[objectIndex]:0u;
             const uint32_t m=o.mat;
             if(m>=scene.mat.size()){error=L"DirectX 11 : indice de matériau invalide.";return false;}
             const float uvScale=(o.kind==Kind::Box||o.kind==Kind::RoundBox)?uvScaleForMaterial(scene,m):0.f;
@@ -2479,6 +2499,7 @@ private:
         ellipseInstancingEnabled_=useEllipseInstancing;
         foliageInstancingEnabled_=useFoliageInstancing;
         lumaTraceGeometryEnabled_=lumaTrace;
+        escargotReceiverGeometryEnabled_=rasterOptics;
         return true;
     }
     bool ensureTargets(int w,int h,unsigned msaa,std::wstring& error) {
@@ -2780,7 +2801,7 @@ private:
     size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     uint64_t geometryVertexBytes_=0,geometryIndexBytes_=0;
     unsigned msaaPreference_=0,samplerAnisotropy_=16;
-    bool boxInstancingEnabled_=false,ellipseInstancingEnabled_=false,foliageInstancingEnabled_=false,lumaTraceGeometryEnabled_=false;
+    bool boxInstancingEnabled_=false,ellipseInstancingEnabled_=false,foliageInstancingEnabled_=false,lumaTraceGeometryEnabled_=false,escargotReceiverGeometryEnabled_=false;
     LumaTraceCpuScene lumaCpuScene_;
     lumatrace_gpu::Compute lumaTraceCompute_;
     const Obj* sceneKey_=nullptr;size_t objectCount_=0;uint64_t sceneIdentity_=0,sceneRevision_=0;UINT vertexCount_=0;UINT sampleCount_=1,sampleQuality_=0;int width_=0,height_=0;
@@ -2838,6 +2859,20 @@ bool renderLumaTraceEscargotGpuBuiltNative(const Scene& scene,const LumaTraceBvh
     struct Reset {~Reset(){escargotInput=nullptr;}} reset;escargotInput=&input;
     return rasterThreadContext().present(scene,shadows,cam,w,h,reinterpret_cast<HWND>(hwnd),stats,error,&bvh);
 }
+bool renderD3D11EscargotGpuBuiltPreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
+    const EscargotPacketBuild& plan,std::vector<uint32_t>& pixels,Stats& stats,EscargotBuildTiming& timing,std::wstring& error){
+    if(w<=0||h<=0||w>4096||h>4096||escargotInput||plan.capturePacket){error=L"Invalid DirectX 11 Escargot build request";return false;}
+    const EscargotInput input{nullptr,nullptr,w,h,nullptr,false,&plan,&timing,true};
+    struct Reset {~Reset(){escargotInput=nullptr;}} reset;escargotInput=&input;
+    return rasterThreadContext().renderEscargotRaster(scene,bvh,shadows,cam,w,h,pixels,stats,error);
+}
+bool renderD3D11EscargotGpuBuiltNative(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,void* hwnd,
+    const EscargotPacketBuild& plan,Stats& stats,EscargotBuildTiming& timing,std::wstring& error){
+    if(w<=0||h<=0||w>4096||h>4096||!hwnd||escargotInput||plan.capturePacket){error=L"Invalid native DirectX 11 Escargot build request";return false;}
+    const EscargotInput input{nullptr,nullptr,w,h,nullptr,false,&plan,&timing,true};
+    struct Reset {~Reset(){escargotInput=nullptr;}} reset;escargotInput=&input;
+    return rasterThreadContext().presentEscargotRaster(scene,bvh,shadows,cam,w,h,reinterpret_cast<HWND>(hwnd),stats,error);
+}
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene& scene,const LumaTraceBvh4& bvh,const ShadowMap& shadows,const Camera& cam,int w,int h,
     const std::vector<float>& packet,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
     if(w<=0||h<=0||w>4096||h>4096||packet.size()<8||packet.size()%4||escargotInput){error=L"Invalid resident Escargot packet";return false;}
@@ -2884,6 +2919,8 @@ bool traceEscargotGpuPaths(const Scene&,const LumaTraceBvh4&,const std::vector<E
 bool traceEscargotGpuBatch(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotRayQuery>&,std::vector<EscargotRayHit>&,double&,double&,std::wstring& error){error=L"Escargot GPU trace Windows only";return false;}
 bool renderLumaTraceEscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const EscargotPacketBuild&,std::vector<uint32_t>&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"Escargot GPU packet build Windows only";return false;}
 bool renderLumaTraceEscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"Escargot native GPU build Windows only";return false;}
+bool renderD3D11EscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const EscargotPacketBuild&,std::vector<uint32_t>&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"DirectX 11 Escargot is available only on Windows";return false;}
+bool renderD3D11EscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring& error){error=L"DirectX 11 Escargot is available only on Windows";return false;}
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Escargot GPU resident Windows only";return false;}
 void releaseDirectX11NativeForCurrentThread(){}
 void releaseDirectX11ResourcesForCurrentThread(){}
