@@ -109,3 +109,12 @@ Windows workflow run #19 on the first compact layout failed during compilation. 
 **Planned correction:** publish center-radiance validity through the existing `lt2Controls` frame uniform and require it in both fragment-shader LT2 branches. Until center data is valid, retain the established Vulkan raster diffuse-light path. This keeps skip-center runs useful for dispatch testing without misrepresenting an uncomputed buffer as rendered LT2 lighting.
 
 **Verification boundary:** reviewed the PR head source and workflow configuration statically. No compilation or rendering was run; this pass does not validate Vulkan synchronization or image quality.
+
+
+## Static pass — 2026-12-03: scene replacement invalidation
+
+**Finding:** `sceneKey()` classifies scene identity/content and geometry changes as `Full` or `Geometry`, and the raster mesh is rebuilt when either occurs. LT2 preparation (`prepareLt2`) currently runs only when LT2 is first enabled. On later scene changes, the raster can therefore use a new mesh with the previous LT2 BVH, CPU object-to-triangle map, compact geometry and sampling plan.
+
+**Planned correction:** rebuild LT2 resources for `Geometry` and `Full` invalidations before rebuilding/drawing the raster mesh. Avoid a duplicate build on first enable, since that frame already prepared LT2 from the current scene. Parameter-only changes remain handled by the existing per-frame lighting-generation invalidation.
+
+**Verification boundary:** confirmed by static control-flow review of `render()`, `sceneKey()` and `vkdirty::classify()`. No compilation or rendering was run.
