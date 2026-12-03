@@ -17,7 +17,7 @@ Add a separately selectable `Z-Escargot-SPIR-V` Vulkan feature for Windows, Linu
 - Vulkan GLSL is compiled to SPIR-V by the V17 CMake rules. The current native swapchain path contains Win32-specific presentation code; the preview/off-screen route is the cross-platform starting point.
 - The optional backend loader externalizes whole render wrappers and is experimental. Its Vulkan module is still a wrapper around the full renderer, not a GPU-pass extension interface. Escargot preparation is currently LumaTrace-specific.
 - The prior `feature/z-escargot-vulkan` prototype changes the shared Vulkan raster target, mesh inputs and existing raster shaders. It is not the implementation base for an independently selectable module and remains untouched.
-- The branch has a portable CPU planner adapter, strict packet bounds/accounting validation and a 40-byte source-geometry packer; module revision `002`. These pieces do not provide a Vulkan shader pass or make the feature active.
+- The branch has a portable CPU planner adapter, strict packet bounds/accounting validation, and a 40-byte source-geometry packer with finite-value and 32-bit address guards; module revision `003`. These pieces do not provide a Vulkan shader pass or make the feature active.
 
 ## Proposed separation
 
