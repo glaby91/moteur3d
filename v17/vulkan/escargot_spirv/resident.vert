@@ -23,6 +23,7 @@ layout(set=1,binding=0,std430) readonly buffer ResidentSource {
 layout(set=1,binding=1,std430) readonly buffer ResidentBlockBuffer {
     uvec2 blocks[];
 } residentBlocks;
+layout(set=1,binding=2) uniform sampler2D shadowMap;
 
 layout(push_constant) uniform OpticalPass {
     vec4 plane;
@@ -36,6 +37,7 @@ layout(location=2) out vec3 sourceWorld;
 layout(location=3) flat out uint sourceMaterial;
 layout(location=4) out float sourceAlpha;
 layout(location=5) out float receiverPlaneDistance;
+layout(location=6) out float sourceIllumination;
 
 void main() {
     uint vertex = uint(gl_VertexIndex);
@@ -51,6 +53,7 @@ void main() {
         sourceMaterial = 0u;
         sourceAlpha = 0.0;
         receiverPlaneDistance = -1.0;
+        sourceIllumination = 0.0;
         return;
     }
 
@@ -79,6 +82,33 @@ void main() {
     float depth = (farPlane / (farPlane - nearPlane)) * z -
                   (farPlane * nearPlane) / (farPlane - nearPlane);
 
+    // Match the validated DX11 008B vertex-light and single-tap shadow policy.
+    float shadow = 1.0;
+    float shadowSize = f.shadowUp.w;
+    float shadowWidth = f.shadowDirection.w;
+    float shadowSpan = f.shadowBase.w;
+    if (shadowSize > 0.0 && shadowWidth > 0.0 && shadowSpan > 0.0) {
+        vec3 delta = position - f.shadowBase.xyz;
+        float shadowScale = shadowSize / (2.0 * shadowSpan);
+        ivec2 coord = ivec2(floor(vec2(
+            dot(delta, f.shadowRight.xyz),
+            dot(delta, f.shadowUp.xyz)) * shadowScale +
+            vec2(shadowWidth, shadowSize) * 0.5));
+        ivec2 dimensions = textureSize(shadowMap, 0);
+        if (all(greaterThanEqual(coord, ivec2(0))) &&
+            all(lessThan(coord, dimensions))) {
+            float receiverDepth = f.shadowRight.w -
+                                  dot(delta, f.shadowDirection.xyz);
+            float storedDepth = texelFetch(shadowMap, coord, 0).r *
+                                f.shadowDualUp.w;
+            shadow = receiverDepth <= storedDepth + 0.045 ? 1.0 : 0.22;
+        }
+    }
+    float daylight = clamp(f.sun.w, 0.0, 1.0);
+    float direct = clamp(dot(normalize(normal), normalize(f.sun.xyz)), 0.0, 1.0);
+    float illumination = 0.16 + 0.34 * daylight +
+                         0.50 * daylight * direct * shadow;
+
     // Keep V17 Vulkan's positive-height viewport convention.
     gl_Position = vec4(
         dot(q, f.right.xyz) / max(f.right.w, 0.0001),
@@ -92,4 +122,5 @@ void main() {
     sourceMaterial = min(material, 255u);
     sourceAlpha = alpha;
     receiverPlaneDistance = passData.planeSign * signedDistance - 0.0001;
+    sourceIllumination = illumination;
 }
