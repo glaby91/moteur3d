@@ -86,6 +86,15 @@ bool occluded(float3 o,float3 d,float maxT,uint source){
    if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,oi,o,d,maxT,t,u,v))return true;}}
   else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<min(n.children,4u)&&top<60;++k)if(kids[k]<Counts.z)stack[top++]=kids[k];}}
  return false;}
+bool occludedVulkan(float3 o,float3 d,float maxT,uint source){
+ float3 sd=float3(abs(d.x)<1.e-8?1.e-8:d.x,abs(d.y)<1.e-8?1.e-8:d.y,abs(d.z)<1.e-8?1.e-8:d.z);float3 invD=rcp(sd);
+ uint stack[64];uint top=1,visited=0;stack[0]=0;
+ // A valid BVH visits each node at most once; bound malformed/cyclic trees.
+ [loop]while(top&&visited<Counts.z){++visited;uint ni=stack[--top];if(ni>=Counts.z)continue;Node n=Bvh[ni];float nt;if(!bounds(n,o,invD,maxT,nt))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){if(n.first>=Counts.y||j>=Counts.y-n.first)break;uint oi=n.first+j;uint id=Order[oi];float t,u,v;
+   if(id!=0xffffffff&&id!=source&&id<Counts.x&&triangleHit(id,oi,o,d,maxT,t,u,v))return true;}}
+  else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<min(n.children,4u)&&top<60;++k)if(kids[k]<Counts.z)stack[top++]=kids[k];}}
+ return false;}
 float beamFactor(float4 cone,float3 fromLight){return cone.w<0.0?1.0:saturate((dot(cone.xyz,fromLight)-cone.w)*4.0);}
 float3 light(uint source,float3 p,float3 n,float4 l,float4 c,float4 cone){
  if(c.a==0.0||all(c.rgb==0.0))return 0;
@@ -112,6 +121,31 @@ float3 localLightsAt(uint id,float3 p,float3 n){
   }
  }else{
   [loop]for(uint i=0;i<count;++i)sum+=light(id,p,n,Lights[i],Colors[i],Cones[i]);
+ }
+ return sum;
+}
+float3 lightVulkan(uint source,float3 p,float3 n,float4 l,float4 c,float4 cone){
+ if(c.a==0.0||all(c.rgb==0.0))return 0;
+ float3 dv=l.xyz-p;float radius=max(l.w,.05);float d2=dot(dv,dv);
+ // Conservative rejection; the exact test follows.
+ if(d2>radius*radius*1.000001)return 0;
+ float d=length(dv);if(d<1.e-4||d>=radius)return 0;
+ float3 dir=dv/d;float beam=beamFactor(cone,-dir);float ndl=saturate(dot(n,dir));if(beam<=0||ndl<=0||occludedVulkan(p+n*.018,dir,max(.001,d-.035),source))return 0;
+ float edge=saturate(1-d/radius);return c.rgb*(c.a*edge*edge*ndl*.27*beam);}
+float3 localLightsAtVulkan(uint id,float3 p,float3 n){
+ float3 sum=0;uint count=min(Counts.w,256u);
+ [branch]if(GeometryLayout.w!=0u){
+  uint baseWord=(id>>8u)*8u;
+  [loop]for(uint word=0;word<(count+31u)/32u;++word){
+   uint bits=GroupLightIndex[baseWord+word];
+   [loop]while(bits!=0u){
+    uint i=word*32u+(uint)firstbitlow(bits);
+    bits=bits&(bits-1u);
+    if(i<count)sum+=lightVulkan(id,p,n,Lights[i],Colors[i],Cones[i]);
+   }
+  }
+ }else{
+  [loop]for(uint i=0;i<count;++i)sum+=lightVulkan(id,p,n,Lights[i],Colors[i],Cones[i]);
  }
  return sum;
 }
@@ -221,7 +255,7 @@ float3 surfaceAtHit(uint id,float3 p){
  Vertex a=loadVulkanLt2Vertex(id*3u),b=loadVulkanLt2Vertex(id*3u+1u),c=loadVulkanLt2Vertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));
- Radiance[id]=float4(localLightsAt(id,p,n),1);}
+ Radiance[id]=float4(localLightsAtVulkan(id,p,n),1);}
 // Keep t3 reserved for legacy GI.
 StructuredBuffer<uint2> ExtendedWork : register(t8);
 RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
@@ -234,7 +268,7 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
  if(GeometryLayout.y!=0u){uint group=id>>8,word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){ExtendedRadiance[item.y]=float4(0,0,0,1);return;}}
  Vertex a=loadVulkanLt2Vertex(id*3u+corner);float3 n=decodeNormal(a.normalPacked),sum=0;
- sum=localLightsAt(id,a.p,n);
+ sum=localLightsAtVulkan(id,a.p,n);
  ExtendedRadiance[item.y]=float4(all(isfinite(sum))?sum:float3(0,0,0),1);
 }
 [numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){
