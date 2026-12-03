@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -33,7 +34,10 @@ template <typename SceneT>
 bool buildSourceGeometry(const SceneT& scene,
                          std::vector<SourceVertex>& output,
                          std::string& error) {
+    constexpr size_t maxTrianglesBy32BitOffset =
+        std::numeric_limits<uint32_t>::max() / (3u * sizeof(SourceVertex));
     if (scene.obj.empty() ||
+        scene.obj.size() > maxTrianglesBy32BitOffset ||
         scene.obj.size() > std::numeric_limits<size_t>::max() / 3u ||
         scene.obj.size() * 3u >
             std::numeric_limits<size_t>::max() / sizeof(SourceVertex)) {
@@ -47,6 +51,19 @@ bool buildSourceGeometry(const SceneT& scene,
         if (triangle.kind != decltype(triangle.kind)::Triangle ||
             uint64_t(triangle.mat) >= uint64_t(scene.mat.size())) {
             error = "Escargot-SPIR-V: resident geometry contains an invalid triangle";
+            return false;
+        }
+
+        const auto finiteVector = [](const auto& value) {
+            return std::isfinite(value.x) && std::isfinite(value.y) &&
+                   std::isfinite(value.z);
+        };
+        if (!finiteVector(triangle.a) || !finiteVector(triangle.b) ||
+            !finiteVector(triangle.c) || !finiteVector(triangle.n0) ||
+            !finiteVector(triangle.n1) || !finiteVector(triangle.n2) ||
+            !finiteVector(triangle.uv0) || !finiteVector(triangle.uv1) ||
+            !finiteVector(triangle.uv2)) {
+            error = "Escargot-SPIR-V: resident triangle contains non-finite data";
             return false;
         }
 
