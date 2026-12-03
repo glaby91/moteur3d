@@ -2401,10 +2401,12 @@ public:
             const auto swapchainEnd=Clock::now();
             if(width_!=uint32_t(w)||height_!=uint32_t(h))targets(uint32_t(w),uint32_t(h));
             const auto targetsEnd=Clock::now();
+            bool lt2PreparedThisFrame=false;
             if(lt2Requested_&&!lt2Prepared_){
                 std::clog<<"[LT2 Vulkan] frame preparation begin"<<std::endl;
                 if(!prepareLt2(scene,error))throw std::runtime_error(std::string("LT2 Vulkan preparation failed: ")+std::string(error.begin(),error.end()));
                 lt2Prepared_=true;
+                lt2PreparedThisFrame=true;
                 std::clog<<"[LT2 Vulkan] frame preparation complete"<<std::endl;
                 // New LT2 buffers are part of both graphics and compute sets.
                 activeDescriptorReady_=false;
@@ -2417,6 +2419,19 @@ public:
                 invalidation=vkdirty::Update::Full;
             const bool changed=invalidation!=vkdirty::Update::None;
             if(changed){
+                // Keep LT2's BVH, compact triangle IDs and sampling plan in
+                // lockstep with the scene before rebuilding the raster mesh.
+                // The first-enable path above already prepared this scene.
+                if(lt2Requested_&&lt2Prepared_&&!lt2PreparedThisFrame){
+                    lt2Prepared_=false;
+                    std::clog<<"[LT2 Vulkan] scene invalidation rebuild begin"<<std::endl;
+                    if(!prepareLt2(scene,error))
+                        throw std::runtime_error(std::string("LT2 Vulkan scene rebuild failed: ")+std::string(error.begin(),error.end()));
+                    lt2Prepared_=true;
+                    activeDescriptorReady_=false;
+                    for(auto& slot:frameSlots_)slot.descriptorReady=false;
+                    std::clog<<"[LT2 Vulkan] scene invalidation rebuild complete"<<std::endl;
+                }
                 if(invalidation==vkdirty::Update::Full || !updateBoxInstances(scene))
                     rebuild(scene,invalidation==vkdirty::Update::Full);
                 sceneKey_=nextKey;
