@@ -223,7 +223,7 @@ float3 surfaceAtHit(uint id,float3 p){
 // field. Keep this dedicated entry point independent of the legacy DirectRadiance
 // input used by CSShadeTriangles and its surface-atlas branch.
 [numthreads(64,1,1)] void CSShadeTrianglesVulkan(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
- Vertex a=loadVertex(id*3u),b=loadVertex(id*3u+1u),c=loadVertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
+ Vertex a=loadVulkanLt2Vertex(id*3u),b=loadVulkanLt2Vertex(id*3u+1u),c=loadVulkanLt2Vertex(id*3u+2u);float3 p=(a.p+b.p+c.p)/3;
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));
  Radiance[id]=float4(localLightsAt(id,p,n),1);}
