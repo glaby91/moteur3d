@@ -440,8 +440,8 @@ $manifest=[ordered]@{
 $manifestPath=Join-Path $out 'bench-manifest.json'
 $manifest|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $manifestPath -Encoding UTF8
 Write-Host "Bench termine automatiquement. Dossier : $out"
-if(!$diagnosticRows.Count){Write-Warning 'No DX11/008B telemetry windows were recorded.';exit 6}
-if(!$rows.Count){Write-Warning 'No valid native Escargot 008B frames were recorded.';exit 6}
+if ($diagnosticRows.Count -eq 0) { exit 6 }
+if ($rows.Count -eq 0) { exit 6 }
 if($errorText){exit 5}
 $failedAnalyzerRuns=@($analyzerRuns | Where-Object { $_.exitCode -ne 0 })
 if($failedAnalyzerRuns.Count -gt 0){exit 4}
