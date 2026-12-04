@@ -1,0 +1,117 @@
+name: Z-Escargot DX11 GPU Analyzer bench package
+run-name: Z-Escargot 008B DX11 bench package — ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      capture_seconds:
+        description: GPU capture duration when the package is run locally
+        type: number
+        default: 120
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: z-escargot-dx11-gpu-bench-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Fetch and verify the exact V17.644 scene
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'native-reference'
+          $sceneRoot = Join-Path $root 'scene'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          $base = 'https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.644'
+          $zip = Join-Path $root 'V17-scene.zip'
+          $manifestPath = Join-Path $root 'SCENE_VERSION.json'
+          Invoke-WebRequest -Uri "$base/V17-scene.zip" -OutFile $zip
+          Invoke-WebRequest -Uri "$base/SCENE_VERSION.json" -OutFile $manifestPath
+          $zipSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifestSha = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($zipSha -ne 'ad40afb8da3ecda813c3523607b0e279a096f35e97ca2e8a2c039682499df154') { throw "V17.644 scene ZIP digest mismatch: $zipSha" }
+          if ($manifestSha -ne '0ef3a8a0fa12368149ef571d2010d09269c053cde3edd09f322e79b2019be0ae') { throw "V17.644 manifest digest mismatch: $manifestSha" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $sceneRoot -Force
+          $meta = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $embedded = Join-Path $sceneRoot 'SCENE_VERSION.json'
+          $scene = Get-Content -LiteralPath (Join-Path $sceneRoot 'benchmark-civic/scene.json') -Raw | ConvertFrom-Json
+          if ((Get-FileHash -LiteralPath $embedded -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifestSha -or $meta.revision -ne 'V17.644' -or $meta.sourceCommit -ne 'ee54f7b481ab05bcaa83cfdd3ecc0ab5dad0f1a8' -or $scene.revision -ne 'V17.644') { throw 'V17.644 pinned scene validation failed' }
+          "ZESCARGOT_SCENE_ROOT=$sceneRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Configure the validated V17 application
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scene = (Resolve-Path "$env:ZESCARGOT_SCENE_ROOT/benchmark-civic").Path
+          cmake -S v17 -B build-zescargot-bench -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF -DCSE_WARP_BACKEND_TESTS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build WARP and the independent GPU Analyzer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build build-zescargot-bench --config Release --target moteur3d_v17 --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S tools/z_gpu_analyzer -B build-zgpu -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-zgpu --config Release --target ZGpuAnalyzer --parallel 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble offline bench package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $captureSeconds = [int]${{ inputs.capture_seconds }}
+          if ($captureSeconds -lt 30 -or $captureSeconds -gt 600) { throw 'Capture duration must be from 30 to 600 seconds' }
+          $apps = @(Get-ChildItem build-zescargot-bench -Recurse -File -Filter moteur3d_v17.exe)
+          $cores = @(Get-ChildItem build-zescargot-bench -Recurse -File -Filter moteur3d_v16_core.dll)
+          $analyzers = @(Get-ChildItem build-zgpu -Recurse -File -Filter ZGpuAnalyzer.exe | Where-Object { $_.FullName -match 'Release' })
+          if ($apps.Count -ne 1 -or $cores.Count -ne 1 -or $analyzers.Count -ne 1) { throw 'Ambiguous WARP or GPU Analyzer build output' }
+          $source = $apps[0].DirectoryName
+          $dist = Join-Path $PWD 'dist-zescargot-dx11-gpu-bench'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          foreach ($item in @('moteur3d_v17.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
+            $p = Join-Path $source $item
+            if (!(Test-Path -LiteralPath $p)) { throw "Missing application resource: $item" }
+            Copy-Item -LiteralPath $p -Destination $dist -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force "$dist/materials", "$dist/tools/gpu-analyzer" | Out-Null
+          Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
+          Copy-Item "$env:ZESCARGOT_SCENE_ROOT/SCENE_VERSION.json" $dist
+          Copy-Item $analyzers[0].FullName "$dist/tools/gpu-analyzer/ZGpuAnalyzer.exe"
+          Copy-Item tools/z_gpu_analyzer/Z_GPU_ANALYZER.ps1, tools/z_gpu_analyzer/Z_GPU_ANALYZER.bat, tools/z_gpu_analyzer/Z_GPU_ANALYZER_NVIDIA.bat, tools/z_gpu_analyzer/README.md "$dist/tools/gpu-analyzer/"
+          Copy-Item v17/tools/z_escargot_dx11_gpu_bench.ps1 "$dist/tools/gpu-analyzer/"
+          Copy-Item v17/tools/LANCER_ZESCARGOT_DX11_GPU_BENCH.bat $dist
+          Copy-Item docs/benchmarks/Z_ESCARGOT_DX11_GPU_BENCH.md "$dist/README-BENCH.md"
+          windeployqt --release --no-translations --dir $dist (Join-Path $dist 'moteur3d_v17.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $required = @('moteur3d_v17.exe','moteur3d_v16_core.dll','Qt6Core.dll','platforms/qwindows.dll','benchmark-civic/scene.json','vulkan/z_escargot_spirv.resident.vert.spv','tools/gpu-analyzer/ZGpuAnalyzer.exe','tools/gpu-analyzer/Z_GPU_ANALYZER.ps1','tools/gpu-analyzer/Z_ESCARGOT_DX11_GPU_BENCH.ps1')
+          foreach ($name in $required) { if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Incomplete package: $name" } }
+          $scene = Get-Content -LiteralPath (Join-Path $dist 'benchmark-civic/scene.json') -Raw | ConvertFrom-Json
+          if ($scene.revision -ne 'V17.644') { throw "Unexpected scene revision: $($scene.revision)" }
+          @{engineCommit=$env:GITHUB_SHA;engineBranch=$env:GITHUB_REF_NAME;sceneRevision='V17.644';sceneZipSha256='ad40afb8da3ecda813c3523607b0e279a096f35e97ca2e8a2c039682499df154';zEscargot='008B';gpuAnalyzer='Z GPU Analyzer 005';captureSeconds=$captureSeconds;automaticUpload=$false;benchmarkBackend='DX11 Raster'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @('CSE WARP V17 — DX11 / Z-Escargot 008B / Z GPU Analyzer','Extract the complete folder, then run LANCER_ZESCARGOT_DX11_GPU_BENCH.bat.','The capture is PID-filtered and remains local; automatic upload is disabled.','The Windows package includes the V17.644 scene and the validated source commit.') | Set-Content "$dist/README.txt" -Encoding UTF8
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-V17-Z-Escargot-008B-DX11-GPU-Bench-${{ github.run_number }}
+          path: dist-zescargot-dx11-gpu-bench/
+          if-no-files-found: error
+          retention-days: 14
