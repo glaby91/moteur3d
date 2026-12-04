@@ -45,7 +45,7 @@ int main(int argc,char**argv){
     opticalScene.mat=scene.mat;
     opticalScene.mat[0].surfaceAuthored=true;
     opticalScene.mat[0].waterSurface=true;
-    opticalScene.mat[0].transmissionPercent=25;
+    opticalScene.mat[0].transmissionPercent=100;
     auto triangleAt=[](float x0,float x1,float y0,float y1,float z,uint32_t material){
         Obj t{};t.kind=Kind::Triangle;t.mat=material;
         t.a={x0,y0,z};t.b={x1,y0,z};t.c={(x0+x1)*.5f,y1,z};
@@ -96,15 +96,24 @@ int main(int argc,char**argv){
         std::cerr<<"Z-Escargot-SPIR-V pass did not submit Vulkan GPU work\\n";
         releaseVulkanPreviewForCurrentThread();return 7;
     }
-    size_t reflectedPixels=0;
-    for(size_t i=0;i<opticalPixels.size()&&i<referencePixels.size();++i)
-        if((opticalPixels[i]&0x00ffffffu)!=(referencePixels[i]&0x00ffffffu))++reflectedPixels;
-    if(reflectedPixels<8u){
-        std::cerr<<"Z-Escargot-SPIR-V pass submitted work but produced no visible reflected pixels ("<<reflectedPixels<<")\\n";
+    size_t reflectedPixels=0;uint64_t reflectedDelta=0;
+    for(size_t i=0;i<opticalPixels.size()&&i<referencePixels.size();++i){
+        const uint32_t a=opticalPixels[i],b=referencePixels[i];
+        uint32_t delta=0;
+        for(uint32_t shift:{0u,8u,16u}){
+            const uint32_t ca=(a>>shift)&0xffu,cb=(b>>shift)&0xffu;
+            delta+=ca>cb?ca-cb:cb-ca;
+        }
+        if(delta){++reflectedPixels;reflectedDelta+=delta;}
+    }
+    if(reflectedPixels<8u||reflectedDelta<10000u){
+        std::cerr<<"Z-Escargot-SPIR-V transparent-water reflection is missing or too faint (pixels="
+                 <<reflectedPixels<<", delta="<<reflectedDelta<<")\\n";
         releaseVulkanPreviewForCurrentThread();return 8;
     }
     releaseVulkanPreviewForCurrentThread();
-    std::cout<<"PASS Z-Escargot-SPIR-V visible transparent-water reflection pixels="<<reflectedPixels<<"\\n";
+    std::cout<<"PASS Z-Escargot-SPIR-V visible transparent-water reflection pixels="
+             <<reflectedPixels<<" delta="<<reflectedDelta<<"\\n";
 
     if(argc>=2){
         QImage out(w,h,QImage::Format_ARGB32);
