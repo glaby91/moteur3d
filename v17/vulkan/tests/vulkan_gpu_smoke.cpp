@@ -9,10 +9,13 @@ int main(int argc,char**argv){
     using namespace m3d;
     const int w=320,h=180;
     Scene scene;
-    scene.mat.resize(1);
+    scene.mat.resize(2);
     scene.mat[0].name="test_surface";
-    ColorLevel img;img.size=4;img.p.resize(16,0x00e2b07cu);
+    ColorLevel img;img.size=4;img.p.resize(16,0x00e02020u);
     scene.mat[0].colorMip.push_back(std::move(img));
+    scene.mat[1].name="test_reflection_source";
+    ColorLevel sourceImg;sourceImg.size=4;sourceImg.p.resize(16,0x0020e020u);
+    scene.mat[1].colorMip.push_back(std::move(sourceImg));
     Obj o{};o.kind=Kind::Triangle;o.mat=0;
     o.a={-1.f,0.f,-2.f};o.b={1.f,0.f,-2.f};o.c={0.f,2.f,-2.f};
     o.n0=o.n1=o.n2={0.f,0.f,1.f};
@@ -40,26 +43,27 @@ int main(int argc,char**argv){
     // Exercise the opt-in resident/compositor Vulkan path, not only ordinary raster.
     Scene opticalScene;
     opticalScene.mat=scene.mat;
-    auto triangleAt=[](float z){
-        Obj t{};t.kind=Kind::Triangle;t.mat=0;
-        t.a={-1.f,0.f,z};t.b={1.f,0.f,z};t.c={0.f,2.f,z};
+    auto triangleAt=[](float x0,float x1,float y0,float y1,float z,uint32_t material){
+        Obj t{};t.kind=Kind::Triangle;t.mat=material;
+        t.a={x0,y0,z};t.b={x1,y0,z};t.c={(x0+x1)*.5f,y1,z};
         t.n0=t.n1=t.n2={0.f,0.f,1.f};
         t.uv0={0.f,0.f,0.f};t.uv1={1.f,0.f,0.f};t.uv2={.5f,1.f,0.f};
-        t.mn={-1.f,0.f,z};t.mx={1.f,2.f,z};
+        t.mn={x0,y0,z};t.mx={x1,y1,z};
         return t;
     };
-    opticalScene.obj.push_back(triangleAt(-2.f)); // receiver plane
-    opticalScene.obj.push_back(triangleAt(-4.f)); // resident source geometry
+    opticalScene.obj.push_back(triangleAt(-8.f,8.f,-8.f,8.f,-2.f,0u)); // receiver plane
+    opticalScene.obj.push_back(triangleAt(2.2f,3.2f,.5f,1.5f,0.f,1u)); // front-side source; its mirror is in view
     opticalScene.escargotReceiverIds={1u,0u};
     opticalScene.gpuCacheIdentity=0x24680u;
 
     EscargotPacketBuild opticalPacket;
+    opticalPacket.projectedKey=1u;
     opticalPacket.rasterProjected=true;
     opticalPacket.resident.enabled=true;
     opticalPacket.resident.blocks.push_back({1u,1u});
     EscargotProjectedRange range{};
     range.receiver=1u;range.first=0u;range.opaque=3u;
-    range.x=0;range.y=0;range.w=w;range.h=h;
+    range.x=0;range.y=0;range.w=w;range.h=h;range.resolutionPercent=75u;
     range.blockFirst=0u;range.blockOpaque=1u;range.blockTransparent=0u;
     opticalPacket.projectedRanges.push_back(range);
     opticalPacket.data.assign(16u,0.f);
@@ -68,6 +72,13 @@ int main(int argc,char**argv){
     opticalPacket.data[11]=1.f;
     opticalPacket.data[12]=-2.f;
 
+    std::vector<uint32_t> referencePixels;
+    Stats referenceStats{};
+    std::wstring referenceError;
+    if(!renderVulkanPreview(opticalScene,sm,c,w,h,referencePixels,referenceStats,referenceError)){
+        std::wcerr<<L"Vulkan reference render failed: "<<referenceError<<L"\\n";
+        releaseVulkanPreviewForCurrentThread();return 5;
+    }
     std::vector<uint32_t> opticalPixels;
     Stats opticalStats{};
     std::wstring opticalError;
@@ -81,12 +92,19 @@ int main(int argc,char**argv){
         std::cerr<<"Z-Escargot-SPIR-V pass did not submit Vulkan GPU work\\n";
         releaseVulkanPreviewForCurrentThread();return 7;
     }
+    size_t reflectedPixels=0;
+    for(size_t i=0;i<opticalPixels.size()&&i<referencePixels.size();++i)
+        if((opticalPixels[i]&0x00ffffffu)!=(referencePixels[i]&0x00ffffffu))++reflectedPixels;
+    if(reflectedPixels<8u){
+        std::cerr<<"Z-Escargot-SPIR-V pass submitted work but produced no visible reflected pixels ("<<reflectedPixels<<")\\n";
+        releaseVulkanPreviewForCurrentThread();return 8;
+    }
     releaseVulkanPreviewForCurrentThread();
-    std::cout<<"PASS Z-Escargot-SPIR-V resident/compositor GPU path\\n";
+    std::cout<<"PASS Z-Escargot-SPIR-V visible reflection pixels="<<reflectedPixels<<"\\n";
 
     if(argc>=2){
         QImage out(w,h,QImage::Format_ARGB32);
-        memcpy(out.bits(),pixels.data(),pixels.size()*sizeof(uint32_t));
+        memcpy(out.bits(),opticalPixels.data(),opticalPixels.size()*sizeof(uint32_t));
         if(!out.save(QString::fromLocal8Bit(argv[1])))return 5;
     }
     std::cout<<"PASS Vulkan hardware GPU raster "<<w<<"x"<<h
