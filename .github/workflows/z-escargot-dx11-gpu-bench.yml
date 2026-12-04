@@ -10,6 +10,8 @@ on:
       - 'v17/moteur3d_v17_qt.cpp'
       - 'v17/moteur3d_v17_render.cpp'
       - 'v17/telemetry/z_telemetry.h'
+      - 'v17/telemetry/frame_snapshot.h'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp'
       - 'docs/benchmarks/Z_ESCARGOT_DX11_GPU_BENCH.md'
   workflow_dispatch:
 permissions:
@@ -80,6 +82,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build-zgpu --config Release --target ZGpuAnalyzer --parallel 2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate benchmark PowerShell syntax
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'v17/tools/z_escargot_dx11_gpu_bench.ps1').Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | Format-List | Out-String | Write-Host
+            throw 'DX11 EU benchmark script has PowerShell parse errors.'
+          }
       - name: Assemble offline bench package
         run: |
           $ErrorActionPreference = 'Stop'
@@ -119,7 +131,7 @@ jobs:
           $scene = Get-Content -LiteralPath (Join-Path $packageRoot 'benchmark-civic/scene.json') -Raw | ConvertFrom-Json
           if ($scene.revision -ne 'V17.644') { throw "Unexpected scene revision: $($scene.revision)" }
           @{engineCommit=$env:GITHUB_SHA;engineBranch=$env:GITHUB_REF_NAME;packageFolder=$packageRevision;sceneRevision='V17.644';sceneZipSha256='ad40afb8da3ecda813c3523607b0e279a096f35e97ca2e8a2c039682499df154';zEscargot='008B';gpuAnalyzer='Z GPU Analyzer 005';captureSecondsPerMetricSet=$captureSecondsPerMetricSet;automaticUpload=$false;benchmarkBackend='DX11 Raster';benchmarkCamera='v7_pool_fresco';benchmarkResolution='1920x1080'} | ConvertTo-Json | Set-Content "$packageRoot/BUILD_INFO.json" -Encoding UTF8
-          @('CSE WARP V17 — DX11 / Z-Escargot 008B / Z GPU Analyzer','Extract the artifact, open the V17.644 folder, then run LANCER_ZESCARGOT_DX11_GPU_BENCH.bat.','The bench auto-starts DX11, Z-Escargot 008B, the V17.644 pool/fresco camera and 1920x1080 stationary exploration.','It records RenderBasic and RenderPipeProfile for 60 seconds each, plus local frame/GPU timing telemetry.','No run-time parameters are requested. Results stay local in benchmark-results; automatic upload is disabled.','The package includes the V17.644 scene and exact source commit.') | Set-Content "$packageRoot/README.txt" -Encoding UTF8
+          @('CSE WARP V17 — DX11 / Z-Escargot 008B / Z GPU Analyzer','Extract the artifact, open the V17.644 folder, then run LANCER_ZESCARGOT_DX11_GPU_BENCH.bat.','The bench automatically compares DX11 with the conservative light grid OFF then ON at 1920x1080.','Each variant records whether Escargot 008B reached native presentation; fallback frames remain available for diagnosis and are excluded from validated FPS.','RenderBasic and RenderPipeProfile run for 60 seconds per variant.','The report compares validated and diagnostic FPS, CPU submit time, EU activity/stall, pixel/vertex shader activity and pipeline counters.','No run-time parameters are requested. Results stay local in benchmark-results; automatic upload is disabled.','GPU Analyzer counters are whole-adapter averages; slice -1 means no per-subslice breakdown was captured.','The package includes the V17.644 scene and exact source commit.') | Set-Content "$packageRoot/README.txt" -Encoding UTF8
       - uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-V17-Z-Escargot-008B-DX11-GPU-Bench-${{ github.run_number }}

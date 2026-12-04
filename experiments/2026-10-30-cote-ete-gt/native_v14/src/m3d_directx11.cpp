@@ -606,7 +606,10 @@ public:
             raster_lights::pack(l,scale,cb.lightPositionRadius[i],cb.lightColorIntensity[i],cb.zLightCone[i]);
         });
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
-        if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
+        // Preserve the LumaTrace default; explicitly allow the same conservative
+        // grid on DX11 raster so it can be measured without changing defaults.
+        const bool lightGridRequested=gridOpt?std::strcmp(gridOpt,"0")!=0:lumaBvh;
+        if(lightGridRequested&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
             cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
         D3D11_MAPPED_SUBRESOURCE mapped{};

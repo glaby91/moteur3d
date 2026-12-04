@@ -16,7 +16,9 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     {"eye_x",double(outcome.cameraPose.eye.x)},{"eye_y",double(outcome.cameraPose.eye.y)},{"eye_z",double(outcome.cameraPose.eye.z)},
     {"target_x",double(outcome.cameraPose.target.x)},{"target_y",double(outcome.cameraPose.target.y)},{"target_z",double(outcome.cameraPose.target.z)},{"fov",double(outcome.cameraPose.fov)},
     {"scene",scene},
-    {"direct",outcome.directPresented},{"draw_calls",double(t.gpuDrawCalls)},
+    {"direct",outcome.directPresented},{"direct_presented",outcome.directPresented},
+    {"native_fallback",outcome.nativeFallback},{"native_failure",outcome.nativeFailure},
+    {"renderer",outcome.renderer},{"draw_calls",double(t.gpuDrawCalls)},
     {"rays",double(t.rays)},{"primary_samples",double(t.primarySamples)},
     {"bvh_nodes",double(t.nodes)},{"cpu_submit_ms",t.cpuSubmitMs},
     {"cpu_wait_ms",t.cpuMapWaitMs},{"gpu_timing_valid",t.gpuTimingValid},
@@ -93,6 +95,8 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("samples",int(outcome.telemetrySamples));d.insert("bounces",int(outcome.telemetryBounces));
     d.insert("worker_ms",outcome.telemetryWallMs);d.insert("shadow_build_ms",outcome.telemetryShadowBuildMs);
     const auto& e=outcome.escargotTelemetry;d.insert("escargot_plan_valid",e.available);
+    d.insert("escargot_output_valid",outcome.telemetryEscargot&&e.available&&
+        outcome.directPresented&&!outcome.nativeFallback);
     if(e.available){
     d.insert("escargot_plan_catalogue",double(e.catalogue));
     d.insert("escargot_plan_patches",double(e.patches));
