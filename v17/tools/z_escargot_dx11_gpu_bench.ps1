@@ -375,6 +375,8 @@ if($script:lastEscargotCandidate){
 $gridSettingValidated=$gridObserved.Count -gt 0
 $expectedGridEnabled=$LightGrid -eq 'on'
 foreach($observed in $gridObserved){if([bool]$observed -ne $expectedGridEnabled){$gridSettingValidated=$false}}
+$fallbackTelemetrySampleCount=@($diagnosticRows | Where-Object { $_.native_fallback -eq $true }).Count
+$planInvalidTelemetrySampleCount=@($diagnosticRows | Where-Object { $_.escargot_plan_valid -ne $true }).Count
 $manifest=[ordered]@{
     schema=2
     capturedUtc=[DateTime]::UtcNow.ToString('o')
@@ -403,8 +405,8 @@ $manifest=[ordered]@{
     appShutdown=$appShutdown
     rendererTelemetrySamples=$diagnosticRows.Count
     validatedTelemetrySamples=$rows.Count
-    fallbackTelemetrySamples=@($diagnosticRows|Where-Object {$_.native_fallback -eq $true}).Count
-    planInvalidTelemetrySamples=@($diagnosticRows|Where-Object {$_.escargot_plan_valid -ne $true}).Count
+    fallbackTelemetrySamples=$fallbackTelemetrySampleCount
+    planInvalidTelemetrySamples=$planInvalidTelemetrySampleCount
     rendererTelemetryFrames=[long]$frameCount
     rendererPresentNotifications=[long]$presentCount
     averagePresentedFps=$fps
@@ -434,11 +436,16 @@ $summary=[pscustomobject]@{
 $summaryCsvPath=Join-Path -Path $out -ChildPath 'bench-summary.csv'
 $summary | Export-Csv -LiteralPath $summaryCsvPath -NoTypeInformation -Encoding UTF8
 $counterHtml='';if($counterArray.Count){$counterHtml=$counterArray|ConvertTo-Html -Fragment|Out-String}
-$html=ConvertTo-Html -Title 'Z-Escargot DX11 EU benchmark' -Head '<meta charset="utf-8"><style>body{font:15px Segoe UI,sans-serif;margin:28px;background:#141a22;color:#e4e9ef}table{border-collapse:collapse}td,th{padding:7px;border:1px solid #394758;text-align:left}th{background:#263442}</style>' -Body (($summary|ConvertTo-Html -Fragment|Out-String)+($analyzerRuns|ConvertTo-Html -Fragment|Out-String)+$counterHtml)
-[IO.File]::WriteAllText((Join-Path $out 'bench-report.html'),$html,[Text.UTF8Encoding]::new($false))
+$summaryHtml=$summary | ConvertTo-Html -Fragment | Out-String
+$analyzerHtml=$analyzerRuns | ConvertTo-Html -Fragment | Out-String
+$htmlBody=$summaryHtml+$analyzerHtml+$counterHtml
+$html=ConvertTo-Html -Title 'Z-Escargot DX11 EU benchmark' -Body $htmlBody
+$htmlPath=Join-Path -Path $out -ChildPath 'bench-report.html'
+[IO.File]::WriteAllText($htmlPath,$html,[Text.UTF8Encoding]::new($false))
 Write-Host "Bench termine automatiquement. Dossier : $out"
 if(!$diagnosticRows.Count){Write-Warning "Aucune fenêtre de télémétrie DX11/008B n'a été enregistrée.";exit 6}
 if(!$rows.Count){Write-Warning ("Aucun frame Escargot 008B natif valide : {0}" -f (Get-InvalidSampleDescription));exit 6}
 if($errorText){exit 5}
-if(@($analyzerRuns|Where-Object {$_.exitCode -ne 0}).Count){exit 4}
+$failedAnalyzerRuns=@($analyzerRuns | Where-Object { $_.exitCode -ne 0 })
+if($failedAnalyzerRuns.Count -gt 0){exit 4}
 exit 0
