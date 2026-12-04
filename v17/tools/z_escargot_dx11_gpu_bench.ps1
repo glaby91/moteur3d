@@ -376,66 +376,66 @@ foreach($observed in $gridObserved){if([bool]$observed -ne $expectedGridEnabled)
 $fallbackTelemetrySampleCount=@($diagnosticRows | Where-Object { $_.native_fallback -eq $true }).Count
 $planInvalidTelemetrySampleCount=@($diagnosticRows | Where-Object { $_.escargot_plan_valid -ne $true }).Count
 $manifest=New-Object System.Collections.Specialized.OrderedDictionary
-$manifest.Add('schema',(2))
-$manifest.Add('capturedUtc',([DateTime]::UtcNow.ToString('o')))
-$manifest.Add('engineCommit',($build.engineCommit))
-$manifest.Add('engineBranch',($build.engineBranch))
-$manifest.Add('sceneRevision',('V17.644'))
-$manifest.Add('sceneManifestSha256',($build.sceneZipSha256))
-$manifest.Add('profileBackend',('DX11 Raster'))
-$manifest.Add('profileZEscapeMode',('Object GPU 008B'))
-$manifest.Add('profileCamera',('v7_pool_fresco'))
-$manifest.Add('profileWidth',(1920))
-$manifest.Add('profileHeight',(1080))
-$manifest.Add('profileDirect',($benchDirect))
-$manifest.Add('observedViewportWidth',($benchWidth))
-$manifest.Add('observedViewportHeight',($benchHeight))
-$manifest.Add('profileQuality',('Ultra'))
-$manifest.Add('profileMsaa',(8))
-$manifest.Add('profileAnisotropy',(16))
-$manifest.Add('profileLodPercent',(200))
-$manifest.Add('stationaryExploration',($true))
-$manifest.Add('lightGridRequested',($LightGrid))
-$manifest.Add('escargotAdaptive008',($true))
-$manifest.Add('escargotObjectGpu',($false))
-$manifest.Add('escargotLegacyF16',($false))
-$manifest.Add('escargotGpuProfiler',($false))
-$manifest.Add('vsync',($false))
-$manifest.Add('lightGridEnabledObserved',($gridObserved))
-$manifest.Add('lightGridSettingValidated',($gridSettingValidated))
-$manifest.Add('lastSampleRenderer',($lastSampleRenderer))
-$manifest.Add('lastSampleNativeFailure',($lastSampleNativeFailure))
-$manifest.Add('lastSamplePlanValid',($lastSamplePlanValid))
-$manifest.Add('lastSampleOutputValid',($lastSampleOutputValid))
-$manifest.Add('lastSampleNativeFallback',($lastSampleNativeFallback))
-$manifest.Add('opticalCaptureValidated',(($rows.Count -gt 0 -and $rows.Count -eq $diagnosticRows.Count)))
-$manifest.Add('analyzer',('Z GPU Analyzer 005'))
-$manifest.Add('analyzerWholeAdapter',($true))
-$manifest.Add('analyzerMetricSets',($metricSets))
-$manifest.Add('analyzerCaptureSecondsPerSet',($secondsPerSet))
-$manifest.Add('analyzerRuns',($analyzerRunArray))
-$manifest.Add('automaticParameters',($true))
-$manifest.Add('automaticUpload',($false))
-$manifest.Add('analysisStartUtc',($analysisStartUtc))
-$manifest.Add('analysisEndUtc',($analysisEndUtc))
-$manifest.Add('appShutdown',($appShutdown))
-$manifest.Add('rendererTelemetrySamples',($diagnosticRows.Count))
-$manifest.Add('telemetrySamples',($diagnosticRows.Count))
-$manifest.Add('validatedTelemetrySamples',($rows.Count))
-$manifest.Add('fallbackTelemetrySamples',($fallbackTelemetrySampleCount))
-$manifest.Add('planInvalidTelemetrySamples',($planInvalidTelemetrySampleCount))
-$manifest.Add('rendererTelemetryFrames',([long]$frameCount))
-$manifest.Add('rendererPresentNotifications',([long]$presentCount))
-$manifest.Add('averagePresentedFps',($fps))
-$manifest.Add('meanRenderMs',($meanRender))
-$manifest.Add('meanCpuSubmitMs',($meanCpuSubmit))
-$manifest.Add('meanDiagnosticCpuSubmitMs',($meanDiagnosticCpuSubmit))
-$manifest.Add('diagnosticPresentedFps',($diagnosticFps))
-$manifest.Add('meanGpuMs',($meanGpu))
-$manifest.Add('meanEscargotOpticalMs',($meanEscOptical))
-$manifest.Add('meanEscargotPlanMs',($meanPlan))
-$manifest.Add('adapters',($adapters))
-$manifest.Add('error',($errorText))
+$manifest['schema']=2
+$manifest['capturedUtc']=[DateTime]::UtcNow.ToString('o')
+$manifest['engineCommit']=$build.engineCommit
+$manifest['engineBranch']=$build.engineBranch
+$manifest['sceneRevision']='V17.644'
+$manifest['sceneManifestSha256']=$build.sceneZipSha256
+$manifest['profileBackend']='DX11 Raster'
+$manifest['profileZEscapeMode']='Object GPU 008B'
+$manifest['profileCamera']='v7_pool_fresco'
+$manifest['profileWidth']=1920
+$manifest['profileHeight']=1080
+$manifest['profileDirect']=$benchDirect
+$manifest['observedViewportWidth']=$benchWidth
+$manifest['observedViewportHeight']=$benchHeight
+$manifest['profileQuality']='Ultra'
+$manifest['profileMsaa']=8
+$manifest['profileAnisotropy']=16
+$manifest['profileLodPercent']=200
+$manifest['stationaryExploration']=$true
+$manifest['lightGridRequested']=$LightGrid
+$manifest['escargotAdaptive008']=$true
+$manifest['escargotObjectGpu']=$false
+$manifest['escargotLegacyF16']=$false
+$manifest['escargotGpuProfiler']=$false
+$manifest['vsync']=$false
+$manifest['lightGridEnabledObserved']=$gridObserved
+$manifest['lightGridSettingValidated']=$gridSettingValidated
+$manifest['lastSampleRenderer']=$lastSampleRenderer
+$manifest['lastSampleNativeFailure']=$lastSampleNativeFailure
+$manifest['lastSamplePlanValid']=$lastSamplePlanValid
+$manifest['lastSampleOutputValid']=$lastSampleOutputValid
+$manifest['lastSampleNativeFallback']=$lastSampleNativeFallback
+$manifest['opticalCaptureValidated']=($rows.Count -gt 0 -and $rows.Count -eq $diagnosticRows.Count)
+$manifest['analyzer']='Z GPU Analyzer 005'
+$manifest['analyzerWholeAdapter']=$true
+$manifest['analyzerMetricSets']=$metricSets
+$manifest['analyzerCaptureSecondsPerSet']=$secondsPerSet
+$manifest['analyzerRuns']=$analyzerRunArray
+$manifest['automaticParameters']=$true
+$manifest['automaticUpload']=$false
+$manifest['analysisStartUtc']=$analysisStartUtc
+$manifest['analysisEndUtc']=$analysisEndUtc
+$manifest['appShutdown']=$appShutdown
+$manifest['rendererTelemetrySamples']=$diagnosticRows.Count
+$manifest['telemetrySamples']=$diagnosticRows.Count
+$manifest['validatedTelemetrySamples']=$rows.Count
+$manifest['fallbackTelemetrySamples']=$fallbackTelemetrySampleCount
+$manifest['planInvalidTelemetrySamples']=$planInvalidTelemetrySampleCount
+$manifest['rendererTelemetryFrames']=[long]$frameCount
+$manifest['rendererPresentNotifications']=[long]$presentCount
+$manifest['averagePresentedFps']=$fps
+$manifest['meanRenderMs']=$meanRender
+$manifest['meanCpuSubmitMs']=$meanCpuSubmit
+$manifest['meanDiagnosticCpuSubmitMs']=$meanDiagnosticCpuSubmit
+$manifest['diagnosticPresentedFps']=$diagnosticFps
+$manifest['meanGpuMs']=$meanGpu
+$manifest['meanEscargotOpticalMs']=$meanEscOptical
+$manifest['meanEscargotPlanMs']=$meanPlan
+$manifest['adapters']=$adapters
+$manifest['error']=$errorText
 $manifestPath=Join-Path $out 'bench-manifest.json'
 $manifest|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $manifestPath -Encoding UTF8
 Write-Host "Bench termine automatiquement. Dossier : $out"
