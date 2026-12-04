@@ -1,5 +1,5 @@
-name: CSE WARP Windows native module package
-run-name: CSE WARP V17.037 native modules — Windows package ${{ github.run_number }}
+name: CSE WARP V17 full Vulkan application
+run-name: CSE WARP V17 Vulkan + Z-Escargot SPIR-V — Windows package ${{ github.run_number }}
 on:
   push:
     branches: ['audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: v17-native-windows-package-${{ github.ref }}
+  group: v17-z-escargot-spirv-windows-package-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   package:
@@ -41,14 +41,14 @@ jobs:
         run: |
           python v17/backends/fetch_reference_scene.py "$env:RUNNER_TEMP/native-reference"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Configure CMake — application only
+      - name: Configure complete application with Vulkan and bundled scene
         run: |
           $ErrorActionPreference = 'Stop'
           $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic").Path
           if (!(Test-Path "$scene/scene.json" -PathType Leaf)) { throw 'Reference scene missing' }
-          cmake -S v17 -B build-windows-native -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          cmake -S v17 -B build-windows-native -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF -DCSE_WARP_BACKEND_TESTS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build Windows application and five renderer modules
+      - name: Build integrated Windows V17 application
         run: |
           cmake --build build-windows-native --config Release --target moteur3d_v17 --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -58,16 +58,12 @@ jobs:
           $executables = @(Get-ChildItem build-windows-native -Recurse -File -Filter moteur3d_v17.exe)
           if ($executables.Count -ne 1) { throw "Expected one application, found $($executables.Count)" }
           $source = $executables[0].DirectoryName
-          $dist = Join-Path $PWD 'dist-native-windows'
+          $dist = Join-Path $PWD 'dist-vulkan-windows'
           New-Item -ItemType Directory -Force $dist | Out-Null
-          foreach ($item in @('moteur3d_v17.exe','moteur3d_v16_core.dll','backends','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
+          foreach ($item in @('moteur3d_v17.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
             $p = Join-Path $source $item
             if (!(Test-Path -LiteralPath $p)) { throw "Missing application resource: $item" }
             Copy-Item -LiteralPath $p -Destination $dist -Recurse -Force
-          }
-          foreach ($name in @('cpu','d3d11_compute','d3d11_raster','vulkan','lumatrace')) {
-            $p = Join-Path $dist "backends/$name.dll"
-            if (!(Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item -LiteralPath $p).Length -eq 0) { throw "Missing renderer: $name" }
           }
           New-Item -ItemType Directory -Force "$dist/materials" | Out-Null
           Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
@@ -79,17 +75,17 @@ jobs:
           foreach ($name in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
             if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
           }
-          @{productVersion='17.037'; architecture='native-modules-beta'; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.639'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          @('CSE WARP V17.037 - Native modules BETA','Start moteur3d_v17.exe after extracting the entire archive.','Keep the backends directory beside the executable.','Pool scene V17.639 is included.','This package is for user validation, not a master release.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @{productVersion='17.037'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.639'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start moteur3d_v17.exe after extracting the whole folder.','The V17.639 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a feature-branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "CSE-WARP-V17.037-NATIVE-MODULES-BETA-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $name = "CSE-WARP-V17.037-Vulkan-Z-Escargot-SPIR-V-Windows-x64-$env:GITHUB_RUN_NUMBER"
           New-Item -ItemType Directory -Force package-root | Out-Null
           $dest = Join-Path (Resolve-Path package-root).Path $name
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
-          Copy-Item -LiteralPath dist-native-windows -Destination $dest -Recurse -Force
+          Copy-Item -LiteralPath dist-vulkan-windows -Destination $dest -Recurse -Force
           $roots = @(Get-ChildItem package-root -Force)
           if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe")) {
             throw 'Invalid package root structure'
@@ -107,7 +103,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           M3D_V16_FORCE_WARP: '1'
         run: |
-          $root = (Resolve-Path dist-native-windows).Path
+          $root = (Resolve-Path dist-vulkan-windows).Path
           $p = Start-Process -FilePath "$root/moteur3d_v17.exe" -ArgumentList @('--smoke-walking-collisions', ('"{0}"' -f "$root/benchmark-civic/scene.json")) -WorkingDirectory $root -PassThru
           if (!$p.WaitForExit(180000)) { $p.Kill(); throw 'Packaged smoke timeout' }
           if ($p.ExitCode -ne 0) { throw "Packaged smoke exit $($p.ExitCode)" }
