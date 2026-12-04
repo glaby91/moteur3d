@@ -95,12 +95,23 @@ jobs:
       - name: Build full V17 Vulkan engine, including Z-Escargot-SPIR-V
         shell: bash
         run: cmake --build build-spirv --config Release --parallel 2 --target moteur3d_v17
-      - name: Verify generated SPIR-V files
+      - name: Verify generated and packaged SPIR-V files
         shell: bash
         run: |
           set -euo pipefail
-          test -s build-spirv/vulkan-shaders/z_escargot_spirv.resident.vert.spv
-          test -s build-spirv/vulkan-shaders/z_escargot_spirv.resident.frag.spv
-          test -s build-spirv/vulkan-shaders/z_escargot_spirv.raster.vert.spv
-          test -s build-spirv/vulkan-shaders/z_escargot_spirv.raster.baseline.frag.spv
-          test -s build-spirv/vulkan-shaders/z_escargot_spirv.raster.fast.frag.spv
+          shaders=(
+            z_escargot_spirv.resident.vert.spv
+            z_escargot_spirv.resident.frag.spv
+            z_escargot_spirv.raster.vert.spv
+            z_escargot_spirv.raster.baseline.frag.spv
+            z_escargot_spirv.raster.fast.frag.spv
+          )
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            packaged="build-spirv/Release/vulkan"
+          else
+            packaged="build-spirv/vulkan"
+          fi
+          for shader in "${shaders[@]}"; do
+            test -s "build-spirv/vulkan-shaders/$shader"
+            test -s "$packaged/$shader"
+          done

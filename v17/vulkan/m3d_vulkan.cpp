@@ -21,6 +21,9 @@
 #undef far
 #endif
 #endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include "m3d_engine.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
 #include "m3d_vulkan_mesh.h"
@@ -142,6 +145,19 @@ std::filesystem::path shaderFile(const char* name){
     std::error_code ec;
     const auto exe=std::filesystem::read_symlink("/proc/self/exe",ec);
     if(!ec){roots.push_back(exe.parent_path()/"vulkan");roots.push_back(exe.parent_path());}
+#elif defined(__APPLE__)
+    uint32_t executableSize=0;
+    (void)_NSGetExecutablePath(nullptr,&executableSize);
+    if(executableSize){
+        std::vector<char> executable(executableSize);
+        if(_NSGetExecutablePath(executable.data(),&executableSize)==0){
+            std::error_code ec;
+            auto path=std::filesystem::weakly_canonical(executable.data(),ec);
+            if(ec)path=std::filesystem::path(executable.data());
+            roots.push_back(path.parent_path()/"vulkan");
+            roots.push_back(path.parent_path());
+        }
+    }
 #endif
     roots.push_back(std::filesystem::current_path()/"vulkan");
     roots.push_back(std::filesystem::current_path());
