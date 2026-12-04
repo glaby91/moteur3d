@@ -57,7 +57,7 @@ struct ExplorationSession {
 BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera,
                                const m3d::ShadowMap& shadow,bool rasterBackend=false){
     BackendResult result;
-    const QString backendLabel=rasterBackend?QStringLiteral("V17 D3D11 Raster"):QStringLiteral("V17 LumaTrace BVH4");
+    const QString backendLabel=rasterBackend?QStringLiteral("V17 D3D11 Raster — HLSL"):QStringLiteral("V17 LumaTrace BVH4 — HLSL");
     const auto start=std::chrono::steady_clock::now();
     const auto& rt=*request.scene;
     const auto& scene=rt.renderScene;
@@ -196,31 +196,26 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
         if(!request.directPresent)m3d::releaseDirectX11NativeForCurrentThread();
         result=renderEscargotF16(request,camera,shadow);
         if(!result.ok){
-            const QString opticalError=QString::fromStdWString(result.reason);
-            result.reason.clear();
-            // Optical failure must not change presentation. First recover on
-            // the same native swapchain using the approved Z Reflect path.
+            const std::wstring opticalError=result.reason;
             if(request.directPresent){
-                result.ok=m3d::renderLumaTraceNative(scene,snapshot.lumaTraceBvh4,shadow,camera,
-                    request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),
-                    result.stats,result.reason);
-                if(result.ok){
-                    result.renderer=QStringLiteral("V17 LumaTrace BVH4 — Z Reflect (secours Escargot : %1) — Direct GPU (swapchain)").arg(opticalError);
-                    return result;
-                }
-                const QString nativeError=QString::fromStdWString(result.reason);
+                // If native Escargot presentation fails, retry the same HLSL
+                // renderer through QImage. Never replace an Escargot failure
+                // with the Z Reflect renderer.
                 m3d::releaseDirectX11NativeForCurrentThread();
                 Request preview=request;preview.directPresent=false;
-                result=renderEscargotF16(preview,camera,shadow);
-                result.nativeFailure=nativeError;
-                if(result.ok){result.nativeFallback=true;return result;}
+                BackendResult previewResult=renderEscargotF16(preview,camera,shadow);
+                previewResult.nativeFailure=QString::fromStdWString(opticalError);
+                if(previewResult.ok){
+                    previewResult.nativeFallback=true;
+                    return previewResult;
+                }
+                const std::wstring previewError=previewResult.reason;
+                previewResult.reason=L"Z Escargot HLSL natif : "+opticalError+
+                    L"; aperçu Qt : "+previewError;
+                result=std::move(previewResult);
+            }else{
+                result.reason=L"Z Escargot HLSL LumaTrace : "+opticalError;
             }
-            result.reason.clear();
-            result.ok=m3d::renderLumaTracePreview(scene,snapshot.lumaTraceBvh4,shadow,camera,
-                request.width,request.height,result.pixels,result.stats,result.reason);
-            result.nativeFallback=request.directPresent&&result.ok;
-            if(result.ok)result.renderer=QStringLiteral("V17 LumaTrace BVH4 — Z Reflect (secours Escargot : %1) — Qt (QImage)").arg(opticalError);
-            else result.reason=L"Escargot: "+opticalError.toStdWString()+L"; Z Reflect: "+result.reason;
         }
     }
 #endif
