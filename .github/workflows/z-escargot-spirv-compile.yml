@@ -10,7 +10,7 @@ on:
       - 'v17/vulkan/m3d_vulkan_mesh.h'
       - 'v17/vulkan/escargot_spirv/**'
       - 'v17/vulkan/shaders/**'
-      - 'v17/vulkan/tests/vulkan_gpu_smoke.cpp'
+      - 'v17/vulkan/tests/**'
       - 'v17/moteur3d_v17_render_vulkan.cpp'
       - 'v17/escargot/**'
       - 'experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h'
