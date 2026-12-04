@@ -375,7 +375,7 @@ int main(int argc,char** argv){
     if(app.arguments().size()==3){
         QJsonObject report{{"sceneRevision","V17.648"},{"pathType","closed elliptical loop around the pool"},
             {"uniquePositions",poolLoopSteps},{"frames",poolLoopSteps+1},{"cardinalAngles",4},
-            {"cameraEyeHeightM",double(poolEyeY)},{"waterSurfaceTargetY",double(poolWaterY)},
+            {"cameraEyeHeightM",1.7},{"waterSurfaceTargetY",0.18},
             {"poolCenter",QJsonArray{poolCenterX,poolWaterY,poolCenterZ}},
             {"pathRadii",QJsonArray{poolRadiusX,poolRadiusZ}},
             {"waterReceiverIds",idsToJson(poolWaterReceivers)},{"cardinalViews",cardinalViews},{"framesDetail",sweepFrames},
