@@ -408,6 +408,7 @@ if(Vulkan_FOUND)
     target_include_directories(v17_vulkan_gpu_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(v17_vulkan_gpu_smoke PRIVATE cse_warp::core Qt6::Gui)
+    # Runs both standard raster and the Escargot optical pass under a real Vulkan ICD.
     add_test(NAME v17_z_escargot_spirv_lavapipe
         COMMAND "$<TARGET_FILE:v17_vulkan_gpu_smoke>")
     set_tests_properties(v17_z_escargot_spirv_lavapipe PROPERTIES
