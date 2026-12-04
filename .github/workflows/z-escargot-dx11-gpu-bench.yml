@@ -91,21 +91,27 @@ jobs:
           if ($captureInput) { $captureSeconds = [int]$captureInput }
           if ($captureSeconds -lt 30 -or $captureSeconds -gt 600) { throw 'Capture duration must be from 30 to 600 seconds' }
           $apps = @(Get-ChildItem build-zescargot-bench -Recurse -File -Filter moteur3d_v17.exe)
-          $cores = @(Get-ChildItem build-zescargot-bench -Recurse -File -Filter moteur3d_v16_core.dll)
-          $analyzers = @(Get-ChildItem build-zgpu -Recurse -File -Filter ZGpuAnalyzer.exe | Where-Object { $_.FullName -match 'Release' })
-          if ($apps.Count -ne 1 -or $cores.Count -ne 1 -or $analyzers.Count -ne 1) { throw 'Ambiguous WARP or GPU Analyzer build output' }
+          if ($apps.Count -ne 1) { throw "Expected one WARP executable, found $($apps.Count)" }
           $source = $apps[0].DirectoryName
+          $core = Join-Path $source 'moteur3d_v16_core.dll'
+          $analyzer = Join-Path $PWD 'build-zgpu/Release/ZGpuAnalyzer.exe'
+          if (!(Test-Path -LiteralPath $core -PathType Leaf)) { throw "Engine core DLL not colocated with WARP: $core" }
+          if (!(Test-Path -LiteralPath $analyzer -PathType Leaf)) { throw "GPU Analyzer executable missing: $analyzer" }
+          Write-Host "WARP: $($apps[0].FullName)"
+          Write-Host "Engine core: $core"
+          Write-Host "GPU Analyzer: $analyzer"
           $dist = Join-Path $PWD 'dist-zescargot-dx11-gpu-bench'
           New-Item -ItemType Directory -Force $dist | Out-Null
-          foreach ($item in @('moteur3d_v17.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
+          foreach ($item in @('moteur3d_v17.exe','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
             $p = Join-Path $source $item
             if (!(Test-Path -LiteralPath $p)) { throw "Missing application resource: $item" }
             Copy-Item -LiteralPath $p -Destination $dist -Recurse -Force
           }
+          Copy-Item -LiteralPath $core -Destination "$dist/moteur3d_v16_core.dll"
           New-Item -ItemType Directory -Force "$dist/materials", "$dist/tools/gpu-analyzer" | Out-Null
           Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
           Copy-Item "$env:ZESCARGOT_SCENE_ROOT/SCENE_VERSION.json" $dist
-          Copy-Item $analyzers[0].FullName "$dist/tools/gpu-analyzer/ZGpuAnalyzer.exe"
+          Copy-Item -LiteralPath $analyzer -Destination "$dist/tools/gpu-analyzer/ZGpuAnalyzer.exe"
           Copy-Item tools/z_gpu_analyzer/Z_GPU_ANALYZER.ps1, tools/z_gpu_analyzer/Z_GPU_ANALYZER.bat, tools/z_gpu_analyzer/Z_GPU_ANALYZER_NVIDIA.bat, tools/z_gpu_analyzer/README.md "$dist/tools/gpu-analyzer/"
           Copy-Item v17/tools/z_escargot_dx11_gpu_bench.ps1 "$dist/tools/gpu-analyzer/"
           Copy-Item v17/tools/LANCER_ZESCARGOT_DX11_GPU_BENCH.bat $dist
