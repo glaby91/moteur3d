@@ -214,7 +214,7 @@ try{
     finally{foreach($key in $envValues.Keys){[Environment]::SetEnvironmentVariable($key,$previousEnv[$key],'Process')}}
     Write-Host "Profil automatique : V17.644, caméra piscine/fresque, DX11 Raster, Z-Escargot 008B, 1920x1080, grille lumières $LightGrid, Ultra/MSAA 8x."
     Write-Host 'Le rendu de secours reste capturé pour diagnostic, mais ne valide pas 008B.'
-    Write-Host 'Le moteur lance seul l’exploration fixe et la télémétrie locale.'
+    Write-Host 'Le moteur lance seul exploration fixe et la télémétrie locale.'
     $deadline=[DateTime]::UtcNow.AddMinutes(3)
     $readySample=$null
     while(!$readySample -and [DateTime]::UtcNow -lt $deadline){
@@ -223,7 +223,7 @@ try{
         $readySample=Get-LatestBenchSample
         if(!$readySample){Start-Sleep -Seconds 1}
     }
-    if(!$readySample){throw ("Aucune télémétrie DX11/008B n’a été reçue en 1920 pixels de large : {0}" -f (Get-InvalidSampleDescription))}
+    if(!$readySample){throw ("Aucune télémétrie DX11/008B n a ete recue en 1920 pixels de large : {0}" -f (Get-InvalidSampleDescription))}
     if([int]$readySample.height -ne 1080){
         Add-Type -AssemblyName System.Windows.Forms
         $shell=New-Object -ComObject WScript.Shell
@@ -238,7 +238,7 @@ try{
             $readySample=Get-LatestBenchSample -RequireFullHd
             if(!$readySample){Start-Sleep -Seconds 1}
         }
-        if(!$readySample){throw ("Aucune télémétrie DX11/008B n’a été reçue en plein écran 1920x1080 : {0}" -f (Get-InvalidSampleDescription))}
+        if(!$readySample){throw ("Aucune télémétrie DX11/008B n a ete recue en plein écran 1920x1080 : {0}" -f (Get-InvalidSampleDescription))}
     }
     Start-Sleep -Seconds 5
     $readySample=Get-LatestBenchSample -RequireFullHd
