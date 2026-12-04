@@ -2,7 +2,7 @@ name: V17 macOS ARM64 Vulkan experimental
 run-name: CSE WARP macOS ARM64 MoltenVK build ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'test/macos-metal-vulkan', 'fix/v17-scene-optional-desktop']
+    branches: [master, 'test/macos-metal-vulkan', 'fix/v17-scene-optional-desktop', 'feature/z-escargot-spirv-module']
     paths: ['.github/workflows/build-macos-vulkan.yml','v16/**','v17/**','engine/**','experiments/**']
   workflow_dispatch:
 permissions:
@@ -215,6 +215,14 @@ jobs:
           cp build-macos/moteur3d_v17 build-macos/moteur3d_v17_benchmark build-macos/moteur3d_v17_campaign build-macos/moteur3d_v17_gibake build-macos/v17_vulkan_gpu_smoke build-macos/v17_macos_scene_smoke "$dst/"
           cp build-macos/v16/libmoteur3d_v16_core.dylib "$dst/"
           cp -R build-macos/vulkan build-macos/audio build-macos/shaders build-macos/benchmark-civic "$dst/"
+          for shader in \
+            z_escargot_spirv.resident.vert.spv \
+            z_escargot_spirv.resident.frag.spv \
+            z_escargot_spirv.raster.vert.spv \
+            z_escargot_spirv.raster.baseline.frag.spv \
+            z_escargot_spirv.raster.fast.frag.spv; do
+            test -s "$dst/vulkan/$shader"
+          done
           cp build-macos/render_modules.json "$RUNNER_TEMP/SCENE_VERSION.json" "$dst/"
           mkdir -p "$dst/materials"
           cp v17/materials/zmaterial8192.json "$dst/materials/"
