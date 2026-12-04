@@ -189,7 +189,8 @@ function Read-ArchiveWindows([string]$Path) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive=[IO.Compression.ZipFile]::OpenRead($Path)
     try{
-        $entry=$archive.GetEntry('adapter'+[char]92+'windows.csv')
+        $entry=$archive.GetEntry('adapter/windows.csv')
+        if(!$entry){$entry=$archive.GetEntry('adapter'+[char]92+'windows.csv')}
         if(!$entry){return @()}
         $reader=[IO.StreamReader]::new($entry.Open())
         try{$csvLines=$reader.ReadToEnd() -split '\r?\n';return @($csvLines|ConvertFrom-Csv)}finally{$reader.Dispose()}
