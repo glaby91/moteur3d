@@ -219,7 +219,7 @@ try{
     $readySample=$null
     while(!$readySample -and [DateTime]::UtcNow -lt $deadline){
         $proc.Refresh()
-        if($proc.HasExited){throw "WARP s'est ferme pendant le chargement (code $($proc.ExitCode))."}
+        if($proc.HasExited){throw "WARP s est ferme pendant le chargement (code $($proc.ExitCode))."}
         $readySample=Get-LatestBenchSample
         if(!$readySample){Start-Sleep -Seconds 1}
     }
@@ -234,7 +234,7 @@ try{
         $deadline=[DateTime]::UtcNow.AddMinutes(3)
         while(!$readySample -and [DateTime]::UtcNow -lt $deadline){
             $proc.Refresh()
-            if($proc.HasExited){throw "WARP s'est ferme pendant le passage en plein écran (code $($proc.ExitCode))."}
+            if($proc.HasExited){throw "WARP s est ferme pendant le passage en plein écran (code $($proc.ExitCode))."}
             $readySample=Get-LatestBenchSample -RequireFullHd
             if(!$readySample){Start-Sleep -Seconds 1}
         }
