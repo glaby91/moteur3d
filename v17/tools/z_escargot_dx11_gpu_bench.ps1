@@ -430,7 +430,7 @@ $summary=[pscustomobject]@{
     diagnosticPresentedFps=$diagnosticFps;meanDiagnosticCpuSubmitMs=$meanDiagnosticCpuSubmit
     meanGpuMs=$meanGpu;meanEscargotOpticalMs=$meanEscOptical;meanEscargotPlanMs=$meanPlan
     telemetrySamples=$diagnosticRows.Count;validatedTelemetrySamples=$rows.Count
-    fallbackTelemetrySamples=@($diagnosticRows|Where-Object {$_.native_fallback -eq $true}).Count
+    fallbackTelemetrySamples=$fallbackTelemetrySampleCount
     appShutdown=$appShutdown;error=$errorText
 }
 $summaryCsvPath=Join-Path -Path $out -ChildPath 'bench-summary.csv'
