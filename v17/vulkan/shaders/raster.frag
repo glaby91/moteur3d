@@ -276,6 +276,9 @@ void main() {
    color+=vec3(.19,.32,.37)*stripe*(.025+.13*fresnelWater);
    float opacity=mix(.08,.24,clamp(fresnelWater*1.75,0.0,1.0));
    opacity=1.0-(1.0-clamp(f.materialProps[m].z,0.0,1.0))*(1.0-opacity);
+   #ifdef CSE_Z_ESCARGOT_SPIRV
+   color=composeEscargot(color,world,n);
+#endif
    if(f.misc.y<.5){
      color=color/(color+vec3(1.0));
      color=pow(max(color,vec3(0.0)),vec3(1.0/2.2));
@@ -284,6 +287,9 @@ void main() {
    return;
  }
 
+ #ifdef CSE_Z_ESCARGOT_SPIRV
+  color=composeEscargot(color,world,n);
+#endif
  if(f.misc.y<0.5){
    // Original Vulkan: legacy UNORM framebuffer, old tone/gamma path.
    color=color/(color+vec3(1.0));

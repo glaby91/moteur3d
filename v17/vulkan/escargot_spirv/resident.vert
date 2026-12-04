@@ -29,6 +29,9 @@ layout(push_constant) uniform OpticalPass {
     vec4 plane;
     float planeSign;
     uint blockBase;
+    uvec2 padding;
+    vec4 screenRect;
+    vec4 viewport;
 } passData;
 
 layout(location=0) out vec2 sourceUv;
@@ -110,11 +113,13 @@ void main() {
                          0.50 * daylight * direct * shadow;
 
     // Keep V17 Vulkan's positive-height viewport convention.
-    gl_Position = vec4(
+    vec2 ndc = vec2(
         dot(q, f.right.xyz) / max(f.right.w, 0.0001),
-        -dot(q, f.up.xyz) * f.forward.w / max(f.right.w, 0.0001),
-        depth,
-        z);
+        -dot(q, f.up.xyz) * f.forward.w / max(f.right.w, 0.0001));
+    vec2 screenPixel = (ndc + vec2(1.0)) * 0.5 * passData.viewport.xy;
+    vec2 local = (screenPixel - passData.screenRect.xy) / passData.screenRect.zw;
+    ndc = local * 2.0 - 1.0;
+    gl_Position = vec4(ndc, depth, z);
 
     sourceUv = uv;
     sourceNormal = normal;

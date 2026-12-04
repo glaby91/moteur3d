@@ -1,25 +1,21 @@
 #include "moteur3d_v17_render.h"
+#include "vulkan/escargot_spirv/plan_session.h"
 
 namespace cse::v17render {
-
-BackendResult renderVulkanRaster(const Request& request,const m3d::Camera& camera,
-                                 const m3d::ShadowMap& shadow){
-    BackendResult result;
-    const auto& scene=request.scene->renderScene;
-
+namespace {
+thread_local m3d::vulkan::escargotSpirv::PlanSession escargotSession;
+BackendResult renderStandardVulkan(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
+    BackendResult result;const auto& scene=request.scene->renderScene;
     m3d::releaseDirectX11NativeForCurrentThread();
-    if(request.directPresent)m3d::releaseVulkanPreviewForCurrentThread();
-    else m3d::releaseVulkanDirectForCurrentThread();
-
     if(request.directPresent){
+        m3d::releaseVulkanPreviewForCurrentThread();
         result.ok=m3d::renderVulkanDirectPresent(scene,shadow,camera,request.width,request.height,
             reinterpret_cast<void*>(request.nativeHandle),result.stats,result.reason,
             request.sharedVulkanInstance,request.sharedVulkanSurface);
         if(!result.ok){
             const std::wstring nativeReason=result.reason;
             result.nativeFailure=QString::fromStdWString(nativeReason);
-            m3d::releaseVulkanDirectForCurrentThread();
-            result.reason.clear();
+            m3d::releaseVulkanDirectForCurrentThread();result.reason.clear();
             result.ok=m3d::renderVulkanPreview(scene,shadow,camera,request.width,request.height,
                 result.pixels,result.stats,result.reason);
             result.nativeFallback=result.ok;
@@ -30,10 +26,71 @@ BackendResult renderVulkanRaster(const Request& request,const m3d::Camera& camer
             }
         }
     }else{
+        m3d::releaseVulkanDirectForCurrentThread();
         result.ok=m3d::renderVulkanPreview(scene,shadow,camera,request.width,request.height,
             result.pixels,result.stats,result.reason);
     }
     return result;
 }
-
+void copyMetrics(const m3d::vulkan::escargotSpirv::PlanSession::Metrics& m,EscargotTelemetry& t){
+    t.available=true;t.catalogue=m.catalogue;t.patches=m.patches;t.visible=m.visible;t.water=m.water;
+    t.rays=m.rays;t.receivers=m.receivers;t.curved=m.curved;t.deferred=m.deferred;t.sources=m.sources;
+    t.triangles=m.triangles;t.submittedTriangles=m.submittedTriangles;t.omitted=m.omitted;t.mini=m.mini;
+    t.lightingSamples=m.lightingSamples;t.reused=m.reused;t.totalMs=m.totalMs;t.receiverMs=m.receiverMs;
+    t.discoverMs=m.discoverMs;t.rankMs=m.rankMs;t.cullMs=m.cullMs;t.sortMs=m.sortMs;t.emitMs=m.emitMs;
+    t.testedObjects=m.testedObjects;t.testedTriangles=m.testedTriangles;t.lockedKept=m.lockedKept;
+    t.lockedLost=m.lockedLost;t.indexVisits=m.indexVisits;t.distanceExcluded=m.distanceExcluded;t.budgetCutoffs=m.budgetCutoffs;
+}
+BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
+    BackendResult optical;
+    if(!request.sceneDatabase){optical.reason=L"Z-Escargot-SPIR-V: scène sans base de données.";return optical;}
+    auto& runtime=*request.scene;
+    std::vector<uint32_t> owners;
+    if(!m3d::escargot::objectMap(runtime,owners)){optical.reason=L"Z-Escargot-SPIR-V: plages d’objets invalides.";return optical;}
+    if(runtime.renderScene.escargotReceiverIds!=owners){
+        runtime.renderScene.escargotReceiverIds=std::move(owners);
+        runtime.renderScene.markGpuGeometryChanged();escargotSession.reset();
+    }
+    std::string planError;
+    if(!escargotSession.prepare(runtime,*request.sceneDatabase,planError)){
+        optical.reason=QString::fromStdString(planError).toStdWString();return optical;
+    }
+    m3d::vulkan::escargotSpirv::PlanSession::Metrics metrics;
+    const m3d::EscargotPacketBuild* packet=escargotSession.build(camera,shadow,request.width,request.height,metrics,planError);
+    if(!packet){optical.reason=QString::fromStdString(planError).toStdWString();return optical;}
+    const auto& scene=runtime.renderScene;
+    m3d::releaseDirectX11NativeForCurrentThread();
+    if(request.directPresent){
+        m3d::releaseVulkanPreviewForCurrentThread();
+        optical.ok=m3d::renderVulkanEscargotSpirvDirectPresent(scene,shadow,camera,request.width,request.height,
+            reinterpret_cast<void*>(request.nativeHandle),*packet,optical.stats,optical.reason,
+            request.sharedVulkanInstance,request.sharedVulkanSurface);
+    }else{
+        m3d::releaseVulkanDirectForCurrentThread();
+        optical.ok=m3d::renderVulkanEscargotSpirvPreview(scene,shadow,camera,request.width,request.height,
+            *packet,optical.pixels,optical.stats,optical.reason);
+    }
+    if(!optical.ok)return optical;
+    copyMetrics(metrics,optical.escargotTelemetry);
+    optical.stats.rays=metrics.rays;optical.stats.primarySamples=metrics.rays;
+    optical.renderer=QStringLiteral("V17 Vulkan Raster — Z-Escargot-SPIR-V 008B — %1 récepteurs").arg(packet->projectedRanges.size());
+    return optical;
+}
+}
+BackendResult renderVulkanRaster(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
+    if(!request.escargot){escargotSession.reset();return renderStandardVulkan(request,camera,shadow);}
+    BackendResult optical=renderEscargotVulkan(request,camera,shadow);
+    if(optical.ok)return optical;
+    const std::wstring opticalReason=optical.reason;
+    m3d::releaseVulkanDirectForCurrentThread();m3d::releaseVulkanPreviewForCurrentThread();
+    BackendResult fallback=renderStandardVulkan(request,camera,shadow);
+    fallback.nativeFallback=fallback.ok;
+    fallback.nativeFailure=QString::fromStdWString(opticalReason);
+    if(fallback.ok)fallback.renderer=QStringLiteral("V17 Vulkan Raster — secours standard (Z-Escargot-SPIR-V: %1)").arg(fallback.nativeFailure);
+    else{
+        const std::wstring fallbackReason=fallback.reason;
+        fallback.reason=L"Z-Escargot-SPIR-V Vulkan: "+opticalReason+L"; raster Vulkan standard: "+fallbackReason;
+    }
+    return fallback;
+}
 } // namespace cse::v17render
