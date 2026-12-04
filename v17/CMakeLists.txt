@@ -408,6 +408,10 @@ if(Vulkan_FOUND)
     target_include_directories(v17_vulkan_gpu_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(v17_vulkan_gpu_smoke PRIVATE cse_warp::core Qt6::Gui)
+    add_test(NAME v17_z_escargot_spirv_lavapipe
+        COMMAND "$<TARGET_FILE:v17_vulkan_gpu_smoke>")
+    set_tests_properties(v17_z_escargot_spirv_lavapipe PROPERTIES
+        TIMEOUT 90 WORKING_DIRECTORY "$<TARGET_FILE_DIR:v17_vulkan_gpu_smoke>")
     if(TARGET v17_vulkan_spirv)
         add_dependencies(v17_vulkan_gpu_smoke v17_vulkan_spirv)
         add_custom_command(TARGET v17_vulkan_gpu_smoke POST_BUILD
