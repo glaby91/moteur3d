@@ -85,11 +85,18 @@ jobs:
       - name: Validate benchmark PowerShell syntax
         run: |
           $ErrorActionPreference = 'Stop'
+          $benchScript = (Resolve-Path 'v17/tools/z_escargot_dx11_gpu_bench.ps1').Path
           $tokens = $null
           $parseErrors = $null
-          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'v17/tools/z_escargot_dx11_gpu_bench.ps1').Path, [ref]$tokens, [ref]$parseErrors)
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($benchScript, [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count -gt 0) {
-            $parseErrors | Format-List | Out-String | Write-Host
+            $sourceLines = Get-Content -LiteralPath $benchScript
+            foreach ($parseError in $parseErrors) {
+              $lineNumber = $parseError.Extent.StartLineNumber
+              $columnNumber = $parseError.Extent.StartColumnNumber
+              Write-Host ("PowerShell parse error at {0}:{1}: {2}" -f $lineNumber, $columnNumber, $parseError.Message)
+              if ($lineNumber -gt 0 -and $lineNumber -le $sourceLines.Count) { Write-Host $sourceLines[$lineNumber - 1] }
+            }
             throw 'DX11 EU benchmark script has PowerShell parse errors.'
           }
       - name: Assemble offline bench package
