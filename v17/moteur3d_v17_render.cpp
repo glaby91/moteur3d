@@ -188,7 +188,7 @@ void collectGpuResult(BackendResult& backend,RenderWork& work){
 
 void collectRasterPresentation(const Request& request,BackendResult& backend,
                                Result& result,const RenderWork& work){
-    if(work.lumaTrace)result.escargotTelemetry=backend.escargotTelemetry;
+    if(work.lumaTrace||request.escargot)result.escargotTelemetry=backend.escargotTelemetry;
     result.nativeFailure=std::move(backend.nativeFailure);
     result.nativeFallback=backend.nativeFallback;
     result.directPresented=work.ok&&request.directPresent&&!result.nativeFallback;
