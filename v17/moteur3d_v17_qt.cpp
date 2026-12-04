@@ -2892,15 +2892,11 @@ private:
         form->addRow(QStringLiteral("Caméra"),cameraBox_);
         form->addRow(QStringLiteral("Méthode de rendu"),backendBox_);
         form->addRow(directDisplayBox_);
-        escargotBox_=new QCheckBox(QStringLiteral("Z Escargot 008B (F8) — DX11 / LumaTrace"));
+        escargotBox_=new QCheckBox(QStringLiteral("Z Escargot 008B SPIR-V (F8) — Vulkan / DX11 / LumaTrace"));
         escargotBox_->setObjectName(QStringLiteral("v17EscargotF16"));
-        escargotBox_->setToolTip(QStringLiteral("Réflexions géométriques 008B sans rayon BVH ni caméra secondaire. Disponible avec DirectX 11 Raster et LumaTrace ; F8 active ou désactive ce mode sans changer la présentation."));
-#ifdef _WIN32
+        escargotBox_->setToolTip(QStringLiteral("Réflexions géométriques Z-Escargot 008B sans rayon BVH ni caméra secondaire. Disponible avec Vulkan Raster (module SPIR-V), DirectX 11 Raster et LumaTrace ; F8 active ou désactive ce mode."));
         escargotBox_->setEnabled(supportsEscargotBackend(backendBox_->currentIndex()));
         escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
-#else
-        escargotBox_->setEnabled(false);
-#endif
         auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 V15 — MEMORY 004"));
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
         lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
@@ -3781,6 +3777,7 @@ private:
 #endif
     }
     bool supportsEscargotBackend(int index) const{
+        if(index==int(cse::v17render::Backend::Vulkan))return true;
 #ifdef _WIN32
         return index==int(cse::v17render::Backend::D3D11Raster)||
                index==int(cse::v17render::Backend::LumaTrace);
@@ -3790,12 +3787,8 @@ private:
 #endif
     }
     bool escargotSelected() const{
-#ifdef _WIN32
         return backendBox_&&supportsEscargotBackend(backendBox_->currentIndex())&&
                escargotBox_&&escargotBox_->isChecked();
-#else
-        return false;
-#endif
     }
     bool nativeDirectSelected() const{
 #ifdef _WIN32
@@ -3974,7 +3967,7 @@ private:
         const int index=backendBox_->currentIndex();
         QString name=backendBox_->currentText();
         if(index==4)name=escargotSelected()?QStringLiteral("V17 D3D11 Raster — Z Escargot 008B"):QStringLiteral("V17 D3D11 Raster");
-        else if(index==5)name=QStringLiteral("V17 Vulkan Raster");
+        else if(index==5)name=escargotSelected()?QStringLiteral("V17 Vulkan Raster — Z-Escargot SPIR-V 008B"):QStringLiteral("V17 Vulkan Raster");
         else if(index==6)name=escargotSelected()?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot 008B"):QStringLiteral("V17 LumaTrace BVH4");
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){
