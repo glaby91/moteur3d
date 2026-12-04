@@ -3,7 +3,7 @@ run-name: CSE WARP V17 Vulkan + Z-Escargot SPIR-V — Windows package ${{ github
 on:
   push:
     branches: ['audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
-    paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/backends/fetch_reference_scene.py', 'v17/moteur3d_v17_qt.cpp', 'v17/moteur3d_v17_render_vulkan.cpp', 'v17/vulkan/m3d_vulkan.cpp', 'v17/vulkan/tests/vulkan_gpu_smoke.cpp', 'v17/vulkan/escargot_spirv/**']
+    paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/backends/fetch_reference_scene.py', 'v17/tools/escargot_explore_smoke.cpp', 'v17/moteur3d_v17_qt.cpp', 'v17/moteur3d_v17_render_vulkan.cpp', 'v17/vulkan/m3d_vulkan.cpp', 'v17/vulkan/tests/vulkan_gpu_smoke.cpp', 'v17/vulkan/escargot_spirv/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build integrated Windows V17 application
         run: |
-          cmake --build build-windows-native --config Release --target moteur3d_v17 --parallel 4
+          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_escargot_explore_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Guard Vulkan Z-Escargot UI routing
         run: |
@@ -117,6 +117,30 @@ jobs:
           $p = Start-Process -FilePath "$root/moteur3d_v17.exe" -ArgumentList @('--smoke-walking-collisions', ('"{0}"' -f "$root/benchmark-civic/scene.json")) -WorkingDirectory $root -PassThru
           if (!$p.WaitForExit(180000)) { $p.Kill(); throw 'Packaged smoke timeout' }
           if ($p.ExitCode -ne 0) { throw "Packaged smoke exit $($p.ExitCode)" }
+      - name: Full pool camera loop — 64 steps and four ground-level angles
+        timeout-minutes: 15
+        env:
+          QT_QPA_PLATFORM: offscreen
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $test = Get-ChildItem build-windows-native -Recurse -File -Filter v17_escargot_explore_smoke.exe | Select-Object -First 1
+          if (!$test) { throw 'Pool camera sweep executable missing' }
+          $scene = "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic/scene.json"
+          $out = Join-Path $PWD 'pool-camera-sweep'
+          & $test.FullName $scene $out
+          if ($LASTEXITCODE -ne 0) { throw "Pool camera sweep failed with exit code $LASTEXITCODE" }
+          $report = Get-Content "$out/pool-camera-sweep/pool-camera-sweep.json" -Raw | ConvertFrom-Json
+          if ($report.sceneRevision -ne 'V17.648' -or $report.frames -ne 65 -or $report.cardinalAngles -ne 4 -or $report.cameraEyeHeightM -ne 1.7) {
+            throw 'Pool camera sweep report is incomplete or does not use the requested ground-level 4-angle loop'
+          }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pool-camera-sweep-v17.648-${{ github.run_number }}
+          path: pool-camera-sweep/
+          if-no-files-found: warn
+          compression-level: 1
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
