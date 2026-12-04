@@ -4,6 +4,33 @@ layout(location=1) in vec3 normal;
 layout(location=2) in vec3 world;
 layout(location=3) flat in uint material;
 layout(location=0) out vec4 result;
+#ifdef CSE_Z_ESCARGOT_SPIRV
+layout(location=4) flat in uint receiverId;
+layout(set=1,binding=3) uniform sampler2D escargotLayer0;
+layout(set=1,binding=4) uniform sampler2D escargotLayer1;
+layout(set=1,binding=5) uniform sampler2D escargotLayer2;
+layout(set=1,binding=6) uniform sampler2D escargotLayer3;
+layout(set=1,binding=7,std430) readonly buffer EscargotReceiverMap { uint slots[]; } escargotReceiverMap;
+layout(set=1,binding=8,std430) readonly buffer EscargotReceiverData { vec4 values[]; } escargotReceiverData;
+vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
+ if(receiverId==0u || receiverId>=uint(escargotReceiverMap.slots.length())) return base;
+ uint mapped=escargotReceiverMap.slots[receiverId];
+ if(mapped==0u || mapped>4u) return base;
+ uint slot=mapped-1u;
+ vec4 plane=escargotReceiverData.values[slot*2u];
+ vec4 rect=escargotReceiverData.values[slot*2u+1u];
+ if(abs(dot(worldPosition,plane.xyz)-plane.w)>0.003 || rect.z<=0.0 || rect.w<=0.0) return base;
+ vec2 localUv=clamp((gl_FragCoord.xy-rect.xy)/rect.zw,vec2(0.001),vec2(0.999));
+ vec4 reflected;
+ if(slot==0u) reflected=texture(escargotLayer0,localUv);
+ else if(slot==1u) reflected=texture(escargotLayer1,localUv);
+ else if(slot==2u) reflected=texture(escargotLayer2,localUv);
+ else reflected=texture(escargotLayer3,localUv);
+ float cosine=clamp(abs(dot(normalize(surfaceNormal),normalize(f.eye.xyz-worldPosition))),0.0,1.0);
+ float fresnel=0.04+0.96*pow(1.0-cosine,5.0);
+ return mix(base,reflected.rgb,clamp(fresnel*reflected.a,0.0,1.0));
+}
+#endif
 layout(set=0,binding=0,std140) uniform Frame {
  vec4 eye,forward,right,up,sun,sky;
  vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;

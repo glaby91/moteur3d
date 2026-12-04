@@ -7,6 +7,7 @@ on:
     paths:
       - 'v17/CMakeLists.txt'
       - 'v17/vulkan/escargot_spirv/**'
+      - 'v17/vulkan/shaders/**'
       - '.github/workflows/z-escargot-spirv-compile.yml'
   workflow_dispatch:
 permissions:
@@ -91,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S v17 -B build-spirv -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" -DM3D_REQUIRE_VULKAN=ON
-      - name: Compile only the Z-Escargot-SPIR-V shader target
+      - name: Compile Z-Escargot-SPIR-V resident and composite shader targets
         shell: bash
         run: cmake --build build-spirv --config Release --parallel 2 --target v17_z_escargot_spirv_shaders
       - name: Verify generated SPIR-V files
@@ -100,3 +101,6 @@ jobs:
           set -euo pipefail
           test -s build-spirv/vulkan-shaders/z_escargot_spirv.resident.vert.spv
           test -s build-spirv/vulkan-shaders/z_escargot_spirv.resident.frag.spv
+          test -s build-spirv/vulkan-shaders/z_escargot_spirv.raster.vert.spv
+          test -s build-spirv/vulkan-shaders/z_escargot_spirv.raster.baseline.frag.spv
+          test -s build-spirv/vulkan-shaders/z_escargot_spirv.raster.fast.frag.spv

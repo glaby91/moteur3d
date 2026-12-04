@@ -324,6 +324,30 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 list(APPEND V17_ESCARGOT_SPIRV "${escargotSpv}")
                 list(APPEND V17_VULKAN_SPIRV "${escargotSpv}")
             endforeach()
+            # Optional main-raster variants add receiver IDs and composite the
+            # resident optical targets. The ordinary Vulkan shaders stay byte-for-byte
+            # on their existing pipeline when the module is disabled.
+            set(escargotRasterVert "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.raster.vert.spv")
+            add_custom_command(OUTPUT "${escargotRasterVert}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                COMMAND "${V17_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -DCSE_Z_ESCARGOT_SPIRV=1
+                    "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.vert" -o "${escargotRasterVert}"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.vert" VERBATIM)
+            list(APPEND V17_ESCARGOT_SPIRV "${escargotRasterVert}")
+            foreach(profile IN ITEMS baseline fast)
+                set(escargotRasterFrag "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.raster.${profile}.frag.spv")
+                if(profile STREQUAL "fast")
+                    set(escargotFragDefine -DCSE_Z_ESCARGOT_SPIRV=1 -DCSE_WARP_VK_FAST_FRAGMENT=1)
+                else()
+                    set(escargotFragDefine -DCSE_Z_ESCARGOT_SPIRV=1)
+                endif()
+                add_custom_command(OUTPUT "${escargotRasterFrag}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 ${escargotFragDefine}
+                        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.frag" -o "${escargotRasterFrag}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.frag" VERBATIM)
+                list(APPEND V17_ESCARGOT_SPIRV "${escargotRasterFrag}")
+            endforeach()
             add_custom_target(v17_z_escargot_spirv_shaders
                 DEPENDS ${V17_ESCARGOT_SPIRV})
             add_custom_target(v17_vulkan_spirv DEPENDS ${V17_VULKAN_SPIRV})
