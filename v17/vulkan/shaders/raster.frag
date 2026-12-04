@@ -31,14 +31,20 @@ vec4 sampleEscargot(vec3 worldPosition) {
  if(mapped==0u || mapped>4u) return vec4(0.0);
  uint slot=mapped-1u;
  vec4 plane=escargotReceiverData.values[slot*3u];
- vec4 rect=escargotReceiverData.values[slot*3u+1u];
+ vec4 viewport=escargotReceiverData.values[slot*3u+1u];
  vec2 uvScale=escargotReceiverData.values[slot*3u+2u].xy;
- if(abs(dot(worldPosition,plane.xyz)-plane.w)>0.003 || rect.z<=0.0 || rect.w<=0.0) return vec4(0.0);
- vec2 localUv=clamp((gl_FragCoord.xy-rect.xy)/rect.zw,vec2(0.001),vec2(0.999))*uvScale;
- if(slot==0u) return texture(escargotLayer0,localUv);
- if(slot==1u) return texture(escargotLayer1,localUv);
- if(slot==2u) return texture(escargotLayer2,localUv);
- return texture(escargotLayer3,localUv);
+ if(abs(dot(worldPosition,plane.xyz)-plane.w)>0.003 ||
+    viewport.x<=0.0 || viewport.y<=0.0 ||
+    any(lessThanEqual(uvScale,vec2(0.0)))) return vec4(0.0);
+ // Match DX11: sample the receiver's layer at this fragment's full-frame
+ // pixel coordinate, scaled to the active optical viewport.
+ vec2 opticalUv=(gl_FragCoord.xy/viewport.xy)*uvScale;
+ vec2 texel=0.5/vec2(textureSize(escargotLayer0,0));
+ opticalUv=clamp(opticalUv,texel,max(texel,uvScale-texel));
+ if(slot==0u) return textureLod(escargotLayer0,opticalUv,0.0);
+ if(slot==1u) return textureLod(escargotLayer1,opticalUv,0.0);
+ if(slot==2u) return textureLod(escargotLayer2,opticalUv,0.0);
+ return textureLod(escargotLayer3,opticalUv,0.0);
 }
 float escargotWeight(vec3 worldPosition,vec3 surfaceNormal,float layerAlpha) {
  float cosine=clamp(abs(dot(normalize(surfaceNormal),normalize(f.eye.xyz-worldPosition))),0.0,1.0);

@@ -112,13 +112,13 @@ void main() {
     float illumination = 0.16 + 0.34 * daylight +
                          0.50 * daylight * direct * shadow;
 
-    // Keep V17 Vulkan's positive-height viewport convention.
+    // Keep V17 Vulkan's positive-height viewport convention and the same
+    // full-frame projection as DX11. The receiver footprint is clipped by a
+    // matching per-range scissor; remapping it to fill the target shifts the
+    // reflected image within the receiver.
     vec2 ndc = vec2(
         dot(q, f.right.xyz) / max(f.right.w, 0.0001),
         -dot(q, f.up.xyz) * f.forward.w / max(f.right.w, 0.0001));
-    vec2 screenPixel = (ndc + vec2(1.0)) * 0.5 * passData.viewport.xy;
-    vec2 local = (screenPixel - passData.screenRect.xy) / passData.screenRect.zw;
-    ndc = local * 2.0 - 1.0;
     gl_Position = vec4(ndc, depth, z);
 
     sourceUv = uv;

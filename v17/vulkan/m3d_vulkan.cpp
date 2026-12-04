@@ -2079,9 +2079,9 @@ class VulkanRaster final {
             receiverMap[range.receiver]=uint32_t(i+1u);
             receiverData[3u*i]={packet.data[planeAt+1],packet.data[planeAt+2],
                                 packet.data[planeAt+3],packet.data[distanceAt]};
-            receiverData[3u*i+1u]={float(range.x),float(range.y),float(range.w),float(range.h)};
-            const uint32_t targetW=std::clamp(uint32_t((uint64_t(range.w)*range.resolutionPercent+99u)/100u),1u,escargotTargetWidth_);
-            const uint32_t targetH=std::clamp(uint32_t((uint64_t(range.h)*range.resolutionPercent+99u)/100u),1u,escargotTargetHeight_);
+            receiverData[3u*i+1u]={float(w),float(h),0.f,0.f};
+            const uint32_t targetW=std::clamp(uint32_t((uint64_t(w)*range.resolutionPercent)/100u),1u,escargotTargetWidth_);
+            const uint32_t targetH=std::clamp(uint32_t((uint64_t(h)*range.resolutionPercent)/100u),1u,escargotTargetHeight_);
             receiverData[3u*i+2u]={float(targetW)/float(escargotTargetWidth_),
                                    float(targetH)/float(escargotTargetHeight_),0.f,0.f};
         }
@@ -2095,7 +2095,6 @@ class VulkanRaster final {
         escargotUploadedSceneRevision_=scene.gpuCacheRevision;
         escargotUploadedScene_=&scene;
         escargotPlanUploaded_=packet.projectedKey!=0;
-        (void)w;(void)h;
     }
     void updateEscargotDescriptors(){
         if(!escargotDescriptor_||!escargotSource_.handle||!escargotBlocks_.handle||
@@ -2142,20 +2141,31 @@ class VulkanRaster final {
             pc.blockBase=0;
             pc.screenRect[0]=float(range.x);pc.screenRect[1]=float(range.y);
             pc.screenRect[2]=float(range.w);pc.screenRect[3]=float(range.h);
-            const uint32_t targetW=std::clamp(uint32_t((uint64_t(range.w)*range.resolutionPercent+99u)/100u),1u,escargotTargetWidth_);
-            const uint32_t targetH=std::clamp(uint32_t((uint64_t(range.h)*range.resolutionPercent+99u)/100u),1u,escargotTargetHeight_);
+            // DX11 renders each receiver into a full-frame, resolution-scaled
+            // optical layer and clips it to that receiver's projected screen rect.
+            const uint32_t targetW=std::clamp(uint32_t((uint64_t(w)*range.resolutionPercent)/100u),1u,escargotTargetWidth_);
+            const uint32_t targetH=std::clamp(uint32_t((uint64_t(h)*range.resolutionPercent)/100u),1u,escargotTargetHeight_);
             pc.viewport[0]=float(w);pc.viewport[1]=float(h);
             pc.viewport[2]=float(targetW);pc.viewport[3]=float(targetH);
             VkClearValue clears[2]{};
             clears[0].color={{clearColor.x/255.f,clearColor.y/255.f,clearColor.z/255.f,1.f}};
             clears[1].depthStencil={1.f,0};
             VkRect2D area{{0,0},{targetW,targetH}};
+            const int64_t x0=std::max<int64_t>(0,int64_t(range.x)*targetW/w-1);
+            const int64_t y0=std::max<int64_t>(0,int64_t(range.y)*targetH/h-1);
+            const int64_t x1=std::min<int64_t>(targetW,
+                ((int64_t(range.x)+range.w)*targetW+w-1)/w+1);
+            const int64_t y1=std::min<int64_t>(targetH,
+                ((int64_t(range.y)+range.h)*targetH+h-1)/h+1);
+            VkRect2D scissor{{int32_t(x0),int32_t(y0)},
+                {uint32_t(std::max<int64_t>(0,x1-x0)),
+                 uint32_t(std::max<int64_t>(0,y1-y0))}};
             VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             pass.renderPass=escargotRenderPass_;pass.framebuffer=escargotFramebuffer_[r];
             pass.renderArea=area;pass.clearValueCount=2;pass.pClearValues=clears;
             vkCmdBeginRenderPass(cmd_,&pass,VK_SUBPASS_CONTENTS_INLINE);
             VkViewport viewport{0.f,0.f,float(targetW),float(targetH),0.f,1.f};
-            vkCmdSetViewport(cmd_,0,1,&viewport);vkCmdSetScissor(cmd_,0,1,&area);
+            vkCmdSetViewport(cmd_,0,1,&viewport);vkCmdSetScissor(cmd_,0,1,&scissor);
             vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotPipelineLayout_,
                                     0,2,sets,0,nullptr);
             vkCmdPushConstants(cmd_,escargotPipelineLayout_,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(Push),&pc);
