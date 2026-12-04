@@ -3,7 +3,7 @@ run-name: CSE WARP V17 Vulkan + Z-Escargot SPIR-V — Windows package ${{ github
 on:
   push:
     branches: ['audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
-    paths: ['.github/workflows/package-v17-native-windows.yml']
+    paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/moteur3d_v17_qt.cpp', 'v17/moteur3d_v17_render_vulkan.cpp', 'v17/vulkan/escargot_spirv/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -52,6 +52,12 @@ jobs:
         run: |
           cmake --build build-windows-native --config Release --target moteur3d_v17 --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Guard Vulkan Z-Escargot UI routing
+        run: |
+          $ui = Get-Content v17/moteur3d_v17_qt.cpp -Raw
+          if (!$ui.Contains('if(index==int(cse::v17render::Backend::Vulkan))return true;')) { throw 'Vulkan must expose the Z-Escargot toggle' }
+          if (!$ui.Contains('renderRequest.escargot=escargotSelected();')) { throw 'Render request must carry the Z-Escargot selection' }
+          if (!$ui.Contains('V17 Vulkan Raster — Z-Escargot SPIR-V 008B')) { throw 'Vulkan renderer status must identify Z-Escargot SPIR-V' }
       - name: Assemble portable offline package
         run: |
           $ErrorActionPreference = 'Stop'
@@ -93,7 +99,7 @@ jobs:
       - name: Publish Windows ZIP immediately
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-NATIVE-MODULES-BETA-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-V17.037-Vulkan-Z-Escargot-SPIR-V-Windows-x64-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1
