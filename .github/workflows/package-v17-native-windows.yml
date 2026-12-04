@@ -3,7 +3,7 @@ run-name: CSE WARP V17 Vulkan + Z-Escargot SPIR-V — Windows package ${{ github
 on:
   push:
     branches: ['audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
-    paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/moteur3d_v17_qt.cpp', 'v17/moteur3d_v17_render_vulkan.cpp', 'v17/vulkan/escargot_spirv/**']
+    paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/moteur3d_v17_qt.cpp', 'v17/moteur3d_v17_render_vulkan.cpp', 'v17/vulkan/m3d_vulkan.cpp', 'v17/vulkan/tests/vulkan_gpu_smoke.cpp', 'v17/vulkan/escargot_spirv/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -58,6 +58,10 @@ jobs:
           if (!$ui.Contains('if(index==int(cse::v17render::Backend::Vulkan))return true;')) { throw 'Vulkan must expose the Z-Escargot toggle' }
           if (!$ui.Contains('renderRequest.escargot=escargotSelected();')) { throw 'Render request must carry the Z-Escargot selection' }
           if (!$ui.Contains('V17 Vulkan Raster — Z-Escargot SPIR-V 008B')) { throw 'Vulkan renderer status must identify Z-Escargot SPIR-V' }
+          $vk = Get-Content v17/vulkan/m3d_vulkan.cpp -Raw
+          if (!$vk.Contains('escargotUploadedPlanKey_==packet.projectedKey')) { throw 'Unchanged optical geometry must stay cached between frames' }
+          $smoke = Get-Content v17/vulkan/tests/vulkan_gpu_smoke.cpp -Raw
+          if (!$smoke.Contains('visible reflected pixels')) { throw 'Vulkan smoke must assert visible reflection output' }
       - name: Assemble portable offline package
         run: |
           $ErrorActionPreference = 'Stop'
