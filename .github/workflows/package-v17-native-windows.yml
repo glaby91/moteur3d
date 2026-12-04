@@ -2,7 +2,7 @@ name: CSE WARP Windows native module package
 run-name: CSE WARP V17.037 native modules — Windows package ${{ github.run_number }}
 on:
   push:
-    branches: ['audit/v17-core-stability-001']
+    branches: ['audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
     paths: ['.github/workflows/package-v17-native-windows.yml']
   workflow_dispatch:
 permissions:
@@ -76,7 +76,7 @@ jobs:
           if ($scene.revision -ne 'V17.639') { throw "Unexpected scene revision: $($scene.revision)" }
           windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($name in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
+          foreach ($name in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
             if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
           }
           @{productVersion='17.037'; architecture='native-modules-beta'; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.639'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
