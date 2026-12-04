@@ -430,12 +430,13 @@ $summary=[pscustomobject]@{
     fallbackTelemetrySamples=@($diagnosticRows|Where-Object {$_.native_fallback -eq $true}).Count
     appShutdown=$appShutdown;error=$errorText
 }
-$summary|Export-Csv -LiteralPath (Join-Path $out 'bench-summary.csv') -NoTypeInformation -Encoding UTF8
+$summaryCsvPath=Join-Path -Path $out -ChildPath 'bench-summary.csv'
+$summary | Export-Csv -LiteralPath $summaryCsvPath -NoTypeInformation -Encoding UTF8
 $counterHtml='';if($counterArray.Count){$counterHtml=$counterArray|ConvertTo-Html -Fragment|Out-String}
 $html=ConvertTo-Html -Title 'Z-Escargot DX11 EU benchmark' -Head '<meta charset="utf-8"><style>body{font:15px Segoe UI,sans-serif;margin:28px;background:#141a22;color:#e4e9ef}table{border-collapse:collapse}td,th{padding:7px;border:1px solid #394758;text-align:left}th{background:#263442}</style>' -Body (($summary|ConvertTo-Html -Fragment|Out-String)+($analyzerRuns|ConvertTo-Html -Fragment|Out-String)+$counterHtml)
 [IO.File]::WriteAllText((Join-Path $out 'bench-report.html'),$html,[Text.UTF8Encoding]::new($false))
 Write-Host "Bench termine automatiquement. Dossier : $out"
-if(!$diagnosticRows.Count){Write-Warning 'Aucune fenêtre de télémétrie DX11/008B n’a été enregistrée.';exit 6}
+if(!$diagnosticRows.Count){Write-Warning "Aucune fenêtre de télémétrie DX11/008B n'a été enregistrée.";exit 6}
 if(!$rows.Count){Write-Warning ("Aucun frame Escargot 008B natif valide : {0}" -f (Get-InvalidSampleDescription));exit 6}
 if($errorText){exit 5}
 if(@($analyzerRuns|Where-Object {$_.exitCode -ne 0}).Count){exit 4}
