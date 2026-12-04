@@ -13,6 +13,13 @@
 #define VK_USE_PLATFORM_WIN32_KHR 1
 #endif
 #include <windows.h>
+// Windows legacy distance macros collide with the Escargot BVH traversal names.
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
 #endif
 #include "m3d_engine.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"

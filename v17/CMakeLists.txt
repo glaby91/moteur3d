@@ -308,7 +308,7 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             list(APPEND V17_VULKAN_SPIRV "${foliage_spv}")
             # Independent Z-Escargot-SPIR-V resident shaders. Compile them with the
             # same Vulkan 1.3 toolchain on Windows, Linux and macOS/MoltenVK.
-            # They are packaged but remain inactive until the dedicated pass is wired.
+            # The opt-in Vulkan pass loads these only when Z-Escargot-SPIR-V is requested.
             set(V17_ESCARGOT_SPIRV)
             foreach(stage IN ITEMS vert frag)
                 set(escargotSpv "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.resident.${stage}.spv")
@@ -334,6 +334,7 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.vert" -o "${escargotRasterVert}"
                 DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.vert" VERBATIM)
             list(APPEND V17_ESCARGOT_SPIRV "${escargotRasterVert}")
+            list(APPEND V17_VULKAN_SPIRV "${escargotRasterVert}")
             foreach(profile IN ITEMS baseline fast)
                 set(escargotRasterFrag "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.raster.${profile}.frag.spv")
                 if(profile STREQUAL "fast")
@@ -347,6 +348,7 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                         "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.frag" -o "${escargotRasterFrag}"
                     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.frag" VERBATIM)
                 list(APPEND V17_ESCARGOT_SPIRV "${escargotRasterFrag}")
+                list(APPEND V17_VULKAN_SPIRV "${escargotRasterFrag}")
             endforeach()
             add_custom_target(v17_z_escargot_spirv_shaders
                 DEPENDS ${V17_ESCARGOT_SPIRV})
