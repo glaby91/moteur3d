@@ -25,24 +25,37 @@ layout(set=1,binding=5) uniform sampler2D escargotLayer2;
 layout(set=1,binding=6) uniform sampler2D escargotLayer3;
 layout(set=1,binding=7,std430) readonly buffer EscargotReceiverMap { uint slots[]; } escargotReceiverMap;
 layout(set=1,binding=8,std430) readonly buffer EscargotReceiverData { vec4 values[]; } escargotReceiverData;
-vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
- if(receiverId==0u || receiverId>=uint(escargotReceiverMap.slots.length())) return base;
+vec4 sampleEscargot(vec3 worldPosition) {
+ if(receiverId==0u || receiverId>=uint(escargotReceiverMap.slots.length())) return vec4(0.0);
  uint mapped=escargotReceiverMap.slots[receiverId];
- if(mapped==0u || mapped>4u) return base;
+ if(mapped==0u || mapped>4u) return vec4(0.0);
  uint slot=mapped-1u;
  vec4 plane=escargotReceiverData.values[slot*3u];
  vec4 rect=escargotReceiverData.values[slot*3u+1u];
  vec2 uvScale=escargotReceiverData.values[slot*3u+2u].xy;
- if(abs(dot(worldPosition,plane.xyz)-plane.w)>0.003 || rect.z<=0.0 || rect.w<=0.0) return base;
+ if(abs(dot(worldPosition,plane.xyz)-plane.w)>0.003 || rect.z<=0.0 || rect.w<=0.0) return vec4(0.0);
  vec2 localUv=clamp((gl_FragCoord.xy-rect.xy)/rect.zw,vec2(0.001),vec2(0.999))*uvScale;
- vec4 reflected;
- if(slot==0u) reflected=texture(escargotLayer0,localUv);
- else if(slot==1u) reflected=texture(escargotLayer1,localUv);
- else if(slot==2u) reflected=texture(escargotLayer2,localUv);
- else reflected=texture(escargotLayer3,localUv);
+ if(slot==0u) return texture(escargotLayer0,localUv);
+ if(slot==1u) return texture(escargotLayer1,localUv);
+ if(slot==2u) return texture(escargotLayer2,localUv);
+ return texture(escargotLayer3,localUv);
+}
+float escargotWeight(vec3 worldPosition,vec3 surfaceNormal,float layerAlpha) {
  float cosine=clamp(abs(dot(normalize(surfaceNormal),normalize(f.eye.xyz-worldPosition))),0.0,1.0);
  float fresnel=0.04+0.96*pow(1.0-cosine,5.0);
- return mix(base,reflected.rgb,clamp(fresnel*reflected.a,0.0,1.0));
+ return clamp(fresnel*layerAlpha,0.0,1.0);
+}
+vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
+ vec4 reflected=sampleEscargot(worldPosition);
+ return mix(base,reflected.rgb,escargotWeight(worldPosition,surfaceNormal,reflected.a));
+}
+vec4 composeEscargotWater(vec3 base,vec3 worldPosition,vec3 surfaceNormal,float waterOpacity) {
+ vec4 reflected=sampleEscargot(worldPosition);
+ float reflectionOpacity=escargotWeight(worldPosition,surfaceNormal,reflected.a);
+ float combinedOpacity=waterOpacity+reflectionOpacity*(1.0-waterOpacity);
+ vec3 combinedColor=base*waterOpacity+
+                    reflected.rgb*reflectionOpacity*(1.0-waterOpacity);
+ return vec4(combinedColor/max(combinedOpacity,0.000001),combinedOpacity);
 }
 #endif
 layout(set=0,binding=1) uniform sampler2DArray albedo;
@@ -278,7 +291,9 @@ void main() {
    float opacity=mix(.08,.24,clamp(fresnelWater*1.75,0.0,1.0));
    opacity=1.0-(1.0-clamp(f.materialProps[m].z,0.0,1.0))*(1.0-opacity);
    #ifdef CSE_Z_ESCARGOT_SPIRV
-   color=composeEscargot(color,world,n);
+   vec4 waterLayer=composeEscargotWater(color,world,n,opacity);
+   color=waterLayer.rgb;
+   opacity=waterLayer.a;
 #endif
    if(f.misc.y<.5){
      color=color/(color+vec3(1.0));
