@@ -41,4 +41,4 @@ scene = json.loads((scene_root / "benchmark-civic/scene.json").read_text())
 assert meta["revision"] == scene["revision"] == "V17.648"
 assert meta["repository"] == "glaby91/moteur3d-scene"
 assert meta["tag"] == "scene-reflect-V17.648"
-print("Verified exact V17.639 pool/place scene")
+print("Verified exact V17.648 pool/place scene")
