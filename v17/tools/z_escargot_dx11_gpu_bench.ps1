@@ -101,7 +101,7 @@ if($LightGrid -eq 'both'){
         $on|Add-Member -NotePropertyName 'cpuSubmitDeltaVsGridOffPercent' -NotePropertyValue $cpuDelta -Force
     }
     $comparison|Export-Csv -LiteralPath (Join-Path $abRoot 'eu-ab-comparison.csv') -NoTypeInformation -Encoding UTF8
-    $html=ConvertTo-Html -Title 'DX11 EU light-grid A/B' -Head '<meta charset="utf-8"><style>body{font:15px Segoe UI,sans-serif;margin:28px;background:#141a22;color:#e4e9ef}table{border-collapse:collapse}td,th{padding:7px;border:1px solid #394758;text-align:left}th{background:#263442}</style>' -Body ($comparison|ConvertTo-Html -Fragment|Out-String)
+    $html=ConvertTo-Html -Title 'DX11 EU light-grid A/B' -Body ($comparison | ConvertTo-Html -Fragment | Out-String)
     [IO.File]::WriteAllText((Join-Path $abRoot 'eu-ab-report.html'),$html,[Text.UTF8Encoding]::new($false))
     Write-Host "Comparatif OFF/ON termine : $abRoot"
     if(!$allSucceeded){exit 5}
@@ -166,7 +166,7 @@ function Get-LatestBenchSample {
 function Get-InvalidSampleDescription {
     $entry=$script:lastEscargotCandidate
     if(!$entry){return 'aucune télémétrie de profil détectée'}
-    return ("plan={0}, sortie={1}, direct={2}, secours={3}, rendu='{4}', cause='{5}'" -f
+    return ("plan={0}, sortie={1}, direct={2}, secours={3}, rendu={4}, cause={5}" -f
         $entry.escargot_plan_valid,$entry.escargot_output_valid,$entry.direct_presented,
         $entry.native_fallback,$entry.renderer,$entry.native_failure)
 }
