@@ -4,6 +4,19 @@ layout(location=1) in vec3 normal;
 layout(location=2) in vec3 world;
 layout(location=3) flat in uint material;
 layout(location=0) out vec4 result;
+layout(set=0,binding=0,std140) uniform Frame {
+ vec4 eye,forward,right,up,sun,sky;
+ vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
+ vec4 materialProps[256], emission[256];
+ vec4 lightPos[64],lightRgb[64],lightCone[64];
+ vec4 misc;
+ vec4 textureDetail[256];
+ vec4 skyZenith,skyHorizon,skyWind,skyViewport;
+ vec4 giOrigin,giInvSpan,giInfo;
+ vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
+ vec4 shadowGlobal;
+} f;
+
 #ifdef CSE_Z_ESCARGOT_SPIRV
 layout(location=4) flat in uint receiverId;
 layout(set=1,binding=3) uniform sampler2D escargotLayer0;
@@ -31,18 +44,6 @@ vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
  return mix(base,reflected.rgb,clamp(fresnel*reflected.a,0.0,1.0));
 }
 #endif
-layout(set=0,binding=0,std140) uniform Frame {
- vec4 eye,forward,right,up,sun,sky;
- vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
- vec4 materialProps[256], emission[256];
- vec4 lightPos[64],lightRgb[64],lightCone[64];
- vec4 misc;
- vec4 textureDetail[256];
- vec4 skyZenith,skyHorizon,skyWind,skyViewport;
- vec4 giOrigin,giInvSpan,giInfo;
- vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
- vec4 shadowGlobal;
-} f;
 layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=2) uniform sampler2DArray normalRough;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
