@@ -37,6 +37,53 @@ int main(int argc,char**argv){
     const auto ref=pixels.front();
     for(auto p:pixels)if(p!=ref){nonBackground=true;break;}
     if(!nonBackground){std::cerr<<"Render is flat / no visible triangles\n";return 4;}
+    // Exercise the opt-in resident/compositor Vulkan path, not only ordinary raster.
+    Scene opticalScene;
+    opticalScene.mat=scene.mat;
+    auto triangleAt=[](float z){
+        Obj t{};t.kind=Kind::Triangle;t.mat=0;
+        t.a={-1.f,0.f,z};t.b={1.f,0.f,z};t.c={0.f,2.f,z};
+        t.n0=t.n1=t.n2={0.f,0.f,1.f};
+        t.uv0={0.f,0.f,0.f};t.uv1={1.f,0.f,0.f};t.uv2={.5f,1.f,0.f};
+        t.mn={-1.f,0.f,z};t.mx={1.f,2.f,z};
+        return t;
+    };
+    opticalScene.obj.push_back(triangleAt(-2.f)); // receiver plane
+    opticalScene.obj.push_back(triangleAt(-4.f)); // resident source geometry
+    opticalScene.escargotReceiverIds={1u,0u};
+    opticalScene.gpuCacheIdentity=0x24680u;
+
+    EscargotPacketBuild opticalPacket;
+    opticalPacket.rasterProjected=true;
+    opticalPacket.resident.enabled=true;
+    opticalPacket.resident.blocks.push_back({1u,1u});
+    EscargotProjectedRange range{};
+    range.receiver=1u;range.first=0u;range.opaque=3u;
+    range.x=0;range.y=0;range.w=w;range.h=h;
+    range.blockFirst=0u;range.blockOpaque=1u;range.blockTransparent=0u;
+    opticalPacket.projectedRanges.push_back(range);
+    opticalPacket.data.assign(16u,0.f);
+    opticalPacket.data[0]=1.f;
+    opticalPacket.data[8]=1.f;
+    opticalPacket.data[11]=1.f;
+    opticalPacket.data[12]=-2.f;
+
+    std::vector<uint32_t> opticalPixels;
+    Stats opticalStats{};
+    std::wstring opticalError;
+    if(!renderVulkanEscargotSpirvPreview(opticalScene,sm,c,w,h,opticalPacket,
+                                          opticalPixels,opticalStats,opticalError)){
+        std::wcerr<<L"Z-Escargot-SPIR-V Vulkan renderer failed: "<<opticalError<<L"\\n";
+        releaseVulkanPreviewForCurrentThread();return 6;
+    }
+    if(opticalPixels.size()!=size_t(w*h)||!opticalStats.gpu||
+       opticalStats.gpuDrawCalls<=stats.gpuDrawCalls){
+        std::cerr<<"Z-Escargot-SPIR-V pass did not submit Vulkan GPU work\\n";
+        releaseVulkanPreviewForCurrentThread();return 7;
+    }
+    releaseVulkanPreviewForCurrentThread();
+    std::cout<<"PASS Z-Escargot-SPIR-V resident/compositor GPU path\\n";
+
     if(argc>=2){
         QImage out(w,h,QImage::Format_ARGB32);
         memcpy(out.bits(),pixels.data(),pixels.size()*sizeof(uint32_t));
