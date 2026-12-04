@@ -130,3 +130,33 @@ jobs:
           lvp_icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -n "$lvp_icd"
           VK_ICD_FILENAMES="$lvp_icd" CSE_WARP_VK_ALLOW_SOFTWARE_TEST=1 ctest --test-dir build-spirv -R v17_z_escargot_spirv_lavapipe --output-on-failure
+      - name: Stage downloadable Z-Escargot-SPIR-V shader package
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            packaged="build-spirv/Release/vulkan"
+          else
+            packaged="build-spirv/vulkan"
+          fi
+          package_dir="build-spirv/z-escargot-spirv-package"
+          mkdir -p "$package_dir"
+          cp "$packaged"/z_escargot_spirv.*.spv "$package_dir"/
+          (cd "$package_dir" && sha256sum z_escargot_spirv.*.spv > SHA256SUMS.txt)
+          cat > "$package_dir/README.txt" <<'EOF'
+          Z-Escargot-SPIR-V shader package
+
+          This archive contains the five compiled SPIR-V shaders for the Vulkan module.
+          It is shader payload only; it is not a standalone runnable application.
+          The implementation sources are available in v17/vulkan/escargot_spirv and v17/vulkan/shaders
+          on branch feature/z-escargot-spirv-module.
+
+          Verify the files with: sha256sum -c SHA256SUMS.txt
+          EOF
+      - name: Upload Z-Escargot-SPIR-V shader package
+        uses: actions/upload-artifact@v4
+        with:
+          name: z-escargot-spirv-${{ matrix.host }}-${{ github.run_number }}
+          path: build-spirv/z-escargot-spirv-package/
+          if-no-files-found: error
+          retention-days: 30
