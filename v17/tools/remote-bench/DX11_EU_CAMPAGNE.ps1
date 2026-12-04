@@ -26,7 +26,7 @@ $cacheDir = Join-Path $WorkRoot 'cache'
 New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
 
 function Get-LatestDx11Artifact {
-    $matches = New-Object 'System.Collections.Generic.List[object]'
+    $artifactMatches = New-Object 'System.Collections.Generic.List[object]'
     for ($page = 1; $page -le 20; $page++) {
         $url = "https://api.github.com/repos/$repo/actions/artifacts?per_page=100&page=$page"
         $response = Invoke-RestMethod -Uri $url -Headers $apiHeaders -Method Get
@@ -35,15 +35,15 @@ function Get-LatestDx11Artifact {
             if ($item.name -like "$artifactPrefix*" -and
                 !$item.expired -and
                 $item.workflow_run.head_branch -eq $artifactBranch) {
-                $matches.Add($item)
+                $artifactMatches.Add($item)
             }
         }
-        if ($matches.Count -gt 0 -or $items.Count -lt 100) { break }
+        if ($artifactMatches.Count -gt 0 -or $items.Count -lt 100) { break }
     }
-    if ($matches.Count -eq 0) {
+    if ($artifactMatches.Count -eq 0) {
         throw "No unexpired DX11 benchmark package was found on branch $artifactBranch."
     }
-    return ($matches | Sort-Object { [DateTime]::Parse($_.created_at).ToUniversalTime() } -Descending | Select-Object -First 1)
+    return ($artifactMatches | Sort-Object { [DateTime]::Parse($_.created_at).ToUniversalTime() } -Descending | Select-Object -First 1)
 }
 
 function Get-VerifiedArtifactArchive($artifact) {
@@ -605,7 +605,7 @@ public static class CseDx11Input {
     if (@($allRows | Where-Object { $_.telemetrySamples -eq 0 -or [string]::IsNullOrWhiteSpace([string]$_.EuActive) }).Count -gt 0) { exit 4 }
     exit 0
 } catch {
-    Write-Error $_.Exception.Message
+    Write-Host ("ERROR: {0}" -f $_.Exception.Message) -ForegroundColor Red
     if ($script:ActiveProc) {
         try { $script:ActiveProc.Refresh(); if (!$script:ActiveProc.HasExited) { Stop-Process -Id $script:ActiveProc.Id -Force -ErrorAction SilentlyContinue } } catch { }
     }
