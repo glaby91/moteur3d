@@ -422,6 +422,7 @@ $manifest=[ordered]@{
     analysisEndUtc=$analysisEndUtc
     appShutdown=$appShutdown
     rendererTelemetrySamples=$diagnosticRows.Count
+    telemetrySamples=$diagnosticRows.Count
     validatedTelemetrySamples=$rows.Count
     fallbackTelemetrySamples=$fallbackTelemetrySampleCount
     planInvalidTelemetrySamples=$planInvalidTelemetrySampleCount
@@ -440,17 +441,7 @@ $manifest=[ordered]@{
 }
 $manifestPath=Join-Path $out 'bench-manifest.json'
 $manifest|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $manifestPath -Encoding UTF8
-$summary=[pscustomobject]@{
-    scene='V17.644';backend='DX11 Raster';zEscargot='Object GPU 008B';camera='v7_pool_fresco'
-    resolution='1920x1080';gpuMetricSets=($metricSets -join ' + ')
-    lightGridRequested=$LightGrid;lightGridEnabledObserved=($gridObserved -join ';');lightGridSettingValidated=$gridSettingValidated
-    metricSetSeconds=$secondsPerSet;averagePresentedFps=$fps;meanRenderMs=$meanRender;meanCpuSubmitMs=$meanCpuSubmit
-    diagnosticPresentedFps=$diagnosticFps;meanDiagnosticCpuSubmitMs=$meanDiagnosticCpuSubmit
-    meanGpuMs=$meanGpu;meanEscargotOpticalMs=$meanEscOptical;meanEscargotPlanMs=$meanPlan
-    telemetrySamples=$diagnosticRows.Count;validatedTelemetrySamples=$rows.Count
-    fallbackTelemetrySamples=$fallbackTelemetrySampleCount
-    appShutdown=$appShutdown;error=$errorText
-}
+$summary=[pscustomobject]$manifest
 $summaryCsvPath=[IO.Path]::Combine($out,'bench-summary.csv')
 $summary | Export-Csv -LiteralPath $summaryCsvPath -NoTypeInformation -Encoding UTF8
 $counterHtml='';if($counterArray.Count){$counterHtml=$counterArray|ConvertTo-Html -Fragment|Out-String}
