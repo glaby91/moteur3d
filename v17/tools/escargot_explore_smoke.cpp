@@ -342,8 +342,8 @@ int main(int argc,char** argv){
             {"lockedKept",int(sweepMetrics.lockedKept)},{"lockedLost",int(sweepMetrics.lockedLost)},
             {"budgetCutoffs",int(sweepMetrics.budgetCutoffs)},{"distanceExcluded",int(sweepMetrics.distanceExcluded)},
             {"projectedKey",QString::number(qulonglong(planned.projectedKey))},
-            {"renderer",rendered.renderer},{"rays",qulonglong(rendered.stats.rays)},
-            {"renderMs",double(rendered.stats.ms)},{"changedPixelsFromPrevious",qulonglong(changedPixels)},
+            {"renderer",rendered.renderer},{"rays",double(rendered.stats.rays)},
+            {"renderMs",double(rendered.stats.ms)},{"changedPixelsFromPrevious",double(changedPixels)},
             {"meanAbsRgbDeltaFromPrevious",previousPixels.empty()?0.0:double(absoluteDelta)/(3.0*double(rendered.pixels.size()))}
         };
         sweepFrames.append(frame);
@@ -379,9 +379,9 @@ int main(int argc,char** argv){
             {"pathRadii",QJsonArray{poolRadiusX,poolRadiusZ}},
             {"waterReceiverIds",idsToJson(poolWaterReceivers)},{"cardinalViews",cardinalViews},{"framesDetail",sweepFrames},
             {"returnWaterSourcesEqual",returnSourcesEqual},{"returnPlanKeyEqual",returnPlanEqual},
-            {"returnImageEqual",returnImageEqual},{"returnChangedPixels",qulonglong(returnChangedPixels)},
-            {"totalSourceAdds",qulonglong(totalAdded)},{"totalSourceRemovals",qulonglong(totalRemoved)},
-            {"totalLockedLost",qulonglong(totalLockedLost)},{"totalBudgetCutoffs",qulonglong(totalBudgetCutoffs)},
+            {"returnImageEqual",returnImageEqual},{"returnChangedPixels",double(returnChangedPixels)},
+            {"totalSourceAdds",double(totalAdded)},{"totalSourceRemovals",double(totalRemoved)},
+            {"totalLockedLost",double(totalLockedLost)},{"totalBudgetCutoffs",double(totalBudgetCutoffs)},
             {"note","HLSL LumaTrace Object 008 is rendered at every path point using software WARP; the JSON records pool-only projected source IDs, selection churn, budget losses and exact return-to-start parity."}};
         QFile reportFile(sweepDir.filePath("pool-camera-sweep.json"));
         if(!reportFile.open(QIODevice::WriteOnly)||reportFile.write(QJsonDocument(report).toJson(QJsonDocument::Indented))<0)return 54;
