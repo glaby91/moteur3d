@@ -2892,10 +2892,10 @@ private:
         form->addRow(QStringLiteral("Caméra"),cameraBox_);
         form->addRow(QStringLiteral("Méthode de rendu"),backendBox_);
         form->addRow(directDisplayBox_);
-        escargotBox_=new QCheckBox(QStringLiteral("Z Escargot 008B SPIR-V (F8) — Vulkan / DX11 / LumaTrace"));
+        escargotBox_=new QCheckBox();
         escargotBox_->setObjectName(QStringLiteral("v17EscargotF16"));
-        escargotBox_->setToolTip(QStringLiteral("Réflexions géométriques Z-Escargot 008B sans rayon BVH ni caméra secondaire. Disponible avec Vulkan Raster (module SPIR-V), DirectX 11 Raster et LumaTrace ; F8 active ou désactive ce mode."));
         escargotBox_->setEnabled(supportsEscargotBackend(backendBox_->currentIndex()));
+        updateEscargotModeLabel(backendBox_->currentIndex());
         escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
         auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 V15 — MEMORY 004"));
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
@@ -3228,9 +3228,8 @@ private:
                 cloudAnimationBox_->setChecked(false);
             }
             const bool gi=index==2||index==3;
-#ifdef _WIN32
             if(escargotBox_)escargotBox_->setEnabled(supportsEscargotBackend(index));
-#endif
+            updateEscargotModeLabel(index);
             directDisplayBox_->setEnabled(index==4||index==6||(index==5&&vulkanDirectAvailable()));
             directDisplayBox_->setToolTip(index==6
                 ?QStringLiteral("LumaTrace : présentation DX11 native. Les nuages sont coupés par défaut ; réactivez la case Nuages pour comparer.")
@@ -3785,6 +3784,16 @@ private:
         Q_UNUSED(index);
         return false;
 #endif
+    }
+    void updateEscargotModeLabel(int index){
+        if(!escargotBox_)return;
+        if(index==int(cse::v17render::Backend::Vulkan)){
+            escargotBox_->setText(QStringLiteral("Z Escargot 008B — SPIR-V Vulkan (test) (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("Vulkan Raster : active le module SPIR-V Z-Escargot 008B pour les essais. Ce choix ne sélectionne pas Z Reflect ; en cas d’échec, le statut indique le rendu Vulkan standard."));
+        }else{
+            escargotBox_->setText(QStringLiteral("Z Escargot 008B — HLSL DX11 / LumaTrace (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("DX11 Raster et LumaTrace utilisent la variante HLSL de Z-Escargot 008B. Un échec Escargot reste signalé et ne bascule pas automatiquement vers Z Reflect."));
+        }
     }
     bool escargotSelected() const{
         return backendBox_&&supportsEscargotBackend(backendBox_->currentIndex())&&
