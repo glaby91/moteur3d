@@ -29,8 +29,8 @@ $vendor=switch($choice.ToUpperInvariant()){
     'N' {'Nvidia'}
     default {'Auto'}
 }
-Write-Host "Capture GPU PID $($proc.Id), $Seconds secondes, fournisseur $vendor."
-& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $analyzer -Action Start -Seconds $Seconds -PeriodMs 100 -WindowMs 1500 -Sets 12 -TargetPid $proc.Id -ParentPid $PID -Vendor $vendor -AllowGlobalFallback -NoUpload
+Write-Host "Capture GPU entier, $Seconds secondes, fournisseur $vendor (methode LT2, sans filtre PID)."
+& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $analyzer -Action Start -Seconds $Seconds -PeriodMs 100 -WindowMs 1500 -Sets 12 -ParentPid $PID -Vendor $vendor -NoUpload
 $analyzerExit=$LASTEXITCODE
 if($null -eq $analyzerExit){$analyzerExit=125}
 $fpsText=Read-Host 'FPS moyen lu dans le HUD pendant la capture (vide si indisponible)'
@@ -70,7 +70,7 @@ $manifest=[ordered]@{
     backend='DX11 Raster'
     zEscargot='Object GPU 008B'
     analyzer='Z GPU Analyzer 005'
-    analyzerRequestedScope='PID filter; explicit whole-adapter fallback'
+    analyzerRequestedScope='whole adapter (LT2 PowerShell method)'
     analyzerActualScope=$archiveScope
     analyzerExitCode=$analyzerExit
     analyzerArchive=$(if($zip){[IO.Path]::GetFileName($zip)}else{$null})
@@ -82,5 +82,5 @@ $manifest=[ordered]@{
 $manifest|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $out 'bench-manifest.json') -Encoding UTF8
 Write-Host "Rapport: $out"
 if(!$zip){Write-Warning 'Aucune archive GPU n a ete produite; verifier la disponibilite des compteurs sur ce GPU.'}
-if($analyzerExit -eq 4){Write-Warning 'Code 4: aucun echantillon exploitable, meme apres la tentative de secours sur le GPU entier. L archive est un inventaire, pas une mesure de performance.'}
+if($analyzerExit -eq 4){Write-Warning 'Code 4: aucun echantillon exploitable sur le GPU entier. L archive est un inventaire, pas une mesure de performance.'}
 if($analyzerExit -ne 0){exit $analyzerExit}

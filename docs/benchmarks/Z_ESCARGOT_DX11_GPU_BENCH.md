@@ -7,7 +7,7 @@ This package records a reproducible DX11 reference from the accepted engine comm
 - Engine source is pinned by the package build to the selected Git commit; the package metadata records that SHA.
 - Scene is the exact published V17.644 archive, checked against its SHA-256 and embedded manifest.
 - Renderer under measurement: DirectX 11 Raster with Z-Escargot Object GPU 008B enabled.
-- The GPU Analyzer first requests a WARP PID-filtered capture for 120 seconds. If the driver returns no samples, it retries once on the whole GPU and labels that scope in the archive. Close other GPU-heavy applications for this fallback to be useful. Upload stays disabled.
+- The GPU Analyzer captures the whole selected adapter, matching the LT2 PowerShell bench method; it does not request PID filtering. Close other GPU-heavy applications for a clean comparison. Capture stays local and upload is disabled.
 - The renderer and scene are not modified by the benchmark branch.
 
 ## Run
@@ -21,4 +21,4 @@ Repeat with the same camera and settings for Vulkan 008B and LT2 before drawing 
 
 ## Limits
 
-Z GPU Analyzer collects hardware metric activity when the installed GPU driver exposes it and records whether the capture was process-filtered or used the explicitly labeled whole-adapter fallback. It does not identify saturation of an individual shader or software module. Exit code 4 means the adapter and metric inventory were found but no usable sample was read; that archive is diagnostic inventory, not a performance result. The screenshot/HUD FPS remains a manual entry, so keep its resolution and camera identical across runs.
+Z GPU Analyzer collects hardware metric activity from the whole selected adapter when the installed driver exposes it. It does not attribute activity to WARP or identify saturation of an individual shader or software module. Exit code 4 means the adapter and metric inventory were found but no usable sample was read; that archive is diagnostic inventory, not a performance result. The screenshot/HUD FPS remains a manual entry, so keep its resolution and camera identical across runs.

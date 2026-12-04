@@ -123,7 +123,7 @@ jobs:
           $scene = Get-Content -LiteralPath (Join-Path $dist 'benchmark-civic/scene.json') -Raw | ConvertFrom-Json
           if ($scene.revision -ne 'V17.644') { throw "Unexpected scene revision: $($scene.revision)" }
           @{engineCommit=$env:GITHUB_SHA;engineBranch=$env:GITHUB_REF_NAME;sceneRevision='V17.644';sceneZipSha256='ad40afb8da3ecda813c3523607b0e279a096f35e97ca2e8a2c039682499df154';zEscargot='008B';gpuAnalyzer='Z GPU Analyzer 005';captureSeconds=$captureSeconds;automaticUpload=$false;benchmarkBackend='DX11 Raster'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          @('CSE WARP V17 — DX11 / Z-Escargot 008B / Z GPU Analyzer','Extract the complete folder, then run LANCER_ZESCARGOT_DX11_GPU_BENCH.bat.','The capture is PID-filtered and remains local; automatic upload is disabled.','The Windows package includes the V17.644 scene and the validated source commit.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @('CSE WARP V17 — DX11 / Z-Escargot 008B / Z GPU Analyzer','Extract the complete folder, then run LANCER_ZESCARGOT_DX11_GPU_BENCH.bat.','The capture measures the whole selected adapter, matching the LT2 PowerShell method, and remains local; automatic upload is disabled.','The Windows package includes the V17.644 scene and the validated source commit.') | Set-Content "$dist/README.txt" -Encoding UTF8
       - uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-V17-Z-Escargot-008B-DX11-GPU-Bench-${{ github.run_number }}
