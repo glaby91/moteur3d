@@ -198,6 +198,13 @@ function Read-ArchiveWindows([string]$Path) {
 try{
     $envValues=[ordered]@{
         CSE_WARP_ESCARGOT='1'
+        CSE_WARP_ESCARGOT_RESIDENT_007='1'
+        CSE_WARP_ESCARGOT_ADAPTIVE_008='1'
+        CSE_WARP_ESCARGOT_OBJECT_GPU='0'
+        CSE_WARP_ESCARGOT_LEGACY_F16='0'
+        CSE_WARP_ESCARGOT_PROFILE='0'
+        CSE_WARP_DX_BENCH_PRESENT_INTERVAL='0'
+        M3D_V17_HD620_INTERACTIVE_REDUCE='0'
         CSE_WARP_BENCH_MODE='1'
         M3D_V17_ZMEMORY_GRID=$gridValue
         CSE_WARP_BENCH_TELEMETRY_DIR=$telemetryDir
@@ -374,7 +381,7 @@ $manifest=[ordered]@{
     engineBranch=$build.engineBranch
     sceneRevision='V17.644'
     sceneManifestSha256=$build.sceneZipSha256
-    profile=[ordered]@{backend='DX11 Raster';zEscargot='Object GPU 008B';camera='v7_pool_fresco';width=1920;height=1080;direct=$benchDirect;observedViewportWidth=$benchWidth;observedViewportHeight=$benchHeight;quality='Ultra';msaa=8;anisotropy=16;lodPercent=200;stationaryExploration=$true;lightGridRequested=$LightGrid}
+    profile=[ordered]@{backend='DX11 Raster';zEscargot='Object GPU 008B';camera='v7_pool_fresco';width=1920;height=1080;direct=$benchDirect;observedViewportWidth=$benchWidth;observedViewportHeight=$benchHeight;quality='Ultra';msaa=8;anisotropy=16;lodPercent=200;stationaryExploration=$true;lightGridRequested=$LightGrid;escargotAdaptive008=$true;escargotObjectGpu=$false;escargotLegacyF16=$false;escargotGpuProfiler=$false;vsync=$false}
     lightGridEnabledObserved=$gridObserved
     lightGridSettingValidated=$gridSettingValidated
     lastSampleRenderer=$lastSampleRenderer
