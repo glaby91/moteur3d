@@ -6,6 +6,7 @@
 #include <iterator>
 #include <set>
 #include <chrono>
+#include <deque>
 namespace m3d::escargot::projected {
 constexpr uint32_t maxReceivers=4,rayBudget=768,triangleBudget=120000,maxSources=160;
 struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;};
@@ -103,7 +104,28 @@ class Session {
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
     using LockedSources=std::set<uint32_t>;
+    using PoseKey=std::array<float,16>;
+    using PoseLocks=std::map<size_t,LockedSources>;
     std::map<size_t,LockedSources> locked_;
+    // Keep a small per-view lock snapshot so revisiting the same camera pose
+    // does not inherit a different source budget from the route used to reach it.
+    std::map<PoseKey,PoseLocks> poseLockCache_;
+    std::deque<PoseKey> poseLockOrder_;
+    static constexpr size_t poseLockCacheCapacity=64;
+    void rememberPoseLocks(const PoseKey& key){
+        auto found=poseLockCache_.find(key);
+        if(found==poseLockCache_.end()){
+            if(poseLockOrder_.size()>=poseLockCacheCapacity){
+                poseLockCache_.erase(poseLockOrder_.front());poseLockOrder_.pop_front();
+            }
+            poseLockOrder_.push_back(key);
+        }else{
+            auto old=std::find(poseLockOrder_.begin(),poseLockOrder_.end(),key);
+            if(old!=poseLockOrder_.end())poseLockOrder_.erase(old);
+            poseLockOrder_.push_back(key);
+        }
+        poseLockCache_[key]=locked_;
+    }
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
         for(size_t i=begin+1;i<end;++i){const auto& s=sources_[sourceOrder_[i]];extendBox(box,{s.lo,s.hi});}
@@ -423,10 +445,17 @@ public:
             if(admitted.size()>=maxReceivers){++m.deferred;continue;}
             used.insert(a.candidate.object);admitted.push_back(a);
         }
-        if(adaptive_){std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;}
+        if(adaptive_){
+            // Reuse this exact view's previous source selection when revisiting it.
+            // The current view still revalidates visibility and geometry before emission.
+            const auto poseLocks=poseLockCache_.find(key);
+            if(poseLocks!=poseLockCache_.end())locked_=poseLocks->second;
+            std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;
+        }
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
         if(adaptive_){
             buildAdaptive(c,w,h,admitted,plan,m);
+            rememberPoseLocks(key);
             m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
         }
         for(size_t k=0;k<admitted.size();++k){
@@ -542,3 +571,4 @@ public:
     }
 };
 }
+

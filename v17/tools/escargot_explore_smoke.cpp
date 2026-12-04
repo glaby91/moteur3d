@@ -285,9 +285,26 @@ int main(int argc,char** argv){
         pose.target.x=poolCenterX;pose.target.y=poolWaterY;pose.target.z=poolCenterZ;
         return pose;
     };
+    auto samePlanContent=[](const m3d::EscargotPacketBuild& a,const m3d::EscargotPacketBuild& b){
+        if(a.data!=b.data||a.projectedVertices!=b.projectedVertices||a.projectedRanges.size()!=b.projectedRanges.size()||
+           a.resident.enabled!=b.resident.enabled||a.resident.blocks.size()!=b.resident.blocks.size())return false;
+        for(size_t i=0;i<a.projectedRanges.size();++i){
+            const auto& x=a.projectedRanges[i];const auto& y=b.projectedRanges[i];
+            if(x.receiver!=y.receiver||x.first!=y.first||x.opaque!=y.opaque||x.transparent!=y.transparent||
+               x.resolutionPercent!=y.resolutionPercent||x.x!=y.x||x.y!=y.y||x.w!=y.w||x.h!=y.h||
+               x.blockFirst!=y.blockFirst||x.blockOpaque!=y.blockOpaque||x.blockTransparent!=y.blockTransparent)return false;
+        }
+        for(size_t i=0;i<a.resident.blocks.size();++i){
+            const auto& x=a.resident.blocks[i];const auto& y=b.resident.blocks[i];
+            if(x.first!=y.first||x.count!=y.count)return false;
+        }
+        return true;
+    };
     std::vector<uint32_t> firstWaterSources,lastWaterSources;
     std::vector<uint32_t> previousPixels,firstPixels,lastPixels;
-    uint64_t firstPlanKey=0,lastPlanKey=0,totalAdded=0,totalRemoved=0,totalChangedPixels=0,totalLockedLost=0,totalBudgetCutoffs=0;
+    m3d::EscargotPacketBuild firstPlanSnapshot;
+    bool returnPlanContentEqual=false;
+    uint64_t totalAdded=0,totalRemoved=0,totalChangedPixels=0,totalLockedLost=0,totalBudgetCutoffs=0;
     QJsonArray sweepFrames,cardinalViews;
     e::projected::Session poolSweep(rt,*req.sceneDatabase,true,true);
     if(!poolSweep.valid())return 49;
@@ -365,18 +382,17 @@ int main(int argc,char** argv){
             qInfo()<<"Pool camera angle"<<card+1<<angleLabel<<"sources"<<selected.size()<<"locked kept/lost"<<sweepMetrics.lockedKept<<sweepMetrics.lockedLost
                    <<"triangles"<<sweepMetrics.submittedTriangles<<"changed pixels"<<changedPixels<<"render"<<rendered.renderer;
         }
-        if(step==0){firstWaterSources.assign(selected.begin(),selected.end());firstPlanKey=planned.projectedKey;firstPixels=rendered.pixels;}
+        if(step==0){firstWaterSources.assign(selected.begin(),selected.end());firstPlanSnapshot=planned;firstPixels=rendered.pixels;}
         lastWaterSources.assign(selected.begin(),selected.end());
-        if(step==poolLoopSteps){lastPlanKey=planned.projectedKey;lastPixels=rendered.pixels;}
+        if(step==poolLoopSteps){returnPlanContentEqual=samePlanContent(firstPlanSnapshot,planned);lastPixels=rendered.pixels;}
         previousPixels=rendered.pixels;
     }
     uint64_t returnChangedPixels=0;
     for(size_t p=0;p<std::min(firstPixels.size(),lastPixels.size());++p)if((firstPixels[p]&0xffffffu)!=(lastPixels[p]&0xffffffu))++returnChangedPixels;
     const bool returnSourcesEqual=firstWaterSources==lastWaterSources;
-    const bool returnPlanEqual=firstPlanKey==lastPlanKey;
     const bool returnImageEqual=firstPixels==lastPixels;
     qInfo()<<"Pool 360-degree sweep complete: 64 steps, 4 ground-level angles; return source/plan/image parity"
-           <<returnSourcesEqual<<returnPlanEqual<<returnImageEqual<<"changed pixels"<<returnChangedPixels
+           <<returnSourcesEqual<<returnPlanContentEqual<<returnImageEqual<<"changed pixels"<<returnChangedPixels
            <<"source additions/removals"<<totalAdded<<totalRemoved<<"lock losses"<<totalLockedLost<<"budget cutoffs"<<totalBudgetCutoffs;
     if(app.arguments().size()==3){
         QJsonObject report{{"sceneRevision","V17.648"},{"pathType","closed elliptical loop around the pool"},
@@ -385,7 +401,7 @@ int main(int argc,char** argv){
             {"poolCenter",QJsonArray{poolCenterX,poolWaterY,poolCenterZ}},
             {"pathRadii",QJsonArray{poolRadiusX,poolRadiusZ}},
             {"waterReceiverIds",idsToJson(poolWaterReceivers)},{"cardinalViews",cardinalViews},{"framesDetail",sweepFrames},
-            {"returnWaterSourcesEqual",returnSourcesEqual},{"returnPlanKeyEqual",returnPlanEqual},
+            {"returnWaterSourcesEqual",returnSourcesEqual},{"returnPlanContentEqual",returnPlanContentEqual},
             {"returnImageEqual",returnImageEqual},{"returnChangedPixels",double(returnChangedPixels)},
             {"totalSourceAdds",double(totalAdded)},{"totalSourceRemovals",double(totalRemoved)},{"totalInterframeChangedPixels",double(totalChangedPixels)},
             {"totalLockedLost",double(totalLockedLost)},{"totalBudgetCutoffs",double(totalBudgetCutoffs)},
@@ -403,3 +419,4 @@ int main(int argc,char** argv){
     }
     return 0;
 }
+
