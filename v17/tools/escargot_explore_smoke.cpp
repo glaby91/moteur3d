@@ -305,8 +305,8 @@ int main(int argc,char** argv){
         if(!planned.resident.enabled||planned.projectedRanges.empty()||sweepMetrics.submittedTriangles>e::projected::triangleBudget)return 51;
         const auto selected=waterSourceObjects(planned);
         std::set<uint32_t> added,removed;
-        for(uint32_t id:selected)if(!lastWaterSources.empty()&&!std::binary_search(lastWaterSources.begin(),lastWaterSources.end(),id))added.insert(id);
-        for(uint32_t id:lastWaterSources)if(!selected.count(id))removed.insert(id);
+        if(step>0)for(uint32_t id:selected)if(!std::binary_search(lastWaterSources.begin(),lastWaterSources.end(),id))added.insert(id);
+        if(step>0)for(uint32_t id:lastWaterSources)if(!selected.count(id))removed.insert(id);
         totalAdded+=added.size();totalRemoved+=removed.size();
         totalLockedLost+=sweepMetrics.lockedLost;totalBudgetCutoffs+=sweepMetrics.budgetCutoffs;
         const auto rendered= cse::v17render::renderLumaTrace(req,view,shadow);
@@ -360,7 +360,8 @@ int main(int argc,char** argv){
                    <<"triangles"<<sweepMetrics.submittedTriangles<<"changed pixels"<<changedPixels<<"render"<<rendered.renderer;
         }
         if(step==0){firstWaterSources.assign(selected.begin(),selected.end());firstPlanKey=planned.projectedKey;firstPixels=rendered.pixels;}
-        if(step==poolLoopSteps){lastWaterSources.assign(selected.begin(),selected.end());lastPlanKey=planned.projectedKey;lastPixels=rendered.pixels;}
+        lastWaterSources.assign(selected.begin(),selected.end());
+        if(step==poolLoopSteps){lastPlanKey=planned.projectedKey;lastPixels=rendered.pixels;}
         previousPixels=rendered.pixels;
     }
     uint64_t returnChangedPixels=0;
@@ -380,7 +381,7 @@ int main(int argc,char** argv){
             {"waterReceiverIds",idsToJson(poolWaterReceivers)},{"cardinalViews",cardinalViews},{"framesDetail",sweepFrames},
             {"returnWaterSourcesEqual",returnSourcesEqual},{"returnPlanKeyEqual",returnPlanEqual},
             {"returnImageEqual",returnImageEqual},{"returnChangedPixels",double(returnChangedPixels)},
-            {"totalSourceAdds",double(totalAdded)},{"totalSourceRemovals",double(totalRemoved)},
+            {"totalSourceAdds",double(totalAdded)},{"totalSourceRemovals",double(totalRemoved)},{"totalInterframeChangedPixels",double(totalChangedPixels)},
             {"totalLockedLost",double(totalLockedLost)},{"totalBudgetCutoffs",double(totalBudgetCutoffs)},
             {"note","HLSL LumaTrace Object 008 is rendered at every path point using software WARP; the JSON records pool-only projected source IDs, selection churn, budget losses and exact return-to-start parity."}};
         QFile reportFile(sweepDir.filePath("pool-camera-sweep.json"));
