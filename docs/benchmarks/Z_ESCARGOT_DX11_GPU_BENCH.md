@@ -13,7 +13,7 @@ Ce paquet lance le test complet sans question ni sélection dans WARP.
 
 ## Lancement
 
-1. Extraire le ZIP complet.
+1. Extraire le ZIP complet puis ouvrir le dossier `V17.644`.
 2. Fermer les autres applications utilisant fortement le GPU.
 3. Lancer `LANCER_ZESCARGOT_DX11_GPU_BENCH.bat`.
 4. Attendre la fin : le moteur et les deux captures démarrent et s’arrêtent automatiquement.

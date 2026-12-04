@@ -94,29 +94,31 @@ jobs:
           Write-Host "Engine core: $core"
           Write-Host "GPU Analyzer: $analyzer"
           $dist = Join-Path $PWD 'dist-zescargot-dx11-gpu-bench'
-          New-Item -ItemType Directory -Force $dist | Out-Null
+          $packageRevision = 'V17.644'
+          $packageRoot = Join-Path $packageRoot $packageRevision
+          New-Item -ItemType Directory -Force $packageRoot | Out-Null
           foreach ($item in @('moteur3d_v17.exe','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
             $p = Join-Path $source $item
             if (!(Test-Path -LiteralPath $p)) { throw "Missing application resource: $item" }
-            Copy-Item -LiteralPath $p -Destination $dist -Recurse -Force
+            Copy-Item -LiteralPath $p -Destination $packageRoot -Recurse -Force
           }
-          Copy-Item -LiteralPath $core -Destination "$dist/moteur3d_v16_core.dll"
-          New-Item -ItemType Directory -Force "$dist/materials", "$dist/tools/gpu-analyzer" | Out-Null
-          Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
-          Copy-Item "$env:ZESCARGOT_SCENE_ROOT/SCENE_VERSION.json" $dist
-          Copy-Item -LiteralPath $analyzer -Destination "$dist/tools/gpu-analyzer/ZGpuAnalyzer.exe"
-          Copy-Item tools/z_gpu_analyzer/Z_GPU_ANALYZER.ps1, tools/z_gpu_analyzer/Z_GPU_ANALYZER.bat, tools/z_gpu_analyzer/Z_GPU_ANALYZER_NVIDIA.bat, tools/z_gpu_analyzer/README.md "$dist/tools/gpu-analyzer/"
-          Copy-Item v17/tools/z_escargot_dx11_gpu_bench.ps1 "$dist/tools/gpu-analyzer/"
-          Copy-Item v17/tools/LANCER_ZESCARGOT_DX11_GPU_BENCH.bat $dist
-          Copy-Item docs/benchmarks/Z_ESCARGOT_DX11_GPU_BENCH.md "$dist/README-BENCH.md"
-          windeployqt --release --no-translations --dir $dist (Join-Path $dist 'moteur3d_v17.exe')
+          Copy-Item -LiteralPath $core -Destination "$packageRoot/moteur3d_v16_core.dll"
+          New-Item -ItemType Directory -Force "$packageRoot/materials", "$packageRoot/tools/gpu-analyzer" | Out-Null
+          Copy-Item v17/materials/zmaterial8192.json "$packageRoot/materials/"
+          Copy-Item "$env:ZESCARGOT_SCENE_ROOT/SCENE_VERSION.json" $packageRoot
+          Copy-Item -LiteralPath $analyzer -Destination "$packageRoot/tools/gpu-analyzer/ZGpuAnalyzer.exe"
+          Copy-Item tools/z_gpu_analyzer/Z_GPU_ANALYZER.ps1, tools/z_gpu_analyzer/Z_GPU_ANALYZER.bat, tools/z_gpu_analyzer/Z_GPU_ANALYZER_NVIDIA.bat, tools/z_gpu_analyzer/README.md "$packageRoot/tools/gpu-analyzer/"
+          Copy-Item v17/tools/z_escargot_dx11_gpu_bench.ps1 "$packageRoot/tools/gpu-analyzer/"
+          Copy-Item v17/tools/LANCER_ZESCARGOT_DX11_GPU_BENCH.bat $packageRoot
+          Copy-Item docs/benchmarks/Z_ESCARGOT_DX11_GPU_BENCH.md "$packageRoot/README-BENCH.md"
+          windeployqt --release --no-translations --dir $packageRoot (Join-Path $packageRoot 'moteur3d_v17.exe')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $required = @('moteur3d_v17.exe','moteur3d_v16_core.dll','Qt6Core.dll','platforms/qwindows.dll','benchmark-civic/scene.json','vulkan/z_escargot_spirv.resident.vert.spv','tools/gpu-analyzer/ZGpuAnalyzer.exe','tools/gpu-analyzer/Z_GPU_ANALYZER.ps1','tools/gpu-analyzer/Z_ESCARGOT_DX11_GPU_BENCH.ps1')
-          foreach ($name in $required) { if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Incomplete package: $name" } }
-          $scene = Get-Content -LiteralPath (Join-Path $dist 'benchmark-civic/scene.json') -Raw | ConvertFrom-Json
+          foreach ($name in $required) { if (!(Test-Path -LiteralPath (Join-Path $packageRoot $name) -PathType Leaf)) { throw "Incomplete package: $name" } }
+          $scene = Get-Content -LiteralPath (Join-Path $packageRoot 'benchmark-civic/scene.json') -Raw | ConvertFrom-Json
           if ($scene.revision -ne 'V17.644') { throw "Unexpected scene revision: $($scene.revision)" }
-          @{engineCommit=$env:GITHUB_SHA;engineBranch=$env:GITHUB_REF_NAME;sceneRevision='V17.644';sceneZipSha256='ad40afb8da3ecda813c3523607b0e279a096f35e97ca2e8a2c039682499df154';zEscargot='008B';gpuAnalyzer='Z GPU Analyzer 005';captureSecondsPerMetricSet=$captureSecondsPerMetricSet;automaticUpload=$false;benchmarkBackend='DX11 Raster';benchmarkCamera='v7_pool_fresco';benchmarkResolution='1920x1080'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          @('CSE WARP V17 — DX11 / Z-Escargot 008B / Z GPU Analyzer','Extract the complete folder, then run LANCER_ZESCARGOT_DX11_GPU_BENCH.bat.','The bench auto-starts DX11, Z-Escargot 008B, the V17.644 pool/fresco camera and 1920x1080 stationary exploration.','It records RenderBasic and RenderPipeProfile for 60 seconds each, plus local frame/GPU timing telemetry.','No run-time parameters are requested. Results stay local in benchmark-results; automatic upload is disabled.','The package includes the V17.644 scene and exact source commit.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @{engineCommit=$env:GITHUB_SHA;engineBranch=$env:GITHUB_REF_NAME;packageFolder=$packageRevision;sceneRevision='V17.644';sceneZipSha256='ad40afb8da3ecda813c3523607b0e279a096f35e97ca2e8a2c039682499df154';zEscargot='008B';gpuAnalyzer='Z GPU Analyzer 005';captureSecondsPerMetricSet=$captureSecondsPerMetricSet;automaticUpload=$false;benchmarkBackend='DX11 Raster';benchmarkCamera='v7_pool_fresco';benchmarkResolution='1920x1080'} | ConvertTo-Json | Set-Content "$packageRoot/BUILD_INFO.json" -Encoding UTF8
+          @('CSE WARP V17 — DX11 / Z-Escargot 008B / Z GPU Analyzer','Extract the artifact, open the V17.644 folder, then run LANCER_ZESCARGOT_DX11_GPU_BENCH.bat.','The bench auto-starts DX11, Z-Escargot 008B, the V17.644 pool/fresco camera and 1920x1080 stationary exploration.','It records RenderBasic and RenderPipeProfile for 60 seconds each, plus local frame/GPU timing telemetry.','No run-time parameters are requested. Results stay local in benchmark-results; automatic upload is disabled.','The package includes the V17.644 scene and exact source commit.') | Set-Content "$packageRoot/README.txt" -Encoding UTF8
       - uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-V17-Z-Escargot-008B-DX11-GPU-Bench-${{ github.run_number }}

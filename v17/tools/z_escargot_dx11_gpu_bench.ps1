@@ -58,14 +58,13 @@ function Read-ArchiveScope([string]$Path) {
 }
 try{
     $envValues=[ordered]@{
-        CSE_WARP_SCENE_PROFILE='dx11'
         CSE_WARP_ESCARGOT='1'
         CSE_WARP_BENCH_MODE='1'
         CSE_WARP_BENCH_TELEMETRY_DIR=$telemetryDir
     }
     $previousEnv=@{}
     foreach($key in $envValues.Keys){$previousEnv[$key]=[Environment]::GetEnvironmentVariable($key,'Process');[Environment]::SetEnvironmentVariable($key,[string]$envValues[$key],'Process')}
-    try{$proc=Start-Process -FilePath $app -ArgumentList ('"{0}"' -f $scene) -WorkingDirectory $package -PassThru}
+    try{$proc=Start-Process -FilePath $app -ArgumentList ('--backend dx11 "{0}"' -f $scene) -WorkingDirectory $package -PassThru}
     finally{foreach($key in $envValues.Keys){[Environment]::SetEnvironmentVariable($key,$previousEnv[$key],'Process')}}
     Write-Host 'Profil automatique : V17.644, caméra piscine/fresque, DX11 Raster, Z-Escargot 008B, 1920x1080, Ultra/MSAA 8x.'
     Write-Host 'Le moteur lance seul l’exploration fixe et la télémétrie locale.'
