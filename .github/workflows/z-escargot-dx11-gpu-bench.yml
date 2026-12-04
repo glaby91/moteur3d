@@ -95,7 +95,7 @@ jobs:
           Write-Host "GPU Analyzer: $analyzer"
           $dist = Join-Path $PWD 'dist-zescargot-dx11-gpu-bench'
           $packageRevision = 'V17.644'
-          $packageRoot = Join-Path $packageRoot $packageRevision
+          $packageRoot = Join-Path $dist $packageRevision
           New-Item -ItemType Directory -Force $packageRoot | Out-Null
           foreach ($item in @('moteur3d_v17.exe','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
             $p = Join-Path $source $item
