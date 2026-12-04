@@ -43,10 +43,14 @@ int main(int argc,char**argv){
     // Exercise the opt-in resident/compositor Vulkan path, not only ordinary raster.
     Scene opticalScene;
     opticalScene.mat=scene.mat;
+    opticalScene.mat[0].surfaceAuthored=true;
+    opticalScene.mat[0].waterSurface=true;
+    opticalScene.mat[0].transmissionPercent=25;
     auto triangleAt=[](float x0,float x1,float y0,float y1,float z,uint32_t material){
         Obj t{};t.kind=Kind::Triangle;t.mat=material;
         t.a={x0,y0,z};t.b={x1,y0,z};t.c={(x0+x1)*.5f,y1,z};
-        t.n0=t.n1=t.n2={0.f,0.f,1.f};
+        const V normal=material==0u?V{0.f,1.f,0.f}:V{0.f,0.f,1.f};
+        t.n0=t.n1=t.n2=normal;
         t.uv0={0.f,0.f,0.f};t.uv1={1.f,0.f,0.f};t.uv2={.5f,1.f,0.f};
         t.mn={x0,y0,z};t.mx={x1,y1,z};
         return t;
@@ -62,9 +66,9 @@ int main(int argc,char**argv){
     opticalPacket.resident.enabled=true;
     opticalPacket.resident.blocks.push_back({1u,1u});
     EscargotProjectedRange range{};
-    range.receiver=1u;range.first=0u;range.opaque=3u;
+    range.receiver=1u;range.first=0u;range.transparent=3u;
     range.x=0;range.y=0;range.w=w;range.h=h;range.resolutionPercent=75u;
-    range.blockFirst=0u;range.blockOpaque=1u;range.blockTransparent=0u;
+    range.blockFirst=0u;range.blockOpaque=0u;range.blockTransparent=1u;
     opticalPacket.projectedRanges.push_back(range);
     opticalPacket.data.assign(16u,0.f);
     opticalPacket.data[0]=1.f;
@@ -100,7 +104,7 @@ int main(int argc,char**argv){
         releaseVulkanPreviewForCurrentThread();return 8;
     }
     releaseVulkanPreviewForCurrentThread();
-    std::cout<<"PASS Z-Escargot-SPIR-V visible reflection pixels="<<reflectedPixels<<"\\n";
+    std::cout<<"PASS Z-Escargot-SPIR-V visible transparent-water reflection pixels="<<reflectedPixels<<"\\n";
 
     if(argc>=2){
         QImage out(w,h,QImage::Format_ARGB32);
