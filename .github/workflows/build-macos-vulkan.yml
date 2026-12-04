@@ -60,9 +60,9 @@ jobs:
           cat >> "$GITHUB_ENV" <<'ENV'
           SCENE_TAG=scene-reflect-V17.648
           SCENE_REVISION=V17.648
-          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/V17-scene.zip
+          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/V17-scene.zip
           SCENE_ZIP_SHA=dd550759da6994f075e84a8fd277742bebb7a1eafe0dea75acc6dd2efae7d8b7
-          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/SCENE_VERSION.json
+          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/SCENE_VERSION.json
           SCENE_MANIFEST_SHA=3b466ae24a4c8abc4c4343a96283198a2ded672f8731151190e5084f585888b2
           ENV
       - name: Download and verify exact scene release
