@@ -250,17 +250,22 @@ class Session {
                 ranked.push_back({k,b.id,d});
             }
         }
-        std::sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
+        // Keep previously selected source IDs first while they remain visible.
+        // Geometry blocks are still culled and rebuilt from the current frame.
+        const auto wasSelectedLastFrame=[&](const Work& item){
+            const auto found=locked_.find(admitted[item.slot].index);
+            return found!=locked_.end()&&found->second.count(item.id)!=0;
+        };
+        std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
+            const bool aLocked=wasSelectedLastFrame(a),bLocked=wasSelectedLastFrame(b);
+            if(aLocked!=bLocked)return aLocked;
             return opticalDistanceLess(a.distance2,admitted[a.slot].index,a.id,b.distance2,admitted[b.slot].index,b.id);
         });
         m.rankMs+=ms(stage);stage=Clock::now();
         uint32_t globalCost=0;
-        bool cutoff=false;
         for(const auto& b:ranked){
             auto& rw=work[b.slot];const auto& receiver=admitted[b.slot];const auto p=receiver.plane;
-            const auto prior=locked_.find(receiver.index);
-            const bool wasLocked=prior!=locked_.end()&&prior->second.count(b.id)!=0;
-            if(cutoff){++m.distanceExcluded;++m.omitted;if(wasLocked)++m.lockedLost;continue;}
+            const bool wasLocked=wasSelectedLastFrame(b);
             const size_t oldSolid=rw.solid.size(),oldAlpha=rw.alpha.size();
             const uint32_t oldCount=rw.count,oldCost=rw.cost,oldOpaque=rw.opaqueCount,oldTransparent=rw.alphaCount,oldGlobal=globalCost;
             bool overflow=false;
@@ -277,11 +282,11 @@ class Session {
                 rw.count+=block.draw.count;rw.cost+=cost;globalCost+=cost;
             }
             if(overflow){
-                // A genuine budget overrun: rollback the entire object and exclude
-                // only the farther suffix of the globally distance-ordered candidates.
+                // Roll back only this source. A large transparent façade object
+                // must not evict every smaller source later in the priority order.
                 rw.solid.resize(oldSolid);rw.alpha.resize(oldAlpha);
                 rw.count=oldCount;rw.cost=oldCost;rw.opaqueCount=oldOpaque;rw.alphaCount=oldTransparent;globalCost=oldGlobal;
-                cutoff=true;++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;if(wasLocked)++m.lockedLost;
+                ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;if(wasLocked)++m.lockedLost;
                 continue;
             }
             if(rw.count>oldCount){rw.next.insert(b.id);++m.sources;if(wasLocked)++m.lockedKept;}
