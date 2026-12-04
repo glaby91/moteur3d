@@ -16,6 +16,9 @@
 #include <cmath>
 #include <set>
 #include <QFile>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
