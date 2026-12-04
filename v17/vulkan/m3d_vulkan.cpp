@@ -2032,7 +2032,7 @@ class VulkanRaster final {
         if(uint64_t(maxReceiver)+1u>props_.limits.maxStorageBufferRange/sizeof(uint32_t))
             throw std::runtime_error("Z Escargot SPIR-V receiver map exceeds Vulkan storage-buffer limit");
         std::vector<uint32_t> receiverMap(size_t(maxReceiver)+1u,0u);
-        std::array<std::array<float,4>,8> receiverData{};
+        std::array<std::array<float,4>,12> receiverData{};
         if(packet.data.size()<4||!std::isfinite(packet.data[0])||packet.data[0]<0.f)
             throw std::runtime_error("Z Escargot SPIR-V packet metadata is missing");
         const size_t objectCount=size_t(packet.data[0]);
@@ -2044,9 +2044,13 @@ class VulkanRaster final {
                range.receiver>=receiverMap.size())
                 throw std::runtime_error("Z Escargot SPIR-V plane metadata is outside the packet");
             receiverMap[range.receiver]=uint32_t(i+1u);
-            receiverData[2u*i]={packet.data[planeAt+1],packet.data[planeAt+2],
+            receiverData[3u*i]={packet.data[planeAt+1],packet.data[planeAt+2],
                                 packet.data[planeAt+3],packet.data[distanceAt]};
-            receiverData[2u*i+1u]={float(range.x),float(range.y),float(range.w),float(range.h)};
+            receiverData[3u*i+1u]={float(range.x),float(range.y),float(range.w),float(range.h)};
+            const uint32_t targetW=std::clamp(uint32_t((uint64_t(range.w)*range.resolutionPercent+99u)/100u),1u,escargotTargetWidth_);
+            const uint32_t targetH=std::clamp(uint32_t((uint64_t(range.h)*range.resolutionPercent+99u)/100u),1u,escargotTargetHeight_);
+            receiverData[3u*i+2u]={float(targetW)/float(escargotTargetWidth_),
+                                   float(targetH)/float(escargotTargetHeight_),0.f,0.f};
         }
         writeEscargotBuffer(escargotReceiverMap_,receiverMap.data(),
             receiverMap.size()*sizeof(uint32_t),escargotReceiverMapRange_);
@@ -2062,7 +2066,7 @@ class VulkanRaster final {
         VkDescriptorBufferInfo source{escargotSource_.handle,0,escargotSourceRange_};
         VkDescriptorBufferInfo blocks{escargotBlocks_.handle,0,escargotBlocksRange_};
         VkDescriptorBufferInfo receiverMap{escargotReceiverMap_.handle,0,escargotReceiverMapRange_};
-        VkDescriptorBufferInfo receiverData{escargotReceiverData_.handle,0,sizeof(std::array<std::array<float,4>,8>)};
+        VkDescriptorBufferInfo receiverData{escargotReceiverData_.handle,0,sizeof(std::array<std::array<float,4>,12>)};
         VkDescriptorImageInfo shadow{shadowSampler_,shadow_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo layer[4]{};
         for(uint32_t i=0;i<4;i++)layer[i]={escargotSampler_,escargotColor_[i].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};

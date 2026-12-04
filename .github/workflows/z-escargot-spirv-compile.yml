@@ -1,4 +1,4 @@
-name: Z-Escargot-SPIR-V shader compile
+name: Z-Escargot-SPIR-V Vulkan build
 run-name: Z-Escargot-SPIR-V shaders — ${{ github.ref_name }} / ${{ github.run_number }}
 on:
   push:
@@ -92,9 +92,9 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S v17 -B build-spirv -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" -DM3D_REQUIRE_VULKAN=ON
-      - name: Compile Z-Escargot-SPIR-V resident and composite shader targets
+      - name: Build full V17 Vulkan engine, including Z-Escargot-SPIR-V
         shell: bash
-        run: cmake --build build-spirv --config Release --parallel 2 --target v17_z_escargot_spirv_shaders
+        run: cmake --build build-spirv --config Release --parallel 2 --target moteur3d_v17
       - name: Verify generated SPIR-V files
         shell: bash
         run: |

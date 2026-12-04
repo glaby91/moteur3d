@@ -30,10 +30,11 @@ vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
  uint mapped=escargotReceiverMap.slots[receiverId];
  if(mapped==0u || mapped>4u) return base;
  uint slot=mapped-1u;
- vec4 plane=escargotReceiverData.values[slot*2u];
- vec4 rect=escargotReceiverData.values[slot*2u+1u];
+ vec4 plane=escargotReceiverData.values[slot*3u];
+ vec4 rect=escargotReceiverData.values[slot*3u+1u];
+ vec2 uvScale=escargotReceiverData.values[slot*3u+2u].xy;
  if(abs(dot(worldPosition,plane.xyz)-plane.w)>0.003 || rect.z<=0.0 || rect.w<=0.0) return base;
- vec2 localUv=clamp((gl_FragCoord.xy-rect.xy)/rect.zw,vec2(0.001),vec2(0.999));
+ vec2 localUv=clamp((gl_FragCoord.xy-rect.xy)/rect.zw,vec2(0.001),vec2(0.999))*uvScale;
  vec4 reflected;
  if(slot==0u) reflected=texture(escargotLayer0,localUv);
  else if(slot==1u) reflected=texture(escargotLayer1,localUv);
