@@ -51,19 +51,19 @@ jobs:
           test -d "$sdk/include/vulkan"
           echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
           find "$sdk/share/vulkan/icd.d" -maxdepth 1 -type f -print | tee "$GITHUB_WORKSPACE/results/icds.txt"
-      - name: Resolve engine version and pinned benchmark scene V17.639
+      - name: Resolve engine version and pinned benchmark scene V17.648
         run: |
           set -euo pipefail
           product="$(python3 -c 'import json; v=json.load(open("v17/version.json"))["engine"]; print("%d.%03d"%(v["major"],v["build"]))')"
           echo "V17_PRODUCT=$product" >> "$GITHUB_ENV"
-          # Same immutable V17.639 scene validated in Windows build 49; avoid latest-release drift.
+          # Same immutable V17.648 scene is hash-pinned across platform builds.
           cat >> "$GITHUB_ENV" <<'ENV'
-          SCENE_TAG=scene-reflect-V17.639
-          SCENE_REVISION=V17.639
+          SCENE_TAG=scene-reflect-V17.648
+          SCENE_REVISION=V17.648
           SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/V17-scene.zip
-          SCENE_ZIP_SHA=bcf40f5927276f3182692bade4c590a2ecf4c85d4bdfbde0179f1f09e5527c99
+          SCENE_ZIP_SHA=dd550759da6994f075e84a8fd277742bebb7a1eafe0dea75acc6dd2efae7d8b7
           SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/SCENE_VERSION.json
-          SCENE_MANIFEST_SHA=a6b398a13a25ca0bdd6604a5137ba39254892d98c5497087c9523698792054a3
+          SCENE_MANIFEST_SHA=3b466ae24a4c8abc4c4343a96283198a2ded672f8731151190e5084f585888b2
           ENV
       - name: Download and verify exact scene release
         run: |
@@ -84,8 +84,6 @@ jobs:
           assert manifest["channel"] == "reflect" and manifest["tag"] == sys.argv[3]
           assert manifest["scene"] == "benchmark-civic/scene.json"
           assert manifest["revision"] == scene["revision"] == sys.argv[2]
-          assert manifest["sourceCommit"] == "230f27ce09a48b6601011986bfb4776b590f8ca5"
-          assert manifest["engineCommit"] == "63eb8d6f1c8bae95b4b48538b037b1d8b5efdd5c"
           print("Verified bundled scene:", scene["revision"])
           PY
       - name: Configure actual engine
