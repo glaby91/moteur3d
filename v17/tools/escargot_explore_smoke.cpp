@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "../moteur3d_v17_render.h"
 #include "../escargot/footprint.h"
 #include "../escargot/object_projected.h"
