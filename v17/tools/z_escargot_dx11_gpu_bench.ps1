@@ -375,68 +375,67 @@ $expectedGridEnabled=$LightGrid -eq 'on'
 foreach($observed in $gridObserved){if([bool]$observed -ne $expectedGridEnabled){$gridSettingValidated=$false}}
 $fallbackTelemetrySampleCount=@($diagnosticRows | Where-Object { $_.native_fallback -eq $true }).Count
 $planInvalidTelemetrySampleCount=@($diagnosticRows | Where-Object { $_.escargot_plan_valid -ne $true }).Count
-$manifest=[ordered]@{
-    schema=2
-    capturedUtc=[DateTime]::UtcNow.ToString('o')
-    engineCommit=$build.engineCommit
-    engineBranch=$build.engineBranch
-    sceneRevision='V17.644'
-    sceneManifestSha256=$build.sceneZipSha256
-    profileBackend='DX11 Raster'
-    profileZEscapeMode='Object GPU 008B'
-    profileCamera='v7_pool_fresco'
-    profileWidth=1920
-    profileHeight=1080
-    profileDirect=$benchDirect
-    observedViewportWidth=$benchWidth
-    observedViewportHeight=$benchHeight
-    profileQuality='Ultra'
-    profileMsaa=8
-    profileAnisotropy=16
-    profileLodPercent=200
-    stationaryExploration=$true
-    lightGridRequested=$LightGrid
-    escargotAdaptive008=$true
-    escargotObjectGpu=$false
-    escargotLegacyF16=$false
-    escargotGpuProfiler=$false
-    vsync=$false
-    lightGridEnabledObserved=$gridObserved
-    lightGridSettingValidated=$gridSettingValidated
-    lastSampleRenderer=$lastSampleRenderer
-    lastSampleNativeFailure=$lastSampleNativeFailure
-    lastSamplePlanValid=$lastSamplePlanValid
-    lastSampleOutputValid=$lastSampleOutputValid
-    lastSampleNativeFallback=$lastSampleNativeFallback
-    opticalCaptureValidated=($rows.Count -gt 0 -and $rows.Count -eq $diagnosticRows.Count)
-    analyzer='Z GPU Analyzer 005'
-    analyzerWholeAdapter=$true
-    analyzerMetricSets=$metricSets
-    analyzerCaptureSecondsPerSet=$secondsPerSet
-    analyzerRuns=$analyzerRunArray
-    automaticParameters=$true
-    automaticUpload=$false
-    analysisStartUtc=$analysisStartUtc
-    analysisEndUtc=$analysisEndUtc
-    appShutdown=$appShutdown
-    rendererTelemetrySamples=$diagnosticRows.Count
-    telemetrySamples=$diagnosticRows.Count
-    validatedTelemetrySamples=$rows.Count
-    fallbackTelemetrySamples=$fallbackTelemetrySampleCount
-    planInvalidTelemetrySamples=$planInvalidTelemetrySampleCount
-    rendererTelemetryFrames=[long]$frameCount
-    rendererPresentNotifications=[long]$presentCount
-    averagePresentedFps=$fps
-    meanRenderMs=$meanRender
-    meanCpuSubmitMs=$meanCpuSubmit
-    meanDiagnosticCpuSubmitMs=$meanDiagnosticCpuSubmit
-    diagnosticPresentedFps=$diagnosticFps
-    meanGpuMs=$meanGpu
-    meanEscargotOpticalMs=$meanEscOptical
-    meanEscargotPlanMs=$meanPlan
-    adapters=$adapters
-    error=$errorText
-}
+$manifest=New-Object System.Collections.Specialized.OrderedDictionary
+$manifest.Add('schema',(2))
+$manifest.Add('capturedUtc',([DateTime]::UtcNow.ToString('o')))
+$manifest.Add('engineCommit',($build.engineCommit))
+$manifest.Add('engineBranch',($build.engineBranch))
+$manifest.Add('sceneRevision',('V17.644'))
+$manifest.Add('sceneManifestSha256',($build.sceneZipSha256))
+$manifest.Add('profileBackend',('DX11 Raster'))
+$manifest.Add('profileZEscapeMode',('Object GPU 008B'))
+$manifest.Add('profileCamera',('v7_pool_fresco'))
+$manifest.Add('profileWidth',(1920))
+$manifest.Add('profileHeight',(1080))
+$manifest.Add('profileDirect',($benchDirect))
+$manifest.Add('observedViewportWidth',($benchWidth))
+$manifest.Add('observedViewportHeight',($benchHeight))
+$manifest.Add('profileQuality',('Ultra'))
+$manifest.Add('profileMsaa',(8))
+$manifest.Add('profileAnisotropy',(16))
+$manifest.Add('profileLodPercent',(200))
+$manifest.Add('stationaryExploration',($true))
+$manifest.Add('lightGridRequested',($LightGrid))
+$manifest.Add('escargotAdaptive008',($true))
+$manifest.Add('escargotObjectGpu',($false))
+$manifest.Add('escargotLegacyF16',($false))
+$manifest.Add('escargotGpuProfiler',($false))
+$manifest.Add('vsync',($false))
+$manifest.Add('lightGridEnabledObserved',($gridObserved))
+$manifest.Add('lightGridSettingValidated',($gridSettingValidated))
+$manifest.Add('lastSampleRenderer',($lastSampleRenderer))
+$manifest.Add('lastSampleNativeFailure',($lastSampleNativeFailure))
+$manifest.Add('lastSamplePlanValid',($lastSamplePlanValid))
+$manifest.Add('lastSampleOutputValid',($lastSampleOutputValid))
+$manifest.Add('lastSampleNativeFallback',($lastSampleNativeFallback))
+$manifest.Add('opticalCaptureValidated',(($rows.Count -gt 0 -and $rows.Count -eq $diagnosticRows.Count)))
+$manifest.Add('analyzer',('Z GPU Analyzer 005'))
+$manifest.Add('analyzerWholeAdapter',($true))
+$manifest.Add('analyzerMetricSets',($metricSets))
+$manifest.Add('analyzerCaptureSecondsPerSet',($secondsPerSet))
+$manifest.Add('analyzerRuns',($analyzerRunArray))
+$manifest.Add('automaticParameters',($true))
+$manifest.Add('automaticUpload',($false))
+$manifest.Add('analysisStartUtc',($analysisStartUtc))
+$manifest.Add('analysisEndUtc',($analysisEndUtc))
+$manifest.Add('appShutdown',($appShutdown))
+$manifest.Add('rendererTelemetrySamples',($diagnosticRows.Count))
+$manifest.Add('telemetrySamples',($diagnosticRows.Count))
+$manifest.Add('validatedTelemetrySamples',($rows.Count))
+$manifest.Add('fallbackTelemetrySamples',($fallbackTelemetrySampleCount))
+$manifest.Add('planInvalidTelemetrySamples',($planInvalidTelemetrySampleCount))
+$manifest.Add('rendererTelemetryFrames',([long]$frameCount))
+$manifest.Add('rendererPresentNotifications',([long]$presentCount))
+$manifest.Add('averagePresentedFps',($fps))
+$manifest.Add('meanRenderMs',($meanRender))
+$manifest.Add('meanCpuSubmitMs',($meanCpuSubmit))
+$manifest.Add('meanDiagnosticCpuSubmitMs',($meanDiagnosticCpuSubmit))
+$manifest.Add('diagnosticPresentedFps',($diagnosticFps))
+$manifest.Add('meanGpuMs',($meanGpu))
+$manifest.Add('meanEscargotOpticalMs',($meanEscOptical))
+$manifest.Add('meanEscargotPlanMs',($meanPlan))
+$manifest.Add('adapters',($adapters))
+$manifest.Add('error',($errorText))
 $manifestPath=Join-Path $out 'bench-manifest.json'
 $manifest|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $manifestPath -Encoding UTF8
 Write-Host "Bench termine automatiquement. Dossier : $out"
