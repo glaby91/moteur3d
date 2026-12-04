@@ -105,6 +105,95 @@ bool buildSourceGeometry(const SceneT& scene,
     return true;
 }
 
+template <typename SceneT>
+bool buildResidentGeometry(const SceneT& scene,
+                           const m3d::EscargotPacketBuild& plan,
+                           std::vector<SourceVertex>& output,
+                           std::vector<m3d::EscargotResidentBlock>& remappedBlocks,
+                           std::string& error) {
+    constexpr uint64_t maxResidentTriangles = 120000;
+    uint64_t triangleCount = 0;
+    for (const auto& block : plan.resident.blocks) {
+        const uint64_t end = uint64_t(block.first) + uint64_t(block.count);
+        if (!block.count || block.count > 32u || end > scene.obj.size() ||
+            triangleCount > maxResidentTriangles - block.count) {
+            error = "Escargot-SPIR-V: resident block is outside scene geometry";
+            return false;
+        }
+        triangleCount += block.count;
+    }
+    if (triangleCount * 3u > std::numeric_limits<uint32_t>::max() ||
+        triangleCount * 3u > std::numeric_limits<size_t>::max() / sizeof(SourceVertex)) {
+        error = "Escargot-SPIR-V: compact resident geometry size overflow";
+        return false;
+    }
+
+    std::vector<SourceVertex> packed;
+    std::vector<m3d::EscargotResidentBlock> mapped;
+    packed.reserve(size_t(triangleCount) * 3u);
+    mapped.reserve(plan.resident.blocks.size());
+    for (const auto& block : plan.resident.blocks) {
+        const uint64_t first = packed.size() / 3u;
+        if (first > std::numeric_limits<uint32_t>::max()) {
+            error = "Escargot-SPIR-V: compact block offset overflow";
+            return false;
+        }
+        mapped.push_back({uint32_t(first), block.count});
+        for (uint32_t i = 0; i < block.count; ++i) {
+            const auto& triangle = scene.obj[size_t(block.first) + i];
+            if (triangle.kind != decltype(triangle.kind)::Triangle ||
+                uint64_t(triangle.mat) >= uint64_t(scene.mat.size())) {
+                error = "Escargot-SPIR-V: resident source is not a valid triangle";
+                return false;
+            }
+            const auto finiteVector = [](const auto& value) {
+                return std::isfinite(value.x) && std::isfinite(value.y) &&
+                       std::isfinite(value.z);
+            };
+            if (!finiteVector(triangle.a) || !finiteVector(triangle.b) ||
+                !finiteVector(triangle.c) || !finiteVector(triangle.n0) ||
+                !finiteVector(triangle.n1) || !finiteVector(triangle.n2) ||
+                !finiteVector(triangle.uv0) || !finiteVector(triangle.uv1) ||
+                !finiteVector(triangle.uv2)) {
+                error = "Escargot-SPIR-V: resident source contains non-finite data";
+                return false;
+            }
+            const auto& material = scene.mat[triangle.mat];
+            const bool water = material.surfaceAuthored
+                ? material.waterSurface
+                : (material.waterSurface || material.name == "cse_pool_water");
+            const float alpha = water ? 0.f : 1.f - std::clamp(
+                float(material.transmissionPercent) / 100.f, 0.f, 1.f);
+            const float p[3][3] = {
+                {triangle.a.x, triangle.a.y, triangle.a.z},
+                {triangle.b.x, triangle.b.y, triangle.b.z},
+                {triangle.c.x, triangle.c.y, triangle.c.z}
+            };
+            const float n[3][3] = {
+                {triangle.n0.x, triangle.n0.y, triangle.n0.z},
+                {triangle.n1.x, triangle.n1.y, triangle.n1.z},
+                {triangle.n2.x, triangle.n2.y, triangle.n2.z}
+            };
+            const float uv[3][2] = {
+                {triangle.uv0.x, triangle.uv0.y},
+                {triangle.uv1.x, triangle.uv1.y},
+                {triangle.uv2.x, triangle.uv2.y}
+            };
+            for (size_t vertex = 0; vertex < 3; ++vertex)
+                packed.push_back({
+                    {p[vertex][0], p[vertex][1], p[vertex][2]},
+                    {n[vertex][0], n[vertex][1], n[vertex][2]},
+                    {uv[vertex][0], uv[vertex][1]},
+                    uint32_t(triangle.mat), alpha
+                });
+        }
+    }
+    output.swap(packed);
+    remappedBlocks.swap(mapped);
+    error.clear();
+    return true;
+}
+
 class PlanSession final {
 public:
     using Metrics = m3d::escargot::projected::Metrics;

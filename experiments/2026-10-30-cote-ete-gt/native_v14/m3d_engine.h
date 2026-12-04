@@ -261,6 +261,9 @@ void releaseDirectX11ResourcesForCurrentThread();
 void releaseCompute11SceneResources();
 // Experimental Vulkan 1.0 Raster GPU backend; offscreen ARGB32 preview, shared Scene/Camera API.
 bool renderVulkanPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
+bool renderVulkanEscargotSpirvPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,
+    int w,int h,const EscargotPacketBuild& packet,std::vector<uint32_t>& pixels,
+    Stats& stats,std::wstring& error);
 // Explicit cleanup is useful for standalone diagnostics: Vulkan objects must
 // be destroyed while their owning thread, Win32 window and runtime are alive.
 void releaseVulkanPreviewForCurrentThread();
@@ -278,6 +281,9 @@ bool renderVulkanDirectPresent(const Scene& s,const ShadowMap& sm,const Camera& 
                                int w,int h,void* nativeWindow,Stats& stats,std::wstring& error,
                                void* sharedVulkanInstance=nullptr,
                                uintptr_t sharedVulkanSurface=0);
+bool renderVulkanEscargotSpirvDirectPresent(const Scene& s,const ShadowMap& sm,const Camera& cam,
+    int w,int h,void* nativeWindow,const EscargotPacketBuild& packet,Stats& stats,
+    std::wstring& error,void* sharedVulkanInstance=nullptr,uintptr_t sharedVulkanSurface=0);
 // Renderer quality is a shared public API: embedded host software and the
 // standalone Qt interface modify exactly the same settings. Each DX11 frame
 // takes one atomic snapshot, preventing partial UI/worker configuration.
