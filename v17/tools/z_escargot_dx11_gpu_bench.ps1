@@ -21,15 +21,13 @@ if($LightGrid -eq 'both'){
         $code=$LASTEXITCODE
         if($null -eq $code){$code=125}
         $manifestPath=Join-Path $variantPath 'bench-manifest.json'
-        $summaryPath=Join-Path $variantPath 'bench-summary.csv'
         $counterPath=Join-Path $variantPath 'gpu-counter-summary.csv'
-        $manifest=$null;$summaryRow=$null;$counterRows=@()
+        $manifest=$null;$counterRows=@()
         if(Test-Path -LiteralPath $manifestPath){$manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8|ConvertFrom-Json}
-        if(Test-Path -LiteralPath $summaryPath){$summaryRow=Import-Csv -LiteralPath $summaryPath -Encoding UTF8|Select-Object -First 1}
         if(Test-Path -LiteralPath $counterPath){$counterRows=@(Import-Csv -LiteralPath $counterPath -Encoding UTF8)}
         $observedGrid=[string](@($manifest.lightGridEnabledObserved)-join ';')
         $fps='';$renderMs='';$cpuSubmitMs='';$diagnosticFps='';$diagnosticCpuSubmitMs='';$sampleCount=0;$validSampleCount=0;$fallbackSampleCount=0
-        if($summaryRow){$fps=$summaryRow.averagePresentedFps;$renderMs=$summaryRow.meanRenderMs;$cpuSubmitMs=$summaryRow.meanCpuSubmitMs;$diagnosticFps=$summaryRow.diagnosticPresentedFps;$diagnosticCpuSubmitMs=$summaryRow.meanDiagnosticCpuSubmitMs;$sampleCount=$summaryRow.telemetrySamples;$validSampleCount=$summaryRow.validatedTelemetrySamples;$fallbackSampleCount=$summaryRow.fallbackTelemetrySamples}
+        if($manifest){$fps=$manifest.averagePresentedFps;$renderMs=$manifest.meanRenderMs;$cpuSubmitMs=$manifest.meanCpuSubmitMs;$diagnosticFps=$manifest.diagnosticPresentedFps;$diagnosticCpuSubmitMs=$manifest.meanDiagnosticCpuSubmitMs;$sampleCount=$manifest.telemetrySamples;$validSampleCount=$manifest.validatedTelemetrySamples;$fallbackSampleCount=$manifest.fallbackTelemetrySamples}
         $metricValues=@{}
         foreach($counter in $counterRows){$metricValues["$($counter.metricSet)|$($counter.metric)"]=$counter.weightedMean}
         $opticalValid=$false;$gridValid=$false;$failure='';$renderer=''
@@ -441,16 +439,6 @@ $manifest=[ordered]@{
 }
 $manifestPath=Join-Path $out 'bench-manifest.json'
 $manifest|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $manifestPath -Encoding UTF8
-$summary=[pscustomobject]$manifest
-$summaryCsvPath=[IO.Path]::Combine($out,'bench-summary.csv')
-$summary | Export-Csv -LiteralPath $summaryCsvPath -NoTypeInformation -Encoding UTF8
-$counterHtml='';if($counterArray.Count){$counterHtml=$counterArray|ConvertTo-Html -Fragment|Out-String}
-$summaryHtml=$summary | ConvertTo-Html -Fragment | Out-String
-$analyzerHtml=$analyzerRuns | ConvertTo-Html -Fragment | Out-String
-$htmlBody=$summaryHtml+$analyzerHtml+$counterHtml
-$html=ConvertTo-Html -Title 'Z-Escargot DX11 EU benchmark' -Body $htmlBody
-$htmlPath=[IO.Path]::Combine($out,'bench-report.html')
-[IO.File]::WriteAllText($htmlPath,$html,[Text.UTF8Encoding]::new($false))
 Write-Host "Bench termine automatiquement. Dossier : $out"
 if(!$diagnosticRows.Count){Write-Warning 'No DX11/008B telemetry windows were recorded.';exit 6}
 if(!$rows.Count){Write-Warning 'No valid native Escargot 008B frames were recorded.';exit 6}
