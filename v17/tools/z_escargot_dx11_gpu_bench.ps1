@@ -31,14 +31,16 @@ $analysisStartUtc=$null
 $analysisEndUtc=$null
 $telemetryRecords=New-Object 'System.Collections.Generic.List[object]'
 function Get-LatestBenchSample {
+    param([switch]$RequireFullHd)
     $latest=$null
     if(!(Test-Path -LiteralPath $telemetryDir)){return $null}
     foreach($file in (Get-ChildItem -LiteralPath $telemetryDir -Filter '*.jsonl' -File -ErrorAction SilentlyContinue)){
         foreach($line in (Get-Content -LiteralPath $file.FullName -Tail 20 -Encoding UTF8 -ErrorAction SilentlyContinue)){
             try{$entry=$line|ConvertFrom-Json}catch{continue}
             if($entry.type -eq 'sample' -and [int]$entry.backend -eq 4 -and
-               $entry.escargot_selected -eq $true -and
-               [int]$entry.width -eq 1920 -and [int]$entry.height -eq 1080 -and
+               $entry.escargot_selected -eq $true -and [int]$entry.width -eq 1920 -and
+               [int]$entry.height -ge 1000 -and
+               (!$RequireFullHd -or [int]$entry.height -eq 1080) -and
                (!$latest -or [double]$entry.t_ms -gt [double]$latest.t_ms)){$latest=$entry}
         }
     }
@@ -69,18 +71,33 @@ try{
     Write-Host 'Profil automatique : V17.644, caméra piscine/fresque, DX11 Raster, Z-Escargot 008B, 1920x1080, Ultra/MSAA 8x.'
     Write-Host 'Le moteur lance seul l’exploration fixe et la télémétrie locale.'
     $deadline=[DateTime]::UtcNow.AddMinutes(3)
-    $ready=$false
-    while(!$ready -and [DateTime]::UtcNow -lt $deadline){
+    $readySample=$null
+    while(!$readySample -and [DateTime]::UtcNow -lt $deadline){
         $proc.Refresh()
         if($proc.HasExited){throw "WARP s'est ferme pendant le chargement (code $($proc.ExitCode))."}
         $readySample=Get-LatestBenchSample
-        if($readySample){$ready=$true;break}
-        Start-Sleep -Seconds 1
+        if(!$readySample){Start-Sleep -Seconds 1}
     }
-    if(!$ready){throw 'Le moteur n’a pas confirmé le profil DX11/008B en 1920x1080 avant le délai.'}
+    if(!$readySample){throw 'Le moteur n’a pas confirmé le profil DX11/008B avec un viewport 1920 pixels de large.'}
+    if([int]$readySample.height -ne 1080){
+        Add-Type -AssemblyName System.Windows.Forms
+        $shell=New-Object -ComObject WScript.Shell
+        if(!$shell.AppActivate($proc.Id)){throw 'Impossible de donner le focus à WARP pour activer le plein écran automatique.'}
+        Start-Sleep -Milliseconds 500
+        [System.Windows.Forms.SendKeys]::SendWait('{F11}')
+        $readySample=$null
+        $deadline=[DateTime]::UtcNow.AddMinutes(3)
+        while(!$readySample -and [DateTime]::UtcNow -lt $deadline){
+            $proc.Refresh()
+            if($proc.HasExited){throw "WARP s'est ferme pendant le passage en plein écran (code $($proc.ExitCode))."}
+            $readySample=Get-LatestBenchSample -RequireFullHd
+            if(!$readySample){Start-Sleep -Seconds 1}
+        }
+        if(!$readySample){throw 'Le plein écran n’a pas produit de télémétrie DX11/008B en 1920x1080.'}
+    }
     Start-Sleep -Seconds 5
-    $readySample=Get-LatestBenchSample
-    if(!$readySample){throw 'La télémétrie locale du moteur ne produit plus de fenêtres.'}
+    $readySample=Get-LatestBenchSample -RequireFullHd
+    if(!$readySample){throw 'La télémétrie locale a quitté le viewport 1920x1080 avant la capture.'}
     $captureStartTms=[double]$readySample.t_ms
     $benchWidth=[int]$readySample.width;$benchHeight=[int]$readySample.height;$benchDirect=[bool]$readySample.direct
     $analysisStartUtc=[DateTime]::UtcNow.ToString('o')
@@ -149,6 +166,7 @@ $meanGpu=$null;if($gpuWeight -gt 0){$meanGpu=$gpuWeighted/$gpuWeight}
 $meanEscOptical=$null;if($escOpticalWeight -gt 0){$meanEscOptical=$escOpticalWeighted/$escOpticalWeight}
 $meanPlan=$null;if($planWeight -gt 0){$meanPlan=$planWeighted/$planWeight}
 $adapters=@(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue|Select-Object Name,DriverVersion,AdapterRAM)
+$analyzerRunArray=$analyzerRuns.ToArray()
 $manifest=[ordered]@{
     schema=2
     capturedUtc=[DateTime]::UtcNow.ToString('o')
@@ -156,12 +174,12 @@ $manifest=[ordered]@{
     engineBranch=$build.engineBranch
     sceneRevision='V17.644'
     sceneManifestSha256=$build.sceneZipSha256
-    profile=[ordered]@{backend='DX11 Raster';zEscargot='Object GPU 008B';camera='v7_pool_fresco';width=1920;height=1080;direct=$benchDirect;quality='Ultra';msaa=8;anisotropy=16;lodPercent=200;stationaryExploration=$true}
+    profile=[ordered]@{backend='DX11 Raster';zEscargot='Object GPU 008B';camera='v7_pool_fresco';width=1920;height=1080;direct=$benchDirect;observedViewportWidth=$benchWidth;observedViewportHeight=$benchHeight;quality='Ultra';msaa=8;anisotropy=16;lodPercent=200;stationaryExploration=$true}
     analyzer='Z GPU Analyzer 005'
     analyzerWholeAdapter=$true
     analyzerMetricSets=$metricSets
     analyzerCaptureSecondsPerSet=$secondsPerSet
-    analyzerRuns=@($analyzerRuns)
+    analyzerRuns=$analyzerRunArray
     automaticParameters=$true
     automaticUpload=$false
     analysisStartUtc=$analysisStartUtc
