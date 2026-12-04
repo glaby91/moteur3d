@@ -1,24 +1,27 @@
-# Z-Escargot 008B — DX11 GPU capture bench
+# Benchmark automatique Z-Escargot 008B — DX11
 
-This package records a reproducible DX11 reference from the accepted engine commit, so the Vulkan 008B port can be compared against the existing DX11 path and the LT2 reference protocol.
+Ce paquet lance le test complet sans question ni sélection dans WARP.
 
-## Scope
+## Profil fixé par le paquet
 
-- Engine source is pinned by the package build to the selected Git commit; the package metadata records that SHA.
-- Scene is the exact published V17.644 archive, checked against its SHA-256 and embedded manifest.
-- Renderer under measurement: DirectX 11 Raster with Z-Escargot Object GPU 008B enabled.
-- The GPU Analyzer captures the whole selected adapter, matching the LT2 PowerShell bench method; it does not request PID filtering. Close other GPU-heavy applications for a clean comparison. Capture stays local and upload is disabled.
-- The renderer and scene are not modified by the benchmark branch.
+- Scène V17.644, caméra piscine/fresque `v7_pool_fresco`
+- DirectX 11 Raster, affichage GPU direct, Z-Escargot Object GPU 008B
+- 1920 × 1080, préréglage Ultra, MSAA 8×, anisotropie 16×, LOD 200 %
+- Exploration immobile pour garder la même charge pendant les captures
+- GPU Analyzer sur l’adaptateur complet, avec deux groupes ciblés : `OA/RenderBasic` puis `OA/RenderPipeProfile`, 60 secondes chacun
+- Télémétrie moteur locale pour la cadence présentée, le temps de rendu et les temps GPU Escargot
 
-## Run
+## Lancement
 
-1. Extract the complete ZIP and run `LANCER_ZESCARGOT_DX11_GPU_BENCH.bat`.
-2. In WARP, select `DirectX 11 Raster`, enable `Z-Escargot Object GPU 008B`, and use the same pool/fresco camera, resolution, lighting, and material settings as the LT2 comparison.
-3. Keep the camera still while the GPU capture runs. The script asks for the average FPS shown in the WARP HUD and writes it beside the analyzer archive.
-4. Find `bench-manifest.json` and the copied `zgpu-*.zip` under `benchmark-results` in the extracted package.
+1. Extraire le ZIP complet.
+2. Fermer les autres applications utilisant fortement le GPU.
+3. Lancer `LANCER_ZESCARGOT_DX11_GPU_BENCH.bat`.
+4. Attendre la fin : le moteur et les deux captures démarrent et s’arrêtent automatiquement.
 
-Repeat with the same camera and settings for Vulkan 008B and LT2 before drawing a parity conclusion. The DX11 sample is a reference measurement, not a claim that the Vulkan output already matches LT2.
+Les résultats sont écrits dans `benchmark-results` : `bench-report.html`, `bench-summary.csv`, `bench-manifest.json`, les deux archives GPU Analyzer et les fichiers de télémétrie locale. Aucun envoi automatique n’est activé.
 
-## Limits
+## Portée
 
-Z GPU Analyzer collects hardware metric activity from the whole selected adapter when the installed driver exposes it. It does not attribute activity to WARP or identify saturation of an individual shader or software module. Exit code 4 means the adapter and metric inventory were found but no usable sample was read; that archive is diagnostic inventory, not a performance result. The screenshot/HUD FPS remains a manual entry, so keep its resolution and camera identical across runs.
+Sur Intel HD 620, le filtrage PID du pilote ne fournit pas d’échantillons exploitables. Le benchmark utilise donc la méthode globale LT2 et conserve la portée réelle dans chaque archive. Les groupes matériels sont mesurés successivement, pas simultanément. Le GPU Analyzer décrit l’activité de l’adaptateur ; la télémétrie moteur fournit en parallèle les temps et la cadence de WARP.
+
+Le code 4 du collecteur signifie qu’aucun échantillon matériel exploitable n’a été lu. L’archive reste utile pour diagnostiquer l’inventaire, mais ne constitue pas une mesure de performance.

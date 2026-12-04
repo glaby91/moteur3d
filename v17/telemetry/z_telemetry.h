@@ -46,7 +46,11 @@
 namespace cse::telemetry {
 constexpr int partLimit=512*1024, queueLimit=1024;
 constexpr qint64 diskLimit=64ll*1024*1024;
-inline QString root(){return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+QStringLiteral("/telemetry");}
+inline QString root(){
+    const QString benchmarkRoot=qEnvironmentVariable("CSE_WARP_BENCH_TELEMETRY_DIR").trimmed();
+    if(!benchmarkRoot.isEmpty())return QDir::cleanPath(benchmarkRoot);
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+QStringLiteral("/telemetry");
+}
 inline QSettings prefs(){return QSettings(QStringLiteral("CSE WARP"),QStringLiteral("Z Telemetry"));}
 inline QByteArray loadToken(){
 #ifdef _WIN32

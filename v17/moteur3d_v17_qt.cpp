@@ -2373,7 +2373,8 @@ private:
                 {"dx11",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"vulkan",QStringLiteral(CSE_WARP_COMPONENT_VULKAN)},{"escargot",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)}});
         };
         // Opt-in only. Do not collect in CI/smoke without a saved user preference.
-        const bool telemetryWanted=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
+        const bool automaticBench=qEnvironmentVariable("CSE_WARP_BENCH_MODE")==QStringLiteral("1");
+        const bool telemetryWanted=automaticBench||cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
         telemetryEnable->setChecked(telemetryWanted);
         if(telemetryWanted&&!startTelemetry())telemetryEnable->setChecked(false);
         auto* telemetryTick=new QTimer(this);
@@ -2700,6 +2701,7 @@ private:
 
     }
     void createRenderSettingsDock(){
+        const bool automaticBenchProfile=qEnvironmentVariable("CSE_WARP_BENCH_MODE")==QStringLiteral("1");
         auto* right=new QDockWidget(QStringLiteral("Rendu et matériaux"),this);
         renderControlsDock_=right;
         auto* controls=new QWidget;
@@ -2839,7 +2841,7 @@ private:
         sunHour_->setValue(14.75);
         sunHour_->setToolTip(QStringLiteral("Soleil et éclairage de 00 h à 24 h — aube, jour, crépuscule, nuit"));
         cloudAnimationBox_=new QCheckBox(QStringLiteral("Nuages animés sur le ciel"));
-        cloudAnimationBox_->setChecked(backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace));
+        cloudAnimationBox_->setChecked(automaticBenchProfile || backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace));
         lumaTraceCloudDefaultApplied_=backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace);
         m3d::setRasterCloudsEnabled(cloudAnimationBox_->isChecked());
         cloudAnimationBox_->setToolTip(QStringLiteral(
@@ -2877,10 +2879,10 @@ private:
             "Adoucit les hautes lumières sans remonter les demi-teintes.\n"
             "Indépendant des sondes indirectes."));
         QSettings hybridPrefs(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
-        hybridLightBox_->setChecked(hybridPrefs.value(QStringLiteral("Raster/HybridLighting"),true).toBool());
-        filmicToneBox_->setChecked(hybridPrefs.value(QStringLiteral("Raster/FilmicTonemap"),useDefaultShowcaseProfile()).toBool());
-        colorEnergyBox_->setChecked(hybridPrefs.value(QStringLiteral("Raster/ColorEnergyBalance"),true).toBool());
-        colorExposureBox_->setValue(hybridPrefs.value(QStringLiteral("Raster/ColorExposure"),useDefaultShowcaseProfile()?0.85:1.0).toDouble());
+        hybridLightBox_->setChecked(automaticBenchProfile || hybridPrefs.value(QStringLiteral("Raster/HybridLighting"),true).toBool());
+        filmicToneBox_->setChecked(automaticBenchProfile || hybridPrefs.value(QStringLiteral("Raster/FilmicTonemap"),useDefaultShowcaseProfile()).toBool());
+        colorEnergyBox_->setChecked(automaticBenchProfile || hybridPrefs.value(QStringLiteral("Raster/ColorEnergyBalance"),true).toBool());
+        colorExposureBox_->setValue(automaticBenchProfile?0.85:hybridPrefs.value(QStringLiteral("Raster/ColorExposure"),useDefaultShowcaseProfile()?0.85:1.0).toDouble());
         colorExposureBox_->setEnabled(colorEnergyBox_->isChecked());
         m3d::setRasterHybridLightingEnabled(hybridLightBox_->isChecked());
         m3d::setRasterFilmicTonemapEnabled(filmicToneBox_->isChecked());
@@ -2930,7 +2932,7 @@ private:
         form->addRow(cloudAnimationBox_);
         form->addRow(dayNightCycleBox_);
         QSettings exteriorPrefs(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
-        exteriorLightsBox_->setChecked(exteriorPrefs.value(QStringLiteral("Lighting/ExteriorAuto"),true).toBool());
+        exteriorLightsBox_->setChecked(automaticBenchProfile || exteriorPrefs.value(QStringLiteral("Lighting/ExteriorAuto"),true).toBool());
         m3d::setExteriorLightingEnabled(exteriorLightsBox_->isChecked());
         form->addRow(exteriorLightsBox_);
         form->addRow(hybridLightBox_);
@@ -3008,6 +3010,15 @@ private:
             initialQuality.dynamicLod=stored.value(QStringLiteral("Raster/DynamicLOD"),true).toBool();
         }
         if(useDefaultShowcaseProfile()&&!stored.contains(QStringLiteral("Raster/Preset"))){
+            initialPreset=3;
+            initialQuality=rasterQualityProfile(RasterQualityProfile::Ultra);
+            initialQuality.msaaSamples=8;
+            initialQuality.anisotropy=16;
+            initialQuality.lodQualityPercent=200;
+            initialQuality.frustumCulling=true;
+            initialQuality.dynamicLod=false;
+        }
+        if(automaticBenchProfile){
             initialPreset=3;
             initialQuality=rasterQualityProfile(RasterQualityProfile::Ultra);
             initialQuality.msaaSamples=8;
@@ -3672,6 +3683,19 @@ private:
             quickCameraActions_[i]->setToolTip(valid ? QStringLiteral("Vue %1 — touche %2")
                 .arg(cameraBox_->itemText(i)).arg(i+1) : QString());
         }
+        if(qEnvironmentVariable("CSE_WARP_BENCH_MODE")==QStringLiteral("1")){
+            // Fixed benchmark view and native HD 620 raster size; no saved UI choice.
+            for(int i=0;i<cameraBox_->count();++i){
+                const int cameraIndex=cameraBox_->itemData(i).toInt();
+                if(cameraIndex>=0&&cameraIndex<runtime_->cameras.size()&&
+                   runtime_->cameras[cameraIndex].id==QStringLiteral("v7_pool_fresco")){
+                    cameraBox_->setCurrentIndex(i);
+                    break;
+                }
+            }
+            const QSignalBlocker resolutionBlocker(qualityBox_);
+            qualityBox_->setCurrentIndex(2); // Full HD fallback if native present fails.
+        }
         cameraBox_->blockSignals(false);
         updateCameraHud();
         populateTrees(*outcome.database);
@@ -3714,8 +3738,13 @@ private:
         sceneLoadProgress_->hide();
         cameraBox_->setEnabled(true);
         if(explorationButton_)explorationButton_->setEnabled(true);
-        if(!extremeStress)requestRender();
-        else statusBar()->showMessage(QStringLiteral(
+        if(!extremeStress){
+            requestRender();
+            if(qEnvironmentVariable("CSE_WARP_BENCH_MODE")==QStringLiteral("1"))
+                QTimer::singleShot(1000,this,[this]{
+                    if(!closingRequested_&&runtime_&&!sceneLoading_&&!exploring_)toggleExploration();
+                });
+        }else statusBar()->showMessage(QStringLiteral(
             "Profil extrême : rendu manuel conseillé pour limiter la consommation mémoire."));
         const auto arguments=QCoreApplication::arguments();
         const bool smokeRun=std::any_of(arguments.cbegin(),arguments.cend(),
@@ -3841,6 +3870,19 @@ private:
         explorationSavedReviewDockVisible_=anomalyReviewDock_&&anomalyReviewDock_->isVisible();
         explorationSavedMenuVisible_=menuBar()&&menuBar()->isVisible();
         explorationWindowLayoutActive_=true;
+
+        if(qEnvironmentVariable("CSE_WARP_BENCH_MODE")==QStringLiteral("1")){
+            if(canvas_->isMinimized()||canvas_->isMaximized()||canvas_->isFullScreen())canvas_->showNormal();
+            const qreal dpr=canvas_->devicePixelRatioF();
+            const QSize target(std::max(320,qRound(1920.0/dpr)),std::max(200,qRound(1080.0/dpr)));
+            canvas_->setGeometry(QRect(area.left(),area.top(),target.width(),target.height()));
+            if(isMinimized()||isMaximized()||isFullScreen())showNormal();
+            canvas_->show();
+            canvas_->raise();
+            focusRenderViewport();
+            updateRendererStamp();
+            return;
+        }
 
         // Compact the controls into the right-hand band; hide secondary panels
         // and keep the renderer in the larger left window.
@@ -4600,7 +4642,8 @@ int main(int argc,char** argv){
     Q_UNUSED(smokeRun);
     exitCode=app.exec();
     } // all render workers and native windows destroyed before network upload
-    const bool send=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
+    const bool localBenchmark=qEnvironmentVariable("CSE_WARP_BENCH_MODE")==QStringLiteral("1");
+    const bool send=!localBenchmark&&cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
     cse::telemetry::session().stop();
     if(send)cse::telemetry::session().uploadPending();
     return exitCode;
