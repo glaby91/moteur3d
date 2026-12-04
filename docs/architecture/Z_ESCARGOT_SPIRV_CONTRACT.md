@@ -21,7 +21,8 @@ That BVH fragment-tracing path belongs to the optional/legacy Object004 direct-r
 - The adaptive 008 path builds a reflected camera for each patch, queries the conservative source AABB index, rejects boxes outside the receiver side or padded projected footprint, and sorts eligible receiver/source pairs by squared optical distance with stable receiver/source tie breaks.
 - The global padded resident geometry budget is 120,000 triangles. Each complete source is admitted in order; an over-budget source is rolled back and the farther ordered suffix is excluded. It does not impose the legacy 160-source limit.
 - Roughness selects the existing 75%, 50%, 35% or 25% optical viewport scale. The full allocation/clear dimensions remain based on the 75% target.
-- The `locked_` collection in the planner contributes history telemetry (`lockedKept`/`lockedLost`); it must not change adaptive 008B candidate admission or reuse stale partial blocks.
+- The planner locks the IDs of sources selected for an active receiver. On later frames, still-visible locked sources retain priority; newly visible sources are admitted afterward by optical-distance order. Locks contain IDs only: source blocks are revalidated and rebuilt from current geometry each frame. A source unlocks when it is no longer eligible, its receiver leaves the active set, or the scene/session is rebuilt.
+- If one source exceeds the remaining shared triangle budget, roll back that source and continue testing farther candidates. Never discard the entire remaining priority suffix because of one oversized source.
 - Cache validity depends on the camera and lighting/shadow epoch. Reusing an old optical image after the camera or scene changes is invalid.
 
 The Vulkan implementation should reuse the existing CPU planner and `EscargotPacketBuild` where safe. It must translate its data into explicit Vulkan formats; it must not reinterpret a D3D11/HLSL buffer layout as Vulkan `std430`.
