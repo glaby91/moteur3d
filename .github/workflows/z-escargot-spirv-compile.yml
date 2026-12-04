@@ -129,4 +129,4 @@ jobs:
           cmake --build build-spirv --config Release --parallel 2 --target v17_vulkan_gpu_smoke
           lvp_icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -n "$lvp_icd"
-          VK_ICD_FILENAMES="$lvp_icd" ctest --test-dir build-spirv -R v17_z_escargot_spirv_lavapipe --output-on-failure
+          VK_ICD_FILENAMES="$lvp_icd" CSE_WARP_VK_ALLOW_SOFTWARE_TEST=1 ctest --test-dir build-spirv -R v17_z_escargot_spirv_lavapipe --output-on-failure
