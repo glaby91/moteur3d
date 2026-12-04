@@ -61,7 +61,7 @@ jobs:
           $vk = Get-Content v17/vulkan/m3d_vulkan.cpp -Raw
           if (!$vk.Contains('escargotUploadedPlanKey_==packet.projectedKey')) { throw 'Unchanged optical geometry must stay cached between frames' }
           $smoke = Get-Content v17/vulkan/tests/vulkan_gpu_smoke.cpp -Raw
-          if (!$smoke.Contains('visible reflected pixels')) { throw 'Vulkan smoke must assert visible reflection output' }
+          if (!$smoke.Contains('visible transparent-water reflection pixels')) { throw 'Vulkan smoke must assert visible reflection output' }
       - name: Assemble portable offline package
         run: |
           $ErrorActionPreference = 'Stop'
