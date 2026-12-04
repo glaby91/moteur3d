@@ -30,7 +30,7 @@ $vendor=switch($choice.ToUpperInvariant()){
     default {'Auto'}
 }
 Write-Host "Capture GPU PID $($proc.Id), $Seconds secondes, fournisseur $vendor."
-& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $analyzer -Action Start -Seconds $Seconds -PeriodMs 100 -WindowMs 1500 -Sets 12 -TargetPid $proc.Id -ParentPid $PID -Vendor $vendor -NoUpload
+& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $analyzer -Action Start -Seconds $Seconds -PeriodMs 100 -WindowMs 1500 -Sets 12 -TargetPid $proc.Id -ParentPid $PID -Vendor $vendor -AllowGlobalFallback -NoUpload
 $analyzerExit=$LASTEXITCODE
 if($null -eq $analyzerExit){$analyzerExit=125}
 $fpsText=Read-Host 'FPS moyen lu dans le HUD pendant la capture (vide si indisponible)'
@@ -46,6 +46,19 @@ if(Test-Path -LiteralPath $gpuDir){
     if($latest){$zip=Join-Path $out $latest.Name;Copy-Item -LiteralPath $latest.FullName -Destination $zip}
 }
 if(!$zip -and $analyzerExit -eq 0){$analyzerExit=4}
+$archiveScope=$null
+if($zip){
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive=[IO.Compression.ZipFile]::OpenRead($zip)
+    try{
+        $entry=$archive.GetEntry('manifest.json')
+        if($entry){
+            $reader=[IO.StreamReader]::new($entry.Open())
+            try{$archiveMeta=$reader.ReadToEnd()|ConvertFrom-Json;$archiveScope=[string]$archiveMeta.scope}
+            finally{$reader.Dispose()}
+        }
+    }finally{$archive.Dispose()}
+}
 $adapters=@(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object Name,DriverVersion,AdapterRAM)
 $manifest=[ordered]@{
     schema=1
@@ -57,7 +70,8 @@ $manifest=[ordered]@{
     backend='DX11 Raster'
     zEscargot='Object GPU 008B'
     analyzer='Z GPU Analyzer 005'
-    analyzerScope='target-process PID filter'
+    analyzerRequestedScope='PID filter; explicit whole-adapter fallback'
+    analyzerActualScope=$archiveScope
     analyzerExitCode=$analyzerExit
     analyzerArchive=$(if($zip){[IO.Path]::GetFileName($zip)}else{$null})
     automaticUpload=$false
@@ -68,4 +82,5 @@ $manifest=[ordered]@{
 $manifest|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $out 'bench-manifest.json') -Encoding UTF8
 Write-Host "Rapport: $out"
 if(!$zip){Write-Warning 'Aucune archive GPU n a ete produite; verifier la disponibilite des compteurs sur ce GPU.'}
+if($analyzerExit -eq 4){Write-Warning 'Code 4: aucun echantillon exploitable, meme apres la tentative de secours sur le GPU entier. L archive est un inventaire, pas une mesure de performance.'}
 if($analyzerExit -ne 0){exit $analyzerExit}
