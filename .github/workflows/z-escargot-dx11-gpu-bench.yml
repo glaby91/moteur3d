@@ -8,6 +8,7 @@ on:
       - 'v17/tools/LANCER_ZESCARGOT_DX11_GPU_BENCH.bat'
       - 'v17/tools/z_escargot_dx11_gpu_bench.ps1'
       - 'v17/moteur3d_v17_qt.cpp'
+      - 'v17/moteur3d_v17_render.cpp'
       - 'v17/telemetry/z_telemetry.h'
       - 'docs/benchmarks/Z_ESCARGOT_DX11_GPU_BENCH.md'
   workflow_dispatch:
