@@ -242,6 +242,9 @@ class VulkanRaster final {
     std::array<Texture,4> escargotColor_{},escargotDepth_{};
     std::array<VkFramebuffer,4> escargotFramebuffer_{};
     uint32_t escargotTargetWidth_=0,escargotTargetHeight_=0;
+    uint64_t escargotUploadedPlanKey_=0,escargotUploadedSceneIdentity_=0,escargotUploadedSceneRevision_=0;
+    const Scene* escargotUploadedScene_=nullptr;
+    bool escargotPlanUploaded_=false;
     Buffer receiverIds_,transparentReceiver_,escargotSource_,escargotBlocks_,escargotReceiverMap_,escargotReceiverData_;
     VkDeviceSize escargotSourceRange_=0,escargotBlocksRange_=0,escargotReceiverMapRange_=0;
     std::vector<uint32_t> glassReceiverIds_;
@@ -2038,6 +2041,13 @@ class VulkanRaster final {
             throw std::runtime_error("Z Escargot SPIR-V storage buffer exceeds Vulkan maxStorageBufferRange");
     }
     void updateEscargotPlan(const Scene& scene,const EscargotPacketBuild& packet,int w,int h){
+        // The planner keeps projectedKey stable while camera, scene and viewport are unchanged.
+        // Repacking and flushing up to 120k triangles every frame was wasting CPU and bus bandwidth.
+        if(packet.projectedKey!=0&&escargotPlanUploaded_&&
+           escargotUploadedPlanKey_==packet.projectedKey&&
+           escargotUploadedScene_==&scene&&
+           escargotUploadedSceneIdentity_==scene.gpuCacheIdentity&&
+           escargotUploadedSceneRevision_==scene.gpuCacheRevision)return;
         std::vector<vulkan::escargotSpirv::SourceVertex> source;
         std::vector<EscargotResidentBlock> compactBlocks;
         std::string planError;
@@ -2080,6 +2090,11 @@ class VulkanRaster final {
         VkDeviceSize receiverDataRange=0;
         writeEscargotBuffer(escargotReceiverData_,receiverData.data(),sizeof(receiverData),receiverDataRange);
         updateEscargotDescriptors();
+        escargotUploadedPlanKey_=packet.projectedKey;
+        escargotUploadedSceneIdentity_=scene.gpuCacheIdentity;
+        escargotUploadedSceneRevision_=scene.gpuCacheRevision;
+        escargotUploadedScene_=&scene;
+        escargotPlanUploaded_=packet.projectedKey!=0;
         (void)w;(void)h;
     }
     void updateEscargotDescriptors(){
