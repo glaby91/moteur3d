@@ -1,6 +1,13 @@
 name: Z-Escargot DX11 GPU Analyzer bench package
 run-name: Z-Escargot 008B DX11 bench package — ${{ github.ref_name }}
 on:
+  push:
+    branches: ['bench/z-escargot-dx11-gpu-analyzer-001']
+    paths:
+      - '.github/workflows/z-escargot-dx11-gpu-bench.yml'
+      - 'v17/tools/LANCER_ZESCARGOT_DX11_GPU_BENCH.bat'
+      - 'v17/tools/z_escargot_dx11_gpu_bench.ps1'
+      - 'docs/benchmarks/Z_ESCARGOT_DX11_GPU_BENCH.md'
   workflow_dispatch:
     inputs:
       capture_seconds:
@@ -79,7 +86,9 @@ jobs:
       - name: Assemble offline bench package
         run: |
           $ErrorActionPreference = 'Stop'
-          $captureSeconds = [int]${{ inputs.capture_seconds }}
+          $captureInput = '${{ inputs.capture_seconds }}'
+          $captureSeconds = 120
+          if ($captureInput) { $captureSeconds = [int]$captureInput }
           if ($captureSeconds -lt 30 -or $captureSeconds -gt 600) { throw 'Capture duration must be from 30 to 600 seconds' }
           $apps = @(Get-ChildItem build-zescargot-bench -Recurse -File -Filter moteur3d_v17.exe)
           $cores = @(Get-ChildItem build-zescargot-bench -Recurse -File -Filter moteur3d_v16_core.dll)
