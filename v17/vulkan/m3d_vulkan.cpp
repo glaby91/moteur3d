@@ -2122,7 +2122,8 @@ class VulkanRaster final {
         vkUpdateDescriptorSets(device_,9,writes,0,nullptr);
     }
     void recordEscargotOptics(const Camera& cam,int w,int h,
-                              const EscargotPacketBuild& packet,uint64_t& drawCalls){
+                              const EscargotPacketBuild& packet,const V& clearColor,
+                              uint64_t& drawCalls){
         struct alignas(16) Push {
             float plane[4];float planeSign;uint32_t blockBase;uint32_t padding[2];
             float screenRect[4];float viewport[4];
@@ -2145,7 +2146,9 @@ class VulkanRaster final {
             const uint32_t targetH=std::clamp(uint32_t((uint64_t(range.h)*range.resolutionPercent+99u)/100u),1u,escargotTargetHeight_);
             pc.viewport[0]=float(w);pc.viewport[1]=float(h);
             pc.viewport[2]=float(targetW);pc.viewport[3]=float(targetH);
-            VkClearValue clears[2]{};clears[0].color={{0.f,0.f,0.f,0.f}};clears[1].depthStencil={1.f,0};
+            VkClearValue clears[2]{};
+            clears[0].color={{clearColor.x/255.f,clearColor.y/255.f,clearColor.z/255.f,1.f}};
+            clears[1].depthStencil={1.f,0};
             VkRect2D area{{0,0},{targetW,targetH}};
             VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             pass.renderPass=escargotRenderPass_;pass.framebuffer=escargotFramebuffer_[r];
@@ -2611,9 +2614,9 @@ public:
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
-            if(escargotActive)recordEscargotOptics(cam,w,h,*escargotPacket,drawCalls);
-            VkClearValue clears[3]{};
             const V sky=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
+            if(escargotActive)recordEscargotOptics(cam,w,h,*escargotPacket,sky,drawCalls);
+            VkClearValue clears[3]{};
             clears[0].color={{sky.x/255.f,sky.y/255.f,sky.z/255.f,1.f}};
             clears[1].depthStencil={1.f,0};
             VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};

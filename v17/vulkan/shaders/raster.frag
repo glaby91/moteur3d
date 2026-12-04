@@ -49,13 +49,16 @@ vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
  vec4 reflected=sampleEscargot(worldPosition);
  return mix(base,reflected.rgb,escargotWeight(worldPosition,surfaceNormal,reflected.a));
 }
-vec4 composeEscargotWater(vec3 base,vec3 worldPosition,vec3 surfaceNormal,float waterOpacity) {
+vec4 composeEscargotWater(vec3 base,vec3 worldPosition,float waterOpacity,float fresnelWater) {
  vec4 reflected=sampleEscargot(worldPosition);
- float reflectionOpacity=escargotWeight(worldPosition,surfaceNormal,reflected.a);
- float combinedOpacity=waterOpacity+reflectionOpacity*(1.0-waterOpacity);
- vec3 combinedColor=base*waterOpacity+
-                    reflected.rgb*reflectionOpacity*(1.0-waterOpacity);
- return vec4(combinedColor/max(combinedOpacity,0.000001),combinedOpacity);
+ if(reflected.a<=0.00001) return vec4(base,waterOpacity);
+ // DX11 Object 008 projected layers report full receiver coverage, including
+ // the scene-clear color behind the captured geometry.
+ const float coverage=1.0;
+ float reflectionWeight=clamp(.22+.62*fresnelWater,0.0,1.0)*coverage;
+ vec3 reflectedColor=mix(base,reflected.rgb,reflectionWeight);
+ float reflectedOpacity=mix(waterOpacity,.62,clamp(fresnelWater*1.45,0.0,1.0)*coverage);
+ return vec4(reflectedColor,reflectedOpacity);
 }
 #endif
 layout(set=0,binding=1) uniform sampler2DArray albedo;
@@ -289,12 +292,13 @@ void main() {
    color=mix(color,vec3(.24,.57,.69),.07+fresnelWater*.20);
    color+=vec3(.19,.32,.37)*stripe*(.025+.13*fresnelWater);
    float opacity=mix(.08,.24,clamp(fresnelWater*1.75,0.0,1.0));
-   opacity=1.0-(1.0-clamp(f.materialProps[m].z,0.0,1.0))*(1.0-opacity);
    #ifdef CSE_Z_ESCARGOT_SPIRV
-   vec4 waterLayer=composeEscargotWater(color,world,n,opacity);
+   vec4 waterLayer=composeEscargotWater(color,world,opacity,fresnelWater);
    color=waterLayer.rgb;
    opacity=waterLayer.a;
-#endif
+   #endif
+   const float authoredTransmission=1.0-clamp(f.materialProps[m].z,0.0,1.0);
+   opacity=1.0-authoredTransmission*(1.0-opacity);
    if(f.misc.y<.5){
      color=color/(color+vec3(1.0));
      color=pow(max(color,vec3(0.0)),vec3(1.0/2.2));
