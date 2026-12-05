@@ -27,6 +27,8 @@ The test replays 1,000 deterministic rounds across the four fixtures (4,000 simu
 
 The isolated C++ test passed five consecutive runs with 27,561 assertions each. AddressSanitizer and UndefinedBehaviorSanitizer also passed with LeakSanitizer disabled because the runtime reports that leak detection cannot operate under its `ptrace` restriction.
 
+Each run deterministically skipped 1,543 unsupported ray-tracing requests, reduced 3,618 extents to the synthetic device limits, selected a lower shadow precision in 530 requests, used an uncompressed fallback in 1,038 requests, clamped 1,000 workgroup hints, and selected zero unsupported formats. These are policy outcomes from the fixtures, not measured performance savings.
+
 Run the isolated test directly with:
 
 ```sh

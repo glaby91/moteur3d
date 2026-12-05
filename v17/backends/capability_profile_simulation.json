@@ -9,6 +9,14 @@
   "rounds_per_run": 1000,
   "requests_per_run": 4000,
   "checks_per_run": 27561,
+  "decision_counts_per_run": {
+    "unsupported_ray_requests_skipped": 1543,
+    "resolution_reductions": 3618,
+    "shadow_precision_fallbacks": 530,
+    "texture_compression_fallbacks": 1038,
+    "workgroup_clamps": 1000,
+    "unsupported_format_selections": 0
+  },
   "repeated_runs": 5,
   "results": [
     {"run": 1, "status": "pass", "checks": 27561},
@@ -19,5 +27,5 @@
   ],
   "deterministic_replay": true,
   "address_undefined_sanitizers": "pass; LeakSanitizer disabled because the runtime cannot operate under the environment's ptrace restriction",
-  "scope_note": "Synthetic fixtures validate capability selection and fallback invariants only. They do not measure actual GPU speed, image quality, driver behavior, or live backend support."
+  "scope_note": "Decision counts are outcomes on synthetic fixtures, not performance savings. The simulation validates capability selection and fallback invariants only; it does not measure actual GPU speed, image quality, driver behavior, or live backend support."
 }

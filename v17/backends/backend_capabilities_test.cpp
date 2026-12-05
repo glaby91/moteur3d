@@ -116,6 +116,9 @@ int main(){
 
     std::vector<Profile> profiles{limited,vk,gpu,cpu};
     uint32_t seed=0x5EED2026u;
+    uint32_t skippedUnsupportedRayRequests=0,reducedResolutions=0;
+    uint32_t shadowPrecisionFallbacks=0,textureCompressionFallbacks=0,clampedWorkgroups=0;
+    uint32_t unsupportedFormatSelections=0;
     constexpr unsigned rounds=1000;
     for(unsigned i=0;i<rounds;++i){
         for(const auto& p:profiles){
@@ -133,11 +136,25 @@ int main(){
             CHECK(!a.shadows||supports(p,a.shadowFormat));
             if(a.shadows&&shadowFormatBits(a.shadowFormat)<r.minimumShadowBits)CHECK(a.shadowPrecisionReduced);
             if(supports(p,Compute))CHECK(a.workgroupX&&a.workgroupY&&a.workgroupX<=p.maxWorkgroupX&&a.workgroupY<=p.maxWorkgroupY);
+            if(a.rayTracingFallback)++skippedUnsupportedRayRequests;
+            if(a.resolutionReduced)++reducedResolutions;
+            if(a.shadowFallback||a.shadowPrecisionReduced)++shadowPrecisionFallbacks;
+            if(a.textureFallback)++textureCompressionFallbacks;
+            if(supports(p,Compute)&&(p.preferredWorkgroupX>p.maxWorkgroupX||p.preferredWorkgroupY>p.maxWorkgroupY))++clampedWorkgroups;
+            if((a.rayTracing&&!supports(p,RayTracing))||
+               (a.shadows&&!supports(p,a.shadowFormat))||!supports(p,a.textureFormat))++unsupportedFormatSelections;
             ++checks; // successful request also counts as a simulated profile resolution
         }
     }
     std::cout<<"{\"status\":\"pass\",\"passes\":"<<rounds
              <<",\"profiles\":"<<profiles.size()<<",\"requests_simulated\":"<<rounds*profiles.size()
-             <<",\"checks\":"<<checks<<",\"seed\":1592598566,\"hardware_benchmark\":false}\n";
+             <<",\"checks\":"<<checks<<",\"seed\":1592598566"
+             <<",\"unsupported_ray_requests_skipped\":"<<skippedUnsupportedRayRequests
+             <<",\"resolution_reductions\":"<<reducedResolutions
+             <<",\"shadow_precision_fallbacks\":"<<shadowPrecisionFallbacks
+             <<",\"texture_compression_fallbacks\":"<<textureCompressionFallbacks
+             <<",\"workgroup_clamps\":"<<clampedWorkgroups
+             <<",\"unsupported_format_selections\":"<<unsupportedFormatSelections
+             <<",\"hardware_benchmark\":false}\n";
     return 0;
 }
