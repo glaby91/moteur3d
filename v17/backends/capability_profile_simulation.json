@@ -1,0 +1,23 @@
+{
+  "campaign": "backend-capability-profile-policy",
+  "date": "2026-12-05",
+  "kind": "synthetic-policy-simulation",
+  "hardware_benchmark": false,
+  "compiler": "g++ -std=c++17 -Wall -Wextra -Werror -pedantic",
+  "seed": 1592598566,
+  "simulated_profiles": 4,
+  "rounds_per_run": 1000,
+  "requests_per_run": 4000,
+  "checks_per_run": 27561,
+  "repeated_runs": 5,
+  "results": [
+    {"run": 1, "status": "pass", "checks": 27561},
+    {"run": 2, "status": "pass", "checks": 27561},
+    {"run": 3, "status": "pass", "checks": 27561},
+    {"run": 4, "status": "pass", "checks": 27561},
+    {"run": 5, "status": "pass", "checks": 27561}
+  ],
+  "deterministic_replay": true,
+  "address_undefined_sanitizers": "pass; LeakSanitizer disabled because the runtime cannot operate under the environment's ptrace restriction",
+  "scope_note": "Synthetic fixtures validate capability selection and fallback invariants only. They do not measure actual GPU speed, image quality, driver behavior, or live backend support."
+}
