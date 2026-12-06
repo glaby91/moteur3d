@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <limits>
 #include <cstdlib>
 #include <cstdio>
 #define WIN32_LEAN_AND_MEAN
@@ -103,7 +104,7 @@ int main(int argc,char** argv){
             pose.target={cx,waterY,cz};
             const auto cam=m3d::v16::makeCamera(pose,width,height);
             e::projected::Metrics m{};m3d::Stats st{};m3d::EscargotBuildTiming bt{};
-            const auto renderStart=Clock::now();
+            const auto renderStart=Clock::now();error.clear();
             const auto& plan=planner.build(cam,shadow,width,height,m);
             const bool ok=m3d::renderLumaTraceEscargotGpuBuiltNative(
                 rt.renderScene,rt.lumaTraceBvh4,shadow,cam,width,height,hwnd,plan,st,bt,error);
@@ -134,7 +135,7 @@ int main(int argc,char** argv){
             {"ray_budget",int(e::projected::rayBudget)},{"max_sources",int(maxSources)},{"locked_kept_sum",double(lockedKeptSum)},
             {"locked_lost_budget_sum",double(lockedLostSum)},{"budget_cutoffs_sum",double(cutoffSum)},{"budget_cap_violations",int(capViolations)},
             {"repeat_pose_signature_mismatches",int(signatureMismatches)},{"all_frames_complete",allComplete},{"failed_frames",int(failed)},
-            {"zreflect_enabled",false},{"scene_build_commit",QString::fromLatin1(qgetenv("GITHUB_SHA"))}};
+            {"zreflect_enabled",false},{"scene_build_commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))}};
         QFile summaryFile(out.filePath("pool-tour-summary.json"));
         if(!summaryFile.open(QIODevice::WriteOnly|QIODevice::Truncate))return 15;
         summaryFile.write(QJsonDocument(summary).toJson(QJsonDocument::Indented));summaryFile.close();
