@@ -48,6 +48,7 @@ struct EscargotTelemetry {
     uint32_t indexVisits{};
     uint32_t distanceExcluded{};
     uint32_t budgetCutoffs{};
+    uint64_t residentPlanSignature{};
 };
 struct Result {
     QImage image;

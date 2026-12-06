@@ -9,7 +9,7 @@
 #include <deque>
 namespace m3d::escargot::projected {
 constexpr uint32_t maxReceivers=4,rayBudget=768,triangleBudget=120000,maxSources=160;
-struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;};
+struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;uint64_t residentPlanSignature=0;};
 struct Plane {V p,n;bool valid=false;int side=0;};
 struct ReceiverPatch {Candidate candidate;Plane plane;double area=0;size_t index=0;};
 inline V mirror(V p,Plane plane){return p-plane.n*(2.f*dot(p-plane.p,plane.n));}
@@ -455,6 +455,7 @@ public:
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
         if(adaptive_){
             buildAdaptive(c,w,h,admitted,plan,m);
+            m.residentPlanSignature=escargotResidentPlanSignature(plan);
             rememberPoseLocks(key);
             m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
         }
@@ -567,7 +568,7 @@ public:
             plan.projectedRanges.push_back(range);m.triangles+=count;++m.receivers;
             if(waterMaterial(s.mat[a.material]))++m.water;m.emitMs+=ms(stage);
         }
-        m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
+        m.residentPlanSignature=escargotResidentPlanSignature(plan);m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
     }
 };
 }

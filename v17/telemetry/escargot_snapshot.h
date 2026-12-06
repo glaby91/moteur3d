@@ -34,6 +34,7 @@ inline cse::v17render::EscargotTelemetry projectedMetrics(const Metrics& m){
         out.indexVisits=m.indexVisits;
         out.distanceExcluded=m.distanceExcluded;
         out.budgetCutoffs=m.budgetCutoffs;
+        out.residentPlanSignature=m.residentPlanSignature;
     return out;
 }
 }
