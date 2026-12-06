@@ -84,6 +84,8 @@ jobs:
           if ($summary.pixel_capture_frames -ne 8) { throw "Expected 8 same-pose DX11 pixel captures, got $($summary.pixel_capture_frames)" }
           if ($summary.pixel_capture_failures -ne 0) { throw "DX11 reflection pixel captures failed: $($summary.pixel_capture_failures)" }
           if ($summary.repeat_pose_pixel_hash_mismatches -ne 0) { throw "Reflected pixels changed at repeated camera poses: $($summary.repeat_pose_pixel_hash_mismatches)" }
+          if ($summary.micro_jitter_samples -ne 32) { throw "Expected 32 micro-jitter selection samples, got $($summary.micro_jitter_samples)" }
+          if ($summary.micro_jitter_block_drops -ne 0) { throw "Previously selected reflection blocks dropped under tiny camera motion: $($summary.micro_jitter_block_drops)" }
           $frames = @(Get-Content pool-tour-results/profile-frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq "pool_tour_frame" })
           $quadrants = @()
           foreach ($q in 0..3) {

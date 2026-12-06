@@ -63,7 +63,7 @@ inline Rect fastBounds(Box b,const Camera& c,int w,int h){
 }
 // Conservative hierarchy: reject only if all points of a union box are outside a padded footprint plane.
 // This also works for near-plane crossings; the final per-triangle test remains authoritative.
-inline bool outsideFootprint(Box b,const Camera& c,Rect r,int w,int h){
+inline bool outsideFootprint(Box b,const Camera& c,Rect r,int w,int h,float marginPixels=2.f){
     if(!finite(b.lo)||!finite(b.hi))return false;
     // Legacy projectBounds returns the full viewport for a camera inside any child box.
     // A containing union must never be rejected, even if it lies before the near plane.
@@ -75,8 +75,9 @@ inline bool outsideFootprint(Box b,const Camera& c,Rect r,int w,int h){
         const float guard=1e-4f*scale*(1.f+std::abs(n.x)+std::abs(n.y)+std::abs(n.z));
         return dot(q,n)<threshold-guard;
     };
-    const float left=(2.f*(r.x-2)/w-1.f)*c.tanHalf,right=(2.f*(r.x+r.w+2)/w-1.f)*c.tanHalf;
-    const float top=(1.f-2.f*(r.y-2)/h)*c.tanHalf/c.aspect,bottom=(1.f-2.f*(r.y+r.h+2)/h)*c.tanHalf/c.aspect;
+    const float pad=std::max(2.f,marginPixels);
+    const float left=(2.f*(float(r.x)-pad)/float(w)-1.f)*c.tanHalf,right=(2.f*(float(r.x+r.w)+pad)/float(w)-1.f)*c.tanHalf;
+    const float top=(1.f-2.f*(float(r.y)-pad)/float(h))*c.tanHalf/c.aspect,bottom=(1.f-2.f*(float(r.y+r.h)+pad)/float(h))*c.tanHalf/c.aspect;
     return outside(c.f,.08f)||outside(c.r-c.f*left,0)||outside(c.f*right-c.r,0)||outside(c.f*top-c.u,0)||outside(c.u-c.f*bottom,0);
 }
 inline void extendBox(Box& b,Box a){
@@ -142,11 +143,11 @@ class Session {
         const size_t left=indexBuild(begin,mid),right=indexBuild(mid,end);
         sourceIndex_[id].leaf=false;sourceIndex_[id].left=left;sourceIndex_[id].right=right;return id;
     }
-    void queryIndex(size_t id,const Camera& reflected,Rect r,int w,int h,std::vector<size_t>& out,Metrics& m)const{
+    void queryIndex(size_t id,const Camera& reflected,Rect r,int w,int h,std::vector<size_t>& out,Metrics& m,float marginPixels=2.f)const{
         const auto& n=sourceIndex_[id];++m.indexVisits;
-        if(outsideFootprint(n.box,reflected,r,w,h))return;
+        if(outsideFootprint(n.box,reflected,r,w,h,marginPixels))return;
         if(n.leaf){for(size_t i=n.begin;i<n.end;++i)out.push_back(sourceOrder_[i]);return;}
-        queryIndex(n.left,reflected,r,w,h,out,m);queryIndex(n.right,reflected,r,w,h,out,m);
+        queryIndex(n.left,reflected,r,w,h,out,m,marginPixels);queryIndex(n.right,reflected,r,w,h,out,m,marginPixels);
     }
     std::vector<std::vector<ResidentSourceBlock>> sourceBlocks_;
     std::array<ReceiverBounds,maxReceivers> boundsCache_;
@@ -265,17 +266,28 @@ class Session {
             const V support{normal.x>=0?box.hi.x:box.lo.x,normal.y>=0?box.hi.y:box.lo.y,normal.z>=0?box.hi.z:box.lo.z};
             return dot(support-point,normal)>=-.001f;
         };
+        // Retained sources stay in the candidate traversal beyond the exact raster edge.
+        // The GPU still clips their geometry to the real view, while this screen-space
+        // hysteresis prevents a one-frame cull from discarding the object lock.
+        const float lockMarginPixels=float(std::clamp(std::min(w,h)/48,8,24));
+        const auto previousSourceBlocks=[&](size_t slot,uint32_t sourceId)->const std::vector<uint32_t>*{
+            const auto receiver=locked_.find(admitted[slot].index);
+            if(receiver==locked_.end())return nullptr;
+            const auto source=receiver->second.find(sourceId);
+            return source==receiver->second.end()?nullptr:&source->second;
+        };
         for(size_t k=0;k<admitted.size();++k){
             const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
             rw.footprint=guardRect(a.bounds,w,h);rw.reflected=c;rw.reflected.eye=mirror(c.eye,p);
             auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
             rw.reflected.f=reflectBasis(c.f);rw.reflected.r=reflectBasis(c.r);rw.reflected.u=reflectBasis(c.u);
             rw.sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
-            std::vector<size_t> indices;if(!sourceIndex_.empty())queryIndex(0,rw.reflected,rw.footprint,w,h,indices,m);
+            std::vector<size_t> indices;if(!sourceIndex_.empty())queryIndex(0,rw.reflected,rw.footprint,w,h,indices,m,lockMarginPixels);
             for(size_t index:indices){
                 const auto& source=sources_[index];if(source.id==a.object)continue;++m.testedObjects;
                 const Box box{source.lo,source.hi};
-                if(!onSide(box,rw.sideNormal,p.p)||outsideFootprint(box,rw.reflected,rw.footprint,w,h))continue;
+                const float sourceMargin=previousSourceBlocks(k,source.id)?lockMarginPixels:2.f;
+                if(!onSide(box,rw.sideNormal,p.p)||outsideFootprint(box,rw.reflected,rw.footprint,w,h,sourceMargin))continue;
                 const double distance2=opticalDistanceSquared(rw.reflected.eye,box);
                 if(!std::isfinite(distance2))continue;
                 std::vector<size_t> visibleBlocks;
@@ -283,7 +295,7 @@ class Session {
                 for(size_t blockIndex=0;blockIndex<blocks.size();++blockIndex){
                     const auto& block=blocks[blockIndex];
                     if(!onSide(block.bounds,rw.sideNormal,p.p)||
-                       outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h))continue;
+                       outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h,sourceMargin))continue;
                     visibleBlocks.push_back(blockIndex);
                 }
                 if(!visibleBlocks.empty())
@@ -291,10 +303,7 @@ class Session {
             }
         }
         const auto previousBlocks=[&](const Work& item)->const std::vector<uint32_t>*{
-            const auto receiver=locked_.find(admitted[item.slot].index);
-            if(receiver==locked_.end())return nullptr;
-            const auto source=receiver->second.find(item.id);
-            return source==receiver->second.end()?nullptr:&source->second;
+            return previousSourceBlocks(item.slot,item.id);
         };
         const auto wasSelectedLastFrame=[&](const Work& item){return previousBlocks(item)!=nullptr;};
         std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){

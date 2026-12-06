@@ -12,6 +12,8 @@
 #include <cmath>
 #include <map>
 #include <tuple>
+#include <set>
+#include <algorithm>
 #include <limits>
 #include <cstdlib>
 #include <cstdio>
@@ -129,6 +131,16 @@ int main(int argc,char** argv){
             }
             return hash;
         };
+        using BlockKey=std::tuple<uint32_t,uint32_t,uint32_t>;
+        const auto selectedBlocks=[](const m3d::EscargotPacketBuild& packet){
+            std::set<BlockKey> result;
+            for(const auto& range:packet.projectedRanges){
+                const size_t begin=std::min<size_t>(range.blockFirst,packet.resident.blocks.size());
+                const size_t end=std::min(packet.resident.blocks.size(),begin+size_t(range.blockOpaque)+size_t(range.blockTransparent));
+                for(size_t i=begin;i<end;++i){const auto& block=packet.resident.blocks[i];result.emplace(range.receiver,block.first,block.count);}
+            }
+            return result;
+        };
         std::map<int,uint64_t> firstLapRawSignatures,firstLapStableSignatures,firstLapSelectionSignatures,firstLapFootprintSignatures;
         std::map<int,uint64_t> firstLapPreviewHashes;
         uint64_t lockedKeptSum=0,lockedLostSum=0,cutoffSum=0;
@@ -210,7 +222,37 @@ int main(int argc,char** argv){
                 {"zreflect_enabled",st.zReflectEnabled},{"zreflect_active",int(st.zReflectActive)}});
             ++records;if(!complete)break;
         }
-        QJsonObject summary{{"type","pool_tour_summary"},{"scene",loaded.scene.revision},{"algorithm","Z Escargot 008C adaptive planner + native DX11 GPU draw"},
+        uint32_t jitterSamples=0,jitterBlockDrops=0;
+        const std::array<float,8> yawJitters={{-.20f,-.10f,0.f,.10f,.20f,0.f,-.10f,0.f}};
+        for(int quadrant=0;quadrant<4;++quadrant){
+            e::projected::Session jitterPlanner(rt,loaded.scene,true,true);if(!jitterPlanner.valid())return 16;
+            const float theta=float(quadrant)*1.5707963267948966192f;
+            auto basePose=*pool;basePose.eye={cx+rx*std::cos(theta),waterY+1.7f,cz+rz*std::sin(theta)};basePose.target={cx,waterY,cz};
+            const auto baseCamera=m3d::v16::makeCamera(basePose,width,height);
+            e::projected::Metrics baseMetrics{};
+            const auto& basePlan=jitterPlanner.build(baseCamera,shadow,width,height,baseMetrics);
+            auto previousBlocks=selectedBlocks(basePlan);
+            const auto forward=basePose.target-basePose.eye;
+            for(size_t step=0;step<yawJitters.size();++step){
+                auto jitterPose=basePose;
+                const float lateral=(step%2==0?1.f:-1.f)*.01f;
+                jitterPose.eye=basePose.eye+baseCamera.r*lateral;
+                const float angle=yawJitters[step]*.01745329251994329577f;
+                auto rotated=forward;const float cs=std::cos(angle),sn=std::sin(angle);
+                rotated.x=forward.x*cs+forward.z*sn;rotated.z=-forward.x*sn+forward.z*cs;
+                jitterPose.target=jitterPose.eye+rotated;
+                const auto jitterCamera=m3d::v16::makeCamera(jitterPose,width,height);
+                e::projected::Metrics jitterMetrics{};
+                const auto& jitterPlan=jitterPlanner.build(jitterCamera,shadow,width,height,jitterMetrics);
+                const auto currentBlocks=selectedBlocks(jitterPlan);
+                std::vector<BlockKey> dropped;
+                std::set_difference(previousBlocks.begin(),previousBlocks.end(),currentBlocks.begin(),currentBlocks.end(),std::back_inserter(dropped));
+                jitterBlockDrops+=uint32_t(dropped.size());++jitterSamples;
+                write({{"type","pool_tour_micro_jitter"},{"quadrant",quadrant},{"step",int(step)},{"yaw_deg",yawJitters[step]},{"lateral_m",lateral},{"selected_blocks",int(currentBlocks.size())},{"dropped_blocks",int(dropped.size())}});
+                previousBlocks=currentBlocks;
+            }
+        }
+        QJsonObject summary{{"type","pool_tour_summary"},{"scene",loaded.scene.revision},{"algorithm","Z Escargot 008C adaptive planner + hysteresis + native DX11 GPU draw"},
             {"water_surface_triangles",double(waterTriangles)},{"water_bounds",QJsonObject{{"min_x",minX},{"max_x",maxX},{"min_z",minZ},{"max_z",maxZ},{"surface_y",waterY}}},
             {"eye_height_above_water_m",1.7},{"perimeter_offset_m",2.0},{"samples_per_lap",samplesPerLap},{"laps",laps},{"frames",int(records)},
             {"view_quadrants",4},{"resolution",QStringLiteral("%1x%2").arg(width).arg(height)},{"elapsed_ms",ms(tourStart)},
@@ -221,6 +263,7 @@ int main(int argc,char** argv){
             {"repeat_pose_selection_mismatches",int(selectionMismatches)},{"repeat_pose_footprint_mismatches",int(footprintMismatches)},
             {"pixel_capture_frames",int(pixelCaptureFrames)},{"pixel_capture_failures",int(pixelCaptureFailures)},
             {"repeat_pose_pixel_hash_mismatches",int(pixelHashMismatches)},
+            {"micro_jitter_samples",int(jitterSamples)},{"micro_jitter_block_drops",int(jitterBlockDrops)},
             {"all_frames_complete",allComplete},{"failed_frames",int(failed)},
             {"zreflect_enabled",false},{"scene_build_commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))}};
         QFile summaryFile(out.filePath("pool-tour-summary.json"));
