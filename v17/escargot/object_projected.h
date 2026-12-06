@@ -283,7 +283,6 @@ class Session {
                 const auto& blocks=sourceBlocks_[source.id];
                 for(size_t blockIndex=0;blockIndex<blocks.size();++blockIndex){
                     const auto& block=blocks[blockIndex];
-                    if(!onSide(block.bounds,rw.sideNormal,p.p)&&false)continue;
                     if(!onSide(block.bounds,rw.sideNormal,p.p)||
                        outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h))continue;
                     visibleBlocks.push_back(blockIndex);
@@ -346,8 +345,9 @@ class Session {
                 item.priorBlockRetained=true;
             }
         }
-        for(const auto& item:ranked)if(item.priorBlockCutoff){
-            ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;
+        for(const auto& item:ranked){
+            if(item.priorBlockRetained)++m.sources;
+            if(item.priorBlockCutoff){++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;}
         }
 
         // Fill remaining capacity by deterministic optical distance. A locked
@@ -535,7 +535,12 @@ public:
             // Reuse this exact view's previous source selection when revisiting it.
             // The current view still revalidates visibility and geometry before emission.
             const auto poseLocks=poseLockCache_.find(key);
-            if(poseLocks!=poseLockCache_.end())locked_=poseLocks->second;
+            if(poseLocks!=poseLockCache_.end()){
+                locked_.clear();
+                for(const auto& receiver:poseLocks->second)
+                    for(uint32_t source:receiver.second)
+                        locked_[receiver.first].emplace(source,std::vector<uint32_t>{});
+            }
             std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;
         }
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
