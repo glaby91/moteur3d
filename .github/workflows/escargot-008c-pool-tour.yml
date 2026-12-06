@@ -12,7 +12,7 @@ on:
       - 'v17/moteur3d_v17_render_vulkan.cpp'
       - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h'
   pull_request:
-    branches: [main]
+    branches: [master]
     paths:
       - '.github/workflows/escargot-008c-pool-tour.yml'
       - 'v17/tools/escargot_profile.cpp'
