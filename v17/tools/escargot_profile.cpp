@@ -122,10 +122,19 @@ int main(int argc,char** argv){
             for(uint64_t value:{result.selection,result.footprint}){add32(result.combined,uint32_t(value));add32(result.combined,uint32_t(value>>32));}
             return result;
         };
+        const auto pixelHash=[](const std::vector<uint32_t>& image){
+            uint64_t hash=14695981039346656037ull;
+            for(uint32_t pixel:image)for(unsigned shift=0;shift<32;shift+=8){
+                hash^=uint8_t(pixel>>shift);hash*=1099511628211ull;
+            }
+            return hash;
+        };
         std::map<int,uint64_t> firstLapRawSignatures,firstLapStableSignatures,firstLapSelectionSignatures,firstLapFootprintSignatures;
+        std::map<int,uint64_t> firstLapPreviewHashes;
         uint64_t lockedKeptSum=0,lockedLostSum=0,cutoffSum=0;
         uint32_t maxTriangles=0,maxRays=0,maxSources=0,capViolations=0,signatureMismatches=0;
         uint32_t rawSignatureMismatches=0,selectionMismatches=0,footprintMismatches=0;
+        uint32_t pixelCaptureFrames=0,pixelCaptureFailures=0,pixelHashMismatches=0;
         bool allComplete=true;const auto tourStart=Clock::now();
         for(int frame=0;frame<samplesPerLap*laps;++frame){
             const int lap=frame/samplesPerLap,index=frame%samplesPerLap;
@@ -141,9 +150,39 @@ int main(int argc,char** argv){
             const bool ok=m3d::renderLumaTraceEscargotGpuBuiltNative(
                 rt.renderScene,rt.lumaTraceBvh4,shadow,cam,width,height,hwnd,plan,st,bt,error);
             const double wall=ms(renderStart);const auto& p=st.escProfile;
-            const bool complete=ok&&p.completed&&st.readbackBufferCount==0&&!st.zReflectEnabled&&st.zReflectActive==0;
+            bool complete=ok&&p.completed&&st.readbackBufferCount==0&&!st.zReflectEnabled&&st.zReflectActive==0;
             allComplete=allComplete&&complete;
             if(!complete){++failed;qCritical()<<"pool-tour frame failed"<<frame<<QString::fromStdWString(error)<<"completed"<<p.completed<<"readback"<<st.readbackBufferCount<<"ZReflect"<<st.zReflectEnabled<<st.zReflectActive;}
+            const bool capturePixels=(index%16)==0;
+            bool previewComplete=true;uint64_t previewHash=0;
+            if(capturePixels){
+                std::vector<uint32_t> previewPixels;m3d::Stats previewStats{};m3d::EscargotBuildTiming previewTiming{};
+                std::wstring previewError;
+                const bool previewOk=m3d::renderD3D11EscargotGpuBuiltPreview(
+                    rt.renderScene,rt.lumaTraceBvh4,shadow,cam,width,height,plan,
+                    previewPixels,previewStats,previewTiming,previewError);
+                previewComplete=previewOk&&previewPixels.size()==size_t(width)*size_t(height);
+                if(!previewComplete){
+                    ++pixelCaptureFailures;++failed;
+                    qCritical()<<"pool-tour pixel capture failed"<<frame<<QString::fromStdWString(previewError)<<"pixels"<<previewPixels.size();
+                }else{
+                    ++pixelCaptureFrames;previewHash=pixelHash(previewPixels);
+                    if(lap==0){
+                        firstLapPreviewHashes[index]=previewHash;
+                        QImage image(reinterpret_cast<const uchar*>(previewPixels.data()),width,height,
+                                     width*int(sizeof(uint32_t)),QImage::Format_ARGB32);
+                        const QString path=out.filePath(QStringLiteral("pool-tour-dx11-q%1.png").arg(index/16+1));
+                        if(!image.copy().save(path)){
+                            previewComplete=false;++pixelCaptureFailures;++failed;
+                            qCritical()<<"pool-tour diagnostic PNG save failed"<<path;
+                        }
+                    }else{
+                        const auto first=firstLapPreviewHashes.find(index);
+                        if(first==firstLapPreviewHashes.end()||first->second!=previewHash)++pixelHashMismatches;
+                    }
+                }
+                complete=complete&&previewComplete;allComplete=allComplete&&previewComplete;
+            }
             if(m.submittedTriangles>e::projected::triangleBudget||m.rays>e::projected::rayBudget)++capViolations;
             if(lap==0){
                 firstLapRawSignatures[index]=m.residentPlanSignature;
@@ -167,6 +206,7 @@ int main(int argc,char** argv){
                 {"stable_selection_signature",QString::number(static_cast<qulonglong>(stableHashes.selection))},
                 {"stable_footprint_signature",QString::number(static_cast<qulonglong>(stableHashes.footprint))},
                 {"stable_plan_signature",QString::number(static_cast<qulonglong>(stableHashes.combined))},{"planner_reused",m.reused},{"gpu_valid",p.gpuValid},{"gpu_completed",p.completed},{"native_readback",int(st.readbackBufferCount)},
+                {"preview_capture",capturePixels},{"preview_pixels_ok",previewComplete},{"preview_pixel_hash",QString::number(static_cast<qulonglong>(previewHash))},
                 {"zreflect_enabled",st.zReflectEnabled},{"zreflect_active",int(st.zReflectActive)}});
             ++records;if(!complete)break;
         }
@@ -179,6 +219,8 @@ int main(int argc,char** argv){
             {"locked_lost_budget_sum",double(lockedLostSum)},{"budget_cutoffs_sum",double(cutoffSum)},{"budget_cap_violations",int(capViolations)},
             {"repeat_pose_signature_mismatches",int(signatureMismatches)},{"repeat_pose_raw_hash_mismatches",int(rawSignatureMismatches)},
             {"repeat_pose_selection_mismatches",int(selectionMismatches)},{"repeat_pose_footprint_mismatches",int(footprintMismatches)},
+            {"pixel_capture_frames",int(pixelCaptureFrames)},{"pixel_capture_failures",int(pixelCaptureFailures)},
+            {"repeat_pose_pixel_hash_mismatches",int(pixelHashMismatches)},
             {"all_frames_complete",allComplete},{"failed_frames",int(failed)},
             {"zreflect_enabled",false},{"scene_build_commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))}};
         QFile summaryFile(out.filePath("pool-tour-summary.json"));

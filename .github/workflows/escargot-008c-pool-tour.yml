@@ -5,6 +5,12 @@ on:
     branches: [feature/z-escargot-spirv-module]
     paths:
       - '.github/workflows/escargot-008c-pool-tour.yml'
+      - 'v17/tools/escargot_profile.cpp'
+      - 'v17/escargot/object_projected.h'
+      - 'v17/vulkan/m3d_vulkan.cpp'
+      - 'v17/vulkan/escargot_spirv/**'
+      - 'v17/moteur3d_v17_render_vulkan.cpp'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h'
   workflow_dispatch:
 permissions:
   contents: read
@@ -75,6 +81,9 @@ jobs:
           if ($summary.repeat_pose_footprint_mismatches -ne 0) { throw "Reflection receiver footprints changed at repeated camera poses: $($summary.repeat_pose_footprint_mismatches)" }
           if ($summary.repeat_pose_signature_mismatches -ne 0) { throw "Canonical reflection plans changed at repeated camera poses: $($summary.repeat_pose_signature_mismatches)" }
           if ($summary.locked_lost_budget_sum -ne 0) { throw "Locked reflection blocks were lost under the budget: $($summary.locked_lost_budget_sum)" }
+          if ($summary.pixel_capture_frames -ne 8) { throw "Expected 8 same-pose DX11 pixel captures, got $($summary.pixel_capture_frames)" }
+          if ($summary.pixel_capture_failures -ne 0) { throw "DX11 reflection pixel captures failed: $($summary.pixel_capture_failures)" }
+          if ($summary.repeat_pose_pixel_hash_mismatches -ne 0) { throw "Reflected pixels changed at repeated camera poses: $($summary.repeat_pose_pixel_hash_mismatches)" }
           $frames = @(Get-Content pool-tour-results/profile-frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq "pool_tour_frame" })
           $quadrants = @()
           foreach ($q in 0..3) {
@@ -143,7 +152,7 @@ jobs:
             engineVersion = "17.037"
             sceneRevision = "V17.649"
             renderModule = "Z Escargot 008C adaptive / DX11 HLSL"
-            packageStatus = "TEST PACKAGE — repeated-pose plan signatures and lock-budget checks passed"
+            packageStatus = "TEST PACKAGE — shared planner, block locks, pool tour, and repeated-pose pixel checks passed"
             sourceCommit = $env:GITHUB_SHA
             workflowRun = $env:GITHUB_RUN_ID
             simulationRun = $env:GITHUB_RUN_ID

@@ -1,6 +1,6 @@
 #version 450
 
-// Escargot 008B projected layer shading. Set 0 is the existing V17 Vulkan
+// Escargot 008C projected layer shading with mip-filtered protected materials. Set 0 is the existing V17 Vulkan
 // scene descriptor set; module buffers live in the additional set 1.
 layout(location=0) in vec2 sourceUv;
 layout(location=1) in vec3 sourceNormal;
@@ -26,6 +26,7 @@ layout(set=0,binding=0,std140) uniform Frame {
 
 layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=4) uniform sampler2DArray preservedAlbedo;
+layout(set=1,binding=9) uniform sampler2DArray opticalProtectedAlbedo;
 
 void main() {
     if (receiverPlaneDistance < 0.0)
@@ -35,7 +36,7 @@ void main() {
     float protectedLayer = f.textureDetail[material].x;
     vec3 baseColor;
     if (protectedLayer >= 0.0) {
-        baseColor = texture(preservedAlbedo,
+        baseColor = texture(opticalProtectedAlbedo,
             vec3(clamp(sourceUv, vec2(0.0), vec2(1.0)), protectedLayer)).rgb;
     } else {
         baseColor = texture(albedo, vec3(sourceUv, float(material))).rgb;

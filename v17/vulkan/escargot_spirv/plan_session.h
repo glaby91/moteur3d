@@ -1,6 +1,6 @@
 #pragma once
 
-// Portable CPU-side adapter for the validated projected 008B planner.
+// Portable CPU-side adapter for the validated projected 008C planner.
 // This file intentionally has no Direct3D, Qt or Vulkan API dependencies.
 // The Vulkan renderer owns GPU upload, shaders, synchronization and composition.
 #include "../../escargot/object_projected.h"
@@ -230,11 +230,11 @@ public:
         runtime_ = &runtime;
         database_ = &database;
         sceneRevision_ = revision;
-        // These are the validated resident/adaptive 008B planner settings.
+        // These are the validated resident/adaptive 008C planner settings.
         planner_ = std::make_unique<m3d::escargot::projected::Session>(
             runtime, database, true, true);
         if (!planner_->valid()) {
-            error = "Escargot-SPIR-V: 008B scene planner could not prepare this scene";
+            error = "Escargot-SPIR-V: 008C scene planner could not prepare this scene";
             reset();
             return false;
         }
@@ -280,14 +280,14 @@ public:
         constexpr uint64_t maxBlockTriangles = 32;
 
         if (!plan.rasterProjected || !plan.resident.enabled) {
-            error = "Escargot-SPIR-V: planner did not produce resident 008B geometry";
+            error = "Escargot-SPIR-V: planner did not produce resident 008C geometry";
             return false;
         }
         if (plan.projectedRanges.size() > maxReceivers ||
             plan.resident.blocks.size() > maxResidentBlocks ||
             metrics.submittedTriangles > maxSubmittedTriangles ||
             metrics.receivers != plan.projectedRanges.size()) {
-            error = "Escargot-SPIR-V: 008B receiver or triangle budget is invalid";
+            error = "Escargot-SPIR-V: 008C receiver or triangle budget is invalid";
             return false;
         }
 
@@ -312,12 +312,12 @@ public:
                 blockBegin != nextBlock || blockEnd > blockTotal || !validResolution ||
                 range.x < 0 || range.y < 0 || range.w <= 0 || range.h <= 0 ||
                 right > width || bottom > height) {
-                error = "Escargot-SPIR-V: invalid 008B receiver range";
+                error = "Escargot-SPIR-V: invalid 008C receiver range";
                 return false;
             }
             for (size_t i = 0; i < receiverCount; ++i) {
                 if (receiverIds[i] == range.receiver) {
-                    error = "Escargot-SPIR-V: duplicate 008B receiver range";
+                    error = "Escargot-SPIR-V: duplicate 008C receiver range";
                     return false;
                 }
             }

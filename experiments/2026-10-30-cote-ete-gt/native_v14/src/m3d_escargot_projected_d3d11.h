@@ -6,10 +6,11 @@ namespace m3d::escargot_gpu {
 inline constexpr char kProjectedPass[]=R"(
 struct ProjIn {float4 p:POSITION;float4 data:TEXCOORD0;float2 extra:TEXCOORD1;};
 struct ProjOut {float4 p:SV_POSITION;float2 uv:TEXCOORD0;float illum:TEXCOORD1;nointerpolation uint mat:MATERIAL;nointerpolation float alpha:TEXCOORD2;float planeDistance:SV_ClipDistance0;};
+SamplerState opticalTextureSampler : register(s2);
 ProjOut VSProjected(ProjIn i){ProjOut o;float3 q=i.p.xyz-eye;float z=dot(q,forward);o.p=float4(dot(q,right)/tanHalf,dot(q,up)*aspect/tanHalf,(farPlane/(farPlane-nearPlane))*z-(farPlane*nearPlane)/(farPlane-nearPlane),z);o.uv=i.data.xy;o.illum=i.data.z;o.mat=uint(i.data.w);o.alpha=i.extra.x;o.planeDistance=i.extra.y;return o;}
 float4 PSProjected(ProjOut i):SV_TARGET{
     float layer=materialTextureDetail[i.mat].x;
-    float3 base=layer>=0?preservedAlbedo.Sample(probeSampler,float3(saturate(i.uv),layer)).rgb:albedo.Sample(wrapSampler,float3(i.uv,i.mat)).rgb;
+    float3 base=layer>=0?preservedAlbedo.Sample(opticalTextureSampler,float3(saturate(i.uv),layer)).rgb:albedo.Sample(wrapSampler,float3(i.uv,i.mat)).rgb;
     float3 color=base*max(i.illum,0)+materialEmission[i.mat].rgb*max(materialEmission[i.mat].a,0);
     return float4(color,saturate(i.alpha));
 }
@@ -57,11 +58,24 @@ class ProjectedOptics {
     ComPtr<ID3D11ShaderResourceView> sourceView_,blockView_;
     UINT blockCapacity_=0;
     std::vector<EscargotResidentBlock> uploadedBlocks_;
+    ComPtr<ID3D11SamplerState> opticalTextureSampler_;
     uint64_t residentShadowRevision_=0;
     std::array<float,12> residentShadowKey_{};
     struct OpticalCB {float plane[4],sign;uint32_t base;float pad[2];};
     static_assert(sizeof(OpticalCB)==32,"007 constant layout");
     static_assert(sizeof(EscargotResidentBlock)==8,"007 typed buffer layout");
+    bool ensureOpticalSampler(ID3D11Device* d,std::wstring& error){
+        if(opticalTextureSampler_)return true;
+        D3D11_SAMPLER_DESC desc{};
+        desc.Filter=D3D11_FILTER_ANISOTROPIC;desc.MaxAnisotropy=16;
+        desc.AddressU=desc.AddressV=desc.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        desc.ComparisonFunc=D3D11_COMPARISON_NEVER;desc.MinLOD=0.f;
+        desc.MaxLOD=D3D11_FLOAT32_MAX;
+        if(FAILED(d->CreateSamplerState(&desc,opticalTextureSampler_.ReleaseAndGetAddressOf()))){
+            error=L"Object007 optical mip sampler creation";return false;
+        }
+        return true;
+    }
     bool residentShaders(ID3D11Device* d,std::wstring& error){
         if(residentVs_&&opticalConstants_)return true;
         const std::string src=std::string(dx11::shaders::raster::kShader)+dx11::shaders::raster::kShadow005Continuation+kProjectedPass+kResidentPass;
@@ -141,7 +155,7 @@ class ProjectedOptics {
         ID3D11ShaderResourceView* none=nullptr;c->PSSetShaderResources(8,1,&none);
         if(plan.projectedRanges.empty())return true;
         const int tw=std::max(1,w*3/4),th=std::max(1,h*3/4);
-        if(!shaders(d,error)||!residentShaders(d,error)||!targets(d,tw,th,uint32_t(plan.projectedRanges.size()),error))return false;
+        if(!ensureOpticalSampler(d,error)||!shaders(d,error)||!residentShaders(d,error)||!targets(d,tw,th,uint32_t(plan.projectedRanges.size()),error))return false;
         float day=0;V sun{};escargotLightingSnapshot(day,sun);
         const std::array<float,12> shadowKey={sh.base.x,sh.base.y,sh.base.z,sh.right.x,sh.right.y,sh.right.z,sh.up.x,sh.up.y,sh.up.z,sh.span,sh.dist,float(sh.size)};
         const std::array<float,4> lightKey={day,sun.x,sun.y,sun.z};
@@ -157,7 +171,7 @@ class ProjectedOptics {
         ID3D11Buffer* optical=opticalConstants_.Get();c->VSSetConstantBuffers(1,1,&optical);
         c->PSSetShader(ps_.Get(),nullptr,0);c->PSSetConstantBuffers(0,1,&constants);
         c->VSSetShaderResources(1,1,&shadow);ID3D11ShaderResourceView* views[]={sourceView_.Get(),blockView_.Get()};c->VSSetShaderResources(14,2,views);
-        c->PSSetShaderResources(0,1,&albedo);c->PSSetShaderResources(6,1,&preserved);ID3D11SamplerState* samplers[]={wrap,clamp};c->PSSetSamplers(0,2,samplers);
+        c->PSSetShaderResources(0,1,&albedo);c->PSSetShaderResources(6,1,&preserved);ID3D11SamplerState* samplers[]={wrap,clamp,opticalTextureSampler_.Get()};c->PSSetSamplers(0,3,samplers);
         auto finish=[&](){ID3D11ShaderResourceView* nulls[2]{};c->VSSetShaderResources(14,2,nulls);c->VSSetShaderResources(1,1,nulls);c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,0xffffffffu);};
         for(UINT i=0;i<plan.projectedRanges.size();++i){
             const auto& r=plan.projectedRanges[i];ID3D11RenderTargetView* target=rtv_[i].Get();
@@ -241,7 +255,7 @@ public:
         }
         ID3D11ShaderResourceView* none=nullptr;c->PSSetShaderResources(8,1,&none);
         if(plan.projectedRanges.empty())return true;
-        if(!shaders(d,error)||!targets(d,w,h,uint32_t(plan.projectedRanges.size()),error))return false;
+        if(!ensureOpticalSampler(d,error)||!shaders(d,error)||!targets(d,w,h,uint32_t(plan.projectedRanges.size()),error))return false;
         profile.allocationMs=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
         profile.layerPixels=uint64_t(w)*h*plan.projectedRanges.size();
         for(const auto& r:plan.projectedRanges)profile.scissorPixels+=uint64_t(r.w)*r.h;

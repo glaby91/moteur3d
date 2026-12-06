@@ -74,7 +74,7 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
     if(!optical.ok)return optical;
     copyMetrics(metrics,optical.escargotTelemetry);
     optical.stats.rays=metrics.rays;optical.stats.primarySamples=metrics.rays;
-    optical.renderer=QStringLiteral("V17 Vulkan Raster — Z-Escargot-SPIR-V 008B — %1 récepteurs / %2 sources / %3 triangles")
+    optical.renderer=QStringLiteral("V17 Vulkan Raster — Z-Escargot-SPIR-V 008C — %1 récepteurs / %2 sources / %3 triangles")
         .arg(packet->projectedRanges.size()).arg(metrics.sources).arg(metrics.triangles);
     return optical;
 }

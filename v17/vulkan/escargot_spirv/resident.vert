@@ -1,6 +1,6 @@
 #version 450
 
-// Escargot 008B resident projected-geometry vertex stage.
+// Escargot 008C resident projected-geometry vertex stage.
 // Set 0 is the existing V17 Vulkan scene descriptor set.
 // Set 1 belongs exclusively to the optional Z-Escargot-SPIR-V module.
 layout(set=0,binding=0,std140) uniform Frame {

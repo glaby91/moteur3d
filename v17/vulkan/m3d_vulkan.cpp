@@ -237,7 +237,7 @@ class VulkanRaster final {
     VkRenderPass escargotRenderPass_=VK_NULL_HANDLE;
     VkPipeline escargotRasterPipeline_=VK_NULL_HANDLE,escargotRasterAlphaPipeline_=VK_NULL_HANDLE;
     VkPipeline escargotResidentPipeline_=VK_NULL_HANDLE,escargotResidentAlphaPipeline_=VK_NULL_HANDLE;
-    VkSampler escargotSampler_=VK_NULL_HANDLE;
+    VkSampler escargotSampler_=VK_NULL_HANDLE,escargotTextureSampler_=VK_NULL_HANDLE;
     bool escargotPipelinesReady_=false,receiverGeometryEnabled_=false;
     std::array<Texture,4> escargotColor_{},escargotDepth_{};
     std::array<VkFramebuffer,4> escargotFramebuffer_{};
@@ -1679,15 +1679,21 @@ class VulkanRaster final {
             if(highSide>props_.limits.maxImageDimension2D ||
                protectedIds.size()>props_.limits.maxImageArrayLayers)
                 throw std::runtime_error("GPU cannot preserve requested texture resolution/layers");
-            const uint64_t needed=uint64_t(highSide)*highSide*protectedIds.size()*8ull;
-            // Hard guard protects smaller integrated GPUs: fail explicitly rather
-            // than ever silently downscale a protected material.
+            const uint32_t protectedMipLevels=supported?vkmips::levelCount(highSide):1u;
+            const uint64_t baseTexels=uint64_t(highSide)*highSide;
+            const uint64_t protectedAlbedoTexels=vkmips::texelsForLevels(highSide,protectedMipLevels);
+            const uint64_t needed=(protectedAlbedoTexels+baseTexels)*protectedIds.size()*4ull;
+            // Count the optical mip chain against the same hard budget. The main
+            // protected sampler remains at LOD 0; Escargot gets its own filtered sampler.
             constexpr uint64_t kMaxProtectedBytes=256ull*1024ull*1024ull;
             if(needed>kMaxProtectedBytes)
                 throw std::runtime_error("Protected PBR textures exceed 256 MiB budget; split assets or raise compatible GPU capacity");
+            const VkImageUsageFlags protectedAlbedoUsage=VK_IMAGE_USAGE_SAMPLED_BIT|
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT|
+                (protectedMipLevels>1?VK_IMAGE_USAGE_TRANSFER_SRC_BIT:0u);
             detailAlbedo_=image(highSide,highSide,uint32_t(protectedIds.size()),
-                VK_FORMAT_R8G8B8A8_SRGB,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT,true);
+                VK_FORMAT_R8G8B8A8_SRGB,protectedAlbedoUsage,
+                VK_IMAGE_ASPECT_COLOR_BIT,true,protectedMipLevels);
             detailSurface_=image(highSide,highSide,uint32_t(protectedIds.size()),
                 VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                 VK_IMAGE_ASPECT_COLOR_BIT,true);
@@ -1732,8 +1738,9 @@ class VulkanRaster final {
             uploadImage(detailAlbedo_,albedoHigh.data(),albedoHigh.size()*sizeof(uint32_t));
             uploadImage(detailSurface_,surfaceHigh.data(),surfaceHigh.size()*sizeof(uint32_t));
             std::clog<<"[CSE WARP Vulkan] Protected texture tier: "<<protectedIds.size()
-                     <<" materials, "<<highSide<<"x"<<highSide<<", "<<needed/(1024*1024)
-                     <<" MiB, no distance-based LOD reduction\n";
+                     <<" materials, "<<highSide<<"x"<<highSide<<", optical mip-levels="
+                     <<protectedMipLevels<<", "<<needed/(1024*1024)
+                     <<" MiB, stable trilinear reflection sampling\n";
         }
     }
     bool shadowCompactFor(const ShadowMap& sh){
@@ -1839,19 +1846,18 @@ class VulkanRaster final {
     }
     void setupEscargotPipelines(){
         if(escargotPipelinesReady_)return;
-        VkDescriptorSetLayoutBinding bindings[9]{};
-        for(uint32_t i=0;i<9;i++){
+        VkDescriptorSetLayoutBinding bindings[10]{};
+        for(uint32_t i=0;i<10;i++){
             bindings[i].binding=i;bindings[i].descriptorCount=1;
             bindings[i].descriptorType=(i==0||i==1||i==7||i==8)?
                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            bindings[i].stageFlags=(i==0||i==1||i==2)?VK_SHADER_STAGE_VERTEX_BIT:
-                (i>=3&&i<=8?VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_VERTEX_BIT);
+            bindings[i].stageFlags=(i<=2)?VK_SHADER_STAGE_VERTEX_BIT:VK_SHADER_STAGE_FRAGMENT_BIT;
         }
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        dl.bindingCount=9;dl.pBindings=bindings;
+        dl.bindingCount=10;dl.pBindings=bindings;
         vkcheck(vkCreateDescriptorSetLayout(device_,&dl,nullptr,&escargotDescriptorLayout_),
                 "Z Escargot SPIR-V descriptor layout");
-        VkDescriptorPoolSize pools[2]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,5},
+        VkDescriptorPoolSize pools[2]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,6},
                                         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.maxSets=1;dp.poolSizeCount=2;dp.pPoolSizes=pools;
@@ -1909,6 +1915,15 @@ class VulkanRaster final {
         si.maxLod=0.f;
         vkcheck(vkCreateSampler(device_,&si,nullptr,&escargotSampler_),
                 "Z Escargot SPIR-V layer sampler");
+        si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        si.addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.anisotropyEnable=anisotropyActual_>1.f?VK_TRUE:VK_FALSE;
+        si.maxAnisotropy=anisotropyActual_;
+        si.maxLod=32.f;
+        vkcheck(vkCreateSampler(device_,&si,nullptr,&escargotTextureSampler_),
+                "Z Escargot SPIR-V protected-texture sampler");
 
         const auto makeModule=[&](const char* filename,const char* label){
             const auto code=spirv(shaderFile(filename));
@@ -2107,8 +2122,11 @@ class VulkanRaster final {
         VkDescriptorImageInfo shadow{shadowSampler_,shadow_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo layer[4]{};
         for(uint32_t i=0;i<4;i++)layer[i]={escargotSampler_,escargotColor_[i].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet writes[9]{};
-        for(uint32_t i=0;i<9;i++){
+        VkDescriptorImageInfo opticalProtected{
+            escargotTextureSampler_,detailAlbedo_.view?detailAlbedo_.view:albedo_.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet writes[10]{};
+        for(uint32_t i=0;i<10;i++){
             writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet=escargotDescriptor_;writes[i].dstBinding=i;writes[i].descriptorCount=1;
             writes[i].descriptorType=(i==0||i==1||i==7||i==8)?
@@ -2118,7 +2136,8 @@ class VulkanRaster final {
         writes[2].pImageInfo=&shadow;
         for(uint32_t i=0;i<4;i++)writes[3+i].pImageInfo=&layer[i];
         writes[7].pBufferInfo=&receiverMap;writes[8].pBufferInfo=&receiverData;
-        vkUpdateDescriptorSets(device_,9,writes,0,nullptr);
+        writes[9].pImageInfo=&opticalProtected;
+        vkUpdateDescriptorSets(device_,10,writes,0,nullptr);
     }
     void recordEscargotOptics(const Camera& cam,int w,int h,
                               const EscargotPacketBuild& packet,const V& clearColor,
@@ -2497,6 +2516,7 @@ public:
         if(escargotRenderPass_)vkDestroyRenderPass(device_,escargotRenderPass_,nullptr);
         if(escargotPipelineLayout_)vkDestroyPipelineLayout(device_,escargotPipelineLayout_,nullptr);
         if(escargotSampler_)vkDestroySampler(device_,escargotSampler_,nullptr);
+        if(escargotTextureSampler_)vkDestroySampler(device_,escargotTextureSampler_,nullptr);
         if(escargotDescriptorPool_)vkDestroyDescriptorPool(device_,escargotDescriptorPool_,nullptr);
         if(escargotDescriptorLayout_)vkDestroyDescriptorSetLayout(device_,escargotDescriptorLayout_,nullptr);
         if(atmospherePipeline_)vkDestroyPipeline(device_,atmospherePipeline_,nullptr);
