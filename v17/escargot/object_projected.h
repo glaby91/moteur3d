@@ -294,8 +294,11 @@ class Session {
                 const auto& blocks=sourceBlocks_[source.id];
                 for(size_t blockIndex=0;blockIndex<blocks.size();++blockIndex){
                     const auto& block=blocks[blockIndex];
+                    const auto* lockedBlocks=previousSourceBlocks(k,source.id);
+                    const bool blockWasLocked=lockedBlocks&&std::binary_search(lockedBlocks->begin(),lockedBlocks->end(),block.draw.first);
+                    const float blockMargin=blockWasLocked?lockMarginPixels:2.f;
                     if(!onSide(block.bounds,rw.sideNormal,p.p)||
-                       outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h,sourceMargin))continue;
+                       outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h,blockMargin))continue;
                     visibleBlocks.push_back(blockIndex);
                 }
                 if(!visibleBlocks.empty())
@@ -518,6 +521,12 @@ public:
         static std::atomic<uint64_t> nextKey{1};plan.projectedKey=nextKey.fetch_add(1,std::memory_order_relaxed);
         plan.data.assign((2+2*size_t(rt_.objects.size()))*4,0);plan.data[0]=float(rt_.objects.size());
         m.catalogue=uint32_t(catalogue_.size());m.patches=uint32_t(patches_.size());
+        if(adaptive_){
+            // Restore this exact view before receiver ranking, not after admission.
+            // Otherwise a different path can swap receivers at the four-slot cutoff.
+            const auto poseLocks=poseLockCache_.find(key);
+            if(poseLocks!=poseLockCache_.end())locked_=poseLocks->second;
+        }
         std::vector<ReceiverPatch> candidates;
         std::set<uint32_t> hasPatch;for(auto r:patches_){
             hasPatch.insert(r.candidate.object);
@@ -529,8 +538,13 @@ public:
         }
         m.visible=uint32_t(candidates.size());m.curved=m.catalogue-uint32_t(hasPatch.size());
         std::stable_sort(candidates.begin(),candidates.end(),[&](const ReceiverPatch& a,const ReceiverPatch& b){
-            bool aw=waterMaterial(rt_.renderScene.mat[a.candidate.material]),bw=waterMaterial(rt_.renderScene.mat[b.candidate.material]);
-            if(!adaptive_&&aw!=bw)return aw;
+            const bool aw=waterMaterial(rt_.renderScene.mat[a.candidate.material]),bw=waterMaterial(rt_.renderScene.mat[b.candidate.material]);
+            // Keep water ahead of optional mirrors in every backend mode.
+            if(aw!=bw)return aw;
+            if(adaptive_){
+                const bool aLocked=locked_.count(a.index)!=0,bLocked=locked_.count(b.index)!=0;
+                if(aLocked!=bLocked)return aLocked;
+            }
             if(a.candidate.priority!=b.candidate.priority)return a.candidate.priority>b.candidate.priority;
             return a.area>b.area;});
         std::vector<ReceiverPatch> admitted;std::set<uint32_t> used;
@@ -540,11 +554,6 @@ public:
             used.insert(a.candidate.object);admitted.push_back(a);
         }
         if(adaptive_){
-            // Reuse this exact view's previous source selection when revisiting it.
-            // The current view still revalidates visibility and geometry before emission.
-            const auto poseLocks=poseLockCache_.find(key);
-            if(poseLocks!=poseLockCache_.end())
-                locked_=poseLocks->second;
             std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;
         }
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
