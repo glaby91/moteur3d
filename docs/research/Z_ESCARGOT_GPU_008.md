@@ -5,6 +5,12 @@
 - [Source 008B testée](https://github.com/glaby91/moteur3d/commit/bc1eb94d4a725c121f335ae4f4a769aad1746f0a) · [CI expérimentale réussie](https://github.com/glaby91/moteur3d/actions/runs/46172339017).
 - [Intégration officielle](https://github.com/glaby91/moteur3d/commit/e90b749817c77c4749dc55b69ceafebda8193d82) · [README du moteur](../../README.md) · [Registre des modules](../../engine/render_modules.json).
 
+## Suivi expérimental 008C — verrouillage des sources sous budget
+
+La branche [feature/z-escargot-spirv-module](https://github.com/glaby91/moteur3d/tree/feature/z-escargot-spirv-module) conserve un planificateur commun pour HLSL et SPIR-V. Le plafond reste fixé à 120 000 triangles GPU rembourrés ; le compteur « rays » du raster ne représente pas ce budget.
+
+Les blocs encore visibles des sources déjà retenues sont réservés en premier. Les nouveaux blocs d’une source verrouillée puis les nouvelles sources utilisent la capacité restante. Si la capacité manque, l’image conserve les anciens blocs verrouillés ; une nouvelle source reste admise en entier ou ignorée. Cette évolution vise le clignotement lié au changement de sélection et reste à valider par un tour caméra et une compilation sur le matériel cible.
+
 ## 1. Fonction et périmètre
 
 Escargot calcule les réflexions géométriques sur les surfaces réfléchissantes (eau, vitrages et autres récepteurs éligibles). Il ne remplace ni les ombres portées, ni l'éclairage direct/indirect de LumaTrace, ni les fonctions de réfraction. Le chemin 008B ne lance pas de rayons BVH pour découvrir les objets à réfléchir ; LumaTrace conserve ses autres usages du BVH. Il ne s'agit pas d'un path tracer complet.
