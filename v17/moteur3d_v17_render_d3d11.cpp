@@ -13,9 +13,15 @@ BackendResult renderD3D11Raster(const Request& request,const m3d::Camera& camera
 
     QString escargotFailure;
     if(request.escargot){
+#ifndef CSE_BACKEND_BUILD
         BackendResult optical=renderD3D11EscargotRaster(request,camera,shadow);
         if(optical.ok)return optical;
         escargotFailure=QString::fromStdWString(optical.reason);
+#else
+        // The modular D3D11 raster DLL is intentionally independent from the
+        // LumaTrace DLL, which owns the HLSL Escargot entry point.
+        escargotFailure=QStringLiteral("HLSL Escargot is provided by the LumaTrace module");
+#endif
     }
     if(request.directPresent){
         result.ok=m3d::renderDirectX11Native(scene,shadow,camera,request.width,request.height,
