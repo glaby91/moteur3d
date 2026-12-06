@@ -188,9 +188,12 @@ void collectGpuResult(BackendResult& backend,RenderWork& work){
 
 void collectRasterPresentation(const Request& request,BackendResult& backend,
                                Result& result,const RenderWork& work){
-    if(work.lumaTrace)result.escargotTelemetry=backend.escargotTelemetry;
+    if(backend.escargotTelemetry.available)
+        result.escargotTelemetry=backend.escargotTelemetry;
     result.nativeFailure=std::move(backend.nativeFailure);
     result.nativeFallback=backend.nativeFallback;
+    result.featureFallback=backend.featureFallback;
+    result.featureFailure=std::move(backend.featureFailure);
     result.directPresented=work.ok&&request.directPresent&&!result.nativeFallback;
     if(!work.ok)return;
     result.renderer=backend.renderer.isEmpty()
@@ -301,6 +304,9 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
             result.renderer+=QStringLiteral(" — échec présentation native : %1")
                 .arg(result.nativeFailure);
     }
+    if(result.featureFallback)
+        result.renderer+=QStringLiteral(" — secours raster standard (Z Escargot : %1)")
+            .arg(result.featureFailure);
     if(result.directPresented){
         result.renderer+=QStringLiteral(" — écran GPU direct (swapchain)");
         return result;

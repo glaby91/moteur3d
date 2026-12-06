@@ -11,6 +11,22 @@ on:
       - 'v17/vulkan/escargot_spirv/**'
       - 'v17/moteur3d_v17_render_vulkan.cpp'
       - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/escargot-008c-pool-tour.yml'
+      - 'v17/tools/escargot_profile.cpp'
+      - 'v17/escargot/object_projected.h'
+      - 'v17/vulkan/m3d_vulkan.cpp'
+      - 'v17/vulkan/escargot_spirv/**'
+      - 'v17/moteur3d_v17_render.h'
+      - 'v17/moteur3d_v17_render.cpp'
+      - 'v17/moteur3d_v17_render_d3d11.cpp'
+      - 'v17/moteur3d_v17_render_vulkan.cpp'
+      - 'v17/moteur3d_v17_qt.cpp'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_v16_bridge.cpp'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_shading.cpp'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h'
   workflow_dispatch:
 permissions:
   contents: read

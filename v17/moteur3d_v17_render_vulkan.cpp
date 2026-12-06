@@ -74,8 +74,11 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
     if(!optical.ok)return optical;
     copyMetrics(metrics,optical.escargotTelemetry);
     optical.stats.rays=metrics.rays;optical.stats.primarySamples=metrics.rays;
-    optical.renderer=QStringLiteral("V17 Vulkan Raster — Z-Escargot-SPIR-V 008C — %1 récepteurs / %2 sources / %3 triangles")
-        .arg(packet->projectedRanges.size()).arg(metrics.sources).arg(metrics.triangles);
+    // This pass selects projected geometry; it does not trace rays. Report the
+    // planner's real work counters so rays=0 is not mistaken for a stalled pass.
+    optical.renderer=QStringLiteral("V17 Vulkan Raster — Z-Escargot-SPIR-V 008C — %1 récepteurs / %2 sources / %3 triangles / %4 visites / %5 omis / %6 courbes / %7 différés")
+        .arg(packet->projectedRanges.size()).arg(metrics.sources).arg(metrics.triangles)
+        .arg(metrics.indexVisits).arg(metrics.omitted).arg(metrics.curved).arg(metrics.deferred);
     return optical;
 }
 }
@@ -86,9 +89,8 @@ BackendResult renderVulkanRaster(const Request& request,const m3d::Camera& camer
     const std::wstring opticalReason=optical.reason;
     m3d::releaseVulkanDirectForCurrentThread();m3d::releaseVulkanPreviewForCurrentThread();
     BackendResult fallback=renderStandardVulkan(request,camera,shadow);
-    fallback.nativeFallback=fallback.ok;
-    fallback.nativeFailure=QString::fromStdWString(opticalReason);
-    if(fallback.ok)fallback.renderer=QStringLiteral("V17 Vulkan Raster — secours standard (Z-Escargot-SPIR-V: %1)").arg(fallback.nativeFailure);
+    fallback.featureFallback=fallback.ok;
+    fallback.featureFailure=QString::fromStdWString(opticalReason);
     else{
         const std::wstring fallbackReason=fallback.reason;
         fallback.reason=L"Z-Escargot-SPIR-V Vulkan: "+opticalReason+L"; raster Vulkan standard: "+fallbackReason;
