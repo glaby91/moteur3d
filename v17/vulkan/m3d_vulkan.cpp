@@ -13,10 +13,21 @@
 #define VK_USE_PLATFORM_WIN32_KHR 1
 #endif
 #include <windows.h>
+// Windows legacy distance macros collide with the Escargot BVH traversal names.
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 #include "m3d_engine.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
 #include "m3d_vulkan_mesh.h"
+#include "escargot_spirv/plan_session.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
 #include "m3d_vulkan_version.h"
@@ -134,6 +145,19 @@ std::filesystem::path shaderFile(const char* name){
     std::error_code ec;
     const auto exe=std::filesystem::read_symlink("/proc/self/exe",ec);
     if(!ec){roots.push_back(exe.parent_path()/"vulkan");roots.push_back(exe.parent_path());}
+#elif defined(__APPLE__)
+    uint32_t executableSize=0;
+    (void)_NSGetExecutablePath(nullptr,&executableSize);
+    if(executableSize){
+        std::vector<char> executable(executableSize);
+        if(_NSGetExecutablePath(executable.data(),&executableSize)==0){
+            std::error_code ec;
+            auto path=std::filesystem::weakly_canonical(executable.data(),ec);
+            if(ec)path=std::filesystem::path(executable.data());
+            roots.push_back(path.parent_path()/"vulkan");
+            roots.push_back(path.parent_path());
+        }
+    }
 #endif
     roots.push_back(std::filesystem::current_path()/"vulkan");
     roots.push_back(std::filesystem::current_path());
@@ -205,6 +229,26 @@ class VulkanRaster final {
     VkDescriptorSetLayout descriptorLayout_=VK_NULL_HANDLE;
     VkDescriptorSet descriptor_=VK_NULL_HANDLE;
     VkSampler albedoSampler_=VK_NULL_HANDLE,protectedSampler_=VK_NULL_HANDLE,shadowSampler_=VK_NULL_HANDLE;
+    // Optional Z-Escargot-SPIR-V resources. They are created only after an opt-in frame.
+    VkDescriptorSetLayout escargotDescriptorLayout_=VK_NULL_HANDLE;
+    VkDescriptorPool escargotDescriptorPool_=VK_NULL_HANDLE;
+    VkDescriptorSet escargotDescriptor_=VK_NULL_HANDLE;
+    VkPipelineLayout escargotPipelineLayout_=VK_NULL_HANDLE;
+    VkRenderPass escargotRenderPass_=VK_NULL_HANDLE;
+    VkPipeline escargotRasterPipeline_=VK_NULL_HANDLE,escargotRasterAlphaPipeline_=VK_NULL_HANDLE;
+    VkPipeline escargotResidentPipeline_=VK_NULL_HANDLE,escargotResidentAlphaPipeline_=VK_NULL_HANDLE;
+    VkSampler escargotSampler_=VK_NULL_HANDLE,escargotTextureSampler_=VK_NULL_HANDLE;
+    bool escargotPipelinesReady_=false,receiverGeometryEnabled_=false;
+    std::array<Texture,4> escargotColor_{},escargotDepth_{};
+    std::array<VkFramebuffer,4> escargotFramebuffer_{};
+    uint32_t escargotTargetWidth_=0,escargotTargetHeight_=0;
+    uint64_t escargotUploadedPlanKey_=0,escargotUploadedSceneIdentity_=0,escargotUploadedSceneRevision_=0;
+    const Scene* escargotUploadedScene_=nullptr;
+    bool escargotPlanUploaded_=false;
+    Buffer receiverIds_,transparentReceiver_,escargotSource_,escargotBlocks_,escargotReceiverMap_,escargotReceiverData_;
+    VkDeviceSize escargotSourceRange_=0,escargotBlocksRange_=0,escargotReceiverMapRange_=0;
+    std::vector<uint32_t> glassReceiverIds_;
+    std::vector<EscargotResidentBlock> residentBlocks_;
     Texture color_,msColor_,depth_,albedo_,surface_,shadow_,shadowEdge_,detailAlbedo_,detailSurface_;
     Texture gi0_,gi1_;
     VkSampler giSampler_=VK_NULL_HANDLE;
@@ -1635,15 +1679,21 @@ class VulkanRaster final {
             if(highSide>props_.limits.maxImageDimension2D ||
                protectedIds.size()>props_.limits.maxImageArrayLayers)
                 throw std::runtime_error("GPU cannot preserve requested texture resolution/layers");
-            const uint64_t needed=uint64_t(highSide)*highSide*protectedIds.size()*8ull;
-            // Hard guard protects smaller integrated GPUs: fail explicitly rather
-            // than ever silently downscale a protected material.
+            const uint32_t protectedMipLevels=supported?vkmips::levelCount(highSide):1u;
+            const uint64_t baseTexels=uint64_t(highSide)*highSide;
+            const uint64_t protectedAlbedoTexels=vkmips::texelsForLevels(highSide,protectedMipLevels);
+            const uint64_t needed=(protectedAlbedoTexels+baseTexels)*protectedIds.size()*4ull;
+            // Count the optical mip chain against the same hard budget. The main
+            // protected sampler remains at LOD 0; Escargot gets its own filtered sampler.
             constexpr uint64_t kMaxProtectedBytes=256ull*1024ull*1024ull;
             if(needed>kMaxProtectedBytes)
                 throw std::runtime_error("Protected PBR textures exceed 256 MiB budget; split assets or raise compatible GPU capacity");
+            const VkImageUsageFlags protectedAlbedoUsage=VK_IMAGE_USAGE_SAMPLED_BIT|
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT|
+                (protectedMipLevels>1?VK_IMAGE_USAGE_TRANSFER_SRC_BIT:0u);
             detailAlbedo_=image(highSide,highSide,uint32_t(protectedIds.size()),
-                VK_FORMAT_R8G8B8A8_SRGB,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT,true);
+                VK_FORMAT_R8G8B8A8_SRGB,protectedAlbedoUsage,
+                VK_IMAGE_ASPECT_COLOR_BIT,true,protectedMipLevels);
             detailSurface_=image(highSide,highSide,uint32_t(protectedIds.size()),
                 VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                 VK_IMAGE_ASPECT_COLOR_BIT,true);
@@ -1688,8 +1738,9 @@ class VulkanRaster final {
             uploadImage(detailAlbedo_,albedoHigh.data(),albedoHigh.size()*sizeof(uint32_t));
             uploadImage(detailSurface_,surfaceHigh.data(),surfaceHigh.size()*sizeof(uint32_t));
             std::clog<<"[CSE WARP Vulkan] Protected texture tier: "<<protectedIds.size()
-                     <<" materials, "<<highSide<<"x"<<highSide<<", "<<needed/(1024*1024)
-                     <<" MiB, no distance-based LOD reduction\n";
+                     <<" materials, "<<highSide<<"x"<<highSide<<", optical mip-levels="
+                     <<protectedMipLevels<<", "<<needed/(1024*1024)
+                     <<" MiB, stable trilinear reflection sampling\n";
         }
     }
     bool shadowCompactFor(const ShadowMap& sh){
@@ -1793,23 +1844,386 @@ class VulkanRaster final {
         }
         return true;
     }
-    void rebuild(const Scene& scene,bool uploadPbr){
+    void setupEscargotPipelines(){
+        if(escargotPipelinesReady_)return;
+        VkDescriptorSetLayoutBinding bindings[10]{};
+        for(uint32_t i=0;i<10;i++){
+            bindings[i].binding=i;bindings[i].descriptorCount=1;
+            bindings[i].descriptorType=(i==0||i==1||i==7||i==8)?
+                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            bindings[i].stageFlags=(i<=2)?VK_SHADER_STAGE_VERTEX_BIT:VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount=10;dl.pBindings=bindings;
+        vkcheck(vkCreateDescriptorSetLayout(device_,&dl,nullptr,&escargotDescriptorLayout_),
+                "Z Escargot SPIR-V descriptor layout");
+        VkDescriptorPoolSize pools[2]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,6},
+                                        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4}};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets=1;dp.poolSizeCount=2;dp.pPoolSizes=pools;
+        vkcheck(vkCreateDescriptorPool(device_,&dp,nullptr,&escargotDescriptorPool_),
+                "Z Escargot SPIR-V descriptor pool");
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool=escargotDescriptorPool_;da.descriptorSetCount=1;
+        da.pSetLayouts=&escargotDescriptorLayout_;
+        vkcheck(vkAllocateDescriptorSets(device_,&da,&escargotDescriptor_),
+                "Z Escargot SPIR-V descriptor set");
+        VkDescriptorSetLayout setLayouts[2]={descriptorLayout_,escargotDescriptorLayout_};
+        VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT,0,64};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount=2;pl.pSetLayouts=setLayouts;
+        pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&pushRange;
+        vkcheck(vkCreatePipelineLayout(device_,&pl,nullptr,&escargotPipelineLayout_),
+                "Z Escargot SPIR-V pipeline layout");
+
+        VkAttachmentDescription attachments[2]{};
+        attachments[0].format=colorFormat_;attachments[0].samples=VK_SAMPLE_COUNT_1_BIT;
+        attachments[0].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;attachments[0].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        attachments[0].stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;attachments[0].stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[0].initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        attachments[0].finalLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        attachments[1].format=depthFormat_;attachments[1].samples=VK_SAMPLE_COUNT_1_BIT;
+        attachments[1].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;attachments[1].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[1].stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;attachments[1].stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachments[1].initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        attachments[1].finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference colorRef{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference depthRef{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.colorAttachmentCount=1;sub.pColorAttachments=&colorRef;sub.pDepthStencilAttachment=&depthRef;
+        VkSubpassDependency deps[2]{};
+        deps[0].srcSubpass=VK_SUBPASS_EXTERNAL;deps[0].dstSubpass=0;
+        deps[0].srcStageMask=VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        deps[0].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        deps[0].dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        deps[1].srcSubpass=0;deps[1].dstSubpass=VK_SUBPASS_EXTERNAL;
+        deps[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        deps[1].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        deps[1].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        deps[1].dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        rp.attachmentCount=2;rp.pAttachments=attachments;rp.subpassCount=1;rp.pSubpasses=&sub;
+        rp.dependencyCount=2;rp.pDependencies=deps;
+        vkcheck(vkCreateRenderPass(device_,&rp,nullptr,&escargotRenderPass_),
+                "Z Escargot SPIR-V optical render pass");
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter=VK_FILTER_LINEAR;si.minFilter=VK_FILTER_LINEAR;
+        si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.maxLod=0.f;
+        vkcheck(vkCreateSampler(device_,&si,nullptr,&escargotSampler_),
+                "Z Escargot SPIR-V layer sampler");
+        si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        si.addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.anisotropyEnable=anisotropyActual_>1.f?VK_TRUE:VK_FALSE;
+        si.maxAnisotropy=anisotropyActual_;
+        si.maxLod=32.f;
+        vkcheck(vkCreateSampler(device_,&si,nullptr,&escargotTextureSampler_),
+                "Z Escargot SPIR-V protected-texture sampler");
+
+        const auto makeModule=[&](const char* filename,const char* label){
+            const auto code=spirv(shaderFile(filename));
+            VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize=code.size()*sizeof(uint32_t);ci.pCode=code.data();
+            VkShaderModule module=VK_NULL_HANDLE;
+            vkcheck(vkCreateShaderModule(device_,&ci,nullptr,&module),label);
+            return module;
+        };
+        const char* profile=std::getenv("CSE_WARP_VK_FAST_FRAGMENT");
+        const char* fragName=(!profile||std::strcmp(profile,"0")!=0)?
+            "z_escargot_spirv.raster.fast.frag.spv":"z_escargot_spirv.raster.baseline.frag.spv";
+        VkShaderModule rasterVs=makeModule("z_escargot_spirv.raster.vert.spv","Escargot raster vertex SPIR-V");
+        VkShaderModule rasterFs=makeModule(fragName,"Escargot raster fragment SPIR-V");
+        VkShaderModule residentVs=makeModule("z_escargot_spirv.resident.vert.spv","Escargot resident vertex SPIR-V");
+        VkShaderModule residentFs=makeModule("z_escargot_spirv.resident.frag.spv","Escargot resident fragment SPIR-V");
+
+        VkPipelineShaderStageCreateInfo rasterStages[2]{};
+        rasterStages[0]={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        rasterStages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;rasterStages[0].module=rasterVs;rasterStages[0].pName="main";
+        rasterStages[1]={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        rasterStages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;rasterStages[1].module=rasterFs;rasterStages[1].pName="main";
+        VkVertexInputBindingDescription rasterBindings[2]={{0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX},
+                                                            {1,sizeof(uint32_t),VK_VERTEX_INPUT_RATE_VERTEX}};
+        VkVertexInputAttributeDescription rasterAttrs[5]={
+            {0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,p)},
+            {1,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(Vertex,n)},
+            {2,0,VK_FORMAT_R32G32_SFLOAT,offsetof(Vertex,uv)},
+            {3,0,VK_FORMAT_R32_UINT,offsetof(Vertex,material)},
+            {4,1,VK_FORMAT_R32_UINT,0}
+        };
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vi.vertexBindingDescriptionCount=2;vi.pVertexBindingDescriptions=rasterBindings;
+        vi.vertexAttributeDescriptionCount=5;vi.pVertexAttributeDescriptions=rasterAttrs;
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vp.viewportCount=1;vp.scissorCount=1;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode=VK_POLYGON_MODE_FILL;rs.lineWidth=1.f;rs.cullMode=VK_CULL_MODE_NONE;
+        rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples=msaaSamples_;
+        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        ds.depthTestEnable=VK_TRUE;ds.depthWriteEnable=VK_TRUE;ds.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;
+        VkPipelineColorBlendAttachmentState blend{};
+        blend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cb.attachmentCount=1;cb.pAttachments=&blend;
+        VkDynamicState dynamics[2]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dy.dynamicStateCount=2;dy.pDynamicStates=dynamics;
+        VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        pi.stageCount=2;pi.pStages=rasterStages;pi.pVertexInputState=&vi;pi.pInputAssemblyState=&ia;
+        pi.pViewportState=&vp;pi.pRasterizationState=&rs;pi.pMultisampleState=&ms;
+        pi.pDepthStencilState=&ds;pi.pColorBlendState=&cb;pi.pDynamicState=&dy;
+        pi.layout=escargotPipelineLayout_;pi.renderPass=renderPass_;pi.subpass=0;
+        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&escargotRasterPipeline_),
+                "Z Escargot Vulkan raster pipeline");
+        blend.blendEnable=VK_TRUE;blend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
+        blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;blend.colorBlendOp=VK_BLEND_OP_ADD;
+        blend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.alphaBlendOp=VK_BLEND_OP_ADD;ds.depthWriteEnable=VK_FALSE;
+        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&escargotRasterAlphaPipeline_),
+                "Z Escargot Vulkan transparent raster pipeline");
+
+        VkPipelineShaderStageCreateInfo residentStages[2]{};
+        residentStages[0]={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        residentStages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;residentStages[0].module=residentVs;residentStages[0].pName="main";
+        residentStages[1]={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        residentStages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;residentStages[1].module=residentFs;residentStages[1].pName="main";
+        VkPipelineVertexInputStateCreateInfo noInputs{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineMultisampleStateCreateInfo singleSample=ms;singleSample.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState opticalBlend{};
+        opticalBlend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo opticalCb=cb;opticalCb.pAttachments=&opticalBlend;
+        VkPipelineDepthStencilStateCreateInfo opticalDepth=ds;
+        opticalDepth.depthTestEnable=VK_TRUE;opticalDepth.depthWriteEnable=VK_TRUE;
+        VkGraphicsPipelineCreateInfo opticalPi=pi;
+        opticalPi.pStages=residentStages;opticalPi.pVertexInputState=&noInputs;
+        opticalPi.pMultisampleState=&singleSample;opticalPi.pColorBlendState=&opticalCb;
+        opticalPi.pDepthStencilState=&opticalDepth;opticalPi.layout=escargotPipelineLayout_;
+        opticalPi.renderPass=escargotRenderPass_;opticalPi.subpass=0;
+        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&opticalPi,nullptr,&escargotResidentPipeline_),
+                "Z Escargot Vulkan resident pipeline");
+        opticalBlend.blendEnable=VK_TRUE;opticalBlend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
+        opticalBlend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;opticalBlend.colorBlendOp=VK_BLEND_OP_ADD;
+        opticalBlend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;
+        opticalBlend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        opticalBlend.alphaBlendOp=VK_BLEND_OP_ADD;opticalDepth.depthWriteEnable=VK_FALSE;
+        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&opticalPi,nullptr,&escargotResidentAlphaPipeline_),
+                "Z Escargot Vulkan resident alpha pipeline");
+        vkDestroyShaderModule(device_,rasterVs,nullptr);vkDestroyShaderModule(device_,rasterFs,nullptr);
+        vkDestroyShaderModule(device_,residentVs,nullptr);vkDestroyShaderModule(device_,residentFs,nullptr);
+        escargotPipelinesReady_=true;
+    }
+    void ensureEscargotTargets(uint32_t w,uint32_t h){
+        const uint32_t maxW=std::max(1u,uint32_t((uint64_t(w)*75u+99u)/100u));
+        const uint32_t maxH=std::max(1u,uint32_t((uint64_t(h)*75u+99u)/100u));
+        if(maxW==escargotTargetWidth_&&maxH==escargotTargetHeight_)return;
+        for(size_t i=0;i<4;i++){
+            if(escargotFramebuffer_[i])vkDestroyFramebuffer(device_,escargotFramebuffer_[i],nullptr);
+            escargotFramebuffer_[i]=VK_NULL_HANDLE;
+            free(escargotColor_[i]);free(escargotDepth_[i]);
+            escargotColor_[i]=image(maxW,maxH,1,colorFormat_,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
+            escargotDepth_[i]=image(maxW,maxH,1,depthFormat_,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
+            VkImageView views[2]={escargotColor_[i].view,escargotDepth_[i].view};
+            VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fb.renderPass=escargotRenderPass_;fb.attachmentCount=2;fb.pAttachments=views;
+            fb.width=maxW;fb.height=maxH;fb.layers=1;
+            vkcheck(vkCreateFramebuffer(device_,&fb,nullptr,&escargotFramebuffer_[i]),
+                    "Z Escargot Vulkan optical framebuffer");
+        }
+        escargotTargetWidth_=maxW;escargotTargetHeight_=maxH;
+    }
+    void writeEscargotBuffer(Buffer& target,const void* data,size_t bytes,VkDeviceSize& descriptorRange){
+        const size_t allocation=std::max<size_t>(bytes,4u);
+        if(!target.mapped||target.size<allocation){
+            free(target);
+            target=buffer(allocation,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        }
+        if(bytes)std::memcpy(target.mapped,data,bytes);
+        else std::memset(target.mapped,0,allocation);
+        if(target.size>bytes&&bytes)std::memset(static_cast<uint8_t*>(target.mapped)+bytes,0,size_t(target.size)-bytes);
+        flush(target);
+        descriptorRange=VkDeviceSize(allocation);
+        if(descriptorRange>props_.limits.maxStorageBufferRange)
+            throw std::runtime_error("Z Escargot SPIR-V storage buffer exceeds Vulkan maxStorageBufferRange");
+    }
+    void updateEscargotPlan(const Scene& scene,const EscargotPacketBuild& packet,int w,int h){
+        // The planner keeps projectedKey stable while camera, scene and viewport are unchanged.
+        // Repacking and flushing up to 120k triangles every frame was wasting CPU and bus bandwidth.
+        if(packet.projectedKey!=0&&escargotPlanUploaded_&&
+           escargotUploadedPlanKey_==packet.projectedKey&&
+           escargotUploadedScene_==&scene&&
+           escargotUploadedSceneIdentity_==scene.gpuCacheIdentity&&
+           escargotUploadedSceneRevision_==scene.gpuCacheRevision)return;
+        std::vector<vulkan::escargotSpirv::SourceVertex> source;
+        std::vector<EscargotResidentBlock> compactBlocks;
+        std::string planError;
+        if(!vulkan::escargotSpirv::buildResidentGeometry(scene,packet,source,compactBlocks,planError))
+            throw std::runtime_error(planError);
+        writeEscargotBuffer(escargotSource_,source.data(),source.size()*sizeof(vulkan::escargotSpirv::SourceVertex),escargotSourceRange_);
+        writeEscargotBuffer(escargotBlocks_,compactBlocks.data(),compactBlocks.size()*sizeof(EscargotResidentBlock),escargotBlocksRange_);
+        residentBlocks_=std::move(compactBlocks);
+
+        uint32_t maxReceiver=0;
+        for(uint32_t id:scene.escargotReceiverIds)maxReceiver=std::max(maxReceiver,id);
+        for(const auto& range:packet.projectedRanges)maxReceiver=std::max(maxReceiver,range.receiver);
+        if(size_t(maxReceiver)>std::numeric_limits<size_t>::max()/sizeof(uint32_t)-1)
+            throw std::runtime_error("Z Escargot SPIR-V receiver map size overflow");
+        if(uint64_t(maxReceiver)+1u>props_.limits.maxStorageBufferRange/sizeof(uint32_t))
+            throw std::runtime_error("Z Escargot SPIR-V receiver map exceeds Vulkan storage-buffer limit");
+        std::vector<uint32_t> receiverMap(size_t(maxReceiver)+1u,0u);
+        std::array<std::array<float,4>,12> receiverData{};
+        if(packet.data.size()<4||!std::isfinite(packet.data[0])||packet.data[0]<0.f)
+            throw std::runtime_error("Z Escargot SPIR-V packet metadata is missing");
+        const size_t objectCount=size_t(packet.data[0]);
+        for(size_t i=0;i<packet.projectedRanges.size();i++){
+            const auto& range=packet.projectedRanges[i];
+            const size_t planeAt=4u*(size_t(range.receiver)+1u);
+            const size_t distanceAt=4u*(objectCount+1u+size_t(range.receiver));
+            if(planeAt+3u>=packet.data.size()||distanceAt>=packet.data.size()||
+               range.receiver>=receiverMap.size())
+                throw std::runtime_error("Z Escargot SPIR-V plane metadata is outside the packet");
+            receiverMap[range.receiver]=uint32_t(i+1u);
+            receiverData[3u*i]={packet.data[planeAt+1],packet.data[planeAt+2],
+                                packet.data[planeAt+3],packet.data[distanceAt]};
+            receiverData[3u*i+1u]={float(w),float(h),0.f,0.f};
+            const uint32_t targetW=std::clamp(uint32_t((uint64_t(w)*range.resolutionPercent)/100u),1u,escargotTargetWidth_);
+            const uint32_t targetH=std::clamp(uint32_t((uint64_t(h)*range.resolutionPercent)/100u),1u,escargotTargetHeight_);
+            receiverData[3u*i+2u]={float(targetW)/float(escargotTargetWidth_),
+                                   float(targetH)/float(escargotTargetHeight_),0.f,0.f};
+        }
+        writeEscargotBuffer(escargotReceiverMap_,receiverMap.data(),
+            receiverMap.size()*sizeof(uint32_t),escargotReceiverMapRange_);
+        VkDeviceSize receiverDataRange=0;
+        writeEscargotBuffer(escargotReceiverData_,receiverData.data(),sizeof(receiverData),receiverDataRange);
+        updateEscargotDescriptors();
+        escargotUploadedPlanKey_=packet.projectedKey;
+        escargotUploadedSceneIdentity_=scene.gpuCacheIdentity;
+        escargotUploadedSceneRevision_=scene.gpuCacheRevision;
+        escargotUploadedScene_=&scene;
+        escargotPlanUploaded_=packet.projectedKey!=0;
+    }
+    void updateEscargotDescriptors(){
+        if(!escargotDescriptor_||!escargotSource_.handle||!escargotBlocks_.handle||
+           !escargotReceiverMap_.handle||!escargotReceiverData_.handle||!shadow_.view||
+           !escargotColor_[0].view)return;
+        VkDescriptorBufferInfo source{escargotSource_.handle,0,escargotSourceRange_};
+        VkDescriptorBufferInfo blocks{escargotBlocks_.handle,0,escargotBlocksRange_};
+        VkDescriptorBufferInfo receiverMap{escargotReceiverMap_.handle,0,escargotReceiverMapRange_};
+        VkDescriptorBufferInfo receiverData{escargotReceiverData_.handle,0,sizeof(std::array<std::array<float,4>,12>)};
+        VkDescriptorImageInfo shadow{shadowSampler_,shadow_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo layer[4]{};
+        for(uint32_t i=0;i<4;i++)layer[i]={escargotSampler_,escargotColor_[i].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo opticalProtected{
+            escargotTextureSampler_,detailAlbedo_.view?detailAlbedo_.view:albedo_.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet writes[10]{};
+        for(uint32_t i=0;i<10;i++){
+            writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet=escargotDescriptor_;writes[i].dstBinding=i;writes[i].descriptorCount=1;
+            writes[i].descriptorType=(i==0||i==1||i==7||i==8)?
+                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        }
+        writes[0].pBufferInfo=&source;writes[1].pBufferInfo=&blocks;
+        writes[2].pImageInfo=&shadow;
+        for(uint32_t i=0;i<4;i++)writes[3+i].pImageInfo=&layer[i];
+        writes[7].pBufferInfo=&receiverMap;writes[8].pBufferInfo=&receiverData;
+        writes[9].pImageInfo=&opticalProtected;
+        vkUpdateDescriptorSets(device_,10,writes,0,nullptr);
+    }
+    void recordEscargotOptics(const Camera& cam,int w,int h,
+                              const EscargotPacketBuild& packet,const V& clearColor,
+                              uint64_t& drawCalls){
+        struct alignas(16) Push {
+            float plane[4];float planeSign;uint32_t blockBase;uint32_t padding[2];
+            float screenRect[4];float viewport[4];
+        };
+        static_assert(sizeof(Push)==64,"Escargot optical push constants must match GLSL");
+        const VkDescriptorSet sets[2]={descriptor_,escargotDescriptor_};
+        for(size_t r=0;r<packet.projectedRanges.size();r++){
+            const auto& range=packet.projectedRanges[r];
+            const size_t planeAt=4u*(size_t(range.receiver)+1u);
+            const size_t objectCount=size_t(packet.data[0]);
+            const size_t distanceAt=4u*(objectCount+1u+size_t(range.receiver));
+            Push pc{};
+            pc.plane[0]=packet.data[planeAt+1];pc.plane[1]=packet.data[planeAt+2];
+            pc.plane[2]=packet.data[planeAt+3];pc.plane[3]=packet.data[distanceAt];
+            pc.planeSign=dot(cam.eye,V{pc.plane[0],pc.plane[1],pc.plane[2]})>=pc.plane[3]?1.f:-1.f;
+            pc.blockBase=0;
+            pc.screenRect[0]=float(range.x);pc.screenRect[1]=float(range.y);
+            pc.screenRect[2]=float(range.w);pc.screenRect[3]=float(range.h);
+            // DX11 renders each receiver into a full-frame, resolution-scaled
+            // optical layer and clips it to that receiver's projected screen rect.
+            const uint32_t targetW=std::clamp(uint32_t((uint64_t(w)*range.resolutionPercent)/100u),1u,escargotTargetWidth_);
+            const uint32_t targetH=std::clamp(uint32_t((uint64_t(h)*range.resolutionPercent)/100u),1u,escargotTargetHeight_);
+            pc.viewport[0]=float(w);pc.viewport[1]=float(h);
+            pc.viewport[2]=float(targetW);pc.viewport[3]=float(targetH);
+            VkClearValue clears[2]{};
+            clears[0].color={{clearColor.x/255.f,clearColor.y/255.f,clearColor.z/255.f,1.f}};
+            clears[1].depthStencil={1.f,0};
+            VkRect2D area{{0,0},{targetW,targetH}};
+            const int64_t x0=std::max<int64_t>(0,int64_t(range.x)*targetW/w-1);
+            const int64_t y0=std::max<int64_t>(0,int64_t(range.y)*targetH/h-1);
+            const int64_t x1=std::min<int64_t>(targetW,
+                ((int64_t(range.x)+range.w)*targetW+w-1)/w+1);
+            const int64_t y1=std::min<int64_t>(targetH,
+                ((int64_t(range.y)+range.h)*targetH+h-1)/h+1);
+            VkRect2D scissor{{int32_t(x0),int32_t(y0)},
+                {uint32_t(std::max<int64_t>(0,x1-x0)),
+                 uint32_t(std::max<int64_t>(0,y1-y0))}};
+            VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            pass.renderPass=escargotRenderPass_;pass.framebuffer=escargotFramebuffer_[r];
+            pass.renderArea=area;pass.clearValueCount=2;pass.pClearValues=clears;
+            vkCmdBeginRenderPass(cmd_,&pass,VK_SUBPASS_CONTENTS_INLINE);
+            VkViewport viewport{0.f,0.f,float(targetW),float(targetH),0.f,1.f};
+            vkCmdSetViewport(cmd_,0,1,&viewport);vkCmdSetScissor(cmd_,0,1,&scissor);
+            vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotPipelineLayout_,
+                                    0,2,sets,0,nullptr);
+            vkCmdPushConstants(cmd_,escargotPipelineLayout_,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(Push),&pc);
+            auto drawBlocks=[&](uint32_t first,uint32_t count,VkPipeline pipeline){
+                if(!count)return;
+                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
+                const uint32_t end=first+count;
+                while(first<end){
+                    const uint32_t triangles=residentBlocks_[first].count;
+                    uint32_t next=first+1;
+                    while(next<end&&residentBlocks_[next].count==triangles)++next;
+                    vkCmdDraw(cmd_,triangles*3u,next-first,0,first);
+                    ++drawCalls;first=next;
+                }
+            };
+            drawBlocks(range.blockFirst,range.blockOpaque,escargotResidentPipeline_);
+            drawBlocks(range.blockFirst+range.blockOpaque,range.blockTransparent,escargotResidentAlphaPipeline_);
+            vkCmdEndRenderPass(cmd_);
+        }
+    }
+    void rebuild(const Scene& scene,bool uploadPbr,bool collectReceiverIds=false){
         if(scene.mat.size()>kMaxMaterials)throw std::runtime_error("Vulkan port: more than 256 materials");
-        free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);
+        free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(boxTemplate_);free(boxInstances_);
         free(foliageTemplate_);free(foliageInstances_);
         fastBoxCache_=false;boxCpuCache_.clear();
-        glass_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
+        glass_.clear();glassReceiverIds_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
-        vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData);
+        vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData,collectReceiverIds);
+        if(collectReceiverIds&&!mesh.receiverIdMapValid)
+            throw std::runtime_error("Z Escargot SPIR-V: Vulkan receiver ownership map is stale");
         if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&foliageData.empty())
             throw std::runtime_error("Vulkan: scene contains no rasterizable geometry");
         if(mesh.vertices.size()+mesh.transparent.size()*3>12000000u)
             throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit");
         const auto prepareStarted=Clock::now();
         const char* prepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
-        const bool prepareEnabled=prepEnv&&std::strcmp(prepEnv,"1")==0;
+        const bool prepareEnabled=!collectReceiverIds&&prepEnv&&std::strcmp(prepEnv,"1")==0;
         auto prepared=static_geometry::prepareStaticMesh(mesh.vertices,prepareEnabled);
         geometryPrepareMs_=ms(prepareStarted,Clock::now());
         if(!prepared.valid)throw std::runtime_error("Vulkan static geometry preparation rejected an invalid triangle stream");
@@ -1819,6 +2233,8 @@ class VulkanRaster final {
         vertexCount_=uint32_t(geometryVertices.size());indexCount_=prepareEnabled?uint32_t(prepared.indices.size()):0u;
         const auto uploadStarted=Clock::now();
         if(vertexCount_)vertices_=uploadVertices(geometryVertices.data(),size_t(vertexCount_)*sizeof(Vertex));
+        if(collectReceiverIds&&!mesh.receiverIds.empty())
+            receiverIds_=uploadVertices(mesh.receiverIds.data(),mesh.receiverIds.size()*sizeof(uint32_t));
         if(prepareEnabled&&indexCount_)indices_=uploadIndices(prepared.indices.data(),size_t(indexCount_)*sizeof(std::uint32_t));
         geometryUploadMs_=ms(uploadStarted,Clock::now());
         if(!boxData.empty()){
@@ -1890,6 +2306,7 @@ class VulkanRaster final {
                 foliageChunks_.push_back(chunk);
             }
         }
+        glassReceiverIds_=std::move(mesh.transparentReceiverIds);
         glass_=std::move(mesh.transparent);
         glassSort_.build(glass_);
         transparentCount_=uint32_t(glass_.size()*3);
@@ -1921,6 +2338,7 @@ class VulkanRaster final {
             textures(scene);
             updateDescriptors();
         }
+        receiverGeometryEnabled_=collectReceiverIds;
         sceneIdentity_=scene.gpuCacheIdentity;
         sceneRevision_=scene.gpuCacheRevision;
         sceneObjects_=scene.obj.size();sceneMaterials_=scene.mat.size();scenePointer_=&scene;
@@ -2085,11 +2503,22 @@ public:
         if(imageAcquiredFence_)vkDestroyFence(device_,imageAcquiredFence_,nullptr);
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
-        free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
+        for(size_t i=0;i<4;i++){if(escargotFramebuffer_[i])vkDestroyFramebuffer(device_,escargotFramebuffer_[i],nullptr);free(escargotColor_[i]);free(escargotDepth_[i]);}
+        free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(transparentReceiver_);free(escargotSource_);free(escargotBlocks_);free(escargotReceiverMap_);free(escargotReceiverData_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
         free(gi0_);free(gi1_);
         checkpoint("BUFFERS_TEXTURES_RELEASED");
+        if(escargotRasterAlphaPipeline_)vkDestroyPipeline(device_,escargotRasterAlphaPipeline_,nullptr);
+        if(escargotRasterPipeline_)vkDestroyPipeline(device_,escargotRasterPipeline_,nullptr);
+        if(escargotResidentAlphaPipeline_)vkDestroyPipeline(device_,escargotResidentAlphaPipeline_,nullptr);
+        if(escargotResidentPipeline_)vkDestroyPipeline(device_,escargotResidentPipeline_,nullptr);
+        if(escargotRenderPass_)vkDestroyRenderPass(device_,escargotRenderPass_,nullptr);
+        if(escargotPipelineLayout_)vkDestroyPipelineLayout(device_,escargotPipelineLayout_,nullptr);
+        if(escargotSampler_)vkDestroySampler(device_,escargotSampler_,nullptr);
+        if(escargotTextureSampler_)vkDestroySampler(device_,escargotTextureSampler_,nullptr);
+        if(escargotDescriptorPool_)vkDestroyDescriptorPool(device_,escargotDescriptorPool_,nullptr);
+        if(escargotDescriptorLayout_)vkDestroyDescriptorSetLayout(device_,escargotDescriptorLayout_,nullptr);
         if(atmospherePipeline_)vkDestroyPipeline(device_,atmospherePipeline_,nullptr);
         if(skyPipeline_)vkDestroyPipeline(device_,skyPipeline_,nullptr);
         if(depthFoliage_)vkDestroyPipeline(device_,depthFoliage_,nullptr);
@@ -2119,7 +2548,8 @@ public:
         checkpoint("INSTANCE_DESTROYED");
     }
     bool render(const Scene& scene,const ShadowMap& shadows,const Camera& cam,
-                int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
+                int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error,
+                const EscargotPacketBuild* escargotPacket=nullptr){
         const auto started=Clock::now();
         try {
 #ifdef __ANDROID__
@@ -2132,6 +2562,8 @@ public:
 #endif
             if(w<1||h<1||w>4096||h>4096)throw std::runtime_error("Invalid render size");
             if(!started_)configure();
+            const bool escargotActive=escargotPacket&&!escargotPacket->projectedRanges.empty();
+            if(escargotActive)setupEscargotPipelines();
             cullingEnabled_=rasterQualitySettings().frustumCulling;
             frameRetireWaitMs_=frameDrainWaitMs_=0.0;
             if(asyncFrames_){
@@ -2142,6 +2574,7 @@ public:
                     shadows.immutableSerial==0||shadowImmutableSerial_!=shadows.immutableSerial;
                 const bool shadowFormatModified=shadowCompactFor(shadows)!=shadowCompact_;
                 const bool resourceMutation=sceneModified||shadowModified||shadowFormatModified||
+                    (receiverGeometryEnabled_!=escargotActive)||
                     (swapExtent_.width && (swapExtent_.width!=uint32_t(w)||
                                             swapExtent_.height!=uint32_t(h)));
                 if(resourceMutation){
@@ -2152,6 +2585,9 @@ public:
                     for(auto& slot:frameSlots_)slot.descriptorReady=false;
                 }
                 useFrameSlot(int(submittedFrames_%2));
+                // Module buffers and target descriptors are shared across this renderer;
+                // serialize only the opt-in path while its optical packet is refreshed.
+                if(escargotActive)drainPendingFrames();
             }
             const auto setupEnd=Clock::now();
             if(displaySurface_){
@@ -2167,16 +2603,17 @@ public:
             }
             const auto swapchainEnd=Clock::now();
             if(width_!=uint32_t(w)||height_!=uint32_t(h))targets(uint32_t(w),uint32_t(h));
+            if(escargotActive)ensureEscargotTargets(uint32_t(w),uint32_t(h));
             const auto targetsEnd=Clock::now();
             const auto nextKey=sceneKey(scene);
             auto invalidation=vkdirty::classify(sceneKey_,nextKey);
             // A/B opt-out retains the original all-or-nothing behavior.
             if(!incrementalEnabled() && invalidation!=vkdirty::Update::None)
                 invalidation=vkdirty::Update::Full;
-            const bool changed=invalidation!=vkdirty::Update::None;
+            const bool changed=invalidation!=vkdirty::Update::None||receiverGeometryEnabled_!=escargotActive;
             if(changed){
-                if(invalidation==vkdirty::Update::Full || !updateBoxInstances(scene))
-                    rebuild(scene,invalidation==vkdirty::Update::Full);
+                if(invalidation==vkdirty::Update::Full || receiverGeometryEnabled_!=escargotActive || !updateBoxInstances(scene))
+                    rebuild(scene,invalidation==vkdirty::Update::Full,escargotActive);
                 sceneKey_=nextKey;
             }
             const auto rebuiltEnd=Clock::now();
@@ -2186,6 +2623,7 @@ public:
             const auto giEnd=Clock::now();
             if(!activeDescriptorReady_)updateDescriptors();
             updateUniforms(scene,shadows,cam);
+            if(escargotActive)updateEscargotPlan(scene,*escargotPacket,w,h);
             const auto uniformsEnd=Clock::now();
             #ifdef __ANDROID__
             checkPresentation();
@@ -2195,6 +2633,7 @@ public:
             VkViewport viewport{0.f,0.f,float(w),float(h),0.f,1.f};
             VkRect2D scissor{{0,0},{uint32_t(w),uint32_t(h)}};
             const auto recordingStart=Clock::now();
+            uint64_t drawCalls=0;
             // Same culling, same primitive order; share visibility across passes.
             {
                 const auto test=[&](const Chunk& c){return visible(c,cam);};
@@ -2205,8 +2644,9 @@ public:
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
-            VkClearValue clears[3]{};
             const V sky=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
+            if(escargotActive)recordEscargotOptics(cam,w,h,*escargotPacket,sky,drawCalls);
+            VkClearValue clears[3]{};
             clears[0].color={{sky.x/255.f,sky.y/255.f,sky.z/255.f,1.f}};
             clears[1].depthStencil={1.f,0};
             VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -2215,7 +2655,6 @@ public:
             vkCmdBeginRenderPass(cmd_,&pass,VK_SUBPASS_CONTENTS_INLINE);
             vkCmdSetViewport(cmd_,0,1,&viewport);vkCmdSetScissor(cmd_,0,1,&scissor);
             vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,0,1,&descriptor_,0,nullptr);
-            uint64_t drawCalls=0;
             // Opaque depth is generated first. The sky then runs only for
             // background pixels (depth still == 1) through early depth tests.
             // No new visual approximation: opaque color and transparencies
@@ -2223,10 +2662,19 @@ public:
             // Transparent triangles are drawn once after the opaque color pass.
             auto drawOpaque=[&](bool depthOnly){
                 if(vertexCount_){
-                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthOpaque_:opaquePipeline_);
+                const bool opticalColorPass=escargotActive&&!depthOnly;
+                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,opticalColorPass?escargotRasterPipeline_:(depthOnly?depthOpaque_:opaquePipeline_));
                 VkDeviceSize off=0;VkBuffer vb=vertices_.handle;
-                vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
-                if(staticGeometryPrepared_)vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
+                if(opticalColorPass){
+                    VkBuffer buffers[2]={vertices_.handle,receiverIds_.handle};
+                    VkDeviceSize offsets[2]={0,0};
+                    vkCmdBindVertexBuffers(cmd_,0,2,buffers,offsets);
+                    const VkDescriptorSet sets[2]={descriptor_,escargotDescriptor_};
+                    vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotPipelineLayout_,0,2,sets,0,nullptr);
+                }else{
+                    vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
+                    if(staticGeometryPrepared_)vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
+                }
                 const auto draw=[&](uint32_t first,uint32_t count){
                     if(staticGeometryPrepared_)vkCmdDrawIndexed(cmd_,count,1,first,0,0);
                     else vkCmdDraw(cmd_,count,1,first,0);
@@ -2272,8 +2720,28 @@ public:
                     memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));
                 flush(transparent_);
                 VkDeviceSize off=0;VkBuffer vb=transparent_.handle;
-                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,alphaPipeline_);
-                vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
+                if(escargotActive){
+                    const size_t idBytes=size_t(transparentCount_)*sizeof(uint32_t);
+                    if(!transparentReceiver_.mapped||transparentReceiver_.size<idBytes){
+                        free(transparentReceiver_);
+                        transparentReceiver_=buffer(idBytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                    }
+                    auto* receiverDest=static_cast<uint32_t*>(transparentReceiver_.mapped);
+                    for(size_t i=0;i<glassOrder_.size();i++){
+                        const uint32_t id=glassOrder_[i]<glassReceiverIds_.size()?glassReceiverIds_[glassOrder_[i]]:0u;
+                        receiverDest[3*i]=receiverDest[3*i+1]=receiverDest[3*i+2]=id;
+                    }
+                    flush(transparentReceiver_);
+                    VkBuffer buffers[2]={transparent_.handle,transparentReceiver_.handle};
+                    VkDeviceSize offsets[2]={0,0};
+                    vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotRasterAlphaPipeline_);
+                    vkCmdBindVertexBuffers(cmd_,0,2,buffers,offsets);
+                    const VkDescriptorSet sets[2]={descriptor_,escargotDescriptor_};
+                    vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotPipelineLayout_,0,2,sets,0,nullptr);
+                }else{
+                    vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,alphaPipeline_);
+                    vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
+                }
                 vkCmdDraw(cmd_,transparentCount_,1,0,0);drawCalls++;
             }
             vkCmdNextSubpass(cmd_,VK_SUBPASS_CONTENTS_INLINE);
@@ -2474,6 +2942,15 @@ bool renderVulkanPreview(const Scene& scene,const ShadowMap& shadow,const Camera
     return tlsPreviewRenderer->render(scene,shadow,camera,w,h,out,stats,error);
 }
 
+bool renderVulkanEscargotSpirvPreview(const Scene& scene,const ShadowMap& shadow,const Camera& camera,
+                                     int w,int h,const EscargotPacketBuild& packet,
+                                     std::vector<uint32_t>& out,Stats& stats,std::wstring& error){
+    if(!vulkanRuntimeAvailable(error))return false;
+    if(tlsPreviewRenderer&&!tlsPreviewRenderer->matchesRequestedQuality())tlsPreviewRenderer.reset();
+    if(!tlsPreviewRenderer)tlsPreviewRenderer=std::make_unique<VulkanRaster>();
+    return tlsPreviewRenderer->render(scene,shadow,camera,w,h,out,stats,error,&packet);
+}
+
 bool renderVulkanDirectPresent(const Scene& scene,const ShadowMap& shadow,const Camera& camera,
                                int w,int h,void* nativeWindow,Stats& stats,std::wstring& error,
                                void* sharedVulkanInstance,uintptr_t sharedVulkanSurface){
@@ -2494,6 +2971,26 @@ bool renderVulkanDirectPresent(const Scene& scene,const ShadowMap& shadow,const 
     }
     std::vector<uint32_t> noCpuImage;
     return tlsDirectRenderer->render(scene,shadow,camera,w,h,noCpuImage,stats,error);
+}
+
+bool renderVulkanEscargotSpirvDirectPresent(const Scene& scene,const ShadowMap& shadow,const Camera& camera,
+                                            int w,int h,void* nativeWindow,const EscargotPacketBuild& packet,
+                                            Stats& stats,std::wstring& error,void* sharedVulkanInstance,
+                                            uintptr_t sharedVulkanSurface){
+    if(!nativeWindow){error=L"Null native window for Vulkan Z-Escargot-SPIR-V";return false;}
+#ifdef __ANDROID__
+    if(!androidVulkanForeground()){error=L"Android presentation interrupted by lifecycle";return false;}
+#endif
+    if(!vulkanRuntimeAvailable(error))return false;
+    if(!tlsDirectRenderer || !tlsDirectRenderer->matchesRequestedQuality() || tlsDirectWindow!=nativeWindow ||
+       tlsDirectSharedInstance!=sharedVulkanInstance || tlsDirectSharedSurface!=sharedVulkanSurface){
+        releaseVulkanDirectForCurrentThread();
+        tlsDirectRenderer=std::make_unique<VulkanRaster>(nativeWindow,sharedVulkanInstance,sharedVulkanSurface);
+        tlsDirectWindow=nativeWindow;tlsDirectSharedInstance=sharedVulkanInstance;
+        tlsDirectSharedSurface=sharedVulkanSurface;
+    }
+    std::vector<uint32_t> noCpuImage;
+    return tlsDirectRenderer->render(scene,shadow,camera,w,h,noCpuImage,stats,error,&packet);
 }
 
 } // namespace m3d

@@ -17,6 +17,7 @@ m3d_render_module_revision("${V17_MODULE_MANIFEST}" vulkan_raster V17_COMPONENT_
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_cpu V17_COMPONENT_LUMATRACE)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_gpu_compute V17_COMPONENT_LUMATRACE_GPU)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_escargot V17_COMPONENT_ESCARGOT)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_escargot_spirv V17_COMPONENT_ESCARGOT_SPIRV)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_telemetry V17_COMPONENT_TELEMETRY)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace2 V17_COMPONENT_LT2)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_memory V17_COMPONENT_ZMEMORY)
@@ -305,6 +306,52 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster_foliage.vert"
                 VERBATIM)
             list(APPEND V17_VULKAN_SPIRV "${foliage_spv}")
+            # Independent Z-Escargot-SPIR-V resident shaders. Compile them with the
+            # same Vulkan 1.3 toolchain on Windows, Linux and macOS/MoltenVK.
+            # The opt-in Vulkan pass loads these only when Z-Escargot-SPIR-V is requested.
+            set(V17_ESCARGOT_SPIRV)
+            foreach(stage IN ITEMS vert frag)
+                set(escargotSpv "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.resident.${stage}.spv")
+                add_custom_command(OUTPUT "${escargotSpv}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory
+                        "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}"
+                        -V --target-env vulkan1.3
+                        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/escargot_spirv/resident.${stage}"
+                        -o "${escargotSpv}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/escargot_spirv/resident.${stage}"
+                    VERBATIM)
+                list(APPEND V17_ESCARGOT_SPIRV "${escargotSpv}")
+                list(APPEND V17_VULKAN_SPIRV "${escargotSpv}")
+            endforeach()
+            # Optional main-raster variants add receiver IDs and composite the
+            # resident optical targets. The ordinary Vulkan shaders stay byte-for-byte
+            # on their existing pipeline when the module is disabled.
+            set(escargotRasterVert "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.raster.vert.spv")
+            add_custom_command(OUTPUT "${escargotRasterVert}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                COMMAND "${V17_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -DCSE_Z_ESCARGOT_SPIRV=1
+                    "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.vert" -o "${escargotRasterVert}"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.vert" VERBATIM)
+            list(APPEND V17_ESCARGOT_SPIRV "${escargotRasterVert}")
+            list(APPEND V17_VULKAN_SPIRV "${escargotRasterVert}")
+            foreach(profile IN ITEMS baseline fast)
+                set(escargotRasterFrag "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/z_escargot_spirv.raster.${profile}.frag.spv")
+                if(profile STREQUAL "fast")
+                    set(escargotFragDefine -DCSE_Z_ESCARGOT_SPIRV=1 -DCSE_WARP_VK_FAST_FRAGMENT=1)
+                else()
+                    set(escargotFragDefine -DCSE_Z_ESCARGOT_SPIRV=1)
+                endif()
+                add_custom_command(OUTPUT "${escargotRasterFrag}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 ${escargotFragDefine}
+                        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.frag" -o "${escargotRasterFrag}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/shaders/raster.frag" VERBATIM)
+                list(APPEND V17_ESCARGOT_SPIRV "${escargotRasterFrag}")
+                list(APPEND V17_VULKAN_SPIRV "${escargotRasterFrag}")
+            endforeach()
+            add_custom_target(v17_z_escargot_spirv_shaders
+                DEPENDS ${V17_ESCARGOT_SPIRV})
             add_custom_target(v17_vulkan_spirv DEPENDS ${V17_VULKAN_SPIRV})
             add_dependencies(moteur3d_v17 v17_vulkan_spirv)
             add_custom_command(TARGET moteur3d_v17 POST_BUILD
@@ -361,6 +408,11 @@ if(Vulkan_FOUND)
     target_include_directories(v17_vulkan_gpu_smoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(v17_vulkan_gpu_smoke PRIVATE cse_warp::core Qt6::Gui)
+    # Runs both standard raster and the Escargot optical pass under a real Vulkan ICD.
+    add_test(NAME v17_z_escargot_spirv_lavapipe
+        COMMAND "$<TARGET_FILE:v17_vulkan_gpu_smoke>")
+    set_tests_properties(v17_z_escargot_spirv_lavapipe PROPERTIES
+        TIMEOUT 90 WORKING_DIRECTORY "$<TARGET_FILE_DIR:v17_vulkan_gpu_smoke>")
     if(TARGET v17_vulkan_spirv)
         add_dependencies(v17_vulkan_gpu_smoke v17_vulkan_spirv)
         add_custom_command(TARGET v17_vulkan_gpu_smoke POST_BUILD

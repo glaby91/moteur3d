@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "../moteur3d_v17_render.h"
 #include "../escargot/footprint.h"
 #include "../escargot/object_projected.h"
@@ -10,9 +13,15 @@
 #include <cstring>
 #include <QDir>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
+#include <set>
 #include <QFile>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -233,6 +242,174 @@ int main(int argc,char** argv){
     auto nativeRestore=cse::v17render::renderLumaTrace(req,cam,shadow);
     if(!nativeOK(nativeRestore)||nativeRestore.stats.zReflectActive!=nativeA.stats.zReflectActive)return 17;
     qInfo()<<"Native swapchain A / Object007 / moved Object007 / A restored, zero image readback";
+    // Closed pool-side orbit: 64 camera steps at eye height 1.70 m, four cardinal looks and an exact return to the start.
+    constexpr int poolLoopSteps=64;
+    constexpr float poolCenterX=0.f,poolCenterZ=-32.f,poolRadiusX=27.8f,poolRadiusZ=14.8f,poolEyeY=1.70f,poolWaterY=.18f;
+    std::vector<uint32_t> triangleOwner(rt.renderScene.obj.size(),0);
+    for(size_t oi=0;oi<rt.objects.size();++oi){
+        const auto& object=rt.objects[oi];
+        if(object.firstTriangle<0||object.triangleCount<=0)continue;
+        const size_t begin=size_t(object.firstTriangle);
+        const size_t end=std::min(triangleOwner.size(),begin+size_t(object.triangleCount));
+        for(size_t tri=begin;tri<end;++tri)triangleOwner[tri]=uint32_t(oi+1);
+    }
+    std::set<uint32_t> poolWaterReceivers;
+    for(const auto& candidate:e::staticCandidates(rt,*req.sceneDatabase,e::Mode::Reflection))
+        if(e::waterMaterial(rt.renderScene.mat[candidate.material]))poolWaterReceivers.insert(candidate.object);
+    if(poolWaterReceivers.empty()){qCritical()<<"Pool sweep: no authored water receiver";return 48;}
+    auto waterSourceObjects=[&](const m3d::EscargotPacketBuild& builtPlan){
+        std::set<uint32_t> ids;
+        for(const auto& range:builtPlan.projectedRanges){
+            if(!poolWaterReceivers.count(range.receiver))continue;
+            const size_t begin=range.blockFirst;
+            const size_t end=std::min(builtPlan.resident.blocks.size(),begin+size_t(range.blockOpaque)+range.blockTransparent);
+            for(size_t block=begin;block<end;++block){
+                const uint32_t first=builtPlan.resident.blocks[block].first;
+                if(first<triangleOwner.size()&&triangleOwner[first])ids.insert(triangleOwner[first]);
+            }
+        }
+        return ids;
+    };
+    auto idsToJson=[&](const std::set<uint32_t>& ids){
+        QJsonArray out;
+        for(uint32_t id:ids)if(id>0&&size_t(id)<=rt.objects.size())out.append(rt.objects[size_t(id-1)].id);
+        return out;
+    };
+    auto poseForLoopStep=[&](int step){
+        const int point=step==poolLoopSteps?0:step;
+        const float angle=2.f*3.14159265358979323846f*float(point)/float(poolLoopSteps);
+        auto pose=*it;
+        pose.eye.x=poolCenterX+poolRadiusX*std::cos(angle);
+        pose.eye.y=poolEyeY;
+        pose.eye.z=poolCenterZ+poolRadiusZ*std::sin(angle);
+        pose.target.x=poolCenterX;pose.target.y=poolWaterY;pose.target.z=poolCenterZ;
+        return pose;
+    };
+    auto samePlanContent=[](const m3d::EscargotPacketBuild& a,const m3d::EscargotPacketBuild& b){
+        if(a.data!=b.data||a.projectedVertices!=b.projectedVertices||a.projectedRanges.size()!=b.projectedRanges.size()||
+           a.resident.enabled!=b.resident.enabled||a.resident.blocks.size()!=b.resident.blocks.size())return false;
+        for(size_t i=0;i<a.projectedRanges.size();++i){
+            const auto& x=a.projectedRanges[i];const auto& y=b.projectedRanges[i];
+            if(x.receiver!=y.receiver||x.first!=y.first||x.opaque!=y.opaque||x.transparent!=y.transparent||
+               x.resolutionPercent!=y.resolutionPercent||x.x!=y.x||x.y!=y.y||x.w!=y.w||x.h!=y.h||
+               x.blockFirst!=y.blockFirst||x.blockOpaque!=y.blockOpaque||x.blockTransparent!=y.blockTransparent)return false;
+        }
+        for(size_t i=0;i<a.resident.blocks.size();++i){
+            const auto& x=a.resident.blocks[i];const auto& y=b.resident.blocks[i];
+            if(x.first!=y.first||x.count!=y.count)return false;
+        }
+        return true;
+    };
+    std::vector<uint32_t> firstWaterSources,lastWaterSources;
+    std::vector<uint32_t> previousPixels,firstPixels,lastPixels;
+    m3d::EscargotPacketBuild firstPlanSnapshot;
+    bool returnPlanContentEqual=false;
+    uint64_t totalAdded=0,totalRemoved=0,totalChangedPixels=0,totalLockedLost=0,totalBudgetCutoffs=0;
+    QJsonArray sweepFrames,cardinalViews;
+    e::projected::Session poolSweep(rt,*req.sceneDatabase,true,true);
+    if(!poolSweep.valid())return 49;
+    _putenv_s("CSE_WARP_ESCARGOT_RESIDENT_007","1");
+    _putenv_s("CSE_WARP_ESCARGOT_ADAPTIVE_008","1");
+    _putenv_s("CSE_WARP_ESCARGOT_OBJECT_GPU","0");
+    _putenv_s("CSE_WARP_ESCARGOT_LEGACY_F16","0");
+    _putenv_s("M3D_V17_ZREFLECT","0");
+    req.escargot=true;req.nativeHandle=0;req.directPresent=false;
+    QDir sweepDir;
+    if(app.arguments().size()==3){
+        const QDir root(app.arguments().at(2));
+        if(!QDir().mkpath(root.filePath("pool-camera-sweep")))return 50;
+        sweepDir=QDir(root.filePath("pool-camera-sweep"));
+    }
+    for(int step=0;step<=poolLoopSteps;++step){
+        const auto pose=poseForLoopStep(step);
+        const auto view=m3d::v16::makeCamera(pose,req.width,req.height);
+        e::projected::Metrics sweepMetrics;
+        const auto& planned=poolSweep.build(view,shadow,req.width,req.height,sweepMetrics);
+        if(!planned.resident.enabled||planned.projectedRanges.empty()||sweepMetrics.submittedTriangles>e::projected::triangleBudget)return 51;
+        const auto selected=waterSourceObjects(planned);
+        std::set<uint32_t> added,removed;
+        if(step>0)for(uint32_t id:selected)if(!std::binary_search(lastWaterSources.begin(),lastWaterSources.end(),id))added.insert(id);
+        if(step>0)for(uint32_t id:lastWaterSources)if(!selected.count(id))removed.insert(id);
+        totalAdded+=added.size();totalRemoved+=removed.size();
+        totalLockedLost+=sweepMetrics.lockedLost;totalBudgetCutoffs+=sweepMetrics.budgetCutoffs;
+        const auto rendered= cse::v17render::renderLumaTrace(req,view,shadow);
+        if(!rendered.ok||rendered.stats.zReflectActive||!rendered.renderer.contains(QStringLiteral("Object 008 GPU"))||rendered.pixels.size()!=A.pixels.size()){
+            qCritical()<<"Pool sweep HLSL 008 render failed"<<step<<rendered.ok<<rendered.renderer<<rendered.stats.zReflectActive<<QString::fromStdWString(rendered.reason);
+            return 52;
+        }
+        uint64_t changedPixels=0,absoluteDelta=0;
+        if(!previousPixels.empty()){
+            for(size_t p=0;p<rendered.pixels.size();++p){
+                const uint32_t a=previousPixels[p],b=rendered.pixels[p];
+                if((a&0xffffffu)!=(b&0xffffffu))++changedPixels;
+                for(int shift:{0,8,16})absoluteDelta+=uint64_t(std::abs(int((a>>shift)&255)-int((b>>shift)&255)));
+            }
+        }
+        totalChangedPixels+=changedPixels;
+        QString angleLabel=QStringLiteral("orbit");
+        if(step==0)angleLabel=QStringLiteral("angle-1-x-plus");
+        else if(step==poolLoopSteps/4)angleLabel=QStringLiteral("angle-2-z-plus");
+        else if(step==poolLoopSteps/2)angleLabel=QStringLiteral("angle-3-x-minus");
+        else if(step==3*poolLoopSteps/4)angleLabel=QStringLiteral("angle-4-z-minus");
+        else if(step==poolLoopSteps)angleLabel=QStringLiteral("angle-1-return");
+        QJsonObject frame{
+            {"step",step},{"angleDegrees",360.0*double(step%poolLoopSteps)/double(poolLoopSteps)},
+            {"angleLabel",angleLabel},{"eye",QJsonArray{pose.eye.x,pose.eye.y,pose.eye.z}},
+            {"target",QJsonArray{pose.target.x,pose.target.y,pose.target.z}},
+            {"waterReceiverCount",int(poolWaterReceivers.size())},{"waterSourceCount",int(selected.size())},
+            {"waterSourceIds",idsToJson(selected)},{"addedSourceIds",idsToJson(added)},{"removedSourceIds",idsToJson(removed)},
+            {"addedSources",int(added.size())},{"removedSources",int(removed.size())},
+            {"receivers",int(sweepMetrics.receivers)},{"waterReceivers",int(sweepMetrics.water)},
+            {"sources",int(sweepMetrics.sources)},{"triangles",int(sweepMetrics.triangles)},
+            {"submittedTriangles",int(sweepMetrics.submittedTriangles)},{"omitted",int(sweepMetrics.omitted)},
+            {"lockedKept",int(sweepMetrics.lockedKept)},{"lockedLost",int(sweepMetrics.lockedLost)},
+            {"budgetCutoffs",int(sweepMetrics.budgetCutoffs)},{"distanceExcluded",int(sweepMetrics.distanceExcluded)},
+            {"projectedKey",QString::number(qulonglong(planned.projectedKey))},
+            {"renderer",rendered.renderer},{"rays",double(rendered.stats.rays)},
+            {"renderMs",double(rendered.stats.ms)},{"changedPixelsFromPrevious",double(changedPixels)},
+            {"meanAbsRgbDeltaFromPrevious",previousPixels.empty()?0.0:double(absoluteDelta)/(3.0*double(rendered.pixels.size()))}
+        };
+        sweepFrames.append(frame);
+        if(step%16==0||step==poolLoopSteps){
+            const int card=step==poolLoopSteps?4:step/16;
+            const QString imageName=angleLabel+QStringLiteral(".png");
+            if(app.arguments().size()==3){
+                const QImage image(reinterpret_cast<const uchar*>(rendered.pixels.data()),req.width,req.height,req.width*4,QImage::Format_RGB32);
+                if(!image.save(sweepDir.filePath(imageName)))return 53;
+            }
+            cardinalViews.append(QJsonObject{{"step",step},{"label",angleLabel},{"image",imageName},
+                {"eye",QJsonArray{pose.eye.x,pose.eye.y,pose.eye.z}},{"target",QJsonArray{pose.target.x,pose.target.y,pose.target.z}}});
+            qInfo()<<"Pool camera angle"<<card+1<<angleLabel<<"sources"<<selected.size()<<"locked kept/lost"<<sweepMetrics.lockedKept<<sweepMetrics.lockedLost
+                   <<"triangles"<<sweepMetrics.submittedTriangles<<"changed pixels"<<changedPixels<<"render"<<rendered.renderer;
+        }
+        if(step==0){firstWaterSources.assign(selected.begin(),selected.end());firstPlanSnapshot=planned;firstPixels=rendered.pixels;}
+        lastWaterSources.assign(selected.begin(),selected.end());
+        if(step==poolLoopSteps){returnPlanContentEqual=samePlanContent(firstPlanSnapshot,planned);lastPixels=rendered.pixels;}
+        previousPixels=rendered.pixels;
+    }
+    uint64_t returnChangedPixels=0;
+    for(size_t p=0;p<std::min(firstPixels.size(),lastPixels.size());++p)if((firstPixels[p]&0xffffffu)!=(lastPixels[p]&0xffffffu))++returnChangedPixels;
+    const bool returnSourcesEqual=firstWaterSources==lastWaterSources;
+    const bool returnImageEqual=firstPixels==lastPixels;
+    qInfo()<<"Pool 360-degree sweep complete: 64 steps, 4 ground-level angles; return source/plan/image parity"
+           <<returnSourcesEqual<<returnPlanContentEqual<<returnImageEqual<<"changed pixels"<<returnChangedPixels
+           <<"source additions/removals"<<totalAdded<<totalRemoved<<"lock losses"<<totalLockedLost<<"budget cutoffs"<<totalBudgetCutoffs;
+    if(app.arguments().size()==3){
+        QJsonObject report{{"sceneRevision","V17.648"},{"pathType","closed elliptical loop around the pool"},
+            {"uniquePositions",poolLoopSteps},{"frames",poolLoopSteps+1},{"cardinalAngles",4},
+            {"cameraEyeHeightM",1.7},{"waterSurfaceTargetY",0.18},
+            {"poolCenter",QJsonArray{poolCenterX,poolWaterY,poolCenterZ}},
+            {"pathRadii",QJsonArray{poolRadiusX,poolRadiusZ}},
+            {"waterReceiverIds",idsToJson(poolWaterReceivers)},{"cardinalViews",cardinalViews},{"framesDetail",sweepFrames},
+            {"returnWaterSourcesEqual",returnSourcesEqual},{"returnPlanContentEqual",returnPlanContentEqual},
+            {"returnImageEqual",returnImageEqual},{"returnChangedPixels",double(returnChangedPixels)},
+            {"totalSourceAdds",double(totalAdded)},{"totalSourceRemovals",double(totalRemoved)},{"totalInterframeChangedPixels",double(totalChangedPixels)},
+            {"totalLockedLost",double(totalLockedLost)},{"totalBudgetCutoffs",double(totalBudgetCutoffs)},
+            {"note","HLSL LumaTrace Object 008 is rendered at every path point using software WARP; the JSON records pool-only projected source IDs, selection churn, budget losses and exact return-to-start parity."}};
+        QFile reportFile(sweepDir.filePath("pool-camera-sweep.json"));
+        if(!reportFile.open(QIODevice::WriteOnly)||reportFile.write(QJsonDocument(report).toJson(QJsonDocument::Indented))<0)return 54;
+    }
+    qInfo()<<"Native swapchain A / Object007 / moved Object007 / A restored, zero image readback";
     if(app.arguments().size()==3){
         QDir out(app.arguments().at(2));if(!QDir().mkpath(out.absolutePath()))return 19;
         auto save=[&](const auto& r,const QString& name){return QImage(reinterpret_cast<const uchar*>(r.pixels.data()),req.width,req.height,req.width*4,QImage::Format_RGB32).save(out.filePath(name));};
@@ -242,3 +419,4 @@ int main(int argc,char** argv){
     }
     return 0;
 }
+

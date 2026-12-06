@@ -123,6 +123,7 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_plan_index_visits",double(e.indexVisits));
     d.insert("escargot_plan_distance_excluded",double(e.distanceExcluded));
     d.insert("escargot_plan_budget_cutoffs",double(e.budgetCutoffs));
+    d.insert("escargot_resident_plan_signature",QString::number(static_cast<qulonglong>(e.residentPlanSignature),16).rightJustified(16,'0'));
     }
     d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);

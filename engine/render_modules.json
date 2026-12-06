@@ -111,7 +111,7 @@
     },
     {
       "id": "vulkan_mesh",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
@@ -408,13 +408,32 @@
       ]
     },
     {
-      "id": "z_escargot",
-      "revision": "009",
+      "id": "z_escargot_spirv",
+      "revision": "006",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Validated Object008B resident geometry reflections, global optical distance budget, adaptive viewports; Windows LumaTrace default; legacy alternatives retained",
+      "description": "Vulkan/SPIR-V renderer adapter for the shared Object008B plan; backend-specific packing, shaders and composition.",
+      "dependencies": [
+        "vulkan_raster",
+        "z_escargot"
+      ],
+      "sources": [
+        "v17/vulkan/escargot_spirv/plan_session.h",
+        "v17/vulkan/escargot_spirv/resident.vert",
+        "v17/vulkan/escargot_spirv/resident.frag",
+        "v17/moteur3d_v17_render_vulkan.cpp"
+      ]
+    },
+    {
+      "id": "z_escargot",
+      "revision": "011",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
@@ -434,7 +453,8 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_pack_d3d11.h",
         "v17/escargot/object_projected.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_raster_d3d11.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_raster_d3d11.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h"
       ]
     },
     {
@@ -454,7 +474,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v17"
       ],
@@ -532,7 +552,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v17"
       ],

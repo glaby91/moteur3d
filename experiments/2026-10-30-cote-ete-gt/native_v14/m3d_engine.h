@@ -245,9 +245,38 @@ inline uint32_t escargotResidentWidth(uint32_t n) noexcept {
 struct EscargotProjectedRange {uint32_t receiver=0,first=0,opaque=0,transparent=0;int x=0,y=0,w=0,h=0;uint32_t blockFirst=0,blockOpaque=0,blockTransparent=0;uint32_t resolutionPercent=75;};
 struct EscargotResidentLayout {bool enabled=false;std::vector<EscargotResidentBlock> blocks;};
 struct EscargotPacketBuild {bool rasterProjected=false;uint64_t projectedKey=0;std::vector<float> projectedVertices;std::vector<EscargotProjectedRange> projectedRanges;EscargotResidentLayout resident;std::vector<float> data;uint32_t prefixRecords=0,jobBase=0,jobCount=0,maxRecords=0;bool capturePacket=false;bool rasterDirect=false;std::vector<uint32_t> rasterReceivers;};
+ // Stable identity for the common resident selection plan. Deliberately excludes
+ // projectedKey and backend-specific GPU packing, shader output and composition.
+ inline uint64_t escargotResidentPlanSignature(const EscargotPacketBuild& packet) noexcept {
+     if (!packet.rasterProjected || !packet.resident.enabled) return 0;
+     uint64_t hash = 14695981039346656037ull;
+     const auto addU32 = [&hash](uint32_t value) {
+         for (unsigned shift = 0; shift < 32; shift += 8) {
+             hash ^= uint8_t(value >> shift);
+             hash *= 1099511628211ull;
+         }
+     };
+     addU32(0x45534331u); // "ESC1": signature layout version
+     addU32(uint32_t(packet.projectedRanges.size()));
+     for (const auto& range : packet.projectedRanges) {
+         addU32(range.receiver); addU32(range.first); addU32(range.opaque);
+         addU32(range.transparent); addU32(uint32_t(range.x)); addU32(uint32_t(range.y));
+         addU32(uint32_t(range.w)); addU32(uint32_t(range.h));
+         addU32(range.blockFirst); addU32(range.blockOpaque);
+         addU32(range.blockTransparent); addU32(range.resolutionPercent);
+     }
+     addU32(uint32_t(packet.resident.blocks.size()));
+     for (const auto& block : packet.resident.blocks) {
+         addU32(block.first); addU32(block.count);
+     }
+     return hash ? hash : 1u;
+ }
 struct EscargotBuildTiming {double prepareMs=0,submitMs=0,gpuMs=0,statusMs=0;uint32_t records=0,tiles=0;bool gpuTimingValid=false;std::vector<float> diagnosticPacket;};
 bool renderLumaTraceEscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const EscargotPacketBuild&,std::vector<uint32_t>&,Stats&,EscargotBuildTiming&,std::wstring&);
 bool renderLumaTraceEscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring&);
+// Z Escargot optical overlay with the ordinary DirectX 11 raster shader as base.
+bool renderD3D11EscargotGpuBuiltPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const EscargotPacketBuild&,std::vector<uint32_t>&,Stats&,EscargotBuildTiming&,std::wstring&);
+bool renderD3D11EscargotGpuBuiltNative(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,void*,const EscargotPacketBuild&,Stats&,EscargotBuildTiming&,std::wstring&);
 bool traceEscargotGpuPaths(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotPathQuery>&,std::vector<EscargotPathEvent>&,EscargotPathTiming&,std::wstring&);
 bool traceEscargotGpuBatch(const Scene&,const LumaTraceBvh4&,const std::vector<EscargotRayQuery>&,std::vector<EscargotRayHit>&,double&,double&,std::wstring&);
 bool renderLumaTraceEscargotGpuResidentPreview(const Scene&,const LumaTraceBvh4&,const ShadowMap&,const Camera&,int,int,const std::vector<float>&,std::vector<uint32_t>&,Stats&,std::wstring&);
@@ -258,6 +287,9 @@ void releaseDirectX11ResourcesForCurrentThread();
 void releaseCompute11SceneResources();
 // Experimental Vulkan 1.0 Raster GPU backend; offscreen ARGB32 preview, shared Scene/Camera API.
 bool renderVulkanPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
+bool renderVulkanEscargotSpirvPreview(const Scene& s,const ShadowMap& sm,const Camera& cam,
+    int w,int h,const EscargotPacketBuild& packet,std::vector<uint32_t>& pixels,
+    Stats& stats,std::wstring& error);
 // Explicit cleanup is useful for standalone diagnostics: Vulkan objects must
 // be destroyed while their owning thread, Win32 window and runtime are alive.
 void releaseVulkanPreviewForCurrentThread();
@@ -275,6 +307,9 @@ bool renderVulkanDirectPresent(const Scene& s,const ShadowMap& sm,const Camera& 
                                int w,int h,void* nativeWindow,Stats& stats,std::wstring& error,
                                void* sharedVulkanInstance=nullptr,
                                uintptr_t sharedVulkanSurface=0);
+bool renderVulkanEscargotSpirvDirectPresent(const Scene& s,const ShadowMap& sm,const Camera& cam,
+    int w,int h,void* nativeWindow,const EscargotPacketBuild& packet,Stats& stats,
+    std::wstring& error,void* sharedVulkanInstance=nullptr,uintptr_t sharedVulkanSurface=0);
 // Renderer quality is a shared public API: embedded host software and the
 // standalone Qt interface modify exactly the same settings. Each DX11 frame
 // takes one atomic snapshot, preventing partial UI/worker configuration.

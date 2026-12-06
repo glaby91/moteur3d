@@ -11,6 +11,12 @@ BackendResult renderD3D11Raster(const Request& request,const m3d::Camera& camera
     m3d::releaseVulkanDirectForCurrentThread();
     m3d::releaseVulkanPreviewForCurrentThread();
 
+    QString escargotFailure;
+    if(request.escargot){
+        BackendResult optical=renderD3D11EscargotRaster(request,camera,shadow);
+        if(optical.ok)return optical;
+        escargotFailure=QString::fromStdWString(optical.reason);
+    }
     if(request.directPresent){
         result.ok=m3d::renderDirectX11Native(scene,shadow,camera,request.width,request.height,
             reinterpret_cast<void*>(request.nativeHandle),result.stats,result.reason);
@@ -31,6 +37,15 @@ BackendResult renderD3D11Raster(const Request& request,const m3d::Camera& camera
     }else{
         result.ok=m3d::renderDirectX11Preview(scene,shadow,camera,request.width,request.height,
             result.pixels,result.stats,result.reason);
+    }
+    if(request.escargot){
+        if(result.ok){
+            result.nativeFallback=true;
+            result.nativeFailure=QStringLiteral("Z Escargot D3D11 indisponible : %1").arg(escargotFailure);
+            result.renderer+=QStringLiteral(" — secours raster standard");
+        }else if(!escargotFailure.isEmpty()){
+            result.reason=L"Z Escargot D3D11: "+escargotFailure.toStdWString()+L"; DirectX 11 raster: "+result.reason;
+        }
     }
     return result;
 }

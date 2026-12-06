@@ -16,6 +16,57 @@ layout(set=0,binding=0,std140) uniform Frame {
  vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
  vec4 shadowGlobal;
 } f;
+
+#ifdef CSE_Z_ESCARGOT_SPIRV
+layout(location=4) flat in uint receiverId;
+layout(set=1,binding=3) uniform sampler2D escargotLayer0;
+layout(set=1,binding=4) uniform sampler2D escargotLayer1;
+layout(set=1,binding=5) uniform sampler2D escargotLayer2;
+layout(set=1,binding=6) uniform sampler2D escargotLayer3;
+layout(set=1,binding=7,std430) readonly buffer EscargotReceiverMap { uint slots[]; } escargotReceiverMap;
+layout(set=1,binding=8,std430) readonly buffer EscargotReceiverData { vec4 values[]; } escargotReceiverData;
+vec4 sampleEscargot(vec3 worldPosition) {
+ if(receiverId==0u || receiverId>=uint(escargotReceiverMap.slots.length())) return vec4(0.0);
+ uint mapped=escargotReceiverMap.slots[receiverId];
+ if(mapped==0u || mapped>4u) return vec4(0.0);
+ uint slot=mapped-1u;
+ vec4 plane=escargotReceiverData.values[slot*3u];
+ vec4 viewport=escargotReceiverData.values[slot*3u+1u];
+ vec2 uvScale=escargotReceiverData.values[slot*3u+2u].xy;
+ if(abs(dot(worldPosition,plane.xyz)-plane.w)>0.003 ||
+    viewport.x<=0.0 || viewport.y<=0.0 ||
+    any(lessThanEqual(uvScale,vec2(0.0)))) return vec4(0.0);
+ // Match DX11: sample the receiver's layer at this fragment's full-frame
+ // pixel coordinate, scaled to the active optical viewport.
+ vec2 opticalUv=(gl_FragCoord.xy/viewport.xy)*uvScale;
+ vec2 texel=0.5/vec2(textureSize(escargotLayer0,0));
+ opticalUv=clamp(opticalUv,texel,max(texel,uvScale-texel));
+ if(slot==0u) return textureLod(escargotLayer0,opticalUv,0.0);
+ if(slot==1u) return textureLod(escargotLayer1,opticalUv,0.0);
+ if(slot==2u) return textureLod(escargotLayer2,opticalUv,0.0);
+ return textureLod(escargotLayer3,opticalUv,0.0);
+}
+float escargotWeight(vec3 worldPosition,vec3 surfaceNormal,float layerAlpha) {
+ float cosine=clamp(abs(dot(normalize(surfaceNormal),normalize(f.eye.xyz-worldPosition))),0.0,1.0);
+ float fresnel=0.04+0.96*pow(1.0-cosine,5.0);
+ return clamp(fresnel*layerAlpha,0.0,1.0);
+}
+vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
+ vec4 reflected=sampleEscargot(worldPosition);
+ return mix(base,reflected.rgb,escargotWeight(worldPosition,surfaceNormal,reflected.a));
+}
+vec4 composeEscargotWater(vec3 base,vec3 worldPosition,float waterOpacity,float fresnelWater) {
+ vec4 reflected=sampleEscargot(worldPosition);
+ if(reflected.a<=0.00001) return vec4(base,waterOpacity);
+ // DX11 Object 008 projected layers report full receiver coverage, including
+ // the scene-clear color behind the captured geometry.
+ const float coverage=1.0;
+ float reflectionWeight=clamp(.22+.62*fresnelWater,0.0,1.0)*coverage;
+ vec3 reflectedColor=mix(base,reflected.rgb,reflectionWeight);
+ float reflectedOpacity=mix(waterOpacity,.62,clamp(fresnelWater*1.45,0.0,1.0)*coverage);
+ return vec4(reflectedColor,reflectedOpacity);
+}
+#endif
 layout(set=0,binding=1) uniform sampler2DArray albedo;
 layout(set=0,binding=2) uniform sampler2DArray normalRough;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
@@ -247,7 +298,13 @@ void main() {
    color=mix(color,vec3(.24,.57,.69),.07+fresnelWater*.20);
    color+=vec3(.19,.32,.37)*stripe*(.025+.13*fresnelWater);
    float opacity=mix(.08,.24,clamp(fresnelWater*1.75,0.0,1.0));
-   opacity=1.0-(1.0-clamp(f.materialProps[m].z,0.0,1.0))*(1.0-opacity);
+   #ifdef CSE_Z_ESCARGOT_SPIRV
+   vec4 waterLayer=composeEscargotWater(color,world,opacity,fresnelWater);
+   color=waterLayer.rgb;
+   opacity=waterLayer.a;
+   #endif
+   const float authoredTransmission=1.0-clamp(f.materialProps[m].z,0.0,1.0);
+   opacity=1.0-authoredTransmission*(1.0-opacity);
    if(f.misc.y<.5){
      color=color/(color+vec3(1.0));
      color=pow(max(color,vec3(0.0)),vec3(1.0/2.2));
@@ -256,6 +313,9 @@ void main() {
    return;
  }
 
+ #ifdef CSE_Z_ESCARGOT_SPIRV
+  color=composeEscargot(color,world,n);
+#endif
  if(f.misc.y<0.5){
    // Original Vulkan: legacy UNORM framebuffer, old tone/gamma path.
    color=color/(color+vec3(1.0));

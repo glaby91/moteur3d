@@ -1,8 +1,8 @@
-name: CSE WARP V17 — DX11 R001 Windows x64
-run-name: CSE WARP V17.029 — Z Atmosphere + L01 (GitHub build ${{ github.run_number }})
+name: CSE WARP V17 — DX11 Z Escargot Windows x64
+run-name: CSE WARP V17 — DX11 Z Escargot (GitHub build ${{ github.run_number }})
 on:
   push:
-    branches: [feature/v17-dx11-r001]
+    branches: [feature/v17-dx11-r001, feature/z-escargot-dx11]
     paths:
       - 'v17/**'
       - 'v16/**'
@@ -168,7 +168,7 @@ jobs:
           if (!(Get-Command Invoke-Route30).Parameters.ContainsKey('ZReflectMatrix')) { throw "Missing Reflect matrix benchmark dispatch" }
           $dist = "dist-zreflect"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          @{ productVersion = "17.029"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @{ engineLine = "V17"; buildTarget = "DX11 Z Escargot"; githubActionsRun = "$env:GITHUB_RUN_ID"; githubRunNumber = "$env:GITHUB_RUN_NUMBER"; sourceCommit = "$env:GITHUB_SHA"; branch = "$env:GITHUB_REF_NAME" } | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           $names = @("moteur3d_v17.exe","moteur3d_v16_core.dll","cse_scene_precompiler.exe","route30.exe","moteur3d_v17_benchmark.exe","moteur3d_v17_campaign.exe","moteur3d_v17_benchui.exe","moteur3d_v17_gibake.exe","moteur3d_v17_gpu_trajectory.exe","moteur3d_v16.exe","v17_zreflect_index_smoke.exe")
           foreach ($name in $names) {
             $f = Get-ChildItem build-zreflect -Recurse -File -Filter $name | Select-Object -First 1
@@ -233,6 +233,13 @@ jobs:
           @'
           @echo off
           cd /d "%~dp0"
+          set "CSE_WARP_SCENE_PROFILE=dx11"
+          set "CSE_WARP_ESCARGOT=1"
+          start "" "moteur3d_v17.exe"
+          '@ | Set-Content "$dist/LANCER_CSE_WARP_ESCARGOT_DX11.bat" -Encoding ascii
+          @'
+          @echo off
+          cd /d "%~dp0"
           moteur3d_v17_campaign.exe %*
           exit /b %ERRORLEVEL%
           '@ | Set-Content "$dist/LANCER_BENCHMARK.bat" -Encoding ascii
@@ -260,6 +267,8 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           M3D_V16_FORCE_WARP: '1'
         run: |
+          $launcher = Get-Content "dist-zreflect/LANCER_CSE_WARP_ESCARGOT_DX11.bat" -Raw
+          if ($launcher -notmatch 'CSE_WARP_SCENE_PROFILE=dx11' -or $launcher -notmatch 'CSE_WARP_ESCARGOT=1') { throw "Escargot DX11 launcher configuration is incomplete" }
           $exe = (Resolve-Path "dist-zreflect/moteur3d_v17.exe").Path
           $scene = (Resolve-Path "$env:ZREFLECT_ROOT/benchmark-civic/scene.json").Path
           $process = Start-Process -FilePath $exe -ArgumentList "--smoke-walking-collisions", ('"{0}"' -f $scene) -PassThru -Wait -NoNewWindow
@@ -278,12 +287,12 @@ jobs:
       - name: Wrap files in named build directory
         shell: pwsh
         run: |
-          $name = "CSE-WARP-V17.029-ZATMOSPHERE-GitHub-${{ github.run_number }}-Windows-x64"
+          $name = "CSE-WARP-V17-DX11-Z-ESCARGOT-GitHub-${{ github.run_number }}-Windows-x64"
           New-Item -ItemType Directory -Force build-package | Out-Null
           Move-Item dist-zreflect (Join-Path build-package $name)
       - name: Upload experimental Windows build (engine only)
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.029-ZATMOSPHERE-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17-DX11-Z-ESCARGOT-GitHub-${{ github.run_number }}-Windows-x64
           path: build-package/
           if-no-files-found: error

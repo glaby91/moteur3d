@@ -2892,15 +2892,11 @@ private:
         form->addRow(QStringLiteral("Caméra"),cameraBox_);
         form->addRow(QStringLiteral("Méthode de rendu"),backendBox_);
         form->addRow(directDisplayBox_);
-        escargotBox_=new QCheckBox(QStringLiteral("Z Escargot 008B (F8)"));
+        escargotBox_=new QCheckBox();
         escargotBox_->setObjectName(QStringLiteral("v17EscargotF16"));
-        escargotBox_->setToolTip(QStringLiteral("Réflexions géométriques 008B, sans rayon BVH ni caméra secondaire. F8 bascule vers Z Reflect sans changer la présentation."));
-#ifdef _WIN32
-        escargotBox_->setEnabled(backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace));
+        escargotBox_->setEnabled(supportsEscargotBackend(backendBox_->currentIndex()));
+        updateEscargotModeLabel(backendBox_->currentIndex());
         escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
-#else
-        escargotBox_->setEnabled(false);
-#endif
         auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 V15 — MEMORY 004"));
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
         lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
@@ -2920,7 +2916,7 @@ private:
         form->addRow(lt2Box);
         form->addRow(escargotBox_);
         connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
-            if(!backendBox_||backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace))return;
+            if(!backendBox_||!supportsEscargotBackend(backendBox_->currentIndex()))return;
             // Keep the same HWND, swapchain and presentation option on F8.
             renderSerial_->fetch_add(1);
             updateRendererStamp();
@@ -3232,9 +3228,8 @@ private:
                 cloudAnimationBox_->setChecked(false);
             }
             const bool gi=index==2||index==3;
-#ifdef _WIN32
-            if(escargotBox_)escargotBox_->setEnabled(index==6);
-#endif
+            if(escargotBox_)escargotBox_->setEnabled(supportsEscargotBackend(index));
+            updateEscargotModeLabel(index);
             directDisplayBox_->setEnabled(index==4||index==6||(index==5&&vulkanDirectAvailable()));
             directDisplayBox_->setToolTip(index==6
                 ?QStringLiteral("LumaTrace : présentation DX11 native. Les nuages sont coupés par défaut ; réactivez la case Nuages pour comparer.")
@@ -3780,12 +3775,29 @@ private:
         return false;
 #endif
     }
-    bool escargotSelected() const{
+    bool supportsEscargotBackend(int index) const{
+        if(index==int(cse::v17render::Backend::Vulkan))return true;
 #ifdef _WIN32
-        return backendBox_&&backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)&&escargotBox_&&escargotBox_->isChecked();
+        return index==int(cse::v17render::Backend::D3D11Raster)||
+               index==int(cse::v17render::Backend::LumaTrace);
 #else
+        Q_UNUSED(index);
         return false;
 #endif
+    }
+    void updateEscargotModeLabel(int index){
+        if(!escargotBox_)return;
+        if(index==int(cse::v17render::Backend::Vulkan)){
+            escargotBox_->setText(QStringLiteral("Z Escargot 008B — SPIR-V Vulkan (test) (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("Vulkan Raster : active le module SPIR-V Z-Escargot 008B pour les essais. Ce choix ne sélectionne pas Z Reflect ; en cas d’échec, le statut indique le rendu Vulkan standard. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
+        }else{
+            escargotBox_->setText(QStringLiteral("Z Escargot 008B — HLSL DX11 / LumaTrace (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("DX11 Raster et LumaTrace utilisent la variante HLSL de Z-Escargot 008B. Un échec Escargot reste signalé et ne bascule pas automatiquement vers Z Reflect. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
+        }
+    }
+    bool escargotSelected() const{
+        return backendBox_&&supportsEscargotBackend(backendBox_->currentIndex())&&
+               escargotBox_&&escargotBox_->isChecked();
     }
     bool nativeDirectSelected() const{
 #ifdef _WIN32
@@ -3963,8 +3975,8 @@ private:
         if(!backendBox_)return QStringLiteral("Rendu en attente");
         const int index=backendBox_->currentIndex();
         QString name=backendBox_->currentText();
-        if(index==4)name=QStringLiteral("V17 D3D11 Raster");
-        else if(index==5)name=QStringLiteral("V17 Vulkan Raster");
+        if(index==4)name=escargotSelected()?QStringLiteral("V17 D3D11 Raster — Z Escargot 008B"):QStringLiteral("V17 D3D11 Raster");
+        else if(index==5)name=escargotSelected()?QStringLiteral("V17 Vulkan Raster — Z-Escargot SPIR-V 008B"):QStringLiteral("V17 Vulkan Raster");
         else if(index==6)name=escargotSelected()?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot 008B"):QStringLiteral("V17 LumaTrace BVH4");
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){

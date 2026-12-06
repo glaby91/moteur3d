@@ -9,10 +9,13 @@ int main(int argc,char**argv){
     using namespace m3d;
     const int w=320,h=180;
     Scene scene;
-    scene.mat.resize(1);
+    scene.mat.resize(2);
     scene.mat[0].name="test_surface";
-    ColorLevel img;img.size=4;img.p.resize(16,0x00e2b07cu);
+    ColorLevel img;img.size=4;img.p.resize(16,0x00e02020u);
     scene.mat[0].colorMip.push_back(std::move(img));
+    scene.mat[1].name="test_reflection_source";
+    ColorLevel sourceImg;sourceImg.size=4;sourceImg.p.resize(16,0x0020e020u);
+    scene.mat[1].colorMip.push_back(std::move(sourceImg));
     Obj o{};o.kind=Kind::Triangle;o.mat=0;
     o.a={-1.f,0.f,-2.f};o.b={1.f,0.f,-2.f};o.c={0.f,2.f,-2.f};
     o.n0=o.n1=o.n2={0.f,0.f,1.f};
@@ -37,9 +40,84 @@ int main(int argc,char**argv){
     const auto ref=pixels.front();
     for(auto p:pixels)if(p!=ref){nonBackground=true;break;}
     if(!nonBackground){std::cerr<<"Render is flat / no visible triangles\n";return 4;}
+    // Exercise the opt-in resident/compositor Vulkan path, not only ordinary raster.
+    Scene opticalScene;
+    opticalScene.mat=scene.mat;
+    opticalScene.mat[0].surfaceAuthored=true;
+    opticalScene.mat[0].waterSurface=true;
+    opticalScene.mat[0].transmissionPercent=100;
+    auto triangleAt=[](float x0,float x1,float y0,float y1,float z,uint32_t material){
+        Obj t{};t.kind=Kind::Triangle;t.mat=material;
+        t.a={x0,y0,z};t.b={x1,y0,z};t.c={(x0+x1)*.5f,y1,z};
+        const V normal=material==0u?V{0.f,1.f,0.f}:V{0.f,0.f,1.f};
+        t.n0=t.n1=t.n2=normal;
+        t.uv0={0.f,0.f,0.f};t.uv1={1.f,0.f,0.f};t.uv2={.5f,1.f,0.f};
+        t.mn={x0,y0,z};t.mx={x1,y1,z};
+        return t;
+    };
+    opticalScene.obj.push_back(triangleAt(-8.f,8.f,-8.f,8.f,-2.f,0u)); // receiver plane
+    opticalScene.obj.push_back(triangleAt(2.2f,3.2f,.5f,1.5f,0.f,1u)); // front-side source; its mirror is in view
+    opticalScene.escargotReceiverIds={1u,0u};
+    opticalScene.gpuCacheIdentity=0x24680u;
+
+    EscargotPacketBuild opticalPacket;
+    opticalPacket.projectedKey=1u;
+    opticalPacket.rasterProjected=true;
+    opticalPacket.resident.enabled=true;
+    opticalPacket.resident.blocks.push_back({1u,1u});
+    EscargotProjectedRange range{};
+    range.receiver=1u;range.first=0u;range.transparent=3u;
+    range.x=0;range.y=0;range.w=w;range.h=h;range.resolutionPercent=75u;
+    range.blockFirst=0u;range.blockOpaque=0u;range.blockTransparent=1u;
+    opticalPacket.projectedRanges.push_back(range);
+    opticalPacket.data.assign(16u,0.f);
+    opticalPacket.data[0]=1.f;
+    opticalPacket.data[8]=1.f;
+    opticalPacket.data[11]=1.f;
+    opticalPacket.data[12]=-2.f;
+
+    std::vector<uint32_t> referencePixels;
+    Stats referenceStats{};
+    std::wstring referenceError;
+    if(!renderVulkanPreview(opticalScene,sm,c,w,h,referencePixels,referenceStats,referenceError)){
+        std::wcerr<<L"Vulkan reference render failed: "<<referenceError<<L"\\n";
+        releaseVulkanPreviewForCurrentThread();return 5;
+    }
+    std::vector<uint32_t> opticalPixels;
+    Stats opticalStats{};
+    std::wstring opticalError;
+    if(!renderVulkanEscargotSpirvPreview(opticalScene,sm,c,w,h,opticalPacket,
+                                          opticalPixels,opticalStats,opticalError)){
+        std::wcerr<<L"Z-Escargot-SPIR-V Vulkan renderer failed: "<<opticalError<<L"\\n";
+        releaseVulkanPreviewForCurrentThread();return 6;
+    }
+    if(opticalPixels.size()!=size_t(w*h)||!opticalStats.gpu||
+       opticalStats.gpuDrawCalls<=stats.gpuDrawCalls){
+        std::cerr<<"Z-Escargot-SPIR-V pass did not submit Vulkan GPU work\\n";
+        releaseVulkanPreviewForCurrentThread();return 7;
+    }
+    size_t reflectedPixels=0;uint64_t reflectedDelta=0;
+    for(size_t i=0;i<opticalPixels.size()&&i<referencePixels.size();++i){
+        const uint32_t a=opticalPixels[i],b=referencePixels[i];
+        uint32_t delta=0;
+        for(uint32_t shift:{0u,8u,16u}){
+            const uint32_t ca=(a>>shift)&0xffu,cb=(b>>shift)&0xffu;
+            delta+=ca>cb?ca-cb:cb-ca;
+        }
+        if(delta){++reflectedPixels;reflectedDelta+=delta;}
+    }
+    if(reflectedPixels<8u||reflectedDelta<10000u){
+        std::cerr<<"Z-Escargot-SPIR-V transparent-water reflection is missing or too faint (pixels="
+                 <<reflectedPixels<<", delta="<<reflectedDelta<<")\\n";
+        releaseVulkanPreviewForCurrentThread();return 8;
+    }
+    releaseVulkanPreviewForCurrentThread();
+    std::cout<<"PASS Z-Escargot-SPIR-V visible transparent-water reflection pixels="
+             <<reflectedPixels<<" delta="<<reflectedDelta<<"\\n";
+
     if(argc>=2){
         QImage out(w,h,QImage::Format_ARGB32);
-        memcpy(out.bits(),pixels.data(),pixels.size()*sizeof(uint32_t));
+        memcpy(out.bits(),opticalPixels.data(),opticalPixels.size()*sizeof(uint32_t));
         if(!out.save(QString::fromLocal8Bit(argv[1])))return 5;
     }
     std::cout<<"PASS Vulkan hardware GPU raster "<<w<<"x"<<h

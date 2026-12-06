@@ -55,8 +55,9 @@ struct ExplorationSession {
     std::unique_ptr<e::projected::Session> projected;
 };
 BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera,
-                               const m3d::ShadowMap& shadow){
+                               const m3d::ShadowMap& shadow,bool rasterBackend=false){
     BackendResult result;
+    const QString backendLabel=rasterBackend?QStringLiteral("V17 D3D11 Raster — HLSL"):QStringLiteral("V17 LumaTrace BVH4 — HLSL");
     const auto start=std::chrono::steady_clock::now();
     const auto& rt=*request.scene;
     const auto& scene=rt.renderScene;
@@ -85,13 +86,20 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         e::projected::Metrics m;
         const auto& plan=session.projected->build(camera,shadow,request.width,request.height,m);
         m3d::EscargotBuildTiming timing;
-        if(request.directPresent)result.ok=m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
-        else result.ok=m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
+        if(request.directPresent)
+            result.ok=rasterBackend
+                ?m3d::renderD3D11EscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason)
+                :m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
+        else
+            result.ok=rasterBackend
+                ?m3d::renderD3D11EscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason)
+                :m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(!result.ok)return result; // Never silently switch to per-pixel BVH4.
         result.escargotTelemetry=cse::telemetry::projectedMetrics(m);
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
         result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        result.renderer=(adaptive?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 008 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):gpuResident?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 007 GPU — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"):QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 006 Resident — %1 — rays %2 / tri %3 / omitted %4 / deferred %5"))
+        result.renderer=(adaptive?QStringLiteral("%1 — Z Escargot Object 008 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):gpuResident?QStringLiteral("%1 — Z Escargot Object 007 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):QStringLiteral("%1 — Z Escargot Object 006 Resident — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"))
+            .arg(backendLabel)
             .arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"))
             .arg(m.rays).arg(m.triangles).arg(m.omitted).arg(m.deferred+m.curved);
         if(!m.receivers)result.renderer+=QStringLiteral(" — catalogue %1 / patches %2 / visible %3").arg(m.catalogue).arg(m.patches).arg(m.visible);
@@ -101,11 +109,17 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         if(session.objectReceivers.empty()){session.objectReceivers.assign(size_t(rt.objects.size())+1,0);for(const auto& c:e::staticCandidates(rt,*request.sceneDatabase,e::Mode::Reflection)){if(size_t(c.object)>=session.objectReceivers.size()){session.objectReceivers.clear();result.reason=L"Escargot: invalid receiver index.";return result;}session.objectReceivers[c.object]=1;}}
         m3d::EscargotPacketBuild plan;plan.rasterDirect=true;plan.rasterReceivers=session.objectReceivers;
         m3d::EscargotBuildTiming timing;
-        if(request.directPresent)result.ok=m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
-        else result.ok=m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
+        if(request.directPresent)
+            result.ok=rasterBackend
+                ?m3d::renderD3D11EscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason)
+                :m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan,result.stats,timing,result.reason);
+        else
+            result.ok=rasterBackend
+                ?m3d::renderD3D11EscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason)
+                :m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(result.ok&&!result.stats.zReflectActive&&(request.directPresent?result.stats.readbackBufferCount==0:result.pixels.size()==size_t(request.width)*request.height)){
             result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-            result.renderer=request.directPresent?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 004 — Direct GPU (swapchain)"):QStringLiteral("V17 LumaTrace BVH4 — Z Escargot Object 004 — Qt (QImage)");
+            result.renderer=backendLabel+QStringLiteral(" — Z Escargot Object 004 — %1").arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"));
             return result;
         }
         objectFailure=QString::fromStdWString(result.reason);
@@ -121,11 +135,17 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     plan.native.capturePacket=false;
     m3d::EscargotBuildTiming timing;
     if(request.directPresent){
-        result.ok=m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,
-            request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan.native,result.stats,timing,result.reason);
+        result.ok=rasterBackend
+            ?m3d::renderD3D11EscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,
+                request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan.native,result.stats,timing,result.reason)
+            :m3d::renderLumaTraceEscargotGpuBuiltNative(scene,rt.lumaTraceBvh4,shadow,camera,
+                request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),plan.native,result.stats,timing,result.reason);
     }else{
-        result.ok=m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,
-            request.width,request.height,plan.native,result.pixels,result.stats,timing,result.reason);
+        result.ok=rasterBackend
+            ?m3d::renderD3D11EscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,
+                request.width,request.height,plan.native,result.pixels,result.stats,timing,result.reason)
+            :m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,
+                request.width,request.height,plan.native,result.pixels,result.stats,timing,result.reason);
     }
     if(result.ok&&(result.stats.zReflectActive||(request.directPresent?
         result.stats.readbackBufferCount!=0:result.pixels.size()!=size_t(request.width)*size_t(request.height)))){
@@ -133,14 +153,30 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         result.reason=L"Escargot: unexpected secondary camera or incomplete frame.";
     }
     result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-    if(result.ok)result.renderer=request.directPresent?
-        QStringLiteral("V17 LumaTrace BVH4 — Z Escargot G F16 — Direct GPU (swapchain)"):
-        QStringLiteral("V17 LumaTrace BVH4 — Z Escargot G F16 — Qt (QImage)");
+    if(result.ok)result.renderer=backendLabel+QStringLiteral(" — Z Escargot G F16 — %1")
+        .arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"));
     if(result.ok&&!objectFailure.isEmpty())result.renderer+=QStringLiteral(" — secours Object 004 : ")+objectFailure;
     return result;
 }
 } // namespace
 #endif
+
+BackendResult renderD3D11EscargotRaster(const Request& request,const m3d::Camera& camera,
+                                        const m3d::ShadowMap& shadow){
+    BackendResult result;
+#ifdef _WIN32
+    if(!request.scene){result.reason=L"Escargot D3D11: scène absente.";return result;}
+    if(!request.scene->lumaTraceBvhError.isEmpty()){result.reason=request.scene->lumaTraceBvhError.toStdWString();return result;}
+    if(request.scene->lumaTraceBvh4.nodes.empty()){result.reason=L"Escargot D3D11: BVH4 absent.";return result;}
+    m3d::releaseVulkanDirectForCurrentThread();
+    m3d::releaseVulkanPreviewForCurrentThread();
+    return renderEscargotF16(request,camera,shadow,true);
+#else
+    (void)request;(void)camera;(void)shadow;
+    result.reason=L"Escargot D3D11 disponible uniquement sous Windows.";
+    return result;
+#endif
+}
 
 BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
                               const m3d::ShadowMap& shadow){
@@ -160,31 +196,26 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
         if(!request.directPresent)m3d::releaseDirectX11NativeForCurrentThread();
         result=renderEscargotF16(request,camera,shadow);
         if(!result.ok){
-            const QString opticalError=QString::fromStdWString(result.reason);
-            result.reason.clear();
-            // Optical failure must not change presentation. First recover on
-            // the same native swapchain using the approved Z Reflect path.
+            const std::wstring opticalError=result.reason;
             if(request.directPresent){
-                result.ok=m3d::renderLumaTraceNative(scene,snapshot.lumaTraceBvh4,shadow,camera,
-                    request.width,request.height,reinterpret_cast<void*>(request.nativeHandle),
-                    result.stats,result.reason);
-                if(result.ok){
-                    result.renderer=QStringLiteral("V17 LumaTrace BVH4 — Z Reflect (secours Escargot : %1) — Direct GPU (swapchain)").arg(opticalError);
-                    return result;
-                }
-                const QString nativeError=QString::fromStdWString(result.reason);
+                // If native Escargot presentation fails, retry the same HLSL
+                // renderer through QImage. Never replace an Escargot failure
+                // with the Z Reflect renderer.
                 m3d::releaseDirectX11NativeForCurrentThread();
                 Request preview=request;preview.directPresent=false;
-                result=renderEscargotF16(preview,camera,shadow);
-                result.nativeFailure=nativeError;
-                if(result.ok){result.nativeFallback=true;return result;}
+                BackendResult previewResult=renderEscargotF16(preview,camera,shadow);
+                previewResult.nativeFailure=QString::fromStdWString(opticalError);
+                if(previewResult.ok){
+                    previewResult.nativeFallback=true;
+                    return previewResult;
+                }
+                const std::wstring previewError=previewResult.reason;
+                previewResult.reason=L"Z Escargot HLSL natif : "+opticalError+
+                    L"; aperçu Qt : "+previewError;
+                result=std::move(previewResult);
+            }else{
+                result.reason=L"Z Escargot HLSL LumaTrace : "+opticalError;
             }
-            result.reason.clear();
-            result.ok=m3d::renderLumaTracePreview(scene,snapshot.lumaTraceBvh4,shadow,camera,
-                request.width,request.height,result.pixels,result.stats,result.reason);
-            result.nativeFallback=request.directPresent&&result.ok;
-            if(result.ok)result.renderer=QStringLiteral("V17 LumaTrace BVH4 — Z Reflect (secours Escargot : %1) — Qt (QImage)").arg(opticalError);
-            else result.reason=L"Escargot: "+opticalError.toStdWString()+L"; Z Reflect: "+result.reason;
         }
     }
 #endif

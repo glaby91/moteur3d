@@ -2,7 +2,7 @@ name: V17 Linux x64 Vulkan
 run-name: CSE WARP V17 Linux Vulkan — build ${{ github.run_number }}
 on:
   push:
-    branches: [master, integration/v17-main-linux-vulkan, 'fix/v17-scene-optional-desktop']
+    branches: [master, integration/v17-main-linux-vulkan, 'fix/v17-scene-optional-desktop', 'feature/z-escargot-spirv-module']
     paths:
       - 'v17/**'
       - 'v16/**'
@@ -34,18 +34,18 @@ jobs:
           arch: linux_gcc_64
           modules: qtmultimedia
           cache: true
-      - name: Resolve engine version and pinned V17.639 scene
+      - name: Resolve engine version and pinned V17.648 scene
         run: |
           set -euo pipefail
           product="$(python3 -c 'import json; v=json.load(open("v17/version.json"))["engine"]; print("%d.%03d"%(v["major"],v["build"]))')"
           echo "V17_PRODUCT=$product" >> "$GITHUB_ENV"
           cat >> "$GITHUB_ENV" <<'ENV'
-          SCENE_TAG=scene-reflect-V17.639
-          SCENE_REVISION=V17.639
-          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/V17-scene.zip
-          SCENE_ZIP_SHA=bcf40f5927276f3182692bade4c590a2ecf4c85d4bdfbde0179f1f09e5527c99
-          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.639/SCENE_VERSION.json
-          SCENE_MANIFEST_SHA=a6b398a13a25ca0bdd6604a5137ba39254892d98c5497087c9523698792054a3
+          SCENE_TAG=scene-reflect-V17.648
+          SCENE_REVISION=V17.648
+          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/V17-scene.zip
+          SCENE_ZIP_SHA=dd550759da6994f075e84a8fd277742bebb7a1eafe0dea75acc6dd2efae7d8b7
+          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/SCENE_VERSION.json
+          SCENE_MANIFEST_SHA=3b466ae24a4c8abc4c4343a96283198a2ded672f8731151190e5084f585888b2
           ENV
       - name: Download and verify exact scene release
         run: |
@@ -66,8 +66,6 @@ jobs:
           assert manifest["channel"] == "reflect" and manifest["tag"] == sys.argv[3]
           assert manifest["scene"] == "benchmark-civic/scene.json"
           assert manifest["revision"] == scene["revision"] == sys.argv[2]
-          assert manifest["sourceCommit"] == "230f27ce09a48b6601011986bfb4776b590f8ca5"
-          assert manifest["engineCommit"] == "63eb8d6f1c8bae95b4b48538b037b1d8b5efdd5c"
           print("Verified bundled scene:", scene["revision"])
           PY
       - name: Configure actual Vulkan backend
@@ -97,6 +95,14 @@ jobs:
           cp build-linux/moteur3d_v17 build-linux/moteur3d_v17_benchmark build-linux/moteur3d_v17_campaign build-linux/v17_vulkan_gpu_smoke "$dst/"
           cp build-linux/libmoteur3d_v16_core.so "$dst/"
           cp -r build-linux/vulkan build-linux/audio build-linux/shaders "$dst/"
+          for shader in \
+            z_escargot_spirv.resident.vert.spv \
+            z_escargot_spirv.resident.frag.spv \
+            z_escargot_spirv.raster.vert.spv \
+            z_escargot_spirv.raster.baseline.frag.spv \
+            z_escargot_spirv.raster.fast.frag.spv; do
+            test -s "$dst/vulkan/$shader"
+          done
           cp build-linux/render_modules.json "$dst/"
           # Keep the scene's original directory layout so startup finds it
           # automatically and a newer installed user scene can still take precedence.
