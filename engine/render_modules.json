@@ -428,12 +428,12 @@
     },
     {
       "id": "z_escargot",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Shared Object008B resident source selection and adaptive viewports for HLSL and SPIR-V; stable receiver/source plan signature.",
+      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",

@@ -103,9 +103,10 @@ class Session {
     bool gpuResident_=false,adaptive_=false;
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
-    using LockedSources=std::set<uint32_t>;
+    using LockedBlocks=std::map<uint32_t,std::set<uint32_t>>;
+    using LockedSources=std::map<uint32_t,std::vector<uint32_t>>;
     using PoseKey=std::array<float,16>;
-    using PoseLocks=std::map<size_t,LockedSources>;
+    using PoseLocks=std::map<size_t,std::set<uint32_t>>;
     std::map<size_t,LockedSources> locked_;
     // Keep a small per-view lock snapshot so revisiting the same camera pose
     // does not inherit a different source budget from the route used to reach it.
@@ -124,7 +125,11 @@ class Session {
             if(old!=poseLockOrder_.end())poseLockOrder_.erase(old);
             poseLockOrder_.push_back(key);
         }
-        poseLockCache_[key]=locked_;
+        PoseLocks poseSources;
+        for(const auto& receiver:locked_)
+            for(const auto& source:receiver.second)
+                if(!source.second.empty())poseSources[receiver.first].insert(source.first);
+        poseLockCache_[key]=std::move(poseSources);
     }
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
@@ -234,22 +239,27 @@ class Session {
             plan.projectedVertices.insert(plan.projectedVertices.end(),std::begin(data),std::end(data));
         }
     }
-    // 008: all admitted receivers share a single hard geometry budget.
-    // No object-count or distance cutoff if eligible geometry fits.
+    // 008C: keep already selected source blocks stable under the same hard budget.
+    // The 120000 limit counts padded GPU triangles, not rays.
     void buildAdaptive(const Camera& c,int w,int h,const std::vector<ReceiverPatch>& admitted,
                        EscargotPacketBuild& plan,Metrics& m){
         using Clock=std::chrono::steady_clock;
-        auto stage=Clock::now();auto ms=[](Clock::time_point a){return std::chrono::duration<double,std::milli>(Clock::now()-a).count();};
+        auto stage=Clock::now();
+        auto ms=[](Clock::time_point a){return std::chrono::duration<double,std::milli>(Clock::now()-a).count();};
         const auto& s=rt_.renderScene;
         struct AlphaBlock{EscargotResidentBlock block;float depth;};
         struct ReceiverWork{
             Camera reflected;Rect footprint;V sideNormal;
             std::vector<EscargotResidentBlock> solid;
             std::vector<AlphaBlock> alpha;
-            LockedSources next;
+            LockedBlocks next;
             uint32_t count=0,cost=0,opaqueCount=0,alphaCount=0;
         };
-        struct Work{size_t slot;uint32_t id;double distance2;};
+        struct Work{
+            size_t slot;uint32_t id;double distance2;
+            std::vector<size_t> visibleBlocks;
+            bool priorBlocksVisible=false,priorBlockRetained=false,priorBlockCutoff=false;
+        };
         std::vector<ReceiverWork> work(admitted.size());
         std::vector<Work> ranked;
         auto onSide=[](Box box,V normal,V point){
@@ -264,74 +274,150 @@ class Session {
             rw.sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
             std::vector<size_t> indices;if(!sourceIndex_.empty())queryIndex(0,rw.reflected,rw.footprint,w,h,indices,m);
             for(size_t index:indices){
-                const auto& b=sources_[index];if(b.id==a.object)continue;++m.testedObjects;
-                const Box box{b.lo,b.hi};
+                const auto& source=sources_[index];if(source.id==a.object)continue;++m.testedObjects;
+                const Box box{source.lo,source.hi};
                 if(!onSide(box,rw.sideNormal,p.p)||outsideFootprint(box,rw.reflected,rw.footprint,w,h))continue;
-                const double d=opticalDistanceSquared(rw.reflected.eye,box);
-                if(!std::isfinite(d))continue;
-                ranked.push_back({k,b.id,d});
+                const double distance2=opticalDistanceSquared(rw.reflected.eye,box);
+                if(!std::isfinite(distance2))continue;
+                std::vector<size_t> visibleBlocks;
+                const auto& blocks=sourceBlocks_[source.id];
+                for(size_t blockIndex=0;blockIndex<blocks.size();++blockIndex){
+                    const auto& block=blocks[blockIndex];
+                    if(!onSide(block.bounds,rw.sideNormal,p.p)&&false)continue;
+                    if(!onSide(block.bounds,rw.sideNormal,p.p)||
+                       outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h))continue;
+                    visibleBlocks.push_back(blockIndex);
+                }
+                if(!visibleBlocks.empty())
+                    ranked.push_back({k,source.id,distance2,std::move(visibleBlocks),false,false,false});
             }
         }
-        // Keep previously selected source IDs first while they remain visible.
-        // Geometry blocks are still culled and rebuilt from the current frame.
-        const auto wasSelectedLastFrame=[&](const Work& item){
-            const auto found=locked_.find(admitted[item.slot].index);
-            return found!=locked_.end()&&found->second.count(item.id)!=0;
+        const auto previousBlocks=[&](const Work& item)->const std::vector<uint32_t>*{
+            const auto receiver=locked_.find(admitted[item.slot].index);
+            if(receiver==locked_.end())return nullptr;
+            const auto source=receiver->second.find(item.id);
+            return source==receiver->second.end()?nullptr:&source->second;
         };
+        const auto wasSelectedLastFrame=[&](const Work& item){return previousBlocks(item)!=nullptr;};
         std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
             const bool aLocked=wasSelectedLastFrame(a),bLocked=wasSelectedLastFrame(b);
             if(aLocked!=bLocked)return aLocked;
-            return opticalDistanceLess(a.distance2,admitted[a.slot].index,a.id,b.distance2,admitted[b.slot].index,b.id);
+            return opticalDistanceLess(a.distance2,admitted[a.slot].index,a.id,
+                                       b.distance2,admitted[b.slot].index,b.id);
         });
         m.rankMs+=ms(stage);stage=Clock::now();
+
         uint32_t globalCost=0;
-        for(const auto& b:ranked){
-            auto& rw=work[b.slot];const auto& receiver=admitted[b.slot];const auto p=receiver.plane;
-            const bool wasLocked=wasSelectedLastFrame(b);
-            const size_t oldSolid=rw.solid.size(),oldAlpha=rw.alpha.size();
-            const uint32_t oldCount=rw.count,oldCost=rw.cost,oldOpaque=rw.opaqueCount,oldTransparent=rw.alphaCount,oldGlobal=globalCost;
+        const auto appendBlock=[&](ReceiverWork& rw,uint32_t sourceId,const ResidentSourceBlock& sourceBlock){
+            const uint32_t padded=escargotResidentWidth(sourceBlock.draw.count);
+            if(sourceBlock.alpha){
+                const auto& triangle=s.obj[sourceBlock.draw.first];
+                rw.alpha.push_back({sourceBlock.draw,
+                    dot((triangle.a+triangle.b+triangle.c)/3.f-rw.reflected.eye,rw.reflected.f)});
+                rw.alphaCount+=sourceBlock.draw.count;
+            }else{
+                rw.solid.push_back(sourceBlock.draw);
+                rw.opaqueCount+=sourceBlock.draw.count;
+            }
+            rw.count+=sourceBlock.draw.count;
+            rw.cost+=padded;
+            globalCost+=padded;
+            rw.next[sourceId].insert(sourceBlock.draw.first);
+        };
+
+        // Reserve every still-visible block from the previous frame before
+        // spending the remaining budget on newly visible geometry.
+        for(auto& item:ranked){
+            const auto* lockedBlocks=previousBlocks(item);
+            if(!lockedBlocks||lockedBlocks->empty())continue;
+            const auto& blocks=sourceBlocks_[item.id];
+            for(uint32_t first:*lockedBlocks){
+                const auto found=std::lower_bound(blocks.begin(),blocks.end(),first,
+                    [](const ResidentSourceBlock& block,uint32_t triangle){return block.draw.first<triangle;});
+                if(found==blocks.end()||found->draw.first!=first)continue;
+                const size_t blockIndex=size_t(found-blocks.begin());
+                if(!std::binary_search(item.visibleBlocks.begin(),item.visibleBlocks.end(),blockIndex))continue;
+                item.priorBlocksVisible=true;
+                const uint32_t padded=escargotResidentWidth(found->draw.count);
+                if(globalCost>triangleBudget||padded>triangleBudget-globalCost){
+                    item.priorBlockCutoff=true;continue;
+                }
+                appendBlock(work[item.slot],item.id,*found);
+                item.priorBlockRetained=true;
+            }
+        }
+        for(const auto& item:ranked)if(item.priorBlockCutoff){
+            ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;
+        }
+
+        // Fill remaining capacity by deterministic optical distance. A locked
+        // object keeps its old visible blocks if its newly exposed blocks do
+        // not fit; an unlocked object remains atomic and is skipped as a whole.
+        for(const auto& item:ranked){
+            auto& receiverWork=work[item.slot];
+            const bool locked=wasSelectedLastFrame(item);
+            const size_t oldSolid=receiverWork.solid.size(),oldAlpha=receiverWork.alpha.size();
+            const uint32_t oldCount=receiverWork.count,oldCost=receiverWork.cost;
+            const uint32_t oldOpaque=receiverWork.opaqueCount,oldTransparent=receiverWork.alphaCount;
+            const uint32_t oldGlobal=globalCost;
             bool overflow=false;
-            for(const auto& block:sourceBlocks_[b.id]){
-                // Exact transformed view basis; no per-block mirrored AABB expansion.
-                if(!onSide(block.bounds,rw.sideNormal,p.p)||outsideFootprint(block.bounds,rw.reflected,rw.footprint,w,h))continue;
-                const uint32_t cost=escargotResidentWidth(block.draw.count);
-                if(cost>triangleBudget-globalCost){overflow=true;break;}
-                if(block.alpha){
-                    const auto& t=s.obj[block.draw.first];
-                    rw.alpha.push_back({block.draw,dot((t.a+t.b+t.c)/3.f-rw.reflected.eye,rw.reflected.f)});
-                    rw.alphaCount+=block.draw.count;
-                }else {rw.solid.push_back(block.draw);rw.opaqueCount+=block.draw.count;}
-                rw.count+=block.draw.count;rw.cost+=cost;globalCost+=cost;
+            const auto& blocks=sourceBlocks_[item.id];
+            for(size_t blockIndex:item.visibleBlocks){
+                const auto& block=blocks[blockIndex];
+                const auto selected=receiverWork.next.find(item.id);
+                if(selected!=receiverWork.next.end()&&selected->second.count(block.draw.first))continue;
+                const uint32_t padded=escargotResidentWidth(block.draw.count);
+                if(globalCost>triangleBudget||padded>triangleBudget-globalCost){
+                    overflow=true;
+                    if(locked)continue;
+                    break;
+                }
+                appendBlock(receiverWork,item.id,block);
             }
             if(overflow){
-                // Roll back only this source. A large transparent façade object
-                // must not evict every smaller source later in the priority order.
-                rw.solid.resize(oldSolid);rw.alpha.resize(oldAlpha);
-                rw.count=oldCount;rw.cost=oldCost;rw.opaqueCount=oldOpaque;rw.alphaCount=oldTransparent;globalCost=oldGlobal;
-                ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;if(wasLocked)++m.lockedLost;
-                continue;
+                ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;
+                if(!locked){
+                    receiverWork.solid.resize(oldSolid);receiverWork.alpha.resize(oldAlpha);
+                    receiverWork.count=oldCount;receiverWork.cost=oldCost;
+                    receiverWork.opaqueCount=oldOpaque;receiverWork.alphaCount=oldTransparent;
+                    globalCost=oldGlobal;receiverWork.next.erase(item.id);
+                }
             }
-            if(rw.count>oldCount){rw.next.insert(b.id);++m.sources;if(wasLocked)++m.lockedKept;}
+            const auto selected=receiverWork.next.find(item.id);
+            const bool hasSelection=selected!=receiverWork.next.end()&&!selected->second.empty();
+            if(hasSelection&&!item.priorBlockRetained)++m.sources;
+            if(locked){
+                if(hasSelection)++m.lockedKept;
+                else if(item.priorBlocksVisible)++m.lockedLost;
+            }
         }
         m.cullMs+=ms(stage);stage=Clock::now();
+
         for(size_t k=0;k<admitted.size();++k){
-            const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
+            auto& rw=work[k];
             std::stable_sort(rw.solid.begin(),rw.solid.end(),[](const EscargotResidentBlock& x,const EscargotResidentBlock& y){return escargotResidentWidth(x.count)<escargotResidentWidth(y.count);});
             std::sort(rw.alpha.begin(),rw.alpha.end(),[](const AlphaBlock& x,const AlphaBlock& y){return x.depth==y.depth?x.block.first<y.block.first:x.depth>y.depth;});
         }
         m.sortMs+=ms(stage);stage=Clock::now();
         for(size_t k=0;k<admitted.size();++k){
             const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
-            locked_[admitted[k].index]=std::move(rw.next);
-            EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
+            LockedSources next;
+            for(const auto& source:rw.next)
+                next[source.first]=std::vector<uint32_t>(source.second.begin(),source.second.end());
+            locked_[admitted[k].index]=std::move(next);
+            EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
+            r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
             r.resolutionPercent=opticalPercent(a.opticalRoughness);
-            r.blockFirst=uint32_t(plan.resident.blocks.size());r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
+            r.blockFirst=uint32_t(plan.resident.blocks.size());
+            r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
-            r.w=std::min(w,a.bounds.x+a.bounds.w+1)-r.x;r.h=std::min(h,a.bounds.y+a.bounds.h+1)-r.y;
+            r.w=std::min(w,a.bounds.x+a.bounds.w+1)-r.x;
+            r.h=std::min(h,a.bounds.y+a.bounds.h+1)-r.y;
             plan.resident.blocks.insert(plan.resident.blocks.end(),rw.solid.begin(),rw.solid.end());
-            for(const auto& b:rw.alpha)plan.resident.blocks.push_back(b.block);
+            for(const auto& block:rw.alpha)plan.resident.blocks.push_back(block.block);
             const size_t at=4*(size_t(a.object)+1);
-            plan.data[at]=float(plan.projectedRanges.size()+1);plan.data[at+1]=p.n.x;plan.data[at+2]=p.n.y;plan.data[at+3]=p.n.z;
+            plan.data[at]=float(plan.projectedRanges.size()+1);
+            plan.data[at+1]=p.n.x;plan.data[at+2]=p.n.y;plan.data[at+3]=p.n.z;
             const size_t meta=4*(size_t(rt_.objects.size())+1+size_t(a.object));
             plan.data[meta]=dot(p.p,p.n);
             plan.data[meta+1]=float(opticalDimension(w,r.resolutionPercent))/opticalDimension(w,75);
