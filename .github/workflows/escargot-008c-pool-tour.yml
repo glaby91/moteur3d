@@ -73,6 +73,42 @@ jobs:
           if ($summary.budget_cap_violations -ne 0) { throw "Escargot ray/triangle budget was exceeded" }
           if ($summary.repeat_pose_signature_mismatches -ne 0) { Write-Host "WARNING: repeated camera poses changed their projected plan signatures" }
           if ($summary.locked_lost_budget_sum -ne 0) { Write-Host "WARNING: some locked reflection blocks could not fit the global budget" }
+          $frames = @(Get-Content pool-tour-results/profile-frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq "pool_tour_frame" })
+          $quadrants = @()
+          foreach ($q in 0..3) {
+            $group = @($frames | Where-Object { $_.quadrant -eq $q })
+            $quadrants += [pscustomobject]@{
+              quadrant = $q + 1
+              frames = $group.Count
+              maxSubmittedTriangles = ($group | Measure-Object submitted_triangles -Maximum).Maximum
+              maxRays = ($group | Measure-Object rays -Maximum).Maximum
+              lockedKept = ($group | Measure-Object locked_kept -Sum).Sum
+              lockedLostBudget = ($group | Measure-Object locked_lost_budget -Sum).Sum
+              budgetCutoffs = ($group | Measure-Object budget_cutoffs -Sum).Sum
+            }
+          }
+          $mismatches = @()
+          foreach ($f in @($frames | Where-Object { $_.lap -eq 1 })) {
+            $again = $frames | Where-Object { $_.lap -eq 2 -and $_.pose_index -eq $f.pose_index } | Select-Object -First 1
+            if ($again -and $again.resident_plan_signature -ne $f.resident_plan_signature) {
+              $mismatches += [pscustomobject]@{
+                pose = $f.pose_index
+                quadrant = $f.quadrant + 1
+                lap1Signature = $f.resident_plan_signature
+                lap2Signature = $again.resident_plan_signature
+                lap1Sources = $f.sources
+                lap2Sources = $again.sources
+                lap1Triangles = $f.submitted_triangles
+                lap2Triangles = $again.submitted_triangles
+                lap1LockedLost = $f.locked_lost_budget
+                lap2LockedLost = $again.locked_lost_budget
+              }
+            }
+          }
+          $report = [ordered]@{ test = $summary; perQuadrant = $quadrants; repeatPoseMismatchDetails = $mismatches }
+          $reportJson = $report | ConvertTo-Json -Depth 8
+          $reportJson | Tee-Object -FilePath pool-tour-results/summary-validated.json
+          $reportJson | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
       - uses: actions/upload-artifact@v6
         if: always()
         with:
