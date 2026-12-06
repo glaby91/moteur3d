@@ -106,7 +106,9 @@ class Session {
     using LockedBlocks=std::map<uint32_t,std::set<uint32_t>>;
     using LockedSources=std::map<uint32_t,std::vector<uint32_t>>;
     using PoseKey=std::array<float,16>;
-    using PoseLocks=std::map<size_t,std::set<uint32_t>>;
+    // Cache the exact selected block IDs per receiver and source. Source-only
+    // snapshots let block membership be re-decided on every return to a pose.
+    using PoseLocks=std::map<size_t,LockedSources>;
     std::map<size_t,LockedSources> locked_;
     // Keep a small per-view lock snapshot so revisiting the same camera pose
     // does not inherit a different source budget from the route used to reach it.
@@ -125,11 +127,8 @@ class Session {
             if(old!=poseLockOrder_.end())poseLockOrder_.erase(old);
             poseLockOrder_.push_back(key);
         }
-        PoseLocks poseSources;
-        for(const auto& receiver:locked_)
-            for(const auto& source:receiver.second)
-                if(!source.second.empty())poseSources[receiver.first].insert(source.first);
-        poseLockCache_[key]=std::move(poseSources);
+        // Preserve the exact source-to-block lock set for this camera pose.
+        poseLockCache_[key]=locked_;
     }
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
@@ -535,12 +534,8 @@ public:
             // Reuse this exact view's previous source selection when revisiting it.
             // The current view still revalidates visibility and geometry before emission.
             const auto poseLocks=poseLockCache_.find(key);
-            if(poseLocks!=poseLockCache_.end()){
-                locked_.clear();
-                for(const auto& receiver:poseLocks->second)
-                    for(uint32_t source:receiver.second)
-                        locked_[receiver.first].emplace(source,std::vector<uint32_t>{});
-            }
+            if(poseLocks!=poseLockCache_.end())
+                locked_=poseLocks->second;
             std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;
         }
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
