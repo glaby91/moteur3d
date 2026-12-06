@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <tuple>
 #include <limits>
 #include <cstdlib>
 #include <cstdio>
@@ -92,9 +93,39 @@ int main(int argc,char** argv){
         const float rx=(maxX-minX)*.5f+2.0f,rz=(maxZ-minZ)*.5f+2.0f;
         const int width=640,height=360,samplesPerLap=64,laps=2;
         e::projected::Session planner(rt,loaded.scene,true,true);if(!planner.valid())return 11;
-        std::map<int,uint64_t> firstLapSignatures;
+        struct StablePlanHashes{uint64_t selection=0,footprint=0,combined=0;};
+        const auto stablePlanHashes=[](const m3d::EscargotPacketBuild& packet){
+            using BlockKey=std::tuple<uint32_t,uint32_t,uint32_t>;
+            using RangeKey=std::tuple<uint32_t,int32_t,int32_t,int32_t,int32_t,uint32_t,uint32_t,uint32_t>;
+            std::vector<BlockKey> blocks;
+            std::vector<RangeKey> ranges;
+            for(const auto& range:packet.projectedRanges){
+                ranges.emplace_back(range.receiver,range.x,range.y,range.w,range.h,
+                    range.blockOpaque,range.blockTransparent,range.resolutionPercent);
+                const size_t begin=std::min<size_t>(range.blockFirst,packet.resident.blocks.size());
+                const size_t count=size_t(range.blockOpaque)+size_t(range.blockTransparent);
+                const size_t end=std::min(packet.resident.blocks.size(),begin+count);
+                for(size_t i=begin;i<end;++i){
+                    const auto& block=packet.resident.blocks[i];
+                    blocks.emplace_back(range.receiver,block.first,block.count);
+                }
+            }
+            std::sort(blocks.begin(),blocks.end());std::sort(ranges.begin(),ranges.end());
+            auto add32=[](uint64_t& hash,uint32_t value){for(unsigned shift=0;shift<32;shift+=8){hash^=uint8_t(value>>shift);hash*=1099511628211ull;}};
+            StablePlanHashes result;result.selection=14695981039346656037ull;
+            add32(result.selection,uint32_t(blocks.size()));
+            for(const auto& key:blocks)for(uint32_t value:{std::get<0>(key),std::get<1>(key),std::get<2>(key)})add32(result.selection,value);
+            result.footprint=14695981039346656037ull;add32(result.footprint,uint32_t(ranges.size()));
+            for(const auto& key:ranges)for(uint32_t value:{std::get<0>(key),uint32_t(std::get<1>(key)),uint32_t(std::get<2>(key)),
+                uint32_t(std::get<3>(key)),uint32_t(std::get<4>(key)),std::get<5>(key),std::get<6>(key),std::get<7>(key)})add32(result.footprint,value);
+            result.combined=14695981039346656037ull;
+            for(uint64_t value:{result.selection,result.footprint}){add32(result.combined,uint32_t(value));add32(result.combined,uint32_t(value>>32));}
+            return result;
+        };
+        std::map<int,uint64_t> firstLapRawSignatures,firstLapStableSignatures,firstLapSelectionSignatures,firstLapFootprintSignatures;
         uint64_t lockedKeptSum=0,lockedLostSum=0,cutoffSum=0;
         uint32_t maxTriangles=0,maxRays=0,maxSources=0,capViolations=0,signatureMismatches=0;
+        uint32_t rawSignatureMismatches=0,selectionMismatches=0,footprintMismatches=0;
         bool allComplete=true;const auto tourStart=Clock::now();
         for(int frame=0;frame<samplesPerLap*laps;++frame){
             const int lap=frame/samplesPerLap,index=frame%samplesPerLap;
@@ -106,6 +137,7 @@ int main(int argc,char** argv){
             e::projected::Metrics m{};m3d::Stats st{};m3d::EscargotBuildTiming bt{};
             const auto renderStart=Clock::now();error.clear();
             const auto& plan=planner.build(cam,shadow,width,height,m);
+            const auto stableHashes=stablePlanHashes(plan);
             const bool ok=m3d::renderLumaTraceEscargotGpuBuiltNative(
                 rt.renderScene,rt.lumaTraceBvh4,shadow,cam,width,height,hwnd,plan,st,bt,error);
             const double wall=ms(renderStart);const auto& p=st.escProfile;
@@ -113,8 +145,17 @@ int main(int argc,char** argv){
             allComplete=allComplete&&complete;
             if(!complete){++failed;qCritical()<<"pool-tour frame failed"<<frame<<QString::fromStdWString(error)<<"completed"<<p.completed<<"readback"<<st.readbackBufferCount<<"ZReflect"<<st.zReflectEnabled<<st.zReflectActive;}
             if(m.submittedTriangles>e::projected::triangleBudget||m.rays>e::projected::rayBudget)++capViolations;
-            if(lap==0)firstLapSignatures[index]=m.residentPlanSignature;
-            else if(firstLapSignatures[index]!=m.residentPlanSignature)++signatureMismatches;
+            if(lap==0){
+                firstLapRawSignatures[index]=m.residentPlanSignature;
+                firstLapStableSignatures[index]=stableHashes.combined;
+                firstLapSelectionSignatures[index]=stableHashes.selection;
+                firstLapFootprintSignatures[index]=stableHashes.footprint;
+            }else{
+                if(firstLapRawSignatures[index]!=m.residentPlanSignature)++rawSignatureMismatches;
+                if(firstLapSelectionSignatures[index]!=stableHashes.selection)++selectionMismatches;
+                if(firstLapFootprintSignatures[index]!=stableHashes.footprint)++footprintMismatches;
+                if(firstLapStableSignatures[index]!=stableHashes.combined)++signatureMismatches;
+            }
             maxTriangles=std::max(maxTriangles,m.submittedTriangles);maxRays=std::max(maxRays,m.rays);maxSources=std::max(maxSources,m.sources);
             lockedKeptSum+=m.lockedKept;lockedLostSum+=m.lockedLost;cutoffSum+=m.budgetCutoffs;
             write({{"type","pool_tour_frame"},{"scene",loaded.scene.revision},{"frame",frame},{"lap",lap+1},{"pose_index",index},{"quadrant",index/16},{"angle_deg",double(theta)*180.0/3.14159265358979323846},
@@ -123,7 +164,9 @@ int main(int argc,char** argv){
                 {"receivers",int(m.receivers)},{"sources",int(m.sources)},{"triangles_tested",double(m.testedTriangles)},{"submitted_triangles",int(m.submittedTriangles)},
                 {"triangle_budget",int(e::projected::triangleBudget)},{"locked_kept",int(m.lockedKept)},{"locked_lost_budget",int(m.lockedLost)},
                 {"budget_cutoffs",int(m.budgetCutoffs)},{"omitted",int(m.omitted)},{"resident_plan_signature",QString::number(static_cast<qulonglong>(m.residentPlanSignature))},
-                {"planner_reused",m.reused},{"gpu_valid",p.gpuValid},{"gpu_completed",p.completed},{"native_readback",int(st.readbackBufferCount)},
+                {"stable_selection_signature",QString::number(static_cast<qulonglong>(stableHashes.selection))},
+                {"stable_footprint_signature",QString::number(static_cast<qulonglong>(stableHashes.footprint))},
+                {"stable_plan_signature",QString::number(static_cast<qulonglong>(stableHashes.combined))},{"planner_reused",m.reused},{"gpu_valid",p.gpuValid},{"gpu_completed",p.completed},{"native_readback",int(st.readbackBufferCount)},
                 {"zreflect_enabled",st.zReflectEnabled},{"zreflect_active",int(st.zReflectActive)}});
             ++records;if(!complete)break;
         }
@@ -134,7 +177,9 @@ int main(int argc,char** argv){
             {"max_submitted_triangles",int(maxTriangles)},{"triangle_budget",int(e::projected::triangleBudget)},{"max_rays",int(maxRays)},
             {"ray_budget",int(e::projected::rayBudget)},{"max_sources",int(maxSources)},{"locked_kept_sum",double(lockedKeptSum)},
             {"locked_lost_budget_sum",double(lockedLostSum)},{"budget_cutoffs_sum",double(cutoffSum)},{"budget_cap_violations",int(capViolations)},
-            {"repeat_pose_signature_mismatches",int(signatureMismatches)},{"all_frames_complete",allComplete},{"failed_frames",int(failed)},
+            {"repeat_pose_signature_mismatches",int(signatureMismatches)},{"repeat_pose_raw_hash_mismatches",int(rawSignatureMismatches)},
+            {"repeat_pose_selection_mismatches",int(selectionMismatches)},{"repeat_pose_footprint_mismatches",int(footprintMismatches)},
+            {"all_frames_complete",allComplete},{"failed_frames",int(failed)},
             {"zreflect_enabled",false},{"scene_build_commit",QString::fromUtf8(qgetenv("GITHUB_SHA"))}};
         QFile summaryFile(out.filePath("pool-tour-summary.json"));
         if(!summaryFile.open(QIODevice::WriteOnly|QIODevice::Truncate))return 15;
