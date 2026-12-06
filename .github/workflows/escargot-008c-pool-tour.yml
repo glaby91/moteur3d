@@ -2,7 +2,7 @@ name: V17.649 Z Escargot 008C lock stability
 run-name: V17.649 pool tour — Z Escargot 008C lock stability
 on:
   push:
-    branches: [feature/z-escargot-spirv-module]
+    branches: [feature/z-escargot-spirv-module, 'fix/**']
     paths:
       - '.github/workflows/escargot-008c-pool-tour.yml'
       - 'v17/tools/escargot_profile.cpp'
