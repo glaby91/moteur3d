@@ -9,6 +9,8 @@
 #include <QJsonArray>
 #include <QImage>
 #include <chrono>
+#include <cmath>
+#include <map>
 #include <cstdlib>
 #include <cstdio>
 #define WIN32_LEAN_AND_MEAN
@@ -64,6 +66,81 @@ int main(int argc,char** argv){
     if(!hwnd)return 9;
     struct Guard{HWND w;~Guard(){m3d::releaseDirectX11NativeForCurrentThread();DestroyWindow(w);}} guard{hwnd};
     uint32_t failed=0,records=0;const int reps=hardware?16:4;
+    if(args.contains("--pool-tour")){
+        // Re-run the exact 008C planner and DX11 optical draw for 64 perimeter
+        // poses, four quadrants, and a second lap to detect selection drift.
+        if(loaded.scene.revision!=QStringLiteral("V17.649")){qCritical()<<"Pool tour requires scene V17.649, got"<<loaded.scene.revision;return 14;}
+        auto quality=m3d::rasterQualityProfile(m3d::RasterQualityProfile::Ultra);
+        quality.msaaSamples=1;quality.anisotropy=16;quality.dynamicLod=false;
+        std::wstring error;
+        if(!m3d::setRasterQualitySettings(quality,error)){qCritical()<<QString::fromStdWString(error);return 10;}
+        if(_putenv_s("M3D_V17_ZREFLECT","0")!=0||!SetEnvironmentVariableA("M3D_V17_ZREFLECT","0"))return 13;
+        float minX=std::numeric_limits<float>::max(),minZ=minX,minY=minX;
+        float maxX=-minX,maxZ=-minX,maxY=-minX;uint64_t waterTriangles=0;
+        for(const auto& tri:rt.renderScene.obj){
+            if(tri.kind!=m3d::Kind::Triangle||tri.mat>=rt.renderScene.mat.size()||!rt.renderScene.mat[tri.mat].waterSurface)continue;
+            for(const auto& v:{tri.a,tri.b,tri.c}){
+                minX=std::min(minX,v.x);maxX=std::max(maxX,v.x);
+                minY=std::min(minY,v.y);maxY=std::max(maxY,v.y);
+                minZ=std::min(minZ,v.z);maxZ=std::max(maxZ,v.z);
+            }
+            ++waterTriangles;
+        }
+        if(!waterTriangles||minX>=maxX||minZ>=maxZ){qCritical()<<"V17.649 water mesh was not found";return 14;}
+        const float cx=(minX+maxX)*.5f,cz=(minZ+maxZ)*.5f,waterY=(minY+maxY)*.5f;
+        const float rx=(maxX-minX)*.5f+2.0f,rz=(maxZ-minZ)*.5f+2.0f;
+        const int width=640,height=360,samplesPerLap=64,laps=2;
+        e::projected::Session planner(rt,loaded.scene,true,true);if(!planner.valid())return 11;
+        std::map<int,uint64_t> firstLapSignatures;
+        uint64_t lockedKeptSum=0,lockedLostSum=0,cutoffSum=0;
+        uint32_t maxTriangles=0,maxRays=0,maxSources=0,capViolations=0,signatureMismatches=0;
+        bool allComplete=true;const auto tourStart=Clock::now();
+        for(int frame=0;frame<samplesPerLap*laps;++frame){
+            const int lap=frame/samplesPerLap,index=frame%samplesPerLap;
+            const float theta=float(index)*6.2831853071795864769f/float(samplesPerLap);
+            auto pose=*pool;
+            pose.eye={cx+rx*std::cos(theta),waterY+1.7f,cz+rz*std::sin(theta)};
+            pose.target={cx,waterY,cz};
+            const auto cam=m3d::v16::makeCamera(pose,width,height);
+            e::projected::Metrics m{};m3d::Stats st{};m3d::EscargotBuildTiming bt{};
+            const auto renderStart=Clock::now();
+            const auto& plan=planner.build(cam,shadow,width,height,m);
+            const bool ok=m3d::renderLumaTraceEscargotGpuBuiltNative(
+                rt.renderScene,rt.lumaTraceBvh4,shadow,cam,width,height,hwnd,plan,st,bt,error);
+            const double wall=ms(renderStart);const auto& p=st.escProfile;
+            const bool complete=ok&&p.completed&&st.readbackBufferCount==0&&!st.zReflectEnabled&&st.zReflectActive==0;
+            allComplete=allComplete&&complete;
+            if(!complete){++failed;qCritical()<<"pool-tour frame failed"<<frame<<QString::fromStdWString(error)<<"completed"<<p.completed<<"readback"<<st.readbackBufferCount<<"ZReflect"<<st.zReflectEnabled<<st.zReflectActive;}
+            if(m.submittedTriangles>e::projected::triangleBudget||m.rays>e::projected::rayBudget)++capViolations;
+            if(lap==0)firstLapSignatures[index]=m.residentPlanSignature;
+            else if(firstLapSignatures[index]!=m.residentPlanSignature)++signatureMismatches;
+            maxTriangles=std::max(maxTriangles,m.submittedTriangles);maxRays=std::max(maxRays,m.rays);maxSources=std::max(maxSources,m.sources);
+            lockedKeptSum+=m.lockedKept;lockedLostSum+=m.lockedLost;cutoffSum+=m.budgetCutoffs;
+            write({{"type","pool_tour_frame"},{"scene",loaded.scene.revision},{"frame",frame},{"lap",lap+1},{"pose_index",index},{"quadrant",index/16},{"angle_deg",double(theta)*180.0/3.14159265358979323846},
+                {"eye_x",pose.eye.x},{"eye_y",pose.eye.y},{"eye_z",pose.eye.z},{"look_x",pose.target.x},{"look_y",pose.target.y},{"look_z",pose.target.z},
+                {"width",width},{"height",height},{"ok",complete},{"wall_ms",wall},{"planner_ms",m.totalMs},{"rays",int(m.rays)},{"ray_budget",int(e::projected::rayBudget)},
+                {"receivers",int(m.receivers)},{"sources",int(m.sources)},{"triangles_tested",double(m.testedTriangles)},{"submitted_triangles",int(m.submittedTriangles)},
+                {"triangle_budget",int(e::projected::triangleBudget)},{"locked_kept",int(m.lockedKept)},{"locked_lost_budget",int(m.lockedLost)},
+                {"budget_cutoffs",int(m.budgetCutoffs)},{"omitted",int(m.omitted)},{"resident_plan_signature",QString::number(static_cast<qulonglong>(m.residentPlanSignature))},
+                {"planner_reused",m.reused},{"gpu_valid",p.gpuValid},{"gpu_completed",p.completed},{"native_readback",int(st.readbackBufferCount)},
+                {"zreflect_enabled",st.zReflectEnabled},{"zreflect_active",int(st.zReflectActive)}});
+            ++records;if(!complete)break;
+        }
+        QJsonObject summary{{"type","pool_tour_summary"},{"scene",loaded.scene.revision},{"algorithm","Z Escargot 008C adaptive planner + native DX11 GPU draw"},
+            {"water_surface_triangles",double(waterTriangles)},{"water_bounds",QJsonObject{{"min_x",minX},{"max_x",maxX},{"min_z",minZ},{"max_z",maxZ},{"surface_y",waterY}}},
+            {"eye_height_above_water_m",1.7},{"perimeter_offset_m",2.0},{"samples_per_lap",samplesPerLap},{"laps",laps},{"frames",int(records)},
+            {"view_quadrants",4},{"resolution",QStringLiteral("%1x%2").arg(width).arg(height)},{"elapsed_ms",ms(tourStart)},
+            {"max_submitted_triangles",int(maxTriangles)},{"triangle_budget",int(e::projected::triangleBudget)},{"max_rays",int(maxRays)},
+            {"ray_budget",int(e::projected::rayBudget)},{"max_sources",int(maxSources)},{"locked_kept_sum",double(lockedKeptSum)},
+            {"locked_lost_budget_sum",double(lockedLostSum)},{"budget_cutoffs_sum",double(cutoffSum)},{"budget_cap_violations",int(capViolations)},
+            {"repeat_pose_signature_mismatches",int(signatureMismatches)},{"all_frames_complete",allComplete},{"failed_frames",int(failed)},
+            {"zreflect_enabled",false},{"scene_build_commit",QString::fromLatin1(qgetenv("GITHUB_SHA"))}};
+        QFile summaryFile(out.filePath("pool-tour-summary.json"));
+        if(!summaryFile.open(QIODevice::WriteOnly|QIODevice::Truncate))return 15;
+        summaryFile.write(QJsonDocument(summary).toJson(QJsonDocument::Indented));summaryFile.close();
+        write({{"type","complete"},{"records",int(records)},{"failed",int(failed)}});
+        return failed?12:0;
+    }
     for(const auto& cfg:configs){
         auto quality=m3d::rasterQualityProfile(m3d::RasterQualityProfile::Ultra);
         quality.msaaSamples=cfg.aa;quality.anisotropy=16;quality.dynamicLod=false;
