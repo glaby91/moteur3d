@@ -111,8 +111,8 @@ class Session {
     // snapshots let block membership be re-decided on every return to a pose.
     using PoseLocks=std::map<size_t,LockedSources>;
     std::map<size_t,LockedSources> locked_;
-    // Keep a small per-view lock snapshot so revisiting the same camera pose
-    // does not inherit a different source budget from the route used to reach it.
+    // Cache incoming lock state per view so replaying a pose rebuilds the same plan,
+    // independent of lock changes made later along the route.
     std::map<PoseKey,PoseLocks> poseLockCache_;
     std::deque<PoseKey> poseLockOrder_;
     static constexpr size_t poseLockCacheCapacity=64;
@@ -128,7 +128,7 @@ class Session {
             if(old!=poseLockOrder_.end())poseLockOrder_.erase(old);
             poseLockOrder_.push_back(key);
         }
-        // Preserve the exact source-to-block lock set for this camera pose.
+        // Preserve the exact incoming lock state used to build this camera pose.
         poseLockCache_[key]=locked_;
     }
     size_t indexBuild(size_t begin,size_t end){
@@ -522,10 +522,11 @@ public:
         plan.data.assign((2+2*size_t(rt_.objects.size()))*4,0);plan.data[0]=float(rt_.objects.size());
         m.catalogue=uint32_t(catalogue_.size());m.patches=uint32_t(patches_.size());
         if(adaptive_){
-            // Restore this exact view before receiver ranking, not after admission.
-            // Otherwise a different path can swap receivers at the four-slot cutoff.
+            // Replay the incoming lock state that produced this exact view. On first
+            // visit, snapshot the current state before candidate and receiver ranking.
             const auto poseLocks=poseLockCache_.find(key);
             if(poseLocks!=poseLockCache_.end())locked_=poseLocks->second;
+            rememberPoseLocks(key);
         }
         std::vector<ReceiverPatch> candidates;
         std::set<uint32_t> hasPatch;for(auto r:patches_){
@@ -560,7 +561,6 @@ public:
         if(adaptive_){
             buildAdaptive(c,w,h,admitted,plan,m);
             m.residentPlanSignature=escargotResidentPlanSignature(plan);
-            rememberPoseLocks(key);
             m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
         }
         for(size_t k=0;k<admitted.size();++k){
