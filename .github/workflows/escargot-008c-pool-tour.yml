@@ -1,5 +1,5 @@
-name: V17.649 Z Escargot 008C pool tour
-run-name: V17.649 pool tour — Z Escargot 008C
+name: V17.649 Z Escargot 008C lock stability
+run-name: V17.649 pool tour — Z Escargot 008C lock stability
 on:
   push:
     branches: [feature/z-escargot-spirv-module]
@@ -182,12 +182,12 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: CSE-WARP-V17.037-Z-Escargot-008C-TEST-Windows-x64
+          name: CSE-WARP-V17.037-Z-Escargot-008C-LOCK-STABILITY-Windows-x64
           path: CSE-WARP-V17.037-Z-Escargot-008C-TEST/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: V17.649-Z-Escargot-008C-pool-tour
+          name: V17.649-Z-Escargot-008C-lock-stability-pool-tour
           path: pool-tour-results/
           if-no-files-found: warn
