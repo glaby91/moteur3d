@@ -109,6 +109,63 @@ jobs:
           $reportJson = $report | ConvertTo-Json -Depth 8
           $reportJson | Tee-Object -FilePath pool-tour-results/summary-validated.json
           $reportJson | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Build complete V17.037 application
+        shell: pwsh
+        run: |
+          cmake --build build-008c --config Release --target moteur3d_v17 --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble portable engine and V17.649 test scene
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = "CSE-WARP-V17.037-Z-Escargot-008C-TEST"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          $app = Get-ChildItem build-008c -Recurse -File -Filter moteur3d_v17.exe | Select-Object -First 1
+          if (!$app) { throw "Full V17 application executable was not built" }
+          foreach ($name in @("moteur3d_v17.exe","moteur3d_v16_core.dll","audio","vulkan","shaders","render_modules.json","cse_warp_v17.ico")) {
+            $src = Join-Path $app.DirectoryName $name
+            if (!(Test-Path $src)) { throw "Missing full-engine resource: $name" }
+            Copy-Item $src $dist -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force "$dist/materials" | Out-Null
+          Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
+          Copy-Item $env:ESC_SCENE "$dist/benchmark-civic" -Recurse -Force
+          if (!(Test-Path "$dist/benchmark-civic/scene.json")) { throw "Packaged V17.649 manifest missing" }
+          [ordered]@{
+            engineVersion = "17.037"
+            sceneRevision = "V17.649"
+            renderModule = "Z Escargot 008C adaptive / DX11 HLSL"
+            packageStatus = "TEST PACKAGE — pool tour observed 63/64 repeated-pose plan-signature changes"
+            sourceCommit = $env:GITHUB_SHA
+            workflowRun = $env:GITHUB_RUN_ID
+            simulationRun = "47683569279"
+          } | ConvertTo-Json -Depth 4 | Set-Content "$dist/BUILD_INFO.json" -Encoding utf8
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set "CSE_WARP_ESCARGOT=1"
+          set "CSE_WARP_ESCARGOT_OBJECT_GPU=0"
+          set "CSE_WARP_ESCARGOT_LEGACY_F16=0"
+          set "CSE_WARP_ESCARGOT_RESIDENT_007=1"
+          set "CSE_WARP_ESCARGOT_ADAPTIVE_008=1"
+          set "M3D_V17_ZREFLECT=0"
+          if "%~1"=="" (
+            start "" "%~dp0moteur3d_v17.exe" "%~dp0benchmark-civic\scene.json"
+          ) else (
+            start "" "%~dp0moteur3d_v17.exe" "%~1"
+          )
+          '@ | Set-Content "$dist/LANCER_V17_649_ESCARGOT_008C_TEST.bat" -Encoding ascii
+          windeployqt --release --no-translations "$dist/moteur3d_v17.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path "$dist/platforms/qwindows.dll")) { throw "Qt Windows platform plugin missing" }
+          if (!(Test-Path "$dist/vulkan/z_escargot_spirv.resident.vert.spv")) { throw "Escargot SPIR-V module missing from full package" }
+          Get-ChildItem $dist -Recurse -File | Measure-Object Length -Sum | Select-Object @{n='files';e={$_.Count}},@{n='bytes';e={$_.Sum}} | Format-List
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: CSE-WARP-V17.037-Z-Escargot-008C-TEST-Windows-x64
+          path: CSE-WARP-V17.037-Z-Escargot-008C-TEST/
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v6
         if: always()
         with:
