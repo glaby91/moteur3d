@@ -71,8 +71,8 @@ jobs:
           if ($summary.frames -ne 128) { throw "Expected 128 rendered frames, got $($summary.frames)" }
           if (!$summary.all_frames_complete) { throw "At least one native GPU frame was incomplete" }
           if ($summary.budget_cap_violations -ne 0) { throw "Escargot ray/triangle budget was exceeded" }
-          if ($summary.repeat_pose_signature_mismatches -ne 0) { Write-Host "WARNING: repeated camera poses changed their projected plan signatures" }
-          if ($summary.locked_lost_budget_sum -ne 0) { Write-Host "WARNING: some locked reflection blocks could not fit the global budget" }
+          if ($summary.repeat_pose_signature_mismatches -ne 0) { throw "Repeated camera poses changed their projected plan signatures: $($summary.repeat_pose_signature_mismatches)" }
+          if ($summary.locked_lost_budget_sum -ne 0) { throw "Locked reflection blocks were lost under the budget: $($summary.locked_lost_budget_sum)" }
           $frames = @(Get-Content pool-tour-results/profile-frames.jsonl | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq "pool_tour_frame" })
           $quadrants = @()
           foreach ($q in 0..3) {
@@ -135,10 +135,10 @@ jobs:
             engineVersion = "17.037"
             sceneRevision = "V17.649"
             renderModule = "Z Escargot 008C adaptive / DX11 HLSL"
-            packageStatus = "TEST PACKAGE — pool tour observed 63/64 repeated-pose plan-signature changes"
+            packageStatus = "TEST PACKAGE — repeated-pose plan signatures and lock-budget checks passed"
             sourceCommit = $env:GITHUB_SHA
             workflowRun = $env:GITHUB_RUN_ID
-            simulationRun = "47683569279"
+            simulationRun = $env:GITHUB_RUN_ID
           } | ConvertTo-Json -Depth 4 | Set-Content "$dist/BUILD_INFO.json" -Encoding utf8
           @'
           @echo off
