@@ -1,0 +1,81 @@
+name: V17.649 Z Escargot 008C pool tour
+run-name: V17.649 pool tour — Z Escargot 008C
+on:
+  push:
+    branches: [feature/z-escargot-spirv-module]
+    paths:
+      - '.github/workflows/escargot-008c-pool-tour.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: escargot-008c-pool-tour
+  cancel-in-progress: true
+jobs:
+  pool-tour:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download exact scene V17.649
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "escargot-scene-v17.649.zip"
+          $root = Join-Path $env:RUNNER_TEMP "escargot-scene-v17.649"
+          Invoke-WebRequest "https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.649/V17-scene.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne "f8291cd6a55b997bef3a833dcfbd66c71887b913adfdd63cfa8e6692ffdcc036") { throw "Scene V17.649 digest mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          $scene = Join-Path $root "benchmark-civic"
+          if (!(Test-Path (Join-Path $scene "scene.json"))) { throw "V17.649 scene.json missing" }
+          "ESC_SCENE=$scene" >> $env:GITHUB_ENV
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - name: Install Vulkan SDK for V17 configuration
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Configure V17 Escargot profiler
+        shell: pwsh
+        run: |
+          cmake -S v17 -B build-008c -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$env:ESC_SCENE" -DM3D_REQUIRE_VULKAN=ON "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build current 008C profiler
+        shell: pwsh
+        run: |
+          cmake --build build-008c --config Release --target v17_escargot_profile --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Simulate two pool laps in four view quadrants
+        shell: pwsh
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $exe = Get-ChildItem build-008c -Recurse -File -Filter v17_escargot_profile.exe | Select-Object -First 1
+          $core = Get-ChildItem build-008c -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          if (!$exe -or !$core) { throw "Missing Escargot profiler runtime files" }
+          $env:PATH="$($core.DirectoryName);$env:QT_ROOT_DIR/bin;$env:PATH"
+          New-Item -ItemType Directory -Force pool-tour-results | Out-Null
+          & $exe.FullName "$env:ESC_SCENE/scene.json" "$PWD/pool-tour-results" --pool-tour
+          if ($LASTEXITCODE) { throw "008C pool simulation failed: $LASTEXITCODE" }
+          $summary = Get-Content pool-tour-results/pool-tour-summary.json -Raw | ConvertFrom-Json
+          if ($summary.frames -ne 128) { throw "Expected 128 rendered frames, got $($summary.frames)" }
+          if (!$summary.all_frames_complete) { throw "At least one native GPU frame was incomplete" }
+          if ($summary.budget_cap_violations -ne 0) { throw "Escargot ray/triangle budget was exceeded" }
+          if ($summary.repeat_pose_signature_mismatches -ne 0) { Write-Host "WARNING: repeated camera poses changed their projected plan signatures" }
+          if ($summary.locked_lost_budget_sum -ne 0) { Write-Host "WARNING: some locked reflection blocks could not fit the global budget" }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: V17.649-Z-Escargot-008C-pool-tour
+          path: pool-tour-results/
+          if-no-files-found: warn
