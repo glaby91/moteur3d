@@ -89,9 +89,10 @@ BackendResult renderVulkanRaster(const Request& request,const m3d::Camera& camer
     const std::wstring opticalReason=optical.reason;
     m3d::releaseVulkanDirectForCurrentThread();m3d::releaseVulkanPreviewForCurrentThread();
     BackendResult fallback=renderStandardVulkan(request,camera,shadow);
-    fallback.featureFallback=fallback.ok;
-    fallback.featureFailure=QString::fromStdWString(opticalReason);
-    else{
+    if(fallback.ok){
+        fallback.featureFallback=true;
+        fallback.featureFailure=QString::fromStdWString(opticalReason);
+    }else{
         const std::wstring fallbackReason=fallback.reason;
         fallback.reason=L"Z-Escargot-SPIR-V Vulkan: "+opticalReason+L"; raster Vulkan standard: "+fallbackReason;
     }
