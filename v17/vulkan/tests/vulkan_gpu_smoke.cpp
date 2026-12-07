@@ -5,6 +5,16 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+
+namespace {
+constexpr int skipNoVulkanDevice=77;
+bool missingVulkanRuntimeOrDevice(const std::wstring& error){
+    return error.find(L"Vulkan runtime vulkan-1.dll unavailable")!=std::wstring::npos||
+           error.find(L"No Vulkan GPU/driver installed")!=std::wstring::npos||
+           error.find(L"No hardware GPU exposing Vulkan API")!=std::wstring::npos;
+}
+}
+
 int main(int argc,char**argv){
     using namespace m3d;
     const int w=320,h=180;
@@ -29,6 +39,10 @@ int main(int argc,char**argv){
     std::vector<uint32_t> pixels;
     Stats stats{};std::wstring error;
     if(!renderVulkanPreview(scene,sm,c,w,h,pixels,stats,error)){
+        if(missingVulkanRuntimeOrDevice(error)){
+            std::wcerr<<L"SKIP Vulkan GPU smoke: "<<error<<L"\n";
+            return skipNoVulkanDevice;
+        }
         std::wcerr<<L"Vulkan renderer failed: "<<error<<L"\n";return 2;
     }
     // A single opaque triangle must be submitted twice: Z-only + shaded.
