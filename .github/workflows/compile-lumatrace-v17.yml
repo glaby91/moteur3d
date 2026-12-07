@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - official/v17-lumatrace
+      - master
     paths:
       - 'v17/**'
       - 'v16/**'
