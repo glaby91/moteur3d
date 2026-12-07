@@ -767,6 +767,11 @@ private:
         auto* item = tree_->currentItem();
         if (!item || !item->parent()) return;
         const QString id = item->data(0, Qt::UserRole + 2).toString();
+        if (locations_.size() <= 1) {
+            QMessageBox::information(this, QStringLiteral("Dernier objet"),
+                QStringLiteral("La scène doit conserver au moins une instance."));
+            return;
+        }
         if (QMessageBox::question(this, QStringLiteral("Supprimer l'objet"),
                 QStringLiteral("Supprimer « %1 » de la scène ? Les lumières attachées seront "
                                "supprimées et les liens parentaux seront nettoyés.").arg(id),
