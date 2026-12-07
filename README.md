@@ -98,7 +98,7 @@ Les optimisations Modular 003 sont intégrées dans `master`. Les validations et
 
 ## Éditeur de scène V17
 
-L'éditeur est un programme séparé : ouvrez CSE_WARP_Scene_Editor ou lancez lancer-editeur.sh. La scène s'affiche au centre de la fenêtre grâce au moteur V17. L'arbre à gauche regroupe les objets, maillages, matériaux, caméras et lumières ; les fiches à droite servent à les modifier.
+L'éditeur est un programme séparé : ouvrez CSE_WARP_Scene_Editor ou lancez lancer-editeur.sh. La scène s'affiche au centre de la fenêtre grâce au moteur V17. L'arbre à gauche regroupe objets, maillages, matériaux, caméras et lumières. Les fiches à droite permettent de modifier les transformations des objets, les sommets et triangles des maillages triangulés, et les propriétés des matériaux.
 
 Sélectionnez un objet pour changer sa position, ses dimensions, sa rotation, le maillage utilisé et le matériau associé. Sélectionnez un maillage triangulé pour déplacer un sommet ou modifier les sommets d'un triangle. Sélectionnez un matériau pour changer sa couleur de base, sa rugosité, sa métallicité, sa transmission, sa réflectivité, son indice optique et son émission. Les boîtes primitives se redimensionnent depuis la fiche Objet. L'aperçu se recalcule automatiquement après les changements et montre l'état de travail avant enregistrement.
 
