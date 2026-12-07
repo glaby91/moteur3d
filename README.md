@@ -5,7 +5,7 @@ CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu,
 
 > La branche principale du moteur est `master`. [État des branches](BRANCH_STATUS.md) · [Validation L01/L02 V17.029](v17/docs/L01_SOLAR_PCF_V17029.md) · [Build V17.031 validée](https://github.com/glaby91/moteur3d/actions/runs/46068889675).
 
-**Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Télécharger les quatre versions](#distributions-v17031--quatre-plateformes) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
+**Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Télécharger les quatre versions](#distributions-v17031--quatre-plateformes) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Éditeur de scène](#éditeur-de-scène-v17) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
 
 ## Dernier bilan d’audit et CI — 7 décembre 2026
 
@@ -95,6 +95,14 @@ Les optimisations Modular 003 sont intégrées dans `master`. Les validations et
 | Éditeur graphique du MASTER | Différé | Non réalisé ; hors périmètre immédiat |
 
 [Registre de reprise](docs/roadmap/2026-11-29_ZSCENE_LT2.md) · [Spécification du générateur](docs/architecture/Z_SCENE_GENERATOR.md) · [Philosophie des backends](docs/architecture/RENDER_BACKEND_STRATEGY.md).
+
+## Éditeur de scène V17
+
+L'éditeur de scène est une application Qt séparée, construite avec le moteur V17 sous le nom `CSE_WARP_Scene_Editor`. Il ouvre les manifestes `m3d-scene-v16`, présente les objets par secteur et permet de déplacer, redimensionner, tourner, dupliquer et supprimer les instances. Une copie de travail peut être créée dans un autre dossier ; la suppression nettoie aussi les lumières attachées et les relations parentales.
+
+Le bouton **Afficher dans WARP** enregistre les changements puis démarre `moteur3d_v17` avec le manifeste courant. L'aperçu utilise donc le vrai moteur et ses backends ; l'éditeur ne possède pas de rendu parallèle. Placez les deux exécutables dans le même dossier ou choisissez le chemin du moteur dans l'éditeur.
+
+Le premier éditeur porte sur les transformations d'instances existantes. La création de maillages, l'édition de matériaux, de caméras et de lumières reste à développer. Voir le [guide de l'éditeur](v17/SCENE_EDITOR.md).
 
 ## Distributions V17.031 — quatre plateformes
 
