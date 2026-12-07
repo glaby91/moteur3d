@@ -7,7 +7,29 @@ CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu,
 
 **Accès rapide :** [Démarrage et profil](#v17031--profil-de-démarrage-et-philosophie-warp) · [Créer une scène](#construire-une-scène-v16v17--guide-du-créateur) · [Backends](#backends-disponibles) · [Télécharger les quatre versions](#distributions-v17031--quatre-plateformes) · [Compiler Windows/Linux/macOS/Android](#compiler) · [Linux/Vulkan](#linux-natif--vulkan-x86_64) · [macOS/Vulkan](#macos-natif--arm64-moltenvk) · [Benchmarks](#benchmarks-en-ligne-de-commande) · [Audit historique](#audit-historique-et-registre-des-optimisations--26-novembre-2026)
 
-## Dernier bilan CI — Beta 56 + Modular 003 (3 décembre 2026)
+## Dernier bilan d’audit et CI — 7 décembre 2026
+
+Le [PR #111](https://github.com/glaby91/moteur3d/pull/111) a intégré les correctifs d’audit dans `master` au commit `c7424f0`. Le contrôle du paquet Windows a ensuite été aligné sur l’identifiant Z-Escargot 008C dans le commit `5e10a50`.
+
+- Z Reflect est désactivé par défaut ; le diagnostic s’active explicitement avec `M3D_V17_ZREFLECT=1`.
+- La plage d’indice de réfraction est harmonisée entre chargement et ombrage (1 à 3). Les rotations des objets et de leurs luminaires attachés partagent la même normalisation.
+- La télémétrie reconnaît Z-Escargot 008C, y compris le module Vulkan SPIR-V.
+- Sur Android, l’acquisition de l’image de présentation est différée après le rendu coûteux. Si l’activité est mise en pause, la frame est abandonnée avant d’acquérir une image WSI ; deux cycles pause/reprise ont réussi sur l’émulateur sans crash natif.
+- Les contrôles CI périmés ont été corrigés, dont le contrôle Vulkan qui attendait encore 008B.
+
+| Validation | Résultat | Run |
+|---|---|---|
+| Windows V17/V16 | Régressions complètes, 55 rendus WARP et suite CTest réussis. Les dix passes de scène sont conservées par les contrôles automatiques ; ce résultat n’est pas une validation artistique ou une mesure sur GPU physique. | [Run 826](https://github.com/glaby91/moteur3d/actions/runs/47785098690) · [Build V17](https://github.com/glaby91/moteur3d/actions/runs/47785098665) |
+| Windows Vulkan natif | Paquet construit ; contrôle d’interface 008C et parcours caméra réussis après correction du guard. | [Run 28](https://github.com/glaby91/moteur3d/actions/runs/47796126436) |
+| Linux Vulkan x86_64 | Build et tests réussis sur le runner logiciel. | [Build 62](https://github.com/glaby91/moteur3d/actions/runs/47795237410) |
+| macOS ARM64 / MoltenVK | Build et tests de rendu/scène réussis. | [Build 62](https://github.com/glaby91/moteur3d/actions/runs/47795237455) |
+| Android | APK x86_64 et ARM64 réussis après la relance de l’APK x86_64 (premier essai limité par Maven HTTP 429). La QA émulateur (deux reprises) et la comparaison d’images ont réussi sur le commit du PR ; le run master lié retrace la relance des APK après l’erreur Maven. | [Build 35](https://github.com/glaby91/moteur3d/actions/runs/47795237940) · [QA émulateur du PR](https://github.com/glaby91/moteur3d/actions/runs/47785098646) |
+| Parcours piscine Z-Escargot 008C | Deux tours, quatre quadrants ; succès. | [Run 23](https://github.com/glaby91/moteur3d/actions/runs/47785098688) |
+
+Les tests Android utilisent Vulkan logiciel/SwiftShader ; Linux utilise Lavapipe et Windows WARP. Aucun résultat de cette campagne ne garantit les FPS ni la parité visuelle sur un GPU physique. Les builds macOS utilisent MoltenVK.
+
+
+## Bilan CI historique — Beta 56 + Modular 003 (3 décembre 2026)
 
 Le moteur validé est **CSE WARP V17.037**, source **Beta 56** avec les optimisations **Modular 003**. La scène est versionnée indépendamment : **V17.644**. Le correctif C++ du commit `1e1832f` rend explicite la conversion en `float` ; le commit de workflow `0306906` passe le benchmark Windows à `setup-python@v6` (Node 24).
 
@@ -18,7 +40,7 @@ Le moteur validé est **CSE WARP V17.037**, source **Beta 56** avec les optimisa
 | macOS ARM64 MoltenVK | Compilation réussie. | [Build 24](https://github.com/glaby91/moteur3d/actions/runs/47069558780) |
 | Android | APK x86_64 et ARM64 compilés. La QA émulateur a échoué sur un crash natif ; le job de repli et la comparaison ont été ignorés. | [Build 24 et logs](https://github.com/glaby91/moteur3d/actions/runs/47069558892) |
 
-**Bilan plateformes :** les compilations des quatre cibles sont réussies. Android n’est pas encore validé à l’exécution sur émulateur. Linux utilise Lavapipe ; macOS utilise MoltenVK. Ces runs ne prouvent pas la parité visuelle sur GPU physique.
+**Bilan au 3 décembre :** les compilations des quatre cibles étaient réussies, mais la QA Android sur émulateur échouait alors sur un crash natif. Le statut corrigé du 7 décembre est indiqué dans le bilan d’audit en tête du README. Linux utilise Lavapipe ; macOS utilise MoltenVK. Ces runs ne prouvent pas la parité visuelle sur GPU physique.
 
 ### Ce que Modular 003 apporte
 
@@ -52,7 +74,7 @@ Scène officielle : [V17.644](https://github.com/glaby91/moteur3d-scene/releases
 - Décomposition : une fonction par responsabilité, noms explicites, sans surcharge, sans copies ou synchronisations supplémentaires ; mutualisation des fonctions communes.
 - Démarrage LumaTrace : mesurer les coûts de préparation et de construction BVH/BVH4 ; privilégier le cache CSP001 associé à la scène. Aucun gain nouveau mesuré.
 - Parité DX11/Vulkan et optimisation HD620 : objectifs maintenus, à mesurer.
-- Validation : audit Modular 003 intégré dans `master`; les nouvelles compilations Windows, Linux et macOS sont réussies. Les APK Android sont compilés; son QA émulateur reste à résoudre. Les modules optionnels restent soumis à leurs validations backend spécifiques.
+- Validation historique : l’audit Modular 003 est intégré dans `master`. Pour l’état des correctifs et des builds du 7 décembre, voir le bilan à jour en tête du README. Les modules optionnels restent soumis à leurs validations backend spécifiques.
 
 
 ## Chantiers en cours — 29 novembre 2026
@@ -76,7 +98,7 @@ Les optimisations Modular 003 sont intégrées dans `master`. Les validations et
 
 ## Distributions V17.031 — quatre plateformes
 
-Packages compilés sur les branches correctives avant leur intégration dans `master`. Les sources et workflows des quatre OS sont désormais réunis sur la branche principale ; les builds de la fusion doivent être revalidés. Les artefacts Actions ci-dessous restent liés à leurs commits d'origine et ont une rétention limitée.
+Ces packages V17.031 sont des artefacts historiques compilés avant l’intégration. Les builds post-fusion sur `master` sont récapitulés dans le bilan à jour en tête du README. Les artefacts Actions ci-dessous restent liés à leurs commits d’origine et ont une rétention limitée.
 
 | Plateforme | Package disponible | État avant intégration | Scène |
 |---|---|---|---|
@@ -95,7 +117,7 @@ Android reste expérimental : [Build 11](https://github.com/glaby91/moteur3d/act
 ### Profil de démarrage Windows
 
 - LumaTrace BVH4, Ultra, MSAA 8× demandé (repli matériel possible), anisotropie 16×, LOD 200 %, LOD adaptatif désactivé, culling conservatif activé.
-- Rebonds indirects, couleurs équilibrées et compression filmique actifs ; exposition 0,85. Nuages désactivés par défaut pour LumaTrace, Z Escargot 008B et Z Material actifs ; Z Reflect conservé en alternative (F8), Z Atmosphere reste opt-in.
+- Rebonds indirects, couleurs équilibrées et compression filmique actifs ; exposition 0,85. Nuages désactivés par défaut pour LumaTrace ; Z-Escargot 008C et Z Material sont disponibles. Z Reflect est désactivé par défaut et reste un diagnostic explicite (`M3D_V17_ZREFLECT=1`) ; Z Atmosphere reste opt-in.
 - Caméra piscine de la scène V17.634, ajoutée en mémoire côté moteur sans modification du dépôt scène : eye (29.90612030029297, 2.245000123977661, -18.339569091796875), target (29.043092727661133, 2.286057472229004, -18.843053817749023), FOV 61°. Les anciennes caméras et raccourcis sont conservés ; autres scènes gardent leurs vues d'origine.
 - Le profil Ultra est réappliqué au lancement normal (les contrôles restent modifiables pendant la session). `M3D_V17_LEGACY_STARTUP=1` restaure l'ancien démarrage ; `M3D_V17_HD620_INTERACTIVE_REDUCE=1` autorise la réduction temporaire du MSAA à 2× en exploration HD620. Le profil Vulkan explicite et les smokes restent inchangés. La qualité maximale peut fortement réduire les FPS sur HD620.
 - Pour exporter un cadrage : Fichier → Copier la position caméra (JSON). Le raccourci Ctrl+Maj+C peut être intercepté par la fenêtre GPU dédiée.
@@ -595,7 +617,7 @@ La radio se pilote depuis le panneau latéral **SON AMBIANT** : démarrer/arrêt
 | **CPU Éclairage global — 4 rebonds** | Ray tracing CPU et davantage de rebonds GI | Calcul plus lourd, destiné aux rendus de qualité. |
 | **V17 GPU D3D11 Raster** | Rasterisation matérielle, profondeur et shaders | Backend recommandé pour explorer en temps réel. Éclairage raster approximatif. |
 | **V17 Vulkan Raster** | Rasterisation Vulkan | Expérimental ; dépend du pilote et de la disponibilité du SDK à la compilation. |
-| **LumaTrace BVH4 — éclairage GPU + réflexions** | Raster DX11 + Compute GPU BVH4, éclairage direct/indirect par sondes, réflexions planaires | Backend hybride temps réel, pas un path tracer multi-rebonds ni DXR. Escargot 008B actif par défaut sous Windows ; Z Reflect disponible avec F8. |
+| **LumaTrace BVH4 — éclairage GPU + réflexions** | Raster DX11 + Compute GPU BVH4, éclairage direct/indirect par sondes, réflexions planaires | Backend hybride temps réel, pas un path tracer multi-rebonds ni DXR. La télémétrie identifie Z-Escargot 008C ; Z Reflect est désactivé par défaut et réservé au diagnostic explicite (`M3D_V17_ZREFLECT=1`). |
 
 Sur Windows, l’option **Affichage GPU direct natif** permet aux backends DX11, Vulkan et LumaTrace de présenter dans leur propre fenêtre. Désactivez-la pour utiliser la sortie Qt/QImage. Vulkan peut rester indisponible si le SDK n’était pas présent à la compilation ou si le pilote ne permet pas son initialisation. Le menu indique l’état du backend.
 
@@ -603,9 +625,9 @@ Sur Windows, l’option **Affichage GPU direct natif** permet aux backends DX11,
 
 LumaTrace s'appuie sur le pipeline raster Direct3D 11 pour la visibilité principale, les matériaux PBR, les textures, la profondeur et la présentation native. Les calculs massifs restent sur le GPU : compute HLSL, parcours BVH4, radiance directe par triangle et éclairage indirect approximé par sondes spatiales. La voie de sondes utilise deux passes et n'est pas un path tracer à rebonds arbitraires. Les données de scène et buffers indexés restent autant que possible résidents sur GPU ; en présentation native, aucune lecture des pixels vers le CPU n'est nécessaire. Le CPU prépare la géométrie, les index, les sélections et commandes ; il ne recalcule pas une image GPU. Les caches précalculés de la scène réduisent le travail au chargement. Le module adaptatif de budget 0/1 reste optionnel (`M3D_V17_LUMA_ADAPTIVE=1`), pas activé arbitrairement.
 
-### Z Escargot 008B — réflexions géométriques par défaut
+### Z Escargot 008C — réflexions géométriques
 
-Validé visuellement par l'utilisateur sur la scène V17.634, [build Windows 008B](https://github.com/glaby91/moteur3d/actions/runs/46172339017). Sans rayon BVH pour les reflets, budget global de 120 000 triangles GPU rembourrés, exclusion des sources les plus éloignées seulement en cas de dépassement, quatre récepteurs au maximum. F8 bascule entre Escargot et Z Reflect sous LumaTrace Windows. `CSE_WARP_ESCARGOT=0` force la désactivation au démarrage ; `CSE_WARP_ESCARGOT_ADAPTIVE_008=0` permet le retour à 007. Le mode `LANCER_CSE_WARP_ZREFLECT.bat` démarre avec Z Reflect ; `PROFILER_ESCARGOT_008.bat` compare les deux méthodes. Les modes DX11 Raster, Vulkan et CPU ne changent pas. [Documentation technique](docs/research/Z_ESCARGOT_GPU_008.md).
+La campagne de piscine Z-Escargot 008C est passée sur quatre quadrants ([run 23](https://github.com/glaby91/moteur3d/actions/runs/47785098688)). L’architecture géométrique héritée de 008B évite un rayon BVH pour les reflets, garde un budget global de triangles rembourrés, exclut les sources les plus éloignées seulement en cas de dépassement et limite les récepteurs. `CSE_WARP_ESCARGOT=0` force la désactivation au démarrage ; `CSE_WARP_ESCARGOT_ADAPTIVE_008=0` permet le retour à 007. Z Reflect n’est pas un remplacement automatique : il est désactivé par défaut et s’active explicitement avec `M3D_V17_ZREFLECT=1`. [Documentation technique](docs/research/Z_ESCARGOT_GPU_008.md).
 
 ### Z Reflect — réflexions planaires alternatives
 
@@ -677,7 +699,7 @@ Le moteur et la scène ont des versions indépendantes. Toutes les commandes ci-
 
 CMake 3.24 minimum, C++17 et Python 3 (3.12 en CI) pour les outils et ressources générées. Vulkan requiert un périphérique/driver compatible avec le minimum du backend (API 1.3.204). Une compilation réussie ne valide pas le GPU physique.
 
-**État des correctifs de packaging :** les options de compilation sans scène et le portage Android sont intégrés à `master`. Voir [politique desktop](v17/docs/SCENE_BUILD_POLICY.md) et [politique Android](experiments/android-vulkan/SCENE_BUILD_POLICY.md). Les trois builds desktop 14 ont réussi avant fusion ; les APK Android 11 ont été compilés et contrôlés, mais la QA de mise en arrière-plan sur émulateur reste ouverte. Les builds master nécessitent leur propre validation.
+**État des correctifs de packaging :** les options de compilation sans scène et le portage Android sont intégrés à `master`. Voir [politique desktop](v17/docs/SCENE_BUILD_POLICY.md) et [politique Android](experiments/android-vulkan/SCENE_BUILD_POLICY.md). Les builds master Windows Vulkan, Linux Vulkan, macOS MoltenVK et Android sont récapitulés dans le bilan d’audit en tête du README ; la validation Android émulateur a réussi sur le commit du PR et le run master correspondant est lié dans le tableau.
 
 | Option CMake (master) | Défaut | Effet |
 |---|---|---|
@@ -892,7 +914,7 @@ Les benchmarks d’aperçu lisent les pixels hors écran : ils ne mesurent ni la
 
 ## Validation et limites
 
-Le workflow Windows x64 compile les cibles V16/V17 et les outils, vérifie le paquet, exécute les précontrôles Z Material, les diagnostics natifs, les tests R001, Z Reflect, émission et atmosphère sur WARP, ainsi que le chargement et les contrôles de navigation. Il ne réalise pas automatiquement une campagne FPS matérielle complète. Une CI verte valide les chemins exécutés sur le runner, pas la fluidité sur le GPU de l’utilisateur. Vulkan et LumaTrace restent expérimentaux ; les performances matérielles, la parité visuelle complète et les coûts de présentation native doivent être vérifiés séparément.
+Les workflows Windows, Linux, macOS et Android couvrent des builds, des tests de rendu logiciel et des contrôles d’interface ; les runs récents sont listés en tête. Ils ne réalisent pas de campagne FPS sur le GPU physique de l’utilisateur. Une CI verte valide les chemins exécutés sur le runner, pas la fluidité matérielle ni la parité visuelle complète. Vulkan et LumaTrace restent expérimentaux ; les performances matérielles et les coûts de présentation native doivent être vérifiés séparément.
 
 La version **LumaTrace BVH4** est un backend hybride d’éclairage GPU et de réflexions planaires. Elle ne remplace pas le moteur CPU complet et ne constitue pas encore un path tracer multi-rebonds. Les résultats de benchmark doivent donc être lus comme des chemins distincts, pas comme une comparaison de qualité physique universelle.
 
