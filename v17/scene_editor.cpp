@@ -34,6 +34,7 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTreeWidget>
+#include <QToolBar>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QVector>
@@ -756,7 +757,7 @@ private:
         instances.append(copy);
         resource.data.insert(QStringLiteral("instances"), instances);
         resource.modified = true;
-        locations_.insert(newId, {resourceIndex, instances.size() - 1});
+        locations_.insert(newId, {resourceIndex, int(instances.size() - 1)});
         rebuildTree(newId);
         updateWindowTitle();
         previewAction_->setText(QStringLiteral("Recharger dans WARP"));
