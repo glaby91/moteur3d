@@ -127,7 +127,8 @@ PreviewOutcome renderScenePreview(m3d::v16::SceneDatabase database,
     outcome.generation = generation;
     QElapsedTimer timer;
     timer.start();
-    auto built = m3d::v16::buildRuntime(database, 384);
+    // buildRuntime requires power-of-two mip resolutions; keep the editor preview lightweight.
+    auto built = m3d::v16::buildRuntime(database, 256);
     if (!built) {
         outcome.error = built.error;
         return outcome;
