@@ -191,7 +191,9 @@ public:
         }
     }
     void ground(const Scene& scene) {
-        if (scene.obj.empty()) return;
+        // Bounded scene sets carry their own terrain/floor; avoid allocating
+        // a duplicate 0.5 m grid across the whole scene bounds.
+        if (scene.finiteGround || scene.obj.empty()) return;
         V mn=scene.obj.front().mn,mx=scene.obj.front().mx;
         for(const Obj& o:scene.obj){
             mn.x=std::min(mn.x,o.mn.x);mn.z=std::min(mn.z,o.mn.z);
