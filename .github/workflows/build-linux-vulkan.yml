@@ -73,7 +73,7 @@ jobs:
           cmake -S v17 -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DM3D_REQUIRE_VULKAN=ON -DV17_CI_BUILD_NUMBER="$GITHUB_RUN_NUMBER" -DV17_GIT_SHA="$GITHUB_SHA" -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DV17_SCENE_SOURCE_DIR="$RUNNER_TEMP/v17-scene/benchmark-civic" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON
       - name: Compile engine, SPIR-V and Vulkan tests
         run: |
-          cmake --build build-linux --parallel 4 --target moteur3d_v17 moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke v17_linux_audio_smoke
+          cmake --build build-linux --parallel 4 --target moteur3d_v17 v17_scene_editor moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke v17_linux_audio_smoke
       - name: Check Vulkan CPU tests and actual shader rendering using Mesa lavapipe
         env:
           QT_QPA_PLATFORM: offscreen
@@ -92,7 +92,7 @@ jobs:
           name="CSE-WARP-V${product}-Linux-Vulkan-GitHub-${GITHUB_RUN_NUMBER}-x86_64"
           dst="dist-linux/$name"
           mkdir -p "$dst"
-          cp build-linux/moteur3d_v17 build-linux/moteur3d_v17_benchmark build-linux/moteur3d_v17_campaign build-linux/v17_vulkan_gpu_smoke "$dst/"
+          cp build-linux/moteur3d_v17 build-linux/CSE_WARP_Scene_Editor build-linux/moteur3d_v17_benchmark build-linux/moteur3d_v17_campaign build-linux/v17_vulkan_gpu_smoke "$dst/"
           cp build-linux/libmoteur3d_v16_core.so "$dst/"
           cp -r build-linux/vulkan build-linux/audio build-linux/shaders "$dst/"
           for shader in \
@@ -157,13 +157,22 @@ jobs:
           exec ./moteur3d_v17 "$@"
           SH
           chmod +x "$dst/lancer.sh"
+          cat > "$dst/lancer-editeur.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -e
+          cd -- "$(dirname -- "$0")"
+          export LD_LIBRARY_PATH="$PWD:$PWD/qt/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="$PWD/qt/plugins"
+          exec ./CSE_WARP_Scene_Editor "$@"
+          SH
+          chmod +x "$dst/lancer-editeur.sh"
           printf '{"productVersion":"%s","githubActionsRun":"%s","sourceCommit":"%s","platform":"linux-x86_64","backend":"Vulkan","presentation":"Qt QImage","bundledSceneRevision":"%s","bundledSceneArchiveSha256":"%s"}\n' "$product" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$SCENE_REVISION" "$SCENE_ZIP_SHA" > "$dst/BUILD_INFO.json"
           cp "$dst/BUILD_INFO.json" "$GITHUB_WORKSPACE/linux-build-info.json"
           cp "$dst/SCENE_VERSION.json" "$GITHUB_WORKSPACE/linux-scene-version.json"
           # Validate the distributable in isolation from the Qt SDK environment.
           package="$(realpath "$dst")"
           runtime="$package:$package/qt/lib"
-          for binary in moteur3d_v17 moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke; do
+          for binary in moteur3d_v17 CSE_WARP_Scene_Editor moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke; do
             env -u QT_ROOT_DIR -u QT_PLUGIN_PATH LD_LIBRARY_PATH="$runtime" ldd "$package/$binary"
           done | tee linux-ldd.txt
           ! grep -q 'not found' linux-ldd.txt

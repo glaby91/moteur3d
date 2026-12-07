@@ -50,7 +50,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build integrated Windows V17 application
         run: |
-          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_escargot_explore_smoke --parallel 4
+          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot_explore_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Guard Vulkan Z-Escargot UI routing
         run: |
@@ -70,7 +70,7 @@ jobs:
           $source = $executables[0].DirectoryName
           $dist = Join-Path $PWD 'dist-vulkan-windows'
           New-Item -ItemType Directory -Force $dist | Out-Null
-          foreach ($item in @('moteur3d_v17.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
+          foreach ($item in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
             $p = Join-Path $source $item
             if (!(Test-Path -LiteralPath $p)) { throw "Missing application resource: $item" }
             Copy-Item -LiteralPath $p -Destination $dist -Recurse -Force
@@ -82,12 +82,15 @@ jobs:
           if ($scene.revision -ne 'V17.648') { throw "Unexpected scene revision: $($scene.revision)" }
           windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($name in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
+          windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($name in @('CSE_WARP_Scene_Editor.exe','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
             if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
           }
           @{productVersion='17.037'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.648'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start moteur3d_v17.exe after extracting the whole folder.','The V17.648 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
@@ -97,7 +100,7 @@ jobs:
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
           Copy-Item -LiteralPath dist-vulkan-windows -Destination $dest -Recurse -Force
           $roots = @(Get-ChildItem package-root -Force)
-          if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe")) {
+          if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe") -or !(Test-Path -LiteralPath "$dest/CSE_WARP_Scene_Editor.exe")) {
             throw 'Invalid package root structure'
           }
       - name: Publish Windows ZIP immediately

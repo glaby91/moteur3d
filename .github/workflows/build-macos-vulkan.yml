@@ -94,8 +94,8 @@ jobs:
       - name: Compile actual engine, tools and original Vulkan shaders
         run: |
           set -euo pipefail
-          cmake --build build-macos --parallel 4 --target moteur3d_v17 moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_gibake v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke v17_macos_scene_smoke v17_macos_opt_bench 2>&1 | tee results/build.log
-          file build-macos/moteur3d_v17 build-macos/v16/libmoteur3d_v16_core.dylib | tee results/binaries.txt
+          cmake --build build-macos --parallel 4 --target moteur3d_v17 v17_scene_editor moteur3d_v17_benchmark moteur3d_v17_campaign moteur3d_v17_gibake v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke v17_macos_scene_smoke v17_macos_opt_bench 2>&1 | tee results/build.log
+          file build-macos/moteur3d_v17 build-macos/CSE_WARP_Scene_Editor build-macos/v16/libmoteur3d_v16_core.dylib | tee results/binaries.txt
       - name: Actual Vulkan raster and scene tests via MoltenVK (both profiles)
         run: |
           set -euo pipefail
@@ -210,7 +210,7 @@ jobs:
           name="CSE-WARP-V${V17_PRODUCT}-macOS-ARM64-MoltenVK-build-$GITHUB_RUN_NUMBER"
           dst="dist/$name"
           mkdir -p "$dst"
-          cp build-macos/moteur3d_v17 build-macos/moteur3d_v17_benchmark build-macos/moteur3d_v17_campaign build-macos/moteur3d_v17_gibake build-macos/v17_vulkan_gpu_smoke build-macos/v17_macos_scene_smoke "$dst/"
+          cp build-macos/moteur3d_v17 build-macos/CSE_WARP_Scene_Editor build-macos/moteur3d_v17_benchmark build-macos/moteur3d_v17_campaign build-macos/moteur3d_v17_gibake build-macos/v17_vulkan_gpu_smoke build-macos/v17_macos_scene_smoke "$dst/"
           cp build-macos/v16/libmoteur3d_v16_core.dylib "$dst/"
           cp -R build-macos/vulkan build-macos/audio build-macos/shaders build-macos/benchmark-civic "$dst/"
           for shader in \
@@ -238,7 +238,20 @@ jobs:
           exec ./moteur3d_v17 "$@"
           SH
           chmod +x "$dst/lancer.sh"
-          printf 'Experimental ARM64 developer package. Requires Qt 6.10.3 macOS (Multimedia) and LunarG Vulkan SDK 1.4.363.1. Set QT_ROOT_DIR and VULKAN_SDK, then ./lancer.sh benchmark-civic/scene.json. Not signed/notarized, no native WSI; Qt QImage presentation only.\n' > "$dst/README.txt"
+          cat > "$dst/lancer-editeur.sh" <<'SH'
+          #!/bin/bash
+          set -e
+          cd "$(dirname "$0")"
+          : "${VULKAN_SDK:?Set VULKAN_SDK to your Vulkan SDK macOS directory}"
+          : "${QT_ROOT_DIR:?Set QT_ROOT_DIR to your Qt 6.10.3 macOS directory}"
+          export DYLD_LIBRARY_PATH="$PWD:$VULKAN_SDK/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          export DYLD_FRAMEWORK_PATH="$QT_ROOT_DIR/lib${DYLD_FRAMEWORK_PATH:+:$DYLD_FRAMEWORK_PATH}"
+          export QT_PLUGIN_PATH="$QT_ROOT_DIR/plugins"
+          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
+          exec ./CSE_WARP_Scene_Editor "$@"
+          SH
+          chmod +x "$dst/lancer-editeur.sh"
+          printf 'Experimental ARM64 developer package. Requires Qt 6.10.3 macOS (Multimedia) and LunarG Vulkan SDK 1.4.363.1. Set QT_ROOT_DIR and VULKAN_SDK, then ./lancer.sh benchmark-civic/scene.json or ./lancer-editeur.sh. Not signed/notarized, no native WSI; Qt QImage presentation only.\n' > "$dst/README.txt"
           otool -L "$dst/moteur3d_v17" "$dst/libmoteur3d_v16_core.dylib" | tee results/otool.txt
           printf '{"productVersion":"%s","githubActionsRun":"%s","sourceCommit":"%s","platform":"macos-arm64","backend":"Vulkan/MoltenVK","sceneRevision":"%s","standalone":false}\n' "$V17_PRODUCT" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$SCENE_REVISION" > "$dst/BUILD_INFO.json"
           tar -C dist -czf "$name.tar.gz" "$name"

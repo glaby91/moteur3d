@@ -208,6 +208,25 @@ target_include_directories(moteur3d_v17 PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 target_link_libraries(moteur3d_v17 PRIVATE cse_warp::core Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Multimedia)
+
+# Separate scene-authoring launcher. It edits scene resources, then starts the
+# production V17 executable for every preview; it has no second renderer.
+if(NOT ANDROID)
+    if(WIN32)
+        qt_add_executable(v17_scene_editor WIN32 "scene_editor.cpp")
+    else()
+        qt_add_executable(v17_scene_editor "scene_editor.cpp")
+    endif()
+    set_target_properties(v17_scene_editor PROPERTIES
+        OUTPUT_NAME "CSE_WARP_Scene_Editor")
+    if(APPLE)
+        set_target_properties(v17_scene_editor PROPERTIES MACOSX_BUNDLE FALSE)
+    endif()
+    target_link_libraries(v17_scene_editor PRIVATE Qt6::Widgets)
+    if(MSVC)
+        target_compile_options(v17_scene_editor PRIVATE /O2 /EHsc /utf-8)
+    endif()
+endif()
 if(WIN32)
     # About dialog queries the DXGI primary adapter name without changing device selection.
     target_link_libraries(moteur3d_v17 PRIVATE dxgi xaudio2 crypt32)
@@ -654,8 +673,13 @@ if(MSVC)
     target_compile_options(moteur3d_v17_benchmark PRIVATE /O2 /EHsc /utf-8)
     target_compile_options(moteur3d_v17_benchui PRIVATE /O2 /EHsc /utf-8)
 endif()
-install(TARGETS moteur3d_v17 moteur3d_v17_benchmark moteur3d_v17_campaign
-    RUNTIME DESTINATION .)
+if(NOT ANDROID)
+    install(TARGETS moteur3d_v17 v17_scene_editor moteur3d_v17_benchmark moteur3d_v17_campaign
+        RUNTIME DESTINATION .)
+else()
+    install(TARGETS moteur3d_v17 moteur3d_v17_benchmark moteur3d_v17_campaign
+        RUNTIME DESTINATION .)
+endif()
 
 if(WIN32)
     # Dedicated generic geometry/material loader validation. Do not use the
