@@ -20,13 +20,13 @@ Le [PR #111](https://github.com/glaby91/moteur3d/pull/111) a intégré les corre
 | Validation | Résultat | Run |
 |---|---|---|
 | Windows V17/V16 | Régressions complètes, 55 rendus WARP et suite CTest réussis. Les dix passes de scène sont conservées par les contrôles automatiques ; ce résultat n’est pas une validation artistique ou une mesure sur GPU physique. | [Run 826](https://github.com/glaby91/moteur3d/actions/runs/47785098690) · [Build V17](https://github.com/glaby91/moteur3d/actions/runs/47785098665) |
-| Windows Vulkan natif | Paquet construit ; contrôle d’interface 008C et parcours caméra réussis après correction du guard. | [Run 28](https://github.com/glaby91/moteur3d/actions/runs/47796126436) |
+| Windows Vulkan natif | Paquet construit ; contrôle d’interface 008C et parcours caméra réussis après correction du guard. [Télécharger le ZIP](https://github.com/glaby91/moteur3d/actions/runs/47796126436/artifacts/16047324644) | [Run 28](https://github.com/glaby91/moteur3d/actions/runs/47796126436) |
 | Linux Vulkan x86_64 | Build et tests réussis sur le runner logiciel. | [Build 62](https://github.com/glaby91/moteur3d/actions/runs/47795237410) |
 | macOS ARM64 / MoltenVK | Build et tests de rendu/scène réussis. | [Build 62](https://github.com/glaby91/moteur3d/actions/runs/47795237455) |
-| Android | APK x86_64 et ARM64 réussis après la relance de l’APK x86_64 (premier essai limité par Maven HTTP 429). La QA émulateur (deux reprises) et la comparaison d’images ont réussi sur le commit du PR ; le run master lié retrace la relance des APK après l’erreur Maven. | [Build 35](https://github.com/glaby91/moteur3d/actions/runs/47795237940) · [QA émulateur du PR](https://github.com/glaby91/moteur3d/actions/runs/47785098646) |
+| Android | APK x86_64 et ARM64 réussis après la relance de l’APK x86_64 (premier essai limité par Maven HTTP 429). La QA émulateur (deux reprises) et la comparaison d’images ont réussi sur le commit du PR. [APK x86_64](https://github.com/glaby91/moteur3d/actions/runs/47795237940/artifacts/16049246281) · [APK ARM64](https://github.com/glaby91/moteur3d/actions/runs/47795237940/artifacts/16049540599) | [Build 35](https://github.com/glaby91/moteur3d/actions/runs/47795237940) · [QA émulateur du PR](https://github.com/glaby91/moteur3d/actions/runs/47785098646) |
 | Parcours piscine Z-Escargot 008C | Deux tours, quatre quadrants ; succès. | [Run 23](https://github.com/glaby91/moteur3d/actions/runs/47785098688) |
 
-Les tests Android utilisent Vulkan logiciel/SwiftShader ; Linux utilise Lavapipe et Windows WARP. Aucun résultat de cette campagne ne garantit les FPS ni la parité visuelle sur un GPU physique. Les builds macOS utilisent MoltenVK.
+Les artefacts Actions liés à ces builds sont temporaires et soumis à la rétention GitHub. Les tests Android utilisent Vulkan logiciel/SwiftShader ; Linux utilise Lavapipe et Windows WARP. Aucun résultat de cette campagne ne garantit les FPS ni la parité visuelle sur un GPU physique. Les builds macOS utilisent MoltenVK.
 
 
 ## Bilan CI historique — Beta 56 + Modular 003 (3 décembre 2026)
