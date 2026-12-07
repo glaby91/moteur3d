@@ -11,6 +11,19 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QDoubleSpinBox>
+#include <QComboBox>
+#include <QColorDialog>
+#include <QCheckBox>
+#include <QFutureWatcher>
+#include <QPixmap>
+#include <QPainter>
+#include <QElapsedTimer>
+#include <QSizePolicy>
+#include <QSpinBox>
+#include <QTabWidget>
+#include <QTimer>
+#include <QtConcurrent/QtConcurrentRun>
+#include "moteur3d_v17_render.h"
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -56,6 +69,124 @@ struct InstanceLocation {
     int resource = -1;
     int index = -1;
 };
+
+QString arrayKeyForKind(const QString& kind) {
+    if (kind == QStringLiteral("geometry")) return QStringLiteral("meshes");
+    if (kind == QStringLiteral("instances")) return QStringLiteral("instances");
+    if (kind == QStringLiteral("materials")) return QStringLiteral("materials");
+    if (kind == QStringLiteral("pbr")) return QStringLiteral("sets");
+    if (kind == QStringLiteral("lighting")) return QStringLiteral("lights");
+    if (kind == QStringLiteral("cameras")) return QStringLiteral("cameras");
+    return {};
+}
+
+struct PreviewOutcome {
+    quint64 generation = 0;
+    QImage image;
+    QString renderer;
+    QString error;
+    double milliseconds = 0.0;
+};
+
+class PreviewCanvas final : public QWidget {
+public:
+    explicit PreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
+        setMinimumSize(520, 300);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+    void setImage(QImage image) { image_ = std::move(image); update(); }
+    void setPlaceholder(QString text) { placeholder_ = std::move(text); image_ = {}; update(); }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor(7, 11, 16));
+        if (image_.isNull()) {
+            painter.setPen(QColor(160, 177, 191));
+            painter.drawText(rect().adjusted(28, 20, -28, -20),
+                             Qt::AlignCenter | Qt::TextWordWrap,
+                             placeholder_.isEmpty()
+                                 ? QStringLiteral("Ouvrez une scène pour afficher son rendu.")
+                                 : placeholder_);
+            return;
+        }
+        QSize target = image_.size();
+        target.scale(size(), Qt::KeepAspectRatio);
+        const QRect destination(QPoint((width() - target.width()) / 2,
+                                       (height() - target.height()) / 2), target);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(destination, image_);
+    }
+private:
+    QImage image_;
+    QString placeholder_;
+};
+
+PreviewOutcome renderScenePreview(m3d::v16::SceneDatabase database,
+                                  quint64 generation, QSize requestedSize) {
+    PreviewOutcome outcome;
+    outcome.generation = generation;
+    QElapsedTimer timer;
+    timer.start();
+    auto built = m3d::v16::buildRuntime(database, 384);
+    if (!built) {
+        outcome.error = built.error;
+        return outcome;
+    }
+    auto runtime = std::make_shared<m3d::v16::Runtime>(std::move(built.runtime));
+    auto databasePointer =
+        std::make_shared<m3d::v16::SceneDatabase>(std::move(database));
+
+    m3d::v16::CameraPreset camera;
+    if (!runtime->cameras.isEmpty()) {
+        camera = runtime->cameras.front();
+    } else {
+        const auto& objects = runtime->renderScene.obj;
+        m3d::V minimum{m3d::INF, m3d::INF, m3d::INF};
+        m3d::V maximum{-m3d::INF, -m3d::INF, -m3d::INF};
+        for (const auto& object : objects) {
+            minimum.x = std::min(minimum.x, object.mn.x);
+            minimum.y = std::min(minimum.y, object.mn.y);
+            minimum.z = std::min(minimum.z, object.mn.z);
+            maximum.x = std::max(maximum.x, object.mx.x);
+            maximum.y = std::max(maximum.y, object.mx.y);
+            maximum.z = std::max(maximum.z, object.mx.z);
+        }
+        if (!std::isfinite(minimum.x) || !std::isfinite(maximum.x)) {
+            outcome.error = QStringLiteral("La scène ne contient aucun maillage affichable.");
+            return outcome;
+        }
+        const m3d::V center = (minimum + maximum) * 0.5f;
+        const float span = std::max({maximum.x - minimum.x, maximum.y - minimum.y,
+                                     maximum.z - minimum.z, 1.0f});
+        camera.id = QStringLiteral("editor-auto");
+        camera.name = QStringLiteral("Vue automatique");
+        camera.target = center;
+        camera.eye = center + m3d::V{span * 1.35f, span * 0.75f, span * 1.65f};
+        camera.fov = 55.f;
+    }
+
+    cse::v17render::Request request;
+    request.scene = std::move(runtime);
+    request.sceneDatabase = std::move(databasePointer);
+    request.serial = std::make_shared<std::atomic<uint64_t>>(generation);
+    request.generation = generation;
+    request.cameraPose = camera;
+    request.width = std::max(320, requestedSize.width());
+    request.height = std::max(180, requestedSize.height());
+    request.backend = 0;
+    request.backendKey = "cpu";
+    request.renderHour = request.scene->daylightHour;
+    request.shadowHour = request.scene->daylightHour;
+    request.shadowCache = std::make_shared<cse::v17render::CpuShadowCache>();
+    const auto rendered = cse::v17render::execute(request);
+    outcome.image = rendered.image;
+    outcome.renderer = rendered.renderer;
+    outcome.error = rendered.error;
+    outcome.milliseconds = timer.elapsed();
+    if (outcome.image.isNull() && outcome.error.isEmpty())
+        outcome.error = QStringLiteral("Le moteur n'a pas produit d'image.");
+    return outcome;
+}
 
 bool readObjectFile(const QString& path, QJsonObject& object, QString& error) {
     QFile file(path);
@@ -187,7 +318,7 @@ public:
                 QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this](int code, QProcess::ExitStatus) {
             engineState_->setText(QStringLiteral("Moteur arrêté (code %1)").arg(code));
-            previewAction_->setText(QStringLiteral("Afficher dans WARP"));
+            previewAction_->setText(QStringLiteral("Lancer dans le moteur"));
         });
         connect(engineProcess_, &QProcess::errorOccurred, this,
                 [this](QProcess::ProcessError error) {
@@ -223,15 +354,38 @@ protected:
 
 private:
     QTreeWidget* tree_ = nullptr;
+    PreviewCanvas* previewCanvas_ = nullptr;
     QLabel* sceneLabel_ = nullptr;
     QLabel* objectLabel_ = nullptr;
+    QLabel* meshInfo_ = nullptr;
+    QLabel* materialInfo_ = nullptr;
+    QLabel* previewState_ = nullptr;
     QLabel* engineState_ = nullptr;
     QPlainTextEdit* engineLog_ = nullptr;
+    QTabWidget* inspectorTabs_ = nullptr;
+    QComboBox* geometryChoice_ = nullptr;
+    QComboBox* materialChoice_ = nullptr;
+    QSpinBox* vertexIndex_ = nullptr;
+    QSpinBox* faceIndex_ = nullptr;
     std::array<QDoubleSpinBox*, 3> positionFields_{};
     std::array<QDoubleSpinBox*, 3> sizeFields_{};
+    std::array<QDoubleSpinBox*, 3> vertexFields_{};
+    std::array<QDoubleSpinBox*, 3> emissionColorFields_{};
+    std::array<QSpinBox*, 3> faceFields_{};
     QDoubleSpinBox* rotationField_ = nullptr;
+    QDoubleSpinBox* roughnessField_ = nullptr;
+    QDoubleSpinBox* metallicField_ = nullptr;
+    QDoubleSpinBox* transmissionField_ = nullptr;
+    QDoubleSpinBox* reflectivityField_ = nullptr;
+    QDoubleSpinBox* iorField_ = nullptr;
+    QDoubleSpinBox* emissionIntensityField_ = nullptr;
+    QCheckBox* emissionEnabled_ = nullptr;
+    QPushButton* baseColorButton_ = nullptr;
+    QColor baseColor_{180, 180, 180};
     QAction* previewAction_ = nullptr;
     QProcess* engineProcess_ = nullptr;
+    QFutureWatcher<PreviewOutcome>* previewWatcher_ = nullptr;
+    QTimer* previewTimer_ = nullptr;
 
     QString manifestPath_;
     QString sceneRoot_;
@@ -241,6 +395,8 @@ private:
     QVector<ResourceDocument> resources_;
     QHash<QString, InstanceLocation> locations_;
     bool loadingControls_ = false;
+    bool previewPending_ = false;
+    quint64 previewGeneration_ = 0;
 
     void buildInterface() {
         auto* openAction = new QAction(QStringLiteral("Ouvrir"), this);
@@ -248,7 +404,8 @@ private:
         auto* saveCopyAction = new QAction(QStringLiteral("Enregistrer une copie…"), this);
         auto* duplicateAction = new QAction(QStringLiteral("Dupliquer l'objet"), this);
         auto* removeAction = new QAction(QStringLiteral("Supprimer l'objet"), this);
-        previewAction_ = new QAction(QStringLiteral("Afficher dans WARP"), this);
+        auto* refreshAction = new QAction(QStringLiteral("Actualiser l'aperçu"), this);
+        previewAction_ = new QAction(QStringLiteral("Lancer dans le moteur"), this);
         auto* engineAction = new QAction(QStringLiteral("Choisir moteur…"), this);
         openAction->setShortcut(QKeySequence::Open);
         saveAction->setShortcut(QKeySequence::Save);
@@ -264,6 +421,7 @@ private:
         toolbar->addAction(duplicateAction);
         toolbar->addAction(removeAction);
         toolbar->addSeparator();
+        toolbar->addAction(refreshAction);
         toolbar->addAction(previewAction_);
         toolbar->addAction(engineAction);
 
@@ -272,71 +430,172 @@ private:
         connect(saveCopyAction, &QAction::triggered, this, [this] { saveSceneCopy(); });
         connect(duplicateAction, &QAction::triggered, this, [this] { duplicateSelected(); });
         connect(removeAction, &QAction::triggered, this, [this] { removeSelected(); });
+        connect(refreshAction, &QAction::triggered, this, [this] { renderPreviewNow(); });
         connect(previewAction_, &QAction::triggered, this, [this] { launchPreview(); });
         connect(engineAction, &QAction::triggered, this, [this] { chooseEngine(); });
 
         auto* splitter = new QSplitter(Qt::Horizontal, this);
         tree_ = new QTreeWidget(splitter);
-        tree_->setHeaderLabels({QStringLiteral("Secteurs et objets")});
-        tree_->setMinimumWidth(290);
+        tree_->setHeaderLabels({QStringLiteral("Scène")});
+        tree_->setMinimumWidth(225);
         tree_->setUniformRowHeights(true);
+
+        auto* previewPane = new QWidget(splitter);
+        auto* previewLayout = new QVBoxLayout(previewPane);
+        previewLayout->setContentsMargins(10, 10, 10, 10);
+        auto* previewHeading = new QLabel(QStringLiteral("APERÇU DU MOTEUR"), previewPane);
+        previewHeading->setObjectName(QStringLiteral("sectionHeading"));
+        previewLayout->addWidget(previewHeading);
+        previewCanvas_ = new PreviewCanvas(previewPane);
+        previewCanvas_->setObjectName(QStringLiteral("previewCanvas"));
+        previewCanvas_->setPlaceholder(
+            QStringLiteral("Ouvrez une scène pour voir son rendu ici."));
+        previewLayout->addWidget(previewCanvas_, 1);
+        previewState_ = new QLabel(QStringLiteral("En attente d'une scène"), previewPane);
+        previewState_->setObjectName(QStringLiteral("previewState"));
+        previewLayout->addWidget(previewState_);
 
         auto* inspector = new QWidget(splitter);
         auto* inspectorLayout = new QVBoxLayout(inspector);
-        inspectorLayout->setContentsMargins(14, 14, 14, 14);
-
+        inspectorLayout->setContentsMargins(10, 10, 10, 10);
         sceneLabel_ = new QLabel(QStringLiteral("Aucune scène ouverte"), inspector);
         sceneLabel_->setObjectName(QStringLiteral("sceneHeading"));
         sceneLabel_->setWordWrap(true);
         inspectorLayout->addWidget(sceneLabel_);
+        inspectorTabs_ = new QTabWidget(inspector);
 
-        auto* transformBox = new QGroupBox(QStringLiteral("Objet sélectionné"), inspector);
-        auto* form = new QFormLayout(transformBox);
-        objectLabel_ = new QLabel(QStringLiteral("—"), transformBox);
+        auto* objectPage = new QWidget(inspectorTabs_);
+        auto* objectLayout = new QVBoxLayout(objectPage);
+        objectLabel_ = new QLabel(QStringLiteral("Sélectionnez un objet dans la liste."), objectPage);
+        objectLabel_->setWordWrap(true);
         objectLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        form->addRow(QStringLiteral("Objet"), objectLabel_);
-        form->addRow(QStringLiteral("Position (m)"),
-                      makeVectorEditor(transformBox, positionFields_, -1000000.0, 1000000.0, 0.1));
-        form->addRow(QStringLiteral("Dimensions (m)"),
-                      makeVectorEditor(transformBox, sizeFields_, 0.001, 1000000.0, 0.1));
+        objectLayout->addWidget(objectLabel_);
+        auto* transformBox = new QGroupBox(QStringLiteral("Transformations"), objectPage);
+        auto* transformForm = new QFormLayout(transformBox);
+        transformForm->addRow(QStringLiteral("Position (m)"),
+            makeVectorEditor(transformBox, positionFields_, -1000000.0, 1000000.0, 0.1));
+        transformForm->addRow(QStringLiteral("Dimensions (m)"),
+            makeVectorEditor(transformBox, sizeFields_, 0.001, 1000000.0, 0.1));
         rotationField_ = new QDoubleSpinBox(transformBox);
         rotationField_->setRange(-360000.0, 360000.0);
         rotationField_->setDecimals(2);
         rotationField_->setSingleStep(5.0);
         rotationField_->setSuffix(QStringLiteral("°"));
         rotationField_->setKeyboardTracking(false);
-        form->addRow(QStringLiteral("Rotation Y"), rotationField_);
-        inspectorLayout->addWidget(transformBox);
+        transformForm->addRow(QStringLiteral("Rotation verticale"), rotationField_);
+        objectLayout->addWidget(transformBox);
+        auto* referenceBox = new QGroupBox(QStringLiteral("Ressources utilisées"), objectPage);
+        auto* referenceForm = new QFormLayout(referenceBox);
+        geometryChoice_ = new QComboBox(referenceBox);
+        materialChoice_ = new QComboBox(referenceBox);
+        referenceForm->addRow(QStringLiteral("Maillage"), geometryChoice_);
+        referenceForm->addRow(QStringLiteral("Matériau"), materialChoice_);
+        objectLayout->addWidget(referenceBox);
+        objectLayout->addStretch(1);
+        inspectorTabs_->addTab(objectPage, QStringLiteral("Objet"));
 
-        auto* help = new QLabel(
-            QStringLiteral("Modifiez les transformations ici. Le rendu s'affiche dans la fenêtre "
-                           "du moteur V17 ; après une modification, relancez l'aperçu pour "
-                           "recharger la scène."),
-            inspector);
-        help->setWordWrap(true);
-        help->setObjectName(QStringLiteral("hint"));
-        inspectorLayout->addWidget(help);
-        inspectorLayout->addStretch(1);
+        auto* meshPage = new QWidget(inspectorTabs_);
+        auto* meshLayout = new QVBoxLayout(meshPage);
+        meshInfo_ = new QLabel(QStringLiteral("Sélectionnez un maillage dans la scène."), meshPage);
+        meshInfo_->setWordWrap(true);
+        meshLayout->addWidget(meshInfo_);
+        auto* vertexBox = new QGroupBox(QStringLiteral("Modifier un sommet"), meshPage);
+        auto* vertexForm = new QFormLayout(vertexBox);
+        vertexIndex_ = new QSpinBox(vertexBox);
+        vertexIndex_->setRange(0, 0);
+        vertexForm->addRow(QStringLiteral("Numéro du sommet"), vertexIndex_);
+        vertexForm->addRow(QStringLiteral("Position locale (m)"),
+            makeVectorEditor(vertexBox, vertexFields_, -1000000.0, 1000000.0, 0.05));
+        auto* applyVertexButton = new QPushButton(QStringLiteral("Appliquer le sommet"), vertexBox);
+        vertexForm->addRow(applyVertexButton);
+        meshLayout->addWidget(vertexBox);
+        auto* faceBox = new QGroupBox(QStringLiteral("Modifier un triangle"), meshPage);
+        auto* faceForm = new QFormLayout(faceBox);
+        faceIndex_ = new QSpinBox(faceBox);
+        faceIndex_->setRange(0, 0);
+        faceForm->addRow(QStringLiteral("Numéro du triangle"), faceIndex_);
+        auto* faceVertices = new QWidget(faceBox);
+        auto* faceRow = new QHBoxLayout(faceVertices);
+        faceRow->setContentsMargins(0, 0, 0, 0);
+        for (int corner = 0; corner < 3; ++corner) {
+            faceFields_[size_t(corner)] = new QSpinBox(faceVertices);
+            faceFields_[size_t(corner)]->setRange(0, 0);
+            faceRow->addWidget(new QLabel(QStringLiteral("V%1").arg(corner + 1), faceVertices));
+            faceRow->addWidget(faceFields_[size_t(corner)]);
+        }
+        faceForm->addRow(QStringLiteral("Indices des sommets"), faceVertices);
+        auto* applyFaceButton = new QPushButton(QStringLiteral("Appliquer le triangle"), faceBox);
+        faceForm->addRow(applyFaceButton);
+        meshLayout->addWidget(faceBox);
+        auto* meshHelp = new QLabel(
+            QStringLiteral("Vous pouvez déplacer un sommet ou changer les trois sommets d'un "
+                           "triangle. Les modifications du maillage s'appliquent à tous les objets "
+                           "qui le partagent. Les dimensions des boîtes se règlent dans l'onglet Objet."),
+            meshPage);
+        meshHelp->setWordWrap(true);
+        meshLayout->addWidget(meshHelp);
+        meshLayout->addStretch(1);
+        inspectorTabs_->addTab(meshPage, QStringLiteral("Maillage"));
 
+        auto* materialPage = new QWidget(inspectorTabs_);
+        auto* materialLayout = new QVBoxLayout(materialPage);
+        materialInfo_ = new QLabel(QStringLiteral("Sélectionnez un matériau dans la scène."), materialPage);
+        materialInfo_->setWordWrap(true);
+        materialLayout->addWidget(materialInfo_);
+        auto* materialBox = new QGroupBox(QStringLiteral("Surface PBR"), materialPage);
+        auto* materialForm = new QFormLayout(materialBox);
+        baseColorButton_ = new QPushButton(QStringLiteral("Choisir la couleur…"), materialBox);
+        materialForm->addRow(QStringLiteral("Couleur de base"), baseColorButton_);
+        const auto makeScalar = [materialBox](double minimum, double maximum, double step) {
+            auto* field = new QDoubleSpinBox(materialBox);
+            field->setRange(minimum, maximum);
+            field->setDecimals(3);
+            field->setSingleStep(step);
+            field->setKeyboardTracking(false);
+            return field;
+        };
+        roughnessField_ = makeScalar(0.0, 1.0, 0.05);
+        metallicField_ = makeScalar(0.0, 1.0, 0.05);
+        transmissionField_ = makeScalar(0.0, 1.0, 0.05);
+        reflectivityField_ = makeScalar(0.0, 1.0, 0.05);
+        iorField_ = makeScalar(1.0, 3.0, 0.05);
+        materialForm->addRow(QStringLiteral("Rugosité"), roughnessField_);
+        materialForm->addRow(QStringLiteral("Métallicité"), metallicField_);
+        materialForm->addRow(QStringLiteral("Transmission"), transmissionField_);
+        materialForm->addRow(QStringLiteral("Réflectivité"), reflectivityField_);
+        materialForm->addRow(QStringLiteral("Indice optique"), iorField_);
+        emissionEnabled_ = new QCheckBox(QStringLiteral("Émission explicite activée"), materialBox);
+        materialForm->addRow(emissionEnabled_);
+        materialForm->addRow(QStringLiteral("Couleur d'émission (linéaire)"),
+            makeVectorEditor(materialBox, emissionColorFields_, 0.0, 1.0, 0.05));
+        emissionIntensityField_ = makeScalar(0.0, 100.0, 0.5);
+        materialForm->addRow(QStringLiteral("Intensité d'émission"), emissionIntensityField_);
+        materialLayout->addWidget(materialBox);
+        materialLayout->addStretch(1);
+        inspectorTabs_->addTab(materialPage, QStringLiteral("Matériau"));
+
+        inspectorLayout->addWidget(inspectorTabs_, 1);
         engineState_ = new QLabel(QStringLiteral("Moteur non lancé"), inspector);
+        engineState_->setObjectName(QStringLiteral("previewState"));
         inspectorLayout->addWidget(engineState_);
         engineLog_ = new QPlainTextEdit(inspector);
         engineLog_->setReadOnly(true);
-        engineLog_->setMaximumBlockCount(400);
-        engineLog_->setPlaceholderText(QStringLiteral("Sortie du moteur V17"));
-        engineLog_->setMinimumHeight(110);
+        engineLog_->setMaximumBlockCount(120);
+        engineLog_->setPlaceholderText(QStringLiteral("Journal du moteur lancé"));
+        engineLog_->setMaximumHeight(110);
         inspectorLayout->addWidget(engineLog_);
 
         splitter->addWidget(tree_);
+        splitter->addWidget(previewPane);
         splitter->addWidget(inspector);
         splitter->setStretchFactor(0, 1);
-        splitter->setStretchFactor(1, 2);
+        splitter->setStretchFactor(1, 4);
+        splitter->setStretchFactor(2, 2);
+        splitter->setSizes({270, 840, 420});
         setCentralWidget(splitter);
 
         connect(tree_, &QTreeWidget::currentItemChanged, this,
-                [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
-            displaySelection(current);
-        });
+                [this](QTreeWidgetItem* current, QTreeWidgetItem*) { displaySelection(current); });
         for (auto* field : positionFields_)
             connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged),
                     this, [this] { updateSelectedTransform(); });
@@ -345,24 +604,88 @@ private:
                     this, [this] { updateSelectedTransform(); });
         connect(rotationField_, qOverload<double>(&QDoubleSpinBox::valueChanged),
                 this, [this] { updateSelectedTransform(); });
+        connect(geometryChoice_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this] { updateSelectedReference(QStringLiteral("geometry"), geometryChoice_); });
+        connect(materialChoice_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this] { updateSelectedReference(QStringLiteral("material"), materialChoice_); });
+        connect(vertexIndex_, qOverload<int>(&QSpinBox::valueChanged),
+                this, [this] { displaySelectedVertex(); });
+        connect(faceIndex_, qOverload<int>(&QSpinBox::valueChanged),
+                this, [this] { displaySelectedFace(); });
+        connect(applyFaceButton, &QPushButton::clicked,
+                this, [this] { applyFaceEdit(); });
+        for (auto* field : vertexFields_)
+            connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged),
+                    this, [this] { });
+        connect(applyVertexButton, &QPushButton::clicked,
+                this, [this] { applyVertexEdit(); });
+        for (auto* field : {roughnessField_, metallicField_, transmissionField_,
+                            reflectivityField_, iorField_, emissionIntensityField_})
+            connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged),
+                    this, [this] { applyMaterialEditor(); });
+        for (auto* field : emissionColorFields_)
+            connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged),
+                    this, [this] { applyMaterialEditor(); });
+        connect(emissionEnabled_, &QCheckBox::toggled,
+                this, [this] { updateEmissionControls(); applyMaterialEditor(); });
+        connect(baseColorButton_, &QPushButton::clicked, this, [this] {
+            const QColor chosen = QColorDialog::getColor(baseColor_, this,
+                                                          QStringLiteral("Couleur de base"));
+            if (!chosen.isValid()) return;
+            baseColor_ = chosen;
+            updateColorButton();
+            applyMaterialEditor();
+        });
+
+        previewTimer_ = new QTimer(this);
+        previewTimer_->setSingleShot(true);
+        previewTimer_->setInterval(500);
+        connect(previewTimer_, &QTimer::timeout, this, [this] { renderPreviewNow(); });
+        previewWatcher_ = new QFutureWatcher<PreviewOutcome>(this);
+        connect(previewWatcher_, &QFutureWatcher<PreviewOutcome>::finished, this, [this] {
+            const PreviewOutcome outcome = previewWatcher_->result();
+            if (outcome.generation == previewGeneration_) {
+                if (outcome.image.isNull()) {
+                    previewCanvas_->setPlaceholder(
+                        outcome.error.isEmpty() ? QStringLiteral("Aucun rendu disponible.")
+                                                : outcome.error);
+                    previewState_->setText(QStringLiteral("Aperçu impossible"));
+                } else {
+                    previewCanvas_->setImage(outcome.image);
+                    previewState_->setText(QStringLiteral("%1 · %2 ms · aperçu moteur CPU")
+                        .arg(outcome.renderer.isEmpty() ? QStringLiteral("WARP V17") : outcome.renderer)
+                        .arg(outcome.milliseconds, 0, 'f', 0));
+                }
+            }
+            if (previewPending_) renderPreviewNow();
+        });
 
         setStyleSheet(QStringLiteral(
             "QMainWindow { background: #111820; color: #e8edf2; }"
-            "QToolBar { background: #1b2631; border: 0; spacing: 6px; padding: 5px; }"
-            "QToolButton { color: #e8edf2; padding: 7px 10px; border-radius: 4px; }"
+            "QToolBar { background: #1b2631; border: 0; spacing: 5px; padding: 4px; }"
+            "QToolButton { color: #e8edf2; padding: 6px 8px; border-radius: 4px; }"
             "QToolButton:hover { background: #2e4355; }"
             "QTreeWidget, QPlainTextEdit { background: #0c1218; color: #dce5ed; "
             "border: 1px solid #2c3944; border-radius: 4px; }"
             "QGroupBox { border: 1px solid #394957; border-radius: 5px; margin-top: 10px; "
-            "padding: 10px; font-weight: bold; }"
+            "padding: 9px; font-weight: bold; }"
             "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; }"
-            "QDoubleSpinBox { background: #0b1117; color: #f0f4f8; padding: 5px; "
-            "border: 1px solid #384b5a; border-radius: 3px; }"
-            "QLabel#sceneHeading { color: #91ddff; font-size: 15pt; font-weight: bold; }"
-            "QLabel#hint { color: #a9bac8; }"
+            "QDoubleSpinBox, QSpinBox, QComboBox { background: #0b1117; color: #f0f4f8; "
+            "padding: 5px; border: 1px solid #384b5a; border-radius: 3px; }"
+            "QPushButton { background: #203140; color: #eef4f7; border: 1px solid #3c5262; "
+            "padding: 7px; border-radius: 4px; }"
+            "QPushButton:hover { background: #2e4c60; }"
+            "QTabWidget::pane { border: 1px solid #334453; }"
+            "QLabel#sceneHeading { color: #91ddff; font-size: 13pt; font-weight: bold; }"
+            "QLabel#sectionHeading { color: #91ddff; font-size: 11pt; font-weight: bold; }"
+            "QLabel#previewState { color: #a9bac8; }"
+            "QWidget#previewCanvas { border: 1px solid #2c3944; }"
             "QStatusBar { background: #1b2631; color: #cbd6df; }"));
         engineProcess_ = new QProcess(this);
-        statusBar()->showMessage(QStringLiteral("Ouvrez un manifeste scene.json V16/V17."));
+        resize(1540, 900);
+        setMinimumSize(1180, 720);
+        statusBar()->showMessage(QStringLiteral(
+            "Choisissez un objet, un maillage ou un matériau dans la scène."));
     }
 
     void chooseScene() {
@@ -471,7 +794,10 @@ private:
                 error = QStringLiteral("Un secteur ne possède pas d'identifiant.");
                 break;
             }
-            for (const QString& kind : {QStringLiteral("instances"), QStringLiteral("lighting")}) {
+            for (const QString& kind : {QStringLiteral("geometry"), QStringLiteral("instances"),
+                                        QStringLiteral("materials"), QStringLiteral("pbr"),
+                                        QStringLiteral("lighting"), QStringLiteral("cameras"),
+                                        QStringLiteral("environment")}) {
                 const QJsonValue references = sector.value(kind);
                 if (references.isUndefined()) continue;
                 if (!references.isArray()) {
@@ -492,9 +818,8 @@ private:
                     resource.kind = kind;
                     resource.relativePath = relativePath;
                     if (!readObjectFile(resourcePath, resource.data, error)) break;
-                    const QString arrayName = kind == QStringLiteral("instances")
-                        ? QStringLiteral("instances") : QStringLiteral("lights");
-                    if (!resource.data.value(arrayName).isArray()) {
+                    const QString arrayName = arrayKeyForKind(kind);
+                    if (!arrayName.isEmpty() && !resource.data.value(arrayName).isArray()) {
                         error = QStringLiteral("%1 doit contenir un tableau « %2 ».")
                                     .arg(relativePath, arrayName);
                         break;
@@ -544,109 +869,419 @@ private:
         statusBar()->showMessage(QStringLiteral("Scène chargée — %1 objets")
                                      .arg(locations_.size()), 8000);
         updateWindowTitle();
+        schedulePreview();
     }
 
-    void rebuildTree(const QString& selectId = {}) {
+    void rebuildTree(const QString& selectId = {},
+                     const QString& selectKind = QStringLiteral("instances")) {
         tree_->blockSignals(true);
         tree_->clear();
+        QHash<QString, QTreeWidgetItem*> categories;
         QHash<QString, QTreeWidgetItem*> sectors;
         QTreeWidgetItem* wanted = nullptr;
+        const auto categoryFor = [](const QString& kind) {
+            if (kind == QStringLiteral("instances")) return QStringLiteral("Objets");
+            if (kind == QStringLiteral("geometry")) return QStringLiteral("Maillages");
+            if (kind == QStringLiteral("materials")) return QStringLiteral("Matériaux");
+            if (kind == QStringLiteral("cameras")) return QStringLiteral("Caméras");
+            if (kind == QStringLiteral("lighting")) return QStringLiteral("Lumières");
+            return QString{};
+        };
         for (int resourceIndex = 0; resourceIndex < resources_.size(); ++resourceIndex) {
             const auto& resource = resources_[resourceIndex];
-            if (resource.kind != QStringLiteral("instances")) continue;
-            auto* sectorItem = sectors.value(resource.sector, nullptr);
-            if (!sectorItem) {
-                sectorItem = new QTreeWidgetItem(tree_, {resource.sector});
-                sectorItem->setExpanded(true);
-                sectors.insert(resource.sector, sectorItem);
+            const QString categoryName = categoryFor(resource.kind);
+            const QString arrayName = arrayKeyForKind(resource.kind);
+            if (categoryName.isEmpty() || arrayName.isEmpty()) continue;
+            auto* category = categories.value(categoryName, nullptr);
+            if (!category) {
+                category = new QTreeWidgetItem(tree_, {categoryName});
+                category->setExpanded(true);
+                categories.insert(categoryName, category);
             }
-            const QJsonArray instances = resource.data.value(QStringLiteral("instances")).toArray();
-            for (int itemIndex = 0; itemIndex < instances.size(); ++itemIndex) {
-                const QJsonObject object = instances[itemIndex].toObject();
-                const QString id = object.value(QStringLiteral("id")).toString();
+            const QString sectorKey = categoryName + QLatin1Char('\n') + resource.sector;
+            auto* sectorItem = sectors.value(sectorKey, nullptr);
+            if (!sectorItem) {
+                sectorItem = new QTreeWidgetItem(category, {resource.sector});
+                sectorItem->setExpanded(true);
+                sectors.insert(sectorKey, sectorItem);
+            }
+            const QJsonArray entries = resource.data.value(arrayName).toArray();
+            for (int itemIndex = 0; itemIndex < entries.size(); ++itemIndex) {
+                const QJsonObject object = entries[itemIndex].toObject();
+                QString id = object.value(QStringLiteral("id")).toString();
+                if (id.isEmpty()) id = QStringLiteral("%1 · %2").arg(resource.relativePath).arg(itemIndex + 1);
                 QString label = id;
-                const QString geometry = object.value(QStringLiteral("geometry")).toString();
-                if (!geometry.isEmpty()) label += QStringLiteral("  ·  ") + geometry;
+                if (resource.kind == QStringLiteral("instances")) {
+                    const QString geometry = object.value(QStringLiteral("geometry")).toString();
+                    if (!geometry.isEmpty()) label += QStringLiteral("  ·  ") + geometry;
+                } else if (resource.kind == QStringLiteral("geometry")) {
+                    label += QStringLiteral("  ·  ") + object.value(QStringLiteral("type")).toString();
+                }
                 if (resource.modified) label.prepend(QStringLiteral("● "));
                 auto* item = new QTreeWidgetItem(sectorItem, {label});
                 item->setData(0, Qt::UserRole, resourceIndex);
                 item->setData(0, Qt::UserRole + 1, itemIndex);
                 item->setData(0, Qt::UserRole + 2, id);
-                if (id == selectId) wanted = item;
+                item->setData(0, Qt::UserRole + 3, resource.kind);
+                if (resource.kind == selectKind && id == selectId) wanted = item;
             }
         }
         tree_->blockSignals(false);
-        if (wanted) tree_->setCurrentItem(wanted);
-        else if (tree_->topLevelItemCount() > 0 &&
-                 tree_->topLevelItem(0)->childCount() > 0)
-            tree_->setCurrentItem(tree_->topLevelItem(0)->child(0));
-        else
-            displaySelection(nullptr);
+        if (wanted) {
+            tree_->setCurrentItem(wanted);
+        } else {
+            const auto objects = categories.value(QStringLiteral("Objets"));
+            if (objects && objects->childCount() > 0 && objects->child(0)->childCount() > 0)
+                tree_->setCurrentItem(objects->child(0)->child(0));
+            else if (tree_->topLevelItemCount() > 0) {
+                auto* firstCategory = tree_->topLevelItem(0);
+                if (firstCategory->childCount() > 0 && firstCategory->child(0)->childCount() > 0)
+                    tree_->setCurrentItem(firstCategory->child(0)->child(0));
+                else displaySelection(nullptr);
+            } else displaySelection(nullptr);
+        }
+    }
+
+    QString selectedKind() const {
+        const auto* item = tree_->currentItem();
+        return item ? item->data(0, Qt::UserRole + 3).toString() : QString{};
+    }
+
+    int selectedResourceIndex() const {
+        const auto* item = tree_->currentItem();
+        return item && !selectedKind().isEmpty()
+            ? item->data(0, Qt::UserRole).toInt() : -1;
+    }
+
+    int selectedEntryIndex() const {
+        const auto* item = tree_->currentItem();
+        return item && !selectedKind().isEmpty()
+            ? item->data(0, Qt::UserRole + 1).toInt() : -1;
+    }
+
+    QJsonObject selectedResourceItemObject() const {
+        const int resourceIndex = selectedResourceIndex();
+        const int entryIndex = selectedEntryIndex();
+        if (resourceIndex < 0 || resourceIndex >= resources_.size()) return {};
+        const QString arrayName = arrayKeyForKind(resources_[resourceIndex].kind);
+        if (arrayName.isEmpty()) return {};
+        const QJsonArray entries = resources_[resourceIndex].data.value(arrayName).toArray();
+        if (entryIndex < 0 || entryIndex >= entries.size()) return {};
+        return entries[entryIndex].toObject();
     }
 
     QJsonObject selectedObject() const {
+        return selectedKind() == QStringLiteral("instances")
+            ? selectedResourceItemObject() : QJsonObject{};
+    }
+
+    void markResourceModified(int resourceIndex) {
+        if (resourceIndex < 0 || resourceIndex >= resources_.size()) return;
+        resources_[resourceIndex].modified = true;
         auto* item = tree_->currentItem();
-        if (!item || !item->parent()) return {};
-        const int resource = item->data(0, Qt::UserRole).toInt();
-        const int index = item->data(0, Qt::UserRole + 1).toInt();
-        if (resource < 0 || resource >= resources_.size()) return {};
-        const auto array = resources_[resource].data.value(QStringLiteral("instances")).toArray();
-        if (index < 0 || index >= array.size()) return {};
-        return array[index].toObject();
+        if (item && item->parent() && item->data(0, Qt::UserRole).toInt() == resourceIndex &&
+            !item->text(0).startsWith(QStringLiteral("● ")))
+            item->setText(0, QStringLiteral("● ") + item->text(0));
+        updateWindowTitle();
+        schedulePreview();
+    }
+
+    bool storeSelectedResourceItem(const QJsonObject& updated) {
+        const int resourceIndex = selectedResourceIndex();
+        const int entryIndex = selectedEntryIndex();
+        if (resourceIndex < 0 || resourceIndex >= resources_.size()) return false;
+        auto& resource = resources_[resourceIndex];
+        const QString arrayName = arrayKeyForKind(resource.kind);
+        QJsonArray entries = resource.data.value(arrayName).toArray();
+        if (arrayName.isEmpty() || entryIndex < 0 || entryIndex >= entries.size()) return false;
+        entries[entryIndex] = updated;
+        resource.data.insert(arrayName, entries);
+        markResourceModified(resourceIndex);
+        return true;
+    }
+
+    void populateReferenceCombo(QComboBox* combo, const QString& kind,
+                                const QString& currentId) {
+        combo->clear();
+        for (const auto& resource : resources_) {
+            if (resource.kind != kind) continue;
+            const QJsonArray entries = resource.data.value(arrayKeyForKind(kind)).toArray();
+            for (const auto& entry : entries) {
+                const QString id = entry.toObject().value(QStringLiteral("id")).toString();
+                if (!id.isEmpty()) combo->addItem(id, id);
+            }
+        }
+        if (!currentId.isEmpty() && combo->findData(currentId) < 0)
+            combo->addItem(currentId + QStringLiteral(" (introuvable)"), currentId);
+        const int selected = combo->findData(currentId);
+        if (selected >= 0) combo->setCurrentIndex(selected);
     }
 
     void displaySelection(QTreeWidgetItem* item) {
         loadingControls_ = true;
-        const bool valid = item && item->parent();
-        for (auto* field : positionFields_) field->setEnabled(valid);
-        for (auto* field : sizeFields_) field->setEnabled(valid);
-        rotationField_->setEnabled(valid);
-        if (!valid) {
-            objectLabel_->setText(QStringLiteral("—"));
-            loadingControls_ = false;
-            return;
+        const QString kind = item ? item->data(0, Qt::UserRole + 3).toString() : QString{};
+        const bool validObject = kind == QStringLiteral("instances");
+        for (auto* field : positionFields_) field->setEnabled(validObject);
+        for (auto* field : sizeFields_) field->setEnabled(validObject);
+        rotationField_->setEnabled(validObject);
+        geometryChoice_->setEnabled(validObject);
+        materialChoice_->setEnabled(validObject);
+        vertexIndex_->setEnabled(false);
+        faceIndex_->setEnabled(false);
+        for (auto* field : vertexFields_) field->setEnabled(false);
+        for (auto* field : faceFields_) field->setEnabled(false);
+        for (auto* field : {roughnessField_, metallicField_, transmissionField_,
+                            reflectivityField_, iorField_, emissionIntensityField_})
+            field->setEnabled(false);
+        for (auto* field : emissionColorFields_) field->setEnabled(false);
+        emissionEnabled_->setEnabled(false);
+        baseColorButton_->setEnabled(false);
+
+        if (validObject) {
+            const auto object = selectedObject();
+            objectLabel_->setText(QStringLiteral("%1\nMaillage : %2\nMatériau : %3")
+                .arg(object.value(QStringLiteral("id")).toString(),
+                     object.value(QStringLiteral("geometry")).toString(),
+                     object.value(QStringLiteral("material")).toString()));
+            const auto vector = [](const QJsonValue& value, int axis, double fallback) {
+                const QJsonArray values = value.toArray();
+                return axis < values.size() && values[axis].isDouble()
+                    ? values[axis].toDouble() : fallback;
+            };
+            for (int axis = 0; axis < 3; ++axis) {
+                const QSignalBlocker blockPosition(positionFields_[size_t(axis)]);
+                const QSignalBlocker blockSize(sizeFields_[size_t(axis)]);
+                positionFields_[size_t(axis)]->setValue(
+                    vector(object.value(QStringLiteral("position")), axis, 0.0));
+                sizeFields_[size_t(axis)]->setValue(std::max(
+                    0.001, vector(object.value(QStringLiteral("size")), axis, 1.0)));
+            }
+            {
+                const QSignalBlocker blocker(rotationField_);
+                rotationField_->setValue(object.value(QStringLiteral("rotationY")).toDouble(0.0));
+            }
+            populateReferenceCombo(geometryChoice_, QStringLiteral("geometry"),
+                                   object.value(QStringLiteral("geometry")).toString());
+            populateReferenceCombo(materialChoice_, QStringLiteral("materials"),
+                                   object.value(QStringLiteral("material")).toString());
+            inspectorTabs_->setCurrentIndex(0);
+        } else {
+            for (auto* field : positionFields_) field->setEnabled(false);
+            for (auto* field : sizeFields_) field->setEnabled(false);
+            objectLabel_->setText(QStringLiteral("Sélectionnez un objet pour modifier sa position, "
+                                                  "ses dimensions, son maillage ou son matériau."));
+            geometryChoice_->clear();
+            materialChoice_->clear();
+            if (kind == QStringLiteral("geometry")) {
+                inspectorTabs_->setCurrentIndex(1);
+                loadSelectedGeometry();
+            } else if (kind == QStringLiteral("materials")) {
+                inspectorTabs_->setCurrentIndex(2);
+                loadSelectedMaterial();
+            } else if (!kind.isEmpty()) {
+                inspectorTabs_->setCurrentIndex(0);
+                objectLabel_->setText(QStringLiteral("%1 sélectionné.").arg(kind));
+            }
         }
-        const int resourceIndex = item->data(0, Qt::UserRole).toInt();
-        const int itemIndex = item->data(0, Qt::UserRole + 1).toInt();
-        const auto object = selectedObject();
-        objectLabel_->setText(QStringLiteral("%1\nGéométrie : %2\nMatériau : %3")
-            .arg(object.value(QStringLiteral("id")).toString(),
-                 object.value(QStringLiteral("geometry")).toString(),
-                 object.value(QStringLiteral("material")).toString()));
-        const auto vector = [](const QJsonValue& value, int axis, double fallback) {
-            const QJsonArray values = value.toArray();
-            return axis < values.size() && values[axis].isDouble()
-                ? values[axis].toDouble() : fallback;
-        };
-        for (int axis = 0; axis < 3; ++axis) {
-            const double p = vector(object.value(QStringLiteral("position")), axis, 0.0);
-            const double s = vector(object.value(QStringLiteral("size")), axis, 1.0);
-            const QSignalBlocker blockPosition(positionFields_[size_t(axis)]);
-            const QSignalBlocker blockSize(sizeFields_[size_t(axis)]);
-            positionFields_[size_t(axis)]->setValue(p);
-            sizeFields_[size_t(axis)]->setValue(std::max(0.001, s));
-        }
-        {
-            const QSignalBlocker blocker(rotationField_);
-            rotationField_->setValue(object.value(QStringLiteral("rotationY")).toDouble(0.0));
-        }
-        Q_UNUSED(resourceIndex);
-        Q_UNUSED(itemIndex);
         loadingControls_ = false;
     }
 
-    void updateSelectedTransform() {
-        if (loadingControls_) return;
-        auto* item = tree_->currentItem();
-        if (!item || !item->parent()) return;
-        const int resourceIndex = item->data(0, Qt::UserRole).toInt();
-        const int itemIndex = item->data(0, Qt::UserRole + 1).toInt();
-        if (resourceIndex < 0 || resourceIndex >= resources_.size()) return;
+    void loadSelectedGeometry() {
+        const QJsonObject geometry = selectedResourceItemObject();
+        const QString id = geometry.value(QStringLiteral("id")).toString();
+        const QString type = geometry.value(QStringLiteral("type")).toString();
+        const QJsonArray vertices = geometry.value(QStringLiteral("vertices")).toArray();
+        const QJsonArray faces = geometry.value(QStringLiteral("faces")).toArray();
+        if (type == QStringLiteral("triangle_mesh") && !vertices.isEmpty()) {
+            meshInfo_->setText(QStringLiteral("%1\nMaillage triangulé · %2 sommets · %3 faces")
+                .arg(id).arg(vertices.size()).arg(faces.size()));
+            vertexIndex_->setRange(0, int(vertices.size()) - 1);
+            vertexIndex_->setEnabled(true);
+            for (auto* field : vertexFields_) field->setEnabled(true);
+            faceIndex_->setRange(0, std::max(0, int(faces.size()) - 1));
+            const bool hasFaces = !faces.isEmpty();
+            faceIndex_->setEnabled(hasFaces);
+            for (auto* field : faceFields_) field->setEnabled(hasFaces);
+            displaySelectedVertex();
+            displaySelectedFace();
+        } else {
+            meshInfo_->setText(QStringLiteral("%1\nMaillage primitif : %2\n"
+                                               "Ses dimensions se règlent depuis l'onglet Objet.")
+                .arg(id, type.isEmpty() ? QStringLiteral("type inconnu") : type));
+            vertexIndex_->setRange(0, 0);
+            faceIndex_->setRange(0, 0);
+            faceIndex_->setEnabled(false);
+            for (auto* field : vertexFields_) field->setEnabled(false);
+            for (auto* field : faceFields_) field->setEnabled(false);
+        }
+    }
 
-        auto& resource = resources_[resourceIndex];
-        QJsonArray instances = resource.data.value(QStringLiteral("instances")).toArray();
-        if (itemIndex < 0 || itemIndex >= instances.size()) return;
-        QJsonObject object = instances[itemIndex].toObject();
+    void displaySelectedVertex() {
+        if (selectedKind() != QStringLiteral("geometry")) return;
+        const QJsonObject geometry = selectedResourceItemObject();
+        const QJsonArray vertices = geometry.value(QStringLiteral("vertices")).toArray();
+        const int index = vertexIndex_->value();
+        if (index < 0 || index >= vertices.size()) return;
+        const QJsonArray position = vertices[index].toArray();
+        loadingControls_ = true;
+        for (int axis = 0; axis < 3; ++axis) {
+            const QSignalBlocker blocker(vertexFields_[size_t(axis)]);
+            vertexFields_[size_t(axis)]->setValue(
+                axis < position.size() ? position[axis].toDouble() : 0.0);
+        }
+        loadingControls_ = false;
+    }
+
+    void applyVertexEdit() {
+        if (selectedKind() != QStringLiteral("geometry")) return;
+        QJsonObject geometry = selectedResourceItemObject();
+        if (geometry.value(QStringLiteral("type")).toString() != QStringLiteral("triangle_mesh")) {
+            statusBar()->showMessage(QStringLiteral("Ce maillage primitif n'a pas de sommets éditables."), 5000);
+            return;
+        }
+        QJsonArray vertices = geometry.value(QStringLiteral("vertices")).toArray();
+        const int index = vertexIndex_->value();
+        if (index < 0 || index >= vertices.size()) return;
+        QJsonArray position;
+        for (auto* field : vertexFields_) position.append(field->value());
+        vertices[index] = position;
+        geometry.insert(QStringLiteral("vertices"), vertices);
+        geometry.remove(QStringLiteral("normals"));
+        if (!storeSelectedResourceItem(geometry)) return;
+        meshInfo_->setText(QStringLiteral("%1\nSommet %2 modifié · %3 sommets · %4 faces")
+            .arg(geometry.value(QStringLiteral("id")).toString())
+            .arg(index).arg(vertices.size())
+            .arg(geometry.value(QStringLiteral("faces")).toArray().size()));
+        statusBar()->showMessage(QStringLiteral("Maillage modifié — l'aperçu va être recalculé."), 5000);
+    }
+
+    void displaySelectedFace() {
+        if (selectedKind() != QStringLiteral("geometry")) return;
+        const QJsonObject geometry = selectedResourceItemObject();
+        const QJsonArray faces = geometry.value(QStringLiteral("faces")).toArray();
+        const int index = faceIndex_->value();
+        if (index < 0 || index >= faces.size()) return;
+        const QJsonArray corners = faces[index].toArray();
+        loadingControls_ = true;
+        for (int corner = 0; corner < 3; ++corner) {
+            const QSignalBlocker blocker(faceFields_[size_t(corner)]);
+            faceFields_[size_t(corner)]->setRange(0, std::max(
+                0, int(geometry.value(QStringLiteral("vertices")).toArray().size()) - 1));
+            faceFields_[size_t(corner)]->setValue(
+                corner < corners.size() ? corners[corner].toInt() : 0);
+        }
+        loadingControls_ = false;
+    }
+
+    void applyFaceEdit() {
+        if (selectedKind() != QStringLiteral("geometry")) return;
+        QJsonObject geometry = selectedResourceItemObject();
+        if (geometry.value(QStringLiteral("type")).toString() != QStringLiteral("triangle_mesh"))
+            return;
+        QJsonArray faces = geometry.value(QStringLiteral("faces")).toArray();
+        const QJsonArray vertices = geometry.value(QStringLiteral("vertices")).toArray();
+        const int index = faceIndex_->value();
+        if (index < 0 || index >= faces.size() || vertices.isEmpty()) return;
+        QJsonArray corners;
+        for (auto* field : faceFields_) {
+            if (field->value() < 0 || field->value() >= vertices.size()) {
+                statusBar()->showMessage(QStringLiteral("Un indice de sommet dépasse le maillage."), 5000);
+                return;
+            }
+            corners.append(field->value());
+        }
+        faces[index] = corners;
+        geometry.insert(QStringLiteral("faces"), faces);
+        geometry.remove(QStringLiteral("normals"));
+        if (!storeSelectedResourceItem(geometry)) return;
+        meshInfo_->setText(QStringLiteral("%1\nTriangle %2 modifié · %3 sommets · %4 faces")
+            .arg(geometry.value(QStringLiteral("id")).toString())
+            .arg(index).arg(vertices.size()).arg(faces.size()));
+        statusBar()->showMessage(QStringLiteral("Triangle modifié — l'aperçu va être recalculé."), 5000);
+    }
+
+    void loadSelectedMaterial() {
+        const QJsonObject material = selectedResourceItemObject();
+        const QString id = material.value(QStringLiteral("id")).toString();
+        materialInfo_->setText(QStringLiteral("%1\nModifiez les propriétés puis regardez le rendu à gauche.")
+                                   .arg(id));
+        const QJsonArray color = material.value(QStringLiteral("baseColor")).toArray();
+        baseColor_ = QColor::fromRgbF(
+            color.size() > 0 ? color[0].toDouble(0.7) : 0.7,
+            color.size() > 1 ? color[1].toDouble(0.7) : 0.7,
+            color.size() > 2 ? color[2].toDouble(0.7) : 0.7);
+        updateColorButton();
+        const double metal = material.value(QStringLiteral("metallic")).toDouble(0.0);
+        const auto setField = [](QDoubleSpinBox* field, double value) {
+            const QSignalBlocker blocker(field);
+            field->setValue(value);
+            field->setEnabled(true);
+        };
+        setField(roughnessField_, material.value(QStringLiteral("roughness")).toDouble(0.72));
+        setField(metallicField_, metal);
+        setField(transmissionField_, material.value(QStringLiteral("transmission")).toDouble(0.0));
+        setField(reflectivityField_, material.value(QStringLiteral("reflectivity"))
+            .toDouble(0.04 + metal * 0.80));
+        setField(iorField_, material.value(QStringLiteral("ior")).toDouble(1.5));
+        const QJsonObject emission = material.value(QStringLiteral("emission")).toObject();
+        const QJsonArray emissionColor = emission.value(QStringLiteral("color")).toArray();
+        for (int axis = 0; axis < 3; ++axis) {
+            const QSignalBlocker blocker(emissionColorFields_[size_t(axis)]);
+            emissionColorFields_[size_t(axis)]->setValue(
+                axis < emissionColor.size() ? emissionColor[axis].toDouble(1.0) : 1.0);
+        }
+        setField(emissionIntensityField_,
+                 emission.value(QStringLiteral("intensity")).toDouble(0.0));
+        {
+            const QSignalBlocker blocker(emissionEnabled_);
+            emissionEnabled_->setChecked(material.contains(QStringLiteral("emission")));
+        }
+        emissionEnabled_->setEnabled(true);
+        updateEmissionControls();
+        baseColorButton_->setEnabled(true);
+    }
+
+    void updateColorButton() {
+        baseColorButton_->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: %1; color: %2; }")
+            .arg(baseColor_.name())
+            .arg(baseColor_.lightness() > 140 ? QStringLiteral("#111820")
+                                               : QStringLiteral("#f1f5f8")));
+    }
+
+    void updateEmissionControls() {
+        const bool enabled = emissionEnabled_->isEnabled() && emissionEnabled_->isChecked();
+        emissionIntensityField_->setEnabled(enabled);
+        for (auto* field : emissionColorFields_) field->setEnabled(enabled);
+    }
+
+    void applyMaterialEditor() {
+        if (loadingControls_ || selectedKind() != QStringLiteral("materials")) return;
+        QJsonObject material = selectedResourceItemObject();
+        QJsonArray color{baseColor_.redF(), baseColor_.greenF(), baseColor_.blueF()};
+        material.insert(QStringLiteral("baseColor"), color);
+        material.insert(QStringLiteral("roughness"), roughnessField_->value());
+        material.insert(QStringLiteral("metallic"), metallicField_->value());
+        material.insert(QStringLiteral("transmission"), transmissionField_->value());
+        material.insert(QStringLiteral("reflectivity"), reflectivityField_->value());
+        material.insert(QStringLiteral("ior"), iorField_->value());
+        if (emissionEnabled_->isChecked()) {
+            QJsonArray emissionColor;
+            for (auto* field : emissionColorFields_) emissionColor.append(field->value());
+            QJsonObject emission;
+            emission.insert(QStringLiteral("color"), emissionColor);
+            emission.insert(QStringLiteral("intensity"), emissionIntensityField_->value());
+            material.insert(QStringLiteral("emission"), emission);
+        } else {
+            material.remove(QStringLiteral("emission"));
+        }
+        storeSelectedResourceItem(material);
+        statusBar()->showMessage(QStringLiteral("Matériau modifié — rendu en cours de mise à jour."), 4000);
+    }
+
+    void updateSelectedTransform() {
+        if (loadingControls_ || selectedKind() != QStringLiteral("instances")) return;
+        QJsonObject object = selectedObject();
         QJsonArray position = object.value(QStringLiteral("position")).toArray();
         QJsonArray size = object.value(QStringLiteral("size")).toArray();
         for (int axis = 0; axis < 3; ++axis) {
@@ -656,15 +1291,90 @@ private:
         object.insert(QStringLiteral("position"), position);
         object.insert(QStringLiteral("size"), size);
         object.insert(QStringLiteral("rotationY"), rotationField_->value());
-        instances[itemIndex] = object;
-        resource.data.insert(QStringLiteral("instances"), instances);
-        resource.modified = true;
-        item->setText(0, QStringLiteral("● %1  ·  %2")
+        storeSelectedResourceItem(object);
+        const auto* item = tree_->currentItem();
+        if (item) {
+            auto* mutableItem = const_cast<QTreeWidgetItem*>(item);
+            mutableItem->setText(0, QStringLiteral("● %1  ·  %2")
+                .arg(object.value(QStringLiteral("id")).toString(),
+                     object.value(QStringLiteral("geometry")).toString()));
+        }
+    }
+
+    void updateSelectedReference(const QString& field, QComboBox* combo) {
+        if (loadingControls_ || selectedKind() != QStringLiteral("instances") ||
+            combo->currentIndex() < 0) return;
+        QJsonObject object = selectedObject();
+        const QString value = combo->currentData().toString();
+        if (value.isEmpty() || object.value(field).toString() == value) return;
+        object.insert(field, value);
+        if (!storeSelectedResourceItem(object)) return;
+        objectLabel_->setText(QStringLiteral("%1\nMaillage : %2\nMatériau : %3")
+            .arg(object.value(QStringLiteral("id")).toString(),
+                 object.value(QStringLiteral("geometry")).toString(),
+                 object.value(QStringLiteral("material")).toString()));
+        auto* item = tree_->currentItem();
+        if (item) item->setText(0, QStringLiteral("● %1  ·  %2")
             .arg(object.value(QStringLiteral("id")).toString(),
                  object.value(QStringLiteral("geometry")).toString()));
-        updateWindowTitle();
-        previewAction_->setText(QStringLiteral("Recharger dans WARP"));
-        statusBar()->showMessage(QStringLiteral("Modifications en attente d'enregistrement."), 5000);
+    }
+
+    m3d::v16::SceneDatabase snapshotDatabase() const {
+        m3d::v16::SceneDatabase database;
+        database.name = manifest_.value(QStringLiteral("name")).toString();
+        database.revision = manifest_.value(QStringLiteral("revision")).toString();
+        database.manifest = manifest_;
+        database.rootPath = sceneRoot_;
+        const QStringList kinds{QStringLiteral("geometry"), QStringLiteral("instances"),
+            QStringLiteral("materials"), QStringLiteral("pbr"), QStringLiteral("lighting"),
+            QStringLiteral("cameras"), QStringLiteral("environment")};
+        for (const auto& sectorValue : manifest_.value(QStringLiteral("sectors")).toArray()) {
+            const QJsonObject sectorObject = sectorValue.toObject();
+            m3d::v16::Sector sector;
+            sector.id = sectorObject.value(QStringLiteral("id")).toString();
+            for (const QString& kind : kinds) {
+                for (const auto& referenceValue : sectorObject.value(kind).toArray()) {
+                    const QString relativePath = referenceValue.toString();
+                    for (const auto& document : resources_) {
+                        if (document.sector != sector.id || document.kind != kind ||
+                            document.relativePath != relativePath) continue;
+                        m3d::v16::Resource resource;
+                        resource.path = document.relativePath;
+                        resource.data = document.data;
+                        sector.resources[kind].push_back(std::move(resource));
+                        break;
+                    }
+                }
+            }
+            database.sectors.push_back(std::move(sector));
+        }
+        return database;
+    }
+
+    void schedulePreview() {
+        if (manifestPath_.isEmpty() || !previewTimer_) return;
+        ++previewGeneration_;
+        previewPending_ = true;
+        previewState_->setText(QStringLiteral("Modification détectée — rendu programmé…"));
+        previewTimer_->start();
+    }
+
+    void renderPreviewNow() {
+        if (manifestPath_.isEmpty()) return;
+        if (previewTimer_) previewTimer_->stop();
+        if (previewWatcher_ && previewWatcher_->isRunning()) {
+            previewPending_ = true;
+            return;
+        }
+        previewPending_ = false;
+        const quint64 generation = previewGeneration_;
+        const auto database = snapshotDatabase();
+        previewCanvas_->setPlaceholder(QStringLiteral("Le moteur prépare la scène et calcule l'image…"));
+        previewState_->setText(QStringLiteral("Rendu moteur en cours…"));
+        const QSize resolution(800, 450);
+        previewWatcher_->setFuture(QtConcurrent::run([database, generation, resolution] {
+            return renderScenePreview(database, generation, resolution);
+        }));
     }
 
     bool saveScene() {
@@ -674,21 +1384,21 @@ private:
         }
         const QString selectedId = tree_->currentItem()
             ? tree_->currentItem()->data(0, Qt::UserRole + 2).toString() : QString{};
+        const QString currentKind = selectedKind();
         for (auto& resource : resources_) {
             if (!resource.modified) continue;
             QString error;
             const QString path = checkedResourcePath(resource.relativePath, error);
             if (path.isEmpty() || !writeObjectFile(path, resource.data, error)) {
                 QMessageBox::critical(this, QStringLiteral("Enregistrement impossible"), error);
-                rebuildTree(selectedId);
+                rebuildTree(selectedId, currentKind);
                 updateWindowTitle();
                 return false;
             }
             resource.modified = false;
         }
-        rebuildTree(selectedId);
+        rebuildTree(selectedId, currentKind);
         updateWindowTitle();
-        previewAction_->setText(QStringLiteral("Afficher dans WARP"));
         statusBar()->showMessage(QStringLiteral("Scène enregistrée dans %1").arg(sceneRoot_), 6000);
         return true;
     }
@@ -729,12 +1439,13 @@ private:
         sceneLabel_->setText(QStringLiteral("%1\n%2")
             .arg(manifest_.value(QStringLiteral("name")).toString(folderName), manifestPath_));
         updateWindowTitle();
+        schedulePreview();
         statusBar()->showMessage(QStringLiteral("Copie de travail créée : %1").arg(destination), 8000);
     }
 
     void duplicateSelected() {
         auto* item = tree_->currentItem();
-        if (!item || !item->parent()) {
+        if (!item || selectedKind() != QStringLiteral("instances")) {
             statusBar()->showMessage(QStringLiteral("Sélectionnez un objet à dupliquer."), 4000);
             return;
         }
@@ -760,13 +1471,13 @@ private:
         locations_.insert(newId, {resourceIndex, int(instances.size() - 1)});
         rebuildTree(newId);
         updateWindowTitle();
-        previewAction_->setText(QStringLiteral("Recharger dans WARP"));
+        schedulePreview();
         statusBar()->showMessage(QStringLiteral("Objet dupliqué : %1").arg(newId), 5000);
     }
 
     void removeSelected() {
         auto* item = tree_->currentItem();
-        if (!item || !item->parent()) return;
+        if (!item || selectedKind() != QStringLiteral("instances")) return;
         const QString id = item->data(0, Qt::UserRole + 2).toString();
         if (locations_.size() <= 1) {
             QMessageBox::information(this, QStringLiteral("Dernier objet"),
@@ -826,7 +1537,7 @@ private:
         rebuildLocations();
         rebuildTree();
         updateWindowTitle();
-        previewAction_->setText(QStringLiteral("Recharger dans WARP"));
+        schedulePreview();
         statusBar()->showMessage(QStringLiteral("Objet supprimé : %1").arg(id), 5000);
     }
 
@@ -910,12 +1621,12 @@ private:
         engineProcess_->setArguments({manifestPath_});
         engineProcess_->setWorkingDirectory(QFileInfo(program).absolutePath());
         engineState_->setText(QStringLiteral("Démarrage du moteur V17…"));
-        previewAction_->setText(QStringLiteral("Redémarrer l'aperçu"));
+        previewAction_->setText(QStringLiteral("Redémarrer le moteur"));
         engineProcess_->start();
         if (!engineProcess_->waitForStarted(5000)) {
             engineState_->setText(QStringLiteral("Démarrage impossible"));
             appendEngineOutput(engineProcess_->errorString().toUtf8());
-            previewAction_->setText(QStringLiteral("Afficher dans WARP"));
+            previewAction_->setText(QStringLiteral("Lancer dans le moteur"));
         }
     }
 
@@ -927,7 +1638,7 @@ private:
             engineProcess_->waitForFinished(1800);
         }
         engineState_->setText(QStringLiteral("Moteur arrêté"));
-        if (previewAction_) previewAction_->setText(QStringLiteral("Afficher dans WARP"));
+        if (previewAction_) previewAction_->setText(QStringLiteral("Lancer dans le moteur"));
     }
 
     void appendEngineOutput(const QByteArray& bytes) {

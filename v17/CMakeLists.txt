@@ -209,20 +209,54 @@ target_include_directories(moteur3d_v17 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 target_link_libraries(moteur3d_v17 PRIVATE cse_warp::core Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Multimedia)
 
-# Separate scene-authoring launcher. It edits scene resources, then starts the
-# production V17 executable for every preview; it has no second renderer.
+# Separate scene-authoring launcher with an in-editor image from the same
+# V17 renderer API. It builds the current scene snapshot and renders CPU frames
+# asynchronously, so editing geometry and materials updates the visible result.
 if(NOT ANDROID)
     if(WIN32)
-        qt_add_executable(v17_scene_editor WIN32 "scene_editor.cpp")
+        qt_add_executable(v17_scene_editor WIN32
+            "scene_editor.cpp"
+            "moteur3d_v17_render.cpp"
+            "moteur3d_v17_render_cpu.cpp"
+            "moteur3d_v17_render_compute.cpp"
+            "moteur3d_v17_render_d3d11.cpp"
+            "moteur3d_v17_render_vulkan.cpp"
+            "moteur3d_v17_render_lumatrace.cpp")
     else()
-        qt_add_executable(v17_scene_editor "scene_editor.cpp")
+        qt_add_executable(v17_scene_editor
+            "scene_editor.cpp"
+            "moteur3d_v17_render.cpp"
+            "moteur3d_v17_render_cpu.cpp"
+            "moteur3d_v17_render_compute.cpp"
+            "moteur3d_v17_render_d3d11.cpp"
+            "moteur3d_v17_render_vulkan.cpp"
+            "moteur3d_v17_render_lumatrace.cpp")
     endif()
     set_target_properties(v17_scene_editor PROPERTIES
         OUTPUT_NAME "CSE_WARP_Scene_Editor")
     if(APPLE)
         set_target_properties(v17_scene_editor PROPERTIES MACOSX_BUNDLE FALSE)
     endif()
-    target_link_libraries(v17_scene_editor PRIVATE Qt6::Widgets)
+    target_include_directories(v17_scene_editor PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_scene_editor PRIVATE
+        cse_warp::core Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Multimedia)
+    add_dependencies(v17_scene_editor moteur3d_v17)
+    add_custom_command(TARGET v17_scene_editor POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:v17_scene_editor>/materials"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/materials/zmaterial8192.json"
+            "$<TARGET_FILE_DIR:v17_scene_editor>/materials/zmaterial8192.json"
+        VERBATIM)
+    if(WIN32)
+        target_link_libraries(v17_scene_editor PRIVATE user32 dxgi crypt32)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(v17_scene_editor PROPERTIES
+            BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+    endif()
     if(MSVC)
         target_compile_options(v17_scene_editor PRIVATE /O2 /EHsc /utf-8)
     endif()
