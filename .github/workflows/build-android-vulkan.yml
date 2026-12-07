@@ -4,6 +4,8 @@ on:
   push:
     branches: [master, 'test/android-vulkan-arm64', 'fix/android-scene-offline', 'fix/android-qa-reliability', 'audit/v17-core-stability-001']
     paths: ['experiments/android-vulkan/**', 'v16/**', 'v17/**', 'engine/**', 'experiments/2026-10-30-cote-ete-gt/native_v14/**', '.github/workflows/build-android-vulkan.yml', '.github/workflows/qa-android-vulkan.yml']
+  pull_request:
+    paths: ['experiments/android-vulkan/**', 'v16/**', 'v17/**', 'engine/**', 'experiments/2026-10-30-cote-ete-gt/native_v14/**', '.github/workflows/build-android-vulkan.yml', '.github/workflows/qa-android-vulkan.yml']
   workflow_dispatch:
 permissions:
   contents: read

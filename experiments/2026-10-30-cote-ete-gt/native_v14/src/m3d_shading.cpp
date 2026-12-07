@@ -209,7 +209,7 @@ V traceColor(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&input,S
   V normal=dot(ray.d,hit.n)<0?hit.n:hit.n*-1.f;
   const float cosine=clampf(-dot(ray.d,normal),0.f,1.f);
   const float rawIor=material.refractiveIndex;
-  const float ior=std::isfinite(rawIor)?clampf(rawIor,1.0001f,10.f):1.5f;
+  const float ior=std::isfinite(rawIor)?clampf(rawIor,1.0001f,3.f):1.5f;
   const float f0=(ior-1.f)/(ior+1.f),f02=f0*f0;
   const float fresnel=f02+(1.f-f02)*std::pow(1.f-cosine,5.f);
   const bool entering=dot(ray.d,hit.n)<0.f;

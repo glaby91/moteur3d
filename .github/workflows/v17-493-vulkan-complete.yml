@@ -53,7 +53,7 @@ jobs:
       - name: Assert Vulkan is optional at runtime on this GPU-less runner
         shell: pwsh
         run: |
-          $cmake=Get-Content v16/CMakeLists.txt -Raw
+          $cmake=Get-Content engine/CoreTarget.cmake -Raw
           if (!$cmake.Contains('/DELAYLOAD:vulkan-1.dll')) {
             throw 'Missing Windows delay-load contract for optional Vulkan'
           }

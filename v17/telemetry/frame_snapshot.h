@@ -1,5 +1,6 @@
 #pragma once
 #include "../moteur3d_v17_render.h"
+#include "optical_mode.h"
 #include <QJsonObject>
 namespace cse::telemetry {
 struct SnapshotContext {
@@ -125,7 +126,8 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_plan_budget_cutoffs",double(e.budgetCutoffs));
     d.insert("escargot_resident_plan_signature",QString::number(static_cast<qulonglong>(e.residentPlanSignature),16).rightJustified(16,'0'));
     }
-    d.insert("optical_mode",outcome.renderer.contains(QStringLiteral("Object 008"))?QStringLiteral("escargot_008"):outcome.renderer.contains(QStringLiteral("Z Reflect"))?QStringLiteral("z_reflect"):QStringLiteral("other"));
+    d.insert("optical_mode",opticalMode(outcome.renderer,outcome.escargotTelemetry.available,
+                                        outcome.zReflectEnabled));
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
     d.insert("lt15_enabled",t.lumaTrace15Enabled);d.insert("lt15_updated",t.lumaTrace15Updated);
     d.insert("lt15_charts",double(t.lumaTrace15Charts));d.insert("lt15_mapped",double(t.lumaTrace15Mapped));

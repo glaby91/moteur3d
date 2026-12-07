@@ -71,6 +71,9 @@ add_test(NAME v17_pool_ladder_bidirectional COMMAND v17_pool_ladder_smoke)
 # Frame-pacing regression is GPU-free: measurable present intervals and scene safety.
 add_executable(v17_frame_pacing_smoke "tests/frame_pacing_smoke.cpp")
 add_test(NAME v17_frame_pacing_statistical_regression COMMAND v17_frame_pacing_smoke)
+add_executable(v17_telemetry_optical_mode_smoke tests/telemetry_optical_mode_smoke.cpp)
+target_link_libraries(v17_telemetry_optical_mode_smoke PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME v17_telemetry_optical_mode COMMAND v17_telemetry_optical_mode_smoke)
 # GUI-independent regression for exact, portable architectural camera poses.
 add_executable(v17_camera_diagnostic_smoke
     "tests/camera_diagnostic_smoke.cpp")
@@ -412,7 +415,8 @@ if(Vulkan_FOUND)
     add_test(NAME v17_z_escargot_spirv_lavapipe
         COMMAND "$<TARGET_FILE:v17_vulkan_gpu_smoke>")
     set_tests_properties(v17_z_escargot_spirv_lavapipe PROPERTIES
-        TIMEOUT 90 WORKING_DIRECTORY "$<TARGET_FILE_DIR:v17_vulkan_gpu_smoke>")
+        TIMEOUT 90 SKIP_RETURN_CODE 77
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:v17_vulkan_gpu_smoke>")
     if(TARGET v17_vulkan_spirv)
         add_dependencies(v17_vulkan_gpu_smoke v17_vulkan_spirv)
         add_custom_command(TARGET v17_vulkan_gpu_smoke POST_BUILD

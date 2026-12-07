@@ -295,7 +295,12 @@ protected:
                 surfaceAvailable_=true;
                 wsiRecovery_.reset();
                 const bool handled=QWindow::event(e);
-                schedule();
+                // Resume already schedules one frame after Qt reports the
+                // application active. SurfaceCreated can arrive on either
+                // side of that callback; queuing a second full Vulkan frame
+                // here lets HOME arrive while an image is acquired, and
+                // teardown then touches Android's retired ANativeWindow.
+                if(!resumePending_)schedule();
                 return handled;
             }
         }
