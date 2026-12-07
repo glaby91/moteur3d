@@ -55,10 +55,18 @@ jobs:
           Invoke-WebRequest $manifestAsset.browser_download_url -OutFile $manifestPath
           Invoke-WebRequest $archiveAsset.browser_download_url -OutFile $archive
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $revision = [string]$manifest.revision
+          $validTag = @(
+            "scene-$revision",
+            "scene-$revision-*",
+            "scene-reflect-$revision",
+            "scene-reflect-$revision-*"
+          ) | Where-Object { $release.tag_name -like $_ } | Select-Object -First 1
+          Write-Host "Latest scene release tag=$($release.tag_name); manifest revision=$revision"
           if ($manifest.repository -ne "glaby91/moteur3d-scene" -or
               $manifest.scene -ne "benchmark-civic/scene.json" -or
-              $manifest.revision -notmatch "^V17\.\d{3}$" -or
-              $release.tag_name -notlike "scene-$($manifest.revision)-*") {
+              $revision -notmatch "^V17\.\d{3}$" -or
+              !$validTag) {
             throw "Invalid latest V17 scene release manifest."
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $sceneRoot -Force
