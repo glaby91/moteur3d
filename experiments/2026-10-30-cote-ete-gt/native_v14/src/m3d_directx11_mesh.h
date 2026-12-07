@@ -191,9 +191,7 @@ public:
         }
     }
     void ground(const Scene& scene) {
-        // Bounded scene sets carry their own terrain/floor; avoid allocating
-        // a duplicate 0.5 m grid across the whole scene bounds.
-        if (scene.finiteGround || scene.obj.empty()) return;
+        if (scene.obj.empty()) return;
         V mn=scene.obj.front().mn,mx=scene.obj.front().mx;
         for(const Obj& o:scene.obj){
             mn.x=std::min(mn.x,o.mn.x);mn.z=std::min(mn.z,o.mn.z);
@@ -202,6 +200,12 @@ public:
         const float step=.5f;
         const float x0=std::floor(mn.x-4.f),z0=std::floor(mn.z-4.f);
         const float x1=std::ceil(mx.x+4.f),z1=std::ceil(mx.z+4.f);
+        // Keep the legacy fallback for ordinary scenes. If this bounded scene
+        // already has authored terrain, omit only a grid that would breach the
+        // D3D11 preview's 12M-vertex safety limit.
+        const double currentVertices=double(vertices.size())+double(transparent.size())*3.;
+        const double gridVertices=double((x1-x0)/step)*double((z1-z0)/step)*6.;
+        if(scene.finiteGround&&currentVertices+gridVertices>11999997.)return;
         for(float z=z0;z<z1;z+=step)for(float x=x0;x<x1;x+=step){
             if(vertices.size()>12000000u)return;
             const uint32_t mat=uint32_t(std::max(0,groundMaterial(scene,{x+step*.5f,0,z+step*.5f})));
