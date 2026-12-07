@@ -92,17 +92,17 @@ Les optimisations Modular 003 sont intégrées dans `master`. Les validations et
 | Générateur MASTER → profils | [#100](https://github.com/glaby91/moteur3d/issues/100) | Priorité active, génération automatique depuis une seule source |
 | Parité Vulkan / DX11 | [#101](https://github.com/glaby91/moteur3d/issues/101) | Haute valeur ajoutée : qualité équivalente, performances préservées |
 | Z Escargot Optics | [#102](https://github.com/glaby91/moteur3d/issues/102) | Étude des reflets multi-backends |
-| Éditeur graphique du MASTER | Différé | Non réalisé ; hors périmètre immédiat |
+| Éditeur graphique V17 | [Éditeur V17](#éditeur-de-scène-v17) | Aperçu moteur intégré ; édition des transformations, sommets, triangles et propriétés PBR |
 
 [Registre de reprise](docs/roadmap/2026-11-29_ZSCENE_LT2.md) · [Spécification du générateur](docs/architecture/Z_SCENE_GENERATOR.md) · [Philosophie des backends](docs/architecture/RENDER_BACKEND_STRATEGY.md).
 
 ## Éditeur de scène V17
 
-L'éditeur de scène est une application Qt séparée, construite avec le moteur V17 sous le nom `CSE_WARP_Scene_Editor`. Il ouvre les manifestes `m3d-scene-v16`, présente les objets par secteur et permet de déplacer, redimensionner, tourner, dupliquer et supprimer les instances. Une copie de travail peut être créée dans un autre dossier ; la suppression nettoie aussi les lumières attachées et les relations parentales.
+L'éditeur est un programme séparé : ouvrez CSE_WARP_Scene_Editor ou lancez lancer-editeur.sh. La scène s'affiche au centre de la fenêtre grâce au moteur V17. L'arbre à gauche regroupe les objets, maillages, matériaux, caméras et lumières ; les fiches à droite servent à les modifier.
 
-Le bouton **Afficher dans WARP** enregistre les changements puis démarre `moteur3d_v17` avec le manifeste courant. L'aperçu utilise donc le vrai moteur et ses backends ; l'éditeur ne possède pas de rendu parallèle. Placez les deux exécutables dans le même dossier ou choisissez le chemin du moteur dans l'éditeur.
+Sélectionnez un objet pour changer sa position, ses dimensions, sa rotation, le maillage utilisé et le matériau associé. Sélectionnez un maillage triangulé pour déplacer un sommet ou modifier les sommets d'un triangle. Sélectionnez un matériau pour changer sa couleur de base, sa rugosité, sa métallicité, sa transmission, sa réflectivité, son indice optique et son émission. Les boîtes primitives se redimensionnent depuis la fiche Objet. L'aperçu se recalcule automatiquement après les changements et montre l'état de travail avant enregistrement.
 
-Le premier éditeur porte sur les transformations d'instances existantes. La création de maillages, l'édition de matériaux, de caméras et de lumières reste à développer. Voir le [guide de l'éditeur](v17/SCENE_EDITOR.md).
+L'aperçu intégré utilise l'API du moteur V17 en rendu CPU à 800 × 450 pour rester disponible dans cette fenêtre. Le bouton « Lancer dans le moteur » enregistre les changements puis démarre l'exécutable V17 configuré, pour examiner la scène avec le backend de production. Une copie de travail peut être enregistrée dans un autre dossier ; la suppression d'un objet enlève aussi ses lumières attachées et nettoie ses relations parentales.
 
 ## Distributions V17.031 — quatre plateformes
 
