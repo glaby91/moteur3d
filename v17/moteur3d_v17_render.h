@@ -71,6 +71,8 @@ struct Result {
     bool lumaTrace2Pending=false;
     bool nativeFallback=false;
     QString nativeFailure;
+    bool featureFallback=false;
+    QString featureFailure;
     QString nativeWindowDetails;
     QString requestStamp;
     uint64_t generation=0;
@@ -124,8 +126,10 @@ struct BackendResult {
     EscargotTelemetry escargotTelemetry{};
     std::wstring reason;
     QString nativeFailure;
+    QString featureFailure;
     bool ok=false;
     bool nativeFallback=false;
+    bool featureFallback=false;
     bool cancelled=false;
 };
 

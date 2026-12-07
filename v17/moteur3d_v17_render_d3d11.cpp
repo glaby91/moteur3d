@@ -46,9 +46,8 @@ BackendResult renderD3D11Raster(const Request& request,const m3d::Camera& camera
     }
     if(request.escargot){
         if(result.ok){
-            result.nativeFallback=true;
-            result.nativeFailure=QStringLiteral("Z Escargot D3D11 indisponible : %1").arg(escargotFailure);
-            result.renderer+=QStringLiteral(" — secours raster standard");
+            result.featureFallback=true;
+            result.featureFailure=QStringLiteral("D3D11 indisponible : %1").arg(escargotFailure);
         }else if(!escargotFailure.isEmpty()){
             result.reason=L"Z Escargot D3D11: "+escargotFailure.toStdWString()+L"; DirectX 11 raster: "+result.reason;
         }

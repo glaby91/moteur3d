@@ -741,7 +741,19 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
         }
         material.reflectivityPercent=uint8_t(std::lround(reflectivity*100));
         material.transmissionPercent=uint8_t(std::lround(transmission*100));
-        material.refractiveIndex=f(j.value("ior"),1.5f);
+        const QJsonValue iorValue=j.value("ior");
+        double iorNumber=1.5;
+        if(!iorValue.isUndefined()){
+            if(!iorValue.isDouble()){
+                result.error="Invalid refractive index: "+id;return result;
+            }
+            iorNumber=iorValue.toDouble();
+        }
+        if(!std::isfinite(iorNumber)||iorNumber<1.0||iorNumber>10.0||
+           !std::isfinite(float(iorNumber))){
+            result.error="Invalid refractive index: "+id;return result;
+        }
+        material.refractiveIndex=float(iorNumber);
         material.metallic=metal;
         material.roughnessScale=clampf(f(j.value("roughnessScale"),1.f),.01f,2.f);
         if(j.contains("rasterLighting")){
@@ -891,11 +903,26 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
         if(!finite3(size)||!finite3(pos)||size.x<=0||size.y<=0||size.z<=0){
             result.error="Invalid transform: "+object.id;return result;
         }
+        const QJsonValue rotationValue=j.value("rotationY");
+        double rotationDegrees=0.0;
+        if(!rotationValue.isUndefined()){
+            if(!rotationValue.isDouble()){
+                result.error="Invalid rotation: "+object.id;return result;
+            }
+            rotationDegrees=rotationValue.toDouble();
+        }
+        if(!std::isfinite(rotationDegrees)){
+            result.error="Invalid rotation: "+object.id;return result;
+        }
+        const float rotationY=float(std::remainder(rotationDegrees,360.0));
+        if(!std::isfinite(rotationY)){
+            result.error="Invalid rotation: "+object.id;return result;
+        }
         const int material=result.runtime.materialIndex.value(object.material);
         object.firstTriangle=int(render.obj.size());
         const auto type=meshes.value(meshId).value("type").toString();
         if(type=="box"){
-            const float angle=f(j.value("rotationY"));
+            const float angle=rotationY;
             box(render,pos,size,angle,material);
             // Preserve the box source as lightweight metadata while keeping
             // all 12 triangles in render.obj for CPU, Compute and BVH.
@@ -950,10 +977,15 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                     if(uv.size()!=2||!uv[0].isDouble()||!uv[1].isDouble()){
                         result.error="Invalid mesh UV: "+meshId;return result;
                     }
-                    tex.push_back({float(uv[0].toDouble()),float(uv[1].toDouble()),0.f});
+                    const double u=uv[0].toDouble(),v=uv[1].toDouble();
+                    if(!std::isfinite(u)||!std::isfinite(v)||
+                       std::abs(u)>100000.0||std::abs(v)>100000.0){
+                        result.error="Nonfinite or out-of-range mesh UV: "+meshId;return result;
+                    }
+                    tex.push_back({float(u),float(v),0.f});
                 }else tex.push_back({0.f,0.f,0.f});
             }
-            const float angle=f(j.value("rotationY"))*PI/180.f;
+            const float angle=rotationY*PI/180.f;
             const float cs=std::cos(angle),sn=std::sin(angle);
             auto transform=[&](V v)->V{
                 const float x=v.x*size.x,y=v.y*size.y,z=v.z*size.z;

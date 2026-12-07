@@ -4124,11 +4124,18 @@ private:
     void collectTelemetry(const Result& outcome){
         auto& telemetry=cse::telemetry::session();
         if(!telemetry.enabled())return;
-        if(!outcome.error.isEmpty()||!outcome.nativeFailure.isEmpty()){
-            telemetry.event("render_error",QJsonObject{{"backend",outcome.backendIndex},{"native_failure",!outcome.nativeFailure.isEmpty()}});
+        if(!outcome.error.isEmpty()){
+            telemetry.event("render_error",QJsonObject{{"backend",outcome.backendIndex},
+                {"native_failure",!outcome.nativeFailure.isEmpty()}});
             return;
         }
         if(outcome.generation!=renderSerial_->load()||sceneLoading_||outcome.backendIndex!=backendBox_->currentIndex())return;
+        if(!outcome.nativeFailure.isEmpty())
+            telemetry.event("render_native_fallback",QJsonObject{{"backend",outcome.backendIndex},
+                {"reason",outcome.nativeFailure}});
+        if(outcome.featureFallback)
+            telemetry.event("render_feature_fallback",QJsonObject{{"backend",outcome.backendIndex},
+                {"reason",outcome.featureFailure}});
         if(!outcome.directPresented&&outcome.image.isNull())return;
         const auto& t=outcome.telemetryStats;
         const QString scene=sceneRevisionLabel_?sceneRevisionLabel_->text():QString();
