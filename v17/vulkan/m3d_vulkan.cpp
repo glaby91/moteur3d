@@ -2627,9 +2627,20 @@ public:
             const auto uniformsEnd=Clock::now();
             #ifdef __ANDROID__
             checkPresentation();
+            // Keep the Android window image unacquired while the expensive offscreen
+            // render runs. A pause can retire ANativeWindow buffers during that work.
+            const bool deferAcquire=displaySurface_!=VK_NULL_HANDLE;
+            #else
+            const bool deferAcquire=false;
             #endif
-            const int acquiredIndex=displaySurface_?int(acquireSwapImage()):-1;
-            const auto acquireEnd=Clock::now();
+            int acquiredIndex=-1;
+            auto acquireStart=Clock::now();
+            auto acquireEnd=acquireStart;
+            if(displaySurface_&&!deferAcquire){
+                acquireStart=Clock::now();
+                acquiredIndex=int(acquireSwapImage());
+                acquireEnd=Clock::now();
+            }
             VkViewport viewport{0.f,0.f,float(w),float(h),0.f,1.f};
             VkRect2D scissor{{0,0},{uint32_t(w),uint32_t(h)}};
             const auto recordingStart=Clock::now();
@@ -2752,7 +2763,7 @@ public:
             vkCmdEndRenderPass(cmd_);
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,1);
             if(acquiredIndex>=0)recordSwapchainBlit(uint32_t(acquiredIndex));
-            if(acquiredIndex<0){
+            if(!displaySurface_){
             VkBufferImageCopy bc{};
             bc.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;bc.imageSubresource.layerCount=1;
             bc.imageExtent={uint32_t(w),uint32_t(h),1};
@@ -2767,22 +2778,44 @@ public:
             vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,
                                  0,nullptr,1,&barrier,0,nullptr);
             }
-            vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,2);
+            if(!deferAcquire)
+                vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,2);
             const auto recordingEnd=Clock::now();
+            double additionalRecordMs=0;
             double submissionMs=0,waitMs=0;
             #ifdef __ANDROID__
             checkPresentation();
             #endif
             submit(&submissionMs,&waitMs,acquiredIndex);
-            const auto copied=Clock::now();
+            auto copied=Clock::now();
             const auto presentingStart=Clock::now();
+#ifdef __ANDROID__
+            if(deferAcquire){
+                // Let the offscreen raster finish before reserving an Android surface
+                // image. If the activity paused during the render, abort here with no
+                // outstanding WSI image for the retired ANativeWindow to cancel.
+                checkPresentation();
+                acquireStart=Clock::now();
+                acquiredIndex=int(acquireSwapImage());
+                acquireEnd=Clock::now();
+                const auto blitRecordingStart=Clock::now();
+                begin();
+                recordSwapchainBlit(uint32_t(acquiredIndex));
+                vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries_,2);
+                const auto blitRecordingEnd=Clock::now();
+                additionalRecordMs=ms(blitRecordingStart,blitRecordingEnd);
+                double blitSubmissionMs=0,blitWaitMs=0;
+                submit(&blitSubmissionMs,&blitWaitMs,acquiredIndex);
+                submissionMs+=blitSubmissionMs;
+                waitMs+=blitWaitMs;
+                copied=Clock::now();
+            }
+#endif
             if(acquiredIndex>=0){
 #ifdef __ANDROID__
-                // The driver may have taken tens of seconds on software Vulkan.
-                // Never send that old image to a surface invalidated meanwhile.
-                // Android normally has one synchronous frame; drain any async slot too.
+                // On Android the acquired image is presented immediately after its
+                // small blit submission so a lifecycle change cannot strand it.
                 waitActiveSlot();
-                checkPresentation();
 #endif
                 if(!presentSwapImage(uint32_t(acquiredIndex)))
                     throw std::runtime_error("Vulkan swapchain became out of date before presentation");
@@ -2873,7 +2906,8 @@ public:
                 sample.swapchain=ms(setupEnd,swapchainEnd);sample.targets=ms(swapchainEnd,targetsEnd);
                 sample.rebuild=ms(targetsEnd,rebuiltEnd);sample.shadow=ms(rebuiltEnd,shadowEnd);
                 sample.gi=ms(shadowEnd,giEnd);sample.uniforms=ms(giEnd,uniformsEnd);
-                sample.acquire=ms(uniformsEnd,acquireEnd);sample.record=ms(recordingStart,recordingEnd);
+                sample.acquire=ms(acquireStart,acquireEnd);
+                sample.record=ms(recordingStart,recordingEnd)+additionalRecordMs;
                 sample.submit=submissionMs;sample.fence=waitMs;
                 sample.present=sample.direct?ms(presentingStart,presentingEnd):0.0;
                 sample.readback=sample.direct?0.0:ms(presentingStart,presentingEnd);
