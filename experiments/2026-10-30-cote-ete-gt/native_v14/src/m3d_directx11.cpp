@@ -479,9 +479,10 @@ public:
         }
         char zValue[16]{};const DWORD zLength=GetEnvironmentVariableA("M3D_V17_ZREFLECT",zValue,DWORD(sizeof(zValue)));
         const char* zOpt=(zLength>0&&zLength<sizeof(zValue))?zValue:nullptr;
-        // V17.024: production LumaTrace enables Z Reflect unless explicitly disabled.
+        // Z Reflect is retained for explicit diagnostics only. Production
+        // stays on the authored Escargot path or the ordinary raster path.
         if(escEnabled&&(escargotInput->w!=w||escargotInput->h!=h||multires)){error=L"Escargot incompatible dimensions/multires";return false;}
-        const bool zEnabled=lumaBvh&&!escEnabled&&!(zOpt&&std::strcmp(zOpt,"0")==0);
+        const bool zEnabled=lumaBvh&&!escEnabled&&zOpt&&std::strcmp(zOpt,"1")==0;
         zActive_.clear();zreflect::QueryStats zStats{};
         const auto zStart=Clock::now();
         // Production "Z Reflect off" intentionally retains water. The profiler

@@ -3788,11 +3788,11 @@ private:
     void updateEscargotModeLabel(int index){
         if(!escargotBox_)return;
         if(index==int(cse::v17render::Backend::Vulkan)){
-            escargotBox_->setText(QStringLiteral("Z Escargot 008B — SPIR-V Vulkan (test) (F8)"));
-            escargotBox_->setToolTip(QStringLiteral("Vulkan Raster : active le module SPIR-V Z-Escargot 008B pour les essais. Ce choix ne sélectionne pas Z Reflect ; en cas d’échec, le statut indique le rendu Vulkan standard. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
+            escargotBox_->setText(QStringLiteral("Z Escargot 008C — SPIR-V Vulkan (test) (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("Vulkan Raster : active le module SPIR-V Z-Escargot 008C pour les essais. Ce choix ne sélectionne pas Z Reflect ; en cas d’échec, le statut indique le rendu Vulkan standard. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
         }else{
-            escargotBox_->setText(QStringLiteral("Z Escargot 008B — HLSL DX11 / LumaTrace (F8)"));
-            escargotBox_->setToolTip(QStringLiteral("DX11 Raster et LumaTrace utilisent la variante HLSL de Z-Escargot 008B. Un échec Escargot reste signalé et ne bascule pas automatiquement vers Z Reflect. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
+            escargotBox_->setText(QStringLiteral("Z Escargot 008C — HLSL DX11 / LumaTrace (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("DX11 Raster et LumaTrace utilisent la variante HLSL du plan Z-Escargot 008C. Un échec Escargot reste signalé et ne bascule pas automatiquement vers Z Reflect, désactivé par défaut. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
         }
     }
     bool escargotSelected() const{
@@ -3975,9 +3975,9 @@ private:
         if(!backendBox_)return QStringLiteral("Rendu en attente");
         const int index=backendBox_->currentIndex();
         QString name=backendBox_->currentText();
-        if(index==4)name=escargotSelected()?QStringLiteral("V17 D3D11 Raster — Z Escargot 008B"):QStringLiteral("V17 D3D11 Raster");
-        else if(index==5)name=escargotSelected()?QStringLiteral("V17 Vulkan Raster — Z-Escargot SPIR-V 008B"):QStringLiteral("V17 Vulkan Raster");
-        else if(index==6)name=escargotSelected()?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot 008B"):QStringLiteral("V17 LumaTrace BVH4");
+        if(index==4)name=escargotSelected()?QStringLiteral("V17 D3D11 Raster — Z Escargot 008C"):QStringLiteral("V17 D3D11 Raster");
+        else if(index==5)name=escargotSelected()?QStringLiteral("V17 Vulkan Raster — Z-Escargot SPIR-V 008C"):QStringLiteral("V17 Vulkan Raster");
+        else if(index==6)name=escargotSelected()?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot 008C"):QStringLiteral("V17 LumaTrace BVH4");
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){
             requestedSize=canvas_?canvas_->size().boundedTo(QSize(1600,900)):QSize(1000,680);

@@ -216,6 +216,7 @@ jobs:
           @'
           @echo off
           cd /d "%~dp0"
+          set "M3D_V17_ZREFLECT=0"
           start "" "moteur3d_v17.exe"
           '@ | Set-Content "$dist/LANCER_CSE_WARP.bat" -Encoding ascii
           @'
@@ -269,6 +270,9 @@ jobs:
         run: |
           $launcher = Get-Content "dist-zreflect/LANCER_CSE_WARP_ESCARGOT_DX11.bat" -Raw
           if ($launcher -notmatch 'CSE_WARP_SCENE_PROFILE=dx11' -or $launcher -notmatch 'CSE_WARP_ESCARGOT=1') { throw "Escargot DX11 launcher configuration is incomplete" }
+          $defaultLauncher = Get-Content "dist-zreflect/LANCER_CSE_WARP.bat" -Raw
+          $testLauncher = Get-Content "dist-zreflect/LANCER_CSE_WARP_ZREFLECT.bat" -Raw
+          if ($defaultLauncher -notmatch 'M3D_V17_ZREFLECT=0' -or $testLauncher -notmatch 'M3D_V17_ZREFLECT=1') { throw 'Z Reflect must be off by default and opt-in for its test launcher' }
           $exe = (Resolve-Path "dist-zreflect/moteur3d_v17.exe").Path
           $scene = (Resolve-Path "$env:ZREFLECT_ROOT/benchmark-civic/scene.json").Path
           $process = Start-Process -FilePath $exe -ArgumentList "--smoke-walking-collisions", ('"{0}"' -f $scene) -PassThru -Wait -NoNewWindow

@@ -646,6 +646,26 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
     // localOffset is in owner-local metres; yaw rotates it, size does not.
     QHash<QString,QJsonObject> lightOwners;
     for(const auto& o:instanceDocs)lightOwners.insert(o.value("id").toString(),o);
+    QHash<QString,float> normalizedRotations;
+    for(const auto& o:instanceDocs){
+        const QString id=o.value("id").toString();
+        const QJsonValue rotationValue=o.value("rotationY");
+        double degrees=0.0;
+        if(!rotationValue.isUndefined()){
+            if(!rotationValue.isDouble()){
+                result.error="Invalid rotation: "+id;return result;
+            }
+            degrees=rotationValue.toDouble();
+        }
+        if(!std::isfinite(degrees)){
+            result.error="Invalid rotation: "+id;return result;
+        }
+        const float normalized=float(std::remainder(degrees,360.0));
+        if(!std::isfinite(normalized)){
+            result.error="Invalid rotation: "+id;return result;
+        }
+        normalizedRotations.insert(id,normalized);
+    }
     QSet<QString> lightIds;
     auto readVector=[](const QJsonValue& v,V& out){
         if(!v.isArray())return false;
@@ -672,7 +692,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             if(!readVector(j.value("localOffset"),offset)||!readVector(o.value("position"),p)){
                 result.error="Invalid attached light transform: "+id;return result;
             }
-            const float angle=f(o.value("rotationY"))*PI/180.f;
+            const float angle=normalizedRotations.value(owner)*PI/180.f;
             const float c=std::cos(angle),s=std::sin(angle);
             l.p=p+V{offset.x*c+offset.z*s,offset.y,-offset.x*s+offset.z*c};
         }
@@ -704,7 +724,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             }
             if(localDirection){
                 const auto o=lightOwners.value(owner);
-                const float a=f(o.value("rotationY"))*PI/180.f,c=std::cos(a),sn=std::sin(a);
+                const float a=normalizedRotations.value(owner)*PI/180.f,c=std::cos(a),sn=std::sin(a);
                 axis={axis.x*c+axis.z*sn,axis.y,-axis.x*sn+axis.z*c};
             }
             l.emissionDirection=norm(axis);l.coneCos=cc;
@@ -749,7 +769,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             }
             iorNumber=iorValue.toDouble();
         }
-        if(!std::isfinite(iorNumber)||iorNumber<1.0||iorNumber>10.0||
+        if(!std::isfinite(iorNumber)||iorNumber<1.0||iorNumber>3.0||
            !std::isfinite(float(iorNumber))){
             result.error="Invalid refractive index: "+id;return result;
         }
@@ -903,21 +923,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
         if(!finite3(size)||!finite3(pos)||size.x<=0||size.y<=0||size.z<=0){
             result.error="Invalid transform: "+object.id;return result;
         }
-        const QJsonValue rotationValue=j.value("rotationY");
-        double rotationDegrees=0.0;
-        if(!rotationValue.isUndefined()){
-            if(!rotationValue.isDouble()){
-                result.error="Invalid rotation: "+object.id;return result;
-            }
-            rotationDegrees=rotationValue.toDouble();
-        }
-        if(!std::isfinite(rotationDegrees)){
-            result.error="Invalid rotation: "+object.id;return result;
-        }
-        const float rotationY=float(std::remainder(rotationDegrees,360.0));
-        if(!std::isfinite(rotationY)){
-            result.error="Invalid rotation: "+object.id;return result;
-        }
+        const float rotationY=normalizedRotations.value(object.id);
         const int material=result.runtime.materialIndex.value(object.material);
         object.firstTriangle=int(render.obj.size());
         const auto type=meshes.value(meshId).value("type").toString();

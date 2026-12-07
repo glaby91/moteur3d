@@ -71,6 +71,9 @@ add_test(NAME v17_pool_ladder_bidirectional COMMAND v17_pool_ladder_smoke)
 # Frame-pacing regression is GPU-free: measurable present intervals and scene safety.
 add_executable(v17_frame_pacing_smoke "tests/frame_pacing_smoke.cpp")
 add_test(NAME v17_frame_pacing_statistical_regression COMMAND v17_frame_pacing_smoke)
+add_executable(v17_telemetry_optical_mode_smoke tests/telemetry_optical_mode_smoke.cpp)
+target_link_libraries(v17_telemetry_optical_mode_smoke PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME v17_telemetry_optical_mode COMMAND v17_telemetry_optical_mode_smoke)
 # GUI-independent regression for exact, portable architectural camera poses.
 add_executable(v17_camera_diagnostic_smoke
     "tests/camera_diagnostic_smoke.cpp")
