@@ -2,18 +2,22 @@
 
 ## Lancer
 
-Ouvrir `CSE_WARP_Scene_Editor.exe` (Windows) ou `CSE_WARP_Scene_Editor` (Linux/macOS). Dans les packages portables, les deux lanceurs sont dans le même dossier. L'éditeur détecte `moteur3d_v17` à côté de lui. Si le moteur est ailleurs, utiliser **Choisir moteur…**.
+Ouvrir `CSE_WARP_Scene_Editor.exe` (Windows) ou `CSE_WARP_Scene_Editor` (Linux/macOS). Dans les paquets portables, le moteur V17 et son dossier `backends` se trouvent à côté de l'éditeur. L'éditeur détecte `moteur3d_v17` automatiquement ; sinon, utiliser **Choisir moteur…**.
 
-Ouvrir un manifeste `scene.json` de format `m3d-scene-v16`. La scène civique V17 utilise le même chargeur de ressources que V16.
+Ouvrir un manifeste `scene.json` au format `m3d-scene-v16`. La scène intégrée au paquet s'ouvre automatiquement si aucun fichier n'est passé en argument.
+
+## Naviguer dans l'aperçu
+
+La barre **Affichage** propose :
+
+- **Triangles** : arêtes du maillage triangulé sur fond sombre.
+- **Couleur** : couleurs des matériaux sans les détails de texture, avec l'éclairage du moteur.
+- **Texturé** : rendu du moteur ; DirectX 11 sous Windows, CPU sur Linux/macOS.
+
+Sélectionner un objet dans l'arbre puis cocher **Objet sélectionné seul** pour isoler et cadrer cette instance. Sans cette option, l'aperçu montre la scène complète et utilise sa première caméra. Glisser le bouton gauche dans la vue pour tourner autour du cadrage ; faire défiler la molette pour zoomer ; cliquer sur **Recentrer** pour remettre la rotation et le zoom à zéro. L'aperçu se recalcule après une modification ou un changement de vue.
 
 ## Modifier
 
-Le panneau gauche affiche les instances regroupées par secteur. Sélectionner un objet pour modifier sa position en mètres, ses dimensions et sa rotation autour de Y. **Dupliquer l'objet** crée une instance à un mètre sur l'axe X en réutilisant la géométrie et le matériau sélectionnés. **Supprimer l'objet** retire l'instance, supprime les lumières qui lui sont attachées et efface les liens `parent` vers elle.
+Sélectionner un objet pour modifier position, dimensions, rotation autour de Y, maillage et matériau. Les boîtes primitives se redimensionnent depuis la fiche Objet. Sélectionner un maillage triangulé pour déplacer un sommet ou modifier les indices d'un triangle. Sélectionner un matériau pour changer couleur de base, rugosité, métallicité, transmission, réflectivité, indice optique et émission.
 
-**Enregistrer** écrit les fichiers de ressources concernés de façon atomique. **Enregistrer une copie…** recopie le dossier complet de la scène, puis continue les modifications dans cette copie. L'éditeur demande quoi faire lorsqu'on ouvre une autre scène ou ferme la fenêtre avec des changements non enregistrés.
-
-## Aperçu
-
-**Afficher dans WARP** enregistre les changements puis démarre l'exécutable V17 avec le manifeste de la scène. Les changements effectués pendant que le moteur tourne s'affichent après **Recharger dans WARP**. Le rendu, les contrôles de caméra et le choix de backend restent ceux du moteur.
-
-L'éditeur actuel gère les transformations d'instances et les opérations de duplication/suppression. L'édition de géométrie, des matériaux, des caméras et des paramètres lumineux n'est pas encore incluse.
+**Dupliquer l'objet** crée une instance à un mètre sur l'axe X en réutilisant la géométrie et le matériau. **Supprimer l'objet** retire l'instance, supprime ses lumières attachées et nettoie les liens parentaux. **Enregistrer** écrit les fichiers de ressources concernés de façon atomique ; **Enregistrer une copie…** recopie le dossier complet de la scène et continue les modifications dans cette copie. L'éditeur demande quoi faire lorsqu'on ouvre une autre scène ou ferme la fenêtre avec des changements non enregistrés.

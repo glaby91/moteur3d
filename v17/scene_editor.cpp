@@ -16,6 +16,7 @@
 #include <QCheckBox>
 #include <QFutureWatcher>
 #include <QPixmap>
+#include <QPen>
 #include <QPainter>
 #include <QElapsedTimer>
 #include <QSizePolicy>
@@ -38,6 +39,7 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -50,7 +52,9 @@
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWheelEvent>
 #include <QVector>
+#include <functional>
 #include <algorithm>
 #include <array>
 #include <utility>
@@ -80,22 +84,41 @@ QString arrayKeyForKind(const QString& kind) {
     return {};
 }
 
+enum class PreviewMode { Triangles = 0, Color = 1, Textured = 2 };
+
+struct PreviewSettings {
+    PreviewMode mode = PreviewMode::Textured;
+    QString selectedObjectId;
+    bool isolateSelected = false;
+    float orbitYaw = 0.0f;
+    float orbitPitch = 0.0f;
+    float zoom = 1.0f;
+};
+
 struct PreviewOutcome {
     quint64 generation = 0;
     QImage image;
     QString renderer;
+    QString viewDescription;
     QString error;
     double milliseconds = 0.0;
 };
 
 class PreviewCanvas final : public QWidget {
 public:
+    using OrbitHandler = std::function<void(int, int)>;
+    using ZoomHandler = std::function<void(float)>;
+
     explicit PreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
         setMinimumSize(520, 300);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        setCursor(Qt::OpenHandCursor);
+        setFocusPolicy(Qt::StrongFocus);
     }
     void setImage(QImage image) { image_ = std::move(image); update(); }
     void setPlaceholder(QString text) { placeholder_ = std::move(text); image_ = {}; update(); }
+    void setOrbitHandler(OrbitHandler handler) { orbitHandler_ = std::move(handler); }
+    void setZoomHandler(ZoomHandler handler) { zoomHandler_ = std::move(handler); }
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
@@ -116,18 +139,180 @@ protected:
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         painter.drawImage(destination, image_);
     }
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            dragging_ = true;
+            lastMouse_ = event->position().toPoint();
+            setCursor(Qt::ClosedHandCursor);
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (dragging_) {
+            const QPoint current = event->position().toPoint();
+            const QPoint delta = current - lastMouse_;
+            lastMouse_ = current;
+            if (orbitHandler_ && (!delta.isNull()))
+                orbitHandler_(delta.x(), delta.y());
+            event->accept();
+            return;
+        }
+        QWidget::mouseMoveEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && dragging_) {
+            dragging_ = false;
+            setCursor(Qt::OpenHandCursor);
+            event->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(event);
+    }
+    void wheelEvent(QWheelEvent* event) override {
+        if (zoomHandler_) zoomHandler_(float(event->angleDelta().y()) / 120.0f);
+        event->accept();
+    }
 private:
     QImage image_;
     QString placeholder_;
+    QPoint lastMouse_;
+    bool dragging_ = false;
+    OrbitHandler orbitHandler_;
+    ZoomHandler zoomHandler_;
 };
 
+void flattenMaterialTextures(m3d::Scene& scene) {
+    for (auto& material : scene.mat) {
+        uint32_t color = 0x00808080u;
+        if (!material.colorMip.empty() && !material.colorMip.back().p.empty())
+            color = material.colorMip.back().p.front();
+
+        const uint8_t red = uint8_t((color >> 16) & 0xffu);
+        const uint8_t green = uint8_t((color >> 8) & 0xffu);
+        const uint8_t blue = uint8_t(color & 0xffu);
+        const uint16_t color565 = uint16_t(((uint16_t(red) >> 3) << 11) |
+                                           ((uint16_t(green) >> 2) << 5) |
+                                           (uint16_t(blue) >> 3));
+
+        for (auto& level : material.colorMip)
+            std::fill(level.p.begin(), level.p.end(), color);
+        for (auto& level : material.mip)
+            std::fill(level.p.begin(), level.p.end(), color565);
+        for (auto& level : material.normalMip)
+            std::fill(level.p.begin(), level.p.end(), uint16_t(0x841fu));
+
+        if (!material.roughnessMip.empty() && !material.roughnessMip.back().p.empty()) {
+            const uint16_t roughness = material.roughnessMip.back().p.front();
+            for (auto& level : material.roughnessMip)
+                std::fill(level.p.begin(), level.p.end(), roughness);
+        }
+    }
+}
+
+QImage renderWireframePreview(const m3d::v16::Runtime& runtime,
+                              const m3d::v16::CameraPreset& pose,
+                              int width, int height) {
+    QImage image(width, height, QImage::Format_ARGB32);
+    if (image.isNull()) return {};
+    image.fill(QColor(15, 22, 30));
+    const auto camera = m3d::v16::makeCamera(pose, width, height);
+    if (camera.tanHalf <= 0.0f || camera.aspect <= 0.0f) return image;
+
+    {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        for (const auto& triangle : runtime.renderScene.obj) {
+            if (triangle.kind != m3d::Kind::Triangle) continue;
+            const m3d::V vertices[] = {triangle.a, triangle.b, triangle.c};
+            QPointF points[3];
+            bool visible = true;
+            for (int corner = 0; corner < 3; ++corner) {
+                const m3d::V relative = vertices[corner] - camera.eye;
+                const float depth = m3d::dot(relative, camera.f);
+                if (depth <= 0.025f) { visible = false; break; }
+                const float nx = m3d::dot(relative, camera.r) /
+                    (depth * camera.tanHalf * camera.aspect);
+                const float ny = m3d::dot(relative, camera.u) /
+                    (depth * camera.tanHalf);
+                const float x = (nx * 0.5f + 0.5f) * float(width);
+                const float y = (0.5f - ny * 0.5f) * float(height);
+                if (!std::isfinite(x) || !std::isfinite(y)) { visible = false; break; }
+                points[corner] = QPointF(x, y);
+            }
+            if (!visible) continue;
+            const qreal left = std::min({points[0].x(), points[1].x(), points[2].x()});
+            const qreal right = std::max({points[0].x(), points[1].x(), points[2].x()});
+            const qreal top = std::min({points[0].y(), points[1].y(), points[2].y()});
+            const qreal bottom = std::max({points[0].y(), points[1].y(), points[2].y()});
+            if (right < -2 || left > width + 2 || bottom < -2 || top > height + 2) continue;
+
+            QColor line(135, 205, 235, 210);
+            const size_t materialIndex = size_t(triangle.mat);
+            if (materialIndex < runtime.renderScene.mat.size()) {
+                const auto& material = runtime.renderScene.mat[materialIndex];
+                if (!material.colorMip.empty() && !material.colorMip.front().p.empty()) {
+                    const uint32_t color = material.colorMip.front().p.front();
+                    line = QColor((color >> 16) & 0xffu, (color >> 8) & 0xffu,
+                                  color & 0xffu).lighter(140);
+                    line.setAlpha(220);
+                }
+            }
+            painter.setPen(QPen(line, 0.7));
+            painter.drawLine(points[0], points[1]);
+            painter.drawLine(points[1], points[2]);
+            painter.drawLine(points[2], points[0]);
+        }
+    }
+    return image;
+}
+
 PreviewOutcome renderScenePreview(m3d::v16::SceneDatabase database,
-                                  quint64 generation, QSize requestedSize) {
+                                  quint64 generation, QSize requestedSize,
+                                  const PreviewSettings& settings) {
     PreviewOutcome outcome;
     outcome.generation = generation;
     QElapsedTimer timer;
     timer.start();
-    // buildRuntime requires power-of-two mip resolutions; keep the editor preview lightweight.
+
+    if (settings.isolateSelected) {
+        bool selectedFound = false;
+        for (auto& sector : database.sectors) {
+            auto instances = sector.resources.value(QStringLiteral("instances"));
+            for (auto& resource : instances) {
+                QJsonArray filtered;
+                for (const auto& value : resource.data.value(QStringLiteral("instances")).toArray()) {
+                    const QJsonObject object = value.toObject();
+                    if (object.value(QStringLiteral("id")).toString() == settings.selectedObjectId) {
+                        filtered.append(value);
+                        selectedFound = true;
+                    }
+                }
+                resource.data.insert(QStringLiteral("instances"), filtered);
+            }
+            if (!instances.isEmpty())
+                sector.resources.insert(QStringLiteral("instances"), instances);
+
+            auto lighting = sector.resources.value(QStringLiteral("lighting"));
+            for (auto& resource : lighting) {
+                QJsonArray filtered;
+                for (const auto& value : resource.data.value(QStringLiteral("lights")).toArray()) {
+                    const QString owner = value.toObject().value(QStringLiteral("owner")).toString();
+                    if (owner.isEmpty() || owner == settings.selectedObjectId)
+                        filtered.append(value);
+                }
+                resource.data.insert(QStringLiteral("lights"), filtered);
+            }
+            if (!lighting.isEmpty())
+                sector.resources.insert(QStringLiteral("lighting"), lighting);
+        }
+        if (!selectedFound) {
+            outcome.error = QStringLiteral("L'objet sélectionné est introuvable dans la scène.");
+            return outcome;
+        }
+    }
+
     auto built = m3d::v16::buildRuntime(database, 256);
     if (!built) {
         outcome.error = built.error;
@@ -137,34 +322,64 @@ PreviewOutcome renderScenePreview(m3d::v16::SceneDatabase database,
     auto databasePointer =
         std::make_shared<m3d::v16::SceneDatabase>(std::move(database));
 
+    const int width = std::max(320, requestedSize.width());
+    const int height = std::max(180, requestedSize.height());
+    const auto& objects = runtime->renderScene.obj;
+    m3d::V minimum{m3d::INF, m3d::INF, m3d::INF};
+    m3d::V maximum{-m3d::INF, -m3d::INF, -m3d::INF};
+    for (const auto& object : objects) {
+        minimum.x = std::min(minimum.x, object.mn.x);
+        minimum.y = std::min(minimum.y, object.mn.y);
+        minimum.z = std::min(minimum.z, object.mn.z);
+        maximum.x = std::max(maximum.x, object.mx.x);
+        maximum.y = std::max(maximum.y, object.mx.y);
+        maximum.z = std::max(maximum.z, object.mx.z);
+    }
+    if (!std::isfinite(minimum.x) || !std::isfinite(maximum.x)) {
+        outcome.error = QStringLiteral("La scène ne contient aucun maillage affichable.");
+        return outcome;
+    }
+
     m3d::v16::CameraPreset camera;
-    if (!runtime->cameras.isEmpty()) {
-        camera = runtime->cameras.front();
-    } else {
-        const auto& objects = runtime->renderScene.obj;
-        m3d::V minimum{m3d::INF, m3d::INF, m3d::INF};
-        m3d::V maximum{-m3d::INF, -m3d::INF, -m3d::INF};
-        for (const auto& object : objects) {
-            minimum.x = std::min(minimum.x, object.mn.x);
-            minimum.y = std::min(minimum.y, object.mn.y);
-            minimum.z = std::min(minimum.z, object.mn.z);
-            maximum.x = std::max(maximum.x, object.mx.x);
-            maximum.y = std::max(maximum.y, object.mx.y);
-            maximum.z = std::max(maximum.z, object.mx.z);
-        }
-        if (!std::isfinite(minimum.x) || !std::isfinite(maximum.x)) {
-            outcome.error = QStringLiteral("La scène ne contient aucun maillage affichable.");
-            return outcome;
-        }
+    if (settings.isolateSelected || runtime->cameras.isEmpty()) {
         const m3d::V center = (minimum + maximum) * 0.5f;
         const float span = std::max({maximum.x - minimum.x, maximum.y - minimum.y,
-                                     maximum.z - minimum.z, 1.0f});
+                                     maximum.z - minimum.z, 0.25f});
         camera.id = QStringLiteral("editor-auto");
-        camera.name = QStringLiteral("Vue automatique");
+        camera.name = settings.isolateSelected
+            ? QStringLiteral("Objet sélectionné") : QStringLiteral("Vue automatique");
         camera.target = center;
-        camera.eye = center + m3d::V{span * 1.35f, span * 0.75f, span * 1.65f};
+        camera.eye = center + m3d::V{span * 0.22f, span * 0.18f, span * 2.0f};
         camera.fov = 55.f;
+    } else {
+        camera = runtime->cameras.front();
     }
+
+    m3d::V offset = camera.eye - camera.target;
+    float distance = std::max(0.1f, m3d::length(offset));
+    const float yaw = std::atan2(offset.x, offset.z) + settings.orbitYaw;
+    const float initialPitch = std::asin(std::clamp(offset.y / distance, -0.99f, 0.99f));
+    const float pitch = std::clamp(initialPitch + settings.orbitPitch, -1.48f, 1.48f);
+    distance = std::clamp(distance * settings.zoom, 0.05f, 1000000.0f);
+    const float horizontalDistance = distance * std::cos(pitch);
+    camera.eye = camera.target + m3d::V{
+        std::sin(yaw) * horizontalDistance,
+        std::sin(pitch) * distance,
+        std::cos(yaw) * horizontalDistance};
+
+    if (settings.mode == PreviewMode::Triangles) {
+        outcome.image = renderWireframePreview(*runtime, camera, width, height);
+        outcome.renderer = QStringLiteral("Maillage triangulé");
+        outcome.viewDescription = settings.isolateSelected
+            ? QStringLiteral("Triangles · objet isolé") : QStringLiteral("Triangles · scène");
+        outcome.milliseconds = timer.elapsed();
+        if (outcome.image.isNull())
+            outcome.error = QStringLiteral("Impossible de créer l'image filaire.");
+        return outcome;
+    }
+
+    if (settings.mode == PreviewMode::Color)
+        flattenMaterialTextures(runtime->renderScene);
 
     cse::v17render::Request request;
     request.scene = std::move(runtime);
@@ -172,10 +387,21 @@ PreviewOutcome renderScenePreview(m3d::v16::SceneDatabase database,
     request.serial = std::make_shared<std::atomic<uint64_t>>(generation);
     request.generation = generation;
     request.cameraPose = camera;
-    request.width = std::max(320, requestedSize.width());
-    request.height = std::max(180, requestedSize.height());
+    request.width = width;
+    request.height = height;
+#if defined(Q_OS_WIN)
+    request.backend = 4;
+    request.backendKey = "d3d11_raster";
+    outcome.viewDescription = settings.mode == PreviewMode::Color
+        ? QStringLiteral("Couleur · DirectX 11")
+        : QStringLiteral("Texturé · DirectX 11");
+#else
     request.backend = 0;
     request.backendKey = "cpu";
+    outcome.viewDescription = settings.mode == PreviewMode::Color
+        ? QStringLiteral("Couleur · CPU")
+        : QStringLiteral("Texturé · CPU");
+#endif
     request.renderHour = request.scene->daylightHour;
     request.shadowHour = request.scene->daylightHour;
     request.shadowCache = std::make_shared<cse::v17render::CpuShadowCache>();
@@ -356,6 +582,8 @@ protected:
 private:
     QTreeWidget* tree_ = nullptr;
     PreviewCanvas* previewCanvas_ = nullptr;
+    QComboBox* previewModeChoice_ = nullptr;
+    QCheckBox* isolateSelectedCheck_ = nullptr;
     QLabel* sceneLabel_ = nullptr;
     QLabel* objectLabel_ = nullptr;
     QLabel* meshInfo_ = nullptr;
@@ -398,6 +626,9 @@ private:
     bool loadingControls_ = false;
     bool previewPending_ = false;
     quint64 previewGeneration_ = 0;
+    float previewOrbitYaw_ = 0.0f;
+    float previewOrbitPitch_ = 0.0f;
+    float previewZoom_ = 1.0f;
 
     void buildInterface() {
         auto* openAction = new QAction(QStringLiteral("Ouvrir"), this);
@@ -435,6 +666,17 @@ private:
         connect(previewAction_, &QAction::triggered, this, [this] { launchPreview(); });
         connect(engineAction, &QAction::triggered, this, [this] { chooseEngine(); });
 
+        connect(previewModeChoice_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this] { schedulePreview(); });
+        connect(isolateSelectedCheck_, &QCheckBox::toggled,
+                this, [this] { schedulePreview(); });
+        connect(frameViewButton, &QPushButton::clicked, this, [this] {
+            previewOrbitYaw_ = 0.0f;
+            previewOrbitPitch_ = 0.0f;
+            previewZoom_ = 1.0f;
+            schedulePreview();
+        });
+
         auto* splitter = new QSplitter(Qt::Horizontal, this);
         tree_ = new QTreeWidget(splitter);
         tree_->setHeaderLabels({QStringLiteral("Scène")});
@@ -444,13 +686,52 @@ private:
         auto* previewPane = new QWidget(splitter);
         auto* previewLayout = new QVBoxLayout(previewPane);
         previewLayout->setContentsMargins(10, 10, 10, 10);
-        auto* previewHeading = new QLabel(QStringLiteral("APERÇU DU MOTEUR"), previewPane);
+        auto* previewHeading = new QLabel(QStringLiteral("VUE DE LA SCÈNE"), previewPane);
         previewHeading->setObjectName(QStringLiteral("sectionHeading"));
         previewLayout->addWidget(previewHeading);
+
+        auto* previewControls = new QWidget(previewPane);
+        auto* previewControlsLayout = new QHBoxLayout(previewControls);
+        previewControlsLayout->setContentsMargins(0, 0, 0, 0);
+        previewModeChoice_ = new QComboBox(previewControls);
+        previewModeChoice_->addItem(QStringLiteral("Triangles"), int(PreviewMode::Triangles));
+        previewModeChoice_->addItem(QStringLiteral("Couleur"), int(PreviewMode::Color));
+#if defined(Q_OS_WIN)
+        previewModeChoice_->addItem(QStringLiteral("Texturé · DirectX 11"), int(PreviewMode::Textured));
+#else
+        previewModeChoice_->addItem(QStringLiteral("Texturé · CPU"), int(PreviewMode::Textured));
+#endif
+        previewModeChoice_->setCurrentIndex(2);
+        previewModeChoice_->setToolTip(QStringLiteral(
+            "Triangles : arêtes du maillage · Couleur : matériaux sans textures · Texturé : rendu du moteur."));
+        previewControlsLayout->addWidget(new QLabel(QStringLiteral("Affichage"), previewControls));
+        previewControlsLayout->addWidget(previewModeChoice_);
+        isolateSelectedCheck_ = new QCheckBox(QStringLiteral("Objet sélectionné seul"), previewControls);
+        isolateSelectedCheck_->setEnabled(false);
+        isolateSelectedCheck_->setToolTip(QStringLiteral(
+            "Isole l'objet sélectionné dans l'aperçu. Sélectionnez un objet dans l'arbre à gauche."));
+        previewControlsLayout->addWidget(isolateSelectedCheck_);
+        auto* frameViewButton = new QPushButton(QStringLiteral("Recentrer"), previewControls);
+        frameViewButton->setToolTip(QStringLiteral("Réinitialiser la rotation et le zoom de la vue."));
+        previewControlsLayout->addWidget(frameViewButton);
+        previewControlsLayout->addStretch(1);
+        previewLayout->addWidget(previewControls);
+
         previewCanvas_ = new PreviewCanvas(previewPane);
         previewCanvas_->setObjectName(QStringLiteral("previewCanvas"));
-        previewCanvas_->setPlaceholder(
-            QStringLiteral("Ouvrez une scène pour voir son rendu ici."));
+        previewCanvas_->setPlaceholder(QStringLiteral(
+            "Glissez dans la vue pour tourner · molette pour zoomer."));
+        previewCanvas_->setOrbitHandler([this](int dx, int dy) {
+            previewOrbitYaw_ += float(dx) * 0.009f;
+            previewOrbitPitch_ = std::clamp(previewOrbitPitch_ - float(dy) * 0.009f,
+                                            -1.35f, 1.35f);
+            schedulePreview();
+        });
+        previewCanvas_->setZoomHandler([this](float steps) {
+            previewZoom_ = std::clamp(previewZoom_ * std::pow(0.88f, steps),
+                                      0.1f, 10.0f);
+            schedulePreview();
+        });
         previewLayout->addWidget(previewCanvas_, 1);
         previewState_ = new QLabel(QStringLiteral("En attente d'une scène"), previewPane);
         previewState_->setObjectName(QStringLiteral("previewState"));
@@ -596,7 +877,15 @@ private:
         setCentralWidget(splitter);
 
         connect(tree_, &QTreeWidget::currentItemChanged, this,
-                [this](QTreeWidgetItem* current, QTreeWidgetItem*) { displaySelection(current); });
+                [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
+            displaySelection(current);
+            const bool objectSelected = current &&
+                selectedKind() == QStringLiteral("instances");
+            isolateSelectedCheck_->setEnabled(objectSelected);
+            if (!objectSelected && isolateSelectedCheck_->isChecked())
+                isolateSelectedCheck_->setChecked(false);
+            schedulePreview();
+        });
         for (auto* field : positionFields_)
             connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged),
                     this, [this] { updateSelectedTransform(); });
@@ -640,7 +929,7 @@ private:
 
         previewTimer_ = new QTimer(this);
         previewTimer_->setSingleShot(true);
-        previewTimer_->setInterval(500);
+        previewTimer_->setInterval(180);
         connect(previewTimer_, &QTimer::timeout, this, [this] { renderPreviewNow(); });
         previewWatcher_ = new QFutureWatcher<PreviewOutcome>(this);
         connect(previewWatcher_, &QFutureWatcher<PreviewOutcome>::finished, this, [this] {
@@ -653,9 +942,10 @@ private:
                     previewState_->setText(QStringLiteral("Aperçu impossible"));
                 } else {
                     previewCanvas_->setImage(outcome.image);
-                    previewState_->setText(QStringLiteral("%1 · %2 ms · aperçu moteur CPU")
+                    previewState_->setText(QStringLiteral("%1 · %2 ms · %3")
                         .arg(outcome.renderer.isEmpty() ? QStringLiteral("WARP V17") : outcome.renderer)
-                        .arg(outcome.milliseconds, 0, 'f', 0));
+                        .arg(outcome.milliseconds, 0, 'f', 0)
+                        .arg(outcome.viewDescription));
                 }
             }
             if (previewPending_) renderPreviewNow();
@@ -857,6 +1147,14 @@ private:
         }
 
         stopEngine();
+        previewOrbitYaw_ = 0.0f;
+        previewOrbitPitch_ = 0.0f;
+        previewZoom_ = 1.0f;
+        {
+            const QSignalBlocker blocker(isolateSelectedCheck_);
+            isolateSelectedCheck_->setChecked(false);
+            isolateSelectedCheck_->setEnabled(false);
+        }
         sceneRoot_ = nextRoot;
         rootCanonical_ = nextCanonical;
         manifestPath_ = absoluteManifest;
@@ -1370,11 +1668,20 @@ private:
         previewPending_ = false;
         const quint64 generation = previewGeneration_;
         const auto database = snapshotDatabase();
-        previewCanvas_->setPlaceholder(QStringLiteral("Le moteur prépare la scène et calcule l'image…"));
-        previewState_->setText(QStringLiteral("Rendu moteur en cours…"));
-        const QSize resolution(800, 450);
-        previewWatcher_->setFuture(QtConcurrent::run([database, generation, resolution] {
-            return renderScenePreview(database, generation, resolution);
+        PreviewSettings settings;
+        settings.mode = static_cast<PreviewMode>(previewModeChoice_->currentData().toInt());
+        settings.isolateSelected = isolateSelectedCheck_->isChecked() &&
+            selectedKind() == QStringLiteral("instances");
+        settings.selectedObjectId = tree_->currentItem()
+            ? tree_->currentItem()->data(0, Qt::UserRole + 2).toString() : QString{};
+        settings.orbitYaw = previewOrbitYaw_;
+        settings.orbitPitch = previewOrbitPitch_;
+        settings.zoom = previewZoom_;
+        previewCanvas_->setPlaceholder(QStringLiteral("Le moteur prépare la vue…"));
+        previewState_->setText(QStringLiteral("Calcul de l'aperçu…"));
+        const QSize resolution(960, 540);
+        previewWatcher_->setFuture(QtConcurrent::run([database, generation, resolution, settings] {
+            return renderScenePreview(database, generation, resolution, settings);
         }));
     }
 

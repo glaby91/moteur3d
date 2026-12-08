@@ -209,9 +209,9 @@ target_include_directories(moteur3d_v17 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
 target_link_libraries(moteur3d_v17 PRIVATE cse_warp::core Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Multimedia)
 
-# Separate scene-authoring launcher with an in-editor image from the same
-# V17 renderer API. It builds the current scene snapshot and renders CPU frames
-# asynchronously, so editing geometry and materials updates the visible result.
+# Separate scene-authoring launcher with an interactive V17 image view.
+# Windows uses the DX11 raster renderer; other desktop builds keep the CPU path.
+# Triangle, material-color and textured views share one editable scene snapshot.
 if(NOT ANDROID)
     if(WIN32)
         qt_add_executable(v17_scene_editor WIN32
