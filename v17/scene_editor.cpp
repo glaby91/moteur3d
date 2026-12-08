@@ -666,17 +666,6 @@ private:
         connect(previewAction_, &QAction::triggered, this, [this] { launchPreview(); });
         connect(engineAction, &QAction::triggered, this, [this] { chooseEngine(); });
 
-        connect(previewModeChoice_, qOverload<int>(&QComboBox::currentIndexChanged),
-                this, [this] { schedulePreview(); });
-        connect(isolateSelectedCheck_, &QCheckBox::toggled,
-                this, [this] { schedulePreview(); });
-        connect(frameViewButton, &QPushButton::clicked, this, [this] {
-            previewOrbitYaw_ = 0.0f;
-            previewOrbitPitch_ = 0.0f;
-            previewZoom_ = 1.0f;
-            schedulePreview();
-        });
-
         auto* splitter = new QSplitter(Qt::Horizontal, this);
         tree_ = new QTreeWidget(splitter);
         tree_->setHeaderLabels({QStringLiteral("Scène")});
@@ -716,6 +705,17 @@ private:
         previewControlsLayout->addWidget(frameViewButton);
         previewControlsLayout->addStretch(1);
         previewLayout->addWidget(previewControls);
+
+        connect(previewModeChoice_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this] { schedulePreview(); });
+        connect(isolateSelectedCheck_, &QCheckBox::toggled,
+                this, [this] { schedulePreview(); });
+        connect(frameViewButton, &QPushButton::clicked, this, [this] {
+            previewOrbitYaw_ = 0.0f;
+            previewOrbitPitch_ = 0.0f;
+            previewZoom_ = 1.0f;
+            schedulePreview();
+        });
 
         previewCanvas_ = new PreviewCanvas(previewPane);
         previewCanvas_->setObjectName(QStringLiteral("previewCanvas"));
