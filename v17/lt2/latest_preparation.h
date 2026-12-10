@@ -15,7 +15,10 @@ class LatestPreparation {
 public:
     using Clock=std::chrono::steady_clock;
     struct Ready { Key key; Value value; double computeMs; Clock::time_point finished; };
-    struct Counters { uint64_t submitted=0,replaced=0,completed=0,hits=0,misses=0; };
+    struct Counters {
+        uint64_t submitted=0,replaced=0,completed=0,hits=0,misses=0,executed=0,discarded=0,failed=0;
+        double workMs=0;
+    };
     LatestPreparation()=default;
     LatestPreparation(const LatestPreparation&)=delete;
     LatestPreparation& operator=(const LatestPreparation&)=delete;
@@ -77,11 +80,13 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if(stopping_)return;
-                if(sequence==sequence_&&value){
-                    ready_=Ready{std::move(*key),std::move(*value),
-                        std::chrono::duration<double,std::milli>(end-start).count(),end};
+                const double elapsed=std::chrono::duration<double,std::milli>(end-start).count();
+                ++counters_.executed;counters_.workMs+=elapsed;
+                if(!value)++counters_.failed;
+                else if(sequence==sequence_){
+                    ready_=Ready{std::move(*key),std::move(*value),elapsed,end};
                     ++counters_.completed;
-                }
+                }else ++counters_.discarded;
             }
         }
     }
