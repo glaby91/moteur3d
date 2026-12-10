@@ -121,6 +121,7 @@ struct Request {
     std::string backendKey; // authoritative when nonempty; numeric ID is legacy compatibility
     bool lt2PrepEnabled=false;
     std::optional<cse::lt2::CameraPreparation::Ready> lt2Prepared;
+    std::shared_ptr<m3d::lt2::Exchange> lt2VisibilityExchange;
     cse::lt2::CameraPreparation::Counters lt2PrepCounters{};
 };
 
