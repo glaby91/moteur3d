@@ -26,7 +26,7 @@ struct alignas(16) GpuMaterial { float albedo[3]; float roughnessScale; float me
 struct alignas(16) GpuLight { float position[3];float radius;float color[3];float intensity;uint32_t exterior;uint32_t padding[3]; float cone[4]; };
 static_assert(sizeof(GpuLight)==64, "GPU point light layout mismatch");
 static_assert(sizeof(GpuMaterial)==32, "GPU material buffer layout mismatch");
-struct alignas(16) Params { float eye[3],tanHalf,forward[3],aspect,right[3],nearPlane,up[3],farPlane; uint32_t width,height,nodeCount,triangleCount,rootIndex,maxTraversal,materialCount,textureBaseSize; float sunDirection[3],ambientStrength; float skyZenith[3],skyStrength; float skyHorizon[3],sunStrength; float sunColor[3],skyFillStrength; uint32_t lightCount;float sceneLightScale,indirectFill;uint32_t gpuIndirectSamples;uint32_t adaptiveGI,indirectWidth,indirectHeight,primaryQuarter; float exteriorLightScale; float framePadding[3]; };
+struct alignas(16) Params { float eye[3],tanHalf,forward[3],aspect,right[3],nearPlane,up[3],farPlane; uint32_t width,height,nodeCount,triangleCount,rootIndex,maxTraversal,materialCount,textureBaseSize; float sunDirection[3],ambientStrength; float skyZenith[3],skyStrength; float skyHorizon[3],sunStrength; float sunColor[3],skyFillStrength; uint32_t lightCount;float sceneLightScale,indirectFill;uint32_t gpuIndirectSamples;uint32_t adaptiveGI,indirectWidth,indirectHeight,primaryQuarter; float exteriorLightScale;uint32_t gpuIndirectBounces;uint32_t framePadding[2]; };
 static_assert(sizeof(Params)%16==0, "GPU constant buffer must be aligned");
 void v3(float* dst,V v){dst[0]=v.x;dst[1]=v.y;dst[2]=v.z;}
 template<class T> bool makeSrv(ID3D11Device* d,const std::vector<T>& values,ComPtr<ID3D11ShaderResourceView>& srv){
@@ -242,7 +242,8 @@ void releaseCompute11SceneResources(){
  c.releaseScene();
 }
 bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
-                             std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
+                             std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error,
+                             unsigned giBounces,unsigned giSamples,int adaptiveGI){
  const auto begin=std::chrono::steady_clock::now();
  if(w<=0||h<=0||w>8192||h>8192){error=L"Résolution Compute invalide";return false;}
  if(scene.root<0||scene.node.empty()||scene.order.empty()){error=L"BVH absent";return false;}
@@ -448,20 +449,22 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  params.sceneLightScale=.42f+.58f*(1.f-daylight);
  params.exteriorLightScale=lampFactor;
  params.indirectFill=0.f;
- // Two real secondary hemisphere samples by default. Setting 0 disables the
- // GPU bounce for performance comparisons; 1/2/4 enables graded quality.
- // Kept bounded to avoid long D3D11 kernels and WDDM TDR on Intel iGPUs.
- params.gpuIndirectSamples=2u;
- if(const char* quality=std::getenv("M3D_V16_GPU_GI_SAMPLES")){
+ // V17 UI calls pass explicit profile values. Older tools keep their
+ // historical default and environment-variable override for A/B diagnostics.
+ const bool explicitProfile=giSamples!=~0u;
+ params.gpuIndirectSamples=explicitProfile?std::clamp(giSamples,0u,4u):2u;
+ if(!explicitProfile)if(const char* quality=std::getenv("M3D_V16_GPU_GI_SAMPLES")){
   const int n=std::atoi(quality);
   params.gpuIndirectSamples=uint32_t(std::clamp(n,0,4));
  }
+ params.gpuIndirectBounces=std::clamp(giBounces?giBounces:1u,1u,4u);
  // Default to a half-resolution diffuse GI cache: 1/4 the pixel count
  // for secondary BVH queries. The Full HD direct/PBR/glass pass is unchanged.
  // M3D_V16_GPU_GI_ADAPTIVE=0 is the exact full-res reference mode.
  const char* adaptiveEnv=std::getenv("M3D_V16_GPU_GI_ADAPTIVE");
- params.adaptiveGI=(params.gpuIndirectSamples>0u &&
-                    !(adaptiveEnv&&std::strcmp(adaptiveEnv,"0")==0))?1u:0u;
+ const bool useAdaptive=adaptiveGI>=0?adaptiveGI!=0:
+                        !(adaptiveEnv&&std::strcmp(adaptiveEnv,"0")==0);
+ params.adaptiveGI=(params.gpuIndirectSamples>0u&&useAdaptive)?1u:0u;
  params.indirectWidth=uint32_t((w+1)/2);params.indirectHeight=uint32_t((h+1)/2);
  if(params.adaptiveGI&&(c.indirectLight.Get()==nullptr||c.indirectGeo.Get()==nullptr||
                         c.indirectWidth!=params.indirectWidth||
@@ -581,5 +584,5 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
 }
 
 #else
-namespace m3d { void releaseCompute11SceneResources(){} bool renderCompute11Preview(const Scene&,const Camera&,int,int,std::vector<uint32_t>&,Stats&,std::wstring& error){error=L"Compute D3D11 uniquement sous Windows";return false;} }
+namespace m3d { void releaseCompute11SceneResources(){} bool renderCompute11Preview(const Scene&,const Camera&,int,int,std::vector<uint32_t>&,Stats&,std::wstring& error,unsigned,unsigned,int){error=L"Compute D3D11 uniquement sous Windows";return false;} }
 #endif

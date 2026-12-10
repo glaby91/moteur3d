@@ -14,6 +14,29 @@ int groundMaterial(const Scene&, V) { return 0; }
 int main() {
     try {
         std::cout << "Starting GPU-independent Vulkan mesh test" << std::endl;
+        using MeshBuilder=m3d::vkmesh::MeshBuilder;
+        constexpr size_t limit=MeshBuilder::maxVertexCount;
+        if(MeshBuilder::cannotAppendTriangle(limit-3u,0u) ||
+           !MeshBuilder::cannotAppendTriangle(limit,0u) ||
+           MeshBuilder::cannotAppendTriangle(limit-6u,1u) ||
+           !MeshBuilder::cannotAppendTriangle(limit-6u,2u) ||
+           MeshBuilder::cannotAppendTriangle(0u,1u,6u) ||
+           !MeshBuilder::cannotAppendTriangle(0u,2u,6u) ||
+           !MeshBuilder::cannotAppendTriangle(1u,0u,limit)) {
+            std::cerr << "FAIL [0] Vulkan triangle capacity boundary" << std::endl;
+            return 10;
+        }
+        MeshBuilder bounded(3u);
+        const auto appendProbe=[&](){
+            bounded.tri({0,0,0},{1,0,0},{0,1,0},
+                        {0,0,1},{0,0,1},{0,0,1},
+                        0,0,1,0,0,1,0);
+        };
+        appendProbe();appendProbe();appendProbe();
+        if(!bounded.limitExceeded||bounded.vertices.size()!=3u){
+            std::cerr << "FAIL [0] Vulkan mesh builder did not report capacity overflow" << std::endl;
+            return 11;
+        }
         m3d::Scene scene;
         scene.mat.resize(2);
         scene.mat[1].name = "glass";

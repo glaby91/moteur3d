@@ -1743,6 +1743,7 @@ private:
     QCheckBox* rasterDynamicLodBox_=nullptr;
     QComboBox* giSamples_=nullptr;
     QComboBox* giBounces_=nullptr;
+    QComboBox* computeGiProfileBox_=nullptr;
     QComboBox* directSamples_=nullptr;
     QCheckBox* progressiveGi_=nullptr;
     QCheckBox* denoiseGi_=nullptr;
@@ -2823,6 +2824,21 @@ private:
         giBounces_->addItem(QStringLiteral("Automatique (2/4)"),0);
         for(int n=1;n<=8;++n)giBounces_->addItem(QString::number(n),n);
         giBounces_->setEnabled(initialGi);
+        computeGiProfileBox_=new QComboBox;
+        computeGiProfileBox_->addItem(QStringLiteral("1 — Low Profile — 1 rebond / 1 échantillon"),
+                                      int(cse::v17render::ComputeGiProfile::Low));
+        computeGiProfileBox_->addItem(QStringLiteral("2 — Premium Profile — 2 rebonds / 2 échantillons"),
+                                      int(cse::v17render::ComputeGiProfile::Premium));
+        computeGiProfileBox_->addItem(QStringLiteral("3 — HighEnd Profile — 3 rebonds / 4 échantillons"),
+                                      int(cse::v17render::ComputeGiProfile::HighEnd));
+        computeGiProfileBox_->setToolTip(QStringLiteral(
+            "Profil du moteur GPU D3D11 Compute. Les rebonds sont calculés dans le shader; "
+            "le GI adaptatif réduit leur coût à l’écran et repasse en pleine résolution si le GPU ne le permet pas."));
+        QSettings computeProfileSettings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
+        computeGiProfileBox_->setCurrentIndex(std::clamp(
+            computeProfileSettings.value(QStringLiteral("Compute/GIProfile"),1).toInt(),0,2));
+        computeGiProfileBox_->setEnabled(backendBox_->currentIndex()==
+                                          int(cse::v17render::Backend::D3D11Compute));
         progressiveGi_=new QCheckBox(QStringLiteral("GI progressive (afficher les passes)"));
         progressiveGi_->setChecked(true);
         progressiveGi_->setEnabled(initialGi);
@@ -2926,6 +2942,7 @@ private:
         form->addRow(QStringLiteral("Échantillons CPU direct"),directSamples_);
         form->addRow(QStringLiteral("Échantillons GI"),giSamples_);
         form->addRow(QStringLiteral("Nombre de rebonds GI"),giBounces_);
+        form->addRow(QStringLiteral("Profil GI D3D11 Compute"),computeGiProfileBox_);
         form->addRow(QStringLiteral("Heure solaire"),sunHour_);
         form->addRow(cloudAnimationBox_);
         form->addRow(dayNightCycleBox_);
@@ -3242,6 +3259,8 @@ private:
             denoiseDirect_->setEnabled(index==0);
             giSamples_->setEnabled(gi);
             giBounces_->setEnabled(gi);
+            computeGiProfileBox_->setEnabled(
+                index==int(cse::v17render::Backend::D3D11Compute));
             progressiveGi_->setEnabled(gi);
             denoiseGi_->setEnabled(gi);
             selectBackendOutputWindow();
@@ -3263,6 +3282,12 @@ private:
             requestRender();
         });
         connect(qualityBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){requestRender();});
+        connect(computeGiProfileBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
+            QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
+            settings.setValue(QStringLiteral("Compute/GIProfile"),computeGiProfileBox_->currentData());
+            if(backendBox_&&backendBox_->currentIndex()==
+               int(cse::v17render::Backend::D3D11Compute))requestRender();
+        });
         connect(directSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==int(cse::v17render::Backend::Cpu))requestRender();});
         connect(giSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGi)||backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGiExtended))requestRender();});
         connect(giBounces_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGi)||backendBox_->currentIndex()==int(cse::v17render::Backend::CpuGiExtended))requestRender();});
@@ -4351,6 +4376,9 @@ private:
         // and Win32 surface from nativeHandle, as in the passing hardware diagnostic.
 #endif
         const bool globalIllumination=cse::v17render::isGi(backend);
+        const auto computeGiProfile=static_cast<cse::v17render::ComputeGiProfile>(
+            std::clamp(computeGiProfileBox_->currentData().toInt(),0,2));
+        const auto computeGiSettings=cse::v17render::computeGiProfileSettings(computeGiProfile);
         const bool edgeAA=edgeAa_->isChecked();
         const unsigned sampleCount=globalIllumination?
             unsigned(giSamples_->currentData().toInt()):
@@ -4385,6 +4413,7 @@ private:
         renderRequest.height=h;
         renderRequest.backend=requestedBackend;
         renderRequest.backendKey=backendBox_->currentData(Qt::UserRole).toString().toStdString();
+        renderRequest.computeGiProfile=computeGiProfile;
         renderRequest.directPresent=directPresent;
         renderRequest.nativeHandle=nativeHandle;
         renderRequest.sharedVulkanInstance=sharedVulkanInstance;
@@ -4393,8 +4422,10 @@ private:
         renderRequest.progressive=progressive;
         renderRequest.denoise=denoise;
         renderRequest.denoiseDirect=denoiseDirect;
-        renderRequest.sampleCount=sampleCount;
-        renderRequest.maxBounces=maxBounces;
+        renderRequest.sampleCount=backend==int(cse::v17render::Backend::D3D11Compute)
+            ?computeGiSettings.samples:sampleCount;
+        renderRequest.maxBounces=backend==int(cse::v17render::Backend::D3D11Compute)
+            ?computeGiSettings.bounces:maxBounces;
         renderRequest.renderHour=renderHour;
         renderRequest.shadowHour=shadowHour;
         renderRequest.nativeWindowDetails=nativeWindowDetails;

@@ -216,7 +216,12 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
     unsigned maxBounces);
 
 RendererCapabilities detectRendererCapabilities() noexcept;
-bool renderCompute11Preview(const Scene& s,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
+// GI arguments are optional for older callers. Passing an explicit sample
+// count makes request/UI settings take precedence over diagnostic env vars.
+bool renderCompute11Preview(const Scene& s,const Camera& cam,int w,int h,
+                            std::vector<uint32_t>& pixels,Stats& stats,
+                            std::wstring& error,unsigned giBounces=0u,
+                            unsigned giSamples=~0u,int adaptiveGI=-1);
 bool renderDirectX11Preview(const Scene& s,const ShadowMap& sm,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
 // Native HWND DXGI flip-model presentation: no GPU->CPU readback. Call on
 // the same persistent renderer thread; desktop Qt owns the HWND lifetime.
