@@ -129,6 +129,15 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("optical_mode",opticalMode(outcome.renderer,outcome.escargotTelemetry.available,
                                         outcome.zReflectEnabled));
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
+    d.insert("lt2_prepare_enabled",outcome.lt2PrepEnabled);
+    d.insert("lt2_prepare_hit",outcome.lt2PrepHit);
+    d.insert("lt2_prepare_compute_ms",outcome.lt2PrepMs);
+    d.insert("lt2_prepare_age_ms",outcome.lt2PrepAgeMs);
+    d.insert("lt2_prepare_submitted",double(outcome.lt2PrepCounters.submitted));
+    d.insert("lt2_prepare_replaced",double(outcome.lt2PrepCounters.replaced));
+    d.insert("lt2_prepare_completed",double(outcome.lt2PrepCounters.completed));
+    d.insert("lt2_prepare_hits",double(outcome.lt2PrepCounters.hits));
+    d.insert("lt2_prepare_misses",double(outcome.lt2PrepCounters.misses));
     d.insert("lt15_enabled",t.lumaTrace15Enabled);d.insert("lt15_updated",t.lumaTrace15Updated);
     d.insert("lt15_charts",double(t.lumaTrace15Charts));d.insert("lt15_mapped",double(t.lumaTrace15Mapped));
     d.insert("lt15_visibility_cells",double(t.lumaTrace15VisibilityCells));d.insert("lt15_light_jobs",double(t.lumaTrace15LightJobs));
