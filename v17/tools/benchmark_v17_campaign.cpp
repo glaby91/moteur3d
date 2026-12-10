@@ -333,7 +333,7 @@ bool report(const QJsonObject& system,const std::vector<Samples>& cases,
               "th,td{border-bottom:1px solid #ddd;padding:8px;text-align:right}"
               "td:first-child,th:first-child{text-align:left}th{background:#eaf0f8}"
               "small{color:#596579}</style><h1>CSE WARP V17 — Full Benchmark</h1>"
-              "<p>Terminé : "<<(complete?"oui":"non")<<". La campagne compare DX11 Raster, Vulkan Raster, LumaTrace BVH4, DX11 Compute, Ray Tracing CPU direct et GI CPU à 2/4 rebonds. Les scènes dont la géométrie n’est pas compatible LumaTrace sont marquées « skipped ». Les passes GPU mesurent le rendu hors écran avec lecture des pixels; elles ne mesurent pas la présentation native Qt/WSI.</p>"
+              "<p>Terminé : "<<(complete?"oui":"non")<<". La campagne compare DX11 Raster, Vulkan Raster, LumaTrace BVH4, DX11 Compute et le CPU PBR + GI unifié, avec des réglages de rebonds distincts sur ce même intégrateur. Les scènes dont la géométrie n’est pas compatible LumaTrace sont marquées « skipped ». Les passes GPU mesurent le rendu hors écran avec lecture des pixels; elles ne mesurent pas la présentation native Qt/WSI.</p>"
               "<table><tr><th>Scène / caméra / variante</th><th>Pixels</th>"
               "<th>Buffers</th><th>Images</th><th>FPS débit</th><th>P50 ms</th>"
               "<th>P95 ms</th><th>Dispersion %</th><th>GPU draw ms</th>"
@@ -447,7 +447,7 @@ int main(int argc,char** argv){
         {"rounds",cfg.rounds},{"framesPerRound",cfg.frames},{"warmup",cfg.warmup},
         {"smoke",cfg.smoke},{"simulation",cfg.simulation},
         {"fullBenchmark",cfg.fullBenchmark},{"includeCpuScaling",cfg.includeCpu},
-        {"backendMatrix",cfg.fullBenchmark?QJsonArray{QStringLiteral("D3D11 Raster preview/readback"),QStringLiteral("Vulkan Raster preview/readback"),QStringLiteral("LumaTrace BVH4 GPU preview/readback"),QStringLiteral("D3D11 Compute preview/readback at 320x180 or 96x54 simulation"),QStringLiteral("CPU Ray Tracing PBR direct"),QStringLiteral("CPU GI direct — 2 bounces, 1 spp"),QStringLiteral("CPU GI direct — 4 bounces, 1 spp")}:QJsonArray{}},
+        {"backendMatrix",cfg.fullBenchmark?QJsonArray{QStringLiteral("D3D11 Raster preview/readback"),QStringLiteral("Vulkan Raster preview/readback"),QStringLiteral("LumaTrace BVH4 GPU preview/readback"),QStringLiteral("D3D11 Compute preview/readback at 320x180 or 96x54 simulation"),QStringLiteral("CPU PBR + GI unified — 2 bounces, 1 spp"),QStringLiteral("CPU PBR + GI unified — 4 bounces, 1 spp")}:QJsonArray{}},
         {"allScenes",cfg.allScenes},
         {"textureResolutionLimit",cfg.smoke||cfg.simulation?256:2048},
         {"simulationHardwareNote",cfg.simulation
@@ -457,7 +457,7 @@ int main(int argc,char** argv){
             {"msaaRequested",msaa},{"anisotropy",aniso},{"lodPercent",lod},
             {"culling",cull!=0},{"lodEnabled",dynamic!=0}
         }},
-        {"timings",cfg.fullBenchmark?"D3D11, Vulkan and LumaTrace preview/readback timings at selected camera sizes; Compute and CPU GI/direct use a separate fixed low-resolution workload. These are offscreen renderer timings, not Qt/native swapchain presentation FPS.":"D3D11 GPU timestamp (draw/copy); CPU Map wait and pixel conversion; per-frame and per-block statistics. Not onscreen FPS or vsync."},
+        {"timings",cfg.fullBenchmark?"D3D11, Vulkan and LumaTrace preview/readback timings at selected camera sizes; Compute and unified CPU PBR + GI use a separate fixed low-resolution workload. These are offscreen renderer timings, not Qt/native swapchain presentation FPS.":"D3D11 GPU timestamp (draw/copy); CPU Map wait and pixel conversion; per-frame and per-block statistics. Not onscreen FPS or vsync."},
         {"limitations","No precise per-shader-stage costs, VRAM usage or Qt presentation timer. D3D11 Compute and CPU GI use a separate fixed low-resolution workload; GPU FPS values include readback and are not swapchain FPS."}
     };
     QFile revision(QCoreApplication::applicationDirPath()+"/REVISION.txt");
@@ -719,18 +719,19 @@ int main(int argc,char** argv){
             if(cfg.fullBenchmark){
                 Samples cpuCase;
                 cpuCase.scene=sceneName;cpuCase.camera=preset.id;
-                cpuCase.variant=QStringLiteral("CPU direct Ray Tracing PBR (1 spp, %1 threads)")
+                cpuCase.variant=QStringLiteral("CPU PBR + GI unifié (1 spp, 4 rebonds, %1 threads)")
                     .arg(available);
                 cpuCase.w=cpuW;cpuCase.h=cpuH;cpuCase.depth=1;
                 const size_t cpuIndex=cases.size();
                 cases.push_back(std::move(cpuCase));
                 auto& entry=cases[cpuIndex];
-                const auto renderCpu=[&](std::vector<uint32_t>& image,Stats& frameStats,
-                                         std::wstring& why){
-                    frameStats=render(runtime.renderScene,shadows,cam,cpuW,cpuH,image,
-                        unsigned(available),false,generation,1,1,false,false,false,3);
+                const auto renderUnifiedCpu=[&](std::vector<uint32_t>& image,Stats& frameStats,
+                                                std::wstring& why){
+                    std::vector<V> hdrAccum;
+                    frameStats=renderGiAccumulatePass(runtime.renderScene,shadows,cam,
+                        cpuW,cpuH,hdrAccum,image,0,1,unsigned(available),generation,1,4);
                     if(image.size()!=size_t(cpuW)*size_t(cpuH)){
-                        why=L"CPU direct renderer returned an incomplete image";return false;
+                        why=L"CPU PBR + GI renderer returned an incomplete image";return false;
                     }
                     frameStats.ms=0.;
                     frameStats.tests=0; // CPU intersection tests are not submitted triangles.
@@ -742,14 +743,14 @@ int main(int argc,char** argv){
                 tick=Clock::now();
                 for(int round=0;round<cpuRounds&&entry.ok;++round){
                     if(!runSynchronousBlock(entry,
-                           round,cpuFrames,cpuWarmup,renderCpu,frameCsv)){
+                           round,cpuFrames,cpuWarmup,renderUnifiedCpu,frameCsv)){
                         allOk=false;
-                        err<<"FAILED "<<sceneName<<" CPU direct: "<<entry.error<<"\n";
+                        err<<"FAILED "<<sceneName<<" CPU PBR + GI: "<<entry.error<<"\n";
                         break;
                     }
                 }
                 const double cpuElapsed=ms(tick);
-                side.append(subsystem(sceneName,"cpu_direct_full_benchmark",
+                side.append(subsystem(sceneName,"cpu_pbr_gi_full_benchmark",
                     cpuElapsed,entry.ok,QStringLiteral("%1 spp, %2 threads, %3x%4; %5 rounds x %6 frames")
                     .arg(1).arg(available).arg(cpuW).arg(cpuH).arg(cpuRounds).arg(cpuFrames)));
                 if(!entry.baseline.empty()){
@@ -767,21 +768,22 @@ int main(int argc,char** argv){
                 // campaign instead of two noisy timing samples.
                 for(int rep=0;rep<cfg.rounds;++rep){
                     tick=Clock::now();
-                    const Stats result=render(runtime.renderScene,shadows,cam,cpuW,cpuH,pixels,
-                        unsigned(workers),false,generation,1,1,false,false,false,3);
+                    std::vector<V> hdrAccum;
+                    const Stats result=renderGiAccumulatePass(runtime.renderScene,shadows,cam,
+                        cpuW,cpuH,hdrAccum,pixels,0,1,unsigned(workers),generation,1,4);
                     const double wallMs=ms(tick);
                     times.push_back(wallMs);
                     if(rep==0)
-                        side.append(QJsonObject{{"name",sceneName},{"variant","cpu_direct_counters"},
+                        side.append(QJsonObject{{"name",sceneName},{"variant","cpu_pbr_gi_counters"},
                             {"threads",workers},{"rays",double(result.rays)},
                             {"triangleTests",double(result.tests)}});
                 }
-                side.append(QJsonObject{{"name",sceneName},{"variant","cpu_direct_scaling"},
+                side.append(QJsonObject{{"name",sceneName},{"variant","cpu_pbr_gi_scaling"},
                     {"threads",workers},{"resolution",cfg.simulation?"96x54":"320x180"},
                     {"meanMs",mean(times)},{"medianMs",pct(times,.5)},
                     {"p95Ms",pct(times,.95)},{"stddevMs",deviation(times)},
                     {"cvPercent",mean(times)>0?100.*deviation(times)/mean(times):0.},
-                    {"runs",int(times.size())},{"note","No GPU comparison; fixed CPU 1 spp workload"}});
+                    {"runs",int(times.size())},{"note","No GPU comparison; unified CPU PBR + GI, 1 spp and 4 bounces"}});
                 out<<"  CPU "<<workers<<" threads "<<mean(times)
                    <<" ms @"<<cpuW<<"x"<<cpuH<<"\n";out.flush();
             }
@@ -834,7 +836,7 @@ int main(int argc,char** argv){
                 for(const unsigned bounces:{2u,4u}){
                     Samples giCase;
                     giCase.scene=sceneName;giCase.camera=preset.id;
-                    giCase.variant=QStringLiteral("CPU GI direct — %1 bounces, 1 spp")
+                    giCase.variant=QStringLiteral("CPU PBR + GI unifié — %1 rebonds, 1 spp")
                         .arg(bounces);
                     giCase.w=cpuW;giCase.h=cpuH;giCase.depth=1;
                     const auto renderGi=[&,bounces](std::vector<uint32_t>& image,

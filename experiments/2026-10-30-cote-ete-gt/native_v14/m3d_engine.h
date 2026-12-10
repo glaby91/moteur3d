@@ -22,8 +22,74 @@ namespace cse::weather { struct SolarPolicy; }
 namespace m3d {
 struct LumaTraceBvh4;
 constexpr float PI=3.14159265358979323846f, INF=std::numeric_limits<float>::infinity();
+inline constexpr unsigned kMaxGiAccumulationSamples=4096;
+inline constexpr unsigned kMaxCpuPathBounces=8;
+inline constexpr uint64_t kMaxCpuRenderPixels=3840ull*2160ull;
 struct V { float x=0,y=0,z=0; V operator+(V b)const{return{x+b.x,y+b.y,z+b.z};} V operator-(V b)const{return{x-b.x,y-b.y,z-b.z};} V operator*(float s)const{return{x*s,y*s,z*s};} V operator/(float s)const{return{x/s,y/s,z/s};} };
 inline float dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;} inline V cross(V a,V b){return{a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};} inline float length(V a){return std::sqrt(dot(a,a));} inline V norm(V a){float l=length(a);return l>1e-20f?a/l:V{0,1,0};} inline float clampf(float x,float a,float b){return std::max(a,std::min(b,x));}
+// Shared dielectric optics for every CPU material: cosine is measured against
+// a normal facing the incident ray; absorption is specified per scene unit.
+inline float dielectricFresnel(float cosIncident,float etaIncident,float etaTransmitted){
+    if(!std::isfinite(cosIncident))return 1.f;
+    cosIncident=clampf(cosIncident,0.f,1.f);
+    if(!(etaIncident>0.f)||!(etaTransmitted>0.f)||
+       !std::isfinite(etaIncident)||!std::isfinite(etaTransmitted))return 1.f;
+    const float eta=etaIncident/etaTransmitted;
+    const float sinTransmitted2=eta*eta*std::max(0.f,1.f-cosIncident*cosIncident);
+    if(!std::isfinite(sinTransmitted2)||sinTransmitted2>=1.f)return 1.f;
+    const float cosTransmitted=std::sqrt(std::max(0.f,1.f-sinTransmitted2));
+    const float ds=etaIncident*cosIncident+etaTransmitted*cosTransmitted;
+    const float dp=etaTransmitted*cosIncident+etaIncident*cosTransmitted;
+    if(ds<=1e-8f||dp<=1e-8f)return 1.f;
+    const float rs=(etaIncident*cosIncident-etaTransmitted*cosTransmitted)/ds;
+    const float rp=(etaTransmitted*cosIncident-etaIncident*cosTransmitted)/dp;
+    return clampf(.5f*(rs*rs+rp*rp),0.f,1.f);
+}
+inline bool refractDielectric(V incident,V normalFacingIncident,float etaIncident,
+                              float etaTransmitted,V& transmitted){
+    const auto finite=[](V v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
+    if(!finite(incident)||!finite(normalFacingIncident)||
+       !(length(incident)>1e-12f)||!(length(normalFacingIncident)>1e-12f)||
+       !(etaIncident>0.f)||!(etaTransmitted>0.f)||
+       !std::isfinite(etaIncident)||!std::isfinite(etaTransmitted))return false;
+    incident=norm(incident);normalFacingIncident=norm(normalFacingIncident);
+    if(dot(incident,normalFacingIncident)>0.f)normalFacingIncident=normalFacingIncident*-1.f;
+    const float cosine=clampf(-dot(incident,normalFacingIncident),0.f,1.f);
+    const float eta=etaIncident/etaTransmitted;
+    const float k=1.f-eta*eta*std::max(0.f,1.f-cosine*cosine);
+    if(!(k>=0.f)||!std::isfinite(k))return false;
+    transmitted=norm(incident*eta+normalFacingIncident*(eta*cosine-std::sqrt(k)));
+    return finite(transmitted);
+}
+struct SurfaceLobeProbabilities {float reflection=0.f,transmission=0.f,diffuse=1.f;};
+inline SurfaceLobeProbabilities surfaceLobeProbabilities(float fresnel,float metallic,
+                                                         float transmission){
+    if(!std::isfinite(fresnel))fresnel=1.f;
+    if(!std::isfinite(metallic))metallic=0.f;
+    if(!std::isfinite(transmission))transmission=0.f;
+    fresnel=clampf(fresnel,0.f,1.f);
+    metallic=clampf(metallic,0.f,1.f);
+    transmission=clampf(transmission,0.f,1.f);
+    return{metallic+(1.f-metallic)*fresnel,
+           (1.f-fresnel)*(1.f-metallic)*transmission,
+           (1.f-fresnel)*(1.f-metallic)*(1.f-transmission)};
+}
+inline V beerLambert(V coefficient,float distance){
+    if(std::isnan(distance)||distance<=0.f)return{1.f,1.f,1.f};
+    const auto channel=[&](float sigma){
+        sigma=std::max(0.f,std::isfinite(sigma)?sigma:0.f);
+        if(std::isinf(distance))return sigma>0.f?0.f:1.f;
+        return std::exp(-sigma*distance);
+    };
+    return{channel(coefficient.x),channel(coefficient.y),channel(coefficient.z)};
+}
+constexpr unsigned clampCpuPathBounces(unsigned bounces) noexcept {
+    return bounces<1u?1u:(bounces>kMaxCpuPathBounces?kMaxCpuPathBounces:bounces);
+}
+inline bool validCpuPbrWorkload(int width,int height,uint64_t samples) noexcept {
+    if(width<=0||height<=0||samples==0||samples>kMaxGiAccumulationSamples)return false;
+    return uint64_t(width)*uint64_t(height)<=kMaxCpuRenderPixels;
+}
 enum class Kind:uint8_t{Triangle=0,Box=1,RoundBox=2,Capsule=3,Cone=4,Ellipse=5};
 struct Obj { Kind kind{}; uint8_t mat=0; V mn,mx,a,b,c,n0,n1,n2,uv0,uv1,uv2,center,core; float r=0,r1=0,k=0,len=0,len2=0; };
 // Optional immutable source-box metadata for GPU raster instancing.
@@ -44,7 +110,7 @@ struct Node { V mn,mx; int32_t left=-1,right=-1,start=0,count=0; bool simdTriang
 struct Level { uint32_t size=0; std::vector<uint16_t> p; };
 // Version-5 albedo mips keep full 8-bit RGB channels (0x00RRGGBB).
 struct ColorLevel { uint32_t size=0; std::vector<uint32_t> p; };
-// Both optical controls are percentages; transmission is thin, straight-through glass.
+// Legacy optical percentages are retained for old scene formats and backends.
 struct Ray { V o,d; };
 struct Hit { float t=INF; V p,n; int mat=-1,id=-1; };
 struct Camera { V eye,f,r,u; float tanHalf=0,aspect=1,pixelAngle=0,focusDistance=12,apertureRadius=0; };
@@ -117,6 +183,13 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
     bool emissionAuthored=false;
     bool waterSurface=false;
     bool surfaceAuthored=false;
+    // Beer-Lambert absorption coefficient in inverse scene units. Thin panes
+    // use opticalThickness directly; closed solids use ray distance while
+    // the path remains inside the active medium.
+    V absorptionCoefficient{};
+    float opticalThickness=.02f;
+    bool thinWalled=true;
+    bool reflectivityOverride=false;
     // Negative = use legacy/default raster material policy; zero is explicit.
     float rasterAmbient=-1.f,rasterDayAmbient=-1.f,rasterSun=-1.f,rasterSpecular=-1.f,rasterSpecularPower=-1.f;
 };
@@ -216,7 +289,12 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
     unsigned maxBounces);
 
 RendererCapabilities detectRendererCapabilities() noexcept;
-bool renderCompute11Preview(const Scene& s,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
+// GI arguments are optional for older callers. Passing an explicit sample
+// count makes request/UI settings take precedence over diagnostic env vars.
+bool renderCompute11Preview(const Scene& s,const Camera& cam,int w,int h,
+                            std::vector<uint32_t>& pixels,Stats& stats,
+                            std::wstring& error,unsigned giBounces=0u,
+                            unsigned giSamples=~0u,int adaptiveGI=-1);
 bool renderDirectX11Preview(const Scene& s,const ShadowMap& sm,const Camera& cam,int w,int h,std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error);
 // Native HWND DXGI flip-model presentation: no GPU->CPU readback. Call on
 // the same persistent renderer thread; desktop Qt owns the HWND lifetime.

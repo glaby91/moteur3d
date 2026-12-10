@@ -29,8 +29,8 @@ Aucun gain de performances BVH n’est établi par le seul statut « CI verte »
 ## Exploration et backends disponibles
 
 - `v17/moteur3d_v17_qt.cpp` : fenêtre V17, mode Exploration, ZQSD/flèches, souris, Maj, accroupissement, saut, échelles de piscine, Pip-Boy, radio et sélection du backend. Voir le README principal pour la table complète des touches.
-- `v17/CMakeLists.txt` : **réutilise directement le moteur V16 complet** (CPU ray tracing, CPU GI, D3D11 Compute, D3D11 Raster, Vulkan Raster et scènes), sans recoder de moteur.
-- Les sept choix visibles sont CPU Ray Tracing PBR, D3D11 Compute, GI CPU à 2 et 4 rebonds, D3D11 Raster, Vulkan Raster et LumaTrace BVH4. Ils réutilisent la scène chargée ; DX11/Vulkan/LumaTrace disposent de fenêtres de rendu GPU dédiées selon la plateforme.
+- `v17/CMakeLists.txt` : **réutilise directement le moteur V16 complet** (CPU PBR + GI unifié, D3D11 Compute, D3D11 Raster, Vulkan Raster et scènes), sans recoder de moteur.
+- Les anciens identifiants CPU (`cpu`, `cpu_gi`, `cpu_gi_extended`) convergent vers le même intégrateur PBR/GI progressif. Les contrôles CPU règlent désormais le nombre d'échantillons et de rebonds, tandis que DirectX Compute, D3D11 Raster, Vulkan Raster et LumaTrace gardent leurs propres moteurs.
 - FPS mesurés à l'écran pendant l'exploration et durée de rendu disponible. Leur interprétation dépend du backend et du chemin de présentation ; voir les limites de mesure ci-dessus.
 - **Présentation GPU directe :** DX11, Vulkan et LumaTrace peuvent utiliser une swapchain native dédiée sous Windows ; Qt/QImage reste un chemin de repli. Une mesure CPU de soumission ne donne pas à elle seule le temps de fin GPU.
 - Build Windows sur GitHub Actions avec `actions/checkout@v5` et `actions/upload-artifact@v6`, tests de non-régression V16 conservés.

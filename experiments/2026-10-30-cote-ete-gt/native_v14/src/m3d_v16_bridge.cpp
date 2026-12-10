@@ -755,11 +755,6 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             result.error="Invalid PBR properties: "+id;return result;
         }
         Material material;material.name=id.toStdString();
-        const float reflectivity=f(j.value("reflectivity"),clampf(.04f+metal*.80f,0,1));
-        if((j.contains("reflectivity")&&!j.value("reflectivity").isDouble())||!std::isfinite(reflectivity)||reflectivity<0.f||reflectivity>1.f){
-            result.error="Invalid reflectivity: "+id;return result;
-        }
-        material.reflectivityPercent=uint8_t(std::lround(reflectivity*100));
         material.transmissionPercent=uint8_t(std::lround(transmission*100));
         const QJsonValue iorValue=j.value("ior");
         double iorNumber=1.5;
@@ -774,6 +769,53 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             result.error="Invalid refractive index: "+id;return result;
         }
         material.refractiveIndex=float(iorNumber);
+        const float reflectivity=f(j.value("reflectivity"),
+                                   clampf(.04f+metal*.80f,0.f,1.f));
+        if((j.contains("reflectivity")&&!j.value("reflectivity").isDouble())||
+           !std::isfinite(reflectivity)||reflectivity<0.f||reflectivity>1.f){
+            result.error="Invalid reflectivity: "+id;return result;
+        }
+        material.reflectivityPercent=uint8_t(std::lround(reflectivity*100));
+        material.reflectivityOverride=j.contains("reflectivity");
+        if(j.contains("absorption")){
+            const QJsonValue absorptionValue=j.value("absorption");
+            if(!absorptionValue.isArray()||absorptionValue.toArray().size()!=3){
+                result.error="absorption must be [red, green, blue] in inverse scene units: "+id;
+                return result;
+            }
+            const QJsonArray absorption=absorptionValue.toArray();
+            if(!absorption[0].isDouble()||!absorption[1].isDouble()||
+               !absorption[2].isDouble()){
+                result.error="absorption components must be numeric: "+id;
+                return result;
+            }
+            material.absorptionCoefficient=v3(absorptionValue,{0,0,0});
+            const V sigma=material.absorptionCoefficient;
+            if(!finite3(sigma)||sigma.x<0.f||sigma.y<0.f||sigma.z<0.f||
+               sigma.x>1000.f||sigma.y>1000.f||sigma.z>1000.f){
+                result.error="Invalid absorption coefficient for material: "+id;
+                return result;
+            }
+        }
+        if(j.contains("thickness")){
+            const QJsonValue thicknessValue=j.value("thickness");
+            const double thickness=thicknessValue.toDouble(-1.0);
+            if(!thicknessValue.isDouble()||!std::isfinite(thickness)||
+               thickness<0.0||thickness>100.0){
+                result.error="thickness must be a finite scene distance from 0 to 100: "+id;
+                return result;
+            }
+            material.opticalThickness=float(thickness);
+        }
+        const bool thinWalledAuthored=j.contains("thinWalled");
+        if(thinWalledAuthored){
+            const QJsonValue thinValue=j.value("thinWalled");
+            if(!thinValue.isBool()){
+                result.error="thinWalled must be boolean: "+id;
+                return result;
+            }
+            material.thinWalled=thinValue.toBool();
+        }
         material.metallic=metal;
         material.roughnessScale=clampf(f(j.value("roughnessScale"),1.f),.01f,2.f);
         if(j.contains("rasterLighting")){
@@ -827,6 +869,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                 return result;
             }
             material.surfaceAuthored=true;material.waterSurface=(surface=="water");
+            if(material.waterSurface&&!thinWalledAuthored)material.thinWalled=false;
             if(material.waterSurface&&!j.contains("transmission"))
                 material.transmissionPercent=90;
         }

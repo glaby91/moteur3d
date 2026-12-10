@@ -85,7 +85,7 @@ BackendResult renderCpu(const Request& r,const m3d::Camera& c,const m3d::ShadowM
 BackendResult renderD3D11Compute(const Request& r,const m3d::Camera& c){return call(1,r,c,nullptr);}
 BackendResult renderD3D11Raster(const Request& r,const m3d::Camera& c,const m3d::ShadowMap& s){return call(2,r,c,&s);}
 BackendResult renderLumaTrace(const Request& r,const m3d::Camera& c,const m3d::ShadowMap& s){return call(4,r,c,&s);}
-bool prepareEscargotScene(m3d::v16::Runtime& rt){
+bool prepareEscargotScene(scenecompat::Runtime& rt){
     QString error;const auto* api=load(4,error);
     return api&&api->prepareEscargot&&api->prepareEscargot(&rt);
 }

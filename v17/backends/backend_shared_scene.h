@@ -8,8 +8,8 @@
 struct CseBackendSharedScene {
     std::thread::id owner=std::this_thread::get_id();
     uint32_t refs=1;
-    std::shared_ptr<m3d::v16::Runtime> runtime;
-    std::shared_ptr<const m3d::v16::SceneDatabase> database;
+    std::shared_ptr<cse::v17render::scenecompat::Runtime> runtime;
+    std::shared_ptr<const cse::v17render::scenecompat::Database> database;
     std::shared_ptr<const m3d::ShadowMap> shadow;
     float shadowHour=-1.f;
     uint64_t shadowRevision=0;

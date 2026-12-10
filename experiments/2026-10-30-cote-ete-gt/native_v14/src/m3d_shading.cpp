@@ -91,7 +91,9 @@ static V uvAt(const Scene&s,const Obj&o,V p,V n){
  if(o.kind==Kind::Capsule){V ba=o.b-o.a,q=p-o.a;float h=clampf(dot(q,ba)/o.len2,0,1);V radial=q-ba*h;return{std::atan2(radial.z,radial.x)/(2*PI),(h*std::sqrt(o.len2)+std::asin(clampf(radial.y/o.r,-1,1))*o.r)*.55f,.72f};}
  if(o.kind==Kind::Cone){V q=p-o.a;return{std::atan2(q.z,q.x)/(2*PI)*3,dot(q,o.n0)*.84f,.8f};}
  const std::string&mat=s.mat[o.mat].name;float scale=mat=="seatSteel"?.95f:(mat=="seatFabricClean"||mat=="seatTrim"||mat=="seatVinylBrown"||mat=="seatSupportPaint")?.85f:mat=="seatWood"?.65f:mat=="mural"?.075f:mat=="concrete"?.34f:(mat=="stone"||mat=="brick")?.28f:(mat=="glass"||mat=="raptureGlass"||mat=="raptureStone")?.16f:.65f,ax=std::abs(n.x),ay=std::abs(n.y),az=std::abs(n.z);
- if(ay>=ax&&ay>=az)return{p.x*scale,p.z*scale,scale};if(ax>=az)return{p.z*scale,p.y*scale,scale};return{p.x*scale,p.y*scale,scale};
+ if(ay>=ax&&ay>=az)return{p.x*scale,p.z*scale,scale};
+ if(ax>=az)return{p.z*scale,p.y*scale,scale};
+ return{p.x*scale,p.y*scale,scale};
 }
 static V sampleMipChain(const std::vector<Level>& mip,float u,float v,float footprint,Stats&st){
  if(mip.empty())return{128,128,128};
@@ -278,15 +280,21 @@ static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const
  float roughness=material.imageAlbedo?material.imageAlbedoRoughness:(material.roughnessMip.empty()?.72f:clampf(sampleMipChain(material.roughnessMip,uv.x,uv.y,footprint,st).x/255.f,.08f,.98f));roughness=clampf(roughness*material.roughnessScale,.04f,.98f);
  // V4 defines reflectivity, transmission and IOR, but no metallic channel.
  // Preserve reflectivity as dielectric F0; never reinterpret it as metallicity.
- const float f0Level=material.reflectivityPercent?clampf(float(material.reflectivityPercent)*.01f,.02f,.95f):.04f;
+ const float iorF0=(material.refractiveIndex-1.f)*(material.refractiveIndex-1.f)/
+                    ((material.refractiveIndex+1.f)*(material.refractiveIndex+1.f));
+ const float f0Level=material.reflectivityOverride
+     ?clampf(float(material.reflectivityPercent)*.01f,.0f,.95f):clampf(iorF0,0.f,.95f);
  const float metallic=clampf(material.metallic,0.f,1.f);
  if(roughOut)*roughOut=roughness;
  if(metallicOut)*metallicOut=metallic;
  if(baseOut)*baseOut=base;
  if(normalOut)*normalOut=n;
  const V view=norm(r.d*-1.f);const float nv=std::max(1e-4f,dot(n,view));
- const V f0=V{f0Level,f0Level,f0Level}*(1.f-metallic)+base*metallic;
- auto evaluate=[&](V l,V radiance,float visibilityFactor){const float nl=std::max(0.f,dot(n,l));if(nl<=0.f||visibilityFactor<=0.f)return V{0,0,0};const V half=norm(view+l);const float nh=std::max(0.f,dot(n,half)),vh=std::max(0.f,dot(view,half));const V F=fresnelSchlick(f0,vh);const float D=ggxDistribution(nh,roughness),G=smithG1(nv,roughness)*smithG1(nl,roughness);const V spec=F*(D*G/(4.f*nv*nl+1e-6f));const V kd=oneMinus(F)*(1.f-metallic);const V diff=mul(kd,base)*(1.f/PI);return mul(diff+spec,radiance)*(nl*visibilityFactor);};
+ const float transmission=clampf(float(material.transmissionPercent)*.01f,0.f,1.f);
+ const float sheetF0=transmission>0.f&&material.thinWalled
+     ?(2.f*f0Level)/(1.f+f0Level):f0Level;
+ const V f0=V{sheetF0,sheetF0,sheetF0}*(1.f-metallic)+base*metallic;
+ auto evaluate=[&](V l,V radiance,float visibilityFactor){const float nl=std::max(0.f,dot(n,l));if(nl<=0.f||visibilityFactor<=0.f)return V{0,0,0};const V half=norm(view+l);const float nh=std::max(0.f,dot(n,half)),vh=std::max(0.f,dot(view,half));const V F=fresnelSchlick(f0,vh);const float D=ggxDistribution(nh,roughness),G=smithG1(nv,roughness)*smithG1(nl,roughness);const V spec=F*(D*G/(4.f*nv*nl+1e-6f));const V kd=oneMinus(F)*((1.f-metallic)*(1.f-transmission));const V diff=mul(kd,base)*(1.f/PI);return mul(diff+spec,radiance)*(nl*visibilityFactor);};
  V result{0,0,0};
  const float sunVis=daylight>.001f?visibility(sm,h.p,shadowReceiverNormal(s,h),&st):1.f;
  const V sunRadiance=rgbBytesToLinear(sunTint)*(2.8f*daylight);
@@ -298,9 +306,10 @@ static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const
  const float skyFacing=clampf(.5f+.5f*n.y,0.f,1.f);
  const V skyIrradiance=rgbBytesToLinear(skyZenith)*(.25f+.55f*skyFacing)+
                        rgbBytesToLinear(skyHorizon)*(.50f-.20f*skyFacing);
- result=result+mul(base,skyIrradiance)*.22f;
+ result=result+mul(base,skyIrradiance)*(.22f*(1.f-metallic)*(1.f-transmission));
  V emission{0,0,0};
- if(name=="lamp")emission=rgbBytesToLinear({255,166,91})*(.7f+2.f*lampFactor);
+ if(material.emissionAuthored)emission=material.emissionColor*material.emissionIntensity;
+ else if(name=="lamp")emission=rgbBytesToLinear({255,166,91})*(.7f+2.f*lampFactor);
  else if(name=="led")emission=rgbBytesToLinear({255,217,165})*(.6f+lampFactor);
  else if(name=="taillight")emission=rgbBytesToLinear({255,28,12})*(1.2f*lampFactor);
  else if(name=="neon")emission=base*1.2f;
@@ -310,18 +319,96 @@ static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const
 }
 V traceOfflineColor(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&input,Stats&st,bool fog,uint64_t seed,unsigned maxBounces){
  auto random01=[&](){seed+=0x9e3779b97f4a7c15ull;uint64_t z=seed;z=(z^(z>>30))*0xbf58476d1ce4e5b9ull;z=(z^(z>>27))*0x94d049bb133111ebull;z^=z>>31;return float((z>>40)&0xffffffu)/16777216.f;};
- maxBounces=std::clamp(maxBounces,1u,8u);
- V radiance{0,0,0},throughput{1,1,1};Ray ray=input;int ignore=-1;
+ maxBounces=clampCpuPathBounces(maxBounces);
+ struct Medium {int material=-1;float ior=1.f;V absorption{};};
+ std::array<Medium,16> media{};unsigned mediumCount=0;
+ V radiance{0,0,0},throughput{1,1,1};Ray ray=input;
  for(unsigned bounce=0;bounce<=maxBounces;bounce++){
-  Hit hit;closest(s,ray,hit,&st,true,ignore);st.rays++;if(hit.id==-1)st.sky++;else st.hits++;
-  if(hit.id>=0&&s.mat[hit.mat].transmissionPercent>0){const V transmitted=rgbBytesToLinear(traceColor(s,sm,cam,ray,st,fog));radiance=radiance+mul(throughput,transmitted);break;}
+  Hit hit;closest(s,ray,hit,&st,true,-1);st.rays++;if(hit.id==-1)st.sky++;else st.hits++;
+  if(mediumCount&&hit.id!=-1)
+   throughput=mul(throughput,beerLambert(media[mediumCount-1].absorption,hit.t));
   float roughness=.72f,metallic=0.f;V base{1,1,1},n{0,1,0};
   const V direct=offlinePbrShade(s,sm,cam,ray,hit,st,fog,&roughness,&metallic,&base,&n);
   radiance=radiance+mul(throughput,direct);
-  if(hit.id<0||bounce==maxBounces)break;
+  if(hit.id==-1||bounce==maxBounces)break;
   const Material& bounceMaterial=hit.id>=0?s.mat[hit.mat]:s.mat[groundMaterial(s,hit.p)];
-  const float f0Level=bounceMaterial.reflectivityPercent?clampf(float(bounceMaterial.reflectivityPercent)*.01f,.02f,.95f):.04f;
-  const float specProbability=clampf(f0Level,.05f,.95f);
+  const float materialTransmission=clampf(float(bounceMaterial.transmissionPercent)*.01f,0.f,1.f);
+  const float transmission=materialTransmission*(1.f-metallic);
+  if(transmission>0.f){
+   const bool entering=dot(ray.d,hit.n)<0.f;
+   const V faceNormal=dot(ray.d,hit.n)<=0.f?norm(hit.n):norm(hit.n*-1.f);
+   float etaIncident=mediumCount?media[mediumCount-1].ior:1.f;
+   float etaTransmitted=bounceMaterial.refractiveIndex;
+   int exitIndex=-1;
+   if(!bounceMaterial.thinWalled&&!entering){
+    for(int i=int(mediumCount)-1;i>=0;--i)if(media[size_t(i)].material==hit.mat){exitIndex=i;break;}
+    if(exitIndex>=0){etaIncident=media[size_t(exitIndex)].ior;
+     etaTransmitted=exitIndex>0?media[size_t(exitIndex-1)].ior:1.f;}
+    else {etaIncident=bounceMaterial.refractiveIndex;etaTransmitted=mediumCount?media[mediumCount-1].ior:1.f;}
+   }else if(bounceMaterial.thinWalled){etaIncident=1.f;etaTransmitted=bounceMaterial.refractiveIndex;}
+   const float cosine=clampf(-dot(ray.d,faceNormal),0.f,1.f);
+   const float exactInterfaceF=dielectricFresnel(cosine,etaIncident,etaTransmitted);
+   const float authoredF0=clampf(float(bounceMaterial.reflectivityPercent)*.01f,0.f,.95f);
+   const float interfaceF=exactInterfaceF>=1.f?1.f:
+       (bounceMaterial.reflectivityOverride
+           ?authoredF0+(1.f-authoredF0)*std::pow(1.f-cosine,5.f)
+           :exactInterfaceF);
+   // A thin sheet represents both interfaces with an incoherent two-surface
+   // reflectance, while its transmitted direction remains straight-through.
+   const float fresnel=bounceMaterial.thinWalled
+       ?clampf((2.f*interfaceF)/(1.f+interfaceF),0.f,1.f):interfaceF;
+   const auto lobes=surfaceLobeProbabilities(fresnel,metallic,materialTransmission);
+   V direction;
+   const float choice=random01();
+   if(choice<lobes.reflection){
+    direction=norm(ray.d-faceNormal*(2.f*dot(ray.d,faceNormal)));
+    const V reflectionWeight=base*metallic+
+                             V{fresnel,fresnel,fresnel}*(1.f-metallic);
+    throughput=mul(throughput,reflectionWeight)/std::max(lobes.reflection,1e-6f);
+   }else if(choice<lobes.reflection+lobes.transmission){
+    if(bounceMaterial.thinWalled){
+     direction=ray.d;
+     const float eta=etaIncident/etaTransmitted;
+     const float sinInternal2=eta*eta*std::max(0.f,1.f-cosine*cosine);
+     const float cosineInternal=std::sqrt(std::max(.0025f,1.f-sinInternal2));
+     const float opticalDistance=bounceMaterial.opticalThickness/cosineInternal;
+     throughput=mul(throughput,beerLambert(
+         bounceMaterial.absorptionCoefficient,opticalDistance));
+    }else{
+     if(!refractDielectric(ray.d,faceNormal,etaIncident,etaTransmitted,direction)){
+      // Round-off can only make this branch rare; total internal reflection
+      // remains energy conserving if the Fresnel decision reaches it.
+      direction=norm(ray.d-faceNormal*(2.f*dot(ray.d,faceNormal)));
+     }else if(entering){
+      if(mediumCount<media.size())media[mediumCount++]={hit.mat,
+          bounceMaterial.refractiveIndex,bounceMaterial.absorptionCoefficient};
+     }else if(exitIndex>=0){
+      for(unsigned i=unsigned(exitIndex);i+1<mediumCount;++i)media[i]=media[i+1];
+      --mediumCount;
+     }
+    }
+   }else if(choice<lobes.reflection+lobes.transmission+lobes.diffuse){
+    const V axis=std::abs(n.y)<.9f?V{0,1,0}:V{1,0,0};
+    const V tangent=norm(cross(axis,n)),bitangent=norm(cross(n,tangent));
+    const float u=random01(),v=random01(),rad=std::sqrt(u),phi=2.f*PI*v;
+    direction=norm(tangent*(rad*std::cos(phi))+bitangent*(rad*std::sin(phi))+
+                   n*std::sqrt(std::max(0.f,1.f-u)));
+    throughput=mul(throughput,base);
+   }else break; // Absorbed energy in colored metallic transmission mixtures.
+   if(bounce>=2){const float survive=clampf(maxComponent(throughput),.12f,.95f);
+    if(random01()>survive)break;
+    throughput=throughput/survive;
+   }
+   const float bias=std::max(.0005f,std::abs(hit.t)*1e-5f);
+   ray={hit.p+direction*bias,direction};
+   continue;
+  }
+  const float iorF0=(bounceMaterial.refractiveIndex-1.f)*(bounceMaterial.refractiveIndex-1.f)/
+                    ((bounceMaterial.refractiveIndex+1.f)*(bounceMaterial.refractiveIndex+1.f));
+  const float f0Level=bounceMaterial.reflectivityOverride
+      ?clampf(float(bounceMaterial.reflectivityPercent)*.01f,.0f,.95f):clampf(iorF0,0.f,.95f);
+  const V f0=V{f0Level,f0Level,f0Level}*(1.f-metallic)+base*metallic;
+  const float specProbability=clampf(maxComponent(f0),.05f,.95f);
   V direction;
   if(random01()<specProbability){
    const V perfect=norm(ray.d-n*(2.f*dot(ray.d,n))),axis=std::abs(perfect.y)<.9f?V{0,1,0}:V{1,0,0};
@@ -329,16 +416,17 @@ V traceOfflineColor(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&
    const V jitter=tangent*(rad*std::cos(phi))+bitangent*(rad*std::sin(phi))+perfect*std::sqrt(std::max(0.f,1.f-u));
    direction=norm(perfect*(1.f-roughness*roughness)+jitter*(roughness*roughness));
    if(dot(direction,n)<=.001f)direction=perfect;
-   const V f0{f0Level,f0Level,f0Level};
    throughput=mul(throughput,f0)/specProbability;
   }else{
    const V axis=std::abs(n.y)<.9f?V{0,1,0}:V{1,0,0},tangent=norm(cross(axis,n)),bitangent=norm(cross(n,tangent));
    const float u=random01(),v=random01(),rad=std::sqrt(u),phi=2.f*PI*v;
    direction=norm(tangent*(rad*std::cos(phi))+bitangent*(rad*std::sin(phi))+n*std::sqrt(std::max(0.f,1.f-u)));
-   throughput=mul(throughput,base)*(1.f/(1.f-specProbability));
+   throughput=mul(throughput,mul(base,oneMinus(f0)))*(1.f-metallic)*
+              (1.f/(1.f-specProbability));
   }
   if(bounce>=2){const float survive=clampf(maxComponent(throughput),.12f,.95f);if(random01()>survive)break;throughput=throughput/survive;}
-  ignore=hit.id;ray={hit.p+n*.025f,direction};
+  const float bias=std::max(.0005f,std::abs(hit.t)*1e-5f);
+  ray={hit.p+direction*bias,direction};
  }
  return radiance;
 }

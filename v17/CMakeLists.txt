@@ -51,6 +51,12 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScenePackaging.cmake")
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network Multimedia)
 
 enable_testing()
+# CPU dielectric transport math: exact Fresnel/Snell, TIR, lobe energy and absorption.
+add_executable(v17_cpu_optics_smoke
+    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/tests/test_cpu_optics.cpp")
+target_include_directories(v17_cpu_optics_smoke PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+add_test(NAME v17_cpu_optics_transport_math COMMAND v17_cpu_optics_smoke)
 # CSE WARP Physics / Weather: deterministic fair-weather cirrus smoke test.
 add_executable(v17_weather_clouds_smoke "tests/weather_clouds_smoke.cpp")
 add_test(NAME v17_weather_cirrus_deterministic COMMAND v17_weather_clouds_smoke)

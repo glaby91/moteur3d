@@ -72,6 +72,10 @@ add_executable(m3d_v16_scene_test tests/test_v16_scene.cpp)
 target_link_libraries(m3d_v16_scene_test PRIVATE m3d_core Qt6::Core)
 add_test(NAME pavillon01_scene_compile COMMAND m3d_v16_scene_test ${CMAKE_CURRENT_SOURCE_DIR}/../../../scenes/v16/pavillon01/scene.json)
 
+add_executable(m3d_cpu_optics_test tests/test_cpu_optics.cpp)
+target_link_libraries(m3d_cpu_optics_test PRIVATE m3d_core)
+add_test(NAME m3d_cpu_optics COMMAND m3d_cpu_optics_test)
+
 if(MSVC)
     set_source_files_properties(src/simd/avx2/post.cpp src/simd/avx2/ray_generation.cpp src/simd/avx2/triangle_intersection.cpp src/simd/avx2/lighting.cpp src/simd/avx2/texture_sampling.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     target_compile_options(m3d_core PRIVATE /O2 /EHsc /utf-8)

@@ -136,6 +136,7 @@ bool compileRenderScene(const SceneDatabase& database, Scene& out,QString& error
                 if(!std::isfinite(ior)||ior<1||ior>3){error=QStringLiteral("Invalid IOR for %1").arg(id);return false;}
                 m.refractiveIndex=float(ior);
                 m.reflectivityPercent=uint8_t(std::lround((1-roughness)*35.f));
+                m.reflectivityOverride=transmission<=0.f;
                 materials.insert(id,uint8_t(result.mat.size()));result.mat.push_back(std::move(m));
             }
         }

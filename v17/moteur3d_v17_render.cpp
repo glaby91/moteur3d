@@ -339,7 +339,7 @@ static Result executeImpl(const Request& request){
     switchResources(request.backend);
     if(!currentRequest(request))return result;
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
-    const auto camera=m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
+    const auto camera=scenecompat::makeCamera(request.cameraPose,request.width,request.height);
     RenderWork work;
     configureRenderWork(request,work);
 

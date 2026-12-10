@@ -12,7 +12,7 @@ struct Api {
     const char* build;
     void (CSE_BACKEND_CALL *render)(const v17render::Request*,const m3d::Camera*,
         const m3d::ShadowMap*,bool,v17render::BackendResult*);
-    bool (CSE_BACKEND_CALL *prepareEscargot)(m3d::v16::Runtime*);
+    bool (CSE_BACKEND_CALL *prepareEscargot)(v17render::scenecompat::Runtime*);
 };
 using Query=const Api* (CSE_BACKEND_CALL *)(uint32_t);
 }
