@@ -140,6 +140,10 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("lt2_prepare_completed",double(outcome.lt2PrepCounters.completed));
     d.insert("lt2_prepare_hits",double(outcome.lt2PrepCounters.hits));
     d.insert("lt2_prepare_misses",double(outcome.lt2PrepCounters.misses));
+    d.insert("lt2_prepare_executed",double(outcome.lt2PrepCounters.executed));
+    d.insert("lt2_prepare_discarded",double(outcome.lt2PrepCounters.discarded));
+    d.insert("lt2_prepare_failed",double(outcome.lt2PrepCounters.failed));
+    d.insert("lt2_prepare_worker_total_ms",outcome.lt2PrepCounters.workMs);
     d.insert("lt15_enabled",t.lumaTrace15Enabled);d.insert("lt15_updated",t.lumaTrace15Updated);
     d.insert("lt15_charts",double(t.lumaTrace15Charts));d.insert("lt15_mapped",double(t.lumaTrace15Mapped));
     d.insert("lt15_visibility_cells",double(t.lumaTrace15VisibilityCells));d.insert("lt15_light_jobs",double(t.lumaTrace15LightJobs));
