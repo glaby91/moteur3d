@@ -916,6 +916,7 @@ public:
     ~V17Window() override {
         audioTimer_.stop();
         stopRadio();
+        lt2Preparation_.shutdown();
         renderSerial_->fetch_add(1);
         // Drain both producers before destroying backend output windows. Their
         // Win32 HWNDs must outlive DXGI swapchains and VkSurfaceKHR objects.
@@ -1457,7 +1458,7 @@ private:
             // Never reuse stale feet from before camera teleportation.
             const bool wantsCrouch=keysDown_.contains(Qt::Key_Control);
             if(walkingCollisionSyncPending_ && length(move)<=.01f && !wantsCrouch && !jumpRequested_){
-                if(!watcher_.isRunning()){requestRender();}
+                if(!watcher_.isRunning()){requestRender();}else prepareLt2NextPose();
                 return;
             }
             if(walkingCollisionSyncPending_){
@@ -1480,7 +1481,7 @@ private:
                     freeCamera_.eye=walk::eye(walkingState_);
                     updateLook();
                 }
-                if(!watcher_.isRunning()){requestRender();}
+                if(!watcher_.isRunning()){requestRender();}else prepareLt2NextPose();
                 return;
             }
             const V currentFeet=walkingState_.feet;
@@ -1494,7 +1495,7 @@ private:
                 walkingState_.feet={p.x,p.y,p.z};
                 freeCamera_.eye=walk::eye(walkingState_);
                 updateLook();
-                if(!watcher_.isRunning()){requestRender();}
+                if(!watcher_.isRunning()){requestRender();}else prepareLt2NextPose();
                 return;
             }
             walk::setCrouched(runtime_->renderScene,walkingState_,wantsCrouch);
@@ -1533,7 +1534,7 @@ private:
         }
         // Avoid queued stale frames. CPU draw/readback is still a V17-1
         // limitation and cannot yet guarantee the 25 ms target.
-        if(!watcher_.isRunning()){requestRender();}
+        if(!watcher_.isRunning()){requestRender();}else prepareLt2NextPose();
     }
     static bool supportsExplorationBackend(int index){
         // HLSL compute is available for slower full-quality camera exploration
@@ -1767,6 +1768,8 @@ private:
     QLabel* renderTimeLabel_=nullptr;
     QFutureWatcher<Result> watcher_;
     QThreadPool renderPool_;
+    cse::lt2::CameraPreparation lt2Preparation_;
+    QCheckBox* lt2PreparationBox_=nullptr;
     QFutureWatcher<SceneLoadOutcome> loadWatcher_;
     QLabel* sceneLoadLabel_=nullptr;
     QProgressBar* sceneLoadProgress_=nullptr;
@@ -2898,6 +2901,7 @@ private:
         updateEscargotModeLabel(backendBox_->currentIndex());
         escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
         auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 V15 — MEMORY 004"));
+        lt2PreparationBox_=lt2Box;
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
         lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
 #ifdef _WIN32
@@ -4230,6 +4234,45 @@ private:
         csvFile.write(csv.toUtf8());
         statusBar()->showMessage(QStringLiteral("Benchmark fluidité exporté : %1").arg(root),12000);
     }
+    QSize renderDimensions(bool directPresent,ImageView* outputView) const {
+        QSize renderSize=qualityBox_->currentData().toSize();
+        if(!renderSize.isValid()||renderSize.isEmpty()){
+            renderSize=outputView->size().boundedTo(QSize(1600,900));
+            renderSize.setWidth(std::max(64,renderSize.width()));
+            renderSize.setHeight(std::max(64,renderSize.height()));
+        }
+        if(directPresent&&outputView){
+            const qreal dpr=outputView->devicePixelRatioF();
+            const QSize logicalSize=outputView->size();
+            renderSize=QSize(std::max(320,int(logicalSize.width()*dpr)),
+                             std::max(200,int(logicalSize.height()*dpr)));
+        }
+        return renderSize;
+    }
+    bool lt2PreparationEnabled(){
+#ifdef _WIN32
+        // Experimental branch: enabled for native LT2 only. Explicit 0
+        // restores the legacy sequential path for an A/B measurement.
+        static const bool enabled=!qEnvironmentVariableIsSet("CSE_WARP_LT2_ASYNC_PREPARE")||
+            qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1;
+        return enabled&&lt2PreparationBox_&&lt2PreparationBox_->isChecked()&&
+            backendBox_&&cse::v17render::isLumaTrace(backendBox_->currentIndex())&&nativeDirectSelected();
+#else
+        return false;
+#endif
+    }
+    void prepareLt2NextPose(){
+        if(closingRequested_||sceneLoading_||!runtime_||!canvas_||
+           runtime_->cameras.isEmpty()||!watcher_.isRunning()||
+           !activeRenderDirect_||!cse::v17render::isLumaTrace(activeRenderBackend_)||
+           !lt2PreparationEnabled())return;
+        const QSize size=renderDimensions(true,canvas_);
+        // The current generation is never advanced by speculation. Capture the
+        // latest real input, not a predicted position. A later update replaces it.
+        const auto key=cse::lt2::CameraKey::from(activeCameraPose(),size.width(),size.height(),
+                                                renderSerial_->load()+1);
+        if(key.valid())lt2Preparation_.submit(key);
+    }
     void requestRender(){
         updateRendererStamp();
         if(sceneLoading_||!runtime_||runtime_->cameras.isEmpty())return;
@@ -4287,6 +4330,7 @@ private:
         if(watcher_.isRunning()){
             pending_=true; // Camera movement must not invalidate a finished image.
             ++pacingQueued_;
+            prepareLt2NextPose();
             return;
         }
         const uint64_t token=serial->fetch_add(1)+1;
@@ -4313,30 +4357,8 @@ private:
         const float shadowHour=cse::weather::shadowHour(renderHour,animatedDayNight,snapshot->solarPolicy);
         auto preset=activeCameraPose();
         updateCameraHud();
-        QSize renderSize=qualityBox_->currentData().toSize();
-        if(!renderSize.isValid() || renderSize.isEmpty()) {
-            // Render to the viewport's *actual* aspect ratio, not the monitor
-            // resolution; that used to letterbox the 3D image in a tiny strip.
-            // Keep a bounded pixel budget on integrated GPUs.
-            renderSize=canvas_->size().boundedTo(QSize(1600,900));
-            renderSize.setWidth(std::max(64,renderSize.width()));
-            renderSize.setHeight(std::max(64,renderSize.height()));
-        }
-        int w=renderSize.width();
-        int h=renderSize.height();
-        // A swapchain always targets this backend's visible top-level HWND
-        // extent; the offscreen quality resolution is irrelevant in this mode.
-        if(directPresent && outputView){
-            const qreal dpr=outputView->devicePixelRatioF();
-            const QSize logicalSize=outputView->size();
-            renderSize=QSize(std::max(320,int(logicalSize.width()*dpr)),
-                             std::max(200,int(logicalSize.height()*dpr)));
-            // The camera and renderer MUST use the native viewport dimensions.
-            // Previously only renderSize changed: w/h still held the small Qt
-            // canvas dimensions, stretching the Vulkan image on F11 fullscreen.
-            w=renderSize.width();
-            h=renderSize.height();
-        }
+        const QSize renderSize=renderDimensions(directPresent,outputView);
+        const int w=renderSize.width(),h=renderSize.height();
         const quintptr nativeHandle=directPresent?quintptr(outputView->winId()):0;
         const qreal nativeDpr=directPresent&&outputView?outputView->devicePixelRatioF():1.0;
         const QString nativeWindowDetails=directPresent
@@ -4399,6 +4421,12 @@ private:
         renderRequest.shadowHour=shadowHour;
         renderRequest.nativeWindowDetails=nativeWindowDetails;
         renderRequest.requestStamp=requestStamp;
+        renderRequest.lt2PrepEnabled=lt2PreparationEnabled();
+        if(renderRequest.lt2PrepEnabled){
+            const auto key=cse::lt2::CameraKey::from(preset,w,h,token);
+            renderRequest.lt2Prepared=lt2Preparation_.take(key);
+        }else lt2Preparation_.discard();
+        renderRequest.lt2PrepCounters=lt2Preparation_.counters();
         renderRequest.publishProgressiveFrame=
             [this,serial,token,outputView](QImage image,unsigned count,unsigned target,int frameWidth,int frameHeight){
                 QMetaObject::invokeMethod(this,
