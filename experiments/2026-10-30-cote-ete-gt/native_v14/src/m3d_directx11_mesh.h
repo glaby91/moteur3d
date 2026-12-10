@@ -6,6 +6,7 @@
 #include "m3d_engine.h"
 #include "m3d_surface_cpu.h"
 #include "m3d_zreflect_visibility.h"
+#include "m3d_lt2_visibility.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -266,20 +267,7 @@ struct DrawChunk {
     V mn{}, mx{};
 };
 static bool visibleChunk(const DrawChunk& chunk,const Camera& camera) {
-    const V center=(chunk.mn+chunk.mx)*.5f;
-    const float radius=length(chunk.mx-chunk.mn)*.5f + .01f;
-    const V q=center-camera.eye;
-    const float z=dot(q,camera.f);
-    if(z+radius<.08f||z-radius>10000.f)return false;
-    const float x=dot(q,camera.r),y=dot(q,camera.u);
-    const float h=std::max(.001f,camera.tanHalf);
-    const float v=h/std::max(.001f,camera.aspect);
-    // Outward-facing frustum plane: sphere support radius is
-    // radius * sqrt(1+tanHalf^2). This is conservative on near-plane
-    // crossings and cannot cut partially visible geometry.
-    if(std::abs(x)>z*h+radius*std::sqrt(1.f+h*h))return false;
-    if(std::abs(y)>z*v+radius*std::sqrt(1.f+v*v))return false;
-    return true;
+    return m3d::lt2::visibleBounds(chunk,camera);
 }
 
 } // namespace m3d::d3d11
