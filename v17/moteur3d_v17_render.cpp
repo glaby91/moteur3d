@@ -113,6 +113,8 @@ struct RenderWork {
 
 void initializeResult(const Request& request,Result& result){
     result.requestStamp=request.requestStamp;
+    result.lt2PrepEnabled=request.lt2PrepEnabled;
+    result.lt2PrepCounters=request.lt2PrepCounters;
     result.cameraPose=request.cameraPose;
     result.telemetryWidth=request.width;result.telemetryHeight=request.height;
     result.telemetryHour=request.renderHour;result.telemetryShadowHour=request.shadowHour;
@@ -339,7 +341,17 @@ static Result executeImpl(const Request& request){
     switchResources(request.backend);
     if(!currentRequest(request))return result;
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
-    const auto camera=m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
+    const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation);
+    const bool prepared=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent&&
+        request.lt2Prepared&&request.lt2Prepared->key==expected;
+    const auto camera=prepared?request.lt2Prepared->value:
+        m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
+    if(prepared){
+        result.lt2PrepHit=true;
+        result.lt2PrepMs=request.lt2Prepared->computeMs;
+        result.lt2PrepAgeMs=std::chrono::duration<double,std::milli>(
+            cse::lt2::CameraPreparation::Clock::now()-request.lt2Prepared->finished).count();
+    }
     RenderWork work;
     configureRenderWork(request,work);
 
