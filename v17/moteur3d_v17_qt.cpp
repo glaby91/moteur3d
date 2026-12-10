@@ -4446,6 +4446,10 @@ private:
             [request=std::move(renderRequest)]() mutable {
                 return cse::v17render::execute(request);
             }));
+        // Start the next preparation immediately when exploration is continuous.
+        // Subsequent real input replaces this pose; no speculative frame is ever
+        // submitted to D3D11. The normal completion callback remains authoritative.
+        if(exploring_)prepareLt2NextPose();
     }
 };
 int localSceneRevision(const QString& path){
