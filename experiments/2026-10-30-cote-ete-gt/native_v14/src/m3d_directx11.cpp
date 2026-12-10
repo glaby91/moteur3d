@@ -9,6 +9,7 @@
 #include "m3d_directx11_sky_shader.h"
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
+#include "m3d_lt2_visibility.h"
 #include "m3d_dx11_r001.h"
 #include "m3d_dx11_emission.h"
 #include "m3d_zmaterial.h"
@@ -140,6 +141,11 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include "m3d_dx11_atmosphere.h"
 
 using Microsoft::WRL::ComPtr;
+
+namespace m3d::lt2 {
+static thread_local const FrameContext* activeFrameContext=nullptr;
+void setFrameContext(const FrameContext* frame) noexcept {activeFrameContext=frame;}
+}
 
 namespace m3d {
 namespace {
@@ -476,6 +482,24 @@ public:
                 sceneIdentity_!=scene.gpuCacheIdentity||sceneRevision_!=scene.gpuCacheRevision||
                 lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
             if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
+        }
+        const auto* preparation=nativeHwnd&&lumaBvh?lt2::activeFrameContext:nullptr;
+        bool preparedVisibility=false,lt2VisibilityUsed=false;
+        if(preparation&&preparation->exchange){
+            // Publish only CPU bounds, once per successful geometry lifetime.
+            // No scene or COM pointer is present in this immutable catalogue.
+            constexpr size_t maxChunks=262144;
+            if(!lt2Catalogue_&&chunks_.size()<=maxChunks&&boxChunks_.size()<=maxChunks-chunks_.size()){
+                try {
+                    auto catalogue=std::make_shared<lt2::Catalogue>();
+                    catalogue->opaque.reserve(chunks_.size());catalogue->boxes.reserve(boxChunks_.size());
+                    for(const auto& chunk:chunks_)catalogue->opaque.push_back({chunk.mn,chunk.mx});
+                    for(const auto& chunk:boxChunks_)catalogue->boxes.push_back({chunk.mn,chunk.mx});
+                    lt2Catalogue_=std::move(catalogue);
+                }catch(const std::bad_alloc&){ /* preserve the original synchronous path */ }
+            }
+            preparation->exchange->publish(lt2Catalogue_);
+            preparedVisibility=lt2::usable(preparation->candidate,lt2Catalogue_,cam,chunks_.size(),boxChunks_.size());
         }
         char zValue[16]{};const DWORD zLength=GetEnvironmentVariableA("M3D_V17_ZREFLECT",zValue,DWORD(sizeof(zValue)));
         const char* zOpt=(zLength>0&&zLength<sizeof(zValue))?zValue:nullptr;
@@ -845,6 +869,13 @@ public:
             dx11::r001::fillVisibilityMask(boxChunks_,dxBoxMask_,visibleForPass);
         }
         auto chunkVisible=[&](const DrawChunk& chunk,const std::vector<DrawChunk>& source,const std::vector<uint8_t>& mask){
+            // Primary camera only. Secondary optical passes, ellipses and
+            // foliage retain their own original visibility and LOD logic.
+            if(preparedVisibility&&!secondary&&cullEnabled&&!dxR001){
+                const auto* candidate=preparation->candidate;
+                if(&source==&chunks_){lt2VisibilityUsed=true;return candidate->opaque[size_t(&chunk-source.data())]!=0;}
+                if(&source==&boxChunks_){lt2VisibilityUsed=true;return candidate->boxes[size_t(&chunk-source.data())]!=0;}
+            }
             return reuseVisibility?mask[size_t(&chunk-source.data())]!=0:visibleForPass(chunk);
         };
         if(depthPrepass){
@@ -1213,6 +1244,8 @@ public:
                 nativeStats->rasterMsaaActual=sampleCount_;nativeStats->rasterMsaaRequested=quality.msaaSamples;nativeStats->rasterAnisotropyActual=float(samplerAnisotropy_);nativeStats->rasterPresentMode=syncInterval?6u:5u;
                 nativeStats->threads=0;
                 nativeStats->readbackBufferCount=0;
+                nativeStats->lt2PreparedVisibilityUsed=lt2VisibilityUsed;
+                nativeStats->lt2PreparedVisibilityChunks=lt2VisibilityUsed?uint64_t(chunks_.size())+boxChunks_.size():0;
                 nativeStats->gpuDrawCalls=drawCalls;
                 nativeStats->dxR001Enabled=dxR001;
                 nativeStats->dxLightReferenceCount=dxLightReferenceCount;
@@ -1924,7 +1957,7 @@ private:
         boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};vertexCount_=0;indexCount_=0;
-        chunks_.clear();boxChunks_.clear();
+        chunks_.clear();boxChunks_.clear();lt2Catalogue_.reset();
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
         ellipseVertexCounts_.fill(0);ellipses_.clear();ellipseInstanceCount_=0;
@@ -2794,6 +2827,7 @@ private:
     float lastSubmissionExposure_=1.f;
     ComPtr<ID3D11RenderTargetView> rtv_;ComPtr<ID3D11DepthStencilView> dsv_;
     std::vector<DrawChunk> chunks_,boxChunks_;
+    std::shared_ptr<const lt2::Catalogue> lt2Catalogue_;
     std::vector<uint8_t> dxChunkMask_,dxBoxMask_;
     ComPtr<ID3D11Buffer> indexBuffer_;
     UINT indexCount_=0,boxInstanceCount_=0;
