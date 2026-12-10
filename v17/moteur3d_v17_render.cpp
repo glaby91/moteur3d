@@ -341,10 +341,11 @@ static Result executeImpl(const Request& request){
     switchResources(request.backend);
     if(!currentRequest(request))return result;
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
-    const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation);
+    const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
+        request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr);
     const bool prepared=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent&&
         request.lt2Prepared&&request.lt2Prepared->key==expected;
-    const auto camera=prepared?request.lt2Prepared->value:
+    const auto camera=prepared?request.lt2Prepared->value.camera:
         m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
     if(prepared){
         result.lt2PrepHit=true;
