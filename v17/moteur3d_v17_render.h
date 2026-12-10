@@ -2,6 +2,7 @@
 
 #include "m3d_engine.h"
 #include "backends/backend_catalog.h"
+#include "lt2/camera_preparation.h"
 #include "src/m3d_scene_v16.h"
 #include "src/m3d_v16_bridge.h"
 
@@ -69,6 +70,9 @@ struct Result {
     uint32_t zReflectActive=0,zReflectTotal=0,zReflectDeferred=0;
     double zReflectSelectUs=0; bool zReflectEnabled=false;
     bool lumaTrace2Pending=false;
+    bool lt2PrepEnabled=false,lt2PrepHit=false;
+    double lt2PrepMs=0,lt2PrepAgeMs=0;
+    cse::lt2::CameraPreparation::Counters lt2PrepCounters{};
     bool nativeFallback=false;
     QString nativeFailure;
     bool featureFallback=false;
@@ -115,6 +119,9 @@ struct Request {
     QString requestStamp;
     std::function<void(QImage,unsigned,unsigned,int,int)> publishProgressiveFrame;
     std::string backendKey; // authoritative when nonempty; numeric ID is legacy compatibility
+    bool lt2PrepEnabled=false;
+    std::optional<cse::lt2::CameraPreparation::Ready> lt2Prepared;
+    cse::lt2::CameraPreparation::Counters lt2PrepCounters{};
 };
 
 struct BackendResult {
