@@ -1769,6 +1769,7 @@ private:
     QFutureWatcher<Result> watcher_;
     QThreadPool renderPool_;
     cse::lt2::CameraPreparation lt2Preparation_;
+    std::shared_ptr<m3d::lt2::Exchange> lt2VisibilityExchange_=std::make_shared<m3d::lt2::Exchange>();
     QCheckBox* lt2PreparationBox_=nullptr;
     QFutureWatcher<SceneLoadOutcome> loadWatcher_;
     QLabel* sceneLoadLabel_=nullptr;
@@ -4270,7 +4271,7 @@ private:
         // The current generation is never advanced by speculation. Capture the
         // latest real input, not a predicted position. A later update replaces it.
         const auto key=cse::lt2::CameraKey::from(activeCameraPose(),size.width(),size.height(),
-                                                renderSerial_->load()+1);
+                                                renderSerial_->load()+1,lt2VisibilityExchange_->snapshot());
         if(key.valid())lt2Preparation_.submit(key);
     }
     void requestRender(){
@@ -4423,7 +4424,8 @@ private:
         renderRequest.requestStamp=requestStamp;
         renderRequest.lt2PrepEnabled=lt2PreparationEnabled();
         if(renderRequest.lt2PrepEnabled){
-            const auto key=cse::lt2::CameraKey::from(preset,w,h,token);
+            renderRequest.lt2VisibilityExchange=lt2VisibilityExchange_;
+            const auto key=cse::lt2::CameraKey::from(preset,w,h,token,lt2VisibilityExchange_->snapshot());
             renderRequest.lt2Prepared=lt2Preparation_.take(key);
         }else lt2Preparation_.discard();
         renderRequest.lt2PrepCounters=lt2Preparation_.counters();
