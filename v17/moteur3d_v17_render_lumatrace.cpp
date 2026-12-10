@@ -183,6 +183,19 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
     BackendResult result;
     const auto& snapshot=*request.scene;
     const auto& scene=snapshot.renderScene;
+#ifdef _WIN32
+    // Scoped bridge to the native renderer; only the permanent submission
+    // thread sets it. The CPU worker never touches the immediate context.
+    const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
+        request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr);
+    const m3d::lt2::FrameContext preparation{
+        request.lt2VisibilityExchange.get(),
+        request.lt2Prepared&&request.lt2Prepared->key==expected?&request.lt2Prepared->value:nullptr};
+    struct PreparationScope {
+        explicit PreparationScope(const m3d::lt2::FrameContext* p){m3d::lt2::setFrameContext(p);}
+        ~PreparationScope(){m3d::lt2::setFrameContext(nullptr);}
+    } preparationScope(request.lt2PrepEnabled&&request.directPresent&&preparation.exchange?&preparation:nullptr);
+#endif
 
     m3d::releaseVulkanDirectForCurrentThread();
     m3d::releaseVulkanPreviewForCurrentThread();
