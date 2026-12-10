@@ -1,4 +1,7 @@
 #include "../lt2/latest_preparation.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <atomic>
 #include <chrono>
@@ -40,9 +43,10 @@ int main(){
     assert(!q.take(21)); // exact-match guard; candidate discarded
     q.submit(30);waitUntil([&]{return q.counters().completed==4;});
     q.discard();assert(!q.take(30));
-    q.submit(99);q.submit(40);
+    q.submit(99);waitUntil([&]{return q.counters().failed==1;});q.submit(40);
     waitUntil([&]{return q.counters().completed==5;});
     auto c=q.take(40);assert(c&&c->value==80);
+    assert(q.counters().discarded>=2&&q.counters().replaced>=3);
     q.shutdown();q.submit(50);assert(!q.take(50));
     std::cout<<"LT2 preparation mailbox PASS\n";
 }
