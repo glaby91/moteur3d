@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <vector>
+#include <utility>
 
 namespace m3d::lt2 {
 struct ChunkBounds { V mn{},mx{}; };
