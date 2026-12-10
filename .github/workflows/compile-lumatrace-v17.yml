@@ -61,6 +61,12 @@ jobs:
           if (-not $exe -or -not $core) { throw "The LumaTrace executable or V16 engine DLL is missing" }
           Copy-Item $exe.FullName (Join-Path $base "moteur3d_v17.exe") -Force
           Copy-Item $core.FullName (Join-Path $base "moteur3d_v16_core.dll") -Force
+          $shaderSource = Join-Path $exe.DirectoryName "shaders"
+          $computeShader = Join-Path $shaderSource "m3d_raytrace_compute.hlsl"
+          if (!(Test-Path $computeShader)) { throw "The D3D11 Compute HLSL shader is missing" }
+          $packageShaders = Join-Path $base "shaders"
+          New-Item -ItemType Directory -Force $packageShaders | Out-Null
+          Copy-Item $computeShader $packageShaders -Force
           $audioSource = Join-Path $exe.DirectoryName "audio"
           if (!(Test-Path (Join-Path $audioSource "pripyat_radio.wav"))) { throw "The bundled radio WAV is missing" }
           New-Item -ItemType Directory -Force (Join-Path $base "audio") | Out-Null
