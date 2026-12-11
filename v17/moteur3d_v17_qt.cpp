@@ -4376,7 +4376,8 @@ private:
         // The current generation is never advanced by speculation. Capture the
         // latest real input, not a predicted position. A later update replaces it.
         const auto key=cse::lt2::CameraKey::from(activeCameraPose(),size.width(),size.height(),
-                                                renderSerial_->load()+1,lt2VisibilityExchange_->snapshot());
+                                                renderSerial_->load()+1,lt2VisibilityExchange_->snapshot(),
+                                                escargotSelected()?lt2VisibilityExchange_->opticalSnapshot():nullptr);
         if(key.valid())lt2Preparation_.submit(key);
     }
     void requestRender(){
@@ -4530,7 +4531,8 @@ private:
         renderRequest.lt2PrepEnabled=lt2PreparationEnabled();
         if(renderRequest.lt2PrepEnabled){
             renderRequest.lt2VisibilityExchange=lt2VisibilityExchange_;
-            const auto key=cse::lt2::CameraKey::from(preset,w,h,token,lt2VisibilityExchange_->snapshot());
+            const auto key=cse::lt2::CameraKey::from(preset,w,h,token,lt2VisibilityExchange_->snapshot(),
+                renderRequest.escargot?lt2VisibilityExchange_->opticalSnapshot():nullptr);
             renderRequest.lt2Prepared=lt2Preparation_.take(key);
         }else lt2Preparation_.discard();
         renderRequest.lt2PrepCounters=lt2Preparation_.counters();
