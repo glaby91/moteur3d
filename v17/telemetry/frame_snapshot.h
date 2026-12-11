@@ -39,6 +39,9 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("simd_light_batches",double(t.simdLightBatches));
     d.insert("post_ms",double(t.postMs));
     d.insert("shadow_ms",double(t.shadowMs));
+    d.insert("shadow_prefetch_hit",outcome.shadowPrefetchHit);
+    d.insert("shadow_prefetch_wait_ms",outcome.shadowPrefetchWaitMs);
+    d.insert("shadow_prefetch_compute_ms",outcome.shadowPrefetchComputeMs);
     d.insert("gpu_box_instances",double(t.gpuBoxInstances));
     d.insert("gpu_ellipse_instances",double(t.gpuEllipseInstances));
     d.insert("gpu_foliage_instances",double(t.gpuFoliageInstances));
