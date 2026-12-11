@@ -471,7 +471,7 @@ public:
             if(!lt2BenchOutput_.isEmpty()&&lt2BenchPhase_>=0&&lt2BenchPhase_<4&&lt2BenchClock_.isValid()){
                 if(!outcome.error.isEmpty()||!outcome.directPresented||outcome.telemetryStats.readbackBufferCount!=0||
                    !outcome.telemetryStats.lumaTrace2Enabled||outcome.featureFallback||
-                   outcome.lt2PrepEnabled!=(qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1)){
+                   outcome.lt2PrepEnabled!=(!qEnvironmentVariableIsSet("CSE_WARP_LT2_ASYNC_PREPARE")||qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1)){
                     lt2BenchError_=QStringLiteral("Native LT2 render or A/B setting invalid: ")+outcome.error;
                 }else if(lt2BenchClock_.elapsed()<20000){
                     const qint64 now=lt2BenchClock_.elapsed();
@@ -1022,10 +1022,10 @@ public:
         timer->stop();exploring_=false;pending_=false;
         QSaveFile file(lt2BenchOutput_);
         const QJsonObject report{
-            {"schema",2},{"async",qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")},
+            {"schema",2},{"async",qEnvironmentVariableIsSet("CSE_WARP_LT2_ASYNC_PREPARE")?qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE"):1},
             {"shader002_mode",qEnvironmentVariableIsSet("CSE_WARP_LT2_SHADER_002")?qEnvironmentVariableIntValue("CSE_WARP_LT2_SHADER_002"):0},
-            {"geometry001_mode",qEnvironmentVariableIntValue("CSE_WARP_LT2_GEOMETRY_001")},
-            {"experimental004_mask",qEnvironmentVariableIntValue("CSE_WARP_LT2_EXPERIMENT_004")},
+            {"geometry001_mode",qEnvironmentVariableIsSet("CSE_WARP_LT2_GEOMETRY_001")?qEnvironmentVariableIntValue("CSE_WARP_LT2_GEOMETRY_001"):2},
+            {"experimental004_mask",qEnvironmentVariableIsSet("CSE_WARP_LT2_EXPERIMENT_004")?qEnvironmentVariableIntValue("CSE_WARP_LT2_EXPERIMENT_004"):7},
             {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"scene",sceneRevision_},{"scene_path",scenePath_},
             {"profile_width",lt2ProfileSize_.width()},{"profile_height",lt2ProfileSize_.height()},{"profile_msaa",lt2ProfileMsaa_},
             {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_}};
