@@ -10,6 +10,7 @@
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
 #include "m3d_lt2_visibility.h"
+#include "m3d_lt2_geometry001.h"
 #include "m3d_dx11_r001.h"
 #include "m3d_dx11_emission.h"
 #include "m3d_zmaterial.h"
@@ -863,7 +864,7 @@ public:
         };
         const bool depthPrepass=(!secondary||reflectionDepth) && !(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0)
             &&!(zPrepassEnv&&std::strcmp(zPrepassEnv,"0")==0);
-        const bool reuseVisibility=dxR001&&cullEnabled&&depthPrepass;
+        const bool reuseVisibility=(dxR001||(lumaBvh&&!secondary&&lt2::geometry001::mode()!=0u&&!preparedVisibility))&&cullEnabled&&depthPrepass;
         if(reuseVisibility){
             dx11::r001::fillVisibilityMask(chunks_,dxChunkMask_,visibleForPass);
             dx11::r001::fillVisibilityMask(boxChunks_,dxBoxMask_,visibleForPass);
@@ -1711,7 +1712,7 @@ private:
         // Keep each embedded HLSL literal below MSVC C2026 limits, then compile the unchanged source.
         // Independent, process-local flags; invalid values use safe reference mode.
         const char* lt2ShaderMode=std::getenv("CSE_WARP_LT2_SHADER_002");
-        const int lt2Mode=!lt2ShaderMode?3:(std::strcmp(lt2ShaderMode,"1")==0?1:std::strcmp(lt2ShaderMode,"2")==0?2:std::strcmp(lt2ShaderMode,"3")==0?3:0);
+        const int lt2Mode=!lt2ShaderMode?0:(std::strcmp(lt2ShaderMode,"1")==0?1:std::strcmp(lt2ShaderMode,"2")==0?2:std::strcmp(lt2ShaderMode,"3")==0?3:0);
         std::string lt2ShaderPrefix;
         if(lt2Mode&1)lt2ShaderPrefix+="#define CSE_LT2_TEXTURE_002 1\n";
         if(lt2Mode&2)lt2ShaderPrefix+="#define CSE_LT2_LIGHT_002 1\n";
@@ -2149,24 +2150,9 @@ private:
                 error=L"Allocation des instances GPU impossible.";return false;
             }
             boxInstanceCount_=UINT(boxData.size());
-            constexpr size_t kBoxBatch=128;
-            for(size_t first=0;first<boxData.size();first+=kBoxBatch){
-                const size_t end=std::min(boxData.size(),first+kBoxBatch);
-                DrawChunk batch;
-                batch.first=UINT(first);batch.count=UINT(end-first);
-                batch.mn={boxData[first].lo[0],boxData[first].lo[1],boxData[first].lo[2]};
-                batch.mx={boxData[first].hi[0],boxData[first].hi[1],boxData[first].hi[2]};
-                for(size_t i=first+1;i<end;++i){
-                    const auto& box=boxData[i];
-                    for(int axis=0;axis<3;++axis){
-                        float *lo=axis==0?&batch.mn.x:axis==1?&batch.mn.y:&batch.mn.z;
-                        float *hi=axis==0?&batch.mx.x:axis==1?&batch.mx.y:&batch.mx.z;
-                        *lo=std::min(*lo,box.lo[axis]);
-                        *hi=std::max(*hi,box.hi[axis]);
-                    }
-                }
-                boxChunks_.push_back(batch);
-            }
+            const unsigned geoMode=lumaTrace?lt2::geometry001::mode():0u;
+            lt2::geometry001::build(boxChunks_,boxData.size(),lt2::geometry001::boxBatch(geoMode),
+                [&](size_t i){DrawChunk c;const auto& box=boxData[i];c.mn={box.lo[0],box.lo[1],box.lo[2]};c.mx={box.hi[0],box.hi[1],box.hi[2]};return c;});
         }
         if(!ellipses_.empty()){
             // Low / medium / high: 8×16, 16×32 and 32×64. Shared meshes are
@@ -2242,23 +2228,13 @@ private:
         sourceVertexCount_=prepared.sourceVertexCount;uniqueVertexCount_=prepared.uniqueVertexCount;
         const auto& geometryVertices=useStaticGeometry?prepared.vertices:mesh.vertices;
         if(!geometryVertices.empty()){
-            constexpr size_t kChunkIndices=3u*4096u;
+            const unsigned geoMode=lumaTrace?lt2::geometry001::mode():0u;
             const size_t drawIndexCount=useStaticGeometry?prepared.indices.size():geometryVertices.size();
             const auto vertexAt=[&](size_t i)->const GpuVertex&{
                 return useStaticGeometry?prepared.vertices[prepared.indices[i]]:geometryVertices[i];
             };
-            for(size_t start=0;start<drawIndexCount;start+=kChunkIndices){
-                const size_t end=std::min(start+kChunkIndices,drawIndexCount);
-                DrawChunk chunk;chunk.first=UINT(start);chunk.count=UINT(end-start);
-                const auto& first=vertexAt(start);
-                chunk.mn={first.p[0],first.p[1],first.p[2]};chunk.mx=chunk.mn;
-                for(size_t i=start;i<end;++i){
-                    const auto& v=vertexAt(i);
-                    chunk.mn.x=std::min(chunk.mn.x,v.p[0]);chunk.mn.y=std::min(chunk.mn.y,v.p[1]);chunk.mn.z=std::min(chunk.mn.z,v.p[2]);
-                    chunk.mx.x=std::max(chunk.mx.x,v.p[0]);chunk.mx.y=std::max(chunk.mx.y,v.p[1]);chunk.mx.z=std::max(chunk.mx.z,v.p[2]);
-                }
-                chunks_.push_back(chunk);
-            }
+            lt2::geometry001::build(chunks_,drawIndexCount,3u*lt2::geometry001::triangleBatch(geoMode),
+                [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;
             const void* geometryData=geometryVertices.data();
