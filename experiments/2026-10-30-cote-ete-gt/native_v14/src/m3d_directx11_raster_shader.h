@@ -545,10 +545,8 @@ void clipReflection(VSOut i){
        (materialEmission[i.mat].a<-.5 || materialOpacity[i.mat].x<.45)) discard;
 }
 void PSReflectionDepth(VSOut i){clipReflection(i);}
-float4 PSMain(VSOut i):SV_TARGET {
-    float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
-    float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
-    clipReflection(i);
+// LT2 Shader 001: small raster stages; derivatives remain in PSMain.
+void lt2RasterPeripheralClip(VSOut i) {
     // Smooth focus-lens / lighthouse geometry. The sharp center follows the
     // camera's optical axis, with no rectangular hard cut or temporal reuse.
     // Mode 0: original full-frame, 1: low-res surround, 2: full-res focus.
@@ -559,6 +557,9 @@ float4 PSMain(VSOut i):SV_TARGET {
         if(peripheralControls.x<1.5 && radius<.82) discard;
         if(peripheralControls.x>1.5 && radius>1.0) discard;
     }
+}
+
+float3 lt2RasterAlbedo(VSOut i,float2 artworkDdx,float2 artworkDdy) {
     // WRAP sampler already handles tiling. frac(uv) here broke automatic
     // derivatives at tile boundaries and forced inappropriate mip levels.
     float3 base;
@@ -571,8 +572,10 @@ float4 PSMain(VSOut i):SV_TARGET {
     } else {
         base=albedo.SampleGrad(wrapSampler,float3(i.uv,i.mat),artworkDdx,artworkDdy).rgb;
     }
-    float3 normal = normalize(i.n);
-    const bool poolWater=materialEmission[i.mat].a < -0.5;
+    return base;
+}
+
+void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artworkDdy,float3 dpdx,float3 dpdy,inout float3 normal,inout float3 base) {
     // Dedicated animated-looking standing waves (static in world space) only on
     // the new translucent pool water. Avoid extra trig on every other material.
     if(poolWater && normal.y>0.75){
@@ -584,7 +587,6 @@ float4 PSMain(VSOut i):SV_TARGET {
     if (materialOpacity[i.mat].y > 0.5) {
         float2 duvdx=artworkDdx,duvdy=artworkDdy;
         float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
-        float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
         float uvScale2=dot(duvdx,duvdx)*dot(duvdy,duvdy);
         if (uvScale2>1e-30 && determinant*determinant>1e-10*uvScale2) {
             float handed=determinant<0.0?-1.0:1.0;
@@ -593,6 +595,7 @@ float4 PSMain(VSOut i):SV_TARGET {
             tangent -= normal * dot(normal,tangent);
             float tangent2=dot(tangent,tangent);
             if(tangent2>1e-30){
+                float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
             tangent *= rsqrt(tangent2);
             float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
             // V17.600: a modest tangent-space gain restores visible material relief
@@ -601,7 +604,9 @@ float4 PSMain(VSOut i):SV_TARGET {
             }
         }
     }
-    float diffuse = saturate(dot(normal, normalize(lightDir)));
+}
+
+float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
     float shadowFactor = 1.0;
     // With zero solar energy, every use of shadowFactor is multiplied by
     // daylight. Keep the legacy branch for LumaTrace and R001 A/B.
@@ -648,8 +653,7 @@ float4 PSMain(VSOut i):SV_TARGET {
         } else {
         float visible = 0.0;
         float weightSum = 0.0;
-        [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { )";
-inline constexpr char kShaderPart2[] = R"(
+        [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { 
             int2 tap = shadowPixel + int2(sx, sy);
             float2 delta = float2(tap) - shadowCoord;
             float2 tent = max(float2(0.0, 0.0), 1.5 - abs(delta));
@@ -667,6 +671,157 @@ inline constexpr char kShaderPart2[] = R"(
         shadowFactor=fineWeight<=0.0?globalFactor:lerp(globalFactor,shadowFactor,fineWeight);
     }
     }
+    return shadowFactor;
+}
+
+float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal,float3 viewDir,float specularPower,uint authoredRaster,float3 base,float zmDiffuse,float3 specTint,float fresnel,float3 color) {
+    // Keep the raster fallback's diffuse point lights. In LumaTrace mode,
+    // visit local lights only for surfaces that can show a specular reflection.
+    const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
+        roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
+    if(peripheralControls.w<.5 || localSpecEligible) {
+    uint lightFirst,lightCandidates;
+    bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
+    uint cachedWord=0xffffffffu,packedIds=0u;
+    [loop] for (uint j = 0; j < lightCandidates; ++j) {
+        uint l=j;
+        if(indexed){
+            uint id=lightFirst+j,word=id>>2u;
+            if(word!=cachedWord){packedIds=zMemoryLightGrid[4103u+word];cachedWord=word;}
+            l=(packedIds>>((id&3u)*8u))&255u;
+            if(l>=lightCount)continue;
+        }
+        float3 delta = lightPositionRadius[l].xyz - i.world;
+        float radius = lightPositionRadius[l].w;
+#if defined(M3D_V17_LIGHT_AABB_CULL)
+        // Conservative light-volume rejection. A light outside ANY axis
+        // cannot contribute. Expand radius to preserve the legacy squared
+        // distance epsilon and avoid losing boundary pixels.
+        [branch] if (radius > 0.0 &&
+            all(abs(delta) <= radius * 1.000001)) {
+#endif
+#if defined(M3D_V17_OPTIMIZE_PIXELS)
+        // Reject far lights before computing length()/sqrt. Allow a
+        // conservative epsilon to keep the legacy threshold identical.
+        float radius2 = radius * radius;
+        float distance2 = dot(delta, delta);
+        [branch] if (radius > 0.0 && distance2 <= radius2 * 1.000001) {
+#endif
+            float distanceToLight = length(delta);
+            if (distanceToLight < radius && distanceToLight > 0.0001) {
+                float edge = 1.0 - distanceToLight / radius;
+                float3 toLight=delta/distanceToLight;
+                float beam=zLightCone[l].w<0.0?1.0:saturate((dot(zLightCone[l].xyz,-toLight)-zLightCone[l].w)*4.0);
+                float lambert = saturate(dot(normal, toLight));
+                float3 localIrradiance=lightColorIntensity[l].rgb
+                    *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
+                if(peripheralControls.w<.5)
+                    color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
+                if(localSpecEligible){
+                    float3 reflectedPoint=reflect(-toLight,normal);
+                    float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
+                    float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
+)";
+inline constexpr char kShaderPart2[] = R"(                        *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
+                        *edge*edge*lightColorIntensity[l].a*.27*beam;
+                    color += specTint*lightColorIntensity[l].rgb*pointSpec
+                        *(0.88+0.22*fresnel);
+                }
+            }
+#if defined(M3D_V17_OPTIMIZE_PIXELS)
+        }
+#endif
+#if defined(M3D_V17_LIGHT_AABB_CULL)
+        }
+#endif
+    }
+    }
+    return color;
+}
+
+void lt2RasterIndirect(VSOut i,float3 normal,float3 diffuseBase,float ambientEnergy,float zmMetal,float4 diffuseTerms,float diffuse,float shadowFactor,inout float3 color,inout float environmentEnergy) {
+    if(hybridControls.x>0.5){
+        // Indirect probes modify AMBIENT energy instead of adding an extra
+        // full-strength light pass. This prevents washed-out concrete.
+        float3 position=saturate((i.world-probeOrigin.xyz)*probeInvSpan.xyz);
+        float4 probe=indirectProbes.SampleLevel(probeSampler,position,0);
+        // LT binds the same probe SRV in both slots. Keep temporal blending
+        // for baked GI only; do not sample the identical volume twice.
+        if(hybridControls.w>.5 && hybridControls.w<=1.5){
+            const float4 nextProbe=indirectProbesNext.SampleLevel(probeSampler,position,0);
+            probe=lerp(probe,nextProbe,hybridControls.y);
+        }
+        if(hybridControls.w>1.5){
+            // LumaTrace's lightweight GPU cache contains one diffuse bounce
+            // from directly lit surfaces, bilinearly interpolated in space.
+            const float3 bounce=max(probe.rgb,0.0);
+            color+=diffuseBase*bounce;
+            if(zmMetal>0.0)environmentEnergy+=dot(bounce,float3(.2126,.7152,.0722));
+        }else{
+            float skyVisibility=saturate(probe.a);
+            float upward=saturate(normal.y*.5+.5);
+            float existingAmbient=ambientEnergy;
+            // Normalize the time-dependent sky color so daylight changes hue,
+            // but doesn't create energy from a second hemispherical fill.
+            float skyMean=max(dot(indirectSky.rgb,float3(.333333,.333333,.333333)),.001);
+            float3 skyTint=lerp(float3(1.0,1.0,1.0),
+                                indirectSky.rgb/skyMean,.22);
+            // Retain up to 92% of the legacy ambient in open air, but only
+            // 48% in occluded interiors. Static probe volume interpolates in XYZ.
+            float3 accessibleSky=existingAmbient
+                                 *lerp(.48,.92,skyVisibility)*skyTint;
+            // Low-energy, material-colored bounce gives warmth to nearby walls
+            // without washing out roofs. Decays in exposed outdoor probes.
+            float3 reflected=indirectBounce.rgb*probe.rgb
+                             *(.12+.18*(1.0-upward))
+                             *(.80-.30*skyVisibility);
+            float3 indirect=accessibleSky+reflected;
+            if(hybridControls.w>.5){
+                // The offline cache stores real surface-to-probe illumination.
+                // Do not re-color it using the old empirical sky/bounce terms.
+                indirect=max(probe.rgb,0.0);
+            }
+            color+=diffuseBase*(indirect-existingAmbient);
+            if(zmMetal>0.0)environmentEnergy=dot(indirect,float3(.2126,.7152,.0722));
+            // The existing shadow map and dynamic direct sun remain unchanged;
+            // gently tint only the direct contribution at warm solar hours.
+            float sunContribution=diffuseTerms.z*diffuse*shadowFactor*diffuseTerms.w;
+            color+=diffuseBase*sunContribution*(indirectSun.rgb-1.0)*.40;
+        }
+    }
+}
+
+float3 lt2RasterDisplay(float3 color) {
+    if(hybridControls.z>0.5){
+        // Conservative display-referred shoulder, independently toggled.
+        // IMPORTANT: no sRGB gamma here; the legacy back buffer is UNORM
+        // and the V17.309 pow(1/2.2) incorrectly lifted ALL midtones.
+        float3 linearPositive=max(color,0.0);
+        color=linearPositive/(1.0+.70*max(linearPositive-.64,0.0));
+    }
+    if(colorControls.x>0.5){
+        // Color is LINEAR; SRGB RTV encodes exactly once. A shared
+        // luminance shoulder preserves chroma ratios while avoiding clips.
+        float3 positive=max(color,0.0);
+        float luminance=dot(positive,float3(.2126,.7152,.0722));
+        float adjusted=luminance*colorControls.y;
+        float compressed=adjusted/(1.0+.70*max(adjusted-.63,0.0));
+        color=positive*(compressed/max(luminance,0.000001));
+    }
+    return color;
+}
+
+float4 PSMain(VSOut i):SV_TARGET {
+    float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
+    float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
+    clipReflection(i);
+    lt2RasterPeripheralClip(i);
+    float3 base=lt2RasterAlbedo(i,artworkDdx,artworkDdy);
+    float3 normal = normalize(i.n);
+    const bool poolWater=materialEmission[i.mat].a < -0.5;
+    lt2RasterSurfaceNormal(i,poolWater,artworkDdx,artworkDdy,dpdx,dpdy,normal,base);
+    float diffuse = saturate(dot(normal, normalize(lightDir)));
+    float shadowFactor=lt2RasterSolarShadow(i,dpdx,dpdy);
     float4 diffuseTerms = materialDiffuse[i.mat];
     // Cheap hemispherical sky fill: upward surfaces receive slightly more
     // ambient daylight than vertical walls and undersides. Direct lighting
@@ -727,136 +882,14 @@ inline constexpr char kShaderPart2[] = R"(
         specTint=lerp(specTint,float3(.24,.26,.28),saturate(glazing*1.8));
     }
     color += specTint * specular * (0.88+0.22*fresnel);
-    // Keep the raster fallback's diffuse point lights. In LumaTrace mode,
-    // visit local lights only for surfaces that can show a specular reflection.
-    const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
-        roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
-    if(peripheralControls.w<.5 || localSpecEligible) {
-    uint lightFirst,lightCandidates;
-    bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
-    uint cachedWord=0xffffffffu,packedIds=0u;
-    [loop] for (uint j = 0; j < lightCandidates; ++j) {
-        uint l=j;
-        if(indexed){
-            uint id=lightFirst+j,word=id>>2u;
-            if(word!=cachedWord){packedIds=zMemoryLightGrid[4103u+word];cachedWord=word;}
-            l=(packedIds>>((id&3u)*8u))&255u;
-            if(l>=lightCount)continue;
-        }
-        float3 delta = lightPositionRadius[l].xyz - i.world;
-        float radius = lightPositionRadius[l].w;
-#if defined(M3D_V17_LIGHT_AABB_CULL)
-        // Conservative light-volume rejection. A light outside ANY axis
-        // cannot contribute. Expand radius to preserve the legacy squared
-        // distance epsilon and avoid losing boundary pixels.
-        [branch] if (radius > 0.0 &&
-            all(abs(delta) <= radius * 1.000001)) {
-#endif
-#if defined(M3D_V17_OPTIMIZE_PIXELS)
-        // Reject far lights before computing length()/sqrt. Allow a
-        // conservative epsilon to keep the legacy threshold identical.
-        float radius2 = radius * radius;
-        float distance2 = dot(delta, delta);
-        [branch] if (radius > 0.0 && distance2 <= radius2 * 1.000001) {
-#endif
-            float distanceToLight = length(delta);
-            if (distanceToLight < radius && distanceToLight > 0.0001) {
-                float edge = 1.0 - distanceToLight / radius;
-                float3 toLight=delta/distanceToLight;
-                float beam=zLightCone[l].w<0.0?1.0:saturate((dot(zLightCone[l].xyz,-toLight)-zLightCone[l].w)*4.0);
-                float lambert = saturate(dot(normal, toLight));
-                float3 localIrradiance=lightColorIntensity[l].rgb
-                    *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
-                if(peripheralControls.w<.5)
-                    color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
-                if(localSpecEligible){
-                    float3 reflectedPoint=reflect(-toLight,normal);
-                    float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
-                    float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
-                        *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
-                        *edge*edge*lightColorIntensity[l].a*.27*beam;
-                    color += specTint*lightColorIntensity[l].rgb*pointSpec
-                        *(0.88+0.22*fresnel);
-                }
-            }
-#if defined(M3D_V17_OPTIMIZE_PIXELS)
-        }
-#endif
-#if defined(M3D_V17_LIGHT_AABB_CULL)
-        }
-#endif
-    }
-    }
-    if(hybridControls.x>0.5){
-        // Indirect probes modify AMBIENT energy instead of adding an extra
-        // full-strength light pass. This prevents washed-out concrete.
-        float3 position=saturate((i.world-probeOrigin.xyz)*probeInvSpan.xyz);
-        float4 probe=indirectProbes.SampleLevel(probeSampler,position,0);
-        // LT binds the same probe SRV in both slots. Keep temporal blending
-        // for baked GI only; do not sample the identical volume twice.
-        if(hybridControls.w>.5 && hybridControls.w<=1.5){
-            const float4 nextProbe=indirectProbesNext.SampleLevel(probeSampler,position,0);
-            probe=lerp(probe,nextProbe,hybridControls.y);
-        }
-        if(hybridControls.w>1.5){
-            // LumaTrace's lightweight GPU cache contains one diffuse bounce
-            // from directly lit surfaces, bilinearly interpolated in space.
-            const float3 bounce=max(probe.rgb,0.0);
-            color+=diffuseBase*bounce;
-            if(zmMetal>0.0)environmentEnergy+=dot(bounce,float3(.2126,.7152,.0722));
-        }else{
-            float skyVisibility=saturate(probe.a);
-            float upward=saturate(normal.y*.5+.5);
-            float existingAmbient=ambientEnergy;
-            // Normalize the time-dependent sky color so daylight changes hue,
-            // but doesn't create energy from a second hemispherical fill.
-            float skyMean=max(dot(indirectSky.rgb,float3(.333333,.333333,.333333)),.001);
-            float3 skyTint=lerp(float3(1.0,1.0,1.0),
-                                indirectSky.rgb/skyMean,.22);
-            // Retain up to 92% of the legacy ambient in open air, but only
-            // 48% in occluded interiors. Static probe volume interpolates in XYZ.
-            float3 accessibleSky=existingAmbient
-                                 *lerp(.48,.92,skyVisibility)*skyTint;
-            // Low-energy, material-colored bounce gives warmth to nearby walls
-            // without washing out roofs. Decays in exposed outdoor probes.
-            float3 reflected=indirectBounce.rgb*probe.rgb
-                             *(.12+.18*(1.0-upward))
-                             *(.80-.30*skyVisibility);
-            float3 indirect=accessibleSky+reflected;
-            if(hybridControls.w>.5){
-                // The offline cache stores real surface-to-probe illumination.
-                // Do not re-color it using the old empirical sky/bounce terms.
-                indirect=max(probe.rgb,0.0);
-            }
-            color+=diffuseBase*(indirect-existingAmbient);
-            if(zmMetal>0.0)environmentEnergy=dot(indirect,float3(.2126,.7152,.0722));
-            // The existing shadow map and dynamic direct sun remain unchanged;
-            // gently tint only the direct contribution at warm solar hours.
-            float sunContribution=diffuseTerms.z*diffuse*shadowFactor*diffuseTerms.w;
-            color+=diffuseBase*sunContribution*(indirectSun.rgb-1.0)*.40;
-        }
-    }
+    color=lt2RasterLocalLights(i,poolWater,roughness,normal,viewDir,specularPower,authoredRaster,base,zmDiffuse,specTint,fresnel,color);
+    lt2RasterIndirect(i,normal,diffuseBase,ambientEnergy,zmMetal,diffuseTerms,diffuse,shadowFactor,color,environmentEnergy);
     [branch] if(zmMetal>0.0){
         const float reflectedY=2.0*saturate(dot(normal,viewDir))*normal.y-viewDir.y;
         const float directional=1.0+0.55*(1.0-roughness*roughness)*clamp(reflectedY,-1.0,1.0);
         color+=base*(zmMetal*max(environmentEnergy,0.0)*directional);
     }
-    if(hybridControls.z>0.5){
-        // Conservative display-referred shoulder, independently toggled.
-        // IMPORTANT: no sRGB gamma here; the legacy back buffer is UNORM
-        // and the V17.309 pow(1/2.2) incorrectly lifted ALL midtones.
-        float3 linearPositive=max(color,0.0);
-        color=linearPositive/(1.0+.70*max(linearPositive-.64,0.0));
-    }
-    if(colorControls.x>0.5){
-        // Color is LINEAR; SRGB RTV encodes exactly once. A shared
-        // luminance shoulder preserves chroma ratios while avoiding clips.
-        float3 positive=max(color,0.0);
-        float luminance=dot(positive,float3(.2126,.7152,.0722));
-        float adjusted=luminance*colorControls.y;
-        float compressed=adjusted/(1.0+.70*max(adjusted-.63,0.0));
-        color=positive*(compressed/max(luminance,0.000001));
-    }
+    color=lt2RasterDisplay(color);
     if(poolWater){
         // Grazing-angle Fresnel, soft cool highlights and bottom visibility
         // through the transparent polygon. No DXR/SSR dependency.
