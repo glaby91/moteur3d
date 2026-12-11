@@ -4,6 +4,7 @@
 #include <mutex>
 #include <vector>
 #include <utility>
+#include <functional>
 
 namespace m3d::lt2 {
 struct ChunkBounds { V mn{},mx{}; };
@@ -25,10 +26,15 @@ template<class Bounds> inline bool visibleBounds(const Bounds& chunk,const Camer
 struct Catalogue {
     std::vector<ChunkBounds> opaque,boxes;
 };
+struct OpticalResult { virtual ~OpticalResult()=default; };
+struct OpticalProvider {
+    std::function<std::shared_ptr<const OpticalResult>(const Camera&,int,int)> prepare;
+};
 struct PreparedFrame {
     Camera camera{};
     std::shared_ptr<const Catalogue> catalogue;
     std::vector<uint8_t> opaque,boxes;
+    std::shared_ptr<const OpticalResult> optical;
 };
 inline PreparedFrame prepare(const Camera& camera,std::shared_ptr<const Catalogue> catalogue){
     PreparedFrame frame;frame.camera=camera;frame.catalogue=std::move(catalogue);
@@ -56,10 +62,17 @@ inline bool usable(const PreparedFrame* frame,const std::shared_ptr<const Catalo
 class Exchange {
     mutable std::mutex mutex_;
     std::shared_ptr<const Catalogue> catalogue_;
+    std::shared_ptr<const OpticalProvider> optical_;
 public:
     void publish(std::shared_ptr<const Catalogue> catalogue){
         std::lock_guard<std::mutex> lock(mutex_);
         catalogue_=std::move(catalogue);
+    }
+    void publishOptical(std::shared_ptr<const OpticalProvider> optical){
+        std::lock_guard<std::mutex> lock(mutex_);optical_=std::move(optical);
+    }
+    std::shared_ptr<const OpticalProvider> opticalSnapshot()const{
+        std::lock_guard<std::mutex> lock(mutex_);return optical_;
     }
     std::shared_ptr<const Catalogue> snapshot()const{
         std::lock_guard<std::mutex> lock(mutex_);return catalogue_;
