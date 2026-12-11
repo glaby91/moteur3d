@@ -1021,6 +1021,7 @@ public:
         // Win32 HWNDs must outlive DXGI swapchains and VkSurfaceKHR objects.
         loadWatcher_.waitForFinished();
         watcher_.waitForFinished();
+        cpuShadows_->drainPrefetch();
 #if defined(_WIN32)
         // Raster backends keep thread_local Vulkan/D3D11 contexts in the
         // dedicated one-worker pool. Destroy them on their owning thread
@@ -3544,6 +3545,7 @@ private:
         // Only mutate scene resources once the previous render no longer reads them.
         renderSerial_->fetch_add(1);
         if(watcher_.isRunning())watcher_.waitForFinished();
+        cpuShadows_->drainPrefetch();
         auto& m=runtime_->renderScene.mat[size_t(selectedMaterial_)];
         m.roughnessScale=float(roughness_->value());
         m.metallic=float(metallic_->value());
@@ -4529,6 +4531,10 @@ private:
         renderRequest.nativeWindowDetails=nativeWindowDetails;
         renderRequest.requestStamp=requestStamp;
         renderRequest.lt2PrepEnabled=lt2PreparationEnabled();
+        // One exact night/fixed shadow map, prepared at low priority while day renders.
+        // Skip under memory pressure; never change the selected hour or shadow quality.
+        if(renderRequest.lt2PrepEnabled&&systemMemoryLoadPercent()>0&&systemMemoryLoadPercent()<90)
+            renderRequest.shadowPrefetchHour=cse::weather::shadowHour(1.f,false,snapshot->solarPolicy);
         if(renderRequest.lt2PrepEnabled){
             renderRequest.lt2VisibilityExchange=lt2VisibilityExchange_;
             const auto key=cse::lt2::CameraKey::from(preset,w,h,token,lt2VisibilityExchange_->snapshot(),
