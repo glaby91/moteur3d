@@ -106,7 +106,7 @@ class Session {
     bool gpuResident_=false,adaptive_=false;
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
-    using LockedBlocks=std::map<uint32_t,std::set<uint32_t>>;
+    using LockedBlocks=std::map<uint32_t,std::vector<uint32_t>>;
     using LockedSources=std::map<uint32_t,std::vector<uint32_t>>;
     using PoseKey=std::array<float,16>;
     // Cache the exact selected block IDs per receiver and source. Source-only
@@ -191,7 +191,9 @@ class Session {
         Camera camera{};int w=0,h=0;
         std::vector<RankedReceiver> receivers;
     };
-    std::vector<size_t> lastAdmitted_;
+    std::vector<size_t> lastAdmitted_,providerPatches_;
+    std::shared_ptr<const PoseLocks> providerLocks_;
+    std::weak_ptr<const lt2::OpticalProvider> providerCache_;
     uint32_t epoch_=1,frame_=0;float day_=-1;V sun_{};
     uint64_t shadowSerial_=0;const float* shadowData_=nullptr;
     std::array<float,16> key_{};bool cacheValid_=false;EscargotPacketBuild cached_;Metrics cachedMetrics_;
@@ -387,7 +389,7 @@ class Session {
             rw.count+=sourceBlock.draw.count;
             rw.cost+=padded;
             globalCost+=padded;
-            rw.next[sourceId].insert(sourceBlock.draw.first);
+            rw.next[sourceId].push_back(sourceBlock.draw.first);
         };
 
         // Reserve every still-visible block from the previous frame before
@@ -428,10 +430,13 @@ class Session {
             const uint32_t oldGlobal=globalCost;
             bool overflow=false;
             const auto& blocks=sourceBlocks_[item.id];
+            auto& selected=receiverWork.next[item.id];
+            // Prior blocks were inserted in sorted order; new visible block
+            // indices are unique. Search only the immutable retained prefix.
+            const size_t retained=selected.size();
             for(size_t blockIndex:item.visibleBlocks){
                 const auto& block=blocks[blockIndex];
-                const auto selected=receiverWork.next.find(item.id);
-                if(selected!=receiverWork.next.end()&&selected->second.count(block.draw.first))continue;
+                if(std::binary_search(selected.begin(),selected.begin()+retained,block.draw.first))continue;
                 const uint32_t padded=escargotResidentWidth(block.draw.count);
                 if(globalCost>triangleBudget||padded>triangleBudget-globalCost){
                     overflow=true;
@@ -449,8 +454,9 @@ class Session {
                     globalCost=oldGlobal;receiverWork.next.erase(item.id);
                 }
             }
-            const auto selected=receiverWork.next.find(item.id);
-            const bool hasSelection=selected!=receiverWork.next.end()&&!selected->second.empty();
+            const auto selectedAfter=receiverWork.next.find(item.id);
+            const bool hasSelection=selectedAfter!=receiverWork.next.end()&&!selectedAfter->second.empty();
+            if(selectedAfter!=receiverWork.next.end()&&!hasSelection)receiverWork.next.erase(selectedAfter);
             if(hasSelection&&!item.priorBlockRetained)++m.sources;
             if(locked){
                 if(hasSelection)++m.lockedKept;
@@ -468,8 +474,10 @@ class Session {
         for(size_t k=0;k<admitted.size();++k){
             const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
             LockedSources next;
-            for(const auto& source:rw.next)
-                next[source.first]=std::vector<uint32_t>(source.second.begin(),source.second.end());
+            for(auto& source:rw.next){
+                std::sort(source.second.begin(),source.second.end());
+                next.emplace(source.first,std::move(source.second));
+            }
             locked_[admitted[k].index]=std::move(next);
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
@@ -561,10 +569,13 @@ public:
         }else {light_.resize(rt.renderScene.obj.size());lightStamp_.resize(light_.size(),0);}
     }
     bool valid()const{return adaptive_?!sourceIndex_.empty():bool(trace_);}
-    std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self)const{
+    std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self){
         if(!adaptive_||lastAdmitted_.empty())return {};
+        if(providerPatches_==lastAdmitted_&&providerLocks_&&*providerLocks_==locked_)
+            if(auto existing=providerCache_.lock())return existing;
         const auto patches=lastAdmitted_;
-        const auto locks=locked_; // exact history after N; never mutate it on the worker
+        auto locks=std::make_shared<const PoseLocks>(locked_); // exact history after N
+        providerPatches_=patches;providerLocks_=locks;
         auto provider=std::make_shared<lt2::OpticalProvider>();
         provider->prepare=[self=std::move(self),patches,locks](const Camera& c,int w,int h)->std::shared_ptr<const lt2::OpticalResult>{
             auto result=std::make_shared<RankPreparation>();
@@ -575,13 +586,14 @@ public:
                 if(patch.plane.side&&patch.plane.side*dot(c.eye-patch.plane.p,patch.plane.n)<-.001f)continue;
                 patch.candidate.bounds=projectBounds(patch.candidate.lo,patch.candidate.hi,c,w,h);
                 if(!patch.candidate.bounds.valid()||uint64_t(patch.candidate.bounds.w)*patch.candidate.bounds.h<16)continue;
-                const auto found=locks.find(id);static const LockedSources empty;
-                auto item=self->rankOne(c,w,h,patch,found==locks.end()?empty:found->second,true);
-                if(found!=locks.end())item.locks=found->second;
+                const auto found=locks->find(id);static const LockedSources empty;
+                auto item=self->rankOne(c,w,h,patch,found==locks->end()?empty:found->second,true);
+                if(found!=locks->end())item.locks=found->second;
                 result->receivers.push_back(std::move(item));
             }
             return result;
         };
+        providerCache_=provider;
         return provider;
     }
     const EscargotPacketBuild& build(const Camera& c,const ShadowMap& sh,int w,int h,Metrics& m,bool optimized=false,const lt2::OpticalResult* optical=nullptr){
