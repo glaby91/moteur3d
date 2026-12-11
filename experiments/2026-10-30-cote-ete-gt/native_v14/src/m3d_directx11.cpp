@@ -621,7 +621,7 @@ public:
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
             cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
-            cb.materialOpacity[m][3]=float(raster_material::authoredMask(scene.mat[m]));
+            cb.materialOpacity[m][3]=float(raster_material::authoredMask(scene.mat[m])|(uint32_t(lt2ConstantRoughness_[m])<<8u));
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
         }
@@ -1709,7 +1709,13 @@ private:
         }
         if(FAILED(hr)){error=L"Aucun périphérique Direct3D 11 matériel n’est disponible.";return false;}
         // Keep each embedded HLSL literal below MSVC C2026 limits, then compile the unchanged source.
-        const std::string shaderSource = std::string(dx11::shaders::raster::kShader) + dx11::shaders::raster::kShadow005Continuation +
+        // Independent, process-local flags; invalid values use safe reference mode.
+        const char* lt2ShaderMode=std::getenv("CSE_WARP_LT2_SHADER_002");
+        const int lt2Mode=!lt2ShaderMode?3:(std::strcmp(lt2ShaderMode,"1")==0?1:std::strcmp(lt2ShaderMode,"2")==0?2:std::strcmp(lt2ShaderMode,"3")==0?3:0);
+        std::string lt2ShaderPrefix;
+        if(lt2Mode&1)lt2ShaderPrefix+="#define CSE_LT2_TEXTURE_002 1\n";
+        if(lt2Mode&2)lt2ShaderPrefix+="#define CSE_LT2_LIGHT_002 1\n";
+        const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
         ComPtr<ID3DBlob> vsCode,lumaVsCode,boxVsCode,ellipseVsCode,psCode,errors;
@@ -1764,7 +1770,7 @@ private:
         const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
         if(objectEnv&&std::strcmp(objectEnv,"1")==0){
             try{
-                const std::string objectSource=std::string("#define CSE_ESCARGOT_RASTER_DIRECT 1\n")+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
+                const std::string objectSource=lt2ShaderPrefix+"#define CSE_ESCARGOT_RASTER_DIRECT 1\n"+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
                 ComPtr<ID3DBlob> objectCode;errors.Reset();
                 HRESULT objectHr=m3d::dx11::compileCached(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);
                 if(FAILED(objectHr))objectShaderError_=shaderError(L"Object GPU pixel shader compilation");
@@ -2444,6 +2450,25 @@ private:
             if(normal)normalSub[normalIndex]={normal->data(),targetSize*4,targetSize*targetSize*4};
             if(rough)roughSub[roughIndex]={rough->data(),targetSize,targetSize*targetSize};
         }
+        // Cache exact constant-layer metadata from the bytes actually uploaded.
+        // Zero = nonconstant/unknown; 1..256 = R8 value + 1.
+        lt2ConstantRoughness_.fill(0);
+        std::vector<uint16_t> constantCodes(roughCount,0);
+        for(UINT layer=0;layer<roughCount;++layer){
+            const auto& first=mipRoughness[size_t(layer)*mipLevels];
+            if(first.empty())continue;
+            const uint8_t value=first.front();
+            bool constant=true;
+            for(UINT level=0;level<mipLevels&&constant;++level){
+                const auto& bytes=mipRoughness[size_t(layer)*mipLevels+level];
+                constant=!bytes.empty()&&std::all_of(bytes.begin(),bytes.end(),[value](uint8_t v){return v==value;});
+            }
+            if(constant)constantCodes[layer]=uint16_t(value)+1u;
+        }
+        for(UINT m=0;m<matCount;++m){
+            const int layer=std::abs(roughnessLayers_[m])-1;
+            if(layer>=0&&UINT(layer)<roughCount)lt2ConstantRoughness_[m]=constantCodes[size_t(layer)];
+        }
         D3D11_TEXTURE2D_DESC td{};td.Width=texSize;td.Height=texSize;td.MipLevels=mipLevels;td.ArraySize=matCount;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;ComPtr<ID3D11Texture2D> texture;
         D3D11_SHADER_RESOURCE_VIEW_DESC sv{};sv.Format=td.Format;sv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;sv.Texture2DArray.MipLevels=mipLevels;sv.Texture2DArray.ArraySize=matCount;
         if(!reuseColor){
@@ -2780,6 +2805,7 @@ private:
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
     std::array<int32_t,256> normalLayers_{},roughnessLayers_{};
+    std::array<uint16_t,256> lt2ConstantRoughness_{};
     uint64_t zMemoryTextureBytes_=0,zMemoryTextureBaselineBytes_=0;
     uint32_t zMemoryNormalLayers_=0,zMemoryRoughnessLayers_=0;bool zMemoryTexturesCompact_=false;
     zmemory::NativeTiming zMemoryTiming_;
