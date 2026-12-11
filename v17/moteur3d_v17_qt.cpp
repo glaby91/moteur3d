@@ -1007,7 +1007,7 @@ public:
         timer->stop();exploring_=false;pending_=false;
         QSaveFile file(lt2BenchOutput_);
         const QJsonObject report{
-            {"schema",1},{"async",qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")},
+            {"schema",2},{"async",qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")},
             {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"scene",sceneRevision_},{"scene_path",scenePath_},
             {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_}};
         bool ok=file.open(QIODevice::WriteOnly);
