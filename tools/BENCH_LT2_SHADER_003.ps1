@@ -5,7 +5,7 @@ $exe=Join-Path $root 'moteur3d_v17.exe'
 $out=Join-Path $root ("LT2-Profile-003-"+(Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $out | Out-Null
 $zip="$out.zip"
-$names=@('CSE_WARP_LT2_ASYNC_PREPARE','CSE_WARP_LT2_BENCH_OUTPUT','CSE_WARP_LT2_SHADER_002','CSE_WARP_LT2_PROFILE_MSAA','CSE_WARP_LT2_PROFILE_WIDTH','CSE_WARP_LT2_PROFILE_HEIGHT','M3D_V17_ZMEMORY_TIMING','CSE_WARP_DX_BENCH_PRESENT_INTERVAL')
+$names=@('CSE_WARP_LT2_ASYNC_PREPARE','CSE_WARP_LT2_BENCH_OUTPUT','CSE_WARP_LT2_SHADER_002','CSE_WARP_LT2_GEOMETRY_001','CSE_WARP_LT2_EXPERIMENT_004','CSE_WARP_LT2_PROFILE_MSAA','CSE_WARP_LT2_PROFILE_WIDTH','CSE_WARP_LT2_PROFILE_HEIGHT','M3D_V17_ZMEMORY_TIMING','CSE_WARP_DX_BENCH_PRESENT_INTERVAL')
 $old=@{}; foreach($n in $names){$old[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
 $script:scene=$null;$script:hash=$null;$script:commit=$null;$script:gpu=$null
 $script:rows=@();$script:errors=@();$script:child=$null
@@ -71,6 +71,8 @@ function Run-Profile($p){
     $json=Join-Path $out ($p.id+'.json')
     $env:CSE_WARP_LT2_ASYNC_PREPARE='1'
     $env:CSE_WARP_LT2_SHADER_002=[string]$p.mode
+    $env:CSE_WARP_LT2_GEOMETRY_001='0'
+    $env:CSE_WARP_LT2_EXPERIMENT_004='0'
     $env:CSE_WARP_LT2_PROFILE_WIDTH=[string]$p.w
     $env:CSE_WARP_LT2_PROFILE_HEIGHT=[string]$p.h
     $env:CSE_WARP_LT2_PROFILE_MSAA=[string]$p.aa
