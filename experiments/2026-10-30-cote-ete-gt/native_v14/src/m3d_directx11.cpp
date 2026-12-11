@@ -879,6 +879,7 @@ public:
             using namespace lt2::experimental004;
             const bool hit=reuseCache(expFlags,expCacheValid_,lt2::sameCamera(expCacheCamera_,activeCam),expChunkMask_.size(),chunks_.size())&&expBoxMask_.size()==boxChunks_.size();
             if(!hit){
+                expCompactValid_=false;
                 const auto tight=[&](const DrawChunk& chunk){return dxFrustum.visible(chunk.mn,chunk.mx);};
                 const auto ref=[&](const auto& source,const auto* prepared,size_t i){
                     if(preparedVisibility&&prepared){lt2VisibilityUsed=true;return (*prepared)[i]!=0;}
@@ -904,7 +905,8 @@ public:
         };
         bool compact=false;UINT compactCount=0;
         if(expSelection&&(expFlags&16u)&&staticGeometryPreparationEnabled_&&!expSourceIndices_.empty()){
-            compact=prepareExperimentalIndices(compactCount);
+            if((expFlags&32u)&&expCompactValid_){compact=true;compactCount=expCompactCount_;}
+            else {compact=prepareExperimentalIndices(compactCount);expCompactValid_=compact;expCompactCount_=compactCount;}
             if(compact&&compactCount)context_->IASetIndexBuffer(expIndexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
             expBatchUsed=expBatchUsed||compact;
         }
@@ -2014,7 +2016,7 @@ private:
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();lt2Catalogue_.reset();
-        expCacheValid_=false;expIndexBuffer_.Reset();expIndexCapacity_=0;std::vector<uint32_t>().swap(expSourceIndices_);std::vector<uint32_t>().swap(expCompactIndices_);
+        expCacheValid_=false;expCompactValid_=false;expCompactCount_=0;expIndexBuffer_.Reset();expIndexCapacity_=0;std::vector<uint32_t>().swap(expSourceIndices_);std::vector<uint32_t>().swap(expCompactIndices_);
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
         ellipseVertexCounts_.fill(0);ellipses_.clear();ellipseInstanceCount_=0;
@@ -2904,7 +2906,8 @@ private:
     ComPtr<ID3D11Buffer> expIndexBuffer_;
     UINT expIndexCapacity_=0;
     Camera expCacheCamera_{};
-    bool expCacheValid_=false;
+    bool expCacheValid_=false,expCompactValid_=false;
+    UINT expCompactCount_=0;
     std::shared_ptr<const lt2::Catalogue> lt2Catalogue_;
     std::vector<size_t> lastTransparentOrder_;
     bool transparentUploaded_=false;
