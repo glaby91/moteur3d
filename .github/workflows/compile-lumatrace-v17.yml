@@ -55,16 +55,16 @@ jobs:
       - name: Compile and run LT2 CPU regression tests
         shell: pwsh
         run: |
-          cmake --build build-v17-lumatrace --config Release --target v17_lt2_async_prepare_test v17_lt2_visibility_prepare_test --parallel 4
+          cmake --build build-v17-lumatrace --config Release --target v17_lt2_async_prepare_test v17_lt2_visibility_prepare_test v17_lt2_async_1000_test v17_lt2_rank_parity_test --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build-v17-lumatrace -C Release -R "^v17_lt2_(async_prepare|visibility_prepare)$" --output-on-failure --no-tests=error
+          ctest --test-dir build-v17-lumatrace -C Release -R "^v17_lt2_(async_prepare|visibility_prepare|async_1000|rank_parity)$" --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile V17 application and shared engine
         run: cmake --build build-v17-lumatrace --config Release --target moteur3d_v17 --parallel 4
       - name: Assemble engine-only package; scene downloads at startup
         shell: pwsh
         run: |
-          $base = "dist-v17-lumatrace/LT2-Async-$env:GITHUB_RUN_NUMBER-$($env:GITHUB_SHA.Substring(0,8))"
+          $base = "dist-v17-lumatrace/LT2-Async-002-$env:GITHUB_RUN_NUMBER-$($env:GITHUB_SHA.Substring(0,8))"
           New-Item -ItemType Directory -Force $base | Out-Null
           $exe = Get-ChildItem -Path build-v17-lumatrace -Recurse -Filter moteur3d_v17.exe | Select-Object -First 1
           $core = Get-ChildItem -Path build-v17-lumatrace -Recurse -Filter moteur3d_v16_core.dll | Select-Object -First 1
@@ -101,12 +101,13 @@ jobs:
             'set CSE_WARP_LT2_ASYNC_PREPARE=0'
             'start "" "%~dp0moteur3d_v17.exe"'
           ) | Set-Content "$base/LT2_ASYNC_OFF.bat" -Encoding ascii
+          Copy-Item "docs/performance/LT2_ASYNC_PREPARE_002.md" "$base/" -Force
           windeployqt --release --no-translations "$base/moteur3d_v17.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish Windows x64 package
         uses: actions/upload-artifact@v6
         with:
-          name: LT2-Async-Windows-x64-${{ github.run_number }}
+          name: LT2-Async-002-Windows-x64-${{ github.run_number }}
           path: dist-v17-lumatrace/
           if-no-files-found: error
           compression-level: 6
