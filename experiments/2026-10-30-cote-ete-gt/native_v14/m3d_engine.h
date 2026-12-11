@@ -71,6 +71,7 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     bool lumaAdaptiveEnabled=false;
     bool lumaTrace2Enabled=false,lumaTrace2Pending=false,lumaTrace2ScreenActive=false;
     bool lt2PreparedVisibilityUsed=false;
+    bool lt2ExperimentalBatchUsed=false;
     bool lt2TransparentUploadReused=false;
     double lt2PresentMs=0,lt2CpuBeforePresentMs=0;
     uint64_t lt2PreparedVisibilityChunks=0;
