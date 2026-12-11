@@ -65,7 +65,10 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     if(zt.valid){d.insert("zmemory_gpu_sample_frame",double(zt.frame));d.insert("zmemory_gpu_sample_age",double(zt.age));
         d.insert("zmemory_gpu_sample_hour",double(zt.hour));d.insert("zmemory_gpu_sample_eye_x",double(zt.eye[0]));d.insert("zmemory_gpu_sample_eye_y",double(zt.eye[1]));d.insert("zmemory_gpu_sample_eye_z",double(zt.eye[2]));
         d.insert("zmemory_gpu_sample_width",zt.width);d.insert("zmemory_gpu_sample_height",zt.height);
-        d.insert("zmemory_gpu_compute_ms",zt.computeMs);d.insert("zmemory_gpu_optical_ms",zt.opticalMs);d.insert("zmemory_gpu_main_ms",zt.mainMs);d.insert("zmemory_gpu_copy_ms",zt.copyMs);d.insert("zmemory_gpu_total_ms",zt.totalMs);}
+        d.insert("zmemory_gpu_compute_ms",zt.computeMs);d.insert("zmemory_gpu_optical_ms",zt.opticalMs);d.insert("zmemory_gpu_main_ms",zt.mainMs);d.insert("zmemory_gpu_copy_ms",zt.copyMs);d.insert("zmemory_gpu_total_ms",zt.totalMs);
+        d.insert("lt2_pipeline_valid",zt.pipelineValid);
+        if(zt.pipelineValid){d.insert("lt2_ia_vertices",double(zt.iaVertices));d.insert("lt2_ia_primitives",double(zt.iaPrimitives));d.insert("lt2_vs_invocations",double(zt.vsInvocations));d.insert("lt2_clip_invocations",double(zt.clipInvocations));d.insert("lt2_clip_primitives",double(zt.clipPrimitives));d.insert("lt2_ps_invocations",double(zt.psInvocations));}
+    }
     d.insert("threads",double(t.threads));
     d.insert("dx_light_reference_count",double(t.dxLightReferenceCount));
     d.insert("dx_light_submitted_count",double(t.dxLightSubmittedCount));
