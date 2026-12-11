@@ -484,7 +484,7 @@ public:
             if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
         }
         const auto* preparation=nativeHwnd&&lumaBvh?lt2::activeFrameContext:nullptr;
-        bool preparedVisibility=false,lt2VisibilityUsed=false;
+        bool preparedVisibility=false,lt2VisibilityUsed=false,lt2TransparentReused=false;
         if(preparation&&preparation->exchange){
             // Publish only CPU bounds, once per successful geometry lifetime.
             // No scene or COM pointer is present in this immutable catalogue.
@@ -1102,9 +1102,20 @@ public:
         }
         if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
             const auto& transparentOrder=transparentSort_.sort(activeCam.f);
-            D3D11_MAPPED_SUBRESOURCE transparentMap{};hr=context_->Map(transparentVertices_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&transparentMap);
-            if(FAILED(hr)){error=L"Impossible de préparer les surfaces transparentes DirectX 11.";return false;}
-            auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(size_t i:transparentOrder)for(const auto& v:transparent_[i].v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
+            // The same immutable geometry and exact sorted order produce the
+            // same bytes. Avoid WRITE_DISCARD and CPU copy when unchanged.
+            if(preparation&&transparentUploaded_&&transparentOrder==lastTransparentOrder_){
+                lt2TransparentReused=true;
+            }else{
+                D3D11_MAPPED_SUBRESOURCE transparentMap{};hr=context_->Map(transparentVertices_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&transparentMap);
+                if(FAILED(hr)){error=L"Impossible de préparer les surfaces transparentes DirectX 11.";return false;}
+                auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(size_t i:transparentOrder)for(const auto& v:transparent_[i].v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
+                transparentUploaded_=false;
+                if(preparation){
+                    try{lastTransparentOrder_=transparentOrder;transparentUploaded_=true;}
+                    catch(const std::bad_alloc&){lastTransparentOrder_.clear();}
+                }
+            }
             context_->IASetInputLayout(layout_.Get());
             context_->VSSetShader(vs_.Get(),nullptr,0);
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
@@ -1223,7 +1234,9 @@ public:
                 const char* value=std::getenv("CSE_WARP_DX_BENCH_PRESENT_INTERVAL");
                 return value && std::strcmp(value,"1")==0 ? 1u : 0u;
             }();
+            const auto presentStart=Clock::now();
             hr=swapchain_->Present(syncInterval,0);
+            const auto presentEnd=Clock::now();
             if(syncInterval && hr==DXGI_STATUS_OCCLUDED){
                 error=L"DXGI presentation window is occluded.";
                 return false;
@@ -1245,6 +1258,9 @@ public:
                 nativeStats->threads=0;
                 nativeStats->readbackBufferCount=0;
                 nativeStats->lt2PreparedVisibilityUsed=lt2VisibilityUsed;
+                nativeStats->lt2TransparentUploadReused=lt2TransparentReused;
+                nativeStats->lt2PresentMs=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
+                nativeStats->lt2CpuBeforePresentMs=std::chrono::duration<double,std::milli>(presentStart-started).count();
                 nativeStats->lt2PreparedVisibilityChunks=lt2VisibilityUsed?uint64_t(chunks_.size())+boxChunks_.size():0;
                 nativeStats->gpuDrawCalls=drawCalls;
                 nativeStats->dxR001Enabled=dxR001;
@@ -1956,7 +1972,7 @@ private:
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
-        transparent_.clear();transparentSort_={};vertexCount_=0;indexCount_=0;
+        transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();lt2Catalogue_.reset();
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
@@ -2828,6 +2844,8 @@ private:
     ComPtr<ID3D11RenderTargetView> rtv_;ComPtr<ID3D11DepthStencilView> dsv_;
     std::vector<DrawChunk> chunks_,boxChunks_;
     std::shared_ptr<const lt2::Catalogue> lt2Catalogue_;
+    std::vector<size_t> lastTransparentOrder_;
+    bool transparentUploaded_=false;
     std::vector<uint8_t> dxChunkMask_,dxBoxMask_;
     ComPtr<ID3D11Buffer> indexBuffer_;
     UINT indexCount_=0,boxInstanceCount_=0;
