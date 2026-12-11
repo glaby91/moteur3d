@@ -468,6 +468,24 @@ public:
                 return;
             }
             const auto outcome=watcher_.result();
+            if(!lt2BenchOutput_.isEmpty()&&lt2BenchPhase_>=0&&lt2BenchPhase_<4&&lt2BenchClock_.isValid()){
+                if(!outcome.error.isEmpty()||!outcome.directPresented||outcome.telemetryStats.readbackBufferCount!=0||
+                   !outcome.telemetryStats.lumaTrace2Enabled||outcome.featureFallback||
+                   outcome.lt2PrepEnabled!=(qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1)){
+                    lt2BenchError_=QStringLiteral("Native LT2 render or A/B setting invalid: ")+outcome.error;
+                }else if(lt2BenchClock_.elapsed()>=5000&&lt2BenchClock_.elapsed()<20000){
+                    const qint64 now=lt2BenchClock_.elapsed();
+                    cse::telemetry::SnapshotContext ctx;
+                    const auto quality=m3d::rasterQualitySettings();
+                    ctx.msaa=int(quality.msaaSamples);ctx.anisotropy=int(quality.anisotropy);
+                    ctx.ramPercent=systemMemoryLoadPercent();
+                    auto row=cse::telemetry::frameSnapshot(outcome,sceneRevision_,ctx);
+                    row.insert("phase",lt2BenchPhase_);row.insert("elapsed_ms",double(now));
+                    row.insert("interval_ms",lt2BenchLastFrameMs_<0?0.0:double(now-lt2BenchLastFrameMs_));
+                    row.insert("render_ms",outcome.milliseconds);
+                    lt2BenchRows_.append(row);lt2BenchLastFrameMs_=now;++lt2BenchFramesInPhase_;
+                }
+            }
             collectTelemetry(outcome);
             if(sceneLoading_)return;
             // A previous scene may finish after the user has opened a new one.
@@ -912,6 +930,86 @@ public:
             std::fprintf(stderr,"IMMERSIVE MOUSE TIMEOUT\\n");
             QCoreApplication::exit(50);
         });
+    }
+    // Automated real GUI / native swapchain A/B. No QImage benchmark path.
+    void startLt2AsyncBench(const QString& output){
+        lt2BenchOutput_=output;
+        auto* timer=new QTimer(this);
+        timer->setInterval(16);
+        connect(timer,&QTimer::timeout,this,[this,timer]{
+            if(!lt2BenchError_.isEmpty()){exploring_=false;if(!watcher_.isRunning())finishLt2AsyncBench(timer);return;}
+            if(!runtime_||sceneLoading_||runtime_->cameras.isEmpty())return;
+            if(lt2BenchPhase_<0||lt2BenchClock_.elapsed()>=20000){
+                // Stop resubmitting while draining N; change light only when idle.
+                exploring_=false;
+                if(watcher_.isRunning())return;
+                pending_=false;
+                if(lt2BenchPhase_>=0&&lt2BenchFramesInPhase_<2){
+                    lt2BenchError_=QStringLiteral("Too few native frames");finishLt2AsyncBench(timer);return;
+                }
+                ++lt2BenchPhase_;
+                if(lt2BenchPhase_==4){finishLt2AsyncBench(timer);return;}
+                if(lt2BenchPhase_==0){
+                    if(!nativeDirectSelected()||!cse::v17render::isLumaTrace(backendBox_->currentIndex())||
+                       !lt2PreparationBox_||!lt2PreparationBox_->isChecked()||!escargotSelected()){
+                        lt2BenchError_=QStringLiteral("LT2 native + Escargot required");finishLt2AsyncBench(timer);return;
+                    }
+                    {const QSignalBlocker a(dayNightCycleBox_),b(cloudAnimationBox_);
+                     dayNightCycleBox_->setChecked(false);cloudAnimationBox_->setChecked(false);}
+                    dayNightTimer_.stop();skyAnimationTimer_.stop();
+                    m3d::setRasterCloudsEnabled(false);setMotionResolution(false);
+                    const auto q=m3d::rasterQualityProfile(m3d::RasterQualityProfile::Ultra);
+                    std::wstring error;
+                    if(!m3d::setRasterQualitySettings(q,error)){
+                        lt2BenchError_=QString::fromStdWString(error);finishLt2AsyncBench(timer);return;
+                    }
+                    displayRasterSettings(q);
+                    // Native viewport is measured, not assumed to be 1080p.
+                    const qreal dpr=canvas_->devicePixelRatioF();
+                    canvas_->resize(int(1920/dpr),int(1080/dpr));
+                }
+                const QString id=lt2BenchPhase_%2==0?QStringLiteral("v4_place"):QStringLiteral("v7_pool_fresco");
+                bool found=false;
+                for(const auto& pose:runtime_->cameras)if(pose.id==id){lt2BenchBase_=pose;found=true;break;}
+                if(!found){lt2BenchError_=QStringLiteral("Missing camera: ")+id;finishLt2AsyncBench(timer);return;}
+                const float hour=lt2BenchPhase_<2?14.75f:1.0f;
+                {const QSignalBlocker b(sunHour_);sunHour_->setValue(hour);}
+                runtime_->daylightHour=hour;
+                freeCameraActive_=true;freeCamera_=lt2BenchBase_;
+                lt2BenchFramesInPhase_=0;lt2BenchLastFrameMs_=-1;
+                lt2BenchClock_.restart();
+                exploring_=true;
+                requestRender();
+                return;
+            }
+            if(!exploring_)return;
+            const float t=float(lt2BenchClock_.elapsed())/1000.f;
+            const float a=.12f*std::sin(t*.9f);
+            const V forward=norm(lt2BenchBase_.target-lt2BenchBase_.eye);
+            const V right=norm(cross(forward,V{0,1,0}));
+            freeCamera_=lt2BenchBase_;
+            freeCamera_.eye=lt2BenchBase_.eye+right*(.6f*std::sin(t*.75f));
+            freeCamera_.target=freeCamera_.eye+forward*std::cos(a)+right*std::sin(a);
+            if(watcher_.isRunning())prepareLt2NextPose();
+            else requestRender();
+        });
+        timer->start();
+        QTimer::singleShot(600000,this,[this,timer]{
+            if(timer->isActive()){
+                lt2BenchError_=QStringLiteral("Benchmark timeout");finishLt2AsyncBench(timer);
+            }
+        });
+    }
+    void finishLt2AsyncBench(QTimer* timer){
+        timer->stop();exploring_=false;pending_=false;
+        QSaveFile file(lt2BenchOutput_);
+        const QJsonObject report{
+            {"schema",1},{"async",qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")},
+            {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"scene",sceneRevision_},{"scene_path",scenePath_},
+            {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_}};
+        bool ok=file.open(QIODevice::WriteOnly);
+        if(ok){ok=file.write(QJsonDocument(report).toJson(QJsonDocument::Compact))>=0&&file.commit();}
+        QCoreApplication::exit(ok&&lt2BenchError_.isEmpty()?0:71);
     }
     ~V17Window() override {
         audioTimer_.stop();
@@ -1768,6 +1866,12 @@ private:
     QLabel* renderTimeLabel_=nullptr;
     QFutureWatcher<Result> watcher_;
     QThreadPool renderPool_;
+    QString lt2BenchOutput_,lt2BenchError_;
+    QElapsedTimer lt2BenchClock_;
+    QJsonArray lt2BenchRows_;
+    int lt2BenchPhase_=-1,lt2BenchFramesInPhase_=0;
+    qint64 lt2BenchLastFrameMs_=-1;
+    v16::CameraPreset lt2BenchBase_{};
     cse::lt2::CameraPreparation lt2Preparation_;
     std::shared_ptr<m3d::lt2::Exchange> lt2VisibilityExchange_=std::make_shared<m3d::lt2::Exchange>();
     QCheckBox* lt2PreparationBox_=nullptr;
@@ -2377,7 +2481,7 @@ private:
                 {"dx11",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"vulkan",QStringLiteral(CSE_WARP_COMPONENT_VULKAN)},{"escargot",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)}});
         };
         // Opt-in only. Do not collect in CI/smoke without a saved user preference.
-        const bool telemetryWanted=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
+        const bool telemetryWanted=!qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT")&&cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
         telemetryEnable->setChecked(telemetryWanted);
         if(telemetryWanted&&!startTelemetry())telemetryEnable->setChecked(false);
         auto* telemetryTick=new QTimer(this);
@@ -3727,7 +3831,7 @@ private:
         // Let the already-installed scene settle and remain immediately usable.
         // The first network check is deliberately deferred; later checks run
         // on the updater's 30-minute timer without switching scenes in-place.
-        if(!smokeRun)QTimer::singleShot(10*60*1000,this,[this]{checkForLatestScene();});
+        if(!smokeRun&&!qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT"))QTimer::singleShot(10*60*1000,this,[this]{checkForLatestScene();});
     }
     void populateTrees(const v16::SceneDatabase& database){
         sceneTree_->clear();resourceTree_->clear();
@@ -4642,6 +4746,8 @@ int main(int argc,char** argv){
     {
     V17Window window(options.scenePath,options.textureResolution,options.fallbackScenePath);
     runSmokeChecks(window,options);
+    const QString lt2BenchOutput=qEnvironmentVariable("CSE_WARP_LT2_BENCH_OUTPUT");
+    if(!lt2BenchOutput.isEmpty())window.startLt2AsyncBench(lt2BenchOutput);
 
     if(!icon.isNull())window.setWindowIcon(icon);
     window.show();
@@ -4650,7 +4756,7 @@ int main(int argc,char** argv){
     Q_UNUSED(smokeRun);
     exitCode=app.exec();
     } // all render workers and native windows destroyed before network upload
-    const bool send=cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
+    const bool send=!qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT")&&cse::telemetry::prefs().value(QStringLiteral("enabled"),false).toBool();
     cse::telemetry::session().stop();
     if(send)cse::telemetry::session().uploadPending();
     return exitCode;
