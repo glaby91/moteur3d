@@ -680,6 +680,9 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
     if(peripheralControls.w<.5 || localSpecEligible) {
+#if defined(CSE_LT2_LIGHT_002)
+    [branch] if(peripheralControls.w>.5 && lightCount==0u)return color;
+#endif
     uint lightFirst,lightCandidates;
     bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
     uint cachedWord=0xffffffffu,packedIds=0u;
@@ -712,6 +715,10 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
                 float edge = 1.0 - distanceToLight / radius;
                 float3 toLight=delta/distanceToLight;
                 float beam=zLightCone[l].w<0.0?1.0:saturate((dot(zLightCone[l].xyz,-toLight)-zLightCone[l].w)*4.0);
+#if defined(CSE_LT2_LIGHT_002)
+                // No diffuse/specular contribution when intensity or cone weight is zero.
+                [branch] if(peripheralControls.w>.5 && (beam==0.0 || lightColorIntensity[l].a==0.0))continue;
+#endif
                 float lambert = saturate(dot(normal, toLight));
                 float3 localIrradiance=lightColorIntensity[l].rgb
                     *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
@@ -721,10 +728,10 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
                     float3 reflectedPoint=reflect(-toLight,normal);
                     float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
-)";
-inline constexpr char kShaderPart2[] = R"(                        *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
+                        *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
                         *edge*edge*lightColorIntensity[l].a*.27*beam;
-                    color += specTint*lightColorIntensity[l].rgb*pointSpec
+)";
+inline constexpr char kShaderPart2[] = R"(                    color += specTint*lightColorIntensity[l].rgb*pointSpec
                         *(0.88+0.22*fresnel);
                 }
             }
@@ -811,6 +818,23 @@ float3 lt2RasterDisplay(float3 color) {
     return color;
 }
 
+// LT2 Shader 002: exact constant R8 layer metadata, no approximation of
+// authored nonconstant maps. A/B flags are compiled at device startup.
+float lt2RasterRoughness(VSOut i,float2 dx,float2 dy,uint mask){
+#if defined(CSE_LT2_TEXTURE_002)
+    const uint code=(mask>>8u)&511u;
+    [branch] if(peripheralControls.w>.5 && code>0u && code<=256u)
+        return float(code-1u)/255.0;
+#endif
+    return roughnessMap.SampleGrad(wrapSampler,float3(i.uv,abs(materialSpecular[i.mat].z)-1.0),dx,dy);
+}
+float lt2RasterSolarSpecular(float3 viewDir,float3 normal,float power,float strength,float shadow,float daylight){
+#if defined(CSE_LT2_LIGHT_002)
+    [branch] if(peripheralControls.w>.5 && (daylight==0.0 || strength==0.0))return 0.0;
+#endif
+    float3 reflectedLight=reflect(-normalize(lightDir),normal);
+    return pow(saturate(dot(viewDir,reflectedLight)),power)*strength*shadow*daylight;
+}
 float4 PSMain(VSOut i):SV_TARGET {
     float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
     float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
@@ -857,15 +881,13 @@ float4 PSMain(VSOut i):SV_TARGET {
     // Keep a tiny near-neutral floor instead; actual lamps add local warmth.
     color += float3(4.0, 5.0, 7.0) / 255.0 * (1.0 - diffuseTerms.w);
     float3 viewDir = normalize(eye - i.world);
-    float3 reflectedLight = reflect(-normalize(lightDir), normal);
-    float roughness = roughnessMap.SampleGrad(wrapSampler,float3(i.uv,abs(materialSpecular[i.mat].z)-1.0),artworkDdx,artworkDdy);
+    float roughness=lt2RasterRoughness(i,artworkDdx,artworkDdy,authoredRaster);
     if(zmMetal>0.0) roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
     float specularPower = materialSpecular[i.mat].y;
     if (materialSpecular[i.mat].z > 0.5) {
         specularPower = clamp(2.0 / max(roughness * roughness, 0.0001) - 2.0, 8.0, 80.0);
     }
-    float specular = pow(saturate(dot(viewDir, reflectedLight)), specularPower)
-                   * materialSpecular[i.mat].x * shadowFactor * diffuseTerms.w;
+    float specular=lt2RasterSolarSpecular(viewDir,normal,specularPower,materialSpecular[i.mat].x,shadowFactor,diffuseTerms.w);
     // Use PBR metalness for the highlight tint and a cheap 5th-power
     // Schlick grazing response. This avoids another expensive pow() call.
     float metallic=saturate(materialSpecular[i.mat].w);
