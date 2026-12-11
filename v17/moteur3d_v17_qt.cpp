@@ -473,7 +473,7 @@ public:
                    !outcome.telemetryStats.lumaTrace2Enabled||outcome.featureFallback||
                    outcome.lt2PrepEnabled!=(qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1)){
                     lt2BenchError_=QStringLiteral("Native LT2 render or A/B setting invalid: ")+outcome.error;
-                }else if(lt2BenchClock_.elapsed()>=5000&&lt2BenchClock_.elapsed()<20000){
+                }else if(lt2BenchClock_.elapsed()<20000){
                     const qint64 now=lt2BenchClock_.elapsed();
                     cse::telemetry::SnapshotContext ctx;
                     const auto quality=m3d::rasterQualitySettings();
@@ -481,9 +481,11 @@ public:
                     ctx.ramPercent=systemMemoryLoadPercent();
                     auto row=cse::telemetry::frameSnapshot(outcome,sceneRevision_,ctx);
                     row.insert("phase",lt2BenchPhase_);row.insert("elapsed_ms",double(now));
+                    row.insert("warmup",now<5000);
+                    row.insert("phase_first_frame_ms",lt2BenchLastFrameMs_<0?double(now):0.0);
                     row.insert("interval_ms",lt2BenchLastFrameMs_<0?0.0:double(now-lt2BenchLastFrameMs_));
                     row.insert("render_ms",outcome.milliseconds);
-                    lt2BenchRows_.append(row);lt2BenchLastFrameMs_=now;++lt2BenchFramesInPhase_;
+                    lt2BenchRows_.append(row);lt2BenchLastFrameMs_=now;if(now>=5000)++lt2BenchFramesInPhase_;
                 }
             }
             collectTelemetry(outcome);
@@ -3546,6 +3548,7 @@ private:
         renderSerial_->fetch_add(1);
         if(watcher_.isRunning())watcher_.waitForFinished();
         cpuShadows_->drainPrefetch();
+        lt2Preparation_.discard();lt2VisibilityExchange_->publishOptical({});
         auto& m=runtime_->renderScene.mat[size_t(selectedMaterial_)];
         m.roughnessScale=float(roughness_->value());
         m.metallic=float(metallic_->value());
@@ -3587,6 +3590,7 @@ private:
     void openScene(const QString& path,const QString& fallbackPath={}){
         if(path.isEmpty())return;
         startupFallbackPath_=fallbackPath;
+        lt2Preparation_.discard();lt2VisibilityExchange_->publishOptical({});
         if(exploring_)stopExploration();
         freeCameraActive_=false;
         // Invalidates previous scene/camera frame without waiting on its GPU.
@@ -4540,7 +4544,7 @@ private:
             const auto key=cse::lt2::CameraKey::from(preset,w,h,token,lt2VisibilityExchange_->snapshot(),
                 renderRequest.escargot?lt2VisibilityExchange_->opticalSnapshot():nullptr);
             renderRequest.lt2Prepared=lt2Preparation_.take(key);
-        }else lt2Preparation_.discard();
+        }else {lt2Preparation_.discard();lt2VisibilityExchange_->publishOptical({});}
         renderRequest.lt2PrepCounters=lt2Preparation_.counters();
         renderRequest.publishProgressiveFrame=
             [this,serial,token,outputView](QImage image,unsigned count,unsigned target,int frameWidth,int frameHeight){
