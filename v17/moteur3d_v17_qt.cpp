@@ -642,7 +642,7 @@ public:
                 const bool automatic=QCoreApplication::arguments().size()==1;
                 const bool civic=scenePath.endsWith(QStringLiteral("/benchmark-civic/scene.json"),Qt::CaseInsensitive)||
                     scenePath.endsWith(QStringLiteral("\\benchmark-civic\\scene.json"),Qt::CaseInsensitive);
-                if(!automatic||(!scenePath.isEmpty()&&!civic)){if(!scenePath.isEmpty())openScene(scenePath,fallbackPath);return;}
+                if(qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT")||!automatic||(!scenePath.isEmpty()&&!civic)){if(!scenePath.isEmpty())openScene(scenePath,fallbackPath);return;}
                 QFile f(scenePath);QString revision;
                 if(f.open(QIODevice::ReadOnly))revision=QJsonDocument::fromJson(f.readAll()).object().value("revision").toString();
                 if(!sceneUpdateChecker_)sceneUpdateChecker_=new V17SceneUpdateChecker(this);
@@ -937,7 +937,7 @@ public:
         auto* timer=new QTimer(this);
         timer->setInterval(16);
         connect(timer,&QTimer::timeout,this,[this,timer]{
-            if(!lt2BenchError_.isEmpty()){exploring_=false;if(!watcher_.isRunning())finishLt2AsyncBench(timer);return;}
+            if(!lt2BenchError_.isEmpty()){exploring_=false;pending_=false;if(!watcher_.isRunning())finishLt2AsyncBench(timer);return;}
             if(!runtime_||sceneLoading_||runtime_->cameras.isEmpty())return;
             if(lt2BenchPhase_<0||lt2BenchClock_.elapsed()>=20000){
                 // Stop resubmitting while draining N; change light only when idle.
@@ -972,6 +972,7 @@ public:
                 bool found=false;
                 for(const auto& pose:runtime_->cameras)if(pose.id==id){lt2BenchBase_=pose;found=true;break;}
                 if(!found){lt2BenchError_=QStringLiteral("Missing camera: ")+id;finishLt2AsyncBench(timer);return;}
+                lt2Preparation_.discard();
                 const float hour=lt2BenchPhase_<2?14.75f:1.0f;
                 {const QSignalBlocker b(sunHour_);sunHour_->setValue(hour);}
                 runtime_->daylightHour=hour;
