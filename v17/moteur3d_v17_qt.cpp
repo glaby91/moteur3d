@@ -1023,7 +1023,8 @@ public:
         QSaveFile file(lt2BenchOutput_);
         const QJsonObject report{
             {"schema",2},{"async",qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")},
-            {"shader002_mode",qEnvironmentVariableIsSet("CSE_WARP_LT2_SHADER_002")?qEnvironmentVariableIntValue("CSE_WARP_LT2_SHADER_002"):3},
+            {"shader002_mode",qEnvironmentVariableIsSet("CSE_WARP_LT2_SHADER_002")?qEnvironmentVariableIntValue("CSE_WARP_LT2_SHADER_002"):0},
+            {"geometry001_mode",qEnvironmentVariableIntValue("CSE_WARP_LT2_GEOMETRY_001")},
             {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"scene",sceneRevision_},{"scene_path",scenePath_},
             {"profile_width",lt2ProfileSize_.width()},{"profile_height",lt2ProfileSize_.height()},{"profile_msaa",lt2ProfileMsaa_},
             {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_}};
