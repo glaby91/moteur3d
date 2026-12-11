@@ -11,7 +11,8 @@ namespace m3d::lt2::experimental004 {
 enum Feature:unsigned { Fine=1, Tight=2, Hierarchy=4, NoDepth=8, Batch=16, Cache=32 };
 inline unsigned mask() noexcept {
     const char* s=std::getenv("CSE_WARP_LT2_EXPERIMENT_004");
-    if(!s||!*s)return 0;
+    if(!s)return Fine|Tight|Hierarchy; // validated mask 7
+    if(!*s)return 0;
     unsigned n=0;for(;*s;++s){if(*s<'0'||*s>'9'||n>63)return 0;n=n*10u+unsigned(*s-'0');}
     return n<=63?n:0;
 }
