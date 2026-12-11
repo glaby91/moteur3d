@@ -197,6 +197,7 @@ void closest(const Scene& s,const Ray& r,Hit& best,Stats* st,bool ground=true,in
 int groundMaterial(const Scene& s,V p);
 ShadowMap buildShadow(const Scene& s,Stats& st);
 ShadowMap buildShadow(const Scene& s,Stats& st,V projectionDirection);
+ShadowMap buildShadowLimited(const Scene& s,Stats& st,V projectionDirection,unsigned workerLimit);
 // Stamp only after construction, immediately before publishing a read-only map.
 // Never retain a stamp across depth/atlas mutations. Zero denotes mutable data.
 void stampImmutableShadow(ShadowMap& shadow) noexcept;
