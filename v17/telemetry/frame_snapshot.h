@@ -138,7 +138,7 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
     d.insert("lt2_prepare_enabled",outcome.lt2PrepEnabled);
     d.insert("lt2_prepare_hit",outcome.lt2PrepHit);
-    d.insert("lt2_prepare_visibility_used",t.lt2PreparedVisibilityUsed);
+    d.insert("lt2_prepare_visibility_used",t.lt2PreparedVisibilityUsed);d.insert("lt2_experimental_batch_used",t.lt2ExperimentalBatchUsed);
     d.insert("lt2_transparent_upload_reused",t.lt2TransparentUploadReused);
     d.insert("lt2_present_ms",t.lt2PresentMs);
     d.insert("lt2_cpu_before_present_ms",t.lt2CpuBeforePresentMs);
