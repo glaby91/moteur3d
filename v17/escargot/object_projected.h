@@ -183,11 +183,12 @@ class Session {
     // History stays on the render thread; the worker gets a copied snapshot.
     struct RankedSource {uint32_t id;double distance2;std::vector<size_t> blocks;};
     struct RankedReceiver {
-        size_t patch=0;LockedSources locks;std::vector<RankedSource> sources;
+        size_t patch=0;std::vector<RankedSource> sources;
         uint64_t visits=0,objects=0;
     };
     struct RankPreparation final:lt2::OpticalResult {
         std::shared_ptr<const Session> owner;
+        std::shared_ptr<const PoseLocks> locks;
         Camera camera{};int w=0,h=0;
         std::vector<RankedReceiver> receivers;
     };
@@ -350,8 +351,12 @@ class Session {
             const auto found=locked_.find(patch.index);
             const auto& locks=found==locked_.end()?emptyLocks:found->second;
             const RankedReceiver* ready=nullptr;
-            if(compatible)for(const auto& item:prepared->receivers)
-                if(item.patch==patch.index&&item.locks==locks){ready=&item;break;}
+            if(compatible&&prepared->locks){
+                const auto old=prepared->locks->find(patch.index);
+                const auto& preparedLocks=old==prepared->locks->end()?emptyLocks:old->second;
+                if(preparedLocks==locks)for(const auto& item:prepared->receivers)
+                    if(item.patch==patch.index){ready=&item;break;}
+            }
             RankedReceiver fallback;
             if(!ready){fallback=rankOne(c,w,h,patch,locks,optimized);ready=&fallback;}
             else ++m.asyncRankHits;
@@ -569,8 +574,9 @@ public:
         }else {light_.resize(rt.renderScene.obj.size());lightStamp_.resize(light_.size(),0);}
     }
     bool valid()const{return adaptive_?!sourceIndex_.empty():bool(trace_);}
-    std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self){
-        if(!adaptive_||lastAdmitted_.empty())return {};
+    std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self,bool force=false){
+        // Small pool/interior plans cost less than scheduling a second worker.
+        if(!adaptive_||lastAdmitted_.empty()||(!force&&cachedMetrics_.testedObjects<256))return {};
         if(providerPatches_==lastAdmitted_&&providerLocks_&&*providerLocks_==locked_)
             if(auto existing=providerCache_.lock())return existing;
         const auto patches=lastAdmitted_;
@@ -579,7 +585,7 @@ public:
         auto provider=std::make_shared<lt2::OpticalProvider>();
         provider->prepare=[self=std::move(self),patches,locks](const Camera& c,int w,int h)->std::shared_ptr<const lt2::OpticalResult>{
             auto result=std::make_shared<RankPreparation>();
-            result->owner=self;result->camera=c;result->w=w;result->h=h;
+            result->owner=self;result->locks=locks;result->camera=c;result->w=w;result->h=h;
             for(size_t id:patches){
                 if(id>=self->patches_.size())continue;
                 auto patch=self->patches_[id];
@@ -588,7 +594,6 @@ public:
                 if(!patch.candidate.bounds.valid()||uint64_t(patch.candidate.bounds.w)*patch.candidate.bounds.h<16)continue;
                 const auto found=locks->find(id);static const LockedSources empty;
                 auto item=self->rankOne(c,w,h,patch,found==locks->end()?empty:found->second,true);
-                if(found!=locks->end())item.locks=found->second;
                 result->receivers.push_back(std::move(item));
             }
             return result;
