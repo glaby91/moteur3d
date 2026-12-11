@@ -52,7 +52,7 @@ struct ExplorationSession {
     bool gpuResident=true,adaptive=false;
     std::unique_ptr<e::Prepared> prepared;
     std::vector<uint32_t> objectReceivers;
-    std::unique_ptr<e::projected::Session> projected;
+    std::shared_ptr<e::projected::Session> projected;
 };
 BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera,
                                const m3d::ShadowMap& shadow,bool rasterBackend=false){
@@ -81,10 +81,19 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     }
     QString objectFailure;
     if(!config.objectGpu&&!config.legacy){
-        if(!session.projected)session.projected=std::make_unique<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive);
+        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive);
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;
-        const auto& plan=session.projected->build(camera,shadow,request.width,request.height,m);
+        const bool async=!rasterBackend&&request.lt2PrepEnabled&&request.directPresent&&adaptive&&request.lt2VisibilityExchange;
+        const auto* optical=async&&request.lt2Prepared&&m3d::lt2::sameCamera(request.lt2Prepared->value.camera,camera)
+            ?request.lt2Prepared->value.optical.get():nullptr;
+        const auto& plan=session.projected->build(camera,shadow,request.width,request.height,m,async,optical);
+        // Publish only after N's history is committed. The worker reads
+        // immutable catalogue vectors and copied locks, not mutable Session state.
+        if(async){
+            try {request.lt2VisibilityExchange->publishOptical(session.projected->nextRankProvider(session.projected));}
+            catch(...) {request.lt2VisibilityExchange->publishOptical({});}
+        }
         m3d::EscargotBuildTiming timing;
         if(request.directPresent)
             result.ok=rasterBackend
@@ -96,6 +105,7 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
                 :m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(!result.ok)return result; // Never silently switch to per-pixel BVH4.
         result.escargotTelemetry=cse::telemetry::projectedMetrics(m);
+        result.escargotTelemetry.asyncRankHits=m.asyncRankHits;
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
         result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         result.renderer=(adaptive?QStringLiteral("%1 — Z Escargot Object 008 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):gpuResident?QStringLiteral("%1 — Z Escargot Object 007 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):QStringLiteral("%1 — Z Escargot Object 006 Resident — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"))
@@ -187,7 +197,8 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
     // Scoped bridge to the native renderer; only the permanent submission
     // thread sets it. The CPU worker never touches the immediate context.
     const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
-        request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr);
+        request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr,
+        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr);
     const m3d::lt2::FrameContext preparation{
         request.lt2VisibilityExchange.get(),
         request.lt2Prepared&&request.lt2Prepared->key==expected?&request.lt2Prepared->value:nullptr};
