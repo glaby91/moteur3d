@@ -14,8 +14,9 @@ struct CameraKey {
     int width=0,height=0;
     std::array<float,7> pose{};
     std::shared_ptr<const m3d::lt2::Catalogue> catalogue;
+    std::shared_ptr<const m3d::lt2::OpticalProvider> optical;
     bool operator==(const CameraKey& b)const noexcept{
-        return generation==b.generation&&width==b.width&&height==b.height&&pose==b.pose&&catalogue==b.catalogue;
+        return generation==b.generation&&width==b.width&&height==b.height&&pose==b.pose&&catalogue==b.catalogue&&optical==b.optical;
     }
     bool valid()const noexcept{
         if(width<=0||height<=0)return false;
@@ -23,8 +24,9 @@ struct CameraKey {
         return pose[0]!=pose[3]||pose[1]!=pose[4]||pose[2]!=pose[5];
     }
     static CameraKey from(const m3d::v16::CameraPreset& p,int w,int h,uint64_t g,
-                          std::shared_ptr<const m3d::lt2::Catalogue> catalogue={}){
-        return {g,w,h,{p.eye.x,p.eye.y,p.eye.z,p.target.x,p.target.y,p.target.z,p.fov},std::move(catalogue)};
+                          std::shared_ptr<const m3d::lt2::Catalogue> catalogue={},
+                          std::shared_ptr<const m3d::lt2::OpticalProvider> optical={}){
+        return {g,w,h,{p.eye.x,p.eye.y,p.eye.z,p.target.x,p.target.y,p.target.z,p.fov},std::move(catalogue),std::move(optical)};
     }
 };
 struct PrepareCamera {
@@ -32,7 +34,12 @@ struct PrepareCamera {
         m3d::v16::CameraPreset p{};
         p.eye={k.pose[0],k.pose[1],k.pose[2]};
         p.target={k.pose[3],k.pose[4],k.pose[5]};p.fov=k.pose[6];
-        return m3d::lt2::prepare(m3d::v16::makeCamera(p,k.width,k.height),k.catalogue);
+        auto frame=m3d::lt2::prepare(m3d::v16::makeCamera(p,k.width,k.height),k.catalogue);
+        if(k.optical&&k.optical->prepare){
+            try {frame.optical=k.optical->prepare(frame.camera,k.width,k.height);}
+            catch(...) { /* optical miss: exact synchronous fallback */ }
+        }
+        return frame;
     }
 };
 using CameraPreparation=LatestPreparation<CameraKey,m3d::lt2::PreparedFrame,PrepareCamera>;
