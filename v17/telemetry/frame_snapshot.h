@@ -111,6 +111,7 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_plan_lighting_samples",double(e.lightingSamples));
     d.insert("escargot_plan_reused",e.reused);
     d.insert("escargot_plan_total_ms",double(e.totalMs));
+    d.insert("escargot_async_rank_hits",double(e.asyncRankHits));
     d.insert("escargot_plan_receiver_ms",double(e.receiverMs));
     d.insert("escargot_plan_discover_ms",double(e.discoverMs));
     d.insert("escargot_plan_rank_ms",double(e.rankMs));
