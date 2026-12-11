@@ -10,6 +10,7 @@ on:
       - experiment/lt2-shader-003
       - experiment/lt2-geometry-001
       - experiment/lt2-experimental-004
+      - release/lt2-geometry-validated-004
       - master
     paths:
       - 'v17/**'
@@ -192,13 +193,17 @@ jobs:
               "Send LT2-Experimental-004-*.zip, including partial results."
             ) | Set-Content "$base/README_BENCH_LT2_EXPERIMENTAL_004.txt" -Encoding ascii
           }
+          if ($env:GITHUB_REF_NAME -eq "master" -or $env:GITHUB_REF_NAME -eq "release/lt2-geometry-validated-004") {
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_LT2_ASYNC_PREPARE=1','set CSE_WARP_LT2_GEOMETRY_001=2','set CSE_WARP_LT2_SHADER_002=0','set CSE_WARP_LT2_EXPERIMENT_004=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$base/LANCER_LT2_REFERENCE_G2.bat" -Encoding ascii
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_LT2_ASYNC_PREPARE=1','set CSE_WARP_LT2_GEOMETRY_001=2','set CSE_WARP_LT2_SHADER_002=0','set CSE_WARP_LT2_EXPERIMENT_004=7','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$base/LANCER_LT2_OPTIMISE.bat" -Encoding ascii
+          }
           Copy-Item "docs/performance/LT2_ASYNC_PREPARE_002.md" "$base/" -Force
           windeployqt --release --no-translations "$base/moteur3d_v17.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish Windows x64 package
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ github.ref_name == 'experiment/lt2-experimental-004' && 'LT2-Experimental-004' || github.ref_name == 'experiment/lt2-geometry-001' && 'LT2-Geometry-001' || github.ref_name == 'experiment/lt2-shader-003' && 'LT2-Shader-003' || github.ref_name == 'experiment/lt2-shader-002' && 'LT2-Shader-002' || github.ref_name == 'experiment/lt2-shader-001' && 'LT2-Shader-001' || 'LT2-Async-002' }}-Windows-x64-${{ github.run_number }}
+          name: ${{ (github.ref_name == 'master' || github.ref_name == 'release/lt2-geometry-validated-004') && 'LT2-Geometry-Validated-004' || github.ref_name == 'experiment/lt2-experimental-004' && 'LT2-Experimental-004' || github.ref_name == 'experiment/lt2-geometry-001' && 'LT2-Geometry-001' || github.ref_name == 'experiment/lt2-shader-003' && 'LT2-Shader-003' || github.ref_name == 'experiment/lt2-shader-002' && 'LT2-Shader-002' || github.ref_name == 'experiment/lt2-shader-001' && 'LT2-Shader-001' || 'LT2-Async-002' }}-Windows-x64-${{ github.run_number }}
           path: dist-v17-lumatrace/
           if-no-files-found: error
           compression-level: 6
