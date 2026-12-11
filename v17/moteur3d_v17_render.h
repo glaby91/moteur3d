@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -72,6 +73,8 @@ struct Result {
     double zReflectSelectUs=0; bool zReflectEnabled=false;
     bool lumaTrace2Pending=false;
     bool lt2PrepEnabled=false,lt2PrepHit=false;
+    bool shadowPrefetchHit=false;
+    double shadowPrefetchWaitMs=0,shadowPrefetchComputeMs=0;
     double lt2PrepMs=0,lt2PrepAgeMs=0;
     cse::lt2::CameraPreparation::Counters lt2PrepCounters{};
     bool nativeFallback=false;
@@ -85,12 +88,26 @@ struct Result {
     quintptr renderThread=0;
 };
 
+struct ShadowEntry {
+    std::weak_ptr<m3d::v16::Runtime> scene;
+    std::shared_ptr<const m3d::ShadowMap> shadow;
+    float hour=-1.f;
+    uint64_t revision=0;
+    double computeMs=0;
+    bool matches(const std::shared_ptr<m3d::v16::Runtime>& s,float h,uint64_t r)const{
+        return scene.lock()==s&&hour==h&&revision==r;
+    }
+};
 struct CpuShadowCache {
     std::mutex mutex;
     std::weak_ptr<m3d::v16::Runtime> scene;
     std::shared_ptr<const m3d::ShadowMap> shadow;
     float hour=-1.0f;
     uint64_t contentRevision=0;
+    ShadowEntry alternate,pendingKey;
+    std::future<ShadowEntry> prefetch;
+    // GUI calls after draining render worker, before mutating scene materials.
+    void drainPrefetch(){std::lock_guard<std::mutex> lock(mutex);if(prefetch.valid()){prefetch.wait();prefetch={};}alternate={};pendingKey={};}
 };
 
 struct Request {
@@ -116,6 +133,7 @@ struct Request {
     unsigned maxBounces=4;
     float renderHour=14.75f;
     float shadowHour=14.75f;
+    float shadowPrefetchHour=-1.f;
     QString nativeWindowDetails;
     QString requestStamp;
     std::function<void(QImage,unsigned,unsigned,int,int)> publishProgressiveFrame;
@@ -153,7 +171,7 @@ BackendResult renderD3D11Compute(const Request&,const m3d::Camera&);
 BackendResult renderCpu(const Request&,const m3d::Camera&,const m3d::ShadowMap&,bool shadowReused);
 
 std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
-    const Request&,double* buildMilliseconds=nullptr,bool profileRasterBuild=false,bool* reused=nullptr);
+    const Request&,double* buildMilliseconds=nullptr,bool profileRasterBuild=false,bool* reused=nullptr,Result* result=nullptr);
 Result execute(const Request&);
 
 } // namespace cse::v17render
