@@ -10,7 +10,7 @@
 namespace m3d::lt2::geometry001 {
 inline unsigned mode() noexcept {
     const char* v=std::getenv("CSE_WARP_LT2_GEOMETRY_001");
-    if(!v)return 0;
+    if(!v)return 2u; // validated G2 production default
     return std::strcmp(v,"1")==0?1u:std::strcmp(v,"2")==0?2u:0u;
 }
 inline size_t triangleBatch(unsigned m) noexcept {return m==2?128u:m==1?512u:4096u;}
