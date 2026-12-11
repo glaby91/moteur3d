@@ -32,6 +32,12 @@ Compile-Shader 'PSMain' 'ps_4_0' 'ps_reference'
 Compile-Shader 'PSMain' 'ps_4_0' 'ps_pixels' @('M3D_V17_OPTIMIZE_PIXELS=1')
 Compile-Shader 'PSMain' 'ps_4_0' 'ps_aabb' @('M3D_V17_LIGHT_AABB_CULL=1')
 Compile-Shader 'PSMain' 'ps_4_0' 'ps_combined' @('M3D_V17_OPTIMIZE_PIXELS=1','M3D_V17_LIGHT_AABB_CULL=1')
+foreach ($mode in @('texture','light','combined')) {
+    $defines = @('M3D_V17_OPTIMIZE_PIXELS=1','M3D_V17_LIGHT_AABB_CULL=1')
+    if ($mode -ne 'light') { $defines += 'CSE_LT2_TEXTURE_002=1' }
+    if ($mode -ne 'texture') { $defines += 'CSE_LT2_LIGHT_002=1' }
+    Compile-Shader 'PSMain' 'ps_4_0' "ps_lt2_$mode" $defines
+}
 Compile-Shader 'PSReflectionDepth' 'ps_4_0' 'ps_depth'
 foreach ($entry in @('VSMain','VSLumaMain','VSBoxMain','VSEllipseMain','VSPositionDepth','VSLumaSplitMain')) {
     Compile-Shader $entry 'vs_4_0' $entry
