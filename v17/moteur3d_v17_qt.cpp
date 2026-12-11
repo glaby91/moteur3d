@@ -934,8 +934,21 @@ public:
         });
     }
     // Automated real GUI / native swapchain A/B. No QImage benchmark path.
+    // Diagnostic settings are process-local and never written to QSettings.
+    bool configureLt2Profile(){
+        if(!qEnvironmentVariableIsSet("CSE_WARP_LT2_PROFILE_MSAA"))return true;
+        bool a=false,b=false,c=false;
+        const int msaa=qEnvironmentVariableIntValue("CSE_WARP_LT2_PROFILE_MSAA",&a);
+        const int w=qEnvironmentVariableIntValue("CSE_WARP_LT2_PROFILE_WIDTH",&b);
+        const int h=qEnvironmentVariableIntValue("CSE_WARP_LT2_PROFILE_HEIGHT",&c);
+        if(!a||!b||!c||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||w<320||h<200||w>1920||h>1080){
+            lt2BenchError_=QStringLiteral("Invalid LT2 profile settings");return false;
+        }
+        lt2ProfileSize_=QSize(w,h);lt2ProfileMsaa_=msaa;return true;
+    }
     void startLt2AsyncBench(const QString& output){
         lt2BenchOutput_=output;
+        configureLt2Profile();
         auto* timer=new QTimer(this);
         timer->setInterval(16);
         connect(timer,&QTimer::timeout,this,[this,timer]{
@@ -960,7 +973,8 @@ public:
                      dayNightCycleBox_->setChecked(false);cloudAnimationBox_->setChecked(false);}
                     dayNightTimer_.stop();skyAnimationTimer_.stop();
                     m3d::setRasterCloudsEnabled(false);setMotionResolution(false);
-                    const auto q=m3d::rasterQualityProfile(m3d::RasterQualityProfile::Ultra);
+                    auto q=m3d::rasterQualityProfile(m3d::RasterQualityProfile::Ultra);
+                    if(lt2ProfileMsaa_>0)q.msaaSamples=unsigned(lt2ProfileMsaa_);
                     std::wstring error;
                     if(!m3d::setRasterQualitySettings(q,error)){
                         lt2BenchError_=QString::fromStdWString(error);finishLt2AsyncBench(timer);return;
@@ -968,7 +982,8 @@ public:
                     displayRasterSettings(q);
                     // Native viewport is measured, not assumed to be 1080p.
                     const qreal dpr=canvas_->devicePixelRatioF();
-                    canvas_->resize(int(1920/dpr),int(1080/dpr));
+                    const QSize desired=lt2ProfileSize_.isValid()?lt2ProfileSize_:QSize(1920,1080);
+                    canvas_->resize(int(desired.width()/dpr),int(desired.height()/dpr));
                 }
                 const QString id=lt2BenchPhase_%2==0?QStringLiteral("v4_place"):QStringLiteral("v7_pool_fresco");
                 bool found=false;
@@ -1010,6 +1025,7 @@ public:
             {"schema",2},{"async",qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")},
             {"shader002_mode",qEnvironmentVariableIsSet("CSE_WARP_LT2_SHADER_002")?qEnvironmentVariableIntValue("CSE_WARP_LT2_SHADER_002"):3},
             {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"scene",sceneRevision_},{"scene_path",scenePath_},
+            {"profile_width",lt2ProfileSize_.width()},{"profile_height",lt2ProfileSize_.height()},{"profile_msaa",lt2ProfileMsaa_},
             {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_}};
         bool ok=file.open(QIODevice::WriteOnly);
         if(ok){ok=file.write(QJsonDocument(report).toJson(QJsonDocument::Compact))>=0&&file.commit();}
@@ -1872,6 +1888,8 @@ private:
     QFutureWatcher<Result> watcher_;
     QThreadPool renderPool_;
     QString lt2BenchOutput_,lt2BenchError_;
+    QSize lt2ProfileSize_;
+    int lt2ProfileMsaa_=0;
     QElapsedTimer lt2BenchClock_;
     QJsonArray lt2BenchRows_;
     int lt2BenchPhase_=-1,lt2BenchFramesInPhase_=0;
@@ -4348,6 +4366,7 @@ private:
         statusBar()->showMessage(QStringLiteral("Benchmark fluidité exporté : %1").arg(root),12000);
     }
     QSize renderDimensions(bool directPresent,ImageView* outputView) const {
+        if(directPresent&&!lt2BenchOutput_.isEmpty()&&lt2BenchPhase_>=0&&lt2ProfileSize_.isValid())return lt2ProfileSize_;
         QSize renderSize=qualityBox_->currentData().toSize();
         if(!renderSize.isValid()||renderSize.isEmpty()){
             renderSize=outputView->size().boundedTo(QSize(1600,900));
