@@ -39,6 +39,9 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("simd_light_batches",double(t.simdLightBatches));
     d.insert("post_ms",double(t.postMs));
     d.insert("shadow_ms",double(t.shadowMs));
+    d.insert("shadow_prefetch_hit",outcome.shadowPrefetchHit);
+    d.insert("shadow_prefetch_wait_ms",outcome.shadowPrefetchWaitMs);
+    d.insert("shadow_prefetch_compute_ms",outcome.shadowPrefetchComputeMs);
     d.insert("gpu_box_instances",double(t.gpuBoxInstances));
     d.insert("gpu_ellipse_instances",double(t.gpuEllipseInstances));
     d.insert("gpu_foliage_instances",double(t.gpuFoliageInstances));
@@ -62,7 +65,10 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     if(zt.valid){d.insert("zmemory_gpu_sample_frame",double(zt.frame));d.insert("zmemory_gpu_sample_age",double(zt.age));
         d.insert("zmemory_gpu_sample_hour",double(zt.hour));d.insert("zmemory_gpu_sample_eye_x",double(zt.eye[0]));d.insert("zmemory_gpu_sample_eye_y",double(zt.eye[1]));d.insert("zmemory_gpu_sample_eye_z",double(zt.eye[2]));
         d.insert("zmemory_gpu_sample_width",zt.width);d.insert("zmemory_gpu_sample_height",zt.height);
-        d.insert("zmemory_gpu_compute_ms",zt.computeMs);d.insert("zmemory_gpu_optical_ms",zt.opticalMs);d.insert("zmemory_gpu_main_ms",zt.mainMs);d.insert("zmemory_gpu_copy_ms",zt.copyMs);d.insert("zmemory_gpu_total_ms",zt.totalMs);}
+        d.insert("zmemory_gpu_compute_ms",zt.computeMs);d.insert("zmemory_gpu_optical_ms",zt.opticalMs);d.insert("zmemory_gpu_main_ms",zt.mainMs);d.insert("zmemory_gpu_copy_ms",zt.copyMs);d.insert("zmemory_gpu_total_ms",zt.totalMs);
+        d.insert("lt2_pipeline_valid",zt.pipelineValid);
+        if(zt.pipelineValid){d.insert("lt2_ia_vertices",double(zt.iaVertices));d.insert("lt2_ia_primitives",double(zt.iaPrimitives));d.insert("lt2_vs_invocations",double(zt.vsInvocations));d.insert("lt2_clip_invocations",double(zt.clipInvocations));d.insert("lt2_clip_primitives",double(zt.clipPrimitives));d.insert("lt2_ps_invocations",double(zt.psInvocations));}
+    }
     d.insert("threads",double(t.threads));
     d.insert("dx_light_reference_count",double(t.dxLightReferenceCount));
     d.insert("dx_light_submitted_count",double(t.dxLightSubmittedCount));
@@ -111,6 +117,7 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_plan_lighting_samples",double(e.lightingSamples));
     d.insert("escargot_plan_reused",e.reused);
     d.insert("escargot_plan_total_ms",double(e.totalMs));
+    d.insert("escargot_async_rank_hits",double(e.asyncRankHits));
     d.insert("escargot_plan_receiver_ms",double(e.receiverMs));
     d.insert("escargot_plan_discover_ms",double(e.discoverMs));
     d.insert("escargot_plan_rank_ms",double(e.rankMs));
@@ -129,6 +136,24 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("optical_mode",opticalMode(outcome.renderer,outcome.escargotTelemetry.available,
                                         outcome.zReflectEnabled));
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
+    d.insert("lt2_prepare_enabled",outcome.lt2PrepEnabled);
+    d.insert("lt2_prepare_hit",outcome.lt2PrepHit);
+    d.insert("lt2_prepare_visibility_used",t.lt2PreparedVisibilityUsed);d.insert("lt2_experimental_batch_used",t.lt2ExperimentalBatchUsed);
+    d.insert("lt2_transparent_upload_reused",t.lt2TransparentUploadReused);
+    d.insert("lt2_present_ms",t.lt2PresentMs);
+    d.insert("lt2_cpu_before_present_ms",t.lt2CpuBeforePresentMs);
+    d.insert("lt2_prepare_visibility_chunks",double(t.lt2PreparedVisibilityChunks));
+    d.insert("lt2_prepare_compute_ms",outcome.lt2PrepMs);
+    d.insert("lt2_prepare_age_ms",outcome.lt2PrepAgeMs);
+    d.insert("lt2_prepare_submitted",double(outcome.lt2PrepCounters.submitted));
+    d.insert("lt2_prepare_replaced",double(outcome.lt2PrepCounters.replaced));
+    d.insert("lt2_prepare_completed",double(outcome.lt2PrepCounters.completed));
+    d.insert("lt2_prepare_hits",double(outcome.lt2PrepCounters.hits));
+    d.insert("lt2_prepare_misses",double(outcome.lt2PrepCounters.misses));
+    d.insert("lt2_prepare_executed",double(outcome.lt2PrepCounters.executed));
+    d.insert("lt2_prepare_discarded",double(outcome.lt2PrepCounters.discarded));
+    d.insert("lt2_prepare_failed",double(outcome.lt2PrepCounters.failed));
+    d.insert("lt2_prepare_worker_total_ms",outcome.lt2PrepCounters.workMs);
     d.insert("lt15_enabled",t.lumaTrace15Enabled);d.insert("lt15_updated",t.lumaTrace15Updated);
     d.insert("lt15_charts",double(t.lumaTrace15Charts));d.insert("lt15_mapped",double(t.lumaTrace15Mapped));
     d.insert("lt15_visibility_cells",double(t.lumaTrace15VisibilityCells));d.insert("lt15_light_jobs",double(t.lumaTrace15LightJobs));

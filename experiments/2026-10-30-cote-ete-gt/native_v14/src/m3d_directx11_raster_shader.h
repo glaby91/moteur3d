@@ -545,10 +545,8 @@ void clipReflection(VSOut i){
        (materialEmission[i.mat].a<-.5 || materialOpacity[i.mat].x<.45)) discard;
 }
 void PSReflectionDepth(VSOut i){clipReflection(i);}
-float4 PSMain(VSOut i):SV_TARGET {
-    float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
-    float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
-    clipReflection(i);
+// LT2 Shader 001: small raster stages; derivatives remain in PSMain.
+void lt2RasterPeripheralClip(VSOut i) {
     // Smooth focus-lens / lighthouse geometry. The sharp center follows the
     // camera's optical axis, with no rectangular hard cut or temporal reuse.
     // Mode 0: original full-frame, 1: low-res surround, 2: full-res focus.
@@ -559,6 +557,9 @@ float4 PSMain(VSOut i):SV_TARGET {
         if(peripheralControls.x<1.5 && radius<.82) discard;
         if(peripheralControls.x>1.5 && radius>1.0) discard;
     }
+}
+
+float3 lt2RasterAlbedo(VSOut i,float2 artworkDdx,float2 artworkDdy) {
     // WRAP sampler already handles tiling. frac(uv) here broke automatic
     // derivatives at tile boundaries and forced inappropriate mip levels.
     float3 base;
@@ -571,8 +572,10 @@ float4 PSMain(VSOut i):SV_TARGET {
     } else {
         base=albedo.SampleGrad(wrapSampler,float3(i.uv,i.mat),artworkDdx,artworkDdy).rgb;
     }
-    float3 normal = normalize(i.n);
-    const bool poolWater=materialEmission[i.mat].a < -0.5;
+    return base;
+}
+
+void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artworkDdy,float3 dpdx,float3 dpdy,inout float3 normal,inout float3 base) {
     // Dedicated animated-looking standing waves (static in world space) only on
     // the new translucent pool water. Avoid extra trig on every other material.
     if(poolWater && normal.y>0.75){
@@ -584,7 +587,6 @@ float4 PSMain(VSOut i):SV_TARGET {
     if (materialOpacity[i.mat].y > 0.5) {
         float2 duvdx=artworkDdx,duvdy=artworkDdy;
         float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
-        float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
         float uvScale2=dot(duvdx,duvdx)*dot(duvdy,duvdy);
         if (uvScale2>1e-30 && determinant*determinant>1e-10*uvScale2) {
             float handed=determinant<0.0?-1.0:1.0;
@@ -593,6 +595,7 @@ float4 PSMain(VSOut i):SV_TARGET {
             tangent -= normal * dot(normal,tangent);
             float tangent2=dot(tangent,tangent);
             if(tangent2>1e-30){
+                float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
             tangent *= rsqrt(tangent2);
             float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
             // V17.600: a modest tangent-space gain restores visible material relief
@@ -601,7 +604,9 @@ float4 PSMain(VSOut i):SV_TARGET {
             }
         }
     }
-    float diffuse = saturate(dot(normal, normalize(lightDir)));
+}
+
+float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
     float shadowFactor = 1.0;
     // With zero solar energy, every use of shadowFactor is multiplied by
     // daylight. Keep the legacy branch for LumaTrace and R001 A/B.
@@ -648,8 +653,7 @@ float4 PSMain(VSOut i):SV_TARGET {
         } else {
         float visible = 0.0;
         float weightSum = 0.0;
-        [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { )";
-inline constexpr char kShaderPart2[] = R"(
+        [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { 
             int2 tap = shadowPixel + int2(sx, sy);
             float2 delta = float2(tap) - shadowCoord;
             float2 tent = max(float2(0.0, 0.0), 1.5 - abs(delta));
@@ -667,71 +671,18 @@ inline constexpr char kShaderPart2[] = R"(
         shadowFactor=fineWeight<=0.0?globalFactor:lerp(globalFactor,shadowFactor,fineWeight);
     }
     }
-    float4 diffuseTerms = materialDiffuse[i.mat];
-    // Cheap hemispherical sky fill: upward surfaces receive slightly more
-    // ambient daylight than vertical walls and undersides. Direct lighting
-    // and the existing shadow map remain separate for stronger depth.
-    float hemisphere=saturate(normal.y*0.5+0.5);
-    float skyFill=lerp(0.86,1.10,hemisphere);
-    float ambientEnergy=(diffuseTerms.x+diffuseTerms.y*diffuseTerms.w)*skyFill;
-    float sunEnergy=diffuseTerms.z*diffuse*shadowFactor*diffuseTerms.w;
-    const uint authoredRaster=uint(materialOpacity[i.mat].w);
-    if(colorControls.x>0.5){
-        // Neutral concrete previously received ~.74 ambient + .56 sun:
-        // correct the LIGHT budget, not the pixels after they have clipped.
-        float sunlightVisibility=saturate((shadowFactor-.16)/.84);
-        float ambientBase=(authoredRaster&1u)!=0u?diffuseTerms.x:.055;
-        float ambientDay=(authoredRaster&2u)!=0u?diffuseTerms.y:.280;
-        float sunScale=(authoredRaster&4u)!=0u?diffuseTerms.z:.88;
-        ambientEnergy=(ambientBase+ambientDay*diffuseTerms.w)*lerp(.77,1.03,hemisphere);
-        sunEnergy=sunScale*diffuse*sunlightVisibility*diffuseTerms.w;
-    }
-    // Z Material: preserve the legacy shading of nonmetallic and optical surfaces.
-    const float zmMetal=materialTextureDetail[i.mat].y;
-    const float zmDiffuse=materialTextureDetail[i.mat].z;
-    const float3 diffuseBase=base*zmDiffuse;
-    float environmentEnergy=ambientEnergy;
-    float3 color = diffuseBase*(ambientEnergy+sunEnergy)
-                 + base*materialGlow[i.mat].rgb*materialGlow[i.mat].a;
-    [branch] if(peripheralControls.w>.5 && i.primitiveId<lt2Bounds.x){
-        [branch] if(lt2IndexBounds.y>0u)color+=diffuseBase*surfaceDiffuse(i.primitiveId,i.world);
-        else color+=diffuseBase*lt2Diffuse(i.primitiveId,i.world,lumaTriangleRadiance[i.primitiveId].rgb);
-    }
-    color += materialEmission[i.mat].rgb * max(materialEmission[i.mat].a,0.0);
-    // The old warm (28,13,4) constant tinted *every* night material brown.
-    // Keep a tiny near-neutral floor instead; actual lamps add local warmth.
-    color += float3(4.0, 5.0, 7.0) / 255.0 * (1.0 - diffuseTerms.w);
-    float3 viewDir = normalize(eye - i.world);
-    float3 reflectedLight = reflect(-normalize(lightDir), normal);
-    float roughness = roughnessMap.SampleGrad(wrapSampler,float3(i.uv,abs(materialSpecular[i.mat].z)-1.0),artworkDdx,artworkDdy);
-    if(zmMetal>0.0) roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
-    float specularPower = materialSpecular[i.mat].y;
-    if (materialSpecular[i.mat].z > 0.5) {
-        specularPower = clamp(2.0 / max(roughness * roughness, 0.0001) - 2.0, 8.0, 80.0);
-    }
-    float specular = pow(saturate(dot(viewDir, reflectedLight)), specularPower)
-                   * materialSpecular[i.mat].x * shadowFactor * diffuseTerms.w;
-    // Use PBR metalness for the highlight tint and a cheap 5th-power
-    // Schlick grazing response. This avoids another expensive pow() call.
-    float metallic=saturate(materialSpecular[i.mat].w);
-    float grazing=1.0-saturate(dot(viewDir,normal));
-    float f2=grazing*grazing;
-    float fresnel=f2*f2*grazing;
-    float3 specTint=lerp(float3(178.0,202.0,214.0)/255.0,
-                         saturate(base*1.2),metallic);
-    if(colorControls.x>0.5){
-        // Dielectrics use neutral Fresnel F0 ~4%, not metallic steel blue.
-        // Keep glass specular response using transmission; maintain metals.
-        float glazing=1.0-saturate(materialOpacity[i.mat].x);
-        specTint=lerp(float3(.04,.04,.04),saturate(base),metallic);
-        specTint=lerp(specTint,float3(.24,.26,.28),saturate(glazing*1.8));
-    }
-    color += specTint * specular * (0.88+0.22*fresnel);
+    return shadowFactor;
+}
+
+float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal,float3 viewDir,float specularPower,uint authoredRaster,float3 base,float zmDiffuse,float3 specTint,float fresnel,float3 color) {
     // Keep the raster fallback's diffuse point lights. In LumaTrace mode,
     // visit local lights only for surfaces that can show a specular reflection.
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
     if(peripheralControls.w<.5 || localSpecEligible) {
+#if defined(CSE_LT2_LIGHT_002)
+    [branch] if(peripheralControls.w>.5 && lightCount==0u)return color;
+#endif
     uint lightFirst,lightCandidates;
     bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
     uint cachedWord=0xffffffffu,packedIds=0u;
@@ -764,6 +715,10 @@ inline constexpr char kShaderPart2[] = R"(
                 float edge = 1.0 - distanceToLight / radius;
                 float3 toLight=delta/distanceToLight;
                 float beam=zLightCone[l].w<0.0?1.0:saturate((dot(zLightCone[l].xyz,-toLight)-zLightCone[l].w)*4.0);
+#if defined(CSE_LT2_LIGHT_002)
+                // No diffuse/specular contribution when intensity or cone weight is zero.
+                [branch] if(peripheralControls.w>.5 && (beam==0.0 || lightColorIntensity[l].a==0.0))continue;
+#endif
                 float lambert = saturate(dot(normal, toLight));
                 float3 localIrradiance=lightColorIntensity[l].rgb
                     *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
@@ -775,7 +730,8 @@ inline constexpr char kShaderPart2[] = R"(
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
                         *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
                         *edge*edge*lightColorIntensity[l].a*.27*beam;
-                    color += specTint*lightColorIntensity[l].rgb*pointSpec
+)";
+inline constexpr char kShaderPart2[] = R"(                    color += specTint*lightColorIntensity[l].rgb*pointSpec
                         *(0.88+0.22*fresnel);
                 }
             }
@@ -787,6 +743,10 @@ inline constexpr char kShaderPart2[] = R"(
 #endif
     }
     }
+    return color;
+}
+
+void lt2RasterIndirect(VSOut i,float3 normal,float3 diffuseBase,float ambientEnergy,float zmMetal,float4 diffuseTerms,float diffuse,float shadowFactor,inout float3 color,inout float environmentEnergy) {
     if(hybridControls.x>0.5){
         // Indirect probes modify AMBIENT energy instead of adding an extra
         // full-strength light pass. This prevents washed-out concrete.
@@ -836,11 +796,9 @@ inline constexpr char kShaderPart2[] = R"(
             color+=diffuseBase*sunContribution*(indirectSun.rgb-1.0)*.40;
         }
     }
-    [branch] if(zmMetal>0.0){
-        const float reflectedY=2.0*saturate(dot(normal,viewDir))*normal.y-viewDir.y;
-        const float directional=1.0+0.55*(1.0-roughness*roughness)*clamp(reflectedY,-1.0,1.0);
-        color+=base*(zmMetal*max(environmentEnergy,0.0)*directional);
-    }
+}
+
+float3 lt2RasterDisplay(float3 color) {
     if(hybridControls.z>0.5){
         // Conservative display-referred shoulder, independently toggled.
         // IMPORTANT: no sRGB gamma here; the legacy back buffer is UNORM
@@ -857,6 +815,103 @@ inline constexpr char kShaderPart2[] = R"(
         float compressed=adjusted/(1.0+.70*max(adjusted-.63,0.0));
         color=positive*(compressed/max(luminance,0.000001));
     }
+    return color;
+}
+
+// LT2 Shader 002: exact constant R8 layer metadata, no approximation of
+// authored nonconstant maps. A/B flags are compiled at device startup.
+float lt2RasterRoughness(VSOut i,float2 dx,float2 dy,uint mask){
+#if defined(CSE_LT2_TEXTURE_002)
+    const uint code=(mask>>8u)&511u;
+    [branch] if(peripheralControls.w>.5 && code>0u && code<=256u)
+        return float(code-1u)/255.0;
+#endif
+    return roughnessMap.SampleGrad(wrapSampler,float3(i.uv,abs(materialSpecular[i.mat].z)-1.0),dx,dy);
+}
+float lt2RasterSolarSpecular(float3 viewDir,float3 normal,float power,float strength,float shadow,float daylight){
+#if defined(CSE_LT2_LIGHT_002)
+    [branch] if(peripheralControls.w>.5 && (daylight==0.0 || strength==0.0))return 0.0;
+#endif
+    float3 reflectedLight=reflect(-normalize(lightDir),normal);
+    return pow(saturate(dot(viewDir,reflectedLight)),power)*strength*shadow*daylight;
+}
+float4 PSMain(VSOut i):SV_TARGET {
+    float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
+    float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
+    clipReflection(i);
+    lt2RasterPeripheralClip(i);
+    float3 base=lt2RasterAlbedo(i,artworkDdx,artworkDdy);
+    float3 normal = normalize(i.n);
+    const bool poolWater=materialEmission[i.mat].a < -0.5;
+    lt2RasterSurfaceNormal(i,poolWater,artworkDdx,artworkDdy,dpdx,dpdy,normal,base);
+    float diffuse = saturate(dot(normal, normalize(lightDir)));
+    float shadowFactor=lt2RasterSolarShadow(i,dpdx,dpdy);
+    float4 diffuseTerms = materialDiffuse[i.mat];
+    // Cheap hemispherical sky fill: upward surfaces receive slightly more
+    // ambient daylight than vertical walls and undersides. Direct lighting
+    // and the existing shadow map remain separate for stronger depth.
+    float hemisphere=saturate(normal.y*0.5+0.5);
+    float skyFill=lerp(0.86,1.10,hemisphere);
+    float ambientEnergy=(diffuseTerms.x+diffuseTerms.y*diffuseTerms.w)*skyFill;
+    float sunEnergy=diffuseTerms.z*diffuse*shadowFactor*diffuseTerms.w;
+    const uint authoredRaster=uint(materialOpacity[i.mat].w);
+    if(colorControls.x>0.5){
+        // Neutral concrete previously received ~.74 ambient + .56 sun:
+        // correct the LIGHT budget, not the pixels after they have clipped.
+        float sunlightVisibility=saturate((shadowFactor-.16)/.84);
+        float ambientBase=(authoredRaster&1u)!=0u?diffuseTerms.x:.055;
+        float ambientDay=(authoredRaster&2u)!=0u?diffuseTerms.y:.280;
+        float sunScale=(authoredRaster&4u)!=0u?diffuseTerms.z:.88;
+        ambientEnergy=(ambientBase+ambientDay*diffuseTerms.w)*lerp(.77,1.03,hemisphere);
+        sunEnergy=sunScale*diffuse*sunlightVisibility*diffuseTerms.w;
+    }
+    // Z Material: preserve the legacy shading of nonmetallic and optical surfaces.
+    const float zmMetal=materialTextureDetail[i.mat].y;
+    const float zmDiffuse=materialTextureDetail[i.mat].z;
+    const float3 diffuseBase=base*zmDiffuse;
+    float environmentEnergy=ambientEnergy;
+    float3 color = diffuseBase*(ambientEnergy+sunEnergy)
+                 + base*materialGlow[i.mat].rgb*materialGlow[i.mat].a;
+    [branch] if(peripheralControls.w>.5 && i.primitiveId<lt2Bounds.x){
+        [branch] if(lt2IndexBounds.y>0u)color+=diffuseBase*surfaceDiffuse(i.primitiveId,i.world);
+        else color+=diffuseBase*lt2Diffuse(i.primitiveId,i.world,lumaTriangleRadiance[i.primitiveId].rgb);
+    }
+    color += materialEmission[i.mat].rgb * max(materialEmission[i.mat].a,0.0);
+    // The old warm (28,13,4) constant tinted *every* night material brown.
+    // Keep a tiny near-neutral floor instead; actual lamps add local warmth.
+    color += float3(4.0, 5.0, 7.0) / 255.0 * (1.0 - diffuseTerms.w);
+    float3 viewDir = normalize(eye - i.world);
+    float roughness=lt2RasterRoughness(i,artworkDdx,artworkDdy,authoredRaster);
+    if(zmMetal>0.0) roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
+    float specularPower = materialSpecular[i.mat].y;
+    if (materialSpecular[i.mat].z > 0.5) {
+        specularPower = clamp(2.0 / max(roughness * roughness, 0.0001) - 2.0, 8.0, 80.0);
+    }
+    float specular=lt2RasterSolarSpecular(viewDir,normal,specularPower,materialSpecular[i.mat].x,shadowFactor,diffuseTerms.w);
+    // Use PBR metalness for the highlight tint and a cheap 5th-power
+    // Schlick grazing response. This avoids another expensive pow() call.
+    float metallic=saturate(materialSpecular[i.mat].w);
+    float grazing=1.0-saturate(dot(viewDir,normal));
+    float f2=grazing*grazing;
+    float fresnel=f2*f2*grazing;
+    float3 specTint=lerp(float3(178.0,202.0,214.0)/255.0,
+                         saturate(base*1.2),metallic);
+    if(colorControls.x>0.5){
+        // Dielectrics use neutral Fresnel F0 ~4%, not metallic steel blue.
+        // Keep glass specular response using transmission; maintain metals.
+        float glazing=1.0-saturate(materialOpacity[i.mat].x);
+        specTint=lerp(float3(.04,.04,.04),saturate(base),metallic);
+        specTint=lerp(specTint,float3(.24,.26,.28),saturate(glazing*1.8));
+    }
+    color += specTint * specular * (0.88+0.22*fresnel);
+    color=lt2RasterLocalLights(i,poolWater,roughness,normal,viewDir,specularPower,authoredRaster,base,zmDiffuse,specTint,fresnel,color);
+    lt2RasterIndirect(i,normal,diffuseBase,ambientEnergy,zmMetal,diffuseTerms,diffuse,shadowFactor,color,environmentEnergy);
+    [branch] if(zmMetal>0.0){
+        const float reflectedY=2.0*saturate(dot(normal,viewDir))*normal.y-viewDir.y;
+        const float directional=1.0+0.55*(1.0-roughness*roughness)*clamp(reflectedY,-1.0,1.0);
+        color+=base*(zmMetal*max(environmentEnergy,0.0)*directional);
+    }
+    color=lt2RasterDisplay(color);
     if(poolWater){
         // Grazing-angle Fresnel, soft cool highlights and bottom visibility
         // through the transparent polygon. No DXR/SSR dependency.

@@ -1,5 +1,20 @@
 # CSE WARP — moteur 3D V17
 
+## LT2 — profil géométrique retenu (12 décembre 2026)
+
+Décision de promotion : Async Prepare 002 actif par défaut, Geometry 001 G2 et Experimental 004 masque 7 (Fine + Tight + Hierarchy), Shader 002 désactivé. Pré-passe de profondeur maintenue. Les essais Batch, Cache et Depth OFF restent des options de laboratoire, jamais activées par défaut. Aucun changement de scène ni intégration FSR2.
+
+| Confirmation HD620 / scène V17.649 / MSAA 8x | G2 | Masque 7 | Gain FPS |
+|---|---:|---:|---:|
+| 1280 × 720 | 22,049 | 22,506 | +2,07 % |
+| 1920 × 1080 | 13,643 | 13,978 | +2,45 % |
+
+Source : LT2-Experimental-004-20261211-233526.zip, 84 phases, aucune erreur déclarée, build 72 ([commit mesuré](https://github.com/glaby91/moteur3d/commit/a146e40ecffd930f2f615465e2e3f87e84304a29)). En 720p, 1 % low 10,685 → 10,375 FPS : léger recul. Parité visuelle non certifiée ; vérifier eau, miroirs et transparences. Tests CPU 1250 cas et compilation Windows du build 72 réussis. Les autres plateformes ne sont pas benchmarkées pour ce profil.
+
+Retour G2 : `CSE_WARP_LT2_EXPERIMENT_004=0` ; retour Geometry 001 G0 : ajouter `CSE_WARP_LT2_GEOMETRY_001=0`. La comparaison explicite des masques est conservée sur la branche expérimentale. Le profil de production ne prétend pas à une validation visuelle exhaustive.
+
+
+
 **Intégration master : V17.037 · source Beta 56 + Modular 003 · scène indépendante V17.644.**
 CSE WARP V17 réunit l’interface d’exploration, plusieurs backends de rendu, le noyau moteur partagé avec V16, les outils de benchmark et un mécanisme de mise à jour de scène. La V17 reste une version expérimentale : les performances et la présentation native doivent être mesurées sur le GPU visé.
 

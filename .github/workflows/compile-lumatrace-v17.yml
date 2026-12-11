@@ -4,12 +4,24 @@ on:
   push:
     branches:
       - official/v17-lumatrace
+      - experiment/lt2-async-prepare-001
+      - experiment/lt2-shader-001
+      - experiment/lt2-shader-002
+      - experiment/lt2-shader-003
+      - experiment/lt2-geometry-001
+      - experiment/lt2-experimental-004
+      - release/lt2-geometry-validated-004
       - master
     paths:
       - 'v17/**'
       - 'v16/**'
       - 'experiments/2026-10-30-cote-ete-gt/native_v14/**'
       - '.github/workflows/compile-lumatrace-v17.yml'
+      - 'tools/validate-lt2-shader.ps1'
+      - 'tools/BENCH_LT2_SHADER_003.*'
+      - 'tools/BENCH_LT2_GEOMETRY_001.*'
+      - 'tools/BENCH_LT2_EXPERIMENTAL_004.*'
+      - 'tools/test_lt2_experimental004.cpp'
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,10 +30,22 @@ concurrency:
   group: compile-lumatrace-v17-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  preflight:
+    name: Experimental 004 — 1250 CPU invariant cases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate pure C++ functions before Windows build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/test_lt2_experimental004.cpp -o /tmp/lt2check
+          /tmp/lt2check
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer tools/test_lt2_experimental004.cpp -o /tmp/lt2check_san
+          /tmp/lt2check_san
   compile:
+    needs: preflight
     name: V17 + shared V16 engine — MSVC x64
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - name: Install Qt 6.8.3
@@ -41,20 +65,41 @@ jobs:
           cache: true
           stripdown: true
           install_swiftshader: false
+      - name: Compile real raster HLSL permutations with FXC
+        if: (startsWith(github.ref_name, 'experiment/lt2-shader-') || github.ref_name == 'experiment/lt2-geometry-001' || github.ref_name == 'experiment/lt2-experimental-004')
+        shell: pwsh
+        run: ./tools/validate-lt2-shader.ps1
+      - name: Publish FXC diagnostics
+        if: always() && (startsWith(github.ref_name, 'experiment/lt2-shader-') || github.ref_name == 'experiment/lt2-geometry-001' || github.ref_name == 'experiment/lt2-experimental-004')
+        uses: actions/upload-artifact@v6
+        with:
+          name: LT2-Shader-FXC-${{ github.run_number }}
+          path: lt2-shader-validation/
+          if-no-files-found: warn
       - name: Configure V17
         shell: pwsh
         run: >-
           cmake -S v17 -B build-v17-lumatrace -G "Visual Studio 17 2022" -A x64
           -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
           -DM3D_REQUIRE_VULKAN=ON
+          -DCSE_WARP_NATIVE_BACKENDS=ON
+          -DCSE_WARP_BACKEND_TESTS=ON
           -DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER
           -DV17_GIT_SHA=$env:GITHUB_SHA
+      - name: Compile and run LT2 CPU regression tests
+        shell: pwsh
+        run: |
+          cmake --build build-v17-lumatrace --config Release --target v17_lt2_async_prepare_test v17_lt2_visibility_prepare_test v17_lt2_async_1000_test v17_lt2_rank_parity_test --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-v17-lumatrace -C Release -R "^v17_lt2_(async_prepare|visibility_prepare|async_1000|rank_parity)$" --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile V17 application and shared engine
         run: cmake --build build-v17-lumatrace --config Release --target moteur3d_v17 --parallel 4
       - name: Assemble engine-only package; scene downloads at startup
         shell: pwsh
         run: |
-          $base = "dist-v17-lumatrace"
+          $label = if ($env:GITHUB_REF_NAME -eq "experiment/lt2-experimental-004") { "LT2-Experimental-004" } elseif ($env:GITHUB_REF_NAME -eq "experiment/lt2-geometry-001") { "LT2-Geometry-001" } elseif ($env:GITHUB_REF_NAME -eq "experiment/lt2-shader-003") { "LT2-Shader-003" } elseif ($env:GITHUB_REF_NAME -eq "experiment/lt2-shader-002") { "LT2-Shader-002" } elseif ($env:GITHUB_REF_NAME -eq "experiment/lt2-shader-001") { "LT2-Shader-001" } else { "LT2-Async-002" }
+          $base = "dist-v17-lumatrace/$label-$env:GITHUB_RUN_NUMBER-$($env:GITHUB_SHA.Substring(0,8))"
           New-Item -ItemType Directory -Force $base | Out-Null
           $exe = Get-ChildItem -Path build-v17-lumatrace -Recurse -Filter moteur3d_v17.exe | Select-Object -First 1
           $core = Get-ChildItem -Path build-v17-lumatrace -Recurse -Filter moteur3d_v16_core.dll | Select-Object -First 1
@@ -71,12 +116,94 @@ jobs:
           if (!(Test-Path $vulkanSource)) { throw "The Vulkan SPIR-V shaders were not generated" }
           New-Item -ItemType Directory -Force (Join-Path $base "vulkan") | Out-Null
           Copy-Item (Join-Path $vulkanSource "*") (Join-Path $base "vulkan") -Force
+          foreach ($dir in @("backends","shaders","materials","pavillon01","material-lab","pripyat-photo2scene-proof")) {
+            $source = Join-Path $exe.DirectoryName $dir
+            if (Test-Path $source) { Copy-Item $source $base -Recurse -Force }
+          }
+          if (!(Test-Path "$base/backends/lumatrace.dll")) { throw "Missing native LumaTrace module" }
+          if (!(Test-Path "$base/shaders/m3d_raytrace_compute.hlsl")) { throw "Missing compute shader" }
+          New-Item -ItemType Directory -Force "$base/materials" | Out-Null
+          Copy-Item "v17/materials/zmaterial8192.json" "$base/materials/" -Force
+          @(
+            '@echo off'
+            'cd /d "%~dp0"'
+            'set CSE_WARP_LT2_ASYNC_PREPARE=1'
+            'start "" "%~dp0moteur3d_v17.exe"'
+          ) | Set-Content "$base/LT2_ASYNC_ON.bat" -Encoding ascii
+          @(
+            '@echo off'
+            'cd /d "%~dp0"'
+            'set CSE_WARP_LT2_ASYNC_PREPARE=0'
+            'start "" "%~dp0moteur3d_v17.exe"'
+          ) | Set-Content "$base/LT2_ASYNC_OFF.bat" -Encoding ascii
+          if ($env:GITHUB_REF_NAME -eq "experiment/lt2-shader-002") {
+            foreach ($mode in @(0,1,2,3)) {
+              @('@echo off','cd /d "%~dp0"','set CSE_WARP_LT2_ASYNC_PREPARE=1',"set CSE_WARP_LT2_SHADER_002=$mode",'start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$base/LT2_SHADER_002_MODE_$mode.bat" -Encoding ascii
+            }
+          }
+          if ($env:GITHUB_REF_NAME -eq "experiment/lt2-shader-003") {
+            $bench = "tools/BENCH_LT2_SHADER_003.ps1"
+            $tokens=$null; $parseErrors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $bench).Path,[ref]$tokens,[ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
+            Copy-Item $bench "$base/" -Force
+            Copy-Item "tools/BENCH_LT2_SHADER_003.bat" "$base/" -Force
+            @(
+              "LT2 Shader 003: run BENCH_LT2_SHADER_003.bat from this directory."
+              "First install or open the Pavilion scene in WARP, then close WARP."
+              "Close all other WARP instances. Plug laptop into AC. Do not interact during test."
+              "12 profiles: 720p/1080p x MSAA 1/2/4/8, separate Shader 002 modes and repeat."
+              "Send the generated LT2-Profile-003-*.zip, including partial results if errors occur."
+              "Diagnostic settings are not the engine's default rendering quality."
+            ) | Set-Content "$base/README_BENCH_LT2_SHADER_003.txt" -Encoding ascii
+            if (!(Test-Path "$base/BENCH_LT2_SHADER_003.bat") -or !(Test-Path "$base/BENCH_LT2_SHADER_003.ps1")) { throw "Missing benchmark launcher" }
+          }
+          if ($env:GITHUB_REF_NAME -eq "experiment/lt2-geometry-001") {
+            $bench = "tools/BENCH_LT2_GEOMETRY_001.ps1"
+            $tokens=$null; $parseErrors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $bench).Path,[ref]$tokens,[ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
+            Copy-Item $bench "$base/" -Force
+            Copy-Item "tools/BENCH_LT2_GEOMETRY_001.bat" "$base/" -Force
+            @(
+              "LT2 Geometry 001: run BENCH_LT2_GEOMETRY_001.bat from this directory."
+              "First install/open the Pavilion scene in WARP, then close WARP."
+              "18 runs: 720p/1080p x 3 modes x 3 repetitions; 8x MSAA, Async ON, shader 002 OFF."
+              "Modes: 0=4096, 1=512, 2=128 triangles per batch. No index reorder."
+              "Send the generated LT2-Geometry-001-*.zip, including partial results."
+            ) | Set-Content "$base/README_BENCH_LT2_GEOMETRY_001.txt" -Encoding ascii
+            if (!(Test-Path "$base/BENCH_LT2_GEOMETRY_001.bat") -or !(Test-Path "$base/BENCH_LT2_GEOMETRY_001.ps1")) { throw "Missing benchmark launcher" }
+          }
+          if ($env:GITHUB_REF_NAME -eq "experiment/lt2-experimental-004") {
+            $bench = "tools/BENCH_LT2_EXPERIMENTAL_004.ps1"
+            $tokens=$null; $parseErrors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $bench).Path,[ref]$tokens,[ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
+            Copy-Item $bench "$base/" -Force
+            Copy-Item "tools/BENCH_LT2_EXPERIMENTAL_004.bat" "$base/" -Force
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_LT2_ASYNC_PREPARE=1','set CSE_WARP_LT2_GEOMETRY_001=2','set CSE_WARP_LT2_SHADER_002=0','set CSE_WARP_LT2_EXPERIMENT_004=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$base/LANCER_LT2_REFERENCE_G2.bat" -Encoding ascii
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_LT2_ASYNC_PREPARE=1','set CSE_WARP_LT2_GEOMETRY_001=2','set CSE_WARP_LT2_SHADER_002=0','set CSE_WARP_LT2_EXPERIMENT_004=63','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$base/LANCER_LT2_TOUT_ACTIF.bat" -Encoding ascii
+            @(
+              "LT2 Experimental 004: run BENCH_LT2_EXPERIMENTAL_004.bat."
+              "Install/open the Pavilion scene first, then close WARP."
+              "G2 reference, Shader 002 OFF, Async ON, MSAA 8x."
+              "Mask: 1 finer blocks, 2 tight frustum, 4 hierarchy, 8 no depth prepass, 16 compact indices, 32 exact cache."
+              "Screen six functions and combined mask, then confirm candidates at 720p and 1080p."
+              "Performance finalists only; visual parity is not automatically certified."
+              "Send LT2-Experimental-004-*.zip, including partial results."
+            ) | Set-Content "$base/README_BENCH_LT2_EXPERIMENTAL_004.txt" -Encoding ascii
+          }
+          if ($env:GITHUB_REF_NAME -eq "master" -or $env:GITHUB_REF_NAME -eq "release/lt2-geometry-validated-004") {
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_LT2_ASYNC_PREPARE=1','set CSE_WARP_LT2_GEOMETRY_001=2','set CSE_WARP_LT2_SHADER_002=0','set CSE_WARP_LT2_EXPERIMENT_004=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$base/LANCER_LT2_REFERENCE_G2.bat" -Encoding ascii
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_LT2_ASYNC_PREPARE=1','set CSE_WARP_LT2_GEOMETRY_001=2','set CSE_WARP_LT2_SHADER_002=0','set CSE_WARP_LT2_EXPERIMENT_004=7','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$base/LANCER_LT2_OPTIMISE.bat" -Encoding ascii
+          }
+          Copy-Item "docs/performance/LT2_ASYNC_PREPARE_002.md" "$base/" -Force
           windeployqt --release --no-translations "$base/moteur3d_v17.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish Windows x64 package
         uses: actions/upload-artifact@v6
         with:
-          name: LumaTrace-V17-Windows-x64
+          name: ${{ (github.ref_name == 'master' || github.ref_name == 'release/lt2-geometry-validated-004') && 'LT2-Geometry-Validated-004' || github.ref_name == 'experiment/lt2-experimental-004' && 'LT2-Experimental-004' || github.ref_name == 'experiment/lt2-geometry-001' && 'LT2-Geometry-001' || github.ref_name == 'experiment/lt2-shader-003' && 'LT2-Shader-003' || github.ref_name == 'experiment/lt2-shader-002' && 'LT2-Shader-002' || github.ref_name == 'experiment/lt2-shader-001' && 'LT2-Shader-001' || 'LT2-Async-002' }}-Windows-x64-${{ github.run_number }}
           path: dist-v17-lumatrace/
           if-no-files-found: error
           compression-level: 6

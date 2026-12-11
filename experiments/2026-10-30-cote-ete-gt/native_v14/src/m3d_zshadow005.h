@@ -42,7 +42,7 @@ inline Upload packDepth(const ShadowMap& m,bool compact){
     return out;
 }
 inline void traceRows(const Scene& s,const ShadowMap& m,std::vector<float>& data,
-                      int w,int h,float pitch,float centerX,float centerY,Stats& st,bool legacyGrid=false){
+                      int w,int h,float pitch,float centerX,float centerY,Stats& st,bool legacyGrid=false,unsigned workerLimit=0){
     const V L=zshadow::direction(m);const bool avx=st.avx2;
     const auto work=[&](int first,int last){
         Stats local{};local.avx2=avx;
@@ -58,7 +58,7 @@ inline void traceRows(const Scene& s,const ShadowMap& m,std::vector<float>& data
     };
     const auto merge=[&](const Stats& a){st.tests+=a.tests;st.aabb+=a.aabb;st.nodes+=a.nodes;st.simdTrianglePackets+=a.simdTrianglePackets;};
     const unsigned hw=std::thread::hardware_concurrency();
-    const unsigned workers=std::min<unsigned>(8u,std::max(1u,hw>2?hw-1:hw));
+    const unsigned workers=std::min<unsigned>(workerLimit?workerLimit:8u,std::max(1u,hw>2?hw-1:hw));
     if(workers==1||h<64){merge(work(0,h));return;}
     std::vector<std::future<Stats>> pending;std::vector<Stats> done;
     try{
@@ -71,7 +71,7 @@ inline void traceRows(const Scene& s,const ShadowMap& m,std::vector<float>& data
     }
     for(const auto& a:done)merge(a);
 }
-inline void buildGlobal(ShadowMap& m,const Scene& s,Stats& st){
+inline void buildGlobal(ShadowMap& m,const Scene& s,Stats& st,unsigned workerLimit=0){
     if(s.root<0||size_t(s.root)>=s.node.size())return;
     const Node& n=s.node[s.root];const V L=zshadow::direction(m);
     float minX=INF,minY=INF,maxX=-INF,maxY=-INF,maxZ=0.f;
@@ -86,7 +86,7 @@ inline void buildGlobal(ShadowMap& m,const Scene& s,Stats& st){
     m.globalCenterX=minX*.5f+maxX*.5f;m.globalCenterY=minY*.5f+maxY*.5f;
     m.globalPitch=pitch;m.depthRange=maxZ+2.f;
     m.globalDepth.resize(size_t(globalSide)*globalSide);
-    traceRows(s,m,m.globalDepth,globalSide,globalSide,pitch,m.globalCenterX,m.globalCenterY,st);
+    traceRows(s,m,m.globalDepth,globalSide,globalSide,pitch,m.globalCenterX,m.globalCenterY,st,false,workerLimit);
 }
 inline float fineWeight(const ShadowMap& m,float x,float y){
     const float e=std::min({x,y,float(shadowWidth(m)-1)-x,float(m.size-1)-y});

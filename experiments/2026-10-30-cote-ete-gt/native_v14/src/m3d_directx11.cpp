@@ -9,6 +9,9 @@
 #include "m3d_directx11_sky_shader.h"
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
+#include "m3d_lt2_visibility.h"
+#include "m3d_lt2_geometry001.h"
+#include "m3d_lt2_experimental004.h"
 #include "m3d_dx11_r001.h"
 #include "m3d_dx11_emission.h"
 #include "m3d_zmaterial.h"
@@ -140,6 +143,11 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include "m3d_dx11_atmosphere.h"
 
 using Microsoft::WRL::ComPtr;
+
+namespace m3d::lt2 {
+static thread_local const FrameContext* activeFrameContext=nullptr;
+void setFrameContext(const FrameContext* frame) noexcept {activeFrameContext=frame;}
+}
 
 namespace m3d {
 namespace {
@@ -477,6 +485,26 @@ public:
                 lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
             if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
         }
+        const auto* preparation=nativeHwnd&&lumaBvh?lt2::activeFrameContext:nullptr;
+        bool preparedVisibility=false,lt2VisibilityUsed=false,lt2TransparentReused=false;
+        const unsigned expFlags=nativeHwnd&&lumaBvh?lt2::experimental004::mask():0u;
+        bool expBatchUsed=false;
+        if(preparation&&preparation->exchange){
+            // Publish only CPU bounds, once per successful geometry lifetime.
+            // No scene or COM pointer is present in this immutable catalogue.
+            constexpr size_t maxChunks=262144;
+            if(!lt2Catalogue_&&chunks_.size()<=maxChunks&&boxChunks_.size()<=maxChunks-chunks_.size()){
+                try {
+                    auto catalogue=std::make_shared<lt2::Catalogue>();
+                    catalogue->opaque.reserve(chunks_.size());catalogue->boxes.reserve(boxChunks_.size());
+                    for(const auto& chunk:chunks_)catalogue->opaque.push_back({chunk.mn,chunk.mx});
+                    for(const auto& chunk:boxChunks_)catalogue->boxes.push_back({chunk.mn,chunk.mx});
+                    lt2Catalogue_=std::move(catalogue);
+                }catch(const std::bad_alloc&){ /* preserve the original synchronous path */ }
+            }
+            preparation->exchange->publish(lt2Catalogue_);
+            preparedVisibility=lt2::usable(preparation->candidate,lt2Catalogue_,cam,chunks_.size(),boxChunks_.size());
+        }
         char zValue[16]{};const DWORD zLength=GetEnvironmentVariableA("M3D_V17_ZREFLECT",zValue,DWORD(sizeof(zValue)));
         const char* zOpt=(zLength>0&&zLength<sizeof(zValue))?zValue:nullptr;
         // Z Reflect is retained for explicit diagnostics only. Production
@@ -597,7 +625,7 @@ public:
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
             cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
-            cb.materialOpacity[m][3]=float(raster_material::authoredMask(scene.mat[m]));
+            cb.materialOpacity[m][3]=float(raster_material::authoredMask(scene.mat[m])|(uint32_t(lt2ConstantRoughness_[m])<<8u));
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
         }
@@ -837,16 +865,51 @@ public:
             const double d=n[3],margin=.01+1.e-5*(std::abs(x)+std::abs(y)+std::abs(z)+std::abs(d));
             return !(x+y+z+d < -margin);
         };
-        const bool depthPrepass=(!secondary||reflectionDepth) && !(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0)
-            &&!(zPrepassEnv&&std::strcmp(zPrepassEnv,"0")==0);
-        const bool reuseVisibility=dxR001&&cullEnabled&&depthPrepass;
+        const bool depthPrepass=lt2::experimental004::depthEnabled(secondary?0u:expFlags,
+            (!secondary||reflectionDepth) && !(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0)
+            &&!(zPrepassEnv&&std::strcmp(zPrepassEnv,"0")==0));
+        const bool reuseVisibility=(dxR001||(lumaBvh&&!secondary&&lt2::geometry001::mode()!=0u&&!preparedVisibility))&&cullEnabled&&depthPrepass;
         if(reuseVisibility){
             dx11::r001::fillVisibilityMask(chunks_,dxChunkMask_,visibleForPass);
             dx11::r001::fillVisibilityMask(boxChunks_,dxBoxMask_,visibleForPass);
         }
+        // Primary static draw only; optical/transparent/shadow data stay intact.
+        const bool expSelection=!secondary&&cullEnabled&&(expFlags&(2u|4u|16u|32u));
+        if(expSelection){
+            using namespace lt2::experimental004;
+            const bool hit=reuseCache(expFlags,expCacheValid_,lt2::sameCamera(expCacheCamera_,activeCam),expChunkMask_.size(),chunks_.size())&&expBoxMask_.size()==boxChunks_.size();
+            if(!hit){
+                expCompactValid_=false;
+                const auto tight=[&](const DrawChunk& chunk){return dxFrustum.visible(chunk.mn,chunk.mx);};
+                const auto ref=[&](const auto& source,const auto* prepared,size_t i){
+                    if(preparedVisibility&&prepared){lt2VisibilityUsed=true;return (*prepared)[i]!=0;}
+                    return visibleForPass(source[i]);
+                };
+                const auto* candidate=preparedVisibility?preparation->candidate:nullptr;
+                visibility(chunks_,expChunkMask_,expFlags,[&](size_t i){return ref(chunks_,candidate?&candidate->opaque:nullptr,i);},tight);
+                visibility(boxChunks_,expBoxMask_,expFlags,[&](size_t i){return ref(boxChunks_,candidate?&candidate->boxes:nullptr,i);},tight);
+                expCacheCamera_=activeCam;expCacheValid_=true;
+            }
+        }
         auto chunkVisible=[&](const DrawChunk& chunk,const std::vector<DrawChunk>& source,const std::vector<uint8_t>& mask){
+            if(expSelection){if(&source==&chunks_)return expChunkMask_[size_t(&chunk-source.data())]!=0;
+                if(&source==&boxChunks_)return expBoxMask_[size_t(&chunk-source.data())]!=0;}
+            // Primary camera only. Secondary optical passes, ellipses and
+            // foliage retain their own original visibility and LOD logic.
+            if(preparedVisibility&&!secondary&&cullEnabled&&!dxR001){
+                const auto* candidate=preparation->candidate;
+                if(&source==&chunks_){lt2VisibilityUsed=true;return candidate->opaque[size_t(&chunk-source.data())]!=0;}
+                if(&source==&boxChunks_){lt2VisibilityUsed=true;return candidate->boxes[size_t(&chunk-source.data())]!=0;}
+            }
             return reuseVisibility?mask[size_t(&chunk-source.data())]!=0:visibleForPass(chunk);
         };
+        bool compact=false;UINT compactCount=0;
+        if(expSelection&&(expFlags&16u)&&staticGeometryPreparationEnabled_&&!expSourceIndices_.empty()){
+            if((expFlags&32u)&&expCompactValid_){compact=true;compactCount=expCompactCount_;}
+            else {compact=prepareExperimentalIndices(compactCount);expCompactValid_=compact;expCompactCount_=compactCount;}
+            if(compact&&compactCount)context_->IASetIndexBuffer(expIndexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
+            expBatchUsed=expBatchUsed||compact;
+        }
         if(depthPrepass){
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
             const bool leanDepth=lumaBvh&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
@@ -858,7 +921,8 @@ public:
             context_->PSSetShader(secondary?reflectionDepthPs_.Get():nullptr,nullptr,0);
             // Static opaque walls, floors and other architectural meshes.
             if(vertexCount_){
-                if(!cullEnabled){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);else context_->Draw(vertexCount_,0);reflectDepthTriangles+=(staticGeometryPreparationEnabled_?indexCount_:vertexCount_)/3;}
+                if(compact){if(compactCount)context_->DrawIndexed(compactCount,0,0);reflectDepthTriangles+=compactCount/3;}
+                else if(!cullEnabled){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);else context_->Draw(vertexCount_,0);reflectDepthTriangles+=(staticGeometryPreparationEnabled_?indexCount_:vertexCount_)/3;}
                 else{
                     UINT start=0,count=0;
                     auto flush=[&]{if(count){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(count,start,0);else context_->Draw(count,start);reflectDepthTriangles+=count/3;count=0;}};
@@ -904,7 +968,8 @@ public:
             bindMainGeometry();
         }
         if(vertexCount_){
-            if(!cullEnabled){
+            if(compact){if(compactCount){context_->DrawIndexed(compactCount,0,0);++drawCalls;}submittedVertices+=compactCount;reflectColorTriangles+=compactCount/3;}
+            else if(!cullEnabled){
                 if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);
                 else context_->Draw(vertexCount_,0);
                 ++drawCalls;
@@ -932,6 +997,7 @@ public:
             }
         }
         
+        if(compact&&compactCount)context_->IASetIndexBuffer(indexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
         if(boxInstanceCount_){
             ID3D11Buffer* buffers[]={boxVertices_.Get(),boxInstances_.Get()};
             UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuBoxInstance))};
@@ -1071,9 +1137,20 @@ public:
         }
         if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
             const auto& transparentOrder=transparentSort_.sort(activeCam.f);
-            D3D11_MAPPED_SUBRESOURCE transparentMap{};hr=context_->Map(transparentVertices_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&transparentMap);
-            if(FAILED(hr)){error=L"Impossible de préparer les surfaces transparentes DirectX 11.";return false;}
-            auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(size_t i:transparentOrder)for(const auto& v:transparent_[i].v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
+            // The same immutable geometry and exact sorted order produce the
+            // same bytes. Avoid WRITE_DISCARD and CPU copy when unchanged.
+            if(preparation&&transparentUploaded_&&transparentOrder==lastTransparentOrder_){
+                lt2TransparentReused=true;
+            }else{
+                D3D11_MAPPED_SUBRESOURCE transparentMap{};hr=context_->Map(transparentVertices_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&transparentMap);
+                if(FAILED(hr)){error=L"Impossible de préparer les surfaces transparentes DirectX 11.";return false;}
+                auto* out=static_cast<GpuVertex*>(transparentMap.pData);for(size_t i:transparentOrder)for(const auto& v:transparent_[i].v)*out++=v;context_->Unmap(transparentVertices_.Get(),0);
+                transparentUploaded_=false;
+                if(preparation){
+                    try{lastTransparentOrder_=transparentOrder;transparentUploaded_=true;}
+                    catch(const std::bad_alloc&){lastTransparentOrder_.clear();}
+                }
+            }
             context_->IASetInputLayout(layout_.Get());
             context_->VSSetShader(vs_.Get(),nullptr,0);
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
@@ -1192,7 +1269,9 @@ public:
                 const char* value=std::getenv("CSE_WARP_DX_BENCH_PRESENT_INTERVAL");
                 return value && std::strcmp(value,"1")==0 ? 1u : 0u;
             }();
+            const auto presentStart=Clock::now();
             hr=swapchain_->Present(syncInterval,0);
+            const auto presentEnd=Clock::now();
             if(syncInterval && hr==DXGI_STATUS_OCCLUDED){
                 error=L"DXGI presentation window is occluded.";
                 return false;
@@ -1213,6 +1292,12 @@ public:
                 nativeStats->rasterMsaaActual=sampleCount_;nativeStats->rasterMsaaRequested=quality.msaaSamples;nativeStats->rasterAnisotropyActual=float(samplerAnisotropy_);nativeStats->rasterPresentMode=syncInterval?6u:5u;
                 nativeStats->threads=0;
                 nativeStats->readbackBufferCount=0;
+                nativeStats->lt2PreparedVisibilityUsed=lt2VisibilityUsed;
+                nativeStats->lt2ExperimentalBatchUsed=expBatchUsed;
+                nativeStats->lt2TransparentUploadReused=lt2TransparentReused;
+                nativeStats->lt2PresentMs=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
+                nativeStats->lt2CpuBeforePresentMs=std::chrono::duration<double,std::milli>(presentStart-started).count();
+                nativeStats->lt2PreparedVisibilityChunks=lt2VisibilityUsed?uint64_t(chunks_.size())+boxChunks_.size():0;
                 nativeStats->gpuDrawCalls=drawCalls;
                 nativeStats->dxR001Enabled=dxR001;
                 nativeStats->dxLightReferenceCount=dxLightReferenceCount;
@@ -1660,7 +1745,13 @@ private:
         }
         if(FAILED(hr)){error=L"Aucun périphérique Direct3D 11 matériel n’est disponible.";return false;}
         // Keep each embedded HLSL literal below MSVC C2026 limits, then compile the unchanged source.
-        const std::string shaderSource = std::string(dx11::shaders::raster::kShader) + dx11::shaders::raster::kShadow005Continuation +
+        // Independent, process-local flags; invalid values use safe reference mode.
+        const char* lt2ShaderMode=std::getenv("CSE_WARP_LT2_SHADER_002");
+        const int lt2Mode=!lt2ShaderMode?0:(std::strcmp(lt2ShaderMode,"1")==0?1:std::strcmp(lt2ShaderMode,"2")==0?2:std::strcmp(lt2ShaderMode,"3")==0?3:0);
+        std::string lt2ShaderPrefix;
+        if(lt2Mode&1)lt2ShaderPrefix+="#define CSE_LT2_TEXTURE_002 1\n";
+        if(lt2Mode&2)lt2ShaderPrefix+="#define CSE_LT2_LIGHT_002 1\n";
+        const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
         ComPtr<ID3DBlob> vsCode,lumaVsCode,boxVsCode,ellipseVsCode,psCode,errors;
@@ -1715,7 +1806,7 @@ private:
         const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
         if(objectEnv&&std::strcmp(objectEnv,"1")==0){
             try{
-                const std::string objectSource=std::string("#define CSE_ESCARGOT_RASTER_DIRECT 1\n")+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
+                const std::string objectSource=lt2ShaderPrefix+"#define CSE_ESCARGOT_RASTER_DIRECT 1\n"+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
                 ComPtr<ID3DBlob> objectCode;errors.Reset();
                 HRESULT objectHr=m3d::dx11::compileCached(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);
                 if(FAILED(objectHr))objectShaderError_=shaderError(L"Object GPU pixel shader compilation");
@@ -1923,8 +2014,9 @@ private:
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
-        transparent_.clear();transparentSort_={};vertexCount_=0;indexCount_=0;
-        chunks_.clear();boxChunks_.clear();
+        transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
+        chunks_.clear();boxChunks_.clear();lt2Catalogue_.reset();
+        expCacheValid_=false;expCompactValid_=false;expCompactCount_=0;expIndexBuffer_.Reset();expIndexCapacity_=0;std::vector<uint32_t>().swap(expSourceIndices_);std::vector<uint32_t>().swap(expCompactIndices_);
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
         ellipseVertexCounts_.fill(0);ellipses_.clear();ellipseInstanceCount_=0;
@@ -2094,24 +2186,9 @@ private:
                 error=L"Allocation des instances GPU impossible.";return false;
             }
             boxInstanceCount_=UINT(boxData.size());
-            constexpr size_t kBoxBatch=128;
-            for(size_t first=0;first<boxData.size();first+=kBoxBatch){
-                const size_t end=std::min(boxData.size(),first+kBoxBatch);
-                DrawChunk batch;
-                batch.first=UINT(first);batch.count=UINT(end-first);
-                batch.mn={boxData[first].lo[0],boxData[first].lo[1],boxData[first].lo[2]};
-                batch.mx={boxData[first].hi[0],boxData[first].hi[1],boxData[first].hi[2]};
-                for(size_t i=first+1;i<end;++i){
-                    const auto& box=boxData[i];
-                    for(int axis=0;axis<3;++axis){
-                        float *lo=axis==0?&batch.mn.x:axis==1?&batch.mn.y:&batch.mn.z;
-                        float *hi=axis==0?&batch.mx.x:axis==1?&batch.mx.y:&batch.mx.z;
-                        *lo=std::min(*lo,box.lo[axis]);
-                        *hi=std::max(*hi,box.hi[axis]);
-                    }
-                }
-                boxChunks_.push_back(batch);
-            }
+            const unsigned geoMode=lumaTrace?lt2::geometry001::mode():0u;
+            lt2::geometry001::build(boxChunks_,boxData.size(),lt2::experimental004::boxBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::boxBatch(geoMode)),
+                [&](size_t i){DrawChunk c;const auto& box=boxData[i];c.mn={box.lo[0],box.lo[1],box.lo[2]};c.mx={box.hi[0],box.hi[1],box.hi[2]};return c;});
         }
         if(!ellipses_.empty()){
             // Low / medium / high: 8×16, 16×32 and 32×64. Shared meshes are
@@ -2187,23 +2264,13 @@ private:
         sourceVertexCount_=prepared.sourceVertexCount;uniqueVertexCount_=prepared.uniqueVertexCount;
         const auto& geometryVertices=useStaticGeometry?prepared.vertices:mesh.vertices;
         if(!geometryVertices.empty()){
-            constexpr size_t kChunkIndices=3u*4096u;
+            const unsigned geoMode=lumaTrace?lt2::geometry001::mode():0u;
             const size_t drawIndexCount=useStaticGeometry?prepared.indices.size():geometryVertices.size();
             const auto vertexAt=[&](size_t i)->const GpuVertex&{
                 return useStaticGeometry?prepared.vertices[prepared.indices[i]]:geometryVertices[i];
             };
-            for(size_t start=0;start<drawIndexCount;start+=kChunkIndices){
-                const size_t end=std::min(start+kChunkIndices,drawIndexCount);
-                DrawChunk chunk;chunk.first=UINT(start);chunk.count=UINT(end-start);
-                const auto& first=vertexAt(start);
-                chunk.mn={first.p[0],first.p[1],first.p[2]};chunk.mx=chunk.mn;
-                for(size_t i=start;i<end;++i){
-                    const auto& v=vertexAt(i);
-                    chunk.mn.x=std::min(chunk.mn.x,v.p[0]);chunk.mn.y=std::min(chunk.mn.y,v.p[1]);chunk.mn.z=std::min(chunk.mn.z,v.p[2]);
-                    chunk.mx.x=std::max(chunk.mx.x,v.p[0]);chunk.mx.y=std::max(chunk.mx.y,v.p[1]);chunk.mx.z=std::max(chunk.mx.z,v.p[2]);
-                }
-                chunks_.push_back(chunk);
-            }
+            lt2::geometry001::build(chunks_,drawIndexCount,3u*lt2::experimental004::triangleBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::triangleBatch(geoMode)),
+                [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;
             const void* geometryData=geometryVertices.data();
@@ -2261,6 +2328,7 @@ private:
             D3D11_SUBRESOURCE_DATA indexInit{};indexInit.pSysMem=prepared.indices.data();
             const HRESULT indexResult=device_->CreateBuffer(&indexDesc,&indexInit,&indexBuffer_);
             if(FAILED(indexResult)){error=L"Allocation du tampon d’indices DirectX 11 impossible.";return false;}
+            if(lumaTrace&&(lt2::experimental004::mask()&16u)&&prepared.indices.size()<=16u*1024u*1024u){try{expSourceIndices_=prepared.indices;}catch(const std::bad_alloc&){expSourceIndices_.clear();}}
             if(lumaTrace){
                 D3D11_SHADER_RESOURCE_VIEW_DESC view{};
                 view.Format=DXGI_FORMAT_R32_UINT;
@@ -2394,6 +2462,25 @@ private:
             if(!reuseColor){sub[subIndex].pSysMem=color.data();sub[subIndex].SysMemPitch=targetSize*4;sub[subIndex].SysMemSlicePitch=targetSize*targetSize*4;}
             if(normal)normalSub[normalIndex]={normal->data(),targetSize*4,targetSize*targetSize*4};
             if(rough)roughSub[roughIndex]={rough->data(),targetSize,targetSize*targetSize};
+        }
+        // Cache exact constant-layer metadata from the bytes actually uploaded.
+        // Zero = nonconstant/unknown; 1..256 = R8 value + 1.
+        lt2ConstantRoughness_.fill(0);
+        std::vector<uint16_t> constantCodes(roughCount,0);
+        for(UINT layer=0;layer<roughCount;++layer){
+            const auto& first=mipRoughness[size_t(layer)*mipLevels];
+            if(first.empty())continue;
+            const uint8_t value=first.front();
+            bool constant=true;
+            for(UINT level=0;level<mipLevels&&constant;++level){
+                const auto& bytes=mipRoughness[size_t(layer)*mipLevels+level];
+                constant=!bytes.empty()&&std::all_of(bytes.begin(),bytes.end(),[value](uint8_t v){return v==value;});
+            }
+            if(constant)constantCodes[layer]=uint16_t(value)+1u;
+        }
+        for(UINT m=0;m<matCount;++m){
+            const int layer=std::abs(roughnessLayers_[m])-1;
+            if(layer>=0&&UINT(layer)<roughCount)lt2ConstantRoughness_[m]=constantCodes[size_t(layer)];
         }
         D3D11_TEXTURE2D_DESC td{};td.Width=texSize;td.Height=texSize;td.MipLevels=mipLevels;td.ArraySize=matCount;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;ComPtr<ID3D11Texture2D> texture;
         D3D11_SHADER_RESOURCE_VIEW_DESC sv{};sv.Format=td.Format;sv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;sv.Texture2DArray.MipLevels=mipLevels;sv.Texture2DArray.ArraySize=matCount;
@@ -2731,6 +2818,7 @@ private:
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
     std::array<int32_t,256> normalLayers_{},roughnessLayers_{};
+    std::array<uint16_t,256> lt2ConstantRoughness_{};
     uint64_t zMemoryTextureBytes_=0,zMemoryTextureBaselineBytes_=0;
     uint32_t zMemoryNormalLayers_=0,zMemoryRoughnessLayers_=0;bool zMemoryTexturesCompact_=false;
     zmemory::NativeTiming zMemoryTiming_;
@@ -2793,7 +2881,36 @@ private:
     bool lastSubmissionHybrid_=false,lastSubmissionTone_=false,lastSubmissionBalanced_=false,lastSubmissionMultires_=false;
     float lastSubmissionExposure_=1.f;
     ComPtr<ID3D11RenderTargetView> rtv_;ComPtr<ID3D11DepthStencilView> dsv_;
+    bool prepareExperimentalIndices(UINT& count){
+        count=0;
+        try{
+            if(!lt2::experimental004::compactIndices(expSourceIndices_,chunks_,expChunkMask_,expCompactIndices_,16u*1024u*1024u))return false;
+        }catch(const std::bad_alloc&){return false;}
+        if(expCompactIndices_.empty())return true;
+        count=UINT(expCompactIndices_.size());
+        if(count>expIndexCapacity_){
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=count*sizeof(uint32_t);desc.Usage=D3D11_USAGE_DYNAMIC;
+            desc.BindFlags=D3D11_BIND_INDEX_BUFFER;desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            ComPtr<ID3D11Buffer> buffer;
+            if(FAILED(device_->CreateBuffer(&desc,nullptr,&buffer)))return false;
+            expIndexBuffer_=std::move(buffer);expIndexCapacity_=count;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(context_->Map(expIndexBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+        std::memcpy(mapped.pData,expCompactIndices_.data(),size_t(count)*sizeof(uint32_t));
+        context_->Unmap(expIndexBuffer_.Get(),0);return true;
+    }
     std::vector<DrawChunk> chunks_,boxChunks_;
+    std::vector<uint8_t> expChunkMask_,expBoxMask_;
+    std::vector<uint32_t> expSourceIndices_,expCompactIndices_;
+    ComPtr<ID3D11Buffer> expIndexBuffer_;
+    UINT expIndexCapacity_=0;
+    Camera expCacheCamera_{};
+    bool expCacheValid_=false,expCompactValid_=false;
+    UINT expCompactCount_=0;
+    std::shared_ptr<const lt2::Catalogue> lt2Catalogue_;
+    std::vector<size_t> lastTransparentOrder_;
+    bool transparentUploaded_=false;
     std::vector<uint8_t> dxChunkMask_,dxBoxMask_;
     ComPtr<ID3D11Buffer> indexBuffer_;
     UINT indexCount_=0,boxInstanceCount_=0;

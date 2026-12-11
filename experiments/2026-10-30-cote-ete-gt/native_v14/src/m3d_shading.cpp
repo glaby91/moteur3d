@@ -19,11 +19,14 @@ void stampImmutableShadow(ShadowMap& shadow) noexcept {
 }
 ShadowMap buildShadow(const Scene&s,Stats&st){return buildShadow(s,st,sun);}
 ShadowMap buildShadow(const Scene&s,Stats&st,V projectionDirection){
+ return buildShadowLimited(s,st,projectionDirection,0);
+}
+ShadowMap buildShadowLimited(const Scene&s,Stats&st,V projectionDirection,unsigned workerLimit){
  ShadowMap m;zshadow::fit(m,s,projectionDirection);
  const int width=shadowWidth(m);
  m.d.resize(size_t(width)*m.size);
- zshadow005::traceRows(s,m,m.d,width,m.size,2*m.span/m.size,0.f,0.f,st,true);
- zshadow005::buildGlobal(m,s,st);
+ zshadow005::traceRows(s,m,m.d,width,m.size,2*m.span/m.size,0.f,0.f,st,true,workerLimit);
+ zshadow005::buildGlobal(m,s,st,workerLimit);
  // Z Shadow 004: refine actual depth discontinuities with true subtexel samples.
  zshadow004::build(m,s,st);
  // Optional optical/atmosphere passes retain the unchanged center depth map.

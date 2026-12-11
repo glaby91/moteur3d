@@ -56,7 +56,7 @@ struct ZReflectPassStats {
     bool cpuCull=false,depthPrepass=false;
 };
 struct EscargotProfile {double mapMs=0,allocationMs=0,uploadMs=0,opticalSubmitMs=0,computeGpuMs=0,opticalGpuMs=0,mainGpuMs=0,copyGpuMs=0,gpuTotalMs=0,waitMs=0;uint64_t uploadBytes=0,layerPixels=0,scissorPixels=0,residentGeometryBytes=0,residentSubmittedVertices=0;uint32_t draws=0;bool gpuValid=false,completed=false,cacheHit=false;};
-struct ZMemoryGpuTiming {bool valid=false;uint64_t frame=0,age=0;float hour=0,eye[3]{};int width=0,height=0;double computeMs=0,opticalMs=0,mainMs=0,copyMs=0,totalMs=0;};
+struct ZMemoryGpuTiming {bool valid=false;uint64_t frame=0,age=0;float hour=0,eye[3]{};int width=0,height=0;double computeMs=0,opticalMs=0,mainMs=0,copyMs=0,totalMs=0;bool pipelineValid=false;uint64_t iaVertices=0,iaPrimitives=0,vsInvocations=0,clipInvocations=0,clipPrimitives=0,psInvocations=0;};
 struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{};
     uint64_t zMemoryTextureBytes=0,zMemoryTextureBaselineBytes=0,zMemoryGridBytes=0,zMemorySharedRayBytes=0;
     uint32_t zMemoryNormalLayers=0,zMemoryRoughnessLayers=0,zMemoryAtlasActive=0,zMemorySplitVertices=0;
@@ -70,6 +70,11 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     double zReflectSelectUs=0,zReflectSubmitMs=0,zReflectGpuMs=0; uint32_t zReflectGpuSamples=0; bool zReflectEnabled=false;
     bool lumaAdaptiveEnabled=false;
     bool lumaTrace2Enabled=false,lumaTrace2Pending=false,lumaTrace2ScreenActive=false;
+    bool lt2PreparedVisibilityUsed=false;
+    bool lt2ExperimentalBatchUsed=false;
+    bool lt2TransparentUploadReused=false;
+    double lt2PresentMs=0,lt2CpuBeforePresentMs=0;
+    uint64_t lt2PreparedVisibilityChunks=0;
     uint32_t lumaTrace2AppliedBudget=0;
     bool lumaTrace15Enabled=false,lumaTrace15Updated=false;
     uint32_t lumaTrace15Charts=0,lumaTrace15Mapped=0,lumaTrace15VisibilityCells=0,lumaTrace15LightJobs=0;
@@ -195,6 +200,7 @@ void closest(const Scene& s,const Ray& r,Hit& best,Stats* st,bool ground=true,in
 int groundMaterial(const Scene& s,V p);
 ShadowMap buildShadow(const Scene& s,Stats& st);
 ShadowMap buildShadow(const Scene& s,Stats& st,V projectionDirection);
+ShadowMap buildShadowLimited(const Scene& s,Stats& st,V projectionDirection,unsigned workerLimit);
 // Stamp only after construction, immediately before publishing a read-only map.
 // Never retain a stamp across depth/atlas mutations. Zero denotes mutable data.
 void stampImmutableShadow(ShadowMap& shadow) noexcept;

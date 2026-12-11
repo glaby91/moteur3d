@@ -31,16 +31,64 @@
 namespace cse::v17render {
 
 std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
-    const Request& request,double* buildMilliseconds,bool profileRasterBuild,bool* reused){
+    const Request& request,double* buildMilliseconds,bool profileRasterBuild,bool* reused,Result* result){
     if(buildMilliseconds)*buildMilliseconds=0.0;
     if(reused)*reused=false;
     if(!request.shadowCache||!request.scene)return {};
     auto& cache=*request.shadowCache;
     std::lock_guard<std::mutex> lock(cache.mutex);
     const auto& renderScene=request.scene->renderScene;
-    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==renderScene.gpuCacheRevision&&cache.shadow){
+    const auto revision=renderScene.gpuCacheRevision;
+    const bool async=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent;
+    // Keep at most one alternate immutable map and one in-flight job.
+    // Wait only when the exact requested map is already being built.
+    if(cache.prefetch.valid()){
+        const bool needed=async&&cache.pendingKey.matches(request.scene,request.shadowHour,revision);
+        if(needed||cache.prefetch.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            const auto start=std::chrono::steady_clock::now();
+            try{
+                auto entry=cache.prefetch.get();
+                if(entry.shadow&&entry.scene.lock()==request.scene&&entry.revision==revision){
+                    cache.alternate=std::move(entry);
+                    if(needed&&result){result->shadowPrefetchHit=true;result->shadowPrefetchComputeMs=cache.alternate.computeMs;
+                        result->shadowPrefetchWaitMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}
+                }
+            }catch(...){ /* exact normal build below */ }
+            cache.pendingKey={};
+        }
+    }
+    const auto launchPrefetch=[&]{
+        const float h=request.shadowPrefetchHour;
+        if(!async||!std::isfinite(h)||h<0.f||h>=24.f||h==request.shadowHour||cache.prefetch.valid()||
+           (cache.alternate.shadow&&cache.alternate.matches(request.scene,h,revision)))return;
+        const auto scene=request.scene;
+        const auto solar=cse::weather::solarMotion(h,scene->solarPolicy);
+        cache.pendingKey={scene,{},h,revision,0};
+        try{
+            cache.prefetch=std::async(std::launch::async,[scene,h,revision,solar]{
+#ifdef _WIN32
+                SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+                const auto started=std::chrono::steady_clock::now();
+                m3d::Stats st;
+                auto map=std::make_shared<m3d::ShadowMap>(m3d::buildShadowLimited(scene->renderScene,st,
+                    m3d::V{solar.east,solar.up,solar.north},1));
+                m3d::stampImmutableShadow(*map);
+                return ShadowEntry{scene,std::move(map),h,revision,std::chrono::duration<double,std::milli>(
+                    std::chrono::steady_clock::now()-started).count()};
+            });
+        }catch(...){cache.pendingKey={};}
+    };
+    if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==revision&&cache.shadow){
+        if(reused)*reused=true;launchPrefetch();return cache.shadow;
+    }
+    if(async&&cache.alternate.shadow&&cache.alternate.matches(request.scene,request.shadowHour,revision)){
+        auto entry=std::move(cache.alternate);
+        cache.alternate={cache.scene,cache.shadow,cache.hour,cache.contentRevision,0};
+        cache.scene=request.scene;cache.hour=request.shadowHour;cache.contentRevision=revision;cache.shadow=std::move(entry.shadow);
         if(reused)*reused=true;
-        return cache.shadow;
+        if(result){result->shadowPrefetchHit=true;result->shadowPrefetchComputeMs=entry.computeMs;}
+        launchPrefetch();return cache.shadow;
     }
 
     m3d::Stats shadowStats;
@@ -71,10 +119,13 @@ std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
             }
         }
     }
+    if(async&&cache.scene.lock()==request.scene&&cache.contentRevision==revision&&cache.shadow)
+        cache.alternate={cache.scene,cache.shadow,cache.hour,cache.contentRevision,0};
     cache.scene=request.scene;
     cache.hour=request.shadowHour;
     cache.contentRevision=renderScene.gpuCacheRevision;
     cache.shadow=shadow;
+    launchPrefetch();
     return shadow;
 }
 
@@ -113,6 +164,8 @@ struct RenderWork {
 
 void initializeResult(const Request& request,Result& result){
     result.requestStamp=request.requestStamp;
+    result.lt2PrepEnabled=request.lt2PrepEnabled;
+    result.lt2PrepCounters=request.lt2PrepCounters;
     result.cameraPose=request.cameraPose;
     result.telemetryWidth=request.width;result.telemetryHeight=request.height;
     result.telemetryHour=request.renderHour;result.telemetryShadowHour=request.shadowHour;
@@ -221,7 +274,7 @@ bool renderGpuBackend(const Request& request,const m3d::Camera& camera,
     if(!currentRequest(request))return false;
     BackendResult backend;
     if(work.raster){
-        const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,true);
+        const auto shadow=getOrBuildShadow(request,&work.shadowBuildMs,true,nullptr,&result);
         if(!shadow){
             result.error=QStringLiteral("Impossible de préparer les ombres de la scène.");
             return false;
@@ -339,7 +392,19 @@ static Result executeImpl(const Request& request){
     switchResources(request.backend);
     if(!currentRequest(request))return result;
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
-    const auto camera=m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
+    const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
+        request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr,
+        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr);
+    const bool prepared=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent&&
+        request.lt2Prepared&&request.lt2Prepared->key==expected;
+    const auto camera=prepared?request.lt2Prepared->value.camera:
+        m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
+    if(prepared){
+        result.lt2PrepHit=true;
+        result.lt2PrepMs=request.lt2Prepared->computeMs;
+        result.lt2PrepAgeMs=std::chrono::duration<double,std::milli>(
+            cse::lt2::CameraPreparation::Clock::now()-request.lt2Prepared->finished).count();
+    }
     RenderWork work;
     configureRenderWork(request,work);
 
