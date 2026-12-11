@@ -5,12 +5,14 @@ on:
     branches:
       - official/v17-lumatrace
       - experiment/lt2-async-prepare-001
+      - experiment/lt2-shader-001
       - master
     paths:
       - 'v17/**'
       - 'v16/**'
       - 'experiments/2026-10-30-cote-ete-gt/native_v14/**'
       - '.github/workflows/compile-lumatrace-v17.yml'
+      - 'tools/validate-lt2-shader.ps1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,6 +44,17 @@ jobs:
           cache: true
           stripdown: true
           install_swiftshader: false
+      - name: Compile real raster HLSL permutations with FXC
+        if: github.ref_name == 'experiment/lt2-shader-001'
+        shell: pwsh
+        run: ./tools/validate-lt2-shader.ps1
+      - name: Publish FXC diagnostics
+        if: always() && github.ref_name == 'experiment/lt2-shader-001'
+        uses: actions/upload-artifact@v6
+        with:
+          name: LT2-Shader-001-FXC-${{ github.run_number }}
+          path: lt2-shader-validation/
+          if-no-files-found: warn
       - name: Configure V17
         shell: pwsh
         run: >-
@@ -64,7 +77,8 @@ jobs:
       - name: Assemble engine-only package; scene downloads at startup
         shell: pwsh
         run: |
-          $base = "dist-v17-lumatrace/LT2-Async-002-$env:GITHUB_RUN_NUMBER-$($env:GITHUB_SHA.Substring(0,8))"
+          $label = if ($env:GITHUB_REF_NAME -eq "experiment/lt2-shader-001") { "LT2-Shader-001" } else { "LT2-Async-002" }
+          $base = "dist-v17-lumatrace/$label-$env:GITHUB_RUN_NUMBER-$($env:GITHUB_SHA.Substring(0,8))"
           New-Item -ItemType Directory -Force $base | Out-Null
           $exe = Get-ChildItem -Path build-v17-lumatrace -Recurse -Filter moteur3d_v17.exe | Select-Object -First 1
           $core = Get-ChildItem -Path build-v17-lumatrace -Recurse -Filter moteur3d_v16_core.dll | Select-Object -First 1
@@ -107,7 +121,7 @@ jobs:
       - name: Publish Windows x64 package
         uses: actions/upload-artifact@v6
         with:
-          name: LT2-Async-002-Windows-x64-${{ github.run_number }}
+          name: ${{ github.ref_name == 'experiment/lt2-shader-001' && 'LT2-Shader-001' || 'LT2-Async-002' }}-Windows-x64-${{ github.run_number }}
           path: dist-v17-lumatrace/
           if-no-files-found: error
           compression-level: 6
