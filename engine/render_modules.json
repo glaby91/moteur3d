@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "scene_runtime",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v16",
         "v17"
@@ -463,7 +463,7 @@
     },
     {
       "id": "z_escargot_debug",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v17"
       ],
@@ -561,7 +561,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v17"
       ],
@@ -569,7 +569,8 @@
       "description": "Preserved master UI and presentation cadence, LT2 V15 default, actual mode in render status.",
       "dependencies": [
         "lumatrace2",
-        "z_memory"
+        "z_memory",
+        "z_physics_shadow"
       ],
       "sources": [
         "v17/moteur3d_v17_qt.cpp",
@@ -726,6 +727,21 @@
       "description": "Legacy M3D1314 binary scene parser; bulk little-endian texture reads; not the V17 JSON loader.",
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_scene.cpp"
+      ]
+    },
+    {
+      "id": "z_physics_shadow",
+      "revision": "001",
+      "engines": [
+        "v17"
+      ],
+      "optional": false,
+      "description": "Environmental physics: asynchronous immutable shadow replacement during animated solar cycle; tile publication pending.",
+      "dependencies": [
+        "cpu_shading"
+      ],
+      "sources": [
+        "v17/physics/shadow_async.h"
       ]
     }
   ]
