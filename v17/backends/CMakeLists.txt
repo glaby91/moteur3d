@@ -58,7 +58,10 @@ function(cse_enable_native_dispatch host)
             "${CSE_NATIVE_SOURCE_DIR}/../moteur3d_v17_render_d3d11.cpp"
             "${CSE_NATIVE_SOURCE_DIR}/../moteur3d_v17_render_lumatrace.cpp")
     endif()
-    if(TARGET cse_backend_vulkan)
+    # LT2-only diagnostic does not depend on unavailable Vulkan SPIR-V entry points.
+    if("${host}" STREQUAL "v17_escargot009_diagnostic")
+        target_sources(${host} PRIVATE "${CSE_NATIVE_SOURCE_DIR}/../tools/escargot009_no_vulkan.cpp")
+    elseif(TARGET cse_backend_vulkan)
         target_compile_definitions(${host} PRIVATE CSE_NATIVE_VULKAN)
         list(APPEND modules cse_backend_vulkan)
     else()
