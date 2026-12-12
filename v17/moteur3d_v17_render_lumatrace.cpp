@@ -32,7 +32,7 @@ namespace e=m3d::escargot;
 // The request owns both inputs for the entire frame. Weak keys prevent holding
 // an obsolete large scene in the render worker after a scene switch.
 struct EscargotConfig {
-    bool gpuResident=true, adaptive=true, objectGpu=false, legacy=false;
+    bool gpuResident=true, adaptive=true, objectGpu=false, legacy=false, atlas=false;
     static EscargotConfig read() {
         const auto equals=[](const char* name,const char* value){
             const char* raw=std::getenv(name);
@@ -43,6 +43,7 @@ struct EscargotConfig {
         c.adaptive=c.gpuResident&&!equals("CSE_WARP_ESCARGOT_ADAPTIVE_008","0");
         c.objectGpu=equals("CSE_WARP_ESCARGOT_OBJECT_GPU","1");
         c.legacy=equals("CSE_WARP_ESCARGOT_LEGACY_F16","1");
+        c.atlas=c.adaptive&&!c.objectGpu&&!c.legacy&&equals("CSE_WARP_ESCARGOT_ATLAS_010","1");
         return c;
     }
 };
@@ -50,7 +51,7 @@ struct ExplorationSession {
     std::weak_ptr<scenecompat::Runtime> runtime;
     std::weak_ptr<const scenecompat::Database> database;
     uint64_t revision=0;
-    bool gpuResident=true,adaptive=false;
+    bool gpuResident=true,adaptive=false,atlas=false;
     std::unique_ptr<e::Prepared> prepared;
     std::vector<uint32_t> objectReceivers;
     std::shared_ptr<e::projected::Session> projected;
@@ -72,17 +73,17 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     opt.rayBudget=4096;
     const auto config=EscargotConfig::read();
     const bool gpuResident=config.gpuResident, adaptive=config.adaptive;
-    if(session.adaptive!=adaptive||session.gpuResident!=gpuResident||session.runtime.lock()!=request.scene||
+    if(session.atlas!=config.atlas||session.adaptive!=adaptive||session.gpuResident!=gpuResident||session.runtime.lock()!=request.scene||
        session.database.lock()!=request.sceneDatabase||session.revision!=scene.gpuCacheRevision){
         session.prepared.reset();session.projected.reset();
         session.runtime=request.scene;
         session.database=request.sceneDatabase;
         session.revision=scene.gpuCacheRevision;
-        session.gpuResident=gpuResident;session.adaptive=adaptive;session.objectReceivers.clear();
+        session.gpuResident=gpuResident;session.adaptive=adaptive;session.atlas=config.atlas;session.objectReceivers.clear();
     }
     QString objectFailure;
     if(!config.objectGpu&&!config.legacy){
-        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive);
+        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas);
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;
         const bool async=!rasterBackend&&request.lt2PrepEnabled&&request.directPresent&&adaptive&&request.lt2VisibilityExchange;
@@ -110,7 +111,7 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         result.escargotTelemetry.asyncRankHits=m.asyncRankHits;
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
         result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        result.renderer=(adaptive?QStringLiteral("%1 — Z Escargot Object 008 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):gpuResident?QStringLiteral("%1 — Z Escargot Object 007 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):QStringLiteral("%1 — Z Escargot Object 006 Resident — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"))
+        result.renderer=(config.atlas?QStringLiteral("%1 — Z Escargot Object 010 Atlas — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):adaptive?QStringLiteral("%1 — Z Escargot Object 008 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):gpuResident?QStringLiteral("%1 — Z Escargot Object 007 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):QStringLiteral("%1 — Z Escargot Object 006 Resident — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"))
             .arg(backendLabel)
             .arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"))
             .arg(m.rays).arg(m.triangles).arg(m.omitted).arg(m.deferred+m.curved);
