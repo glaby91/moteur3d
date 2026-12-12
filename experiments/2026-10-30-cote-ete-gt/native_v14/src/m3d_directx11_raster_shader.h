@@ -519,7 +519,15 @@ inline constexpr char kShaderAfterEscargot[] = R"(bool sampleEscargot(VSOut i,ou
         uint ow,oh,ol;escProjected.GetDimensions(ow,oh,ol);
         float2 uv=i.p.xy*reflectionControls.yz;
         float2 scale=opticalMeta.yz;if(all(scale>0)){float2 texel=.5/float2(ow,oh);uv=clamp(uv*scale,texel,max(texel,scale-texel));}
-        if(all(scale<=0)&&abs(float(ow)*reflectionControls.y-1)<.00001&&abs(float(oh)*reflectionControls.z-1)<.00001)
+        if(slice>ol)return false;
+        if(opticalMeta.w>.5 && escPacket[0].y>.5){
+            uint at=2u*uint(escPacket[0].x)+2u+2u*i.receiverId;
+            float4 tile=escPacket[at],extent=escPacket[at+1u];
+            float2 pixel=i.p.xy*reflectionControls.yz*extent.zw+tile.xy;
+            pixel=clamp(pixel,tile.zw+.5,tile.zw+extent.xy-.5);
+            uv=pixel/float2(ow,oh);
+            reflected=escProjected.SampleLevel(probeSampler,float3(uv,slice-1u),0).rgb;
+        }else if(all(scale<=0)&&abs(float(ow)*reflectionControls.y-1)<.00001&&abs(float(oh)*reflectionControls.z-1)<.00001)
             reflected=escProjected.Load(int4(int2(i.p.xy),int(slice-1u),0)).rgb;
         else reflected=escProjected.SampleLevel(probeSampler,float3(saturate(uv),slice-1u),0).rgb;
         float f0=max(saturate(materialOpacity[i.mat].z),saturate(materialSpecular[i.mat].w)*.85);
@@ -951,6 +959,12 @@ float4 PSMain(VSOut i):SV_TARGET {
     float escCoverage,escWeight;
     if(sampleEscargot(i,reflected,escCoverage,escWeight)){
         const float alpha=saturate(materialOpacity[i.mat].x);
+        // A polished, almost opaque metal must not be composed as ordinary
+        // dielectric glass merely because its authored transmission is 2%.
+        if(zPlaneIds.z< -3.5 && escPacket[0].y>.5 && metallic>=.8 && alpha>=.9 && roughness<=.15){
+            color=lerp(color,reflected,saturate(escWeight*escCoverage));
+            return float4(color,alpha);
+        }
         if(alpha<.999){
             const float f0=saturate(materialOpacity[i.mat].z);
             const float f=(f0+(1.0-f0)*pow(1.0-saturate(abs(dot(normal,viewDir))),5.0))*escCoverage;
