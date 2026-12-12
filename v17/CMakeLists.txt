@@ -877,3 +877,22 @@ if(WIN32)
         target_compile_options(v17_lt2_campaign PRIVATE /O2 /EHsc /utf-8)
     endif()
 endif()
+
+# Isolated Z Escargot 010 comparison tool. The Vulkan SDK is required for
+# the integrated production dispatcher, but the campaign itself uses LT2.
+if(WIN32 AND TARGET v17_vulkan_spirv)
+    add_executable(v17_escargot010_diagnostic EXCLUDE_FROM_ALL
+        tools/escargot010_diagnostic.cpp moteur3d_v17_render.cpp
+        moteur3d_v17_render_cpu.cpp moteur3d_v17_render_compute.cpp
+        moteur3d_v17_render_d3d11.cpp moteur3d_v17_render_lumatrace.cpp
+        moteur3d_v17_render_vulkan.cpp)
+    target_include_directories(v17_escargot010_diagnostic PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_escargot010_diagnostic PRIVATE cse_warp::core Qt6::Core Qt6::Gui Qt6::Network user32 dxgi crypt32 psapi)
+    add_dependencies(v17_escargot010_diagnostic v17_vulkan_spirv)
+    if(MSVC)
+        target_compile_options(v17_escargot010_diagnostic PRIVATE /O2 /EHsc /utf-8)
+    endif()
+endif()
+add_executable(v17_escargot010_atlas_test EXCLUDE_FROM_ALL tools/escargot010_atlas_test.cpp)
