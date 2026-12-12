@@ -1,0 +1,502 @@
+// NRU 007: lazy block projection and conservative hierarchical geometry rejection.
+// Far-field learned patterns, exact planar/near-field fallback, bounded tile cache.
+#include "runtime003_core.h"
+#include "tile_codec006.h"
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <list>
+#include <unordered_map>
+#include <memory>
+#include <iomanip>
+#include <sstream>
+#include <unordered_set>
+#include <numeric>
+namespace n4 {
+namespace fs=std::filesystem;
+using nru003::require;
+constexpr double Pi=3.14159265358979323846,Near=.05;
+struct V{
+    double x=0,y=0,z=0;
+    V operator+(V b)const{return {x+b.x,y+b.y,z+b.z};}
+    V operator-(V b)const{return {x-b.x,y-b.y,z-b.z};}
+    V operator*(double s)const{return {x*s,y*s,z*s};}
+};
+double dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+V cross(V a,V b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
+double len(V v){return std::sqrt(dot(v,v));}
+V unit(V v){double l=len(v);require(l>1.e-10&&std::isfinite(l),"invalid basis");return v*(1/l);}
+V rot(V v,double c,double s){return {v.x*c+v.z*s,v.y,-v.x*s+v.z*c};}
+struct Read{
+    std::ifstream in;
+    explicit Read(const fs::path& p):in(p,std::ios::binary){require(bool(in),"cannot open file");}
+    unsigned u8(){return nru003::byte(in);}
+    uint16_t u16(){auto a=u8(),b=u8();return uint16_t(a|(b<<8));}
+    uint32_t u32(){uint32_t x=0;for(int i=0;i<4;++i)x|=uint32_t(u8())<<(i*8);return x;}
+    uint64_t u64(){uint64_t x=0;for(int i=0;i<8;++i)x|=uint64_t(u8())<<(i*8);return x;}
+    int i16(){int x=u16();return x<32768?x:x-65536;}
+    float f32(){auto u=u32();float f;static_assert(sizeof(f)==4,"float32 required");
+        std::memcpy(&f,&u,4);require(std::isfinite(f),"invalid float");return f;}
+    V vec(){return {f32(),f32(),f32()};}
+    std::string str(size_t n){std::string s;for(size_t i=0;i<n;++i)s+=char(u8());return s;}
+    void magic(const char* x){require(str(4)==x,"invalid magic");}
+    void seek(uint64_t n){require(n<=uint64_t(std::numeric_limits<std::streamoff>::max()),"invalid offset");
+        in.seekg(std::streamoff(n));require(bool(in),"seek failed");}
+};
+struct Family{uint32_t mode=0,model=0;V ratio,center;double radius=0;};
+struct Obj{uint32_t family=0;V pos,center;double scale=1,c=1,s=0,radius=1;uint32_t rgb=0;unsigned opacity=255;};
+struct Cam{std::string name;V pos,target;double fov=70;};
+std::string fileid(uint32_t n,const char* ext){std::ostringstream s;s<<std::setw(5)<<std::setfill('0')<<n<<ext;return s.str();}
+struct Scene{
+    fs::path root;std::vector<Family> fam;std::vector<Obj> objs;std::vector<Cam> cams;
+    explicit Scene(fs::path p):root(std::move(p)){
+        Read r(root/"scene.nru");r.magic("NRS4");
+        auto nf=r.u32(),no=r.u32(),nc=r.u32();
+        require(nf>0&&nf<=100000&&no>0&&no<=1000000&&nc<=10000,"invalid scene counts");
+        for(uint32_t i=0;i<nf;++i){
+            require(r.u32()==i,"family ID mismatch");Family f;
+            f.mode=r.u32();f.model=r.u32();f.ratio=r.vec();f.center=r.vec();f.radius=r.f32();
+            require(f.mode<=3&&f.radius>0&&f.ratio.x>0&&f.ratio.y>0&&f.ratio.z>0,"invalid family");
+            require(f.mode!=2||f.model<100000,"invalid model ID");fam.push_back(f);
+        }
+        for(uint32_t i=0;i<no;++i){
+            Obj o;o.family=r.u32();o.pos=r.vec();o.scale=r.f32();double a=r.f32()*Pi/180;
+            o.rgb=r.u32();o.opacity=r.u8();require(o.family<nf&&o.scale>0,"invalid object");
+            o.c=std::cos(a);o.s=std::sin(a);const auto& f=fam[o.family];
+            o.center=o.pos+rot(f.center*o.scale,o.c,o.s);o.radius=f.radius*o.scale;objs.push_back(o);
+        }
+        for(uint32_t i=0;i<nc;++i){
+            Cam c;c.name=r.str(r.u8());c.pos=r.vec();c.target=r.vec();c.fov=r.f32();
+            require(c.fov>1&&c.fov<179,"invalid FOV");cams.push_back(c);
+        }
+        require(r.in.peek()==EOF,"trailing scene bytes");
+    }
+};
+struct Block{V lo,hi;uint32_t begin=0,end=0;};
+struct Mesh{std::vector<V> v;std::vector<std::array<uint32_t,3>> f;std::vector<Block> blocks;};
+void buildBlocks(Mesh& m){
+    // Consecutive groups preserve submission order, even for transparent meshes.
+    // Bounds are conservative, not a simplification of the mesh.
+    constexpr uint32_t Group=32;
+    for(uint32_t begin=0;begin<m.f.size();begin+=Group){
+        Block b;b.begin=begin;b.end=std::min(uint32_t(m.f.size()),begin+Group);
+        b.lo=b.hi=m.v[m.f[begin][0]];
+        for(uint32_t i=begin;i<b.end;++i)for(auto k:m.f[i]){
+            V a=m.v[k];
+            b.lo={std::min(b.lo.x,a.x),std::min(b.lo.y,a.y),std::min(b.lo.z,a.z)};
+            b.hi={std::max(b.hi.x,a.x),std::max(b.hi.y,a.y),std::max(b.hi.z,a.z)};
+        }
+        m.blocks.push_back(b);
+    }
+}
+Mesh loadMesh(const fs::path& path){
+    Read r(path);r.magic("NRG4");auto nv=r.u32(),nf=r.u32();
+    require(nv>0&&nv<=200000&&nf>0&&nf<=80000,"mesh count limit");
+    Mesh m;m.v.reserve(nv);m.f.reserve(nf);
+    for(uint32_t i=0;i<nv;++i)m.v.push_back(r.vec());
+    for(uint32_t i=0;i<nf;++i){std::array<uint32_t,3> a={r.u32(),r.u32(),r.u32()};
+        require(a[0]<nv&&a[1]<nv&&a[2]<nv,"mesh index");m.f.push_back(a);}
+    buildBlocks(m);return m;
+}
+struct Tile{std::array<uint8_t,4096>a{};std::array<uint16_t,4096>d{};};
+Tile atlas(const fs::path& path,int yaw,int elev){
+    Read r(path);r.magic("NRA4");auto ny=r.u16(),ne=r.u16();require(ny>1&&ny<=360&&ne>1&&ne<=181,"atlas count");
+    int bi=0,bj=0,bd=1000;
+    for(int i=0;i<ny;++i){int a=r.i16();require(a>=0&&a<360,"atlas yaw");
+        int d=std::abs(a-yaw);d=std::min(d,360-d);if(d<bd){bd=d;bi=i;}}
+    bd=1000;for(int j=0;j<ne;++j){int a=r.i16();require(a>=-90&&a<=90,"atlas elevation");
+        int d=std::abs(a-elev);if(d<bd){bd=d;bj=j;}}
+    uint64_t start=uint64_t(r.in.tellg());r.seek(start+8*(uint64_t(bj)*ny+bi));r.seek(r.u64());
+    Tile t;auto n=r.u16();require(n<=4096,"atlas runs");
+    for(int i=0;i<n;++i){unsigned y=r.u8(),x=r.u8(),l=r.u8();
+        require(y<64&&x<64&&l>0&&x+l<=64,"atlas span");
+        for(unsigned j=0;j<l;++j){auto k=y*64+x+j;t.a[k]=uint8_t(r.u8());t.d[k]=r.u16();}}
+    return t;
+}
+// Read-only baked cache attached to the immutable scene package.
+// Records are explicit little-endian, keyed by model/family and quantized pose.
+// Runtime never writes the cache. Bake to a temporary file and publish on success.
+constexpr uint64_t TileBytes=4096*3;
+struct Baked{
+    std::unique_ptr<Read> reader;
+    struct Record{uint64_t offset;uint32_t bytes;};
+    std::unordered_map<uint64_t,Record> offsets;
+    bool compact=false;
+    explicit Baked(const fs::path& path){
+        if(!fs::exists(path))return;
+        reader=std::make_unique<Read>(path);auto& r=*reader;
+        auto magic=r.str(4);require(magic=="NRT5"||magic=="NRT6","invalid bank magic");compact=magic=="NRT6";
+        auto n=r.u32();require(n<=200000,"baked cache count");
+        auto end=fs::file_size(path);
+        if(!compact)require(end==8+uint64_t(n)*(8+TileBytes),"baked cache size");
+        for(uint32_t i=0;i<n;++i){
+            auto key=r.u64();uint32_t bytes=compact?r.u32():uint32_t(TileBytes);auto pos=uint64_t(r.in.tellg());
+            require(bytes>0&&bytes<=TileBytes+1&&pos<=end&&bytes<=end-pos,"invalid bank record");
+            require(offsets.emplace(key,Record{pos,bytes}).second,"duplicate baked tile");
+            r.seek(pos+bytes);
+        }
+        require(uint64_t(r.in.tellg())==end,"trailing bank data");
+    }
+    bool get(uint64_t key,Tile& t){
+        auto it=offsets.find(key);if(it==offsets.end())return false;
+        reader->seek(it->second.offset);
+        nru6::Raw p{};
+        if(compact){std::vector<uint8_t> v(it->second.bytes);
+            reader->in.read(reinterpret_cast<char*>(v.data()),std::streamsize(v.size()));
+            require(bool(reader->in),"truncated compact tile");p=nru6::decode(v);
+        }else{
+            reader->in.read(reinterpret_cast<char*>(p.data()),std::streamsize(p.size()));
+            require(bool(reader->in),"truncated baked tile");
+        }
+        for(size_t i=0;i<t.a.size();++i){t.a[i]=p[3*i];t.d[i]=uint16_t(p[3*i+1]|(unsigned(p[3*i+2])<<8));}
+        return true;
+    }
+};
+// Offline conversion of all original records; every record is decoded and compared
+// before publication. No original data are deleted by this tool.
+void compressBank(const fs::path& source,const fs::path& dest){
+    nru6::selftest();Read r(source);r.magic("NRT5");uint32_t count=r.u32();
+    require(count<=200000&&fs::file_size(source)==8+uint64_t(count)*(8+TileBytes),"source bank size");
+    fs::path tmp=dest.string()+".tmp";
+    std::ofstream out(tmp,std::ios::binary);require(bool(out),"cannot create compact bank");
+    auto le=[&](uint64_t x,unsigned n){for(unsigned i=0;i<n;++i)out.put(char((x>>(8*i))&255));};
+    out.write("NRT6",4);le(count,4);
+    uint64_t rawCount=0;std::unordered_set<uint64_t> seen;
+    for(uint32_t i=0;i<count;++i){
+        auto key=r.u64();require(seen.insert(key).second,"duplicate source key");
+        nru6::Raw p{};r.in.read(reinterpret_cast<char*>(p.data()),std::streamsize(p.size()));require(bool(r.in),"source truncated");
+        auto v=nru6::encode(p);require(nru6::decode(v)==p,"tile roundtrip");
+        rawCount+=v[0]==0;le(key,8);le(v.size(),4);
+        out.write(reinterpret_cast<const char*>(v.data()),std::streamsize(v.size()));
+    }
+    out.close();require(bool(out),"compact bank write");
+    require(!fs::exists(dest),"destination exists");fs::rename(tmp,dest);
+    // Verify complete bank reader, including indexing and all stored data.
+    Baked b(dest);require(b.offsets.size()==count,"compact count");
+    r.seek(8);
+    for(uint32_t i=0;i<count;++i){
+        auto key=r.u64();nru6::Raw p{};r.in.read(reinterpret_cast<char*>(p.data()),std::streamsize(p.size()));
+        require(bool(r.in),"source truncated");Tile t;require(b.get(key,t),"missing key");
+        for(size_t j=0;j<t.a.size();++j)
+            require(t.a[j]==p[3*j]&&t.d[j]==uint16_t(p[3*j+1]|(unsigned(p[3*j+2])<<8)),"bank mismatch");
+    }
+    std::cout<<"NRU006 bank verified; tiles="<<count<<" raw fallback="<<rawCount
+             <<" original bytes="<<fs::file_size(source)<<" compact bytes="<<fs::file_size(dest)<<'\n';
+}
+struct BakeWriter{
+    fs::path path,tmp;std::ofstream out;std::unordered_set<uint64_t> keys;bool committed=false;
+    explicit BakeWriter(fs::path p):path(std::move(p)),tmp(path.string()+".tmp"),out(tmp,std::ios::binary){
+        require(bool(out),"cannot create bake");out.write("NRT5",4);le(0,4);
+    }
+    void le(uint64_t n,unsigned count){for(unsigned i=0;i<count;++i)out.put(char((n>>(8*i))&255));}
+    void add(uint64_t key,const Tile& t){
+        if(!keys.insert(key).second)return;
+        require(keys.size()<=200000,"bake budget exceeded");le(key,8);
+        std::array<unsigned char,TileBytes> p{};
+        for(size_t i=0;i<t.a.size();++i){p[3*i]=t.a[i];p[3*i+1]=uint8_t(t.d[i]);p[3*i+2]=uint8_t(t.d[i]>>8);}
+        out.write(reinterpret_cast<const char*>(p.data()),std::streamsize(p.size()));
+        require(bool(out),"bake write failed");
+    }
+    void finish(){out.seekp(4);le(keys.size(),4);out.close();require(bool(out),"bake close failed");
+        if(fs::exists(path))fs::remove(path);
+        fs::rename(tmp,path);committed=true;}
+    ~BakeWriter(){if(!committed){out.close();std::error_code ec;fs::remove(tmp,ec);}}
+};
+template<class T> struct Cache{
+    using Entry=std::pair<uint64_t,T>;
+    size_t max;std::list<Entry> rows;std::unordered_map<uint64_t,typename std::list<Entry>::iterator> map;
+    explicit Cache(size_t n):max(n){}
+    template<class F> const T& get(uint64_t k,F make,bool& hit){
+        auto i=map.find(k);hit=i!=map.end();
+        if(hit){rows.splice(rows.begin(),rows,i->second);return i->second->second;}
+        if(rows.size()>=max){map.erase(rows.back().first);rows.pop_back();}
+        rows.emplace_front(k,make());map[k]=rows.begin();return rows.front().second;
+    }
+};
+struct Stats{uint64_t visible=0,culled=0,boxes=0,tiles=0,exact=0,hit=0,miss=0,stamps=0,tri=0,pixels=0,reused=0,baked=0,hidden=0,emptyTri=0,hiddenTri=0,projected=0,blocks=0,skippedBlocks=0,skippedFaces=0,transforms=0,objectsHidden=0;};
+struct View{
+    V pos,right,up,forward;double f;int w,h;
+    View(const Cam& c,int W,int H):pos(c.pos),forward(unit(c.target-c.pos)),w(W),h(H){
+        V axis=std::abs(forward.y)>.999?V{0,0,1}:V{0,1,0};
+        right=unit(cross(forward,axis));up=cross(right,forward);
+        f=(H*.5)/std::tan(c.fov*Pi/360);
+    }
+    V local(V p)const{auto q=p-pos;return {dot(q,right),dot(q,up),dot(q,forward)};}
+    V screen(V p)const{return {w*.5+p.x*f/p.z,h*.5-p.y*f/p.z,1/p.z};}
+    bool visible(V p,double r)const{
+        if(p.z+r<Near)return false;
+        double tx=w*.5/f,ty=h*.5/f;
+        return std::abs(p.x)<=p.z*tx+r*std::sqrt(1+tx*tx)&&
+               std::abs(p.y)<=p.z*ty+r*std::sqrt(1+ty*ty);
+    }
+};
+uint32_t shade(uint32_t rgb,double k){
+    auto c=[&](int s){return uint32_t(std::clamp(std::lround(((rgb>>s)&255)*k),0l,255l));};
+    return c(16)<<16|c(8)<<8|c(0);
+}
+struct Frame{
+    int w,h;std::vector<uint32_t> rgb;std::vector<float> z;Stats st;bool fast=false;bool hierarchical=false;
+    Frame(int W,int H):w(W),h(H),rgb(size_t(W)*H),z(rgb.size()){}
+    void clear(){std::fill(rgb.begin(),rgb.end(),0x64798b);std::fill(z.begin(),z.end(),0.f);st={};}
+    void pixel(int x,int y,double iz,uint32_t col,unsigned a,bool transparent){
+        if(a==0||iz<=0)return;
+        size_t k=size_t(y)*w+x;float q=float(iz);if(q<=z[k])return;
+        if(a==255)rgb[k]=col;
+        else {uint32_t v=rgb[k],c=0;for(unsigned s:{0u,8u,16u})c|=((((v>>s)&255)*(255-a)+((col>>s)&255)*a+127)/255)<<s;rgb[k]=c;}
+        if(!transparent)z[k]=q;
+        ++st.pixels;
+    }
+    // Conservative against already submitted depth. Preserve original draw order,
+    // partial alpha and transparency semantics. Strict bound on float inverse depth.
+    bool hidden(int x0,int y0,int x1,int y1,double nearest)const{
+        if(x0>=x1||y0>=y1)return true;
+        if(!std::isfinite(nearest)||nearest<=0)return false;
+        float limit=std::nextafter(float(nearest),std::numeric_limits<float>::infinity());
+        if(z[size_t(y0)*w+x0]<limit||z[size_t(y1-1)*w+x1-1]<limit)return false;
+        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)if(z[size_t(y)*w+x]<limit)return false;
+        return true;
+    }
+    // Projected bounds from a convex box enclose every point when z>near.
+    // Return false for a near-plane crossing (exact clipping must handle it).
+    bool rejectedBounds(const std::array<V,8>& corners,const View& view)const{
+        double minz=corners[0].z,maxz=minz;
+        for(auto p:corners){minz=std::min(minz,p.z);maxz=std::max(maxz,p.z);}
+        if(maxz<Near-1.e-9)return true;
+        if(minz<=Near+1.e-9)return false;
+        double l=1.e300,t=l,r=-l,b=-l;
+        for(auto p:corners){V a=view.screen(p);l=std::min(l,a.x);r=std::max(r,a.x);t=std::min(t,a.y);b=std::max(b,a.y);}
+        // Pad by 1/100 pixel to avoid numerical boundary errors.
+        int x0=int(std::clamp(std::ceil(l-.51),0.,double(w)));
+        int x1=int(std::clamp(std::floor(r-.49)+1,0.,double(w)));
+        int y0=int(std::clamp(std::ceil(t-.51),0.,double(h)));
+        int y1=int(std::clamp(std::floor(b-.49)+1,0.,double(h)));
+        if(x0>=x1||y0>=y1)return true;
+        return hidden(x0,y0,x1,y1,1/minz*(1+1.e-8));
+    }
+    void screenTri(V p,V q,V r,uint32_t col,unsigned op){
+        auto edge=[](V u,V v,double x,double y){return (v.x-u.x)*(y-u.y)-(v.y-u.y)*(x-u.x);};
+        double d=edge(p,q,r.x,r.y);if(std::abs(d)<1.e-9)return;
+        double minx=std::min({p.x,q.x,r.x}),maxx=std::max({p.x,q.x,r.x});
+        double miny=std::min({p.y,q.y,r.y}),maxy=std::max({p.y,q.y,r.y});
+        // Only test actual pixel centers. Expand by a small conservative margin.
+        double left=fast?std::ceil(minx-.500001):std::floor(minx);
+        double right=fast?std::floor(maxx-.499999):std::ceil(maxx);
+        double top=fast?std::ceil(miny-.500001):std::floor(miny);
+        double bottom=fast?std::floor(maxy-.499999):std::ceil(maxy);
+        int x0=int(std::max(0.,std::min(double(w),left)));
+        int x1=int(std::max(-1.,std::min(double(w-1),right)));
+        int y0=int(std::max(0.,std::min(double(h),top)));
+        int y1=int(std::max(-1.,std::min(double(h-1),bottom)));
+        ++st.tri;
+        if(x0>x1||y0>y1){++st.emptyTri;return;}
+        // No reordering, so preserve the original transparency and depth behavior.
+        if(fast&&hidden(x0,y0,x1+1,y1+1,std::max({p.z,q.z,r.z})*(1+1.e-10))){++st.hiddenTri;return;}
+        for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
+            double u=edge(q,r,x+.5,y+.5)/d,v=edge(r,p,x+.5,y+.5)/d,t=1-u-v;
+            if(u>=0&&v>=0&&t>=0)pixel(x,y,u*p.z+v*q.z+t*r.z,col,op,op<255);
+        }
+    }
+    void triangle(V a,V b,V c,uint32_t col,unsigned op,const View& view){
+        // Clip at the near plane before perspective division.
+        V in[3]={a,b,c},out[4];int n=0;
+        for(int i=0;i<3;++i){V p=in[i],q=in[(i+1)%3];bool ip=p.z>=Near,iq=q.z>=Near;
+            if(ip)out[n++]=p;
+            if(ip!=iq)out[n++]=p+(q-p)*((Near-p.z)/(q.z-p.z));}
+        for(int k=1;k+1<n;++k){
+            V p=view.screen(out[0]),q=view.screen(out[k]),r=view.screen(out[k+1]);
+            screenTri(p,q,r,col,op);
+        }
+    }
+    void save(const fs::path& path)const{
+        std::ofstream out(path,std::ios::binary);out<<"P6\n"<<w<<" "<<h<<"\n255\n";
+        for(auto c:rgb){char a[]={char(c>>16),char(c>>8),char(c)};out.write(a,3);}require(bool(out),"image write");
+    }
+    uint64_t hash()const{uint64_t v=14695981039346656037ull;for(auto c:rgb){v^=c;v*=1099511628211ull;}return v;}
+};
+struct Engine{
+    Scene scene;Frame frame;Cache<Tile> tiles{8192};Cache<Mesh> meshes{512};Cache<nru003::Model> points{512};
+    Baked baked;BakeWriter* writer=nullptr;bool conservative=true;
+    std::array<nru003::PhaseTable,4> disks;
+    bool lastValid=false,lastExact=false;V lastPos,lastTarget;double lastFov=0;
+    Engine(fs::path path,int w,int h,bool useBaked=true,bool compact=false):scene(std::move(path)),frame(w,h),baked(useBaked?scene.root/(compact?"precomputed.nrt6":"precomputed.nrt"):scene.root/"__disabled_cache__.nrt"){
+        for(int i=0;i<4;++i)disks[i]=nru003::buildTable(i);
+    }
+    const Tile& tile(uint32_t id,const Family& f,int yaw,int elev){
+        // Cache keys are model + quantized direction; exact family ID for atlases.
+        uint64_t key=(uint64_t(f.mode==2?f.model:id)<<20)|(uint64_t(f.mode)<<18)|(uint64_t(yaw)<<8)|uint64_t(elev+90);
+        bool hit=false;
+        const Tile& t=tiles.get(key,[&](){
+            Tile saved;if(baked.get(key,saved)){++frame.st.baked;return saved;}
+            if(f.mode==1)return atlas(scene.root/"families"/fileid(id,".atlas"),yaw,elev);
+            bool mh=false;const auto& m=points.get(f.model,[&](){
+                std::ifstream in(scene.root/"families"/fileid(f.model,".nrp"),std::ios::binary);return nru003::load(in);},mh);
+            double a=yaw*Pi/180,b=elev*Pi/180;
+            V r{std::cos(a),0,-std::sin(a)},fw{std::sin(a)*std::cos(b),std::sin(b),std::cos(a)*std::cos(b)},down=cross(r,fw);
+            auto q=[](V v){return std::array<int32_t,3>{int32_t(std::lround(v.x*16384)),int32_t(std::lround(v.y*16384)),int32_t(std::lround(v.z*16384))};};
+            nru003::Frame p;p.render(m,nru003::prepare({q(r),q(down),q(fw)},m.grid),disks[m.radius]);
+            frame.st.stamps+=p.stamps;return Tile{p.alpha,p.depth};
+        },hit);if(hit)++frame.st.hit;else ++frame.st.miss;
+        if(writer)writer->add(key,t);
+        return t;
+    }
+    std::pair<int,int> angles(const Obj& o,const View& v)const{
+        V to=rot(v.forward*(-1),o.c,-o.s);
+        int yaw=(int(std::lround(std::atan2(to.x,to.z)*180/Pi/5))*5+360)%360;
+        int elev=std::clamp(int(std::lround(std::asin(std::clamp(to.y,-1.,1.))*180/Pi/5))*5,-90,90);
+        return {yaw,elev};
+    }
+    bool useTile(const Obj& o,const Family& f,V c,const View& v,bool forceExact)const{
+        double rad=c.z>0?v.f*o.radius/c.z:1e10;
+        bool far=c.z>o.radius*8&&rad<=48&&std::abs(c.x)<c.z*.55&&std::abs(c.y)<c.z*.55;
+        return !forceExact&&far&&(f.mode==1||f.mode==2)&&std::abs(v.forward.y)<.98;
+    }
+    void bake(const fs::path& path){
+        BakeWriter output(path);writer=&output;
+        for(const auto& cam:scene.cams){View v(cam,frame.w,frame.h);
+            for(const auto& o:scene.objs){const auto& f=scene.fam[o.family];V c=v.local(o.center);
+                if(!v.visible(c,o.radius)||!useTile(o,f,c,v,false))continue;
+                auto [yaw,elev]=angles(o,v);tile(o.family,f,yaw,elev);}}
+        writer=nullptr;output.finish();
+        std::cout<<"NRU005 baked "<<output.keys.size()<<" unique tiles; point stamps="<<frame.st.stamps<<"; bytes="<<fs::file_size(path)<<'\n';
+    }
+    void drawTile(const Obj& o,const Family& f,V c,const View& v){
+        auto p=v.screen(c);
+        double rad=v.f*o.radius/c.z*32/31;
+        double l=p.x-rad,top=p.y-rad,side=2*rad;
+        if(side<=0)return;
+        int x0=int(std::clamp(std::floor(l),0.,double(v.w))),x1=int(std::clamp(std::ceil(l+side),0.,double(v.w)));
+        int y0=int(std::clamp(std::floor(top),0.,double(v.h))),y1=int(std::clamp(std::ceil(top+side),0.,double(v.h)));
+        // For all possible tile depths the nearest plane is center minus radius.
+        if(conservative&&frame.hidden(x0,y0,x1,y1,1/(c.z-o.radius))){++frame.st.hidden;return;}
+        auto [yaw,elev]=angles(o,v);const auto& t=tile(o.family,f,yaw,elev);
+        ++frame.st.tiles;
+        std::array<int,104> txmap{};require(x1-x0<=int(txmap.size()),"tile width bound");
+        for(int x=x0;x<x1;++x)txmap[size_t(x-x0)]=int((x+.5-l)*64/side);
+        for(int y=y0;y<y1;++y){int ty=int((y+.5-top)*64/side);
+        for(int x=x0;x<x1;++x){int tx=txmap[size_t(x-x0)];
+            if(tx<0||tx>=64||ty<0||ty>=64)continue;
+            unsigned k=unsigned(ty*64+tx);if(!t.a[k]||!t.d[k])continue;
+            double z=c.z-(double(t.d[k])-32768)/32767*o.radius;
+            if(z<Near)continue;
+            frame.pixel(x,y,1/z,o.rgb,(unsigned(t.a[k])*o.opacity+127)/255,o.opacity<255);
+        }}
+    }
+    std::array<V,8> bounds(V lo,V hi,const Obj& o,const View& view)const{
+        std::array<V,8> p{};
+        for(int i=0;i<8;++i){V a{(i&4)?hi.x:lo.x,(i&2)?hi.y:lo.y,(i&1)?hi.z:lo.z};
+            p[i]=view.local(o.center+rot(a*o.radius,o.c,o.s));}
+        return p;
+    }
+    // Lazy transforms: only vertices of surviving consecutive blocks are touched.
+    void drawHierarchical(const Mesh& m,const Obj& o,const View& view){
+        scratch.resize(m.v.size());screenScratch.resize(m.v.size());ready.assign(m.v.size(),0);
+        auto get=[&](uint32_t k){
+            if(!ready[k]){
+                V p=view.local(o.center+rot(m.v[k]*o.radius,o.c,o.s));
+                scratch[k]=p;ready[k]=1;++frame.st.transforms;
+                if(p.z>=Near){screenScratch[k]=view.screen(p);++frame.st.projected;ready[k]=2;}
+            }
+        };
+        for(const auto& block:m.blocks){
+            ++frame.st.blocks;
+            if(m.f.size()>=64&&frame.rejectedBounds(bounds(block.lo,block.hi,o,view),view)){
+                ++frame.st.skippedBlocks;frame.st.skippedFaces+=block.end-block.begin;continue;
+            }
+            for(uint32_t i=block.begin;i<block.end;++i){
+                auto t=m.f[i];get(t[0]);get(t[1]);get(t[2]);
+                bool a=ready[t[0]]==2,b=ready[t[1]]==2,c=ready[t[2]]==2;
+                if(a&&b&&c)frame.screenTri(screenScratch[t[0]],screenScratch[t[1]],screenScratch[t[2]],o.rgb,o.opacity);
+                else if(a||b||c)frame.triangle(scratch[t[0]],scratch[t[1]],scratch[t[2]],o.rgb,o.opacity,view);
+            }
+        }
+    }
+    std::vector<V> scratch,screenScratch;std::vector<uint8_t> ready;
+    void exact(const Obj& o,const Family& f,const View& view){
+        // Broad object bounds include all normalized vertices. Strict depth guard.
+        if(frame.hierarchical&&f.mode!=0&&frame.rejectedBounds(bounds({-1.00001,-1.00001,-1.00001},{1.00001,1.00001,1.00001},o,view),view)){
+            ++frame.st.objectsHidden;return;
+        }
+        if(f.mode==0){
+            ++frame.st.boxes;V p[8];for(int i=0;i<8;++i){
+                V a{((i&4)? .5:-.5)*f.ratio.x,((i&2)? .5:-.5)*f.ratio.y,((i&1)? .5:-.5)*f.ratio.z};
+                p[i]=view.local(o.pos+rot(a*o.scale,o.c,o.s));
+            }
+            constexpr int quads[6][4]={{0,1,3,2},{4,6,7,5},{0,4,5,1},{2,3,7,6},{0,2,6,4},{1,5,7,3}};
+            for(int i=0;i<6;++i){auto q=quads[i];uint32_t col=shade(o.rgb,i==3?1.:i==2?.55:.78);
+                frame.triangle(p[q[0]],p[q[1]],p[q[2]],col,o.opacity,view);
+                frame.triangle(p[q[0]],p[q[2]],p[q[3]],col,o.opacity,view);}
+        }else{
+            ++frame.st.exact;bool hit=false;const auto& m=meshes.get(o.family,[&](){return loadMesh(scene.root/"families"/fileid(o.family,".geo"));},hit);
+            if(frame.hierarchical){drawHierarchical(m,o,view);return;}
+            std::vector<V> p;p.reserve(m.v.size());
+            for(auto a:m.v)p.push_back(view.local(o.center+rot(a*o.radius,o.c,o.s)));
+            if(!frame.fast){for(auto t:m.f)frame.triangle(p[t[0]],p[t[1]],p[t[2]],o.rgb,o.opacity,view);}
+            else{
+                // Shared vertices projected exactly once. Near-plane straddlers retain
+                // original clipping; entirely behind triangles are rejected.
+                std::vector<V> projected(p.size());
+                for(size_t i=0;i<p.size();++i)if(p[i].z>=Near){projected[i]=view.screen(p[i]);++frame.st.projected;}
+                for(auto t:m.f){
+                    bool a=p[t[0]].z>=Near,b=p[t[1]].z>=Near,c=p[t[2]].z>=Near;
+                    if(a&&b&&c)frame.screenTri(projected[t[0]],projected[t[1]],projected[t[2]],o.rgb,o.opacity);
+                    else if(a||b||c)frame.triangle(p[t[0]],p[t[1]],p[t[2]],o.rgb,o.opacity,view);
+                }
+            }
+        }
+    }
+    const Frame& render(const Cam& cam,bool forceExact=false,bool allowReuse=true){
+        auto eq=[](V a,V b){return a.x==b.x&&a.y==b.y&&a.z==b.z;};
+        if(allowReuse&&lastValid&&lastExact==forceExact&&eq(cam.pos,lastPos)&&eq(cam.target,lastTarget)&&cam.fov==lastFov){frame.st={};frame.st.reused=1;return frame;}
+        frame.clear();View v(cam,frame.w,frame.h);
+        struct Item{size_t i;V c;};std::vector<Item> opaque,trans;
+        for(size_t i=0;i<scene.objs.size();++i){const auto& o=scene.objs[i];V c=v.local(o.center);
+            if(!v.visible(c,o.radius)){++frame.st.culled;continue;}
+            ++frame.st.visible;(o.opacity==255?opaque:trans).push_back({i,c});}
+        auto less=[](Item a,Item b){return a.c.z>b.c.z||(a.c.z==b.c.z&&a.i<b.i);};
+        std::sort(opaque.begin(),opaque.end(),less);std::sort(trans.begin(),trans.end(),less);
+        auto draw=[&](Item i){const auto& o=scene.objs[i.i];const auto& f=scene.fam[o.family];
+            if(useTile(o,f,i.c,v,forceExact))drawTile(o,f,i.c,v);
+            else exact(o,f,v);};
+        for(auto i:opaque)draw(i);
+        for(auto i:trans)draw(i);
+        lastPos=cam.pos;lastTarget=cam.target;lastFov=cam.fov;lastExact=forceExact;lastValid=true;return frame;
+    }
+};
+}
+int main(int argc,char** argv){
+    using namespace n4;
+    try{
+        if(argc==4&&std::string(argv[1])=="compress"){compressBank(argv[2],argv[3]);return 0;}
+        require(argc==3||argc==5||argc==6,"usage: nru_scene007 compiled-dir output-dir [width height [raw|compact|fast|motion-raw|motion-fast]]");
+        int w=argc>=5?std::stoi(argv[3]):640,h=argc>=5?std::stoi(argv[4]):360;
+        std::string option=argc==6?argv[5]:"";
+        require(option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast","invalid option");
+        require(w>=64&&w<=1920&&h>=64&&h<=1080,"resolution");
+        bool compact=option!="raw"&&option!="motion-raw";
+        fs::path out=argv[2];fs::create_directories(out);Engine e(argv[1],w,h,true,compact);
+        e.frame.fast=option.empty()||option=="fast"||option=="motion-fast";
+        e.frame.hierarchical=e.frame.fast;
+        require(!e.scene.cams.empty(),"no cameras");
+        const bool motion=option=="motion-raw"||option=="motion-fast";
+        std::ofstream log(out/"bench.csv");log<<"camera,mode,ms,visible,culled,boxes,tiles,exact,cache_hit,cache_miss,stamps,triangles,pixels,hash,baked_hits,occluded_tiles,empty_triangles,hidden_triangles,shared_vertices,blocks,skipped_blocks,skipped_faces,transformed_vertices,rejected_objects\n";
+        uint64_t allTiles=0;
+        for(size_t i=0;i<e.scene.cams.size();++i){Cam cam=e.scene.cams[i];
+            if(motion){View v(cam,w,h);cam.pos=cam.pos+v.right*.25;cam.target=cam.target+v.right*.85;}
+            uint64_t firstHash=0;
+            for(int pass=0;pass<4;++pass){
+                bool exact=pass==3;auto t=std::chrono::steady_clock::now();
+                const auto& f=e.render(cam,exact,pass==2);
+                auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
+                auto s=f.st;auto hash=f.hash();const char* mode=pass==0?"cold":pass==1?"warm":pass==2?"unchanged":"exact";
+                if(pass==0){firstHash=hash;f.save(out/fileid(uint32_t(i),"_nru.ppm"));allTiles+=s.tiles;}
+                if(pass==1||pass==2)require(hash==firstHash,"cache changed image");
+                if(pass==2)require(s.reused==1&&s.stamps==0&&s.tri==0&&s.pixels==0,"unchanged recomputed");
+                if(pass==3)f.save(out/fileid(uint32_t(i),"_exact.ppm"));
+                log<<i<<','<<mode<<','<<ms<<','<<s.visible<<','<<s.culled<<','<<s.boxes<<','<<s.tiles<<','<<s.exact<<','<<s.hit<<','<<s.miss<<','<<s.stamps<<','<<s.tri<<','<<s.pixels<<','<<hash<<','<<s.baked<<','<<s.hidden<<','<<s.emptyTri<<','<<s.hiddenTri<<','<<s.projected<<','<<s.blocks<<','<<s.skippedBlocks<<','<<s.skippedFaces<<','<<s.transforms<<','<<s.objectsHidden<<'\n';
+                std::cout<<cam.name<<' '<<mode<<" "<<ms<<" ms tiles="<<s.tiles<<" hits="<<s.hit<<" stamps="<<s.stamps<<" baked="<<s.baked<<" hidden="<<s.hidden<<" triangles="<<s.tri<<'\n';
+            }
+        }
+        require(allTiles>0,"no learned patterns exercised");
+        std::cout<<"NRU007 all cameras verified; objects="<<e.scene.objs.size()<<"; learned tiles="<<allTiles<<"\n";
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}
