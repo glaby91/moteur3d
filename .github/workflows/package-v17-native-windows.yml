@@ -1,8 +1,8 @@
-name: CSE WARP V17 full Vulkan application
-run-name: CSE WARP V17 Vulkan + Z-Escargot SPIR-V — Windows package ${{ github.run_number }}
+name: CSE WARP V17 Material Fidelity Windows
+run-name: CSE WARP V17 Material Fidelity 001 — Windows package ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
+    branches: [master, 'audit/v17-core-stability-001', 'feature/z-escargot-spirv-module', 'feature/material-fidelity-001']
     paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/**']
   workflow_dispatch:
 permissions:
@@ -50,7 +50,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build integrated Windows V17 application
         run: |
-          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot_explore_smoke --parallel 4
+          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot_explore_smoke v17_material_mip_policy_smoke --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate material mip policy
+        run: |
+          ctest --test-dir build-windows-native -C Release -R "^v17_material_mip_policy$" --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Guard Vulkan Z-Escargot UI routing
         run: |
@@ -94,7 +98,7 @@ jobs:
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "CSE-WARP-V17.037-Vulkan-Z-Escargot-SPIR-V-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $name = "CSE-WARP-V17.037-Material-Fidelity-001-Windows-x64-$env:GITHUB_RUN_NUMBER"
           New-Item -ItemType Directory -Force package-root | Out-Null
           $dest = Join-Path (Resolve-Path package-root).Path $name
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
@@ -106,7 +110,7 @@ jobs:
       - name: Publish Windows ZIP immediately
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-Vulkan-Z-Escargot-SPIR-V-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-V17.037-Material-Fidelity-001-Windows-x64-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1
