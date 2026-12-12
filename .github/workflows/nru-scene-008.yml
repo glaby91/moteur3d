@@ -1,0 +1,184 @@
+name: NRU 008 — offline hierarchy and depth cache
+on:
+  push:
+    branches: ['feature/nru-scene-008']
+    paths: ['v17/nru/**', '.github/workflows/nru-scene-008.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile reference and candidate
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene007.cpp -o nru_scene007
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene008.cpp -o nru_scene008
+          ./nru_scene008 selftest
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-007-linux-offline
+          run-id: 49000051279
+          github-token: ${{ github.token }}
+          path: source007
+      - name: Compile all mesh hierarchies offline
+        run: |
+          set -o pipefail
+          mkdir -p results
+          python -m pip install numpy==2.2.6
+          python v17/nru/compile_hierarchy008.py source007/scene | tee results/hierarchy.log
+      - name: Measure fixed and moving poses for all variants
+        run: |
+          set -o pipefail
+          scene=source007/scene
+          for opt in blocks path-blocks; do
+            mkdir -p "results/ref-$opt"
+            ./nru_scene007 "$scene" "results/ref-$opt" 640 360 "$opt" | tee "results/ref-$opt/runtime.log"
+          done
+          for opt in g16 g32 g64 g128 g256 tree32 adaptive hiz; do
+            for mode in "$opt" "path-$opt"; do
+              mkdir -p "results/$mode"
+              ./nru_scene008 "$scene" "results/$mode" 640 360 "$mode" | tee "results/$mode/runtime.log"
+            done
+          done
+      - name: Select a quality-preserving faster candidate
+        run: |
+          python - <<'PY'
+          import csv,json,pathlib,statistics,hashlib
+          root=pathlib.Path("results")
+          names=["ref-blocks","ref-path-blocks"]+[m for n in ("g16","g32","g64","g128","g256","tree32","adaptive","hiz") for m in (n,"path-"+n)]
+          groups={}
+          for n in names:
+              p=root/n
+              rows=list(csv.DictReader((p/"bench.csv").open()))
+              path="path-" in n
+              assert len(rows)==(120 if path else 116)
+              images={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.ppm")}
+              assert len(images)==(10 if path else 58)
+              groups[n]=(rows,images)
+          def signature(n):
+              return [(r["camera"],r["mode"],r["hash"]) for r in groups[n][0]],groups[n][1]
+          valid={n:signature(n)==signature("ref-path-blocks" if "path-" in n else "ref-blocks") for n in names}
+          stats={}
+          for n,(rows,_) in groups.items():
+              stats[n]={}
+              for mode in sorted({r["mode"] for r in rows}):
+                  r=[x for x in rows if x["mode"]==mode]
+                  t=sorted(float(x["ms"]) for x in r)
+                  d={"mean_ms":statistics.mean(t),"median_ms":statistics.median(t),"p95_ms":t[int(.95*(len(t)-1))],"max_ms":max(t),"frames":len(t)}
+                  for field in ("stamps","triangles","shared_vertices","skipped_faces","tree_nodes","tree_rejected","depth_cells","depth_hits"):
+                      d[field]=sum(int(x.get(field,0)) for x in r)
+                  stats[n][mode]=d
+          b=stats["ref-blocks"]["warm"]["mean_ms"];p=stats["ref-path-blocks"]["path"]["mean_ms"]
+          scores={}
+          for n in ("g16","g32","g64","g128","g256","tree32","adaptive","hiz"):
+              if valid[n] and valid["path-"+n]:
+                  a=stats[n]["warm"]["mean_ms"]/b;c=stats["path-"+n]["path"]["mean_ms"]/p
+                  if a<=.97 and c<=.97:scores[n]=(a+c)/2
+          winner=min(scores,key=scores.get) if scores else "blocks"
+          result={"candidate":winner,"identity":valid,"stats":stats,"selection":"At least 3% faster on both repeated and moving views, then minimize normalized mean.","scope":"Flat-color independent NRU prototype, no WARP integration."}
+          (root/"summary.json").write_text(json.dumps(result,indent=2))
+          (root/"candidate.txt").write_text(winner+"\n")
+          print(json.dumps(result,indent=2))
+          PY
+      - name: Confirm selected mode at 720p on continuous paths
+        run: |
+          set -o pipefail
+          mkdir -p results/hd-ref results/hd-candidate
+          candidate=$(cat results/candidate.txt)
+          ./nru_scene007 source007/scene results/hd-ref 1280 720 path-blocks | tee results/hd-ref/runtime.log
+          ./nru_scene008 source007/scene results/hd-candidate 1280 720 "path-$candidate" | tee results/hd-candidate/runtime.log
+          python - <<'PY'
+          import csv,statistics,json,pathlib,hashlib
+          p=pathlib.Path("results")
+          a,b=[list(csv.DictReader((p/n/"bench.csv").open())) for n in ("hd-ref","hd-candidate")]
+          assert len(a)==len(b)==120
+          def sig(rows):return [(r["camera"],r["hash"]) for r in rows]
+          def imgs(n):return {f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in (p/n).glob("*.ppm")}
+          same=sig(a)==sig(b) and imgs("hd-ref")==imgs("hd-candidate")
+          x,y=[statistics.mean(float(r["ms"]) for r in rows) for rows in (a,b)]
+          candidate=(p/"candidate.txt").read_text().strip()
+          selected=candidate if same and y<=x else "blocks"
+          result={"candidate":candidate,"selected":selected,"identity":same,"reference_ms":x,"candidate_ms":y,"gain_percent":100*(1-y/x),"frames":120,"resolution":[1280,720]}
+          (p/"hd-summary.json").write_text(json.dumps(result,indent=2))
+          (p/"selected.txt").write_text(selected+"\n")
+          print(json.dumps(result,indent=2))
+          PY
+      - name: Publish measurements even on failure
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-008-benchmarks
+          path: results/
+          if-no-files-found: warn
+      - name: Assemble selected offline package
+        run: |
+          mkdir -p package
+          cp nru_scene008 package/
+          mv source007/scene package/scene
+          cp results/selected.txt package/
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene008 scene preview 640 360 "$(cat selected.txt)"\n' > package/TEST_NRU008.sh
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene008 scene motion720 1280 720 "path-$(cat selected.txt)"\n' > package/BENCH_NRU008_720P.sh
+          chmod +x package/*.sh
+          ./package/nru_scene008 package/scene package/check 640 360 "$(cat package/selected.txt)"
+          rm -rf package/check
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-008-linux-offline
+          path: package/
+          compression-level: 3
+  windows:
+    needs: compare
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile Windows and run synthetic tests
+        run: |
+          cl /nologo /O2 /MT /std:c++17 /EHsc /W4 /fp:precise v17/nru/scene008.cpp /Fe:nru_scene008.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\nru_scene008.exe selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-008-linux-offline
+          path: package
+      - name: Assemble and test Windows
+        shell: pwsh
+        run: |
+          Copy-Item nru_scene008.exe package/
+          Remove-Item package/nru_scene008,package/*.sh -ErrorAction SilentlyContinue
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene008.exe scene preview 640 360 %NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_NRU008.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene008.exe scene motion720 1280 720 path-%NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/BENCH_NRU008_720P.bat
+          Push-Location package
+          $mode=(Get-Content selected.txt).Trim()
+          .\nru_scene008.exe scene preview 640 360 $mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item preview -Recurse -Force
+          Pop-Location
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-008-windows-offline
+          path: package/
+          compression-level: 3
