@@ -1,5 +1,12 @@
 # CSE WARP — moteur 3D V17
 
+## Intégration CPU PBR + GI unifié — 12 décembre 2026
+
+La branche `codex/cpu-pbr-gi-unified-build-20261211` (source `80a06a5`, [Build Windows 59 réussi](https://github.com/glaby91/moteur3d/actions/runs/48677026917)) est réunie avec le profil LT2 G2 + masque 7. Les anciens profils CPU restent des alias du même intégrateur. Fresnel, Snell, Beer-Lambert, réflexion totale interne et contrôles d'échantillons/rebonds sont décrits dans [CPU PBR + GI](v17/docs/CPU_PBR_GI_UNIFIED.md). Le Compute DX11 possède trois profils GI ; Vulkan refuse explicitement les maillages dépassant sa limite. Les optimisations LT2 Async et Geometry sont préservées.
+
+Révisions : CPU Shading 005, CPU Renderer 002, CPU Intersection 002, Scene Runtime 005, DX11 Compute 004, Vulkan Mesh 003, Vulkan Raster 015, Native Backend Modules 002, UI 005, Native Benchmark 004. LT2 017 : adaptation de l'interface scenecompat uniquement ; algorithmes et profil LT2.016 inchangés. Le moteur reste V17.037. Les révisions des modules non modifiés restent identiques. La CI combinée et la validation visuelle ne sont pas encore certifiées.
+
+
 ## LT2 — profil géométrique retenu (12 décembre 2026)
 
 Décision de promotion : Async Prepare 002 actif par défaut, Geometry 001 G2 et Experimental 004 masque 7 (Fine + Tight + Hierarchy), Shader 002 désactivé. Pré-passe de profondeur maintenue. Les essais Batch, Cache et Depth OFF restent des options de laboratoire, jamais activées par défaut. Aucun changement de scène ni intégration FSR2.
