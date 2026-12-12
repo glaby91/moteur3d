@@ -41,6 +41,10 @@ jobs:
         run: |
           python v17/backends/fetch_reference_scene.py "$env:RUNNER_TEMP/native-reference"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Inventory actual master for 1985 Render
+        run: |
+          python v17/backends/retro1985_scene_inventory.py "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic/scene.json" "$env:RUNNER_TEMP/RENDER1985_MASTER_INVENTORY.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Configure complete application with Vulkan and bundled scene
         run: |
           $ErrorActionPreference = 'Stop'
@@ -97,10 +101,12 @@ jobs:
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
           @('@echo off','setlocal','cd /d "%~dp0"','set "CSE_WARP_SCENE_PROFILE=1985"','set "M3D_1985_32K=0"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_1985_RENDER.bat" -Encoding ascii
           Copy-Item v17/docs/RENDER1985_004.md "$dist/"
+          Copy-Item v17/docs/RENDER1985_007.md "$dist/"
+          Copy-Item "$env:RUNNER_TEMP/RENDER1985_MASTER_INVENTORY.json" "$dist/"
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "CSE-WARP-V17.037-1985-Render-006-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $name = "CSE-WARP-V17.037-1985-Render-007-Windows-x64-$env:GITHUB_RUN_NUMBER"
           New-Item -ItemType Directory -Force package-root | Out-Null
           $dest = Join-Path (Resolve-Path package-root).Path $name
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
@@ -112,7 +118,7 @@ jobs:
       - name: Publish Windows ZIP immediately
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-1985-Render-006-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-V17.037-1985-Render-007-Windows-x64-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1
