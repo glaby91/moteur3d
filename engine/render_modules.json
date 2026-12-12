@@ -743,6 +743,21 @@
       "sources": [
         "v17/physics/shadow_async.h"
       ]
+    },
+    {
+      "id": "render1985",
+      "revision": "003",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Experimental software scanline renderer, opaque textured scene geometry, independent of PBR and shadows.",
+      "dependencies": [
+        "scene_runtime"
+      ],
+      "sources": [
+        "v17/backends/render1985.h"
+      ]
     }
   ]
 }
