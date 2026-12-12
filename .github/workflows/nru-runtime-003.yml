@@ -1,0 +1,58 @@
+name: NRU 003 — portable integer runtime
+on:
+  push:
+    branches: ['feature/nru-learning-003']
+    paths: ['v17/nru/runtime003.cpp', 'v17/nru/export003.py', '.github/workflows/nru-runtime-003.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile on Linux
+        if: runner.os == 'Linux'
+        run: g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/runtime003.cpp -o nru_runtime003
+      - name: Compile on Windows
+        if: runner.os == 'Windows'
+        run: cl /nologo /O2 /std:c++17 /EHsc /W4 v17/nru/runtime003.cpp /Fe:nru_runtime003.exe
+      - name: Test packed interchange and deterministic compositor
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pip install numpy==2.2.6
+          mkdir -p nru-runtime-test
+          python -c "import numpy as n; n.savez('nru-runtime-test/cube.npz',q=n.array([(x,y,z) for x in range(-24,25,2) for y in range(-24,25,2) for z in range(-24,25,2) if 24 in (abs(x),abs(y),abs(z))],dtype=n.int8),grid=n.int16(48),radius=n.float32(.65))"
+          python v17/nru/export003.py nru-runtime-test/cube.npz nru-runtime-test/cube.nrp
+          ./nru_runtime003 | tee nru-runtime-test/kernel.txt
+          ./nru_runtime003 nru-runtime-test/cube.nrp nru-runtime-test/preview.pgm | tee nru-runtime-test/packed.txt
+          python -c "import re,pathlib; a,b=[pathlib.Path('nru-runtime-test/'+s+'.txt').read_text() for s in ('kernel','packed')]; assert re.search(r'checksum=(\d+)',a)[1]==re.search(r'checksum=(\d+)',b)[1]"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-003-runtime-${{ matrix.os }}
+          path: |
+            nru_runtime003*
+            nru-runtime-test/
+  compare:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: NRU-003-runtime-*
+          path: checks
+      - name: Verify identical Linux and Windows image output
+        run: |
+          cmp checks/NRU-003-runtime-ubuntu-latest/nru-runtime-test/preview.pgm checks/NRU-003-runtime-windows-2022/nru-runtime-test/preview.pgm
+          python -c "import pathlib,re; paths=list(pathlib.Path('checks').rglob('packed.txt')); assert len(paths)==2; hashes=[re.search(r'checksum=(\d+)',p.read_text())[1] for p in paths]; assert len(set(hashes))==1; print('Cross-platform checksum:',hashes[0])"
