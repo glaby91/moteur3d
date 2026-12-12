@@ -118,26 +118,29 @@ def main():
             mode=1
             gp=families/f"{pid:05d}.geo"
             pack_mesh(gp,v,f);mesh_bytes+=gp.stat().st_size
-            src=args.baseline/"patterns"/f"{pid:05d}.npz"
-            if learned is not None:
+            if learned is None:
+                src=args.baseline/"patterns"/f"{pid:05d}.npz"
+                dst=families/f"{pid:05d}.atlas"
+                pack_atlas(src,dst);atlas_bytes+=dst.stat().st_size
+            else:
                 lr=learned[pid]
                 assert lr["id"]==pid and lr["geometry"]==key[0] and tuple(lr["ratio"])==key[1]
-                # Only use learned atlas fallback if its calibration-selected representation
-                # improved the held-out aggregate relative to 002 for this family.
-                # This is engineering selection, not a new independent generalization test.
-                if lr["hybrid_type"]=="atlas":
+                # Calibration-only safety gate. Retain exact geometry for poorly learned families.
+                quality=lr["hybrid_calibration"]["mask"]
+                if quality["mean"]>.30 or quality["max"]>.65:
+                    mode=3
+                elif lr["hybrid_type"]=="atlas":
                     src=args.learned/"hybrid_atlases"/f"{pid:05d}.npz"
+                    dst=families/f"{pid:05d}.atlas"
+                    pack_atlas(src,dst);atlas_bytes+=dst.stat().st_size
                 else:
+                    mode=2
                     model=int(lr["model"])
-                    # Optional raw point model for a subsequent runtime path. Preserve the
-                    # 002 atlas as fallback; don't silently change its geometry.
                     if model not in point_models:
                         from export003 import export
                         dst=families/f"{model:05d}.nrp"
                         export(args.learned/"models"/f"{model:05d}.npz",dst)
                         point_models.add(model);point_bytes+=dst.stat().st_size
-            dst=families/f"{pid:05d}.atlas"
-            pack_atlas(src,dst);atlas_bytes+=dst.stat().st_size
         records.append(dict(id=pid,mode=mode,kind=kind,ratio=ratio,center=center,radius=radius,
                             model=model,instances=len(g["ids"]),triangles=len(f)))
         if pid%100==0 or pid==len(ordered)-1:
@@ -168,6 +171,8 @@ def main():
             "camera_count":len(cams),"camera_ids":sorted(cams),
             "analytic_box_instances":sum(x["instances"] for x in records if x["mode"]==0),
             "atlas_families":sum(x["mode"]==1 for x in records),
+            "learned_point_families":sum(x["mode"]==2 for x in records),
+            "exact_only_families":sum(x["mode"]==3 for x in records),
             "atlas_bytes":atlas_bytes,"near_geometry_bytes":mesh_bytes,
             "optional_point_models":len(point_models),"optional_point_bytes":point_bytes,
             "scene_index_bytes":(args.out/"scene.nru").stat().st_size,
