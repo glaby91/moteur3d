@@ -58,14 +58,17 @@ struct Summary {
     uint64_t invalidated = 0;
     uint64_t queued = 0;
 };
-inline double percentile(std::vector<double> values, double fraction) {
+inline double percentileSorted(const std::vector<double>& values, double fraction) {
     if (values.empty()) return 0.0;
-    std::sort(values.begin(), values.end());
     const double position = std::clamp(fraction,0.0,1.0) * double(values.size()-1);
     const auto index = static_cast<size_t>(position);
     const double ratio = position - double(index);
     if (index+1>=values.size()) return values[index];
     return values[index] * (1.0-ratio) + values[index+1] * ratio;
+}
+inline double percentile(std::vector<double> values, double fraction) {
+    std::sort(values.begin(), values.end());
+    return percentileSorted(values,fraction);
 }
 inline Summary summarize(const std::vector<Sample>& samples,
                          uint64_t invalidated, uint64_t queued) {
@@ -87,17 +90,18 @@ inline Summary summarize(const std::vector<Sample>& samples,
             sum += sample.intervalMs;
         }
     }
-    result.medianRenderMs=percentile(rendering,.5);
+    std::sort(rendering.begin(),rendering.end());
+    result.medianRenderMs=percentileSorted(rendering,.5);
     if (intervals.empty()) return result;
     result.meanPresentMs=sum/double(intervals.size());
-    result.medianPresentMs=percentile(intervals,.5);
-    result.p95PresentMs=percentile(intervals,.95);
-    result.p99PresentMs=percentile(intervals,.99);
-    result.worstPresentMs=*std::max_element(intervals.begin(),intervals.end());
+    std::sort(intervals.begin(),intervals.end());
+    result.medianPresentMs=percentileSorted(intervals,.5);
+    result.p95PresentMs=percentileSorted(intervals,.95);
+    result.p99PresentMs=percentileSorted(intervals,.99);
+    result.worstPresentMs=intervals.back();
     // Explicit threshold: frames slower than max(33.3 ms, 2x the median).
     const double threshold=std::max(33.3,2.0*result.medianPresentMs);
-    result.stutterPercent=100.0*double(std::count_if(intervals.begin(),intervals.end(),
-        [threshold](double value){return value>threshold;}))/double(intervals.size());
+    result.stutterPercent=100.0*double((intervals.end()-std::upper_bound(intervals.begin(),intervals.end(),threshold)))/double(intervals.size());
     return result;
 }
 }
