@@ -22,7 +22,7 @@ struct Prepared {
     std::uint64_t revision=0;
     std::vector<Face> faces;
     std::vector<Group> groups;
-    std::size_t quads=0,cardGroups=0;
+    std::size_t quads=0,cardGroups=0,cachedCardBytes=0;
     bool valid=false;
 };
 inline bool equal(V a,V b,float e=1.e-5f){
