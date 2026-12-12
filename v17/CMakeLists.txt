@@ -53,6 +53,10 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network Mul
 enable_testing()
 add_executable(v17_retro1985_bits_smoke tests/retro1985_bits_smoke.cpp)
 add_test(NAME v17_retro1985_bits COMMAND v17_retro1985_bits_smoke)
+add_executable(v17_retro1985_render_smoke tests/retro1985_render_smoke.cpp)
+target_include_directories(v17_retro1985_render_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(v17_retro1985_render_smoke PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME v17_retro1985_render COMMAND v17_retro1985_render_smoke)
 # CPU dielectric transport math: exact Fresnel/Snell, TIR, lobe energy and absorption.
 add_executable(v17_cpu_optics_smoke
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/tests/test_cpu_optics.cpp")
