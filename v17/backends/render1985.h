@@ -120,7 +120,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     const auto clearEnd=std::chrono::steady_clock::now();
     const auto& bank=prepareTextures(req);
     const auto textureEnd=std::chrono::steady_clock::now();
-    std::size_t rejected=0,spans=0,coveredBlocks=0,treeRejected=0;
+    std::size_t spans=0,coveredBlocks=0;
     const bool reference=qEnvironmentVariableIntValue("M3D_1985_REFERENCE")==1;
     const int strength=std::clamp(qEnvironmentVariableIsSet("M3D_1985_XOR_BITS")?
         qEnvironmentVariableIntValue("M3D_1985_XOR_BITS"):2,0,4);
@@ -156,7 +156,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
                 // Floating-point margin keeps grazing boxes conservative.
                 if(a<b-(.0001f+.000004f*(std::abs(a)+std::abs(b)))){outside=true;break;}
             }
-            if(outside){++treeRejected;continue;}
+            if(outside){continue;}
             if(node.count>0){
                 if(node.start<0||std::size_t(node.start)>scene.order.size()||
                    std::size_t(node.count)>scene.order.size()-std::size_t(node.start)){useTree=false;break;}
@@ -195,11 +195,12 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             unsigned common=31u;
             for(const auto& a:src){
                 const float bx=a.z*cam.tanHalf*cam.aspect,by=a.z*cam.tanHalf;
+                const float margin=.0001f+.000004f*(std::abs(a.x)+std::abs(a.y)+std::abs(bx)+std::abs(by));
                 const unsigned code=(a.z<nearZ?16u:0u)|
-                    (a.x< -bx?1u:0u)|(a.x>bx?2u:0u)|(a.y< -by?4u:0u)|(a.y>by?8u:0u);
+                    (a.x< -bx-margin?1u:0u)|(a.x>bx+margin?2u:0u)|(a.y< -by-margin?4u:0u)|(a.y>by+margin?8u:0u);
                 common&=code;
             }
-            if(common){++rejected;continue;}
+            if(common){continue;}
         }
         if(!reference&&src[0].z>=nearZ&&src[1].z>=nearZ&&src[2].z>=nearZ){
             clipped[0]=src[0];clipped[1]=src[1];clipped[2]=src[2];n=3;
@@ -211,7 +212,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         std::array<Screen,4> p{};for(int i=0;i<n;++i)p[i]=project(clipped[i]);
         float ymin=p[0].y,ymax=p[0].y,xmin=p[0].x,xmax=p[0].x;valid=true;
         for(int i=0;i<n;++i){valid=valid&&std::isfinite(p[i].x)&&std::isfinite(p[i].y);ymin=std::min(ymin,p[i].y);ymax=std::max(ymax,p[i].y);xmin=std::min(xmin,p[i].x);xmax=std::max(xmax,p[i].x);}
-        if(!valid||ymax<=0||ymin>=h||xmax<=0||xmin>=w){++rejected;continue;}
+        if(!valid||ymax<=0||ymin>=h||xmax<=0||xmin>=w){continue;}
         if(!tile&&size_t(o.mat)<scene.mat.size()){
             const auto& mat=scene.mat[o.mat];
             // Projected UV gradients estimate texels per pixel. Preserve artwork
@@ -275,8 +276,8 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
                 float u=reference?uq/q:uq*iq,v=reference?vq/q:vq*iq;
                 const float ie=block>1?1.f/endq:0.f;
                 const float step=block>1?1.f/float(block-1):0.f;
-                const float us=block>1?((uq+(block-1)*du)*ie-u)*step:0.f;
-                const float vs=block>1?((vq+(block-1)*dv)*ie-v)*step:0.f;
+                const float us=block>1?(reference?((uq+(block-1)*du)/endq-u)/(block-1):((uq+(block-1)*du)*ie-u)*step):0.f;
+                const float vs=block>1?(reference?((vq+(block-1)*dv)/endq-v)/(block-1):((vq+(block-1)*dv)*ie-v)*step):0.f;
                 if(!std::isfinite(u)||!std::isfinite(v)||!std::isfinite(us)||!std::isfinite(vs)){x+=block;continue;}
                 auto tu=bits::fixed(double(u)*side),tv=bits::fixed(double(v)*side);
                 const auto tsu=bits::fixed(double(us)*side),tsv=bits::fixed(double(vs)*side);
