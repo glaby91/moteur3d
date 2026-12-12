@@ -32,10 +32,10 @@ inline std::vector<SnailMarker> collect(const Request& req,const m3d::Camera& ca
         intervals.emplace_back(block.first,size_t(block.first)+block.count);
     }
     std::sort(intervals.begin(),intervals.end());
-    std::map<uint32_t,Bounds> sources;
+    std::vector<Bounds> sources(req.scene->objects.size()+1);
     auto scan=[&](size_t begin,size_t end){
         for(size_t i=begin;i<end;++i){
-            const uint32_t id=owner[i];if(!id)continue;
+            const uint32_t id=owner[i];if(!id||id>=sources.size())continue;
             const auto& obj=scene.obj[i];auto& box=sources[id];
             if(!box.count){box.lo=obj.mn;box.hi=obj.mx;}
             else{
@@ -53,8 +53,8 @@ inline std::vector<SnailMarker> collect(const Request& req,const m3d::Camera& ca
         }
         scan(begin,end);
     }
-    for(const auto& entry:sources){
-        const auto& b=entry.second;
+    for(size_t id=1;id<sources.size();++id){
+        const auto& b=sources[id];if(!b.count)continue;
         const m3d::V top{(b.lo.x+b.hi.x)*.5f,b.hi.y,(b.lo.z+b.hi.z)*.5f};
         const auto q=top-cam.eye;
         const float z=m3d::dot(q,cam.f);
@@ -62,7 +62,7 @@ inline std::vector<SnailMarker> collect(const Request& req,const m3d::Camera& ca
         const float x=(.5f+.5f*m3d::dot(q,cam.r)/(z*cam.tanHalf))*req.width;
         const float y=(.5f-.5f*m3d::dot(q,cam.u)*cam.aspect/(z*cam.tanHalf))*req.height;
         if(!std::isfinite(x)||!std::isfinite(y)||x<0||y<0||x>=req.width||y>=req.height)continue;
-        result.push_back({x,y,entry.first,b.count,cached});
+        result.push_back({x,y,uint32_t(id),b.count,cached});
     }
     return result;
 }
