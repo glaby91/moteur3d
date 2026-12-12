@@ -219,7 +219,7 @@ int buildBvh(Scene& s,int first,int count){
 // Set M3D_V17_DISABLE_PBR_CACHE=1 for a cold A/B run. An optional
 // M3D_V17_PBR_CACHE_DIR isolates test or benchmark data.
 constexpr uint32_t kPbrCacheMagic=0x43535750u; // "PWSC", native little-endian
-constexpr uint32_t kPbrCacheVersion=1u;
+constexpr uint32_t kPbrCacheVersion=2u;
 struct PbrCacheHeader{
     uint32_t magic,version,resolution,levels;
 };
@@ -230,10 +230,10 @@ QString pbrCachePath(V base,float roughness,const QString& pattern,int resolutio
     const QString root=overrideRoot&&*overrideRoot
         ?QString::fromLocal8Bit(overrideRoot)
         :QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
-            +QStringLiteral("/CSE-WARP/PBR/v1");
+            +QStringLiteral("/CSE-WARP/PBR/v2");
     if(root.isEmpty())return {};
     // Raw IEEE-754 parameter bytes identify every arithmetic input exactly.
-    QByteArray key("CSE-WARP-PBR-20261111-v1|Qt");
+    QByteArray key("CSE-WARP-PBR-20261212-material-v2|Qt");
     key.append(QT_VERSION_STR);
     key.append(pattern.toUtf8());
     key.append('\0');
@@ -350,7 +350,7 @@ void savePbrCache(const QString& path,const Material& mat,int resolution,PbrCach
 void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int resolution,PbrCacheBudget& budget) {
     const QString cacheFile=pbrCachePath(base,roughness,pattern,resolution);
     if(!cacheFile.isEmpty() && loadPbrCache(cacheFile,mat,resolution))return;
-    enum class Pattern {Other,P_wood,P_concrete,P_plaster,P_smooth_plaster,P_brick,P_stone,P_roof,P_porcelain,P_fabric,P_lawn,P_foliage,P_water,P_glass,P_metal};
+    enum class Pattern {Other,P_wood,P_concrete,P_plaster,P_smooth_plaster,P_brick,P_stone,P_roof,P_porcelain,P_ceramic,P_fabric,P_lawn,P_foliage,P_water,P_glass,P_metal};
     const Pattern kind=[&](){
         if(pattern=="wood")return Pattern::P_wood;
         if(pattern=="concrete")return Pattern::P_concrete;
@@ -360,6 +360,7 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
         if(pattern=="stone")return Pattern::P_stone;
         if(pattern=="roof")return Pattern::P_roof;
         if(pattern=="porcelain")return Pattern::P_porcelain;
+        if(pattern=="ceramic")return Pattern::P_ceramic;
         if(pattern=="fabric")return Pattern::P_fabric;
         if(pattern=="lawn")return Pattern::P_lawn;
         if(pattern=="foliage")return Pattern::P_foliage;
@@ -403,7 +404,10 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
             factor=.89f+.095f*grain+.035f*(n-.5f);
         }
         else if(kind==Pattern::P_concrete||kind==Pattern::P_plaster) {
-            factor=.965f+.065f*(n-.5f)+.012f*(fine-.5f);
+            // Multiscale grain and broad mottling; preserve the original mean tint.
+            const float broad=smoothNoise(u*8.f,v*8.f,seed^0x73ca591du);
+            const float medium=smoothNoise(u*35.f,v*35.f,seed^0x93a7c13du);
+            factor=.965f+.115f*(broad-.5f)+.095f*(medium-.5f)+.085f*(n-.5f)+.022f*(fine-.5f);
         }
         else if(kind==Pattern::P_smooth_plaster) {
             // Large architectural wall faces should read as one continuous
@@ -432,6 +436,14 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
             const float cloud=smoothNoise(u*5.f,v*5.f,seed^0x9e3779b9u);
             factor=.973f+.045f*(cloud-.5f);
         }
+        else if(kind==Pattern::P_ceramic) {
+            // Glazed and matte ceramic share a hue, not a featureless fill.
+            // Avoid adding artificial grout to individually modeled tiles.
+            const float cloud=smoothNoise(u*7.f,v*7.f,seed^0xc19759adu);
+            const float grain=smoothNoise(u*48.f,v*48.f,seed^0x9e3779b9u);
+            const float matte=clampf(roughness,0.f,1.f);
+            factor=.985f+(.035f+.12f*matte)*(cloud-.5f)+(.018f+.055f*matte)*(grain-.5f);
+        }
         else if(kind==Pattern::P_fabric)
             factor=.91f+.065f*std::sin(u*260.f)*std::sin(v*260.f);
         else if(kind==Pattern::P_lawn||kind==Pattern::P_foliage) {
@@ -445,7 +457,12 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
             factor=.97f+.015f*std::sin(u*36.f+v*21.f);
         }
         else if(kind==Pattern::P_glass)factor=1.f;
-        else if(kind==Pattern::P_metal)factor=.975f+.018f*(n-.5f);
+        else if(kind==Pattern::P_metal){
+            const float brushed=smoothNoise(u*5.f,v*72.f,seed^0x6199c13bu);
+            const float wear=smoothNoise(u*9.f,v*9.f,seed^0x5ac1bd73u);
+            const float matte=clampf(roughness,0.f,1.f);
+            factor=.975f+(.025f+.065f*matte)*(brushed-.5f)+.045f*matte*(wear-.5f);
+        }
         const V color=scale(base,{factor,factor,factor});
         const size_t i=size_t(y)*resolution+x;
         first.p[i]=rgb({clampf(color.x,0,1),clampf(color.y,0,1),clampf(color.z,0,1)});
@@ -456,7 +473,18 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
             const float b=2.f*PI*(u*2.f-v*3.f);
             normal=norm({.025f*std::cos(a)+.015f*std::cos(b),
                          .014f*std::sin(a)-.011f*std::sin(b),1.f});
-        } else if(kind==Pattern::P_glass||kind==Pattern::P_metal||kind==Pattern::P_porcelain||kind==Pattern::P_smooth_plaster) {
+        } else if(kind==Pattern::P_ceramic||kind==Pattern::P_metal) {
+            const float matte=clampf(roughness,0.f,1.f);
+            const float strength=(kind==Pattern::P_ceramic?.30f:.16f)*matte;
+            const float step=1.f/128.f;
+            const auto height=[&](float a,float b){
+                return kind==Pattern::P_metal
+                    ?smoothNoise(a*5.f,b*72.f,seed^0x6199c13bu)
+                    :smoothNoise(a*48.f,b*48.f,seed^0x9e3779b9u);
+            };
+            normal=norm({-strength*(height(u+step,v)-height(u-step,v)),
+                         -strength*(height(u,v+step)-height(u,v-step)),1.f});
+        } else if(kind==Pattern::P_glass||kind==Pattern::P_porcelain||kind==Pattern::P_smooth_plaster) {
             normal={0,0,1};
         } else if(kind==Pattern::P_brick) {
             const float du=1.f/float(resolution),dv=du;
@@ -493,7 +521,8 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
         }
         nr.p[i]=rgb565({(normal.x+1)*.5f,(normal.y+1)*.5f,(normal.z+1)*.5f});
         const float variation=kind==Pattern::P_water||kind==Pattern::P_glass?.006f:
-                              kind==Pattern::P_smooth_plaster?.008f:.055f;
+                              kind==Pattern::P_smooth_plaster?.008f:
+                              kind==Pattern::P_ceramic?.025f+.08f*clampf(roughness,0.f,1.f):.055f;
         const float r=clampf(roughness+(n-.5f)*variation,.03f,.98f);
         rr.p[i]=rgb565({r,r,r});
     }
