@@ -120,7 +120,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     const auto clearEnd=std::chrono::steady_clock::now();
     const auto& bank=prepareTextures(req);
     const auto textureEnd=std::chrono::steady_clock::now();
-    std::size_t rejected=0,spans=0,coveredBlocks=0;
+    std::size_t rejected=0,spans=0,coveredBlocks=0,treeRejected=0;
     const bool reference=qEnvironmentVariableIntValue("M3D_1985_REFERENCE")==1;
     const int strength=std::clamp(qEnvironmentVariableIsSet("M3D_1985_XOR_BITS")?
         qEnvironmentVariableIntValue("M3D_1985_XOR_BITS"):2,0,4);
@@ -128,9 +128,55 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     const unsigned phase=qEnvironmentVariableIntValue("M3D_1985_XOR_ANIMATE")==1?
         unsigned(req.generation):0u;
     constexpr float nearZ=.05f;
-    size_t index=0;
-    for(const auto& o:scene.obj){
-        if((index++&1023u)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
+    // Reuse the scene's existing BVH only as a conservative visibility
+    // filter. The original primitive order is restored for equal-depth ties.
+    static thread_local std::vector<std::uint32_t> visible;
+    static thread_local std::vector<int> stack;
+    visible.clear();stack.clear();
+    bool useTree=!reference&&scene.root>=0&&std::size_t(scene.root)<scene.node.size()&&
+        scene.order.size()==scene.obj.size()&&scene.gpuCacheIdentity!=0;
+    if(useTree){
+        const float tx=cam.tanHalf*cam.aspect,ty=cam.tanHalf;
+        const std::array<m3d::V,5> normals{{cam.f,cam.f*tx+cam.r,cam.f*tx-cam.r,
+            cam.f*ty+cam.u,cam.f*ty-cam.u}};
+        std::array<float,5> constants{};
+        for(unsigned i=0;i<5;++i)constants[i]=m3d::dot(normals[i],cam.eye)+(i==0?nearZ:0.f);
+        stack.push_back(scene.root);
+        std::size_t visits=0;
+        while(!stack.empty()){
+            if((visits&1023u)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
+            const int id=stack.back();stack.pop_back();
+            if(++visits>scene.node.size()||id<0||std::size_t(id)>=scene.node.size()){useTree=false;break;}
+            const auto& node=scene.node[std::size_t(id)];
+            bool outside=false;
+            for(unsigned i=0;i<5;++i){
+                const auto n=normals[i];
+                const m3d::V corner{n.x>=0?node.mx.x:node.mn.x,n.y>=0?node.mx.y:node.mn.y,n.z>=0?node.mx.z:node.mn.z};
+                const float a=m3d::dot(n,corner),b=constants[i];
+                // Floating-point margin keeps grazing boxes conservative.
+                if(a<b-(.0001f+.000004f*(std::abs(a)+std::abs(b)))){outside=true;break;}
+            }
+            if(outside){++treeRejected;continue;}
+            if(node.count>0){
+                if(node.start<0||std::size_t(node.start)>scene.order.size()||
+                   std::size_t(node.count)>scene.order.size()-std::size_t(node.start)){useTree=false;break;}
+                for(int i=0;i<node.count;++i){
+                    const auto primitive=scene.order[std::size_t(node.start)+i];
+                    if(primitive>=scene.obj.size()){useTree=false;break;}
+                    visible.push_back(primitive);
+                }
+                if(!useTree)break;
+            }else{
+                stack.push_back(node.left);stack.push_back(node.right);
+            }
+        }
+        if(useTree)std::sort(visible.begin(),visible.end());
+    }
+    const auto cullEnd=std::chrono::steady_clock::now();
+    const std::size_t candidates=useTree?visible.size():scene.obj.size();
+    for(std::size_t index=0;index<candidates;++index){
+        if((index&1023u)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
+        const auto& o=scene.obj[useTree?visible[index]:index];
         if(o.kind!=m3d::Kind::Triangle)continue;
         // Transparent surfaces are omitted in this initial opaque backend.
         const Tile* tile=nullptr;
@@ -248,10 +294,12 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     out.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     const auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
     out.milliseconds=out.stats.ms;out.ok=true;
-    out.renderer=QStringLiteral("1985 Render 005 | clear %1 ms / tex %2 ms / draw %3 ms | rej %4 / spans %5 / occl %6 | RGB %7 LIGHT %8")
+    out.renderer=QStringLiteral("1985 Render 005 | clear %1 / tex %2 / cull %3 / draw %4 ms | tri %5/%6 | spans %7 / occl %8 | RGB %9 LIGHT %10")
         .arg(ms(start,clearEnd),0,'f',1).arg(ms(clearEnd,textureEnd),0,'f',1)
-        .arg(std::max(0.0,out.stats.ms-ms(start,textureEnd)),0,'f',1)
-        .arg(qulonglong(rejected)).arg(qulonglong(spans)).arg(qulonglong(coveredBlocks))
+        .arg(ms(textureEnd,cullEnd),0,'f',1)
+        .arg(std::max(0.0,out.stats.ms-ms(start,cullEnd)),0,'f',1)
+        .arg(qulonglong(candidates)).arg(qulonglong(scene.obj.size()))
+        .arg(qulonglong(spans)).arg(qulonglong(coveredBlocks))
         .arg(bank.colorFiles).arg(bank.lightFiles);
     return out;
 }
