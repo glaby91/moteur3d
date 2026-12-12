@@ -747,10 +747,25 @@ void test008(){
     }
     std::cout<<"NRU008 independent interval and depth-cache tests passed\n";
 }
+void test009(){
+    using namespace n4;
+    Frame ref(80,60),quad(80,60),span(80,60);
+    ref.fast=quad.fast=span.fast=true;span.spans=true;
+    ref.clear();quad.clear();span.clear();
+    std::array<V,4> p={V{8,9,.25},V{68,12,.25},V{72,51,.25},V{12,48,.25}};
+    ref.screenTri(p[0],p[1],p[2],0x123456,255);ref.screenTri(p[0],p[2],p[3],0x123456,255);
+    require(quad.screenQuad(p,0x123456),"affine quad rejected");
+    require(ref.rgb==quad.rgb,"quad fixture coverage");
+    span.screenTri(p[0],p[1],p[2],0x123456,255);span.screenTri(p[0],p[2],p[3],0x123456,255);
+    require(ref.rgb==span.rgb&&ref.z==span.z,"span fixture");
+    p[2].z=.5;require(!quad.screenQuad(p,0x123456),"nonplanar quad accepted");
+    p[2]={2,2,.25};require(!quad.screenQuad(p,0x123456),"nonconvex quad accepted");
+    std::cout<<"NRU009 primitive and span fixture checks passed\n";
+}
 int main(int argc,char** argv){
     using namespace n4;
     try{
-        if(argc==2&&std::string(argv[1])=="selftest"){test008();return 0;}
+        if(argc==2&&std::string(argv[1])=="selftest"){test008();test009();return 0;}
         if(argc==4&&std::string(argv[1])=="compress"){compressBank(argv[2],argv[3]);return 0;}
         require(argc==3||argc==5||argc==6,"usage: nru_scene009 compiled-dir output-dir [width height [raw|compact|fast|motion-raw|motion-fast]]");
         int w=argc>=5?std::stoi(argv[3]):640,h=argc>=5?std::stoi(argv[4]):360;
@@ -758,12 +773,12 @@ int main(int argc,char** argv){
         std::string variant=option.rfind("path-",0)==0?option.substr(5):option;
         bool tree=variant=="g16"||variant=="g32"||variant=="g64"||variant=="g128"||variant=="g256"||variant=="tree32"||variant=="adaptive"||variant=="hiz";
         bool primitive=variant=="quad"||variant=="spans"||variant=="compose"||variant=="interp";
-        require(primitive||tree||option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast"||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="micro"||option=="all"||option=="motion-all"||option=="path-fast"||option=="path-blocks"||option=="path-world"||option=="path-micro"||option=="path-all","invalid option");
+        require(option=="path-exact"||primitive||tree||option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast"||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="micro"||option=="all"||option=="motion-all"||option=="path-fast"||option=="path-blocks"||option=="path-world"||option=="path-micro"||option=="path-all","invalid option");
         require(w>=64&&w<=1920&&h>=64&&h<=1080,"resolution");
         bool compact=option!="raw"&&option!="motion-raw";
         fs::path out=argv[2];fs::create_directories(out);Engine e(argv[1],w,h,true,compact);
         e.frame.fast=option.empty()||option=="fast"||option=="motion-fast"||option=="micro"||option.rfind("path-",0)==0;
-        e.frame.hierarchical=option.empty()||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="all"||option=="motion-all"||option=="path-blocks"||option=="path-world"||option=="path-all";
+        e.frame.hierarchical=option=="path-exact"||option.empty()||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="all"||option=="motion-all"||option=="path-blocks"||option=="path-world"||option=="path-all";
         e.frame.fast=e.frame.fast||e.frame.hierarchical;
         e.worldEnabled=option=="world"||option=="motion-world"||option=="all"||option=="motion-all"||option=="path-world"||option=="path-all";
         e.frame.micro=option=="micro"||option=="all"||option=="motion-all"||option=="path-micro"||option=="path-all";
@@ -782,10 +797,10 @@ int main(int argc,char** argv){
             for(size_t seed:seeds){require(seed<e.scene.cams.size(),"path seed");const auto& origin=e.scene.cams[seed];View v(origin,w,h);
                 for(int step=0;step<24;++step){double t=step/23.;Cam c=origin;
                     c.pos=c.pos+v.right*(.7*t)+v.forward*(.45*t);c.target=c.target+v.right*(1.15*t)+v.forward*(.45*t);
-                    auto start=std::chrono::steady_clock::now();const auto& f=e.render(c,false,false);
+                    auto start=std::chrono::steady_clock::now();const auto& f=e.render(c,option=="path-exact",false);
                     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();auto a=f.st;
                     log<<seed*24+size_t(step)<<",path,"<<ms<<','<<a.visible<<','<<a.culled<<','<<a.boxes<<','<<a.tiles<<','<<a.exact<<','<<a.hit<<','<<a.miss<<','<<a.stamps<<','<<a.tri<<','<<a.pixels<<','<<f.hash()<<','<<a.baked<<','<<a.hidden<<','<<a.emptyTri<<','<<a.hiddenTri<<','<<a.projected<<','<<a.blocks<<','<<a.skippedBlocks<<','<<a.skippedFaces<<','<<a.transforms<<','<<a.objectsHidden<<','<<a.nodes<<','<<a.treeSkipped<<','<<a.depthCells<<','<<a.depthHits<<','<<a.quads<<','<<a.quadFallback<<','<<a.spanRows<<','<<a.interpolated<<'\n';
-                    if(step==0||step==23)f.save(out/fileid(uint32_t(seed*24+size_t(step)),"_path.ppm"));
+                    if(step==0||step==23||option=="path-exact"||option=="path-interp"||option=="path-blocks")f.save(out/fileid(uint32_t(seed*24+size_t(step)),"_path.ppm"));
                 }}
             std::cout<<"NRU009 continuous path: 120 moving frames\n";return 0;
         }
