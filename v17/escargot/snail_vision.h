@@ -65,25 +65,55 @@ inline void paintMarkers(QPainter& p,const QSize& size,const std::vector<SnailMa
     if(size.width()<=0||size.height()<=0)return;
     p.save();p.setRenderHint(QPainter::Antialiasing,true);
     QFont font=p.font();font.setPixelSize(11);p.setFont(font);
+    // Screen-space bins keep labels apart without touching the render plan.
+    struct Group { double x=0,y=0; uint64_t triangles=0,count=0; bool cached=false; };
+    std::map<std::pair<int,int>,Group> groups;
+    uint64_t totalTriangles=0,cachedSources=0;
+    constexpr int cellW=88,cellH=49;
+    const int usableH=std::max(1,size.height()-76);
+    const int usableW=std::max(1,size.width()-8);
     for(const auto& marker:markers){
+        if(!std::isfinite(marker.x)||!std::isfinite(marker.y))continue;
+        const float x=std::clamp(marker.x*sx,0.f,float(usableW-1));
+        const float y=std::clamp(marker.y*sy-30.f,0.f,float(usableH-1));
+        auto& g=groups[{int(x)/cellW,int(y)/cellH}];
+        g.x+=x;g.y+=y;g.triangles+=marker.triangles;++g.count;
+        g.cached=g.count==1?marker.cached:(g.cached&&marker.cached);
+        totalTriangles+=marker.triangles;cachedSources+=marker.cached?1:0;
+    }
+    for(const auto& entry:groups){
+        const auto& g=entry.second;
+        const int col=entry.first.first,row=entry.first.second;
+        // Fixed cell centres guarantee separation between adjacent full cells.
+        const float x=std::min(float(col*cellW+cellW/2),float(std::max(44,size.width()-44)));
+        const float y=std::min(float(30+row*cellH+13),float(std::max(30,size.height()-67)));
         p.save();
-        p.translate(std::clamp(marker.x*sx,18.f,float(std::max(18,size.width()-18))),
-                    std::clamp(marker.y*sy-17.f,14.f,float(std::max(14,size.height()-23))));
-        const QColor c=marker.cached?QColor(83,190,255):QColor(104,238,115);
-        p.setPen(QPen(QColor(16,24,30,220),2.5));p.setBrush(c);
-        p.drawRoundedRect(QRectF(-13,2,27,6),3,3);
-        p.drawEllipse(QRectF(-11,-11,19,19));
-        p.drawEllipse(QRectF(8,-3,7,9));
-        p.setPen(QPen(QColor(20,65,48),1.4));p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(160,180,190,115),1));
+        p.drawLine(QPointF(x,y),QPointF(g.x/g.count,g.y/g.count+30));
+        p.translate(x,y);
+        const QColor c=g.cached?QColor(83,190,255):QColor(104,238,115);
+        p.setPen(QPen(QColor(16,24,30,220),2));p.setBrush(c);
+        p.drawRoundedRect(QRectF(-11,1,23,5),2,2);
+        p.drawEllipse(QRectF(-10,-10,17,17));
+        p.drawEllipse(QRectF(7,-3,6,8));
+        p.setPen(QPen(QColor(20,65,48),1.3));p.setBrush(Qt::NoBrush);
         QPainterPath shell; shell.moveTo(-2,-2);shell.cubicTo(4,-8,8,2,0,4);shell.cubicTo(-9,6,-13,-5,-5,-8);p.drawPath(shell);
-        p.setPen(QPen(c,2));p.drawLine(QPointF(11,-1),QPointF(9,-9));p.drawLine(QPointF(13,-1),QPointF(17,-8));
-        const QString label=QString::number(marker.triangles)+QStringLiteral(" tri");
-        const QRectF labelRect(-28,10,56,15);p.fillRect(labelRect,QColor(10,18,24,215));p.setPen(Qt::white);p.drawText(labelRect,Qt::AlignCenter,label);
+        p.setPen(QPen(c,1.5));p.drawLine(QPointF(9,-1),QPointF(8,-8));p.drawLine(QPointF(12,-1),QPointF(15,-7));
+        const QString label=QStringLiteral("%1 / %2t").arg(qulonglong(g.count)).arg(qulonglong(g.triangles));
+        const QRectF labelRect(-42,9,84,15);
+        p.fillRect(labelRect,QColor(10,18,24,220));p.setPen(Qt::white);
+        p.drawText(labelRect,Qt::AlignCenter,p.fontMetrics().elidedText(label,Qt::ElideRight,80));
         p.restore();
     }
-    p.setPen(Qt::white);p.fillRect(QRectF(7,size.height()-30,250,23),QColor(10,18,24,210));
-    p.drawText(QRectF(13,size.height()-30,240,23),Qt::AlignVCenter,
-        QStringLiteral("SNAIL VISION | %1 sources à l’écran").arg(qulonglong(markers.size())));
+    const QRectF hud(7,std::max(0,size.height()-48),std::max(0,std::min(550,size.width()-14)),42);
+    p.fillRect(hud,QColor(10,18,24,225));p.setPen(Qt::white);
+    const QString summary=QStringLiteral("SNAIL VISION | %1 sources | %2 groupes | %3 tri")
+        .arg(qulonglong(markers.size())).arg(qulonglong(groups.size())).arg(qulonglong(totalTriangles));
+    p.drawText(hud.adjusted(6,0,-6,-22),Qt::AlignVCenter,p.fontMetrics().elidedText(summary,Qt::ElideRight,int(std::max(0.0,hud.width()-12))));
+    p.setPen(QColor(83,190,255));
+    const QString legend=QStringLiteral("Bleu : cache (%1)   Vert : nouvelle sélection (%2)")
+        .arg(qulonglong(cachedSources)).arg(qulonglong(markers.size()-cachedSources));
+    p.drawText(hud.adjusted(6,20,-6,0),Qt::AlignVCenter,p.fontMetrics().elidedText(legend,Qt::ElideRight,int(std::max(0.0,hud.width()-12))));
     p.restore();
 }
 inline void paint(QImage& image,const std::vector<SnailMarker>& markers){
