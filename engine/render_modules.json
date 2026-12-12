@@ -746,12 +746,12 @@
     },
     {
       "id": "render1985",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Experimental CPU scanline renderer with bounded prelit RGB/LIGHT textures, fixed point sampling and Boolean XOR variation; independent of PBR and shadows.",
+      "description": "Experimental CPU scanline renderer with source mip selection, BVH frustum rejection, opaque depth rejection, optional prelit RGB/LIGHT textures and Boolean XOR; free camera exploration.",
       "dependencies": [
         "scene_runtime"
       ],
