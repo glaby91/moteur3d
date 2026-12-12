@@ -9,6 +9,7 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-2022]
     runs-on: ${{ matrix.os }}
@@ -33,7 +34,7 @@ jobs:
           set -o pipefail
           python -m pip install numpy==2.2.6
           mkdir -p nru-runtime-test
-          python -c "import numpy as n; n.savez('nru-runtime-test/cube.npz',q=n.array([(x,y,z) for x in range(-24,25,2) for y in range(-24,25,2) for z in range(-24,25,2) if 24 in (abs(x),abs(y),abs(z))],dtype=n.int8),grid=n.int16(48),radius=n.float32(.65))"
+          python -c "import numpy as n; n.savez('nru-runtime-test/cube.npz',q=n.array([(x,y,z) for x in range(-24,25) for y in range(-24,25) for z in range(-24,25) if 24 in (abs(x),abs(y),abs(z))],dtype=n.int8),grid=n.int16(48),radius=n.float32(.65))"
           python v17/nru/export003.py nru-runtime-test/cube.npz nru-runtime-test/cube.nrp
           ./nru_runtime003 | tee nru-runtime-test/kernel.txt
           ./nru_runtime003 nru-runtime-test/cube.nrp nru-runtime-test/preview.pgm | tee nru-runtime-test/packed.txt
