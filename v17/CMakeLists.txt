@@ -51,6 +51,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScenePackaging.cmake")
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network Multimedia)
 
 enable_testing()
+add_executable(v17_material_mip_policy_smoke tests/material_mip_policy_smoke.cpp)
+add_test(NAME v17_material_mip_policy COMMAND v17_material_mip_policy_smoke)
 # CPU dielectric transport math: exact Fresnel/Snell, TIR, lobe energy and absorption.
 add_executable(v17_cpu_optics_smoke
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/tests/test_cpu_optics.cpp")
