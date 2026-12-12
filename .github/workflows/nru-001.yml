@@ -1,0 +1,44 @@
+name: NoRender Ultimate 001
+on:
+  push:
+    branches: ['feature/no-render-ultimate-001']
+    paths: ['v17/nru/**', '.github/workflows/nru-001.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nru-001-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  learn-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile independent integer compositor
+        run: g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/runtime.cpp -o nru_demo
+      - name: Learn synthetic patterns and verify
+        run: |
+          python v17/nru/learn.py --out nru-synthetic
+          ./nru_demo nru-synthetic/dictionary.nru nru-synthetic/preview.ppm | tee nru-synthetic/benchmark.txt
+        shell: bash
+      - name: Fetch exact master scene
+        run: python v17/backends/fetch_reference_scene.py reference
+      - name: Learn shared patterns from real master
+        run: |
+          python v17/nru/learn.py --scene reference/scene/benchmark-civic/scene.json --out nru-master
+          ./nru_demo nru-master/dictionary.nru nru-master/preview.ppm | tee nru-master/benchmark.txt
+        shell: bash
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NoRender-Ultimate-001-research
+          path: |
+            nru_demo
+            nru-synthetic/
+            nru-master/
+            v17/nru/README.md
+          if-no-files-found: warn
