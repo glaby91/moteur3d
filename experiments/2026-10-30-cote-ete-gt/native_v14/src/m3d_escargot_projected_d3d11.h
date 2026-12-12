@@ -133,9 +133,12 @@ class ProjectedOptics {
         ID3D11DepthStencilState* opaque,ID3D11DepthStencilState* transparent,ID3D11BlendState* blend,EscargotProfile& profile,std::wstring& error){
         using Clock=std::chrono::steady_clock;auto start=Clock::now();
         const auto& blocks=plan.resident.blocks;
-        if(w<=0||h<=0||plan.projectedRanges.size()>4||!plan.projectedVertices.empty()||blocks.size()>120000||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
+        if(w<=0||h<=0||plan.projectedRanges.size()>24||!plan.projectedVertices.empty()||blocks.size()>120000||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
+        const bool atlas=plan.data[1]>.5f;
+        if(!atlas&&plan.projectedRanges.size()>4){error=L"Object008 invalid layer count";return false;}
         uint64_t total=0,work=0,next=0;const size_t objects=size_t(plan.data[0]);
         if(objects+2>plan.data.size()/4||2*objects+2>plan.data.size()/4){error=L"Object007 invalid receiver table";return false;}
+        size_t rangeIndex=0;
         for(const auto& r:plan.projectedRanges){
             if(!r.receiver||r.receiver>objects||r.blockFirst!=next||uint64_t(r.blockFirst)+r.blockOpaque+r.blockTransparent>blocks.size()||
                (r.resolutionPercent!=25&&r.resolutionPercent!=35&&r.resolutionPercent!=50&&r.resolutionPercent!=75)||r.x<0||r.y<0||r.w<=0||r.h<=0||int64_t(r.x)+r.w>w||int64_t(r.y)+r.h>h){error=L"Object007 invalid draw range";return false;}
@@ -150,12 +153,19 @@ class ProjectedOptics {
             }
             if(solid!=r.opaque||alpha!=r.transparent){error=L"Object007 block count mismatch";return false;}
             total+=solid+alpha;next+=r.blockOpaque+r.blockTransparent;
+            if(rangeIndex++>=4){
+                const size_t a=4*(2*objects+2+2*size_t(r.receiver));
+                if(!atlas||a+7>=plan.data.size()||plan.data[4*(size_t(r.receiver)+1)]!=5.f||plan.data[4*(objects+1+r.receiver)+3]!=1.f){error=L"Object010 invalid atlas metadata";return false;}
+                for(size_t j=0;j<8;++j)if(!std::isfinite(plan.data[a+j])||std::abs(plan.data[a+j])>16384.f){error=L"Object010 invalid tile coordinate";return false;}
+                const float* t=&plan.data[a];
+                if(t[2]<0||t[3]<0||t[4]<=0||t[5]<=0||t[2]+t[4]>std::max(1,w*3/4)||t[3]+t[5]>std::max(1,h*3/4)||t[6]!=std::max(1,w*int(r.resolutionPercent)/100)||t[7]!=std::max(1,h*int(r.resolutionPercent)/100)){error=L"Object010 tile outside atlas";return false;}
+            }
         }
         if(next!=blocks.size()||total>360000||work>360000){error=L"Object007 geometry budget exceeded";return false;}
         ID3D11ShaderResourceView* none=nullptr;c->PSSetShaderResources(8,1,&none);
         if(plan.projectedRanges.empty())return true;
         const int tw=std::max(1,w*3/4),th=std::max(1,h*3/4);
-        if(!ensureOpticalSampler(d,error)||!shaders(d,error)||!residentShaders(d,error)||!targets(d,tw,th,uint32_t(plan.projectedRanges.size()),error))return false;
+        if(!ensureOpticalSampler(d,error)||!shaders(d,error)||!residentShaders(d,error)||!targets(d,tw,th,uint32_t(std::min<size_t>(5,plan.projectedRanges.size())),error))return false;
         float day=0;V sun{};escargotLightingSnapshot(day,sun);
         const std::array<float,12> shadowKey={sh.base.x,sh.base.y,sh.base.z,sh.right.x,sh.right.y,sh.right.z,sh.up.x,sh.up.y,sh.up.z,sh.span,sh.dist,float(sh.size)};
         const std::array<float,4> lightKey={day,sun.x,sun.y,sun.z};
@@ -174,13 +184,19 @@ class ProjectedOptics {
         c->PSSetShaderResources(0,1,&albedo);c->PSSetShaderResources(6,1,&preserved);ID3D11SamplerState* samplers[]={wrap,clamp,opticalTextureSampler_.Get()};c->PSSetSamplers(0,3,samplers);
         auto finish=[&](){ID3D11ShaderResourceView* nulls[2]{};c->VSSetShaderResources(14,2,nulls);c->VSSetShaderResources(1,1,nulls);c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,0xffffffffu);};
         for(UINT i=0;i<plan.projectedRanges.size();++i){
-            const auto& r=plan.projectedRanges[i];ID3D11RenderTargetView* target=rtv_[i].Get();
+            const auto& r=plan.projectedRanges[i];const bool tiled=atlas&&i>=4;
+            ID3D11RenderTargetView* target=rtv_[tiled?4:i].Get();
             const int vw=std::max(1,w*int(r.resolutionPercent)/100),vh=std::max(1,h*int(r.resolutionPercent)/100);
-            vp.Width=float(vw);vp.Height=float(vh);c->RSSetViewports(1,&vp);
-            c->OMSetRenderTargets(1,&target,dsv_.Get());c->ClearRenderTargetView(target,clear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);
+            vp.Width=float(vw);vp.Height=float(vh);vp.TopLeftX=vp.TopLeftY=0;
+            const float* tile=tiled?&plan.data[4*(2*objects+2+2*size_t(r.receiver))]:nullptr;
+            if(tile){vp.TopLeftX=tile[0];vp.TopLeftY=tile[1];}
+            c->RSSetViewports(1,&vp);
+            c->OMSetRenderTargets(1,&target,dsv_.Get());if(!tiled||i==4)c->ClearRenderTargetView(target,clear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);
             const LONG x0=std::max(0,int(int64_t(r.x)*vw/w)-1),y0=std::max(0,int(int64_t(r.y)*vh/h)-1);
             const LONG x1=std::min(vw,int((int64_t(r.x+r.w)*vw+w-1)/w)+1),y1=std::min(vh,int((int64_t(r.y+r.h)*vh+h-1)/h)+1);
-            D3D11_RECT rect{x0,y0,x1,y1};c->RSSetScissorRects(1,&rect);profile.scissorPixels+=uint64_t(x1-x0)*(y1-y0);
+            D3D11_RECT rect{x0,y0,x1,y1};
+            if(tile)rect={LONG(tile[2]),LONG(tile[3]),LONG(tile[2]+tile[4]),LONG(tile[3]+tile[5])};
+            c->RSSetScissorRects(1,&rect);profile.scissorPixels+=uint64_t(rect.right-rect.left)*(rect.bottom-rect.top);
             const size_t at=4*(size_t(r.receiver)+1);OpticalCB cb{};
             for(int j=0;j<3;++j)cb.plane[j]=plan.data[at+1+j];
             cb.plane[3]=plan.data[4*(objects+1+r.receiver)];
@@ -204,7 +220,7 @@ class ProjectedOptics {
 
     ComPtr<ID3D11Texture2D> color_,depth_;
     ComPtr<ID3D11ShaderResourceView> srv_;ComPtr<ID3D11DepthStencilView> dsv_;
-    ComPtr<ID3D11RenderTargetView> rtv_[4];
+    ComPtr<ID3D11RenderTargetView> rtv_[5];
     int w_=0,h_=0;uint32_t layers_=0;uint64_t renderedKey_=0;std::array<float,4> renderedClear_{};
     bool shaders(ID3D11Device* d,std::wstring& error){
         if(vs_&&ps_&&layout_)return true;
@@ -223,7 +239,8 @@ class ProjectedOptics {
            FAILED(d->CreateInputLayout(elems,3,v->GetBufferPointer(),v->GetBufferSize(),layout_.ReleaseAndGetAddressOf()))){error=L"Object006 projection pipeline creation";return false;}return true;
     }
     bool targets(ID3D11Device* d,int w,int h,uint32_t layers,std::wstring& error){
-        if(srv_&&dsv_&&w_==w&&h_==h&&layers_==layers)return true;
+        if(layers==0||layers>5){error=L"Object010 invalid texture array size";return false;}
+        if(srv_&&dsv_&&w_==w&&h_==h&&layers_>=layers)return true;
         renderedKey_=0;color_.Reset();depth_.Reset();srv_.Reset();dsv_.Reset();for(auto& r:rtv_)r.Reset();w_=h_=0;layers_=0;
         D3D11_TEXTURE2D_DESC t{};t.Width=w;t.Height=h;t.MipLevels=1;t.ArraySize=layers;t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.SampleDesc.Count=1;t.Usage=D3D11_USAGE_DEFAULT;t.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(d->CreateTexture2D(&t,nullptr,color_.ReleaseAndGetAddressOf()))){error=L"Object006 color allocation";return false;}
