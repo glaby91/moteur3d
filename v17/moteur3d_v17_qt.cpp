@@ -4650,6 +4650,7 @@ private:
             ?computeGiSettings.bounces:maxBounces;
         renderRequest.renderHour=renderHour;
         renderRequest.shadowHour=shadowHour;
+        renderRequest.asyncShadowUpdates=animatedDayNight;
         renderRequest.nativeWindowDetails=nativeWindowDetails;
         renderRequest.requestStamp=requestStamp;
         renderRequest.lt2PrepEnabled=lt2PreparationEnabled();
