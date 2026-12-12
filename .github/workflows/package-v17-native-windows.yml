@@ -2,7 +2,7 @@ name: CSE WARP V17 full Vulkan application
 run-name: CSE WARP V17 Vulkan + Z-Escargot SPIR-V — Windows package ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
+    branches: [master, 'audit/v17-core-stability-001', 'feature/z-escargot-spirv-module', 'feature/snail-vision-002']
     paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/**']
   workflow_dispatch:
 permissions:
@@ -91,10 +91,11 @@ jobs:
           @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start moteur3d_v17.exe after extracting the whole folder.','The V17.648 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_PROFILE=1985"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_1985_RENDER.bat" -Encoding ascii
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "CSE-WARP-V17.037-Vulkan-Z-Escargot-SPIR-V-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $name = "CSE-WARP-V17.037-1985-Render-Windows-x64-$env:GITHUB_RUN_NUMBER"
           New-Item -ItemType Directory -Force package-root | Out-Null
           $dest = Join-Path (Resolve-Path package-root).Path $name
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
@@ -106,7 +107,7 @@ jobs:
       - name: Publish Windows ZIP immediately
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-Vulkan-Z-Escargot-SPIR-V-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-V17.037-1985-Render-Windows-x64-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1
