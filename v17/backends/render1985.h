@@ -4,6 +4,7 @@
 // Perspective-correct UV in blocks; no rays, shadow construction or PBR.
 #include "../moteur3d_v17_render.h"
 #include "retro1985_bits.h"
+#include "retro1985_scene.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
@@ -128,6 +129,33 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     const unsigned phase=qEnvironmentVariableIntValue("M3D_1985_XOR_ANIMATE")==1?
         unsigned(req.generation):0u;
     constexpr float nearZ=.05f;
+    scene25d::Prepared* prepared=nullptr;
+    if(!reference&&qEnvironmentVariableIntValue("M3D_1985_LEGACY_GEOMETRY")!=1){
+        auto& candidate=scene25d::acquire(req);
+        if(candidate.valid)prepared=&candidate;
+    }
+    const auto sceneEnd=std::chrono::steady_clock::now();
+    if(req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
+    const float tx=cam.tanHalf*cam.aspect,ty=cam.tanHalf;
+    const std::array<m3d::V,5> normals{{cam.f,cam.f*tx+cam.r,cam.f*tx-cam.r,
+        cam.f*ty+cam.u,cam.f*ty-cam.u}};
+    std::array<float,5> constants{};
+    for(unsigned i=0;i<5;++i)constants[i]=m3d::dot(normals[i],cam.eye)+(i==0?nearZ:0.f);
+    auto inView=[&](m3d::V lo,m3d::V hi){
+        for(unsigned i=0;i<5;++i){
+            const auto n=normals[i];
+            const m3d::V corner{n.x>=0?hi.x:lo.x,n.y>=0?hi.y:lo.y,n.z>=0?hi.z:lo.z};
+            const float a=m3d::dot(n,corner),b=constants[i];
+            if(a<b-(.0001f+.000004f*(std::abs(a)+std::abs(b))))return false;
+        }
+        return true;
+    };
+    static thread_local std::vector<std::size_t> activeGroups;
+    activeGroups.clear();
+    if(prepared)for(std::size_t i=0;i<prepared->groups.size();++i){
+        const auto& g=prepared->groups[i];
+        if(inView(g.lo,g.hi))activeGroups.push_back(i);
+    }
     // Reuse the scene's existing BVH only as a conservative visibility
     // filter. The original primitive order is restored for equal-depth ties.
     // A one-bit visibility mask avoids sorting millions of primitive IDs.
@@ -137,14 +165,9 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     static thread_local std::vector<TreeTask> stack;
     stack.clear();
     std::size_t visibleCount=0;
-    bool useTree=!reference&&scene.root>=0&&std::size_t(scene.root)<scene.node.size()&&
+    bool useTree=!prepared&&!reference&&scene.root>=0&&std::size_t(scene.root)<scene.node.size()&&
         scene.order.size()==scene.obj.size()&&scene.gpuCacheIdentity!=0;
     if(useTree){
-        const float tx=cam.tanHalf*cam.aspect,ty=cam.tanHalf;
-        const std::array<m3d::V,5> normals{{cam.f,cam.f*tx+cam.r,cam.f*tx-cam.r,
-            cam.f*ty+cam.u,cam.f*ty-cam.u}};
-        std::array<float,5> constants{};
-        for(unsigned i=0;i<5;++i)constants[i]=m3d::dot(normals[i],cam.eye)+(i==0?nearZ:0.f);
         visible.assign((scene.obj.size()+63u)/64u,0);
         stack.push_back({scene.root,31u});
         std::size_t visits=0;
@@ -185,29 +208,67 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         }
     }
     const auto cullEnd=std::chrono::steady_clock::now();
-    const std::size_t candidates=useTree?visibleCount:scene.obj.size();
-    std::size_t subpixelRejected=0;
-    for(std::size_t index=0;index<scene.obj.size();++index){
-        if((index&1023u)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
+    std::size_t candidates=prepared?0:(useTree?visibleCount:scene.obj.size());
+    std::size_t subpixelRejected=0,cardDraws=0,quadDraws=0;
+    double bakeMs=0;
+    const std::size_t groupCount=prepared?activeGroups.size():1u;
+    for(std::size_t groupIndex=0;groupIndex<groupCount;++groupIndex){
+      scene25d::Group* group=prepared?&prepared->groups[activeGroups[groupIndex]]:nullptr;
+      const scene25d::Card* card=nullptr;
+      std::array<m3d::V,4> cardCorners{};
+      if(group&&group->cardEligible&&qEnvironmentVariableIntValue("M3D_1985_NO_CARDS")!=1){
+        const auto center=(group->lo+group->hi)*.5f,half=(group->hi-group->lo)*.5f;
+        const auto delta=center-cam.eye;
+        const float z=m3d::dot(delta,cam.f),radius=m3d::length(half);
+        const auto toEye=cam.eye-center;
+        const float horizontal=std::sqrt(toEye.x*toEye.x+toEye.z*toEye.z);
+        // Keep real geometry close up, at steep viewing angles, and for
+        // large projected silhouettes. No arbitrary triangle dropping.
+        if(z>radius+.1f&&horizontal>radius*2.5f&&std::abs(toEye.y)<horizontal*.45f&&
+           2.f*radius*std::max(fx,fy)/(z-radius)<=100.f){
+            const unsigned dir=scene25d::direction(toEye);
+            const auto basis=scene25d::view(dir);
+            const float rx=std::abs(basis.r.x)*half.x+std::abs(basis.r.z)*half.z;
+            const auto right=basis.r*rx;const m3d::V up{0,half.y,0};
+            const auto t=std::chrono::steady_clock::now();
+            card=&scene25d::bake(*group,scene,dir);
+            bakeMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
+            cardCorners={center-right+up,center+right+up,center+right-up,center-right-up};
+            ++cardDraws;
+        }
+      }
+      const std::size_t begin=group?group->first:0,end=group?(card?begin+1:begin+group->count):scene.obj.size();
+      if(group)candidates+=end-begin;
+      for(std::size_t faceIndex=begin;faceIndex<end;++faceIndex){
+        if((faceIndex&1023u)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
+        const std::size_t index=group?prepared->faces[faceIndex].first:faceIndex;
         if(useTree&&!(visible[index>>6u]&(std::uint64_t(1)<<(index&63u))))continue;
         const auto& o=scene.obj[index];
+        const bool quad=card||(group&&prepared->faces[faceIndex].quad);
+        if(quad&&!card)++quadDraws;
         if(o.kind!=m3d::Kind::Triangle)continue;
         // Transparent surfaces are omitted in this initial opaque backend.
         const Tile* tile=nullptr;
-        if(size_t(o.mat)<scene.mat.size()){
+        if(!card&&size_t(o.mat)<scene.mat.size()){
             if(scene.mat[o.mat].transmissionPercent>=50)continue;
             if(size_t(o.mat)<bank.tiles.size()&&bank.tiles[o.mat].side)tile=&bank.tiles[o.mat];
         }
         unsigned side=tile?tile->side:1u,shift=tile?tile->shift:0u;
         const auto* texels=tile?bank.pixels.data()+tile->offset:nullptr;
         const unsigned seed=unsigned(o.mat)^phase;
-        const std::array<Vertex,3> src{{vertex(o.a,o.uv0),vertex(o.b,o.uv1),vertex(o.c,o.uv2)}};
-        bool valid=true;for(const auto& a:src)valid=valid&&std::isfinite(a.x)&&std::isfinite(a.y)&&std::isfinite(a.z)&&std::isfinite(a.u)&&std::isfinite(a.v);
+        std::array<Vertex,4> src{{vertex(o.a,o.uv0),vertex(o.b,o.uv1),vertex(o.c,o.uv2),{}}};
+        const int sourceN=quad?4:3;
+        if(card){
+            side=scene25d::cardSide;shift=bits::shiftFor(side);texels=card->pixels.data();
+            src={vertex(cardCorners[0],{0,0,0}),vertex(cardCorners[1],{1,0,0}),
+                 vertex(cardCorners[2],{1,1,0}),vertex(cardCorners[3],{0,1,0})};
+        }else if(quad)src[3]=vertex(scene.obj[index+1].c,scene.obj[index+1].uv2);
+        bool valid=true;for(int i=0;i<sourceN;++i){const auto& a=src[i];valid=valid&&std::isfinite(a.x)&&std::isfinite(a.y)&&std::isfinite(a.z)&&std::isfinite(a.u)&&std::isfinite(a.v);}
         if(!valid)continue;
-        std::array<Vertex,4> clipped{};int n=0;
+        std::array<Vertex,5> clipped{};int n=0;
         if(!reference){
             unsigned common=31u;
-            for(const auto& a:src){
+            for(int i=0;i<sourceN;++i){const auto& a=src[i];
                 const float bx=a.z*cam.tanHalf*cam.aspect,by=a.z*cam.tanHalf;
                 const float margin=.0001f+.000004f*(std::abs(a.x)+std::abs(a.y)+std::abs(bx)+std::abs(by));
                 const unsigned code=(a.z<nearZ?16u:0u)|
@@ -216,14 +277,14 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             }
             if(common){continue;}
         }
-        if(!reference&&src[0].z>=nearZ&&src[1].z>=nearZ&&src[2].z>=nearZ){
-            clipped[0]=src[0];clipped[1]=src[1];clipped[2]=src[2];n=3;
-        }else for(int i=0;i<3;++i){const auto a=src[i],b=src[(i+1)%3];const bool ai=a.z>=nearZ,bi=b.z>=nearZ;
+        if(!reference&&src[0].z>=nearZ&&src[1].z>=nearZ&&src[2].z>=nearZ&&(!quad||src[3].z>=nearZ)){
+            for(int i=0;i<sourceN;++i)clipped[i]=src[i];n=sourceN;
+        }else for(int i=0;i<sourceN;++i){const auto a=src[i],b=src[(i+1)%sourceN];const bool ai=a.z>=nearZ,bi=b.z>=nearZ;
             if(ai)clipped[n++]=a;
             if(ai!=bi){auto p=mix(a,b,(nearZ-a.z)/(b.z-a.z));p.z=nearZ;clipped[n++]=p;}
         }
         if(n<3)continue;
-        std::array<Screen,4> p{};for(int i=0;i<n;++i)p[i]=project(clipped[i]);
+        std::array<Screen,5> p{};for(int i=0;i<n;++i)p[i]=project(clipped[i]);
         float ymin=p[0].y,ymax=p[0].y,xmin=p[0].x,xmax=p[0].x;valid=true;
         for(int i=0;i<n;++i){valid=valid&&std::isfinite(p[i].x)&&std::isfinite(p[i].y);ymin=std::min(ymin,p[i].y);ymax=std::max(ymax,p[i].y);xmin=std::min(xmin,p[i].x);xmax=std::max(xmax,p[i].x);}
         if(!valid||ymax<=0||ymin>=h||xmax<=0||xmin>=w){continue;}
@@ -234,7 +295,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             const int right=int(std::ceil(std::clamp(xmax-.5f,0.f,float(w))));
             if(left>=right){++subpixelRejected;continue;}
         }
-        if(!tile&&size_t(o.mat)<scene.mat.size()){
+        if(!card&&!tile&&size_t(o.mat)<scene.mat.size()){
             const auto& mat=scene.mat[o.mat];
             // Projected UV gradients estimate texels per pixel. Preserve artwork
             // at its source tier; ordinary surfaces select an existing mip.
@@ -259,7 +320,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         }
 
         struct Edge {Screen a,b;float inv;};
-        std::array<Edge,4> edges{};int edgeCount=0;
+        std::array<Edge,5> edges{};int edgeCount=0;
         for(int i=0;i<n;++i){
             auto a=p[i],b=p[(i+1)%n];if(a.y>b.y)std::swap(a,b);
             if(b.y>a.y)edges[edgeCount++]={a,b,1.f/(b.y-a.y)};
@@ -267,7 +328,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         ++out.stats.tests;
         for(int y=first;y<last;++y){
             if((y&63)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
-            const float sy=y+.5f;std::array<Screen,4> hits{};int k=0;
+            const float sy=y+.5f;std::array<Screen,5> hits{};int k=0;
             for(int i=0;i<edgeCount;++i){
                 const auto& e=edges[i];
                 if(sy>=e.a.y&&sy<e.b.y)hits[k++]=mix(e.a,e.b,reference?(sy-e.a.y)/(e.b.y-e.a.y):(sy-e.a.y)*e.inv);
@@ -307,6 +368,10 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
                 for(int j=0;j<block;++j,++x,q+=dq,tu+=tsu,tv+=tsv){
                     const size_t at=row+x;
                     if(q>depth[at]){
+                        if(card){
+                            const unsigned cx=(tu>>16)&(side-1u),cy=(tv>>16)&(side-1u);
+                            if(!texels[(cy<<shift)|cx])continue;
+                        }
                         depth[at]=q;
                         out.pixels[at]=texels?bits::sample(texels,side,shift,tu,tv,seed,masks):0xff888888u;
                         ++out.stats.texels;
@@ -315,16 +380,16 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             }
         }
     }
+    }
     out.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     const auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
     out.milliseconds=out.stats.ms;out.ok=true;
-    out.renderer=QStringLiteral("1985 Render 006 | clear %1 / tex %2 / cull %3 / draw %4 ms | tri %5/%6 | spans %7 / occl %8 / subpx %9 | RGB %10 LIGHT %11")
-        .arg(ms(start,clearEnd),0,'f',1).arg(ms(clearEnd,textureEnd),0,'f',1)
-        .arg(ms(textureEnd,cullEnd),0,'f',1)
-        .arg(std::max(0.0,out.stats.ms-ms(start,cullEnd)),0,'f',1)
+    out.renderer=QStringLiteral("1985 Render 007 | prep %1 / cull %2 / draw %3 ms | faces %4/%5 | quads %6 cards %7 | bake %8 ms | RGB %9 LIGHT %10")
+        .arg(ms(start,sceneEnd),0,'f',1).arg(ms(sceneEnd,cullEnd),0,'f',1)
+        .arg(std::max(0.0,out.stats.ms-ms(start,cullEnd)-bakeMs),0,'f',1)
         .arg(qulonglong(candidates)).arg(qulonglong(scene.obj.size()))
-        .arg(qulonglong(spans)).arg(qulonglong(coveredBlocks))
-        .arg(qulonglong(subpixelRejected)).arg(bank.colorFiles).arg(bank.lightFiles);
+        .arg(qulonglong(quadDraws)).arg(qulonglong(cardDraws))
+        .arg(bakeMs,0,'f',1).arg(bank.colorFiles).arg(bank.lightFiles);
     return out;
 }
 }
