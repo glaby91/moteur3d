@@ -30,13 +30,15 @@ constexpr std::uint32_t sample(const std::uint32_t* texels,unsigned side,
     const Masks& masks=subtle) noexcept {
     const unsigned x=u>>16,y=v>>16;
     const unsigned index=((y&(side-1u))<<shift)|(x&(side-1u));
-    return texels[index]^masks.values[(x^(y*13u)^seed)&63u];
+    const auto rgb=texels[index];
+    // A black LIGHT texel must remain dark, even with XOR enabled.
+    return (rgb&0xffffffu)?rgb^masks.values[(x^(y*13u)^seed)&63u]:rgb;
 }
 // Signed texture coordinates in wrapping Q16.16. Conversion only at block
 // boundaries. Unsigned addition is defined to wrap, including negative steps.
 inline std::uint32_t fixed(double texel) noexcept {
     if(!std::isfinite(texel))return 0;
-    const double reduced=std::fmod(texel,65536.0);
+    const double reduced=(texel>=-65536.0&&texel<65536.0)?texel:std::fmod(texel,65536.0);
     const auto q=static_cast<std::int64_t>(std::floor(reduced*65536.0));
     return static_cast<std::uint32_t>(q);
 }
