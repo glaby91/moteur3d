@@ -145,7 +145,7 @@ class ProjectedOptics {
         if(!atlas&&plan.projectedRanges.size()>4){error=L"Object008 invalid layer count";return false;}
         uint64_t total=0,work=0,next=0;const size_t objects=size_t(plan.data[0]);
         if(objects+2>plan.data.size()/4||2*objects+2>plan.data.size()/4){error=L"Object007 invalid receiver table";return false;}
-        size_t rangeIndex=0;
+        size_t rangeIndex=0;std::vector<std::array<float,4>> usedTiles;
         for(const auto& r:plan.projectedRanges){
             if(!r.receiver||r.receiver>objects||r.blockFirst!=next||uint64_t(r.blockFirst)+r.blockOpaque+r.blockTransparent>blocks.size()||
                (r.resolutionPercent!=25&&r.resolutionPercent!=35&&r.resolutionPercent!=50&&r.resolutionPercent!=75)||r.x<0||r.y<0||r.w<=0||r.h<=0||int64_t(r.x)+r.w>w||int64_t(r.y)+r.h>h){error=L"Object007 invalid draw range";return false;}
@@ -166,6 +166,8 @@ class ProjectedOptics {
                 for(size_t j=0;j<8;++j)if(!std::isfinite(plan.data[a+j])||std::abs(plan.data[a+j])>16384.f){error=L"Object010 invalid tile coordinate";return false;}
                 const float* t=&plan.data[a];
                 if(t[2]<0||t[3]<0||t[4]<=0||t[5]<=0||t[2]+t[4]>std::max(1,w*3/4)||t[3]+t[5]>std::max(1,h*3/4)||t[6]!=std::max(1,w*int(r.resolutionPercent)/100)||t[7]!=std::max(1,h*int(r.resolutionPercent)/100)){error=L"Object010 tile outside atlas";return false;}
+                for(const auto& u:usedTiles)if(t[2]<u[2]&&t[2]+t[4]>u[0]&&t[3]<u[3]&&t[3]+t[5]>u[1]){error=L"Object010 overlapping tiles";return false;}
+                usedTiles.push_back({t[2],t[3],t[2]+t[4],t[3]+t[5]});
             }
         }
         if(next!=blocks.size()||total>360000||work>360000){error=L"Object007 geometry budget exceeded";return false;}
@@ -176,7 +178,10 @@ class ProjectedOptics {
         float day=0;V sun{};escargotLightingSnapshot(day,sun);
         const std::array<float,12> shadowKey={sh.base.x,sh.base.y,sh.base.z,sh.right.x,sh.right.y,sh.right.z,sh.up.x,sh.up.y,sh.up.z,sh.span,sh.dist,float(sh.size)};
         const std::array<float,4> lightKey={day,sun.x,sun.y,sun.z};
-        profile.layerPixels=0;for(const auto& r:plan.projectedRanges)profile.layerPixels+=uint64_t(std::max(1,w*int(r.resolutionPercent)/100))*std::max(1,h*int(r.resolutionPercent)/100);
+        profile.layerPixels=0;for(size_t i=0;i<plan.projectedRanges.size();++i){const auto& r=plan.projectedRanges[i];
+            if(atlas&&i>=4){const float* t=&plan.data[4*(2*objects+2+2*size_t(r.receiver))];profile.layerPixels+=uint64_t(t[4])*uint64_t(t[5]);}
+            else profile.layerPixels+=uint64_t(std::max(1,w*int(r.resolutionPercent)/100))*std::max(1,h*int(r.resolutionPercent)/100);
+        }
         profile.allocationMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         if(plan.projectedKey&&renderedKey_==plan.projectedKey&&residentShadowRevision_==shadowRevision&&residentShadowKey_==shadowKey&&residentLightKey_==lightKey&&std::equal(renderedClear_.begin(),renderedClear_.end(),clear)){profile.cacheHit=true;return true;}
         renderedKey_=0;start=Clock::now();
@@ -198,7 +203,10 @@ class ProjectedOptics {
             const float* tile=tiled?&plan.data[4*(2*objects+2+2*size_t(r.receiver))]:nullptr;
             if(tile){vp.TopLeftX=tile[0];vp.TopLeftY=tile[1];}
             c->RSSetViewports(1,&vp);
-            c->OMSetRenderTargets(1,&target,dsv_.Get());if(!tiled||i==4)c->ClearRenderTargetView(target,clear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);
+            c->OMSetRenderTargets(1,&target,dsv_.Get());
+            // Disjoint scissors share the atlas depth surface: one clear is
+            // sufficient for the entire fifth layer, just like its color.
+            if(!tiled||i==4){c->ClearRenderTargetView(target,clear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);}
             const LONG x0=std::max(0,int(int64_t(r.x)*vw/w)-1),y0=std::max(0,int(int64_t(r.y)*vh/h)-1);
             const LONG x1=std::min(vw,int((int64_t(r.x+r.w)*vw+w-1)/w)+1),y1=std::min(vh,int((int64_t(r.y+r.h)*vh+h-1)/h)+1);
             D3D11_RECT rect{x0,y0,x1,y1};
