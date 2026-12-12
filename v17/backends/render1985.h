@@ -118,7 +118,9 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     depth.assign(count,0.f);
     auto vertex=[&](m3d::V p,m3d::V uv){const auto d=p-cam.eye;return Vertex{m3d::dot(d,cam.r),m3d::dot(d,cam.u),m3d::dot(d,cam.f),uv.x,uv.y};};
     auto project=[&](Vertex a){const float q=1.f/a.z;return Screen{w*.5f+fx*a.x*q,h*.5f-fy*a.y*q,q,a.u*q,a.v*q};};
+    const auto clearEnd=std::chrono::steady_clock::now();
     const auto& bank=prepareTextures(req);
+    const auto textureEnd=std::chrono::steady_clock::now();
     std::size_t spans=0,coveredBlocks=0;
     const bool reference=qEnvironmentVariableIntValue("M3D_1985_REFERENCE")==1;
     const int strength=std::clamp(qEnvironmentVariableIsSet("M3D_1985_XOR_BITS")?
@@ -128,6 +130,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         unsigned(req.generation):0u;
     constexpr float nearZ=.05f;
     scene25d::Prepared* prepared=nullptr;
+    const auto sceneStart=std::chrono::steady_clock::now();
     if(!reference&&qEnvironmentVariableIntValue("M3D_1985_LEGACY_GEOMETRY")!=1){
         auto& candidate=scene25d::acquire(req);
         if(candidate.valid)prepared=&candidate;
@@ -150,9 +153,27 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     };
     static thread_local std::vector<std::size_t> activeGroups;
     activeGroups.clear();
+    std::size_t emptyGroups=0;
     if(prepared)for(std::size_t i=0;i<prepared->groups.size();++i){
         const auto& g=prepared->groups[i];
-        if(inView(g.lo,g.hi))activeGroups.push_back(i);
+        if(!inView(g.lo,g.hi))continue;
+        // Exact projected bounding box test for tiny distant objects.
+        // Never skip an object crossing the near plane.
+        const auto center=(g.lo+g.hi)*.5f,half=(g.hi-g.lo)*.5f;
+        const float z=m3d::dot(center-cam.eye,cam.f),radius=m3d::length(half);
+        if(z>radius+nearZ&&2.f*radius*std::max(fx,fy)/(z-radius)<2.f){
+            float minX=std::numeric_limits<float>::infinity(),minY=minX,maxX=-minX,maxY=-minX;
+            for(unsigned k=0;k<8;++k){
+                const m3d::V p{(k&1)?g.hi.x:g.lo.x,(k&2)?g.hi.y:g.lo.y,(k&4)?g.hi.z:g.lo.z};
+                const auto a=project(vertex(p,{}));
+                minX=std::min(minX,a.x);maxX=std::max(maxX,a.x);
+                minY=std::min(minY,a.y);maxY=std::max(maxY,a.y);
+            }
+            const auto pixel=[](float v,int limit){return int(std::ceil(std::clamp(v-.5f,0.f,float(limit))));};
+            if(std::isfinite(minX)&&std::isfinite(maxX)&&std::isfinite(minY)&&std::isfinite(maxY)&&
+               (pixel(minX,w)>=pixel(maxX,w)||pixel(minY,h)>=pixel(maxY,h))){++emptyGroups;continue;}
+        }
+        activeGroups.push_back(i);
     }
     // Reuse the scene's existing BVH only as a conservative visibility
     // filter. The original primitive order is restored for equal-depth ties.
@@ -223,8 +244,8 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         const float horizontal=std::sqrt(toEye.x*toEye.x+toEye.z*toEye.z);
         // Keep real geometry close up, at steep viewing angles, and for
         // large projected silhouettes. No arbitrary triangle dropping.
-        if(z>radius+.1f&&horizontal>radius*2.5f&&std::abs(toEye.y)<horizontal*.45f&&
-           2.f*radius*std::max(fx,fy)/(z-radius)<=100.f){
+        const float projected=z>radius+.1f?2.f*radius*std::max(fx,fy)/(z-radius):std::numeric_limits<float>::infinity();
+        if(z>radius+.1f&&horizontal>radius*2.5f&&std::abs(toEye.y)<horizontal*.45f&&projected<=128.f){
             const unsigned dir=scene25d::direction(toEye);
             const auto basis=scene25d::view(dir);
             const float rx=std::abs(basis.r.x)*half.x+std::abs(basis.r.z)*half.z;
@@ -232,13 +253,16 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             // this avoids the narrow, edge-on silhouette of a fixed card.
             const m3d::V right{toEye.z/horizontal*rx,0,-toEye.x/horizontal*rx};
             const m3d::V up{0,half.y,0};
-            const bool cached=!group->cards[dir].pixels.empty();
-            constexpr std::size_t cardBytes=scene25d::cardSide*scene25d::cardSide*sizeof(std::uint32_t);
-            // Bound additional cache memory; on exhaustion keep source geometry.
-            if(cached||prepared->cachedCardBytes+cardBytes<=32u*1024u*1024u){
+            const auto& existing=group->cards[dir];
+            const unsigned requested=scene25d::cardResolution(projected);
+            const bool cached=!existing.pixels.empty()&&existing.side>=requested;
+            const std::size_t oldBytes=existing.pixels.size()*sizeof(std::uint32_t);
+            const std::size_t newBytes=std::size_t(requested)*requested*sizeof(std::uint32_t);
+            // Bound the extra texture cache, while allowing upgrades as the camera approaches.
+            if(cached||prepared->cachedCardBytes-oldBytes+newBytes<=32u*1024u*1024u){
                 const auto t=std::chrono::steady_clock::now();
-                card=&scene25d::bake(*group,scene,dir);
-                if(!cached)prepared->cachedCardBytes+=cardBytes;
+                card=&scene25d::bake(*group,scene,dir,requested);
+                if(!cached)prepared->cachedCardBytes=prepared->cachedCardBytes-oldBytes+card->pixels.size()*sizeof(std::uint32_t);
                 bakeMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
                 cardCorners={center-right+up,center+right+up,center+right-up,center-right-up};
                 if(card->usable)++cardDraws;else card=nullptr;
@@ -267,7 +291,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         std::array<Vertex,4> src{{vertex(o.a,o.uv0),vertex(o.b,o.uv1),vertex(o.c,o.uv2),{}}};
         const int sourceN=quad?4:3;
         if(card){
-            side=scene25d::cardSide;shift=bits::shiftFor(side);texels=card->pixels.data();
+            side=card->side;shift=bits::shiftFor(side);texels=card->pixels.data();
             src={vertex(cardCorners[0],{0,0,0}),vertex(cardCorners[1],{1,0,0}),
                  vertex(cardCorners[2],{1,1,0}),vertex(cardCorners[3],{0,1,0})};
         }else if(quad)src[3]=vertex(scene.obj[index+1].c,scene.obj[index+1].uv2);
@@ -392,12 +416,13 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     out.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     const auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
     out.milliseconds=out.stats.ms;out.ok=true;
-    out.renderer=QStringLiteral("1985 Render 007 | prep %1 / cull %2 / draw %3 ms | faces %4/%5 | quads %6 cards %7 | bake %8 ms | RGB %9 LIGHT %10")
-        .arg(ms(start,sceneEnd),0,'f',1).arg(ms(sceneEnd,cullEnd),0,'f',1)
+    out.renderer=QStringLiteral("1985 Render 008 | clear %1 tex %2 conv %3 cull %4 draw %5 ms | faces %6/%7 quads %8/%9 cards %10 bake %11 ms tiny %12")
+        .arg(ms(start,clearEnd),0,'f',1).arg(ms(clearEnd,textureEnd),0,'f',1)
+        .arg(ms(sceneStart,sceneEnd),0,'f',1).arg(ms(sceneEnd,cullEnd),0,'f',1)
         .arg(std::max(0.0,out.stats.ms-ms(start,cullEnd)-bakeMs),0,'f',1)
         .arg(qulonglong(candidates)).arg(qulonglong(scene.obj.size()))
-        .arg(qulonglong(quadDraws)).arg(qulonglong(cardDraws))
-        .arg(bakeMs,0,'f',1).arg(bank.colorFiles).arg(bank.lightFiles);
+        .arg(qulonglong(quadDraws)).arg(qulonglong(prepared?prepared->quads:0))
+        .arg(qulonglong(cardDraws)).arg(bakeMs,0,'f',1).arg(qulonglong(emptyGroups));
     return out;
 }
 }
