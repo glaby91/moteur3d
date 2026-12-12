@@ -130,9 +130,13 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     constexpr float nearZ=.05f;
     // Reuse the scene's existing BVH only as a conservative visibility
     // filter. The original primitive order is restored for equal-depth ties.
-    static thread_local std::vector<std::uint32_t> visible;
-    static thread_local std::vector<int> stack;
-    visible.clear();stack.clear();
+    // A one-bit visibility mask avoids sorting millions of primitive IDs.
+    // Scan original order for stable depth ties and sequential geometry reads.
+    static thread_local std::vector<std::uint64_t> visible;
+    struct TreeTask {int id;unsigned planes;};
+    static thread_local std::vector<TreeTask> stack;
+    stack.clear();
+    std::size_t visibleCount=0;
     bool useTree=!reference&&scene.root>=0&&std::size_t(scene.root)<scene.node.size()&&
         scene.order.size()==scene.obj.size()&&scene.gpuCacheIdentity!=0;
     if(useTree){
@@ -141,20 +145,27 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             cam.f*ty+cam.u,cam.f*ty-cam.u}};
         std::array<float,5> constants{};
         for(unsigned i=0;i<5;++i)constants[i]=m3d::dot(normals[i],cam.eye)+(i==0?nearZ:0.f);
-        stack.push_back(scene.root);
+        visible.assign((scene.obj.size()+63u)/64u,0);
+        stack.push_back({scene.root,31u});
         std::size_t visits=0;
         while(!stack.empty()){
             if((visits&1023u)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
-            const int id=stack.back();stack.pop_back();
+            const auto task=stack.back();stack.pop_back();
+            const int id=task.id;
+            unsigned planes=task.planes;
             if(++visits>scene.node.size()||id<0||std::size_t(id)>=scene.node.size()){useTree=false;break;}
             const auto& node=scene.node[std::size_t(id)];
             bool outside=false;
             for(unsigned i=0;i<5;++i){
+                if(!(planes&(1u<<i)))continue;
                 const auto n=normals[i];
                 const m3d::V corner{n.x>=0?node.mx.x:node.mn.x,n.y>=0?node.mx.y:node.mn.y,n.z>=0?node.mx.z:node.mn.z};
                 const float a=m3d::dot(n,corner),b=constants[i];
                 // Floating-point margin keeps grazing boxes conservative.
                 if(a<b-(.0001f+.000004f*(std::abs(a)+std::abs(b)))){outside=true;break;}
+                const m3d::V opposite{n.x>=0?node.mn.x:node.mx.x,n.y>=0?node.mn.y:node.mx.y,n.z>=0?node.mn.z:node.mx.z};
+                const float lo=m3d::dot(n,opposite);
+                if(lo>b+(.0001f+.000004f*(std::abs(lo)+std::abs(b))))planes&=~(1u<<i);
             }
             if(outside){continue;}
             if(node.count>0){
@@ -163,20 +174,23 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
                 for(int i=0;i<node.count;++i){
                     const auto primitive=scene.order[std::size_t(node.start)+i];
                     if(primitive>=scene.obj.size()){useTree=false;break;}
-                    visible.push_back(primitive);
+                    auto& word=visible[primitive>>6u];
+                    const std::uint64_t bit=std::uint64_t(1)<<(primitive&63u);
+                    if(!(word&bit)){word|=bit;++visibleCount;}
                 }
                 if(!useTree)break;
             }else{
-                stack.push_back(node.left);stack.push_back(node.right);
+                stack.push_back({node.left,planes});stack.push_back({node.right,planes});
             }
         }
-        if(useTree)std::sort(visible.begin(),visible.end());
     }
     const auto cullEnd=std::chrono::steady_clock::now();
-    const std::size_t candidates=useTree?visible.size():scene.obj.size();
-    for(std::size_t index=0;index<candidates;++index){
+    const std::size_t candidates=useTree?visibleCount:scene.obj.size();
+    std::size_t subpixelRejected=0;
+    for(std::size_t index=0;index<scene.obj.size();++index){
         if((index&1023u)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
-        const auto& o=scene.obj[useTree?visible[index]:index];
+        if(useTree&&!(visible[index>>6u]&(std::uint64_t(1)<<(index&63u))))continue;
+        const auto& o=scene.obj[index];
         if(o.kind!=m3d::Kind::Triangle)continue;
         // Transparent surfaces are omitted in this initial opaque backend.
         const Tile* tile=nullptr;
@@ -213,6 +227,13 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         float ymin=p[0].y,ymax=p[0].y,xmin=p[0].x,xmax=p[0].x;valid=true;
         for(int i=0;i<n;++i){valid=valid&&std::isfinite(p[i].x)&&std::isfinite(p[i].y);ymin=std::min(ymin,p[i].y);ymax=std::max(ymax,p[i].y);xmin=std::min(xmin,p[i].x);xmax=std::max(xmax,p[i].x);}
         if(!valid||ymax<=0||ymin>=h||xmax<=0||xmin>=w){continue;}
+        const int first=int(std::ceil(std::clamp(ymin-.5f,0.f,float(h)))),last=int(std::ceil(std::clamp(ymax-.5f,0.f,float(h))));
+        if(first>=last){++subpixelRejected;continue;}
+        if(!reference){
+            const int left=int(std::ceil(std::clamp(xmin-.5f,0.f,float(w))));
+            const int right=int(std::ceil(std::clamp(xmax-.5f,0.f,float(w))));
+            if(left>=right){++subpixelRejected;continue;}
+        }
         if(!tile&&size_t(o.mat)<scene.mat.size()){
             const auto& mat=scene.mat[o.mat];
             // Projected UV gradients estimate texels per pixel. Preserve artwork
@@ -236,8 +257,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             }
             if(chosen){side=chosen->size;shift=bits::shiftFor(side);texels=chosen->p.data();}
         }
-        const int first=int(std::ceil(std::clamp(ymin-.5f,0.f,float(h)))),last=int(std::ceil(std::clamp(ymax-.5f,0.f,float(h))));
-        if(first>=last)continue;
+
         struct Edge {Screen a,b;float inv;};
         std::array<Edge,4> edges{};int edgeCount=0;
         for(int i=0;i<n;++i){
@@ -265,7 +285,10 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
                 float q=l.q+offset*dq;const float uq=l.u+offset*du,vq=l.v+offset*dv;
                 const float endq=q+float(block-1)*dq;
                 if(q<=0||endq<=0||!std::isfinite(q)||!std::isfinite(endq)){x+=block;continue;}
-                if(!reference){
+                if(!reference&&block==1&&q<=depth[row+x]){
+                    ++coveredBlocks;++x;continue;
+                }
+                if(!reference&&block>1){
                     // Reject fully occluded blocks before perspective correction.
                     float testQ=q;bool visible=false;
                     for(int j=0;j<block;++j,testQ+=dq)
@@ -295,13 +318,13 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     out.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     const auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
     out.milliseconds=out.stats.ms;out.ok=true;
-    out.renderer=QStringLiteral("1985 Render 005 | clear %1 / tex %2 / cull %3 / draw %4 ms | tri %5/%6 | spans %7 / occl %8 | RGB %9 LIGHT %10")
+    out.renderer=QStringLiteral("1985 Render 006 | clear %1 / tex %2 / cull %3 / draw %4 ms | tri %5/%6 | spans %7 / occl %8 / subpx %9 | RGB %10 LIGHT %11")
         .arg(ms(start,clearEnd),0,'f',1).arg(ms(clearEnd,textureEnd),0,'f',1)
         .arg(ms(textureEnd,cullEnd),0,'f',1)
         .arg(std::max(0.0,out.stats.ms-ms(start,cullEnd)),0,'f',1)
         .arg(qulonglong(candidates)).arg(qulonglong(scene.obj.size()))
         .arg(qulonglong(spans)).arg(qulonglong(coveredBlocks))
-        .arg(bank.colorFiles).arg(bank.lightFiles);
+        .arg(qulonglong(subpixelRejected)).arg(bank.colorFiles).arg(bank.lightFiles);
     return out;
 }
 }
