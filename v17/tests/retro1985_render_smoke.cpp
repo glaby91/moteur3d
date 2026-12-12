@@ -53,5 +53,39 @@ int main(int argc,char** argv){
         qInfo().noquote()<<b.renderer;
     }
     qInfo()<<"1985 synthetic 5-camera A/B: baseline ms"<<baseline<<"optimized ms"<<optimized;
+    // Derived scene: a real rectangular face, a gap and a distant complex
+    // object. Test the conversion separately from the legacy BVH route.
+    req.scene=std::make_shared<scenecompat::Runtime>();
+    auto& derived=req.scene->renderScene;derived.gpuCacheIdentity=2;
+    derived.mat.resize(1);derived.mat[0].colorMip.push_back({1,{0x00336699u}});
+    auto a=triangle(0,4,0);
+    a.a={-1,-1,4};a.b={1,-1,4};a.c={1,1,4};
+    a.uv0={0,0,0};a.uv1={1,0,0};a.uv2={1,1,0};
+    auto b=a;b.b=a.c;b.c={-1,1,4};b.uv1=a.uv2;b.uv2={0,1,0};
+    derived.obj={a,b};
+    m3d::v16::ObjectInfo wall;wall.id="wall";wall.parent="Architecture/Palais";wall.firstTriangle=0;wall.triangleCount=2;
+    req.scene->objects.push_back(wall);
+    auto prepared=retro1985::scene25d::build(req);
+    if(!prepared.valid||prepared.quads!=1||prepared.faces.size()!=1)return 3;
+    auto wrong=b;wrong.uv2={.5f,1,0};
+    if(retro1985::scene25d::mergePair(a,wrong))return 4;
+    cam.eye={0,0,0};
+    qputenv("M3D_1985_LEGACY_GEOMETRY","1");const auto legacy=retro1985::render(req,cam);
+    qputenv("M3D_1985_LEGACY_GEOMETRY","0");const auto plane=retro1985::render(req,cam);
+    if(!legacy.ok||!plane.ok||legacy.pixels!=plane.pixels)return 5;
+    // A non-planar object far from the camera qualifies for a textured
+    // cutout. The baked image must retain empty pixels as well as color.
+    for(unsigned i=0;i<128;++i)derived.obj.push_back(triangle(4,20.f+float(i%2),0));
+    m3d::v16::ObjectInfo statue;statue.id="statue";statue.parent="Place/Statue";statue.firstTriangle=2;statue.triangleCount=128;
+    req.scene->objects.push_back(statue);derived.markGpuContentChanged();
+    prepared=retro1985::scene25d::build(req);
+    if(!prepared.valid||prepared.cardGroups!=1)return 6;
+    auto& g=prepared.groups.back();
+    const auto& card=retro1985::scene25d::bake(g,derived,2);
+    if(!card.usable||std::count(card.pixels.begin(),card.pixels.end(),0u)==0||
+       std::count(card.pixels.begin(),card.pixels.end(),0xff336699u)==0)return 7;
+    const auto result=retro1985::render(req,cam);
+    if(!result.ok||!result.renderer.contains("cards 1"))return 8;
+    qInfo()<<"1985 scene conversion: exact quad, UV rejection, cutout bake and actual card draw PASS";
     return 0;
 }
