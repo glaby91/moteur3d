@@ -492,19 +492,32 @@ int main(int argc,char** argv){
         require(argc==3||argc==5||argc==6,"usage: nru_scene007 compiled-dir output-dir [width height [raw|compact|fast|motion-raw|motion-fast]]");
         int w=argc>=5?std::stoi(argv[3]):640,h=argc>=5?std::stoi(argv[4]):360;
         std::string option=argc==6?argv[5]:"";
-        require(option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast"||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="micro"||option=="all"||option=="motion-all","invalid option");
+        require(option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast"||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="micro"||option=="all"||option=="motion-all"||option=="path-fast"||option=="path-blocks"||option=="path-world"||option=="path-micro"||option=="path-all","invalid option");
         require(w>=64&&w<=1920&&h>=64&&h<=1080,"resolution");
         bool compact=option!="raw"&&option!="motion-raw";
         fs::path out=argv[2];fs::create_directories(out);Engine e(argv[1],w,h,true,compact);
-        e.frame.fast=option.empty()||option=="fast"||option=="motion-fast"||option=="micro";
-        e.frame.hierarchical=option.empty()||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="all"||option=="motion-all";
+        e.frame.fast=option.empty()||option=="fast"||option=="motion-fast"||option=="micro"||option.rfind("path-",0)==0;
+        e.frame.hierarchical=option.empty()||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="all"||option=="motion-all"||option=="path-blocks"||option=="path-world"||option=="path-all";
         e.frame.fast=e.frame.fast||e.frame.hierarchical;
-        e.worldEnabled=option=="world"||option=="motion-world"||option=="all"||option=="motion-all";
-        e.frame.micro=option=="micro"||option=="all"||option=="motion-all";
+        e.worldEnabled=option=="world"||option=="motion-world"||option=="all"||option=="motion-all"||option=="path-world"||option=="path-all";
+        e.frame.micro=option=="micro"||option=="all"||option=="motion-all"||option=="path-micro"||option=="path-all";
         require(!e.scene.cams.empty(),"no cameras");
+        const bool path=option.rfind("path-",0)==0;
         const bool motion=option=="motion-raw"||option=="motion-fast"||option=="motion-blocks"||option=="motion-world"||option=="motion-all";
         std::ofstream log(out/"bench.csv");log<<"camera,mode,ms,visible,culled,boxes,tiles,exact,cache_hit,cache_miss,stamps,triangles,pixels,hash,baked_hits,occluded_tiles,empty_triangles,hidden_triangles,shared_vertices,blocks,skipped_blocks,skipped_faces,transformed_vertices,rejected_objects\n";
         uint64_t allTiles=0;
+        if(path){
+            const std::array<size_t,5> seeds={0,4,6,7,15};
+            for(size_t seed:seeds){require(seed<e.scene.cams.size(),"path seed");const auto& origin=e.scene.cams[seed];View v(origin,w,h);
+                for(int step=0;step<24;++step){double t=step/23.;Cam c=origin;
+                    c.pos=c.pos+v.right*(.7*t)+v.forward*(.45*t);c.target=c.target+v.right*(1.15*t)+v.forward*(.45*t);
+                    auto start=std::chrono::steady_clock::now();const auto& f=e.render(c,false,false);
+                    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();auto a=f.st;
+                    log<<seed*24+size_t(step)<<",path,"<<ms<<','<<a.visible<<','<<a.culled<<','<<a.boxes<<','<<a.tiles<<','<<a.exact<<','<<a.hit<<','<<a.miss<<','<<a.stamps<<','<<a.tri<<','<<a.pixels<<','<<f.hash()<<','<<a.baked<<','<<a.hidden<<','<<a.emptyTri<<','<<a.hiddenTri<<','<<a.projected<<','<<a.blocks<<','<<a.skippedBlocks<<','<<a.skippedFaces<<','<<a.transforms<<','<<a.objectsHidden<<'\n';
+                    if(step==0||step==23)f.save(out/fileid(uint32_t(seed*24+size_t(step)),"_path.ppm"));
+                }}
+            std::cout<<"NRU007 continuous path: 120 moving frames\n";return 0;
+        }
         for(size_t i=0;i<e.scene.cams.size();++i){Cam cam=e.scene.cams[i];
             if(motion){View v(cam,w,h);cam.pos=cam.pos+v.right*.25;cam.target=cam.target+v.right*.85;}
             uint64_t firstHash=0;
