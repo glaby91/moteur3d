@@ -18,7 +18,7 @@ moteur3d_v17_campaign scene.json outdir [--full-benchmark] [--rounds N] [--frame
 
 | Option | Description |
 |---|---|
-| `--full-benchmark` | D3D11 Raster à profondeurs de lecture 1/2/3, Vulkan Raster, LumaTrace BVH4 GPU, D3D11 Compute, CPU Ray Tracing PBR direct et CPU GI à 2/4 rebonds. |
+| `--full-benchmark` | D3D11 Raster à profondeurs de lecture 1/2/3, Vulkan Raster, LumaTrace BVH4 GPU, D3D11 Compute et CPU PBR + GI unifié aux réglages de rebonds comparés. |
 | `--rounds N` | Séries mesurées, 1–30, défaut 6. |
 | `--frames N` | Images par série, 2–240, défaut 12. |
 | `--warmup N` | Échauffement par série, 0–20, défaut 2. |
@@ -32,7 +32,7 @@ moteur3d_v17_campaign scene.json outdir [--full-benchmark] [--rounds N] [--frame
 | `--raster-culling 0|1` | Désactive/active le culling de frustum. |
 | `--raster-lod-enabled 0|1` | Désactive/active le LOD dynamique. |
 
-Le Full Benchmark applique les mêmes scènes, caméras et résolutions (1366×768 et 1920×1080) à DX11/Vulkan/LumaTrace. Le groupe Compute et les deux modes GI CPU s’exécute à une résolution basse distincte ; le ray tracing direct CPU est à 320×180 et 1 spp. Ces groupes ne doivent pas être comparés comme des FPS de même charge.
+Le Full Benchmark applique les mêmes scènes, caméras et résolutions (1366×768 et 1920×1080) à DX11/Vulkan/LumaTrace. Le groupe Compute et le CPU PBR + GI unifié s'exécutent à une résolution basse distincte ; les variations à 2/4 rebonds utilisent le même intégrateur. Ces groupes ne doivent pas être comparés comme des FPS de même charge.
 
 LumaTrace mesure la préparation du BVH4 et le rendu GPU. Si une géométrie ne peut pas être préparée pour LumaTrace, le cas est écrit `skipped` avec la raison ; il ne transforme pas en échec le rendu des autres backends.
 
@@ -47,12 +47,12 @@ moteur3d_v17_benchmark.exe "benchmark-civic\scene.json" "results\raster" --all-c
 - `--quick` : une caméra, 1366×768, 6 images mesurées.
 - `--smoke` : vérification courte CI avec textures 256 px.
 - `--fhd-stills` : capture fixe 1920×1080.
-- `--compare-v16` : ajoute le Compute HLSL et le rendu CPU direct V16.
+- `--compare-v16` : ajoute le Compute HLSL et le rendu CPU PBR + GI unifié.
 - `--readback-depth 1|2|3` : profondeur de tampon GPU/CPU.
 - `--compare-readback` : compare pixels et timings pour 1, 2 et 3 tampons.
 - `--all-cameras` : parcourt toutes les caméras ; `--camera-id ID` en sélectionne une seule.
 - `--hour H` : heure solaire de 0 inclus à 24 exclu.
-- `--cpu-direct-still` : rend le rayon CPU direct pour la caméra choisie ; nécessite `--camera-id`.
+- `--cpu-direct-still` : nom historique ; rend une image fixe avec le CPU PBR + GI unifié ; nécessite `--camera-id`.
 - `--cpu-direct-width N` / `--cpu-direct-height N` : dimension CPU de 320 à 1920 ; valeurs par défaut 960×540.
 - `--raster-msaa`, `--raster-anisotropy`, `--raster-lod-percent`, `--raster-culling` et `--raster-lod-enabled` : règlent le raster comme dans le tableau campagne.
 

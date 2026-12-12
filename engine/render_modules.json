@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "scene_runtime",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
@@ -33,7 +33,7 @@
     },
     {
       "id": "cpu_intersection",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
@@ -45,7 +45,7 @@
     },
     {
       "id": "cpu_shading",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
@@ -58,7 +58,7 @@
     },
     {
       "id": "cpu_renderer",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
@@ -66,7 +66,8 @@
       "optional": false,
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_render.cpp"
-      ]
+      ],
+      "description": "Unified progressive CPU PBR/GI transport with bounded path bounces and linear HDR accumulation."
     },
     {
       "id": "cpu_hybrid_gi",
@@ -112,7 +113,7 @@
     },
     {
       "id": "vulkan_mesh",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v16",
         "v17"
@@ -177,7 +178,7 @@
     },
     {
       "id": "d3d11_compute",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v16",
         "v17"
@@ -318,7 +319,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v16",
         "v17"
@@ -490,13 +491,13 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
@@ -558,7 +559,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v17"
       ],
@@ -571,12 +572,15 @@
       "sources": [
         "v17/moteur3d_v17_qt.cpp",
         "v17/moteur3d_v17_render.cpp",
-        "v17/moteur3d_v17_render.h"
+        "v17/moteur3d_v17_render.h",
+        "v17/scene_runtime_compat.h",
+        "v17/moteur3d_v17_render_cpu.cpp",
+        "v17/moteur3d_v17_render_compute.cpp"
       ]
     },
     {
       "id": "native_benchmark",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v17"
       ],
@@ -603,7 +607,9 @@
         "tools/BENCH_LT2_GEOMETRY_001.bat",
         "tools/BENCH_LT2_GEOMETRY_001.ps1",
         "tools/BENCH_LT2_SHADER_003.bat",
-        "tools/BENCH_LT2_SHADER_003.ps1"
+        "tools/BENCH_LT2_SHADER_003.ps1",
+        "v17/tools/benchmark_v17.cpp",
+        "v17/tools/benchmark_v17_campaign.cpp"
       ]
     },
     {
@@ -622,7 +628,7 @@
     },
     {
       "id": "native_backend_modules",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v17"
       ],
@@ -641,7 +647,8 @@
         "v17/backends/backend_preview.cpp",
         "v17/backends/backend_module.h",
         "v17/backends/backend_catalog.h",
-        "v17/backends/resource_lifecycle.h"
+        "v17/backends/resource_lifecycle.h",
+        "v17/backends/backend_shared_scene.h"
       ]
     },
     {

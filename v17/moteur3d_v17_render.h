@@ -3,8 +3,7 @@
 #include "m3d_engine.h"
 #include "backends/backend_catalog.h"
 #include "lt2/camera_preparation.h"
-#include "src/m3d_scene_v16.h"
-#include "src/m3d_v16_bridge.h"
+#include "scene_runtime_compat.h"
 
 #include <QImage>
 #include <QString>
@@ -18,6 +17,26 @@
 #include <vector>
 
 namespace cse::v17render {
+
+enum class ComputeGiProfile : uint32_t {
+    Low=0,
+    Premium=1,
+    HighEnd=2
+};
+
+struct ComputeGiProfileSettings {
+    unsigned bounces=1;
+    unsigned samples=1;
+};
+
+constexpr ComputeGiProfileSettings computeGiProfileSettings(ComputeGiProfile profile){
+    switch(profile){
+        case ComputeGiProfile::Premium:return {2,2};
+        case ComputeGiProfile::HighEnd:return {3,4};
+        case ComputeGiProfile::Low:
+        default:return {1,1};
+    }
+}
 
 struct EscargotTelemetry {
     bool available=false;
@@ -55,7 +74,7 @@ struct EscargotTelemetry {
 };
 struct Result {
     QImage image;
-    m3d::v16::CameraPreset cameraPose;
+    scenecompat::CameraPose cameraPose;
     QString renderer;
     QString error;
     double milliseconds=0.0;
@@ -89,18 +108,18 @@ struct Result {
 };
 
 struct ShadowEntry {
-    std::weak_ptr<m3d::v16::Runtime> scene;
+    std::weak_ptr<scenecompat::Runtime> scene;
     std::shared_ptr<const m3d::ShadowMap> shadow;
     float hour=-1.f;
     uint64_t revision=0;
     double computeMs=0;
-    bool matches(const std::shared_ptr<m3d::v16::Runtime>& s,float h,uint64_t r)const{
+    bool matches(const std::shared_ptr<scenecompat::Runtime>& s,float h,uint64_t r)const{
         return scene.lock()==s&&hour==h&&revision==r;
     }
 };
 struct CpuShadowCache {
     std::mutex mutex;
-    std::weak_ptr<m3d::v16::Runtime> scene;
+    std::weak_ptr<scenecompat::Runtime> scene;
     std::shared_ptr<const m3d::ShadowMap> shadow;
     float hour=-1.0f;
     uint64_t contentRevision=0;
@@ -111,13 +130,13 @@ struct CpuShadowCache {
 };
 
 struct Request {
-    std::shared_ptr<m3d::v16::Runtime> scene;
-    std::shared_ptr<const m3d::v16::SceneDatabase> sceneDatabase;
+    std::shared_ptr<scenecompat::Runtime> scene;
+    std::shared_ptr<const scenecompat::Database> sceneDatabase;
     bool escargot=false;
     std::shared_ptr<CpuShadowCache> shadowCache;
     std::shared_ptr<std::atomic<uint64_t>> serial;
     uint64_t generation=0;
-    m3d::v16::CameraPreset cameraPose;
+    scenecompat::CameraPose cameraPose;
     int width=0;
     int height=0;
     int backend=0;
@@ -131,6 +150,7 @@ struct Request {
     bool denoiseDirect=false;
     unsigned sampleCount=1;
     unsigned maxBounces=4;
+    ComputeGiProfile computeGiProfile=ComputeGiProfile::Premium;
     float renderHour=14.75f;
     float shadowHour=14.75f;
     float shadowPrefetchHour=-1.f;
@@ -165,7 +185,7 @@ BackendResult renderD3D11Raster(const Request&,const m3d::Camera&,const m3d::Sha
 BackendResult renderD3D11EscargotRaster(const Request&,const m3d::Camera&,const m3d::ShadowMap&);
 BackendResult renderVulkanRaster(const Request&,const m3d::Camera&,const m3d::ShadowMap&);
 // Install exact receiver IDs once, before publishing the runtime to render workers.
-bool prepareEscargotScene(m3d::v16::Runtime&);
+bool prepareEscargotScene(scenecompat::Runtime&);
 BackendResult renderLumaTrace(const Request&,const m3d::Camera&,const m3d::ShadowMap&);
 BackendResult renderD3D11Compute(const Request&,const m3d::Camera&);
 BackendResult renderCpu(const Request&,const m3d::Camera&,const m3d::ShadowMap&,bool shadowReused);

@@ -332,30 +332,31 @@ int main(int argc,char** argv){
         std::atomic<uint64_t> generation{1};
         const unsigned workers=unsigned(std::clamp(QThread::idealThreadCount(),1,8));
         begin=Clock::now();
-        const Stats stats=render(runtime.renderScene,shadow,camera,cpuStillWidth,cpuStillHeight,
-            pixels,workers,false,generation,1,1,false,false,false,3);
+        std::vector<V> hdrAccum;
+        const Stats stats=renderGiAccumulatePass(runtime.renderScene,shadow,camera,
+            cpuStillWidth,cpuStillHeight,hdrAccum,pixels,0,1,workers,generation,1,6);
         const double wallMs=elapsedMs(begin);
-        const QString image=QStringLiteral("images/cpu_direct_raytracing_%1_%2x%3.png")
+        const QString image=QStringLiteral("images/cpu_pbr_gi_unified_%1_%2x%3.png")
             .arg(preset.id).arg(cpuStillWidth).arg(cpuStillHeight);
         if(!writeImage(directory.filePath(image),pixels,cpuStillWidth,cpuStillHeight)){
-            err<<"CPU direct ray-tracing render produced no valid PNG\n";
+            err<<"Unified CPU PBR + GI render produced no valid PNG\n";
             return 6;
         }
-        QJsonObject record{{"backend","CPU Ray Tracing PBR — direct"},
+        QJsonObject record{{"backend","CPU PBR + GI unifié"},
             {"camera",preset.id},{"width",cpuStillWidth},{"height",cpuStillHeight},
             {"coldMs",wallMs},{"engineMs",stats.ms},{"spp",1},
             {"threads",int(workers)},{"status","ok"},{"image",image},
             {"error",QString()}};
         addTimings(record,{wallMs});
         append(record);
-        QJsonObject summary{{"engine","CSE WARP V17 CPU Direct Ray Tracing PBR"},
+        QJsonObject summary{{"engine","CSE WARP V17 CPU Unified PBR + GI"},
             {"version",QStringLiteral("17.%1").arg(CSE_WARP_BUILD_NUMBER)},
             {"buildNumber",QString::number(CSE_WARP_BUILD_NUMBER)},
             {"revision",sourceRevision},{"run",runName},{"system",system},
             {"cases",results},{"completedUtc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
             {"successful",succeeded},{"skipped",skipped},{"failed",failed}};
         if(!writeJson(directory.filePath("summary.json"),summary))return 5;
-        out<<"CPU direct ray-tracing image saved to "<<directory.filePath(image)<<"\n";
+        out<<"Unified CPU PBR + GI image saved to "<<directory.filePath(image)<<"\n";
         return succeeded==1?0:6;
     }
     const int measuredFrames=fhdStills?1:smoke?2:quick?6:12;
@@ -500,11 +501,12 @@ int main(int argc,char** argv){
             std::atomic<uint64_t> generation{1};
             pixels.resize(size_t(size.width())*size.height());
             begin=Clock::now();
-            auto cpu=render(runtime.renderScene,shadow,camera,size.width(),size.height(),
-                pixels,unsigned(std::clamp(QThread::idealThreadCount(),1,8)),false,
-                generation,1,1,false,false,false,3);
+            std::vector<V> hdrAccum;
+            auto cpu=renderGiAccumulatePass(runtime.renderScene,shadow,camera,
+                size.width(),size.height(),hdrAccum,pixels,0,1,
+                unsigned(std::clamp(QThread::idealThreadCount(),1,8)),generation,1,4);
             const double cpuMs=elapsedMs(begin);
-            QJsonObject cpuCase{{"backend","V16_CPU_Direct"},{"camera",preset.id},
+            QJsonObject cpuCase{{"backend","CPU_PBR_GI_Unified"},{"camera",preset.id},
                 {"width",size.width()},{"height",size.height()},{"coldMs",cpuMs},
                 {"status","ok"},{"engineMs",cpu.ms}};
             addTimings(cpuCase,{cpuMs});

@@ -14,7 +14,7 @@ struct BackendDescriptor {
     bool gpu,raster,gi;
 };
 inline constexpr std::array<BackendDescriptor,7> backendCatalog{{
-    {Backend::Cpu,"cpu","cpu",false,false,false},
+    {Backend::Cpu,"cpu","cpu",false,false,true},
     {Backend::D3D11Compute,"d3d11_compute","d3d11_compute",true,false,false},
     {Backend::CpuGi,"cpu_gi","cpu",false,false,true},
     {Backend::CpuGiExtended,"cpu_gi_extended","cpu",false,false,true},
@@ -44,6 +44,7 @@ constexpr std::string_view backendKey(int id) noexcept {
     const auto i=backendSlotById(id);return i<backendCatalog.size()?backendCatalog[i].key:std::string_view{};
 }
 constexpr bool validBackend(int id) noexcept{return backendSlotById(id)<backendCatalog.size();}
+constexpr bool isCpu(int id) noexcept{return id==int(Backend::Cpu)||id==int(Backend::CpuGi)||id==int(Backend::CpuGiExtended);}
 constexpr bool isRaster(int id) noexcept{const auto i=backendSlotById(id);return i<backendCatalog.size()&&backendCatalog[i].raster;}
 constexpr bool isGpu(int id) noexcept{const auto i=backendSlotById(id);return i<backendCatalog.size()&&backendCatalog[i].gpu;}
 constexpr bool isGi(int id) noexcept{const auto i=backendSlotById(id);return i<backendCatalog.size()&&backendCatalog[i].gi;}

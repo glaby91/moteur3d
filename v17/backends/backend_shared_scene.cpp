@@ -39,13 +39,13 @@ CseBackendSharedScene* loadSharedScene(const uint8_t* data,uint64_t size) noexce
         if(path.toUtf8()!=pathBytes||!QDir::isAbsolutePath(path))return nullptr;
         const QFileInfo manifest(path);
         if(!manifest.isFile()||manifest.fileName()!=QStringLiteral("scene.json"))return nullptr;
-        auto loaded=m3d::v16::loadScene(manifest.canonicalFilePath());
+        auto loaded=cse::v17render::scenecompat::loadScene(manifest.canonicalFilePath());
         if(!loaded)return nullptr;
-        auto built=m3d::v16::buildRuntime(loaded.scene,2048);
+        auto built=cse::v17render::scenecompat::buildRuntime(loaded.scene,2048);
         if(!built)return nullptr;
         auto scene=std::make_unique<CseBackendSharedScene>();
-        scene->runtime=std::make_shared<m3d::v16::Runtime>(std::move(built.runtime));
-        scene->database=std::make_shared<m3d::v16::SceneDatabase>(std::move(loaded.scene));
+        scene->runtime=std::make_shared<cse::v17render::scenecompat::Runtime>(std::move(built.runtime));
+        scene->database=std::make_shared<cse::v17render::scenecompat::Database>(std::move(loaded.scene));
         return scene.release();
     }catch(...){return nullptr;}
 }

@@ -1,5 +1,12 @@
 # CSE WARP — moteur 3D V17
 
+## Intégration CPU PBR + GI unifié — 12 décembre 2026
+
+La branche `codex/cpu-pbr-gi-unified-build-20261211` (source `80a06a5`, [Build Windows 59 réussi](https://github.com/glaby91/moteur3d/actions/runs/48677026917)) est réunie avec le profil LT2 G2 + masque 7. Les anciens profils CPU restent des alias du même intégrateur. Fresnel, Snell, Beer-Lambert, réflexion totale interne et contrôles d'échantillons/rebonds sont décrits dans [CPU PBR + GI](v17/docs/CPU_PBR_GI_UNIFIED.md). Le Compute DX11 possède trois profils GI ; Vulkan refuse explicitement les maillages dépassant sa limite. Les optimisations LT2 Async et Geometry sont préservées.
+
+Révisions : CPU Shading 005, CPU Renderer 002, CPU Intersection 002, Scene Runtime 005, DX11 Compute 004, Vulkan Mesh 003, Vulkan Raster 015, Native Backend Modules 002, UI 005, Native Benchmark 004. LT2 017 : adaptation de l'interface scenecompat uniquement ; algorithmes et profil LT2.016 inchangés. Le moteur reste V17.037. Les révisions des modules non modifiés restent identiques. La CI combinée et la validation visuelle ne sont pas encore certifiées.
+
+
 ## LT2 — profil géométrique retenu (12 décembre 2026)
 
 Décision de promotion : Async Prepare 002 actif par défaut, Geometry 001 G2 et Experimental 004 masque 7 (Fine + Tight + Hierarchy), Shader 002 désactivé. Pré-passe de profondeur maintenue. Les essais Batch, Cache et Depth OFF restent des options de laboratoire, jamais activées par défaut. Aucun changement de scène ni intégration FSR2.
@@ -310,8 +317,12 @@ Chaque instance référence un matériau par son identifiant de scène. Les prop
 | `roughness` | Rugosité nominale 0–1 ; basse = reflet plus concentré. |
 | `roughnessScale` | Multiplicateur de rugosité (défaut 1 ; borné à 0,01–2 par le bridge). |
 | `metallic` | 0–1 ; 0 diélectrique, 1 métallique. |
-| `transmission` | 0–1 ; 0 opaque. Ce n'est pas un moteur de réfraction exact. |
+| `reflectivity` | 0–1 ; F0 artistique facultatif. Sans ce champ, le CPU déduit F0 de l'IOR pour les diélectriques. |
+| `transmission` | 0–1 ; 0 opaque. Le CPU PBR + GI unifié échantillonne la réflexion Fresnel et la réfraction ; les backends raster/Compute gardent leurs propres approximations. |
 | `ior` | Indice de réfraction (défaut 1,5 ; eau typiquement 1,333). |
+| `absorption` | RGB non négatif en unités inverses de la scène, appliqué par Beer–Lambert dans les volumes transparents. Défaut `[0,0,0]`. |
+| `thinWalled` | Booléen ; défaut `true` pour les matériaux standard, `false` pour `surfaceModel: "water"`. Une vitre mince ne crée pas un volume. |
+| `thickness` | Épaisseur optique des feuilles minces, en unités de scène ; défaut `0,02`. Pour un solide fermé, la distance traversée vient du maillage. |
 | `textureSet` | Identifiant obligatoire d'un jeu de textures présent dans `pbr.sets[]`. |
 | `libraryMaterial` | Référence facultative Z Material, ex. `inox_01_01` ; complète seulement les champs absents. |
 | `surfaceModel` | `"standard"` ou `"water"` ; classification explicite, préférable à une reconnaissance par nom. |
@@ -329,7 +340,7 @@ Les jeux PBR choisissent `pattern` (par exemple `concrete`, `metal`, `wood`, `br
 
 Définir les sources visibles via une géométrie et un matériau émissif ; définir les lumières locales dans `lighting.lights[]` avec `position` en mètres, `radius`, `intensity` et `color` RGB **0–255** (contrairement aux couleurs de matériaux). Le champ `group: "exterior"` identifie une source extérieure pour le contrôle jour/nuit ; éviter de compter deux fois la même énergie entre émissif et lumière d'appoint. `hour` est l'heure initiale (le bridge accepte 6–19 à la lecture) ; le cycle solaire du moteur calcule son propre éclairage. Les champs historiques `sun`, `ambient` et certaines métadonnées `environment` ne doivent pas être présentés comme des commandes toutes exécutées par le runtime actuel. Le sol est une géométrie, pas une extension automatique de `groundSize`.
 
-Pour une piscine, séparer bassin, parois, fond et surface d'eau ; conserver la normale et les UV, utiliser `surfaceModel: "water"` et une transmission/IOR appropriés. Pour un vitrage, utiliser une géométrie plane avec `transmission` et rugosité adaptées. Pour un miroir, le matériau peut porter `opticalMirror: true`. Éviter de déclarer chaque tube métallique comme miroir planaire.
+Pour une piscine, séparer bassin, parois, fond et surface d'eau ; conserver les normales orientées et les UV, utiliser `surfaceModel: "water"`, `ior: 1.333`, une transmission appropriée et un coefficient `absorption` mesuré/ajusté à la scène. Pour un vitrage, utiliser une géométrie plane avec `transmission`, `thinWalled: true` et une épaisseur optique adaptée. Les solides transparents doivent avoir des frontières fermées et cohérentes. Le CPU applique la même intégration PBR/GI à tous ces matériaux ; les propriétés optiques règlent les lobes, l'IOR et l'absorption. Pour un miroir, le matériau peut porter `opticalMirror: true`. Éviter de déclarer chaque tube métallique comme miroir planaire.
 
 Z Reflect respecte la décision du créateur : `planarReflection` sur l'instance > règle du matériau dans `scene.json.zReflectAuthorPolicy.materialRules` > propriété du matériau > défaut du manifeste. Exemple dans le manifeste (facultatif) :
 

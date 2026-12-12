@@ -11,7 +11,7 @@
 
 namespace cse::v17render {
 
-bool prepareEscargotScene(m3d::v16::Runtime& runtime){
+bool prepareEscargotScene(scenecompat::Runtime& runtime){
 #ifdef _WIN32
     std::vector<uint32_t> owners;
     if(!m3d::escargot::objectMap(runtime,owners))return false;
@@ -46,8 +46,8 @@ struct EscargotConfig {
     }
 };
 struct ExplorationSession {
-    std::weak_ptr<m3d::v16::Runtime> runtime;
-    std::weak_ptr<const m3d::v16::SceneDatabase> database;
+    std::weak_ptr<scenecompat::Runtime> runtime;
+    std::weak_ptr<const scenecompat::Database> database;
     uint64_t revision=0;
     bool gpuResident=true,adaptive=false;
     std::unique_ptr<e::Prepared> prepared;

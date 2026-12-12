@@ -398,7 +398,7 @@ static Result executeImpl(const Request& request){
     const bool prepared=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent&&
         request.lt2Prepared&&request.lt2Prepared->key==expected;
     const auto camera=prepared?request.lt2Prepared->value.camera:
-        m3d::v16::makeCamera(request.cameraPose,request.width,request.height);
+        scenecompat::makeCamera(request.cameraPose,request.width,request.height);
     if(prepared){
         result.lt2PrepHit=true;
         result.lt2PrepMs=request.lt2Prepared->computeMs;

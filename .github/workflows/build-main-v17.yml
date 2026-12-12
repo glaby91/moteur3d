@@ -4,7 +4,7 @@ on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
   push:
-    branches: [master, 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002', 'feature/z-shadow-004', 'feature/z-render-parity-001', 'feature/z-shadow-005']
+    branches: [master, 'codex/cpu-pbr-gi-unified-build-20261211', 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002', 'feature/z-shadow-004', 'feature/z-render-parity-001', 'feature/z-shadow-005']
     paths: ['.github/workflows/build-main-v17.yml']
   workflow_dispatch:
     inputs:
@@ -663,8 +663,8 @@ jobs:
           M3D_V16_FORCE_WARP: '1'
         run: |
           $exe = (Resolve-Path "dist-zreflect/moteur3d_v17.exe").Path
-          $defaultLauncher = Get-Content "dist-zreflect/LANCER_CSE_WARP.bat" -Raw
-          $testLauncher = Get-Content "dist-zreflect/LANCER_CSE_WARP_ZREFLECT.bat" -Raw
+          $defaultLauncher = Get-Content "dist-zreflect/tools/launchers/LANCER_CSE_WARP.bat" -Raw
+          $testLauncher = Get-Content "dist-zreflect/tools/launchers/LANCER_CSE_WARP_ZREFLECT.bat" -Raw
           if ($defaultLauncher -notmatch 'M3D_V17_ZREFLECT=0' -or $testLauncher -notmatch 'M3D_V17_ZREFLECT=1') { throw 'Z Reflect must be off by default and opt-in for its test launcher' }
           $scene = (Resolve-Path "$env:ZREFLECT_ROOT/benchmark-civic/scene.json").Path
           $process = Start-Process -FilePath $exe -ArgumentList "--smoke-walking-collisions", ('"{0}"' -f $scene) -PassThru -Wait -NoNewWindow

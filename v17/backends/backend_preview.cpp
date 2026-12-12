@@ -97,7 +97,7 @@ BackendResult renderFrame(CseBackendScene& s,const CseBackendFrame& f){
     auto r=requestFor(s,f);
     activateSharedBackend(*s.shared,r.backend);
     m3d::updateLighting(r.renderHour,s.shared->runtime->solarPolicy);
-    const auto camera=m3d::v16::makeCamera(r.cameraPose,r.width,r.height);
+    const auto camera=scenecompat::makeCamera(r.cameraPose,r.width,r.height);
 #ifdef CSE_BACKEND_COMPUTE
     return renderD3D11Compute(r,camera);
 #else
