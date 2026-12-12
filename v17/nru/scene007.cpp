@@ -273,6 +273,7 @@ struct Frame{
         if(x0>=x1||y0>=y1)return true;
         return hidden(x0,y0,x1,y1,1/minz*(1+1.e-8));
     }
+    bool micro=false;
     void screenTri(V p,V q,V r,uint32_t col,unsigned op){
         auto edge=[](V u,V v,double x,double y){return (v.x-u.x)*(y-u.y)-(v.y-u.y)*(x-u.x);};
         double d=edge(p,q,r.x,r.y);if(std::abs(d)<1.e-9)return;
@@ -291,7 +292,16 @@ struct Frame{
         if(x0>x1||y0>y1){++st.emptyTri;return;}
         // No reordering, so preserve the original transparency and depth behavior.
         if(fast&&hidden(x0,y0,x1+1,y1+1,std::max({p.z,q.z,r.z})*(1+1.e-10))){++st.hiddenTri;return;}
-        for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
+        // Opaque micro-triangles: skip the generic blend path but retain precisely
+        // the reference barycentric and float depth conversion operations.
+        if(micro&&op==255){
+            for(int y=y0;y<=y1;++y){size_t k=size_t(y)*w+x0;
+                for(int x=x0;x<=x1;++x,++k){
+                    double u=edge(q,r,x+.5,y+.5)/d,v=edge(r,p,x+.5,y+.5)/d,t=1-u-v;
+                    if(u>=0&&v>=0&&t>=0){double iz=u*p.z+v*q.z+t*r.z;
+                        if(iz>0){float depth=float(iz);if(depth>z[k]){rgb[k]=col;z[k]=depth;++st.pixels;}}}
+                }}
+        }else for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
             double u=edge(q,r,x+.5,y+.5)/d,v=edge(r,p,x+.5,y+.5)/d,t=1-u-v;
             if(u>=0&&v>=0&&t>=0)pixel(x,y,u*p.z+v*q.z+t*r.z,col,op,op<255);
         }
@@ -482,16 +492,17 @@ int main(int argc,char** argv){
         require(argc==3||argc==5||argc==6,"usage: nru_scene007 compiled-dir output-dir [width height [raw|compact|fast|motion-raw|motion-fast]]");
         int w=argc>=5?std::stoi(argv[3]):640,h=argc>=5?std::stoi(argv[4]):360;
         std::string option=argc==6?argv[5]:"";
-        require(option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast"||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world","invalid option");
+        require(option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast"||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="micro"||option=="all"||option=="motion-all","invalid option");
         require(w>=64&&w<=1920&&h>=64&&h<=1080,"resolution");
         bool compact=option!="raw"&&option!="motion-raw";
         fs::path out=argv[2];fs::create_directories(out);Engine e(argv[1],w,h,true,compact);
-        e.frame.fast=option.empty()||option=="fast"||option=="motion-fast";
-        e.frame.hierarchical=option.empty()||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world";
+        e.frame.fast=option.empty()||option=="fast"||option=="motion-fast"||option=="micro";
+        e.frame.hierarchical=option.empty()||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world"||option=="all"||option=="motion-all";
         e.frame.fast=e.frame.fast||e.frame.hierarchical;
-        e.worldEnabled=option=="world"||option=="motion-world";
+        e.worldEnabled=option=="world"||option=="motion-world"||option=="all"||option=="motion-all";
+        e.frame.micro=option=="micro"||option=="all"||option=="motion-all";
         require(!e.scene.cams.empty(),"no cameras");
-        const bool motion=option=="motion-raw"||option=="motion-fast"||option=="motion-blocks"||option=="motion-world";
+        const bool motion=option=="motion-raw"||option=="motion-fast"||option=="motion-blocks"||option=="motion-world"||option=="motion-all";
         std::ofstream log(out/"bench.csv");log<<"camera,mode,ms,visible,culled,boxes,tiles,exact,cache_hit,cache_miss,stamps,triangles,pixels,hash,baked_hits,occluded_tiles,empty_triangles,hidden_triangles,shared_vertices,blocks,skipped_blocks,skipped_faces,transformed_vertices,rejected_objects\n";
         uint64_t allTiles=0;
         for(size_t i=0;i<e.scene.cams.size();++i){Cam cam=e.scene.cams[i];
