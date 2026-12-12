@@ -29,7 +29,7 @@ CAL=[(a,e) for a,e in [(22.5,-45),(82.5,-15),(142.5,15),(202.5,45),
 TEST=[(float(base.YAW[i])+7.5,float(base.ELEV[j])+15)
       for j in range(len(base.ELEV)-1) for i in range(0,len(base.YAW),2)]
 assert not set(CAL)&set(TEST)
-STAMP_RADII=(0.65,0.95,1.25)
+STAMP_RADII=(0.45,0.65,0.95,1.25)
 GRIDS=(48,96)
 # Approximate family reuse is only accepted on measured calibration masks/depth.
 MERGE_MASK=.025
@@ -120,7 +120,43 @@ def score(q,grid,radius,refs,matrices):
 def objective(s,n):
     return s["mask"]["mean"]+DEPTH_WEIGHT*s["depth"]["mean"]+BYTE_WEIGHT*n*6/65536+POINT_WEIGHT*n/4096
 
-def select_model(a,d,refs,mats):
+@njit(cache=True)
+def surface_lattice(v,f,grid):
+    # Offline-only: recover thin surfaces absent from the raster atlas.
+    # Sample along each triangle's longest edge and across its altitude.
+    # Quantized occupancy deduplicates common edges and repeated surfaces.
+    n=2*grid+1
+    occupied=np.zeros((n,n,n),np.uint8)
+    for k in range(len(f)):
+        a,b,c=v[f[k,0]],v[f[k,1]],v[f[k,2]]
+        ab=np.sum((a-b)**2);bc=np.sum((b-c)**2);ca=np.sum((c-a)**2)
+        if bc>ab and bc>=ca:
+            a,b,c=b,c,a
+        elif ca>ab and ca>bc:
+            a,b,c=c,a,b
+        edge=b-a
+        length=math.sqrt(np.sum(edge*edge))
+        if length<1.e-10:continue
+        rel=c-a
+        height=math.sqrt(max(0.,np.sum(rel*rel)-np.sum(rel*edge)**2/(length*length)))
+        rows=max(1,int(math.ceil(height*grid*1.25)))
+        for j in range(rows+1):
+            t=j/rows
+            start=a+(c-a)*t
+            end=b+(c-b)*t
+            steps=max(1,int(math.ceil(length*(1-t)*grid*1.25)))
+            for i in range(steps+1):
+                p=start+(end-start)*(i/steps)
+                x=max(0,min(n-1,int(round(p[0]*grid))+grid))
+                y=max(0,min(n-1,int(round(p[1]*grid))+grid))
+                z=max(0,min(n-1,int(round(p[2]*grid))+grid))
+                occupied[x,y,z]=1
+    return occupied
+
+def points_from_surface(v,f,grid):
+    return (np.argwhere(surface_lattice(v,f,grid))-grid).astype(np.int16)
+
+def select_model(a,d,refs,mats,v,f):
     best=None;trials=0
     # Controlled mutations: number of anchors, spatial lattice, stamp radius.
     for views in VIEW_SETS:
@@ -131,6 +167,15 @@ def select_model(a,d,refs,mats):
                 val=objective(s,len(q))
                 if best is None or val<best[0]:
                     best=(val,q,grid,radius,len(views),s)
+    # Additional candidate: a lattice learned from actual source surfaces.
+    # Zero anchor views denotes this offline surface path.
+    for grid in GRIDS:
+        q=points_from_surface(v,f,grid)
+        for radius in (0.45,0.65,0.95):
+            s=score(q,grid,radius,refs,mats);trials+=1
+            val=objective(s,len(q))
+            if best is None or val<best[0]:
+                best=(val,q,grid,radius,0,s)
     return best,trials
 
 def fingerprint(a,d):
@@ -166,6 +211,13 @@ def main():
         with np.load(args.baseline/"patterns"/f"{pid:05d}.npz",allow_pickle=False) as atlas:
             fps.append(fingerprint(atlas["alpha"],atlas["depth"]))
     tree=cKDTree(np.stack(fps))
+    # Verify a known view and a directly learned surface before the campaign.
+    sv,sf=base.box();sv/=np.linalg.norm(sv,axis=1).max()
+    sa,sd=base.capture(sv,sf,0,0)
+    q=points_from_surface(sv,sf,48)
+    aa,dd=stamp(q,48,basis(0,0),0.65)
+    assert len(q)>0 and aa[SIDE//2,SIDE//2]>0 and dd[SIDE//2,SIDE//2]>32768
+    assert base.mask_error(sa,aa)<.20
     cmats=[basis(a,e) for a,e in CAL];tmats=[basis(a,e) for a,e in TEST]
     records=[];assigned={};owned={};trials=0;merges=0;runtime_eval=0.;source_eval=0.
     # Fresh campaign log: don't accumulate duplicate rows from prior runs.
@@ -189,7 +241,7 @@ def main():
                 if best_merge is None or val<best_merge[0]:
                     best_merge=(val,rid,s)
         with np.load(args.baseline/"patterns"/f"{pid:05d}.npz",allow_pickle=False) as atlas:
-            best,n=select_model(atlas["alpha"],atlas["depth"],cal,cmats);trials+=n
+            best,n=select_model(atlas["alpha"],atlas["depth"],cal,cmats,v,f);trials+=n
         val,q,grid,rad,views,s=best
         # A merge may not materially degrade the fitted model on calibration.
         if best_merge is not None and best_merge[0]<=val+.005:
@@ -238,7 +290,8 @@ def main():
             "mean_depth_error":mean(lambda r:r["held_out"]["depth"]["mean"]),
             "worst_mask_error":max(r["held_out"]["mask"]["max"] for r in records),
             "families_improved":sum(r["held_out"]["mask"]["mean"]<r["baseline_bilinear"] for r in records),
-            "scope":"NRU 003 research model: quantized surface points distilled from 002 orthographic masks/depth; circular coverage stamps; no textures, scene compositor, perspective or integrated runtime. Approximate family merging gated by calibration. No claim of global error bound."}
+            "surface_models":sum(views==0 for _,_,_,views in owned.values()),
+            "scope":"NRU 003 research model: quantized surface points distilled from 002 orthographic masks/depth or source geometry; circular coverage stamps; no textures, scene compositor, perspective or integrated runtime. Approximate family merging gated by calibration. No claim of global error bound."}
     family_id={key:pid for pid,(key,_) in enumerate(ordered)}
     inst={k:dict(v,family=family_id[v["family"]],model=assigned[family_id[v["family"]]])
           for k,v in instances.items() if v["family"] in family_id}
