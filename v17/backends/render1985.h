@@ -57,17 +57,19 @@ inline const TextureBank& prepareTextures(const Request& req){
     static thread_local TextureBank bank;
     const auto& scene=req.scene->renderScene;
     const QString root=req.sceneDatabase?req.sceneDatabase->rootPath:QString{};
-    const std::size_t budget=qEnvironmentVariableIntValue("M3D_1985_32K")==1?32768u:2097152u;
+    const std::size_t budget=qEnvironmentVariableIntValue("M3D_1985_32K")==1?32768u:0u;
     if(bank.same(req,root,budget))return bank;
     bank=TextureBank{};
     bank.owner=req.scene;bank.revision=scene.gpuCacheRevision;bank.root=root;bank.budget=budget;
-    const unsigned side=bits::sideFor(scene.mat.size(),budget-sizeof(bits::Masks),sizeof(Tile));
-    if(!side)return bank;
-    const std::size_t area=std::size_t(side)*side;
-    bank.tiles.resize(scene.mat.size());bank.pixels.resize(area*scene.mat.size());
+    const unsigned smallSide=budget?bits::sideFor(scene.mat.size(),budget-sizeof(bits::Masks),sizeof(Tile)):0u;
+    if(budget&&!smallSide)return bank;
+    bank.tiles.resize(scene.mat.size());
     for(std::size_t m=0;m<scene.mat.size();++m){
         const auto& mat=scene.mat[m];auto& tile=bank.tiles[m];
-        tile={m*area,side,bits::shiftFor(side)};
+        // Normal mode reuses original mip chains directly unless a BMP override exists.
+        unsigned side=smallSide?smallSide:256u;
+        if(!budget&&!mat.colorMip.empty())side=std::clamp(mat.colorMip.front().size,1u,2048u);
+        if(side&(side-1u))side=256u;
         QString name=QString::fromStdString(mat.name);
         // No arbitrary paths: sidecar names are material IDs only.
         bool validName=!name.isEmpty();
@@ -81,6 +83,9 @@ inline const TextureBank& prepareTextures(const Request& req){
             light=readMap(root,name+"_LIGHT",side,bank.badFiles);}
         if(!rgb.isNull())++bank.colorFiles;
         if(!light.isNull())++bank.lightFiles;
+        if(!budget&&rgb.isNull()&&light.isNull())continue;
+        tile={bank.pixels.size(),side,bits::shiftFor(side)};
+        bank.pixels.resize(tile.offset+std::size_t(side)*side);
         const m3d::ColorLevel* tex=nullptr;
         for(const auto& l:mat.colorMip){
             if(l.size&&l.p.size()==std::size_t(l.size)*l.size){tex=&l;if(l.size<=side)break;}
@@ -112,7 +117,11 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     depth.assign(count,0.f);
     auto vertex=[&](m3d::V p,m3d::V uv){const auto d=p-cam.eye;return Vertex{m3d::dot(d,cam.r),m3d::dot(d,cam.u),m3d::dot(d,cam.f),uv.x,uv.y};};
     auto project=[&](Vertex a){const float q=1.f/a.z;return Screen{w*.5f+fx*a.x*q,h*.5f-fy*a.y*q,q,a.u*q,a.v*q};};
+    const auto clearEnd=std::chrono::steady_clock::now();
     const auto& bank=prepareTextures(req);
+    const auto textureEnd=std::chrono::steady_clock::now();
+    std::size_t rejected=0,spans=0,coveredBlocks=0;
+    const bool reference=qEnvironmentVariableIntValue("M3D_1985_REFERENCE")==1;
     const int strength=std::clamp(qEnvironmentVariableIsSet("M3D_1985_XOR_BITS")?
         qEnvironmentVariableIntValue("M3D_1985_XOR_BITS"):2,0,4);
     const bits::Masks masks{unsigned(strength)};
@@ -127,34 +136,81 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         const Tile* tile=nullptr;
         if(size_t(o.mat)<scene.mat.size()){
             if(scene.mat[o.mat].transmissionPercent>=50)continue;
-            if(size_t(o.mat)<bank.tiles.size())tile=&bank.tiles[o.mat];
+            if(size_t(o.mat)<bank.tiles.size()&&bank.tiles[o.mat].side)tile=&bank.tiles[o.mat];
         }
-        const unsigned side=tile?tile->side:1u,shift=tile?tile->shift:0u;
+        unsigned side=tile?tile->side:1u,shift=tile?tile->shift:0u;
         const auto* texels=tile?bank.pixels.data()+tile->offset:nullptr;
         const unsigned seed=unsigned(o.mat)^phase;
         const std::array<Vertex,3> src{{vertex(o.a,o.uv0),vertex(o.b,o.uv1),vertex(o.c,o.uv2)}};
         bool valid=true;for(const auto& a:src)valid=valid&&std::isfinite(a.x)&&std::isfinite(a.y)&&std::isfinite(a.z)&&std::isfinite(a.u)&&std::isfinite(a.v);
         if(!valid)continue;
         std::array<Vertex,4> clipped{};int n=0;
-        for(int i=0;i<3;++i){const auto a=src[i],b=src[(i+1)%3];const bool ai=a.z>=nearZ,bi=b.z>=nearZ;
+        if(!reference){
+            unsigned common=31u;
+            for(const auto& a:src){
+                const float bx=a.z*cam.tanHalf*cam.aspect,by=a.z*cam.tanHalf;
+                const unsigned code=(a.z<nearZ?16u:0u)|
+                    (a.x< -bx?1u:0u)|(a.x>bx?2u:0u)|(a.y< -by?4u:0u)|(a.y>by?8u:0u);
+                common&=code;
+            }
+            if(common){++rejected;continue;}
+        }
+        if(!reference&&src[0].z>=nearZ&&src[1].z>=nearZ&&src[2].z>=nearZ){
+            clipped[0]=src[0];clipped[1]=src[1];clipped[2]=src[2];n=3;
+        }else for(int i=0;i<3;++i){const auto a=src[i],b=src[(i+1)%3];const bool ai=a.z>=nearZ,bi=b.z>=nearZ;
             if(ai)clipped[n++]=a;
             if(ai!=bi){auto p=mix(a,b,(nearZ-a.z)/(b.z-a.z));p.z=nearZ;clipped[n++]=p;}
         }
         if(n<3)continue;
         std::array<Screen,4> p{};for(int i=0;i<n;++i)p[i]=project(clipped[i]);
-        float ymin=p[0].y,ymax=p[0].y;valid=true;
-        for(int i=0;i<n;++i){valid=valid&&std::isfinite(p[i].x)&&std::isfinite(p[i].y);ymin=std::min(ymin,p[i].y);ymax=std::max(ymax,p[i].y);}
-        if(!valid||ymax<=0||ymin>=h)continue;
+        float ymin=p[0].y,ymax=p[0].y,xmin=p[0].x,xmax=p[0].x;valid=true;
+        for(int i=0;i<n;++i){valid=valid&&std::isfinite(p[i].x)&&std::isfinite(p[i].y);ymin=std::min(ymin,p[i].y);ymax=std::max(ymax,p[i].y);xmin=std::min(xmin,p[i].x);xmax=std::max(xmax,p[i].x);}
+        if(!valid||ymax<=0||ymin>=h||xmax<=0||xmin>=w){++rejected;continue;}
+        if(!tile&&size_t(o.mat)<scene.mat.size()){
+            const auto& mat=scene.mat[o.mat];
+            // Projected UV gradients estimate texels per pixel. Preserve artwork
+            // at its source tier; ordinary surfaces select an existing mip.
+            float footprint=0.f;
+            const float dx1=p[1].x-p[0].x,dy1=p[1].y-p[0].y;
+            const float dx2=p[2].x-p[0].x,dy2=p[2].y-p[0].y;
+            const float det=dx1*dy2-dx2*dy1;
+            if(std::abs(det)>1.e-6f){
+                const float u0=clipped[0].u,v0=clipped[0].v;
+                const float ua=clipped[1].u-u0,ub=clipped[2].u-u0;
+                const float va=clipped[1].v-v0,vb=clipped[2].v-v0;
+                const float inv=1.f/det;
+                footprint=std::max({std::abs((ua*dy2-ub*dy1)*inv),std::abs((ub*dx1-ua*dx2)*inv),std::abs((va*dy2-vb*dy1)*inv),std::abs((vb*dx1-va*dx2)*inv)});
+            }
+            const m3d::ColorLevel* chosen=nullptr;
+            for(const auto& l:mat.colorMip){
+                if(!l.size||(l.size&(l.size-1u))||l.p.size()!=std::size_t(l.size)*l.size)continue;
+                chosen=&l;
+                if(mat.imageAlbedo||mat.preserveTextureDetail||!std::isfinite(footprint)||footprint*l.size<=1.5f)break;
+            }
+            if(chosen){side=chosen->size;shift=bits::shiftFor(side);texels=chosen->p.data();}
+        }
         const int first=int(std::ceil(std::clamp(ymin-.5f,0.f,float(h)))),last=int(std::ceil(std::clamp(ymax-.5f,0.f,float(h))));
+        if(first>=last)continue;
+        struct Edge {Screen a,b;float inv;};
+        std::array<Edge,4> edges{};int edgeCount=0;
+        for(int i=0;i<n;++i){
+            auto a=p[i],b=p[(i+1)%n];if(a.y>b.y)std::swap(a,b);
+            if(b.y>a.y)edges[edgeCount++]={a,b,1.f/(b.y-a.y)};
+        }
         ++out.stats.tests;
         for(int y=first;y<last;++y){
             if((y&63)==0&&req.serial->load(std::memory_order_relaxed)!=req.generation){out.cancelled=true;return out;}
             const float sy=y+.5f;std::array<Screen,4> hits{};int k=0;
-            for(int i=0;i<n;++i){auto a=p[i],b=p[(i+1)%n];if(a.y>b.y)std::swap(a,b);if(sy>=a.y&&sy<b.y)hits[k++]=mix(a,b,(sy-a.y)/(b.y-a.y));}
+            for(int i=0;i<edgeCount;++i){
+                const auto& e=edges[i];
+                if(sy>=e.a.y&&sy<e.b.y)hits[k++]=mix(e.a,e.b,reference?(sy-e.a.y)/(e.b.y-e.a.y):(sy-e.a.y)*e.inv);
+            }
             if(k<2)continue;
             auto l=hits[0],r=hits[0];for(int i=1;i<k;++i){if(hits[i].x<l.x)l=hits[i];if(hits[i].x>r.x)r=hits[i];}
             if(r.x<=l.x||r.x<=0||l.x>=w)continue;
             const int x0=int(std::ceil(std::clamp(l.x-.5f,0.f,float(w)))),x1=int(std::ceil(std::clamp(r.x-.5f,0.f,float(w))));
+            if(x0>=x1)continue;
+            ++spans;
             const float inv=1.f/(r.x-l.x),dq=(r.q-l.q)*inv,du=(r.u-l.u)*inv,dv=(r.v-l.v)*inv;
             const size_t row=size_t(y)*w;
             for(int x=x0;x<x1;){
@@ -162,9 +218,19 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
                 float q=l.q+offset*dq;const float uq=l.u+offset*du,vq=l.v+offset*dv;
                 const float endq=q+float(block-1)*dq;
                 if(q<=0||endq<=0||!std::isfinite(q)||!std::isfinite(endq)){x+=block;continue;}
-                float u=uq/q,v=vq/q;
-                const float us=block>1?((uq+(block-1)*du)/endq-u)/(block-1):0.f;
-                const float vs=block>1?((vq+(block-1)*dv)/endq-v)/(block-1):0.f;
+                if(!reference){
+                    // Reject fully occluded blocks before perspective correction.
+                    float testQ=q;bool visible=false;
+                    for(int j=0;j<block;++j,testQ+=dq)
+                        if(testQ>depth[row+x+j]){visible=true;break;}
+                    if(!visible){++coveredBlocks;x+=block;continue;}
+                }
+                const float iq=1.f/q;
+                float u=reference?uq/q:uq*iq,v=reference?vq/q:vq*iq;
+                const float ie=block>1?1.f/endq:0.f;
+                const float step=block>1?1.f/float(block-1):0.f;
+                const float us=block>1?((uq+(block-1)*du)*ie-u)*step:0.f;
+                const float vs=block>1?((vq+(block-1)*dv)*ie-v)*step:0.f;
                 if(!std::isfinite(u)||!std::isfinite(v)||!std::isfinite(us)||!std::isfinite(vs)){x+=block;continue;}
                 auto tu=bits::fixed(double(u)*side),tv=bits::fixed(double(v)*side);
                 const auto tsu=bits::fixed(double(us)*side),tsv=bits::fixed(double(vs)*side);
@@ -180,6 +246,13 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
         }
     }
     out.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-    out.milliseconds=out.stats.ms;out.ok=true;out.renderer=QStringLiteral("1985 Render 004 — XOR | %1 bytes | RGB %2 / LIGHT %3 / erreurs %4").arg(qulonglong(bank.pixels.size()*sizeof(uint32_t)+bank.tiles.size()*sizeof(Tile)+sizeof(masks))).arg(bank.colorFiles).arg(bank.lightFiles).arg(bank.badFiles);return out;
+    const auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
+    out.milliseconds=out.stats.ms;out.ok=true;
+    out.renderer=QStringLiteral("1985 Render 005 | clear %1 ms / tex %2 ms / draw %3 ms | rej %4 / spans %5 / occl %6 | RGB %7 LIGHT %8")
+        .arg(ms(start,clearEnd),0,'f',1).arg(ms(clearEnd,textureEnd),0,'f',1)
+        .arg(std::max(0.0,out.stats.ms-ms(start,textureEnd)),0,'f',1)
+        .arg(qulonglong(rejected)).arg(qulonglong(spans)).arg(qulonglong(coveredBlocks))
+        .arg(bank.colorFiles).arg(bank.lightFiles);
+    return out;
 }
 }
