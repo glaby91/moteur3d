@@ -133,7 +133,7 @@ class Session {
             poseLockOrder_.push_back(key);
         }
         // Preserve the exact incoming lock state used to build this camera pose.
-        poseLockCache_.emplace(key,locked_); // existing pose already holds the exact incoming state
+        if(found==poseLockCache_.end())poseLockCache_.emplace(key,locked_); // avoid copying existing snapshots
     }
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
@@ -694,7 +694,7 @@ public:
         }
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
         if(adaptive_){
-            buildAdaptive(c,w,h,admitted,plan,m,optimized,dynamic_cast<const RankPreparation*>(optical));
+            buildAdaptive(c,w,h,admitted,plan,m,optimized||atlas_,dynamic_cast<const RankPreparation*>(optical));
             m.residentPlanSignature=escargotResidentPlanSignature(plan);
             m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
         }
