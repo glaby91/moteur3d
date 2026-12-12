@@ -57,7 +57,8 @@ int main(int argc,char** argv){
  QFile f(out.filePath("frames.jsonl"));if(!f.open(QIODevice::WriteOnly|QIODevice::Truncate))return 3;
  auto log=[&](QJsonObject o){auto b=QJsonDocument(o).toJson(QJsonDocument::Compact);b+='\n';if(f.write(b)!=b.size()||!f.flush())qFatal("diagnostic log write failed");};
  env("CSE_WARP_ESCARGOT_ATLAS_010",atlas?"1":"0");
- env("CSE_WARP_ESCARGOT_PROFILE","1");env("CSE_WARP_ESCARGOT_ADAPTIVE_008","1");env("CSE_WARP_ESCARGOT_RESIDENT_007","1");
+ env("CSE_WARP_ESCARGOT_PROFILE","1");
+ env("M3D_V17_LT_STARTUP_PROFILE","1");env("CSE_WARP_ESCARGOT_ADAPTIVE_008","1");env("CSE_WARP_ESCARGOT_RESIDENT_007","1");
  env("CSE_WARP_ESCARGOT_OBJECT_GPU","0");env("CSE_WARP_ESCARGOT_LEGACY_F16","0");
  env("M3D_V17_ZREFLECT","0");env("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF",esc?"0":"1");
  env("M3D_V17_ZATMOSPHERE","0");env("M3D_V17_LUMATRACE2_V15","1");env("CSE_WARP_DX_BENCH_PRESENT_INTERVAL","0");
