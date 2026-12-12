@@ -299,6 +299,8 @@ class Session {
             bool al=locks.count(a.id)!=0,bl=locks.count(b.id)!=0;
             if(al!=bl)return al;
             double da=opticalDistanceSquared(reflected.eye,{a.lo,a.hi}),db=opticalDistanceSquared(reflected.eye,{b.lo,b.hi});
+            if(!std::isfinite(da))da=std::numeric_limits<double>::infinity();
+            if(!std::isfinite(db))db=std::numeric_limits<double>::infinity();
             return da==db?a.id<b.id:da<db;
         });
         uint32_t availableCost=0;
