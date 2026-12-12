@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "backends/owned_pixel_image.h"
 #include "escargot/snail_vision.h"
 #include "weather/solar_cycle.h"
 #include "backends/resource_lifecycle.h"
@@ -373,14 +374,11 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
         result.error=QStringLiteral("Image incomplète");
         return result;
     }
-    QImage image(request.width,request.height,QImage::Format_ARGB32);
+    QImage image=takePixelImage(std::move(work.pixels),request.width,request.height);
     if(image.isNull()){
         result.error=QStringLiteral("Allocation de l’image impossible.");
         return result;
     }
-    for(int y=0;y<request.height;++y)
-        std::memcpy(image.scanLine(y),work.pixels.data()+size_t(y)*request.width,
-                    size_t(request.width)*4);
     if(request.snailVision&&result.escargotTelemetry.available&&!result.featureFallback)
         snail::paint(image,result.snailMarkers);
     result.image=std::move(image);

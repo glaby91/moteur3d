@@ -78,6 +78,63 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
  }
  return combine(.16f+.84f*visible/std::max(weight,.0001f));
 }
+enum class LegacyMaterialTag {Other,Sports,M_seatSteel,M_seatFabricClean,M_seatTrim,M_seatVinylBrown,M_seatSupportPaint,M_seatWood,M_mural,M_concrete,M_stone,M_brick,M_glass,M_raptureGlass,M_raptureStone,M_asphalt,M_sand,M_wood,M_sea,M_orange,M_carSilver,M_carBlue,M_carGreen,M_classicBody,M_raptureBronze,M_foam,M_led,M_taillight,M_neon,M_lamp,M_windowlit,M_puddle,M_metal,M_wheelMetal,M_carGlass,M_taxi,M_mutant,M_scar,M_wound};
+static LegacyMaterialTag classifyLegacyMaterial(const std::string& name){
+ if(name=="seatSteel")return LegacyMaterialTag::M_seatSteel;
+ if(name=="seatFabricClean")return LegacyMaterialTag::M_seatFabricClean;
+ if(name=="seatTrim")return LegacyMaterialTag::M_seatTrim;
+ if(name=="seatVinylBrown")return LegacyMaterialTag::M_seatVinylBrown;
+ if(name=="seatSupportPaint")return LegacyMaterialTag::M_seatSupportPaint;
+ if(name=="seatWood")return LegacyMaterialTag::M_seatWood;
+ if(name=="mural")return LegacyMaterialTag::M_mural;
+ if(name=="concrete")return LegacyMaterialTag::M_concrete;
+ if(name=="stone")return LegacyMaterialTag::M_stone;
+ if(name=="brick")return LegacyMaterialTag::M_brick;
+ if(name=="glass")return LegacyMaterialTag::M_glass;
+ if(name=="raptureGlass")return LegacyMaterialTag::M_raptureGlass;
+ if(name=="raptureStone")return LegacyMaterialTag::M_raptureStone;
+ if(name=="asphalt")return LegacyMaterialTag::M_asphalt;
+ if(name=="sand")return LegacyMaterialTag::M_sand;
+ if(name=="wood")return LegacyMaterialTag::M_wood;
+ if(name=="sea")return LegacyMaterialTag::M_sea;
+ if(name=="orange")return LegacyMaterialTag::M_orange;
+ if(name=="carSilver")return LegacyMaterialTag::M_carSilver;
+ if(name=="carBlue")return LegacyMaterialTag::M_carBlue;
+ if(name=="carGreen")return LegacyMaterialTag::M_carGreen;
+ if(name=="classicBody")return LegacyMaterialTag::M_classicBody;
+ if(name=="raptureBronze")return LegacyMaterialTag::M_raptureBronze;
+ if(name=="foam")return LegacyMaterialTag::M_foam;
+ if(name=="led")return LegacyMaterialTag::M_led;
+ if(name=="taillight")return LegacyMaterialTag::M_taillight;
+ if(name=="neon")return LegacyMaterialTag::M_neon;
+ if(name=="lamp")return LegacyMaterialTag::M_lamp;
+ if(name=="windowlit")return LegacyMaterialTag::M_windowlit;
+ if(name=="puddle")return LegacyMaterialTag::M_puddle;
+ if(name=="metal")return LegacyMaterialTag::M_metal;
+ if(name=="wheelMetal")return LegacyMaterialTag::M_wheelMetal;
+ if(name=="carGlass")return LegacyMaterialTag::M_carGlass;
+ if(name=="taxi")return LegacyMaterialTag::M_taxi;
+ if(name=="mutant")return LegacyMaterialTag::M_mutant;
+ if(name=="scar")return LegacyMaterialTag::M_scar;
+ if(name=="wound")return LegacyMaterialTag::M_wound;
+ if(name.rfind("sports",0)==0)return LegacyMaterialTag::Sports;
+ return LegacyMaterialTag::Other;
+}
+static LegacyMaterialTag legacyMaterialTag(const Scene& scene,size_t index){
+ // A tiny worker-local cache avoids changing shared Scene/Material ABI.
+ // Tracked scene edits invalidate the cache; untracked legacy scenes are never cached.
+ if(!scene.gpuCacheIdentity)return classifyLegacyMaterial(scene.mat[index].name);
+ struct Entry{size_t index=0;LegacyMaterialTag tag=LegacyMaterialTag::Other;bool valid=false;};
+ struct Cache{uint64_t identity=0,revision=0;std::array<Entry,256> entries{};};
+ static thread_local Cache cache;
+ if(cache.identity!=scene.gpuCacheIdentity||cache.revision!=scene.gpuCacheRevision){
+  cache.identity=scene.gpuCacheIdentity;cache.revision=scene.gpuCacheRevision;
+  for(auto& e:cache.entries)e.valid=false;
+ }
+ auto& e=cache.entries[index%cache.entries.size()];
+ if(!e.valid||e.index!=index){e.index=index;e.tag=classifyLegacyMaterial(scene.mat[index].name);e.valid=true;}
+ return e.tag;
+}
 static V uvAt(const Scene&s,const Obj&o,V p,V n){
  if(o.kind==Kind::Triangle){
   const V e1=o.len2>0?o.center:o.b-o.a,e2=o.len2>0?o.core:o.c-o.a,q=p-o.a;
@@ -93,7 +150,7 @@ static V uvAt(const Scene&s,const Obj&o,V p,V n){
  if(o.kind==Kind::Ellipse)return{std::atan2((p.z-o.a.z)/o.b.z,(p.x-o.a.x)/o.b.x)/(2*PI)*2.5f,(.5f-std::asin(clampf((p.y-o.a.y)/o.b.y,-1,1))/PI)*2.5f,.9f};
  if(o.kind==Kind::Capsule){V ba=o.b-o.a,q=p-o.a;float h=clampf(dot(q,ba)/o.len2,0,1);V radial=q-ba*h;return{std::atan2(radial.z,radial.x)/(2*PI),(h*std::sqrt(o.len2)+std::asin(clampf(radial.y/o.r,-1,1))*o.r)*.55f,.72f};}
  if(o.kind==Kind::Cone){V q=p-o.a;return{std::atan2(q.z,q.x)/(2*PI)*3,dot(q,o.n0)*.84f,.8f};}
- const std::string&mat=s.mat[o.mat].name;float scale=mat=="seatSteel"?.95f:(mat=="seatFabricClean"||mat=="seatTrim"||mat=="seatVinylBrown"||mat=="seatSupportPaint")?.85f:mat=="seatWood"?.65f:mat=="mural"?.075f:mat=="concrete"?.34f:(mat=="stone"||mat=="brick")?.28f:(mat=="glass"||mat=="raptureGlass"||mat=="raptureStone")?.16f:.65f,ax=std::abs(n.x),ay=std::abs(n.y),az=std::abs(n.z);
+ const auto mat=legacyMaterialTag(s,size_t(o.mat));float scale=mat==LegacyMaterialTag::M_seatSteel?.95f:(mat==LegacyMaterialTag::M_seatFabricClean||mat==LegacyMaterialTag::M_seatTrim||mat==LegacyMaterialTag::M_seatVinylBrown||mat==LegacyMaterialTag::M_seatSupportPaint)?.85f:mat==LegacyMaterialTag::M_seatWood?.65f:mat==LegacyMaterialTag::M_mural?.075f:mat==LegacyMaterialTag::M_concrete?.34f:(mat==LegacyMaterialTag::M_stone||mat==LegacyMaterialTag::M_brick)?.28f:(mat==LegacyMaterialTag::M_glass||mat==LegacyMaterialTag::M_raptureGlass||mat==LegacyMaterialTag::M_raptureStone)?.16f:.65f,ax=std::abs(n.x),ay=std::abs(n.y),az=std::abs(n.z);
  if(ay>=ax&&ay>=az)return{p.x*scale,p.z*scale,scale};
  if(ax>=az)return{p.z*scale,p.y*scale,scale};
  return{p.x*scale,p.y*scale,scale};
@@ -147,16 +204,16 @@ static V sky(V d,bool fog,bool deepOcean=false){
  float k=clampf((d.y+.10f)*1.10f,0.f,1.f);V c=skyHorizon*(1-k)+skyZenith*k;float nearDist=std::max(0.f,dot(d,sun)),g=(std::pow(nearDist,92)*12+std::pow(nearDist,28)*2.2f)*daylight;c=c+V{g*sunTint.x/255.f,g*.82f*sunTint.y/255.f,g*.62f*sunTint.z/255.f};if(daylight>.05f&&nearDist>.99975f)c=sunTint;else if(daylight>.05f&&nearDist>.9985f)c=c+V{sunTint.x*.141f,sunTint.y*.123f,sunTint.z*.093f};if(fog&&d.y>-.08f){float w=std::sin(d.x*11.7f+d.z*4.2f)*std::sin(d.z*8.4f-d.y*15.1f)+.54f*std::sin(d.x*23.2f+d.y*10.4f)*std::cos(d.z*13.8f),cloud=clampf((w-.45f)*2.4f,0,1)*clampf((d.y+.16f)*3,0,1)*daylight;c=c*(1-cloud)+V{174,182,186}*cloud;}if(daylight<.18f){V moon=norm({-sun.x,.46f,-sun.z});float md=std::max(0.f,dot(d,moon)),a=std::pow(md,18)*.10f*(1-daylight),disc=clampf((md-.9994f)*1200.f,0,1)*(1-daylight);c=c+V{246,214,178}*(a+disc*.72f);}return c;
 }
 // Procedural bump mapping: perturb the shading normal without changing geometry.
-static V bumpNormal(const std::string&mat,V p,V n,float pixelFootprint){
+static V bumpNormal(LegacyMaterialTag mat,V p,V n,float pixelFootprint){
  float amp=0,f1=0,f2=0;
- if(mat=="asphalt"){amp=.0018f;f1=72.f;f2=125.f;}
- else if(mat=="sand"){amp=.0035f;f1=28.f;f2=48.f;}
- else if(mat=="concrete"){amp=.0009f;f1=68.f;f2=104.f;}
- else if(mat=="stone"){amp=.0060f;f1=32.f;f2=54.f;}
- else if(mat=="wood"){amp=.0007f;f1=90.f;f2=140.f;}
- else if(mat=="brick"){amp=.0012f;f1=58.f;f2=96.f;}
- else if(mat=="sea"){amp=.00055f;f1=160.f;f2=230.f;}
- else if(mat=="orange"){amp=.00115f;f1=54.f;f2=103.f;}
+ if(mat==LegacyMaterialTag::M_asphalt){amp=.0018f;f1=72.f;f2=125.f;}
+ else if(mat==LegacyMaterialTag::M_sand){amp=.0035f;f1=28.f;f2=48.f;}
+ else if(mat==LegacyMaterialTag::M_concrete){amp=.0009f;f1=68.f;f2=104.f;}
+ else if(mat==LegacyMaterialTag::M_stone){amp=.0060f;f1=32.f;f2=54.f;}
+ else if(mat==LegacyMaterialTag::M_wood){amp=.0007f;f1=90.f;f2=140.f;}
+ else if(mat==LegacyMaterialTag::M_brick){amp=.0012f;f1=58.f;f2=96.f;}
+ else if(mat==LegacyMaterialTag::M_sea){amp=.00055f;f1=160.f;f2=230.f;}
+ else if(mat==LegacyMaterialTag::M_orange){amp=.00115f;f1=54.f;f2=103.f;}
  else return n;
  const V d1=norm({.76f,.45f,.47f}),d2=norm({-.22f,.92f,.32f});
  const float a=dot(p,d1)*f1,b=dot(p,d2)*f2;
@@ -188,19 +245,19 @@ static bool pointLightVisible(const Scene& s,V p,V n,V direction,float distance,
  closest(s,shadow,blocker,&st,true,sourceObject,true,distance-.045f);
  return blocker.id==-1;
 }
-V shade(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&r,const Hit&h,Stats&st,bool fog,bool reflections){if(h.id==-1)return sky(r.d,fog,s.underwaterEnvironment);V p=h.p,n=h.n;int mi=h.id==-2?groundMaterial(s,p):h.mat;const std::string&mat=s.mat[mi].name;const bool carPaint=mat.rfind("sports",0)==0||mat=="carSilver"||mat=="carBlue"||mat=="carGreen"||mat=="classicBody";const bool raptureSurface=mat=="raptureStone"||mat=="raptureBronze"||mat=="raptureGlass";V uv;float footprint=1,worldFootprint=h.t*cam.pixelAngle;const Obj*o=h.id>=0?&s.obj[h.id]:nullptr;if(h.id==-2){uv={p.x*.34f,p.z*.34f,.34f};}else{uv=uvAt(s,*o,p,n);float slope=std::max(.16f,std::abs(dot(n,r.d)));worldFootprint=h.t*cam.pixelAngle/slope;footprint=float(albedoSize(s.mat[mi]))*worldFootprint*uv.z;}const Material&material=s.mat[mi];if(o&&!material.imageAlbedo&&!material.normalMip.empty())n=mappedNormal(material,*o,n,uv.x,uv.y,footprint,st);else if(!material.imageAlbedo)n=bumpNormal(mat,p,n,worldFootprint);V base=texSample(material,uv.x,uv.y,footprint,st);float roughness=material.imageAlbedo?material.imageAlbedoRoughness:(material.roughnessMip.empty()?.72f:clampf(sampleMipChain(material.roughnessMip,uv.x,uv.y,footprint,st).x/255.f,.08f,.98f));roughness=clampf(roughness*material.roughnessScale,.04f,.98f);float ndotl=std::max(0.f,dot(n,sun)),vis=daylight>.001f?visibility(sm,p,shadowReceiverNormal(s,h),&st):1.f,direct=ndotl*vis*daylight,diffuseLevel=mat=="foam"?.60f+.30f*daylight+.24f*direct:mat=="orange"?.34f+.43f*daylight+.26f*direct:carPaint?.32f+.42f*daylight+.32f*direct:raptureSurface?.42f+.28f*daylight+.50f*direct:.30f+.44f*daylight+.56f*direct;// Generic daylight shading: a normal-facing sky model helps *any* scene
+V shade(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&r,const Hit&h,Stats&st,bool fog,bool reflections){if(h.id==-1)return sky(r.d,fog,s.underwaterEnvironment);V p=h.p,n=h.n;int mi=h.id==-2?groundMaterial(s,p):h.mat;const auto mat=legacyMaterialTag(s,size_t(mi));const bool carPaint=mat==LegacyMaterialTag::Sports||mat==LegacyMaterialTag::M_carSilver||mat==LegacyMaterialTag::M_carBlue||mat==LegacyMaterialTag::M_carGreen||mat==LegacyMaterialTag::M_classicBody;const bool raptureSurface=mat==LegacyMaterialTag::M_raptureStone||mat==LegacyMaterialTag::M_raptureBronze||mat==LegacyMaterialTag::M_raptureGlass;V uv;float footprint=1,worldFootprint=h.t*cam.pixelAngle;const Obj*o=h.id>=0?&s.obj[h.id]:nullptr;if(h.id==-2){uv={p.x*.34f,p.z*.34f,.34f};}else{uv=uvAt(s,*o,p,n);float slope=std::max(.16f,std::abs(dot(n,r.d)));worldFootprint=h.t*cam.pixelAngle/slope;footprint=float(albedoSize(s.mat[mi]))*worldFootprint*uv.z;}const Material&material=s.mat[mi];if(o&&!material.imageAlbedo&&!material.normalMip.empty())n=mappedNormal(material,*o,n,uv.x,uv.y,footprint,st);else if(!material.imageAlbedo)n=bumpNormal(mat,p,n,worldFootprint);V base=texSample(material,uv.x,uv.y,footprint,st);float roughness=material.imageAlbedo?material.imageAlbedoRoughness:(material.roughnessMip.empty()?.72f:clampf(sampleMipChain(material.roughnessMip,uv.x,uv.y,footprint,st).x/255.f,.08f,.98f));roughness=clampf(roughness*material.roughnessScale,.04f,.98f);float ndotl=std::max(0.f,dot(n,sun)),vis=daylight>.001f?visibility(sm,p,shadowReceiverNormal(s,h),&st):1.f,direct=ndotl*vis*daylight,diffuseLevel=mat==LegacyMaterialTag::M_foam?.60f+.30f*daylight+.24f*direct:mat==LegacyMaterialTag::M_orange?.34f+.43f*daylight+.26f*direct:carPaint?.32f+.42f*daylight+.32f*direct:raptureSurface?.42f+.28f*daylight+.50f*direct:.30f+.44f*daylight+.56f*direct;// Generic daylight shading: a normal-facing sky model helps *any* scene
  // reveal relief in its own PBR normal maps without scene-name rules.
  if(!s.underwaterEnvironment){
    const float skyFacing=clampf(.5f+.5f*n.y,0.f,1.f);
    diffuseLevel=(diffuseLevel-.10f*daylight)*(.72f+.28f*skyFacing)+.13f*direct;
  }
- V c=base*(diffuseLevel*(1.f-.7f*material.metallic));float glow=mat=="led"?1.35f*lampFactor:mat=="taillight"?1.05f*lampFactor:mat=="neon"?1.1f:mat=="lamp"?1.5f*lampFactor:mat=="windowlit"?.88f:0;if(glow)c=c+base*glow;if(mat=="lamp")c=c+V{255,166,91}*(2.65f*lampFactor);if(mat=="led")c=c+V{255,217,165}*(1.33f*lampFactor);if(mat=="taillight")c=c+V{255,28,12}*(1.25f*lampFactor);if(daylight<1.f)c=c+V{28.f,13.f,4.f}*(1-daylight);float spec=mat=="sea"?.46f:mat=="puddle"?.64f:mat=="glass"?.27f:(mat=="metal"||mat=="seatSteel")?.24f:mat=="carSilver"?.94f:carPaint?.68f:mat=="wheelMetal"?.34f:mat=="carGlass"?.52f:mat=="taxi"?.2f:mat=="mutant"?.23f:mat=="scar"?.28f:mat=="wound"?.19f:mat=="asphalt"?.16f:mat=="orange"?.045f+.16f*(1.f-roughness):(material.reflectivityPercent>0?.20f*material.reflectivityPercent/100.f:0.f);spec=std::max(spec,material.metallic*.72f);if(spec){V refl=n*(2*ndotl)-sun;float power=mat=="sea"?25:mat=="puddle"?18:mat=="asphalt"?13:mat=="mutant"?29:mat=="scar"?35:mat=="wound"?20:mat=="carSilver"?52:carPaint?30:mat=="wheelMetal"?42:mat=="carGlass"?38:mat=="orange"?42:34;if(!material.roughnessMip.empty())power=clampf(2.f/(roughness*roughness)-2.f,8.f,80.f);float shine=std::pow(std::max(0.f,-dot(r.d,refl)),power)*spec*vis*daylight;float moonSheen=mat=="sea"?std::pow(std::max(0.f,-dot(r.d,refl)),17)*.42f*(1-daylight):0;c=c+V{178,202,214}*shine+V{148,169,196}*moonSheen;}
+ V c=base*(diffuseLevel*(1.f-.7f*material.metallic));float glow=mat==LegacyMaterialTag::M_led?1.35f*lampFactor:mat==LegacyMaterialTag::M_taillight?1.05f*lampFactor:mat==LegacyMaterialTag::M_neon?1.1f:mat==LegacyMaterialTag::M_lamp?1.5f*lampFactor:mat==LegacyMaterialTag::M_windowlit?.88f:0;if(glow)c=c+base*glow;if(mat==LegacyMaterialTag::M_lamp)c=c+V{255,166,91}*(2.65f*lampFactor);if(mat==LegacyMaterialTag::M_led)c=c+V{255,217,165}*(1.33f*lampFactor);if(mat==LegacyMaterialTag::M_taillight)c=c+V{255,28,12}*(1.25f*lampFactor);if(daylight<1.f)c=c+V{28.f,13.f,4.f}*(1-daylight);float spec=mat==LegacyMaterialTag::M_sea?.46f:mat==LegacyMaterialTag::M_puddle?.64f:mat==LegacyMaterialTag::M_glass?.27f:(mat==LegacyMaterialTag::M_metal||mat==LegacyMaterialTag::M_seatSteel)?.24f:mat==LegacyMaterialTag::M_carSilver?.94f:carPaint?.68f:mat==LegacyMaterialTag::M_wheelMetal?.34f:mat==LegacyMaterialTag::M_carGlass?.52f:mat==LegacyMaterialTag::M_taxi?.2f:mat==LegacyMaterialTag::M_mutant?.23f:mat==LegacyMaterialTag::M_scar?.28f:mat==LegacyMaterialTag::M_wound?.19f:mat==LegacyMaterialTag::M_asphalt?.16f:mat==LegacyMaterialTag::M_orange?.045f+.16f*(1.f-roughness):(material.reflectivityPercent>0?.20f*material.reflectivityPercent/100.f:0.f);spec=std::max(spec,material.metallic*.72f);if(spec){V refl=n*(2*ndotl)-sun;float power=mat==LegacyMaterialTag::M_sea?25:mat==LegacyMaterialTag::M_puddle?18:mat==LegacyMaterialTag::M_asphalt?13:mat==LegacyMaterialTag::M_mutant?29:mat==LegacyMaterialTag::M_scar?35:mat==LegacyMaterialTag::M_wound?20:mat==LegacyMaterialTag::M_carSilver?52:carPaint?30:mat==LegacyMaterialTag::M_wheelMetal?42:mat==LegacyMaterialTag::M_carGlass?38:mat==LegacyMaterialTag::M_orange?42:34;if(!material.roughnessMip.empty())power=clampf(2.f/(roughness*roughness)-2.f,8.f,80.f);float shine=std::pow(std::max(0.f,-dot(r.d,refl)),power)*spec*vis*daylight;float moonSheen=mat==LegacyMaterialTag::M_sea?std::pow(std::max(0.f,-dot(r.d,refl)),17)*.42f*(1-daylight):0;c=c+V{178,202,214}*shine+V{148,169,196}*moonSheen;}
  // The AVX2 accumulator has no visibility query, so using it here would
  // reintroduce light leaks behind walls. Keep the scalar path and let its
  // early radius/front-face tests avoid rays for lights that cannot contribute.
- auto applyPointLight=[&](const Light&l,float scale){float wet=mat=="puddle"?.48f:mat=="asphalt"?.25f:mat=="raptureStone"?.17f:mat=="raptureBronze"?.24f:carPaint?.74f:mat=="taxi"?.10f:mat=="concrete"?.12f:mat=="wood"?.18f:0;V q=l.p-p;float d2=dot(q,q),r2=l.radius*l.radius;if(d2>=r2||d2<1e-5f)return;float d=std::sqrt(d2);V ld=q/d;float beam=zlight::angular(l,ld*-1.f);if(beam<=0.f)return;float edge=1-d/l.radius,energy=edge*edge*l.intensity*scale*beam,lam=std::max(0.f,dot(n,ld));if(lam<=0.f&&!wet)return;if(!pointLightVisible(s,p,n,ld,d,h.id,st))return;c=c+V{l.color.x,l.color.y,l.color.z}*(energy*lam*.27f);if(wet){V half=norm(ld-r.d);float sp=std::pow(std::max(0.f,dot(n,half)),mat=="asphalt"?18:carPaint?14:38)*energy*wet;c=c+V{l.color.x,l.color.y,l.color.z}*sp;}};
+ auto applyPointLight=[&](const Light&l,float scale){float wet=mat==LegacyMaterialTag::M_puddle?.48f:mat==LegacyMaterialTag::M_asphalt?.25f:mat==LegacyMaterialTag::M_raptureStone?.17f:mat==LegacyMaterialTag::M_raptureBronze?.24f:carPaint?.74f:mat==LegacyMaterialTag::M_taxi?.10f:mat==LegacyMaterialTag::M_concrete?.12f:mat==LegacyMaterialTag::M_wood?.18f:0;V q=l.p-p;float d2=dot(q,q),r2=l.radius*l.radius;if(d2>=r2||d2<1e-5f)return;float d=std::sqrt(d2);V ld=q/d;float beam=zlight::angular(l,ld*-1.f);if(beam<=0.f)return;float edge=1-d/l.radius,energy=edge*edge*l.intensity*scale*beam,lam=std::max(0.f,dot(n,ld));if(lam<=0.f&&!wet)return;if(!pointLightVisible(s,p,n,ld,d,h.id,st))return;c=c+V{l.color.x,l.color.y,l.color.z}*(energy*lam*.27f);if(wet){V half=norm(ld-r.d);float sp=std::pow(std::max(0.f,dot(n,half)),mat==LegacyMaterialTag::M_asphalt?18:carPaint?14:38)*energy*wet;c=c+V{l.color.x,l.color.y,l.color.z}*sp;}};
  zlight::forEach(s,applyPointLight);
- if(reflections&&s.mat[mi].reflectivityPercent){V rd=norm(r.d-n*(2.f*dot(r.d,n)));float grazing=1.f-clampf(-dot(r.d,n),0.f,1.f);float profile=mat=="sea"?(.27f+.24f*grazing)/.51f:mat=="carSilver"?(.70f+.25f*std::pow(grazing,3))/.95f:(mat=="carGlass"||mat=="glass")?(.14f+.28f*grazing)/.42f:(.07f+.22f*std::pow(grazing,5))/.29f;float amount=(s.mat[mi].reflectivityPercent*.01f)*profile;V reflected{0,0,0};int taps=mat=="sea"?2:1;for(int k=0;k<taps;k++){V dir=rd;if(k){V axis=std::abs(rd.y)>.92f?V{1,0,0}:V{0,1,0},tangent=norm(cross(rd,axis)),bitangent=norm(cross(rd,tangent));dir=norm(rd+tangent*.045f+bitangent*.03f);}Ray rr{p+n*.035f,dir};Hit rh;closest(s,rr,rh,&st);st.rays++;if(rh.id==-1)st.sky++;else st.hits++;reflected=reflected+shade(s,sm,cam,rr,rh,st,fog,false);}reflected=reflected*(1.f/taps);if(mat=="carSilver")reflected={reflected.x*.84f,reflected.y*.84f,reflected.z*.84f};c=c*(1.f-amount)+reflected*amount;} if(fog){float f=1-std::exp(-h.t*.038f);c=c*(1-f)+skyHorizon*f;}return{clampf(c.x,0,255),clampf(c.y,0,255),clampf(c.z,0,255)};}
+ if(reflections&&s.mat[mi].reflectivityPercent){V rd=norm(r.d-n*(2.f*dot(r.d,n)));float grazing=1.f-clampf(-dot(r.d,n),0.f,1.f);float profile=mat==LegacyMaterialTag::M_sea?(.27f+.24f*grazing)/.51f:mat==LegacyMaterialTag::M_carSilver?(.70f+.25f*std::pow(grazing,3))/.95f:(mat==LegacyMaterialTag::M_carGlass||mat==LegacyMaterialTag::M_glass)?(.14f+.28f*grazing)/.42f:(.07f+.22f*std::pow(grazing,5))/.29f;float amount=(s.mat[mi].reflectivityPercent*.01f)*profile;V reflected{0,0,0};int taps=mat==LegacyMaterialTag::M_sea?2:1;for(int k=0;k<taps;k++){V dir=rd;if(k){V axis=std::abs(rd.y)>.92f?V{1,0,0}:V{0,1,0},tangent=norm(cross(rd,axis)),bitangent=norm(cross(rd,tangent));dir=norm(rd+tangent*.045f+bitangent*.03f);}Ray rr{p+n*.035f,dir};Hit rh;closest(s,rr,rh,&st);st.rays++;if(rh.id==-1)st.sky++;else st.hits++;reflected=reflected+shade(s,sm,cam,rr,rh,st,fog,false);}reflected=reflected*(1.f/taps);if(mat==LegacyMaterialTag::M_carSilver)reflected={reflected.x*.84f,reflected.y*.84f,reflected.z*.84f};c=c*(1.f-amount)+reflected*amount;} if(fog){float f=1-std::exp(-h.t*.038f);c=c*(1-f)+skyHorizon*f;}return{clampf(c.x,0,255),clampf(c.y,0,255),clampf(c.z,0,255)};}
 
 V traceColor(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&input,Stats&st,bool fog){
  Ray ray=input;V result{0,0,0};float remaining=1.f;int ignore=-1;
@@ -274,7 +331,7 @@ static V fresnelSchlick(V f0,float vDotH){
 static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&r,const Hit&h,Stats&st,bool fog,float* roughOut=nullptr,float* metallicOut=nullptr,V* baseOut=nullptr,V* normalOut=nullptr){
  if(h.id==-1){const V env=sky(r.d,fog,s.underwaterEnvironment);return rgbBytesToLinear(env);}
  const int mi=h.id==-2?groundMaterial(s,h.p):h.mat;
- const Material& material=s.mat[mi];const std::string& name=material.name;
+ const Material& material=s.mat[mi];const auto name=legacyMaterialTag(s,size_t(mi));
  const Obj* o=h.id>=0?&s.obj[h.id]:nullptr;V n=dot(h.n,r.d)>0.f?h.n*-1.f:h.n,uv;float footprint=1.f,worldFootprint=h.t*cam.pixelAngle;
  if(h.id==-2)uv={h.p.x*.34f,h.p.z*.34f,.34f};
  else{uv=uvAt(s,*o,h.p,n);const float slope=std::max(.16f,std::abs(dot(n,r.d)));worldFootprint=h.t*cam.pixelAngle/slope;footprint=float(albedoSize(material))*worldFootprint*uv.z;}
@@ -312,11 +369,11 @@ static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const
  result=result+mul(base,skyIrradiance)*(.22f*(1.f-metallic)*(1.f-transmission));
  V emission{0,0,0};
  if(material.emissionAuthored)emission=material.emissionColor*material.emissionIntensity;
- else if(name=="lamp")emission=rgbBytesToLinear({255,166,91})*(.7f+2.f*lampFactor);
- else if(name=="led")emission=rgbBytesToLinear({255,217,165})*(.6f+lampFactor);
- else if(name=="taillight")emission=rgbBytesToLinear({255,28,12})*(1.2f*lampFactor);
- else if(name=="neon")emission=base*1.2f;
- else if(name=="windowlit")emission=base*.8f;
+ else if(name==LegacyMaterialTag::M_lamp)emission=rgbBytesToLinear({255,166,91})*(.7f+2.f*lampFactor);
+ else if(name==LegacyMaterialTag::M_led)emission=rgbBytesToLinear({255,217,165})*(.6f+lampFactor);
+ else if(name==LegacyMaterialTag::M_taillight)emission=rgbBytesToLinear({255,28,12})*(1.2f*lampFactor);
+ else if(name==LegacyMaterialTag::M_neon)emission=base*1.2f;
+ else if(name==LegacyMaterialTag::M_windowlit)emission=base*.8f;
  result=result+emission;
  return result;
 }

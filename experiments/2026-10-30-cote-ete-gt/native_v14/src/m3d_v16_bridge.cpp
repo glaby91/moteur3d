@@ -290,11 +290,36 @@ bool loadPbrCache(const QString& path,Material& mat,int resolution) {
     mat.roughnessMip=std::move(rough);
     return true;
 }
-void savePbrCache(const QString& path,const Material& mat,int resolution) {
+// Amortize directory enumeration over one runtime build. Trim immediately
+// on crossing the known limit and reconcile concurrent external writes on exit.
+struct PbrCacheBudget {
+    static constexpr qint64 limit=4ll*1024*1024*1024;
+    QString directory; qint64 total=0; bool dirty=false;
+    void trim(){
+        if(directory.isEmpty())return;
+        QDir dir(directory);
+        const auto entries=dir.entryInfoList({QStringLiteral("*.pbr")},QDir::Files,QDir::Time|QDir::Reversed);
+        total=0;for(const auto& entry:entries)total+=entry.size();
+        for(const auto& entry:entries){
+            if(total<=limit)break;
+            if(QFile::remove(entry.absoluteFilePath()))total-=entry.size();
+        }
+        dirty=false;
+    }
+    void afterWrite(const QString& path,qint64 oldBytes,qint64 newBytes){
+        const QString root=QFileInfo(path).absolutePath();
+        if(root!=directory){if(dirty)trim();directory=root;trim();return;}
+        total=std::max(qint64(0),total-oldBytes)+newBytes;dirty=true;
+        if(total>limit)trim();
+    }
+    ~PbrCacheBudget() noexcept {if(dirty)try{trim();}catch(...){}}
+};
+void savePbrCache(const QString& path,const Material& mat,int resolution,PbrCacheBudget& budget) {
     const uint32_t count=mipLevelCount(uint32_t(resolution));
     if(mat.colorMip.size()!=count||mat.normalMip.size()!=count||
        mat.roughnessMip.size()!=count)return;
     if(!QDir().mkpath(QFileInfo(path).absolutePath()))return;
+    const qint64 previousBytes=QFileInfo(path).size();
     QSaveFile out(path);
     if(!out.open(QIODevice::WriteOnly))return;
     const PbrCacheHeader header{kPbrCacheMagic,kPbrCacheVersion,
@@ -319,22 +344,33 @@ void savePbrCache(const QString& path,const Material& mat,int resolution) {
     const QByteArray checksum=digest.result();
     if(out.write(checksum)!=checksum.size()){out.cancelWriting();return;}
     if(!out.commit())return;
-    // Bound long-term disk usage without evicting textures from active scenes.
-    constexpr qint64 kMaxDiskCache=4ll*1024*1024*1024;
-    QDir dir(QFileInfo(path).absolutePath());
-    const auto entries=dir.entryInfoList({QStringLiteral("*.pbr")},
-        QDir::Files,QDir::Time|QDir::Reversed); // oldest first
-    qint64 total=0;
-    for(const auto& entry:entries)total+=entry.size();
-    for(const auto& entry:entries){
-        if(total<=kMaxDiskCache)break;
-        if(QFile::remove(entry.absoluteFilePath()))total-=entry.size();
-    }
+    budget.afterWrite(path,previousBytes,pbrCacheLength(uint32_t(resolution)));
 }
 
-void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int resolution) {
+void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int resolution,PbrCacheBudget& budget) {
     const QString cacheFile=pbrCachePath(base,roughness,pattern,resolution);
     if(!cacheFile.isEmpty() && loadPbrCache(cacheFile,mat,resolution))return;
+    enum class Pattern {Other,P_wood,P_concrete,P_plaster,P_smooth_plaster,P_brick,P_stone,P_roof,P_porcelain,P_fabric,P_lawn,P_foliage,P_water,P_glass,P_metal};
+    const Pattern kind=[&](){
+        if(pattern=="wood")return Pattern::P_wood;
+        if(pattern=="concrete")return Pattern::P_concrete;
+        if(pattern=="plaster")return Pattern::P_plaster;
+        if(pattern=="smooth_plaster")return Pattern::P_smooth_plaster;
+        if(pattern=="brick")return Pattern::P_brick;
+        if(pattern=="stone")return Pattern::P_stone;
+        if(pattern=="roof")return Pattern::P_roof;
+        if(pattern=="porcelain")return Pattern::P_porcelain;
+        if(pattern=="fabric")return Pattern::P_fabric;
+        if(pattern=="lawn")return Pattern::P_lawn;
+        if(pattern=="foliage")return Pattern::P_foliage;
+        if(pattern=="water")return Pattern::P_water;
+        if(pattern=="glass")return Pattern::P_glass;
+        if(pattern=="metal")return Pattern::P_metal;
+        return Pattern::Other;
+    }();
+    const bool usesFine=kind==Pattern::P_concrete||kind==Pattern::P_plaster;
+    const auto levels=mipLevelCount(uint32_t(resolution));
+    mat.colorMip.reserve(levels);mat.normalMip.reserve(levels);mat.roughnessMip.reserve(levels);
     ColorLevel first;first.size=uint32_t(resolution);first.p.resize(size_t(resolution)*resolution);
     Level nr;nr.size=uint32_t(resolution);nr.p.resize(first.p.size());
     Level rr;rr.size=uint32_t(resolution);rr.p.resize(first.p.size());
@@ -357,90 +393,90 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
     const auto generateRows=[&](int firstRow,int lastRow){
     for(int y=firstRow;y<lastRow;y++)for(int x=0;x<resolution;x++){
         const float u=float(x)/resolution,v=float(y)/resolution;
-        const float n=smoothNoise(float(x)/7.f,float(y)/7.f,seed),fine=noise(x,y,seed^0x9e3779b9u);
+        const float n=smoothNoise(float(x)/7.f,float(y)/7.f,seed),fine=usesFine?noise(x,y,seed^0x9e3779b9u):0.f;
         float factor=1.f;
         // Subtle large-scale patterns read better than high-frequency salt-and-pepper.
         // All patterns feed the same mipmap pipeline used by CPU and GPU.
-        if(pattern=="wood") {
+        if(kind==Pattern::P_wood) {
             const float grain=std::sin(u*93.f+2.f*std::sin(v*8.f)+
                                        .4f*std::sin(u*17.f+v*21.f));
             factor=.89f+.095f*grain+.035f*(n-.5f);
         }
-        else if(pattern=="concrete"||pattern=="plaster") {
+        else if(kind==Pattern::P_concrete||kind==Pattern::P_plaster) {
             factor=.965f+.065f*(n-.5f)+.012f*(fine-.5f);
         }
-        else if(pattern=="smooth_plaster") {
+        else if(kind==Pattern::P_smooth_plaster) {
             // Large architectural wall faces should read as one continuous
             // matte finish, without the repeated procedural mottling that
             // looked like square tile panels at close range.
             factor=.997f+.006f*(n-.5f);
         }
-        else if(pattern=="brick") {
+        else if(kind==Pattern::P_brick) {
             // Staggered bonds, dark mortar and uneven fired-clay tint.
             const float height=brickHeight(u,v);
             const float coarse=smoothNoise(u*33.f,v*21.f,seed^0x7f4a7c15u);
             factor=.43f+.55f*height+.12f*(coarse-.5f)+.035f*(n-.5f);
         }
-        else if(pattern=="stone") {
+        else if(kind==Pattern::P_stone) {
             const float veins=std::sin(u*12.f+v*8.f+std::sin(v*15.f)*1.5f);
             factor=.94f+.05f*veins+.035f*(n-.5f);
         }
-        else if(pattern=="roof") {
+        else if(kind==Pattern::P_roof) {
             // Dark bituminous roof: broad wear patches, very fine grain.
             const float large=smoothNoise(u*9.f,v*9.f,seed^0x72c95aa9u);
             const float grain=smoothNoise(u*83.f,v*83.f,seed^0xb5297a4du);
             factor=.91f+.14f*(large-.5f)+.035f*(grain-.5f);
         }
-        else if(pattern=="porcelain") {
+        else if(kind==Pattern::P_porcelain) {
             // Glazed interior tile: low-frequency clouds with very low bump.
             const float cloud=smoothNoise(u*5.f,v*5.f,seed^0x9e3779b9u);
             factor=.973f+.045f*(cloud-.5f);
         }
-        else if(pattern=="fabric")
+        else if(kind==Pattern::P_fabric)
             factor=.91f+.065f*std::sin(u*260.f)*std::sin(v*260.f);
-        else if(pattern=="lawn"||pattern=="foliage") {
+        else if(kind==Pattern::P_lawn||kind==Pattern::P_foliage) {
             // Break up repetitive lattice/checkerboard patterns at Full HD.
             const float broad=smoothNoise(u*13.f,v*13.f,seed^0x85ebca6bu);
             const float medium=smoothNoise(u*41.f,v*41.f,seed^0xc2b2ae35u);
             factor=.92f+.15f*(broad-.5f)+.065f*(medium-.5f)+.035f*(n-.5f);
         }
-        else if(pattern=="water") {
+        else if(kind==Pattern::P_water) {
             // Gentle caustic-like light variation without opaque stripes.
             factor=.97f+.015f*std::sin(u*36.f+v*21.f);
         }
-        else if(pattern=="glass")factor=1.f;
-        else if(pattern=="metal")factor=.975f+.018f*(n-.5f);
+        else if(kind==Pattern::P_glass)factor=1.f;
+        else if(kind==Pattern::P_metal)factor=.975f+.018f*(n-.5f);
         const V color=scale(base,{factor,factor,factor});
         const size_t i=size_t(y)*resolution+x;
         first.p[i]=rgb({clampf(color.x,0,1),clampf(color.y,0,1),clampf(color.z,0,1)});
         V normal={0,0,1};
-        if(pattern=="water") {
+        if(kind==Pattern::P_water) {
             // Ripples are smooth and low amplitude, not per-texel white noise.
             const float a=2.f*PI*(u*4.f+v*2.f);
             const float b=2.f*PI*(u*2.f-v*3.f);
             normal=norm({.025f*std::cos(a)+.015f*std::cos(b),
                          .014f*std::sin(a)-.011f*std::sin(b),1.f});
-        } else if(pattern=="glass"||pattern=="metal"||pattern=="porcelain"||pattern=="smooth_plaster") {
+        } else if(kind==Pattern::P_glass||kind==Pattern::P_metal||kind==Pattern::P_porcelain||kind==Pattern::P_smooth_plaster) {
             normal={0,0,1};
-        } else if(pattern=="brick") {
+        } else if(kind==Pattern::P_brick) {
             const float du=1.f/float(resolution),dv=du;
             const float sx=brickHeight(u+du,v)-brickHeight(u-du,v);
             const float sy=brickHeight(u,v+dv)-brickHeight(u,v-dv);
             // Bright brick faces and recessed mortar joints, with one-pixel
             // gradients that mip-filter at distance.
             normal=norm({-sx*.57f,-sy*.57f,1.f});
-        } else if(pattern=="wood") {
+        } else if(kind==Pattern::P_wood) {
             // Longitudinal grain grooves: the relief follows the color fibers.
             // This is genuine tangent-space normal mapping, not image noise.
             const float phase=u*93.f+2.f*std::sin(v*8.f)+
                               .4f*std::sin(u*17.f+v*21.f);
             normal=norm({-.125f*std::cos(phase),
                          .028f*std::sin(phase)*std::cos(v*8.f),1.f});
-        } else if(pattern=="stone") {
+        } else if(kind==Pattern::P_stone) {
             const float vein=u*12.f+v*8.f+1.5f*std::sin(v*15.f);
             normal=norm({-.11f*std::cos(vein),
                          -.065f*std::cos(vein)+.028f*(n-.5f),1.f});
-        } else if(pattern=="concrete"||pattern=="plaster"||pattern=="roof") {
+        } else if(kind==Pattern::P_concrete||kind==Pattern::P_plaster||kind==Pattern::P_roof) {
             // Smooth, coherent height gradients react to grazing daylight;
             // old unrelated random X/Y normal offsets looked like flat grain.
             const float xf=float(x)/7.f,yf=float(y)/7.f;
@@ -448,16 +484,16 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
                            smoothNoise(xf-1.f/7.f,yf,seed);
             const float hy=smoothNoise(xf,yf+1.f/7.f,seed)-
                            smoothNoise(xf,yf-1.f/7.f,seed);
-            const float strength=pattern=="roof"?.10f:
-                                 pattern=="concrete"?.33f:.24f;
+            const float strength=kind==Pattern::P_roof?.10f:
+                                 kind==Pattern::P_concrete?.33f:.24f;
             normal=norm({-hx*strength,-hy*strength,1.f});
         } else {
             const float d=(n-.5f)*.065f;
             normal=norm({d,d*.55f,1.f});
         }
         nr.p[i]=rgb565({(normal.x+1)*.5f,(normal.y+1)*.5f,(normal.z+1)*.5f});
-        const float variation=pattern=="water"||pattern=="glass"?.006f:
-                              pattern=="smooth_plaster"?.008f:.055f;
+        const float variation=kind==Pattern::P_water||kind==Pattern::P_glass?.006f:
+                              kind==Pattern::P_smooth_plaster?.008f:.055f;
         const float r=clampf(roughness+(n-.5f)*variation,.03f,.98f);
         rr.p[i]=rgb565({r,r,r});
     }
@@ -512,7 +548,7 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
         mat.normalMip.push_back(std::move(nt));
         mat.roughnessMip.push_back(std::move(rt));
     }
-    if(!cacheFile.isEmpty())savePbrCache(cacheFile,mat,resolution);
+    if(!cacheFile.isEmpty())savePbrCache(cacheFile,mat,resolution,budget);
 }
 // Genuine JPEG image albedo for scene-local paintings. Every mip is
 // averaged in linear light (no fabricated mosaic or blurry resize chain).
@@ -739,6 +775,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
     // Select instance references before allocating textures. Preserve author order.
     if(!zmaterial::selectActive(materialDocs,instanceDocs,result.error))return result;
     zmaterial::Catalog library;
+    PbrCacheBudget pbrCacheBudget;
     report(15,QStringLiteral("Préparation des textures PBR"));
     auto stageStarted=std::chrono::steady_clock::now();
     const auto stageElapsedMs=[&](){
@@ -920,7 +957,7 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
             material.preserveTextureDetail=true;
             material.minimumTextureResolution=uint32_t(minimum);
         }
-        generatePbr(material,base,rough,set.value("pattern").toString("plaster"),size);
+        generatePbr(material,base,rough,set.value("pattern").toString("plaster"),size,pbrCacheBudget);
         // Restrict optional painting source to the loaded scene's own root.
         const QString imageRel=set.value("imageFile").toString();
         if(!imageRel.isEmpty()){

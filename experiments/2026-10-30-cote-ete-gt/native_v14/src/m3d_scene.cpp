@@ -1,10 +1,29 @@
 #include "m3d_engine.h"
+#include <limits>
 
 namespace m3d {
 static bool readBytes(std::ifstream& f,void* p,size_t n){return bool(f.read((char*)p,(std::streamsize)n));}
 static bool readU8(std::ifstream& f,uint8_t& v){return readBytes(f,&v,1);}
 static bool readU16(std::ifstream& f,uint16_t& v){uint8_t b[2];if(!readBytes(f,b,2))return false;v=uint16_t(b[0]|(b[1]<<8));return true;}
 static bool readU32(std::ifstream& f,uint32_t& v){uint8_t b[4];if(!readBytes(f,b,4))return false;v=uint32_t(b[0])|(uint32_t(b[1])<<8)|(uint32_t(b[2])<<16)|(uint32_t(b[3])<<24);return true;}
+// Read packed little-endian texels in one stream operation per level on
+// little-endian hosts. On big-endian hosts decode each value in place.
+// The existing allocation, dimensions, truncation and trailing-byte checks remain.
+template<class T> static bool readTexels(std::ifstream& f,std::vector<T>& values){
+ static_assert(sizeof(T)==2||sizeof(T)==4,"packed texel size");
+ if(values.empty())return true;
+ if(values.size()>size_t(std::numeric_limits<std::streamsize>::max())/sizeof(T))return false;
+ if(!readBytes(f,values.data(),values.size()*sizeof(T)))return false;
+ const uint16_t one=1;
+ if(*reinterpret_cast<const unsigned char*>(&one)!=1){
+  for(auto& value:values){
+   const auto* p=reinterpret_cast<const unsigned char*>(&value);
+   uint32_t v=0;for(size_t i=0;i<sizeof(T);++i)v|=uint32_t(p[i])<<(8*i);
+   value=static_cast<T>(v);
+  }
+ }
+ return true;
+}
 static bool readI32(std::ifstream& f,int32_t& v){uint32_t q;if(!readU32(f,q))return false;v=(int32_t)q;return true;}
 static bool readF(std::ifstream& f,float& v){uint32_t q;if(!readU32(f,q))return false;std::memcpy(&v,&q,4);return std::isfinite(v);}
 static bool readV(std::ifstream& f,V& v){return readF(f,v.x)&&readF(f,v.y)&&readF(f,v.z);}
@@ -61,12 +80,12 @@ bool loadScene(const std::filesystem::path& path,Scene& s,std::wstring& error){
    n.simdTrianglePair=triangles;
   }
   for(auto& m:tmp.mat){uint32_t levels=0;if(!readU32(f,levels)||levels<7||levels>12)return fail(error,L"Pyramide de texture invalide.");uint32_t expected=0;
-   if(version>=5){m.colorMip.resize(levels);for(size_t i=0;i<m.colorMip.size();i++){auto& l=m.colorMip[i];uint32_t size=0;if(!readU32(f,size)||(i==0&&(size<512||size>texSize||(size&(size-1))!=0))||(i>0&&size!=expected)||!reserveTexture(size,4))return fail(error,L"Taille de niveau mip RGB888 invalide ou limite mémoire de texture dépassée.");l.size=size;l.p.resize(size_t(size)*size);for(auto& v:l.p)if(!readU32(f,v))return fail(error,L"Texture RGB888 tronquée.");expected=size>>1;}}
-   else{m.mip.resize(levels);for(size_t i=0;i<m.mip.size();i++){auto& l=m.mip[i];uint32_t size=0;if(!readU32(f,size)||(i==0&&(size<512||size>texSize||(size&(size-1))!=0))||(i>0&&size!=expected)||!reserveTexture(size))return fail(error,L"Taille de niveau mip invalide ou limite mémoire de texture dépassée.");l.size=size;l.p.resize(size_t(size)*size);for(auto& v:l.p)if(!readU16(f,v))return fail(error,L"Texture RGB565 tronquée.");expected=size>>1;}}
+   if(version>=5){m.colorMip.resize(levels);for(size_t i=0;i<m.colorMip.size();i++){auto& l=m.colorMip[i];uint32_t size=0;if(!readU32(f,size)||(i==0&&(size<512||size>texSize||(size&(size-1))!=0))||(i>0&&size!=expected)||!reserveTexture(size,4))return fail(error,L"Taille de niveau mip RGB888 invalide ou limite mémoire de texture dépassée.");l.size=size;l.p.resize(size_t(size)*size);if(!readTexels(f,l.p))return fail(error,L"Texture RGB888 tronquée.");expected=size>>1;}}
+   else{m.mip.resize(levels);for(size_t i=0;i<m.mip.size();i++){auto& l=m.mip[i];uint32_t size=0;if(!readU32(f,size)||(i==0&&(size<512||size>texSize||(size&(size-1))!=0))||(i>0&&size!=expected)||!reserveTexture(size))return fail(error,L"Taille de niveau mip invalide ou limite mémoire de texture dépassée.");l.size=size;l.p.resize(size_t(size)*size);if(!readTexels(f,l.p))return fail(error,L"Texture RGB565 tronquée.");expected=size>>1;}}
    const uint32_t finalSize=version>=5?m.colorMip.back().size:m.mip.back().size;
    if(finalSize!=8&&finalSize!=1)return fail(error,L"La pyramide de texture doit se terminer à 8 px ou 1 px.");
   }
-  auto readMap=[&](std::vector<Level>& chain){uint32_t levels=0;if(!readU32(f,levels)||levels>12)return false;if(levels==0)return true;if(levels<7)return false;chain.resize(levels);uint32_t expected=0;for(size_t i=0;i<chain.size();i++){auto& l=chain[i];uint32_t size=0;if(!readU32(f,size)||(i==0&&(size<512||size>texSize||(size&(size-1))!=0))||(i>0&&size!=expected)||!reserveTexture(size))return false;l.size=size;l.p.resize(size_t(size)*size);for(auto& v:l.p)if(!readU16(f,v))return false;expected=size>>1;}return chain.back().size==8||chain.back().size==1;};
+  auto readMap=[&](std::vector<Level>& chain){uint32_t levels=0;if(!readU32(f,levels)||levels>12)return false;if(levels==0)return true;if(levels<7)return false;chain.resize(levels);uint32_t expected=0;for(size_t i=0;i<chain.size();i++){auto& l=chain[i];uint32_t size=0;if(!readU32(f,size)||(i==0&&(size<512||size>texSize||(size&(size-1))!=0))||(i>0&&size!=expected)||!reserveTexture(size))return false;l.size=size;l.p.resize(size_t(size)*size);if(!readTexels(f,l.p))return false;expected=size>>1;}return chain.back().size==8||chain.back().size==1;};
   for(auto& m:tmp.mat)if(!readMap(m.normalMip)||!readMap(m.roughnessMip))return fail(error,L"Cartes PBR absentes, tronquées ou de taille invalide.");
   if(version>=4){uint32_t lightCount=0;if(!readU32(f,lightCount)||lightCount>256)return fail(error,L"Table de lumières invalide ou tronquée.");tmp.lights.resize(lightCount);for(auto& l:tmp.lights){if(!readV(f,l.p)||!readF(f,l.radius)||!readF(f,l.intensity)||!readV(f,l.color)||l.radius<=0||l.radius>10000||l.intensity<0||l.intensity>10000||l.color.x<0||l.color.y<0||l.color.z<0||l.color.x>255||l.color.y>255||l.color.z>255)return fail(error,L"Paramètre d’une lumière de scène invalide ou tronqué.");}}
   if(f.peek()!=std::char_traits<char>::eof())return fail(error,L"Le fichier contient des données supplémentaires après la scène.");

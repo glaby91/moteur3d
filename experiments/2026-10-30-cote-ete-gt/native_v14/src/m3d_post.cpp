@@ -1,4 +1,5 @@
 #include "m3d_engine.h"
+#include <new>
 
 namespace m3d {
 struct AxisSample{int i0,i1;float w0,w1;};
@@ -15,9 +16,15 @@ static std::vector<uint32_t> antialiasEdges4Scalar(const std::vector<uint32_t>&s
  if(w<3||h<3||src.size()<size_t(w)*h)return src;
  std::vector<uint32_t>out=src;std::atomic<int>next{1};
  auto luminance=[](uint32_t p){return .299f*(p&255)+.587f*((p>>8)&255)+.114f*((p>>16)&255);};
+ // Cache the exact scalar luminance recipe (including legacy channel order).
+ // Fall back to the original calculation under allocation pressure.
+ std::vector<float> lumaCache;
+ try{lumaCache.resize(size_t(w)*h);}catch(const std::bad_alloc&){}
+ for(size_t i=0;i<lumaCache.size();++i)lumaCache[i]=luminance(src[i]);
+ auto atLuma=[&](size_t i){return lumaCache.empty()?luminance(src[i]):lumaCache[i];};
  auto work=[&]{for(;;){int y=next.fetch_add(1);if(y>=h-1)break;for(int x=1;x<w-1;x++){
   size_t i=size_t(y)*w+x;uint32_t c=src[i],n=src[i-w],s=src[i+w],e=src[i+1],west=src[i-1];
-  float lc=luminance(c),ln=luminance(n),ls=luminance(s),le=luminance(e),lw=luminance(west);
+  float lc=atLuma(i),ln=atLuma(i-w),ls=atLuma(i+w),le=atLuma(i+1),lw=atLuma(i-1);
   float lo=std::min({lc,ln,ls,le,lw}),hi=std::max({lc,ln,ls,le,lw}),range=hi-lo;
   float threshold=std::max(20.f,hi*.15f);if(range<=threshold)continue;
   // Edge pixels are softened toward the mean of their four cardinal neighbours.

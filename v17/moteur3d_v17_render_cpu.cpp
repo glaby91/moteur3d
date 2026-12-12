@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "backends/owned_pixel_image.h"
 
 #include <algorithm>
 #include <cstring>
@@ -79,14 +80,24 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
             filtered=m3d::antialiasEdges4(*display,request.width,request.height,4,false);
             display=&filtered;
         }
-        QImage image(request.width,request.height,QImage::Format_ARGB32);
-        if(image.isNull()||display->size()!=size_t(request.width)*size_t(request.height)){
-            result.reason=L"CPU PBR + GI: image allocation failed or incomplete pixel buffer.";
+        if(display->size()!=size_t(request.width)*size_t(request.height)){
+            result.reason=L"CPU PBR + GI: incomplete pixel buffer.";
             return result;
         }
-        for(int y=0;y<request.height;++y)
-            std::memcpy(image.scanLine(y),display->data()+size_t(y)*request.width,
-                        size_t(request.width)*4);
+        // Filtered frames own their storage; raw intermediate progressive
+        // frames must retain result.pixels for the next accumulation pass.
+        QImage image;
+        if(display==&filtered)image=takePixelImage(std::move(filtered),request.width,request.height);
+        else if(finalFrame)image=takePixelImage(std::move(result.pixels),request.width,request.height);
+        else {
+            image=QImage(request.width,request.height,QImage::Format_ARGB32);
+            if(!image.isNull())for(int y=0;y<request.height;++y)
+                std::memcpy(image.scanLine(y),display->data()+size_t(y)*request.width,size_t(request.width)*4);
+        }
+        if(image.isNull()){
+            result.reason=L"CPU PBR + GI: image allocation failed.";
+            return result;
+        }
         if(!finalFrame){
             if(request.publishProgressiveFrame)
                 request.publishProgressiveFrame(std::move(image),completed,

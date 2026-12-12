@@ -28,7 +28,8 @@ void closest(const Scene&s,const Ray&r,Hit&best,Stats*st,bool ground,int ignoreO
  if(ground&&!s.finiteGround&&r.d.y<-.000001f){float t=-r.o.y/r.d.y;if(t>.0001f&&t<best.t){V p=r.o+r.d*t;best={t,p,{0,1,0},-1,-2};}}
  const RayBoxCache box=makeRayBoxCache(r);
  struct Entry{int32_t index;float nearDist;};
- std::array<Entry,128> stack{};int top=0;std::vector<Entry> overflow;
+ // Each stack slot is written by push before pop reads it.
+ std::array<Entry,128> stack;int top=0;std::vector<Entry> overflow;
  auto push=[&](Entry e){if(overflow.empty()&&top<(int)stack.size())stack[top++]=e;else overflow.push_back(e);};
  auto pop=[&](){if(!overflow.empty()){Entry e=overflow.back();overflow.pop_back();return e;}return stack[--top];};
  if(s.root>=0){if(st)st->aabb++;float q;if(boundsHit(r,box,s.node[s.root],best.t,q))push({s.root,q});}
