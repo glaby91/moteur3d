@@ -71,13 +71,21 @@ inline std::shared_ptr<const m3d::ShadowMap> acquireShadow(
     if(cache.scene.lock()==request.scene&&cache.hour==request.shadowHour&&cache.contentRevision==revision&&cache.shadow){
         if(reused)*reused=true;launchPrefetch(request.shadowPrefetchHour);return cache.shadow;
     }
-    if(async&&cache.alternate.shadow&&cache.alternate.matches(request.scene,request.shadowHour,revision)){
+    // During an accelerated cycle, a completed intermediate generation is
+    // preferable to indefinitely retaining the original map. Never reuse
+    // another scene/revision. Exact requests outside animation stay exact.
+    if(async&&cache.alternate.shadow&&
+       (cache.alternate.matches(request.scene,request.shadowHour,revision)||
+        (canDefer&&cache.alternate.scene.lock()==request.scene&&
+         cache.alternate.revision==revision&&cache.alternate.hour!=cache.hour&&
+         std::abs(std::remainder(cache.alternate.hour-request.shadowHour,24.f))<
+         std::abs(std::remainder(cache.hour-request.shadowHour,24.f))))){
         auto entry=std::move(cache.alternate);
         cache.alternate={cache.scene,cache.shadow,cache.hour,cache.contentRevision,0};
         cache.scene=request.scene;cache.hour=request.shadowHour;cache.contentRevision=revision;cache.shadow=std::move(entry.shadow);
         if(reused)*reused=true;
         if(result){result->shadowPrefetchHit=true;result->shadowPrefetchComputeMs=entry.computeMs;}
-        launchPrefetch(request.shadowPrefetchHour);return cache.shadow;
+        launchPrefetch(cache.hour==request.shadowHour?request.shadowPrefetchHour:request.shadowHour);return cache.shadow;
     }
 
     // Never wait for a replacement while a coherent same-scene map exists.
