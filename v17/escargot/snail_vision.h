@@ -24,12 +24,14 @@ inline std::vector<SnailMarker> collect(const Request& req,const m3d::Camera& ca
     struct Bounds{m3d::V lo{},hi{};uint32_t count=0;};
     std::map<uint32_t,Bounds> sources;
     std::set<std::pair<uint32_t,uint32_t>> seen;
+    std::set<size_t> seenTriangles;
     for(const auto& block:plan.resident.blocks){
         if(!block.count||size_t(block.first)>=owner.size()||
            size_t(block.count)>owner.size()-block.first||
            !seen.emplace(block.first,block.count).second)continue;
         for(uint32_t k=0;k<block.count;++k){
             const size_t i=size_t(block.first)+k;
+            if(!seenTriangles.insert(i).second)continue;
             const uint32_t id=owner[i];
             if(!id)continue;
             const auto& obj=scene.obj[i];
