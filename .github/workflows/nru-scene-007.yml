@@ -1,0 +1,147 @@
+name: NRU 007 — conservative geometry elimination
+on:
+  push:
+    branches: ['feature/nru-scene-007']
+    paths: ['v17/nru/**', '.github/workflows/nru-scene-007.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile reference and candidate
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene006.cpp -o nru_scene006
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene007.cpp -o nru_scene007
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-006-linux-offline
+          run-id: 48999241853
+          github-token: ${{ github.token }}
+          path: source006
+      - name: Benchmark individual optimizations and continuous movement
+        run: |
+          set -o pipefail
+          mkdir -p results/{baseline,fast,blocks,world,micro,all,path-fast,path-blocks,path-world,path-micro,path-all}
+          test -f source006/scene/precomputed.nrt6
+          ./nru_scene006 source006/scene results/baseline 640 360 fast | tee results/baseline/runtime.log
+          for opt in fast blocks world micro all path-fast path-blocks path-world path-micro path-all; do
+            ./nru_scene007 source006/scene "results/$opt" 640 360 "$opt" | tee "results/$opt/runtime.log"
+          done
+      - name: Select only byte-identical faster configuration
+        run: |
+          python - <<'PY'
+          import csv,json,pathlib,statistics,hashlib
+          root=pathlib.Path("results")
+          options=("baseline","fast","blocks","world","micro","all","path-fast","path-blocks","path-world","path-micro","path-all")
+          groups={}
+          for name in options:
+              p=root/name
+              rows=list(csv.DictReader((p/"bench.csv").open()))
+              path=name.startswith("path-")
+              assert len(rows)==(120 if path else 116)
+              images={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.ppm")}
+              assert len(images)==(10 if path else 58)
+              groups[name]=(rows,images)
+          def hashes(name):
+              return [(r["camera"],r["mode"],r["hash"]) for r in groups[name][0]]
+          valid={}
+          for name in options:
+              ref="path-fast" if name.startswith("path-") else "baseline"
+              valid[name]=hashes(name)==hashes(ref) and groups[name][1]==groups[ref][1]
+          assert valid["fast"],"NRU007 control differs from NRU006"
+          stats={}
+          for name,(rows,_) in groups.items():
+              stats[name]={}
+              for mode in sorted({r["mode"] for r in rows}):
+                  r=[x for x in rows if x["mode"]==mode]
+                  times=sorted(float(x["ms"]) for x in r)
+                  d={"mean_ms":statistics.mean(times),"median_ms":statistics.median(times),
+                     "p95_ms":times[int(.95*(len(times)-1))],"max_ms":max(times),"frames":len(times)}
+                  for field in ("stamps","triangles","empty_triangles","hidden_triangles","shared_vertices","blocks","skipped_blocks","skipped_faces","transformed_vertices","rejected_objects"):
+                      d[field]=sum(int(x.get(field,0)) for x in r)
+                  stats[name][mode]=d
+          candidates={}
+          for name in ("fast","blocks","world","micro","all"):
+              if valid[name] and valid["path-"+name]:
+                  candidates[name]=stats[name]["warm"]["mean_ms"]+stats["path-"+name]["path"]["mean_ms"]
+          winner=min(candidates,key=candidates.get)
+          # Require improvement both in repeated views and actual moving poses.
+          if winner!="fast" and (stats[winner]["warm"]["mean_ms"]>=stats["fast"]["warm"]["mean_ms"] or stats["path-"+winner]["path"]["mean_ms"]>=stats["path-fast"]["path"]["mean_ms"]):
+              winner="fast"
+          result={"selected":winner,"image_identity":valid,"stats":stats,
+                  "scope":"NRU flat-color prototype. 29 source cameras and five 24-frame moving paths, 640x360. Path timing excludes static image reuse and image export. No WARP integration."}
+          (root/"summary.json").write_text(json.dumps(result,indent=2))
+          (root/"selected.txt").write_text(winner+"\n")
+          print(json.dumps(result,indent=2))
+          PY
+      - name: Publish measurements even on failure
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-007-benchmarks
+          path: results/
+          if-no-files-found: warn
+      - name: Assemble selected offline package
+        run: |
+          mkdir -p package
+          cp nru_scene007 package/
+          mv source006/scene package/scene
+          cp results/selected.txt package/
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene007 scene preview 640 360 "$(cat selected.txt)"\n' > package/TEST_NRU007.sh
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene007 scene motion 1280 720 "path-$(cat selected.txt)"\n' > package/BENCH_NRU007_720P.sh
+          chmod +x package/*.sh
+          ./package/nru_scene007 package/scene package/check 640 360 "$(cat package/selected.txt)"
+          rm -rf package/check
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-007-linux-offline
+          path: package/
+          compression-level: 3
+  windows:
+    needs: compare
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile Windows standalone
+        run: cl /nologo /O2 /MT /std:c++17 /EHsc /W4 /fp:precise v17/nru/scene007.cpp /Fe:nru_scene007.exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-007-linux-offline
+          path: package
+      - name: Assemble and test Windows
+        shell: pwsh
+        run: |
+          Copy-Item nru_scene007.exe package/
+          Remove-Item package/nru_scene007,package/*.sh -ErrorAction SilentlyContinue
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene007.exe scene preview 640 360 %NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_NRU007.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene007.exe scene motion720 1280 720 path-%NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/BENCH_NRU007_720P.bat
+          Push-Location package
+          $mode=(Get-Content selected.txt).Trim()
+          .\nru_scene007.exe scene preview 640 360 $mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item preview -Recurse -Force
+          Pop-Location
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-007-windows-offline
+          path: package/
+          compression-level: 3
