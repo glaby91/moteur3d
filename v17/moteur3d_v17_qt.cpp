@@ -1708,7 +1708,7 @@ protected:
         if(exploring_ && (event->type()==QEvent::KeyPress ||
                           event->type()==QEvent::KeyRelease)){
             auto* key=static_cast<QKeyEvent*>(event);
-            if(key->key()==Qt::Key_E && key->modifiers()==(Qt::ControlModifier|Qt::AltModifier)){
+            if(key->key()==Qt::Key_F1 && key->modifiers()==Qt::NoModifier){
                 if(event->type()==QEvent::KeyPress&&!key->isAutoRepeat())toggleSnailVision();
                 key->accept();return true;
             }
@@ -1807,7 +1807,7 @@ protected:
         statusBar()->showMessage(snailVision_?QStringLiteral("Snail Vision : diagnostic QImage activé"):QStringLiteral("Snail Vision désactivé"),4000);
     }
     void keyPressEvent(QKeyEvent* e) override{
-        if(e->key()==Qt::Key_E&&e->modifiers()==(Qt::ControlModifier|Qt::AltModifier)){
+        if(e->key()==Qt::Key_F1&&e->modifiers()==Qt::NoModifier){
             if(!e->isAutoRepeat())toggleSnailVision();e->accept();return;
         }
         if(e->key()==Qt::Key_F8 && escargotBox_ && escargotBox_->isEnabled()){
@@ -3311,6 +3311,14 @@ private:
         // available behind it.
     }
     void connectUiActions(){
+        // Hidden application-wide Easter egg; no Ctrl/E conflict.
+        auto* snailAction=new QAction(this);
+        snailAction->setShortcut(QKeySequence(Qt::Key_F1));
+        snailAction->setShortcutContext(Qt::ApplicationShortcut);
+        snailAction->setAutoRepeat(false);
+        addAction(snailAction);
+        for(auto* view:backendWindows_)if(view)view->addAction(snailAction);
+        connect(snailAction,&QAction::triggered,this,[this]{toggleSnailVision();});
         auto* viewMenu=menuBar()->addMenu(QStringLiteral("Affichage"));
         auto* rendererHudAction=viewMenu->addAction(QStringLiteral("Afficher le HUD de la fenêtre de rendu (F2)"));
         rendererHudAction->setCheckable(true);
