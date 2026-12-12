@@ -135,7 +135,7 @@ struct Request {
     std::shared_ptr<scenecompat::Runtime> scene;
     std::shared_ptr<const scenecompat::Database> sceneDatabase;
     bool escargot=false;
-    bool snailVision=false; // diagnostic QImage only; never enters scene geometry
+    bool snailVision=false; // diagnostic overlay only; never enters scene geometry
     std::shared_ptr<CpuShadowCache> shadowCache;
     std::shared_ptr<std::atomic<uint64_t>> serial;
     uint64_t generation=0;

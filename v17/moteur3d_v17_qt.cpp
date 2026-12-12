@@ -17,6 +17,7 @@
 #include "scene_update_manager.h"
 #include "diagnostic_dashboard.h"
 #include "moteur3d_v17_render.h"
+#include "escargot/snail_vision.h"
 #include "src/m3d_scene_v16.h"
 #include "src/m3d_v16_bridge.h"
 #include <QAction>
@@ -128,6 +129,27 @@ int systemMemoryLoadPercent(){
 #endif
 }
 using Result = cse::v17render::Result;
+class SnailOverlay final : public QWidget {
+    std::vector<cse::v17render::SnailMarker> markers_;
+    QSize sourceSize_;
+public:
+    explicit SnailOverlay(QWidget* owner):QWidget(owner,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowDoesNotAcceptFocus|Qt::WindowTransparentForInput){
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+    }
+    void setMarkers(const std::vector<cse::v17render::SnailMarker>& markers,QSize source){
+        markers_=markers;sourceSize_=source;update();
+    }
+protected:
+    void paintEvent(QPaintEvent*) override{
+        QPainter p(this);p.setCompositionMode(QPainter::CompositionMode_Source);
+        p.fillRect(rect(),Qt::transparent);p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        if(sourceSize_.width()>0&&sourceSize_.height()>0)
+            cse::v17render::snail::paintMarkers(p,size(),markers_,float(width())/sourceSize_.width(),float(height())/sourceSize_.height());
+    }
+};
 struct SceneLoadOutcome {
     QString path;
     QString error;
@@ -576,6 +598,21 @@ public:
                     ?requestedRendererStamp():outcome.requestStamp;
                 updateRendererStamp();
             }
+            if(snailVision_&&escargotSelected()&&outcome.directPresented&&
+               outcome.error.isEmpty()&&!outcome.featureFallback&&outcome.escargotTelemetry.available&&
+               !outcome.snailMarkers.empty()&&canvas_){
+                if(!nativeSnailOverlay_||nativeSnailOverlay_->parentWidget()!=canvas_){
+                    delete nativeSnailOverlay_;
+                    nativeSnailOverlay_=new SnailOverlay(canvas_);
+                }
+                nativeSnailOverlay_->setMarkers(outcome.snailMarkers,QSize(outcome.telemetryWidth,outcome.telemetryHeight));
+                positionSnailOverlay();
+                if(canvas_->isVisible()&&!canvas_->isMinimized()){
+                    if(!nativeSnailOverlay_->isVisible())nativeSnailOverlay_->show();
+                    nativeSnailOverlay_->raise();
+                    if(nativeRendererOverlay_&&nativeRendererOverlay_->isVisible())nativeRendererOverlay_->raise();
+                }
+            }else if(nativeSnailOverlay_)nativeSnailOverlay_->hide();
             if(outcome.directPresented){
                 // Vulkan submitted a swapchain image directly. No hidden
                 // QImage and no per-frame GPU-to-CPU readback.
@@ -1056,6 +1093,7 @@ public:
         });
         cleanup.waitForFinished();
 #endif
+        delete nativeSnailOverlay_;nativeSnailOverlay_=nullptr;
         for(auto* view:backendWindows_){
             if(view){
                 view->setNativePresentation(false);
@@ -1131,6 +1169,7 @@ private:
     QLabel* nativeHudLabel_=nullptr;
     QLabel* nativeFpsLabel_=nullptr;
     QLabel* nativeRendererOverlay_=nullptr;
+    SnailOverlay* nativeSnailOverlay_=nullptr;
     QString lastPresentedRenderer_;
     QCheckBox* directDisplayBox_=nullptr;
     QCheckBox* escargotBox_=nullptr;
@@ -1728,6 +1767,10 @@ protected:
                 return true;
             }
         }
+        if(watched==canvas_&&(event->type()==QEvent::Move||event->type()==QEvent::Resize||event->type()==QEvent::Hide||event->type()==QEvent::WindowStateChange)){
+            if(nativeSnailOverlay_&&event->type()==QEvent::Hide)nativeSnailOverlay_->hide();
+            else if(nativeSnailOverlay_)QTimer::singleShot(0,this,[this]{positionSnailOverlay();});
+        }
         if(watched==canvas_&&event->type()==QEvent::WindowActivate&&exploring_)
             QTimer::singleShot(0,this,[this]{if(exploring_)captureMouseLook();});
         if(watched==canvas_&&event->type()==QEvent::Resize&&wristPanel_&&wristPanel_->isVisible())
@@ -1800,11 +1843,10 @@ protected:
             statusBar()->showMessage(QStringLiteral("Snail Vision : activez Z Escargot (F8)."),4000);return;
         }
         snailVision_=!snailVision_;
-        renderSerial_->fetch_add(1);
-        selectBackendOutputWindow();
-        restoreExplorationViewportFocus();
+        // F1 must never change presentation mode, native HWND, focus or scene generation.
+        if(!snailVision_&&nativeSnailOverlay_)nativeSnailOverlay_->hide();
         requestRender();
-        statusBar()->showMessage(snailVision_?QStringLiteral("Snail Vision : diagnostic QImage activé"):QStringLiteral("Snail Vision désactivé"),4000);
+        statusBar()->showMessage(snailVision_?QStringLiteral("Snail Vision activé"):QStringLiteral("Snail Vision désactivé"),4000);
     }
     void keyPressEvent(QKeyEvent* e) override{
         if(e->key()==Qt::Key_F1&&e->modifiers()==Qt::NoModifier){
@@ -3078,9 +3120,9 @@ private:
         form->addRow(escargotBox_);
         connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
             if(!backendBox_||!supportsEscargotBackend(backendBox_->currentIndex()))return;
-            // Keep the normal HWND/swapchain on F8; diagnostic mode needs QImage.
+            // F8 and F1 never change the normal HWND/swapchain.
             renderSerial_->fetch_add(1);
-            if(snailVision_)selectBackendOutputWindow();
+            if(nativeSnailOverlay_)nativeSnailOverlay_->hide();
             updateRendererStamp();
             requestRender();
         });
@@ -3976,8 +4018,6 @@ private:
                escargotBox_&&escargotBox_->isChecked();
     }
     bool nativeDirectSelected() const{
-        // Debug glyphs are composited on QImage, never into the optical scene.
-        if(snailVision_&&escargotSelected())return false;
 #ifdef _WIN32
         // Each native backend presents into its own backend-specific top-level
         // ImageView HWND; DXGI and Vulkan never share a target window.
@@ -4176,7 +4216,17 @@ private:
         name+=QStringLiteral(" — %1×%2 demandé").arg(requestedSize.width()).arg(requestedSize.height());
         return name;
     }
+    void positionSnailOverlay(){
+        if(!nativeSnailOverlay_||!canvas_)return;
+        if(!snailVision_||!escargotSelected()||!nativeDirectSelected()||!canvas_->isVisible()||
+           canvas_->isMinimized()||nativeSnailOverlay_->parentWidget()!=canvas_){
+            nativeSnailOverlay_->hide();return;
+        }
+        const QRect target(canvas_->mapToGlobal(QPoint(0,0)),canvas_->size());
+        if(nativeSnailOverlay_->geometry()!=target)nativeSnailOverlay_->setGeometry(target);
+    }
     void updateRendererStamp(){
+        positionSnailOverlay();
         const QString requested=requestedRendererStamp();
         const int index=backendBox_?std::clamp(backendBox_->currentIndex(),0,
             int(backendWindows_.size())-1):0;
@@ -4226,6 +4276,7 @@ private:
         const int index=std::clamp(backendBox_->currentIndex(),0,
                                    int(backendWindows_.size())-1);
         const bool backendChanged=outputBackendIndex_!=index;
+        if(nativeSnailOverlay_)nativeSnailOverlay_->hide();
         const QRect explorationRenderGeometry=canvas_?canvas_->geometry():QRect{};
         outputBackendIndex_=index;
         canvas_=backendWindows_[size_t(index)];

@@ -1,5 +1,5 @@
 name: CSE WARP V17 — Main Windows x64
-run-name: CSE WARP V17.037 — global optimizations + Snail Vision F1 — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
+run-name: CSE WARP V17.037 — Snail Vision F1 native swapchain hotfix — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
   # Explicit validation commits only; ordinary source pushes do not trigger compilation.
   # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.

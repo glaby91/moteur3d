@@ -463,12 +463,12 @@
     },
     {
       "id": "z_escargot_debug",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Standalone world-space debug geometry and opt-in QImage Snail Vision from actual submitted resident blocks; no scene mutation.",
+      "description": "Standalone debug geometry and opt-in Snail Vision from actual resident source blocks; independent native overlay or QImage preview; no scene mutation.",
       "dependencies": [
         "z_escargot"
       ],
@@ -561,7 +561,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v17"
       ],
