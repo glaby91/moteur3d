@@ -703,7 +703,7 @@ public:
                 if(!view||!view->isWindow())allWindows=false;
                 else handles.insert(quintptr(view->winId()));
             }
-            const bool dx11Ready=backendBox_ && backendBox_->count()==7 &&
+            const bool dx11Ready=backendBox_ && backendBox_->count()>=7 &&
                 backendWindows_[4] && backendWindows_[4]->isWindow() &&
                 backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster) && directDisplayBox_->isChecked() &&
                 backendBox_->itemText(5).contains(QStringLiteral("Vulkan")) &&
@@ -1158,11 +1158,11 @@ private:
     QSlider* radioVolumeSlider_=nullptr;
 
     ImageView* canvas_=nullptr;
-    std::array<ImageView*,7> backendWindows_{};
-    std::array<QString,7> backendLastRenderer_{};
-    std::array<QString,7> backendLastRequest_{};
-    std::array<bool,7> nativeDirectFailed_{};
-    std::array<QString,7> nativeDirectFailureReason_{};
+    std::array<ImageView*,8> backendWindows_{};
+    std::array<QString,8> backendLastRenderer_{};
+    std::array<QString,8> backendLastRequest_{};
+    std::array<bool,8> nativeDirectFailed_{};
+    std::array<QString,8> nativeDirectFailureReason_{};
     int outputBackendIndex_=-1;
     int activeRenderBackend_=-1;
     bool activeRenderDirect_=false;
