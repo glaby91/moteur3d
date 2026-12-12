@@ -1700,7 +1700,7 @@ private:
     static bool supportsExplorationBackend(int index){
         // HLSL compute is available for slower full-quality camera exploration
         // through the existing QImage output. V17 raster remains the fast path.
-        return index==1||index==4||index==5||index==6;
+        return index==1||index==4||index==5||index==6||index==int(cse::v17render::Backend::Render1985);
     }
 protected:
     void closeEvent(QCloseEvent* event) override {
