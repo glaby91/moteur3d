@@ -30,7 +30,7 @@ constexpr std::uint32_t sample(const std::uint32_t* texels,unsigned side,
     const Masks& masks=subtle) noexcept {
     const unsigned x=u>>16,y=v>>16;
     const unsigned index=((y&(side-1u))<<shift)|(x&(side-1u));
-    const auto rgb=texels[index];
+    const auto rgb=texels[index]|0xff000000u;
     // A black LIGHT texel must remain dark, even with XOR enabled.
     return (rgb&0xffffffu)?rgb^masks.values[(x^(y*13u)^seed)&63u]:rgb;
 }
