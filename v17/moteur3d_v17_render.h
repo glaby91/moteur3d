@@ -157,6 +157,7 @@ struct Request {
     float renderHour=14.75f;
     float shadowHour=14.75f;
     float shadowPrefetchHour=-1.f;
+    bool asyncShadowUpdates=false; // animated solar cycle only
     QString nativeWindowDetails;
     QString requestStamp;
     std::function<void(QImage,unsigned,unsigned,int,int)> publishProgressiveFrame;
