@@ -2939,7 +2939,8 @@ private:
             QStringLiteral("CPU PBR + GI — ancien profil 4 rebonds"),
             QStringLiteral("V17 GPU D3D11 Raster — exploration rapide"),
             QStringLiteral("V17 Vulkan Raster — expérimental (GPU matériel)"),
-            QStringLiteral("LumaTrace BVH4 — éclairage GPU + réflexions")
+            QStringLiteral("LumaTrace BVH4 — éclairage GPU + réflexions"),
+            QStringLiteral("1985 Render — CPU expérimental")
         });
         // The row indices are preserved for old settings and telemetry. New
         // requests carry the canonical backend name, independent of UI labels.
@@ -2967,6 +2968,7 @@ private:
         if(sceneProfile==QStringLiteral("dx11"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
         else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
+        else if(sceneProfile==QStringLiteral("1985")||sceneProfile==QStringLiteral("render1985"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Render1985));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
         auto* fastBackend=new QComboBox(camerasToolbar_);
