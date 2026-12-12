@@ -62,6 +62,14 @@ int main(int argc,char** argv){
     a.a={-1,-1,4};a.b={1,-1,4};a.c={1,1,4};
     a.uv0={0,0,0};a.uv1={1,0,0};a.uv2={1,1,0};
     auto b=a;b.b=a.c;b.c={-1,1,4};b.uv1=a.uv2;b.uv2={0,1,0};
+    // Real bridge stores triangle-specific edge dot products in UV.z.
+    for(auto* o:{&a,&b}){
+        const auto e1=o->b-o->a,e2=o->c-o->a;
+        o->uv0.z=m3d::dot(e1,e1);
+        o->uv1.z=m3d::dot(e1,e2);
+        o->uv2.z=m3d::dot(e2,e2);
+    }
+    if(a.uv0.z==b.uv0.z)return 9;
     derived.obj={a,b};
     m3d::v16::ObjectInfo wall;wall.id="wall";wall.parent="Architecture/Palais";wall.firstTriangle=0;wall.triangleCount=2;
     req.scene->objects.push_back(wall);
