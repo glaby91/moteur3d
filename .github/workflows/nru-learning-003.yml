@@ -1,0 +1,73 @@
+name: NRU 003 — adaptive pattern learning
+on:
+  push:
+    branches: ['feature/nru-learning-003']
+    paths: ['v17/nru/learning003.py', '.github/workflows/nru-learning-003.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: nru-learning-003-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install offline learning dependencies
+        run: python -m pip install numpy==2.2.6 numba==0.61.2 scipy==1.15.3
+      - name: Fetch and verify exact scene V17.648
+        run: python v17/backends/fetch_reference_scene.py reference
+      - name: Recover immutable NRU 002 dictionary
+        uses: actions/download-artifact@v4
+        with:
+          name: NRU-002-full-dictionary
+          run-id: 48993667273
+          github-token: ${{ github.token }}
+          path: nru-baseline
+      - name: Verify source catalogue and run eight-family smoke test
+        run: |
+          set -o pipefail
+          test -f nru-baseline/patterns.json
+          test -f nru-baseline/patterns/00000.npz
+          mkdir -p nru-smoke
+          python -u v17/nru/learning003.py --scene reference/scene/benchmark-civic/scene.json --baseline nru-baseline --out nru-smoke --limit 8 | tee nru-smoke/campaign.log
+      - name: Learn all families and independently evaluate the final models
+        run: |
+          set -o pipefail
+          mkdir -p nru-003
+          python -u v17/nru/learning003.py --scene reference/scene/benchmark-civic/scene.json --baseline nru-baseline --out nru-003 | tee nru-003/campaign.log
+      - name: Publish measurements even on failure
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-003-measurements
+          path: |
+            nru-smoke/*.json
+            nru-smoke/*.jsonl
+            nru-smoke/*.log
+            nru-003/*.json
+            nru-003/*.jsonl
+            nru-003/*.log
+          if-no-files-found: warn
+      - name: Publish complete learned models
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-003-pattern-dictionary
+          path: |
+            nru-003/models/
+            nru-003/hybrid_atlases/
+            nru-003/families.json
+            nru-003/instances.json
+            nru-003/report.json
+          compression-level: 0
