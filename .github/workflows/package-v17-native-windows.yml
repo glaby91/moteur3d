@@ -50,11 +50,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build integrated Windows V17 application
         run: |
-          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot_explore_smoke v17_retro1985_bits_smoke --parallel 4
+          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot_explore_smoke v17_retro1985_bits_smoke v17_retro1985_render_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Validate 1985 Boolean texture kernel
         run: |
-          ctest --test-dir build-windows-native -C Release -R "^v17_retro1985_bits$" --output-on-failure --no-tests=error
+          ctest --test-dir build-windows-native -C Release -R "^v17_retro1985_(bits|render)$" --verbose --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Guard Vulkan Z-Escargot UI routing
         run: |
@@ -95,13 +95,12 @@ jobs:
           @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start moteur3d_v17.exe after extracting the whole folder.','The V17.648 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
-          @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_PROFILE=1985"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_1985_RENDER.bat" -Encoding ascii
-          @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_PROFILE=1985"','set "M3D_1985_32K=1"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_1985_32K.bat" -Encoding ascii
+          @('@echo off','setlocal','cd /d "%~dp0"','set "CSE_WARP_SCENE_PROFILE=1985"','set "M3D_1985_32K=0"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_1985_RENDER.bat" -Encoding ascii
           Copy-Item v17/docs/RENDER1985_004.md "$dist/"
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "CSE-WARP-V17.037-1985-Render-004-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $name = "CSE-WARP-V17.037-1985-Render-005-Windows-x64-$env:GITHUB_RUN_NUMBER"
           New-Item -ItemType Directory -Force package-root | Out-Null
           $dest = Join-Path (Resolve-Path package-root).Path $name
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
@@ -113,7 +112,7 @@ jobs:
       - name: Publish Windows ZIP immediately
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.037-1985-Render-004-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-V17.037-1985-Render-005-Windows-x64-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1
