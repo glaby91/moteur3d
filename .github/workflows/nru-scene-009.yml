@@ -1,0 +1,150 @@
+name: NRU 009 — affine primitive composition
+on:
+  push:
+    branches: ['feature/nru-scene-009']
+    paths: ['v17/nru/**', '.github/workflows/nru-scene-009.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile independent compositor and test primitives
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene009.cpp -o nru_scene009
+          ./nru_scene009 selftest
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-008-linux-offline
+          run-id: 49001690033
+          github-token: ${{ github.token }}
+          path: source008
+      - name: Compile primitive dictionary from immutable scene
+        run: |
+          set -o pipefail
+          mkdir -p results
+          python -m pip install numpy==2.2.6
+          python v17/nru/compile_primitives009.py source008/scene | tee results/primitives.log
+      - name: Evaluate composition and angular interpolation separately
+        run: |
+          set -o pipefail
+          for opt in blocks spans quad compose interp path-blocks path-spans path-quad path-compose path-interp path-exact; do
+            mkdir -p "results/$opt"
+            ./nru_scene009 source008/scene "results/$opt" 640 360 "$opt" | tee "results/$opt/runtime.log"
+          done
+      - name: Compare speed, fidelity and angular interpolation
+        run: |
+          python - <<'PY'
+          import csv,json,pathlib,statistics,hashlib
+          import numpy as np
+          root=pathlib.Path("results")
+          names=("blocks","spans","quad","compose","interp","path-blocks","path-spans","path-quad","path-compose","path-interp","path-exact")
+          stats={};rows={}
+          for n in names:
+              r=list(csv.DictReader((root/n/"bench.csv").open()))
+              assert len(r)==(120 if n.startswith("path-") else 116)
+              rows[n]=r;stats[n]={}
+              for mode in sorted({x["mode"] for x in r}):
+                  a=[x for x in r if x["mode"]==mode]
+                  t=sorted(float(x["ms"]) for x in a)
+                  v={"mean_ms":statistics.mean(t),"median_ms":statistics.median(t),"p95_ms":t[int(.95*(len(t)-1))],"max_ms":max(t),"frames":len(t)}
+                  for field in ("stamps","triangles","quads","quad_fallback","span_rows","interpolated_pixels"):
+                      v[field]=sum(int(x[field]) for x in a)
+                  stats[n][mode]=v
+          def signature(n):return [(x["camera"],x["mode"],x["hash"]) for x in rows[n]]
+          def images(n):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/n).glob("*.ppm")}
+          valid={};scores={}
+          for n in ("spans","quad","compose"):
+              valid[n]=signature(n)==signature("blocks") and images(n)==images("blocks")
+              common=images("path-"+n);ref=images("path-blocks")
+              valid["path-"+n]=signature("path-"+n)==signature("path-blocks") and len(common)==10 and all(ref[k]==v for k,v in common.items())
+              a=stats[n]["warm"]["mean_ms"]/stats["blocks"]["warm"]["mean_ms"]
+              b=stats["path-"+n]["path"]["mean_ms"]/stats["path-blocks"]["path"]["mean_ms"]
+              if valid[n] and valid["path-"+n] and a<=.97 and b<=.97:scores[n]=(a+b)/2
+          selected=min(scores,key=scores.get) if scores else "blocks"
+          def pix(p):return np.frombuffer(p.read_bytes().split(b"\n",3)[3],dtype=np.uint8).astype(np.int16)
+          quality={}
+          for n in ("path-blocks","path-interp"):
+              errors=[]
+              for p in sorted((root/"path-exact").glob("*.ppm")):
+                  a,b=pix(p),pix(root/n/p.name)
+                  errors.append(float(np.abs(a-b).mean()/255))
+              assert len(errors)==120
+              quality[n]={"mean_rgb_mae":statistics.mean(errors),"max_rgb_mae":max(errors)}
+          out={"selected":selected,"identity":valid,"stats":stats,"angular_interpolation_quality":quality,
+               "scope":"Flat color NRU only. Angular interpolation experimental, never auto-selected. No temporal history."}
+          (root/"summary.json").write_text(json.dumps(out,indent=2));(root/"selected.txt").write_text(selected+"\n")
+          print(json.dumps(out,indent=2))
+          PY
+      - name: Publish measurements
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-009-benchmarks
+          path: results/
+          if-no-files-found: warn
+      - name: Assemble offline scene
+        run: |
+          mkdir -p package
+          cp nru_scene009 results/selected.txt package/
+          mv source008/scene package/scene
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene009 scene preview 640 360 "$(cat selected.txt)"\n' > package/TEST_NRU009.sh
+          chmod +x package/TEST_NRU009.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-009-linux-offline
+          path: package/
+          compression-level: 3
+  windows:
+    needs: compare
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile Windows and test
+        run: |
+          cl /nologo /O2 /MT /std:c++17 /EHsc /W4 /fp:precise v17/nru/scene009.cpp /Fe:nru_scene009.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\nru_scene009.exe selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-009-linux-offline
+          path: package
+      - name: Assemble offline package
+        shell: pwsh
+        run: |
+          Copy-Item nru_scene009.exe package/
+          Remove-Item package/nru_scene009,package/*.sh -ErrorAction SilentlyContinue
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene009.exe scene preview 640 360 %NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_NRU009.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene009.exe scene motion720 1280 720 path-%NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/BENCH_NRU009_720P.bat
+          Push-Location package
+          $mode=(Get-Content selected.txt).Trim()
+          .\nru_scene009.exe scene preview 640 360 $mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item preview -Recurse -Force
+          Pop-Location
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-009-windows-offline
+          path: package/
+          compression-level: 3
