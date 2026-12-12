@@ -499,8 +499,8 @@ struct Engine{
         };
         unsigned stop=leaf;
         if(adaptive){
-            // Smaller apparent meshes favor coarse leaves; detailed/near meshes
-            // use larger leaves to avoid expensive fine tests.
+            // Small distant meshes use fine groups to reject subpixel blocks;
+            // large near meshes use coarse leaves to reduce bounding-test overhead.
             V c=view.local(o.center);
             double radius=c.z>Near?view.f*o.radius/c.z:1.e9;
             stop=radius<8?0u:radius<32?1u:radius<128?2u:3u;
@@ -606,9 +606,46 @@ struct Engine{
     }
 };
 }
+// Check the conservative interval and lazy depth cache on independent synthetic data.
+void test008(){
+    using namespace n4;
+    uint32_t rng=12345;
+    auto rand=[&](){rng=rng*1664525u+1013904223u;return double(rng>>8)/16777216.;};
+    Cam cam;cam.pos={2,3,-4};cam.target={0,0,3};cam.fov=75;
+    View view(cam,640,360);
+    for(int k=0;k<20000;++k){
+        Obj o;o.center={rand()*100-50,rand()*100-50,rand()*100-50};
+        o.radius=.001+rand()*15;double angle=rand()*2*Pi;o.c=std::cos(angle);o.s=std::sin(angle);
+        Block b;b.lo={-rand(),-rand(),-rand()};b.hi={rand(),rand(),rand()};
+        Engine::Basis basis(o,view);auto [lo,hi]=basis.interval(b);
+        for(int i=0;i<8;++i){V a{(i&4)?b.hi.x:b.lo.x,(i&2)?b.hi.y:b.lo.y,(i&1)?b.hi.z:b.lo.z};
+            V p=view.local(o.center+rot(a*o.radius,o.c,o.s));
+            require(p.x>=lo.x&&p.x<=hi.x&&p.y>=lo.y&&p.y<=hi.y&&p.z>=lo.z&&p.z<=hi.z,"interval not conservative");
+        }
+    }
+    Frame ref(67,51),fast(67,51);fast.coarse=true;ref.clear();fast.clear();
+    // Test incomplete cells, exact edges, monotone writes, clears and varied rectangles.
+    for(int phase=0;phase<5;++phase){
+        for(int i=0;i<10000;++i){
+            int x=int(rand()*67),y=int(rand()*51);double z=rand()*10;
+            ref.pixel(x,y,z,0x123456,255,false);fast.pixel(x,y,z,0x123456,255,false);
+            if(i%11==0){
+                int x0=int(rand()*67),x1=int(rand()*67)+1,y0=int(rand()*51),y1=int(rand()*51)+1;
+                if(x0>x1)std::swap(x0,x1);
+                if(y0>y1)std::swap(y0,y1);
+                double limit=rand()*5;
+                require(ref.hidden(x0,y0,x1,y1,limit)==fast.hidden(x0,y0,x1,y1,limit),"coarse depth mismatch");
+            }
+        }
+        require(ref.z==fast.z&&ref.rgb==fast.rgb,"depth write mismatch");
+        ref.clear();fast.clear();
+    }
+    std::cout<<"NRU008 independent interval and depth-cache tests passed\n";
+}
 int main(int argc,char** argv){
     using namespace n4;
     try{
+        if(argc==2&&std::string(argv[1])=="selftest"){test008();return 0;}
         if(argc==4&&std::string(argv[1])=="compress"){compressBank(argv[2],argv[3]);return 0;}
         require(argc==3||argc==5||argc==6,"usage: nru_scene008 compiled-dir output-dir [width height [raw|compact|fast|motion-raw|motion-fast]]");
         int w=argc>=5?std::stoi(argv[3]):640,h=argc>=5?std::stoi(argv[4]):360;
