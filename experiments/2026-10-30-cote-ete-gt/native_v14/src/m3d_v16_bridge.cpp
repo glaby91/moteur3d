@@ -707,7 +707,9 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
         }
         normalizedRotations.insert(id,normalized);
     }
+    render.lights.reserve(size_t(lightDocs.size()));
     QSet<QString> lightIds;
+    lightIds.reserve(lightDocs.size());
     auto readVector=[](const QJsonValue& v,V& out){
         if(!v.isArray())return false;
         const auto a=v.toArray();
@@ -774,6 +776,8 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
     }
     // Select instance references before allocating textures. Preserve author order.
     if(!zmaterial::selectActive(materialDocs,instanceDocs,result.error))return result;
+    render.mat.reserve(size_t(materialDocs.size()));
+    result.runtime.materialIndex.reserve(materialDocs.size());
     zmaterial::Catalog library;
     PbrCacheBudget pbrCacheBudget;
     report(15,QStringLiteral("Préparation des textures PBR"));
@@ -992,6 +996,8 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
     result.runtime.pbrBuildMs=stageElapsedMs();
     stageStarted=std::chrono::steady_clock::now();
     QSet<QString> instanceIds;
+    instanceIds.reserve(instanceDocs.size());
+    result.runtime.objects.reserve(instanceDocs.size());
     int completedInstances=0;
     for(const auto& j:instanceDocs){
         ObjectInfo object;
@@ -1088,6 +1094,13 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                 const double l=std::hypot(rx,y,rz);
                 return std::isfinite(l)&&l>0.?V{float(rx/l),float(y/l),float(rz/l)}:n;
             };
+            // Reuse existing local arrays in place when the indexed mesh has
+            // enough references to amortize transforming all authored vertices.
+            const bool sharedTransforms=local.size()<=size_t(faces.size());
+            if(sharedTransforms){
+                for(auto& v:local)v=transform(v);
+                for(auto& n:normals)n=transformNormal(n);
+            }
             for(const auto& face:faces){
                 const auto ids=face.toArray();
                 if(ids.size()!=3){
@@ -1098,10 +1111,11 @@ BuildResult buildRuntime(const SceneDatabase& source,int maxTextureResolution,
                     result.error="Imported mesh index out of range: "+meshId;return result;
                 }
                 const size_t before=render.obj.size();
-                triangle(render,transform(local[size_t(a)]),transform(local[size_t(b)]),
-                    transform(local[size_t(c)]),tex[size_t(a)],tex[size_t(b)],tex[size_t(c)],material);
+                auto position=[&](int i){return sharedTransforms?local[size_t(i)]:transform(local[size_t(i)]);};
+                triangle(render,position(a),position(b),position(c),tex[size_t(a)],tex[size_t(b)],tex[size_t(c)],material);
                 if(!normals.empty()&&render.obj.size()>before){
-                    auto& t=render.obj.back();t.n0=transformNormal(normals[size_t(a)]);t.n1=transformNormal(normals[size_t(b)]);t.n2=transformNormal(normals[size_t(c)]);
+                    auto normal=[&](int i){return sharedTransforms?normals[size_t(i)]:transformNormal(normals[size_t(i)]);};
+                    auto& t=render.obj.back();t.n0=normal(a);t.n1=normal(b);t.n2=normal(c);
                 }
             }
         }
