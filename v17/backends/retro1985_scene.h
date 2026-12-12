@@ -28,12 +28,16 @@ struct Prepared {
 inline bool equal(V a,V b,float e=1.e-5f){
     return std::abs(a.x-b.x)<=e&&std::abs(a.y-b.y)<=e&&std::abs(a.z-b.z)<=e;
 }
+inline bool equalUV(V a,V b,float e=1.e-5f){
+    // WARP stores edge dot products in uv*.z, not texture coordinates.
+    return std::abs(a.x-b.x)<=e&&std::abs(a.y-b.y)<=e;
+}
 inline bool mergePair(const m3d::Obj& a,const m3d::Obj& b){
     // Exact canonical parallelogram with a single affine texture mapping.
     // Never bridge openings or incompatible texture coordinates.
     return a.kind==m3d::Kind::Triangle&&b.kind==m3d::Kind::Triangle&&a.mat==b.mat&&
-        equal(a.a,b.a)&&equal(a.c,b.b)&&equal(a.uv0,b.uv0)&&equal(a.uv2,b.uv1)&&
-        equal(a.a+(a.c-a.b),b.c)&&equal(a.uv0+(a.uv2-a.uv1),b.uv2)&&
+        equal(a.a,b.a)&&equal(a.c,b.b)&&equalUV(a.uv0,b.uv0)&&equalUV(a.uv2,b.uv1)&&
+        equal(a.a+(a.c-a.b),b.c)&&equalUV(a.uv0+(a.uv2-a.uv1),b.uv2)&&
         m3d::length(m3d::cross(a.b-a.a,a.c-a.a))>1.e-9f;
 }
 inline Prepared build(const Request& req){
