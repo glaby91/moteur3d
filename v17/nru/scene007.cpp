@@ -390,18 +390,26 @@ struct Engine{
     // Lazy transforms: only vertices of surviving consecutive blocks are touched.
     void drawHierarchical(const Mesh& m,const Obj& o,const View& view){
         scratch.resize(m.v.size());screenScratch.resize(m.v.size());ready.assign(m.v.size(),0);
+        const WorldMesh* world=nullptr;
+        if(worldEnabled){bool hit=false;world=&worldCache.get(objectId,[&](){
+            WorldMesh w;w.vertices.reserve(m.v.size());w.blocks.reserve(m.blocks.size());
+            for(auto a:m.v)w.vertices.push_back(o.center+rot(a*o.radius,o.c,o.s));
+            for(const auto& block:m.blocks){std::array<V,8> p{};for(int i=0;i<8;++i){V a{(i&4)?block.hi.x:block.lo.x,(i&2)?block.hi.y:block.lo.y,(i&1)?block.hi.z:block.lo.z};p[i]=o.center+rot(a*o.radius,o.c,o.s);}w.blocks.push_back(p);}
+            return w;},hit);}
         auto get=[&](uint32_t k){
             if(!ready[k]){
-                V p=view.local(o.center+rot(m.v[k]*o.radius,o.c,o.s));
+                V p=view.local(world?world->vertices[k]:o.center+rot(m.v[k]*o.radius,o.c,o.s));
                 scratch[k]=p;ready[k]=1;++frame.st.transforms;
                 if(p.z>=Near){screenScratch[k]=view.screen(p);++frame.st.projected;ready[k]=2;}
             }
         };
-        for(const auto& block:m.blocks){
+        for(size_t bi=0;bi<m.blocks.size();++bi){const auto& block=m.blocks[bi];
             ++frame.st.blocks;
-            if(m.f.size()>=64&&frame.rejectedBounds(bounds(block.lo,block.hi,o,view),view)){
+            if(m.f.size()>=64){auto box=world?world->blocks[bi]:bounds(block.lo,block.hi,o,view);
+                if(world)for(auto& p:box)p=view.local(p);
+                if(frame.rejectedBounds(box,view)){
                 ++frame.st.skippedBlocks;frame.st.skippedFaces+=block.end-block.begin;continue;
-            }
+            }}
             for(uint32_t i=block.begin;i<block.end;++i){
                 auto t=m.f[i];get(t[0]);get(t[1]);get(t[2]);
                 bool a=ready[t[0]]==2,b=ready[t[1]]==2,c=ready[t[2]]==2;
@@ -411,6 +419,10 @@ struct Engine{
         }
     }
     std::vector<V> scratch,screenScratch;std::vector<uint8_t> ready;
+    struct WorldMesh{std::vector<V> vertices;std::vector<std::array<V,8>> blocks;};
+    Cache<WorldMesh> worldCache{256};
+    bool worldEnabled=false;
+    size_t objectId=0;
     void exact(const Obj& o,const Family& f,const View& view){
         // Broad object bounds include all normalized vertices. Strict depth guard.
         if(frame.hierarchical&&f.mode!=0&&frame.rejectedBounds(bounds({-1.00001,-1.00001,-1.00001},{1.00001,1.00001,1.00001},o,view),view)){
@@ -454,7 +466,7 @@ struct Engine{
             ++frame.st.visible;(o.opacity==255?opaque:trans).push_back({i,c});}
         auto less=[](Item a,Item b){return a.c.z>b.c.z||(a.c.z==b.c.z&&a.i<b.i);};
         std::sort(opaque.begin(),opaque.end(),less);std::sort(trans.begin(),trans.end(),less);
-        auto draw=[&](Item i){const auto& o=scene.objs[i.i];const auto& f=scene.fam[o.family];
+        auto draw=[&](Item i){objectId=i.i;const auto& o=scene.objs[i.i];const auto& f=scene.fam[o.family];
             if(useTile(o,f,i.c,v,forceExact))drawTile(o,f,i.c,v);
             else exact(o,f,v);};
         for(auto i:opaque)draw(i);
@@ -470,14 +482,16 @@ int main(int argc,char** argv){
         require(argc==3||argc==5||argc==6,"usage: nru_scene007 compiled-dir output-dir [width height [raw|compact|fast|motion-raw|motion-fast]]");
         int w=argc>=5?std::stoi(argv[3]):640,h=argc>=5?std::stoi(argv[4]):360;
         std::string option=argc==6?argv[5]:"";
-        require(option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast","invalid option");
+        require(option.empty()||option=="raw"||option=="compact"||option=="fast"||option=="motion-raw"||option=="motion-fast"||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world","invalid option");
         require(w>=64&&w<=1920&&h>=64&&h<=1080,"resolution");
         bool compact=option!="raw"&&option!="motion-raw";
         fs::path out=argv[2];fs::create_directories(out);Engine e(argv[1],w,h,true,compact);
         e.frame.fast=option.empty()||option=="fast"||option=="motion-fast";
-        e.frame.hierarchical=e.frame.fast;
+        e.frame.hierarchical=option.empty()||option=="blocks"||option=="world"||option=="motion-blocks"||option=="motion-world";
+        e.frame.fast=e.frame.fast||e.frame.hierarchical;
+        e.worldEnabled=option=="world"||option=="motion-world";
         require(!e.scene.cams.empty(),"no cameras");
-        const bool motion=option=="motion-raw"||option=="motion-fast";
+        const bool motion=option=="motion-raw"||option=="motion-fast"||option=="motion-blocks"||option=="motion-world";
         std::ofstream log(out/"bench.csv");log<<"camera,mode,ms,visible,culled,boxes,tiles,exact,cache_hit,cache_miss,stamps,triangles,pixels,hash,baked_hits,occluded_tiles,empty_triangles,hidden_triangles,shared_vertices,blocks,skipped_blocks,skipped_faces,transformed_vertices,rejected_objects\n";
         uint64_t allTiles=0;
         for(size_t i=0;i<e.scene.cams.size();++i){Cam cam=e.scene.cams[i];
