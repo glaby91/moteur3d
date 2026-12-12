@@ -1,5 +1,6 @@
 #include "moteur3d_v17_render.h"
 #include "backends/owned_pixel_image.h"
+#include "backends/render1985.h"
 #include "escargot/snail_vision.h"
 #include "weather/solar_cycle.h"
 #include "physics/shadow_async.h"
@@ -300,6 +301,18 @@ static Result executeImpl(const Request& request){
     if(!validateRequest(request,result)||!currentRequest(request))return result;
     switchResources(request.backend);
     if(!currentRequest(request))return result;
+    if(request.backend==int(Backend::Render1985)){
+        const auto camera=scenecompat::makeCamera(request.cameraPose,request.width,request.height);
+        auto retro=retro1985::render(request,camera);
+        if(retro.cancelled)return result;
+        if(!retro.ok){result.error=QString::fromStdWString(retro.reason);return result;}
+        result.telemetryStats=retro.stats;
+        result.milliseconds=retro.milliseconds;
+        result.renderer=std::move(retro.renderer);
+        result.image=takePixelImage(std::move(retro.pixels),request.width,request.height);
+        if(result.image.isNull())result.error=QStringLiteral("1985 Render : image allocation failed");
+        return result;
+    }
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
     // Construct the preparation key only when a prepared camera can be used.
     const bool prepared=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent&&
