@@ -30,7 +30,7 @@ inline std::shared_ptr<const m3d::ShadowMap> acquireShadow(
     const bool async=legacyPrefetch||request.asyncShadowUpdates;
     const bool canDefer=request.asyncShadowUpdates&&cache.shadow&&cache.scene.lock()==request.scene&&cache.contentRevision==revision;
     // Keep at most one alternate immutable map and one in-flight job.
-    // Wait only when the exact requested map is already being built.
+    // Only cold/invalidated scenes may wait for an exact map. Warm updates never wait.
     if(cache.prefetch.valid()){
         const bool needed=async&&cache.pendingKey.matches(request.scene,request.shadowHour,revision);
         if((needed&&!canDefer)||cache.prefetch.wait_for(std::chrono::seconds(0))==std::future_status::ready){
@@ -47,7 +47,8 @@ inline std::shared_ptr<const m3d::ShadowMap> acquireShadow(
         }
     }
     const auto launchPrefetch=[&](float h){
-        if(!async||!std::isfinite(h)||h<0.f||h>=24.f||h==request.shadowHour||cache.prefetch.valid()||
+        if(!async||!std::isfinite(h)||h<0.f||h>=24.f||cache.prefetch.valid()||
+           (cache.shadow&&cache.scene.lock()==request.scene&&cache.contentRevision==revision&&cache.hour==h)||
            (cache.alternate.shadow&&cache.alternate.matches(request.scene,h,revision)))return;
         const auto scene=request.scene;
         const auto solar=cse::weather::solarMotion(h,scene->solarPolicy);
@@ -76,7 +77,7 @@ inline std::shared_ptr<const m3d::ShadowMap> acquireShadow(
         cache.scene=request.scene;cache.hour=request.shadowHour;cache.contentRevision=revision;cache.shadow=std::move(entry.shadow);
         if(reused)*reused=true;
         if(result){result->shadowPrefetchHit=true;result->shadowPrefetchComputeMs=entry.computeMs;}
-        launchPrefetch();return cache.shadow;
+        launchPrefetch(request.shadowPrefetchHour);return cache.shadow;
     }
 
     // Never wait for a replacement while a coherent same-scene map exists.
@@ -121,7 +122,7 @@ inline std::shared_ptr<const m3d::ShadowMap> acquireShadow(
     cache.hour=request.shadowHour;
     cache.contentRevision=renderScene.gpuCacheRevision;
     cache.shadow=shadow;
-    launchPrefetch();
+    launchPrefetch(request.shadowPrefetchHour);
     return shadow;
 }
 
