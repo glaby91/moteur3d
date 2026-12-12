@@ -2,7 +2,7 @@ name: Z Escargot 009 diagnostic
 on:
   push:
     branches: [feature/z-escargot-009-diagnostic]
-    paths: ['.github/workflows/z-escargot-009.yml']
+    paths: ['.github/workflows/z-escargot-009.yml', 'v17/tools/escargot009*', 'v17/backends/CMakeLists.txt', 'v17/tools/LANCER_ESCARGOT009.bat']
   workflow_dispatch:
 permissions:
   contents: read
