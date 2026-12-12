@@ -24,12 +24,13 @@ ProjOut VSResident(uint vertex:SV_VertexID,uint instance:SV_InstanceID){
     uint2 b=opticalBlocks[opticalBase+instance];
     uint tri=vertex/3u;
     if(tri>=b.y){o.p=float4(0,0,0,1);o.planeDistance=-1;return o;}
-    uint at=((b.x+tri)*3u+vertex%3u)*40u;
+    uint triangle=(b.x+tri)*104u;
+    uint at=triangle+(vertex%3u)*32u;
     float3 pos=asfloat(opticalVertices.Load3(at));
     float3 n=asfloat(opticalVertices.Load3(at+12u));
     o.uv=asfloat(opticalVertices.Load2(at+24u));
-    o.mat=opticalVertices.Load(at+32u);
-    o.alpha=asfloat(opticalVertices.Load(at+36u));
+    o.mat=opticalVertices.Load(triangle+96u);
+    o.alpha=asfloat(opticalVertices.Load(triangle+100u));
     float distance=dot(pos,opticalPlane.xyz)-opticalPlane.w;
     float3 q=pos-2*distance*opticalPlane.xyz-eye;
     float z=dot(q,forward);
@@ -90,19 +91,25 @@ class ProjectedOptics {
     }
     bool source(ID3D11Device* d,const Scene& scene,EscargotProfile& profile,std::wstring& error){
         if(sourceView_)return true;
-        struct Vertex {float p[3],n[3],uv[2];uint32_t mat;float alpha;};
-        static_assert(sizeof(Vertex)==40,"007 raw vertex layout");
-        if(scene.obj.empty()||scene.obj.size()>UINT_MAX/(3*sizeof(Vertex))){error=L"Object007 invalid resident geometry size";return false;}
-        std::vector<Vertex> data;data.reserve(scene.obj.size()*3);
+        // Material and opacity are constant for an original triangle. Keep
+        // their exact bits once rather than uploading three identical copies.
+        struct Vertex {float p[3],n[3],uv[2];};
+        struct Triangle {Vertex v[3];uint32_t mat;float alpha;};
+        static_assert(sizeof(Vertex)==32&&sizeof(Triangle)==104,"010 lossless resident layout");
+        static_assert(offsetof(Triangle,mat)==96&&offsetof(Triangle,alpha)==100,"010 shader offsets");
+        if(scene.obj.empty()||scene.obj.size()>UINT_MAX/sizeof(Triangle)){error=L"Object007 invalid resident geometry size";return false;}
+        std::vector<Triangle> data;data.reserve(scene.obj.size());
         for(const auto& t:scene.obj){
             if(t.kind!=Kind::Triangle||t.mat>=scene.mat.size()){error=L"Object007 invalid scene triangle";return false;}
             const auto& m=scene.mat[t.mat];
             const bool water=m.surfaceAuthored?m.waterSurface:(m.waterSurface||m.name=="cse_pool_water");
             const float alpha=water?0.f:1.f-std::clamp(float(m.transmissionPercent)/100.f,0.f,1.f);
             const V pos[]={t.a,t.b,t.c},normal[]={t.n0,t.n1,t.n2},uv[]={t.uv0,t.uv1,t.uv2};
-            for(int k=0;k<3;++k)data.push_back({{pos[k].x,pos[k].y,pos[k].z},{normal[k].x,normal[k].y,normal[k].z},{uv[k].x,uv[k].y},uint32_t(t.mat),alpha});
+            Triangle record{};
+            for(int k=0;k<3;++k)record.v[k]={{pos[k].x,pos[k].y,pos[k].z},{normal[k].x,normal[k].y,normal[k].z},{uv[k].x,uv[k].y}};
+            record.mat=uint32_t(t.mat);record.alpha=alpha;data.push_back(record);
         }
-        D3D11_BUFFER_DESC b{};b.ByteWidth=UINT(data.size()*sizeof(Vertex));b.Usage=D3D11_USAGE_IMMUTABLE;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        D3D11_BUFFER_DESC b{};b.ByteWidth=UINT(data.size()*sizeof(Triangle));b.Usage=D3D11_USAGE_IMMUTABLE;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
         D3D11_SUBRESOURCE_DATA init{};init.pSysMem=data.data();
         if(FAILED(d->CreateBuffer(&b,&init,sourceBuffer_.ReleaseAndGetAddressOf()))){error=L"Object007 resident geometry allocation";return false;}
         D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_R32_TYPELESS;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;v.BufferEx.NumElements=b.ByteWidth/4;v.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
