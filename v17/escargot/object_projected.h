@@ -268,7 +268,7 @@ class Session {
     // Rank geometry using only immutable catalogue data and explicit history.
     // The original per-block visibility and lock margin are unchanged.
     RankedReceiver rankOne(const Camera& c,int w,int h,const ReceiverPatch& patch,
-                           const LockedSources& locks,bool optimized)const{
+                           const LockedSources& locks,bool optimized,uint32_t smallQuota=0)const{
         RankedReceiver result;result.patch=patch.index;
         const auto& a=patch.candidate;const auto p=patch.plane;
         const Rect footprint=guardRect(a.bounds,w,h);
@@ -291,10 +291,22 @@ class Session {
             if(optimized)queryPreparedIndex(0,wide,indices,m);
             else queryIndex(0,reflected,footprint,w,h,indices,m,margin);
         }
+        // For cropped small receivers, rank nearest sources first and stop
+        // inspecting new distant blocks when their per-tile quota is covered.
+        // Old locked sources always get inspected, preserving the history policy.
+        if(smallQuota)std::sort(indices.begin(),indices.end(),[&](size_t x,size_t y){
+            const auto& a=sources_[x];const auto& b=sources_[y];
+            bool al=locks.count(a.id)!=0,bl=locks.count(b.id)!=0;
+            if(al!=bl)return al;
+            double da=opticalDistanceSquared(reflected.eye,{a.lo,a.hi}),db=opticalDistanceSquared(reflected.eye,{b.lo,b.hi});
+            return da==db?a.id<b.id:da<db;
+        });
+        uint32_t availableCost=0;
         for(size_t index:indices){
             const auto& source=sources_[index];if(source.id==a.object)continue;++m.testedObjects;
             const auto found=locks.find(source.id);
             const auto* previous=found==locks.end()?nullptr:&found->second;
+            if(smallQuota&&!previous&&availableCost>=smallQuota+32u)break;
             const Box box{source.lo,source.hi};
             if(!onSide(box)||outside(box,previous!=nullptr))continue;
             const double distance2=opticalDistanceSquared(reflected.eye,box);
@@ -304,7 +316,11 @@ class Session {
             for(size_t i=0;i<blocks.size();++i){
                 const auto& block=blocks[i];
                 const bool wasLocked=previous&&std::binary_search(previous->begin(),previous->end(),block.draw.first);
-                if(onSide(block.bounds)&&!outside(block.bounds,wasLocked))visibleBlocks.push_back(i);
+                if(onSide(block.bounds)&&!outside(block.bounds,wasLocked)){
+                    visibleBlocks.push_back(i);
+                    if(smallQuota){availableCost=std::min(smallQuota+32u,availableCost+escargotResidentWidth(block.draw.count));
+                        if(!previous&&availableCost>=smallQuota+32u)break;}
+                }
             }
             if(!visibleBlocks.empty())result.sources.push_back({source.id,distance2,std::move(visibleBlocks)});
         }
@@ -353,14 +369,15 @@ class Session {
             const auto found=locked_.find(patch.index);
             const auto& locks=found==locked_.end()?emptyLocks:found->second;
             const RankedReceiver* ready=nullptr;
-            if(compatible&&prepared->locks){
+            if(compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
                 const auto old=prepared->locks->find(patch.index);
                 const auto& preparedLocks=old==prepared->locks->end()?emptyLocks:old->second;
                 if(preparedLocks==locks)for(const auto& item:prepared->receivers)
                     if(item.patch==patch.index){ready=&item;break;}
             }
             RankedReceiver fallback;
-            if(!ready){fallback=rankOne(c,w,h,patch,locks,optimized);ready=&fallback;}
+            if(!ready){const uint32_t quota=atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
+                fallback=rankOne(c,w,h,patch,locks,optimized,quota);ready=&fallback;}
             else ++m.asyncRankHits;
             m.indexVisits+=ready->visits;m.testedObjects+=ready->objects;
             if(ready==&fallback){
@@ -603,7 +620,8 @@ public:
         if(!adaptive_||lastAdmitted_.empty()||(!force&&cachedMetrics_.testedObjects<256))return {};
         if(providerPatches_==lastAdmitted_&&providerLocks_&&*providerLocks_==locked_)
             if(auto existing=providerCache_.lock())return existing;
-        const auto patches=lastAdmitted_;
+        auto patches=lastAdmitted_;
+        if(atlas_&&patches.size()>maxReceivers)patches.resize(maxReceivers);
         auto locks=std::make_shared<const PoseLocks>(locked_); // exact history after N
         providerPatches_=patches;providerLocks_=locks;
         auto provider=std::make_shared<lt2::OpticalProvider>();
