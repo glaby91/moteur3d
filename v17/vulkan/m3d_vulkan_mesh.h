@@ -21,15 +21,32 @@ using surface_cpu::uvScaleForMaterial;
 
 class MeshBuilder {
 public:
+    static constexpr size_t maxVertexCount=12000000u;
+    explicit MeshBuilder(size_t vertexLimit=maxVertexCount):vertexLimit_(vertexLimit){}
     std::vector<GpuVertex> vertices;
     std::vector<TransparentTriangle> transparent;
     // Allocated only for the opt-in Escargot path; the standard mesh stays unchanged.
     std::vector<uint32_t> receiverIds,transparentReceiverIds;
     bool transparentMaterial=false,trackReceiverIds=false,receiverIdMapValid=true;
+    bool limitExceeded=false;
     uint32_t activeReceiverId=0;
 
+    static constexpr bool cannotAppendTriangle(size_t opaqueVertexCount,
+                                               size_t transparentTriangleCount,
+                                               size_t vertexLimit=maxVertexCount) noexcept {
+        if(vertexLimit%3u || opaqueVertexCount%3u)return true;
+        const size_t maxTriangles=vertexLimit/3u;
+        const size_t opaqueTriangles=opaqueVertexCount/3u;
+        if(opaqueTriangles>maxTriangles)return true;
+        return transparentTriangleCount>=maxTriangles-opaqueTriangles;
+    }
+
     void tri(V a,V b,V c,V na,V nb,V nc,float ua,float va,float ub,float vb,float uc,float vc,uint32_t mat) {
-        if(vertices.size()+transparent.size()*3>12000000u)return;
+        if(limitExceeded)return;
+        if(cannotAppendTriangle(vertices.size(),transparent.size(),vertexLimit_)){
+            limitExceeded=true;
+            return;
+        }
         GpuVertex v[3]{};put(v[0],a,na,ua,va,mat);put(v[1],b,nb,ub,vb,mat);put(v[2],c,nc,uc,vc,mat);
         if(transparentMaterial){
             TransparentTriangle t{};std::copy(v,v+3,t.v);t.center=(a+b+c)/3.f;transparent.push_back(t);
@@ -131,14 +148,17 @@ public:
         const float step=.5f;
         const float x0=std::floor(mn.x-4.f),z0=std::floor(mn.z-4.f);
         const float x1=std::ceil(mx.x+4.f),z1=std::ceil(mx.z+4.f);
-        for(float z=z0;z<z1;z+=step)for(float x=x0;x<x1;x+=step){
-            if(vertices.size()>12000000u)return;
+        for(float z=z0;z<z1&&!limitExceeded;z+=step)
+          for(float x=x0;x<x1&&!limitExceeded;x+=step){
             const uint32_t mat=uint32_t(std::max(0,groundMaterial(scene,{x+step*.5f,0,z+step*.5f})));
             V a{x,0,z},b{x,0,z+step},c{x+step,0,z+step},d{x+step,0,z};
             tri(a,b,c,{0,1,0},{0,1,0},{0,1,0},x*.34f,z*.34f,x*.34f,(z+step)*.34f,(x+step)*.34f,(z+step)*.34f,mat);
             tri(a,c,d,{0,1,0},{0,1,0},{0,1,0},x*.34f,z*.34f,(x+step)*.34f,(z+step)*.34f,(x+step)*.34f,z*.34f,mat);
         }
     }
+
+private:
+    size_t vertexLimit_;
 };
 
 inline std::vector<GpuVertex> makeFoliageTemplate(int segments,int rings,int leaves){
@@ -185,6 +205,7 @@ inline std::vector<GpuVertex> makeFoliageTemplate(int segments,int rings,int lea
         const V sides=center+V{0,height*.4f,0};
         mesh.tri(base,sides,end,n,n,n,0,0,.5f,1.f,1,0,0);
     }
+    if(mesh.limitExceeded)return {};
     return std::move(mesh.vertices);
 }
 struct FoliageInstance {float center[3];uint32_t material;float radii[3];float padding;};
@@ -284,10 +305,10 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
           case Kind::Ellipse: mesh.ellipsoid(o.a,o.b,m);break;
         }
         mesh.transparentMaterial=false;
-        if(mesh.vertices.size()+mesh.transparent.size()*3 > 12000000u)break;
+        if(mesh.limitExceeded)break;
     }
     mesh.activeReceiverId=0;
-    mesh.ground(scene);
+    if(!mesh.limitExceeded)mesh.ground(scene);
     if(collectReceiverIds &&
        (mesh.receiverIds.size()!=mesh.vertices.size() ||
         mesh.transparentReceiverIds.size()!=mesh.transparent.size()))

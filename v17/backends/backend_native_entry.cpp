@@ -27,7 +27,7 @@ void CSE_BACKEND_CALL draw(const Request* r,const m3d::Camera* camera,
 #endif
 }
 #ifdef CSE_BACKEND_LUMATRACE
-bool CSE_BACKEND_CALL prepare(m3d::v16::Runtime* rt){
+bool CSE_BACKEND_CALL prepare(scenecompat::Runtime* rt){
     return rt&&prepareEscargotScene(*rt);
 }
 #endif

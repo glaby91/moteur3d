@@ -2215,6 +2215,8 @@ class VulkanRaster final {
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
         vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData,collectReceiverIds);
+        if(mesh.limitExceeded)
+            throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit; mesh generation stopped");
         if(collectReceiverIds&&!mesh.receiverIdMapValid)
             throw std::runtime_error("Z Escargot SPIR-V: Vulkan receiver ownership map is stale");
         if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&foliageData.empty())

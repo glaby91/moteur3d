@@ -40,7 +40,7 @@ cbuffer Frame : register(b0) {
     float3 sunColor; float skyFillStrength;
     uint lightCount; float sceneLightScale; float indirectFill; uint gpuIndirectSamples;
     uint adaptiveGI; uint indirectWidth; uint indirectHeight; uint primaryQuarter;
-    float exteriorLightScale; float3 framePadding;
+    float exteriorLightScale; uint gpuIndirectBounces; uint2 framePadding;
 };
 struct GpuLight {
     float3 position; float radius;
@@ -261,59 +261,81 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
     lit+=base*indirectFill;
     return max(lit,float3(0,0,0));
 }
-// One physically motivated diffuse secondary ray per sample. This term is
-// averaged over independent cosine-weighted hemisphere directions. We deliberately
-// DO NOT invent hidden walls and DO NOT add arbitrary exposure to match CPU.
-// Secondary hits are shaded by the CPU-aligned GGX direct+hemisphere model;
-// no tertiary recursion. This is an approximate 1-bounce indirect estimate.
+// Diffuse paths use cosine-weighted sampling. The profile controls both the
+// number of paths and their maximum depth; this remains a bounded preview GI.
 uint mix32(uint x) {
     x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;
     return x;
 }
 float rand01(uint x) {return float(mix32(x)&0x00ffffffu)*(1.f/16777216.f);}
-// One radiance query for a secondary/reflective ray. Respect transparent
-// panes instead of treating every glass hit as an opaque blue diffuse wall.
-float3 secondaryRadiance(Ray ray) {
+// Trace a bounded diffuse path. Transparent panes continue the current ray;
+// opaque hits add direct/sky lighting and optionally launch another diffuse
+// segment. No recursive shader calls or unbounded traversal are used.
+float3 secondaryRadiance(Ray ray,uint maxBounces,uint seed) {
     float3 result=float3(0,0,0);
-    float throughput=1.f;
-    [loop] for(uint layer=0;layer<4u;++layer) {
-        HitInfo h;
-        uint state=traceClosest(ray,farPlane,false,0xffffffffu,h);
-        if(state==0u)return result+background(ray)*throughput;
-        if(state!=1u)return result;
-        GpuTriangle tri=Triangles[h.primitive];
-        GpuMaterial material=Materials[tri.material];
-        float k=1.f-h.bary.x-h.bary.y;
-        float3 n=normalize(tri.n0*k+tri.n1*h.bary.x+tri.n2*h.bary.y);
-        float2 uv=textureCoordinates(tri,h.bary);
-        float mip=estimateMip(tri,h.t);
-        float3 base=srgbToLinear(PbrMaps.SampleLevel(RepeatTrilinear,
-                                                    float3(uv,tri.material*3),mip).rgb);
-        float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
-                                         float3(uv,tri.material*3+1),mip).xyz*2.f-1.f;
-        if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
-        float roughness=clamp(PbrMaps.SampleLevel(RepeatTrilinear,
-                                float3(uv,tri.material*3+2),mip).r*material.roughnessScale,
-                                .04f,.98f);
-        float3 lit=shadeSurface(ray,h,n,base,roughness,material);
-        float transmission=saturate(material.transmission);
-        if(transmission<=.05f)return result+throughput*lit;
-        // Preserve the direct material response for a pane but let GI/sky
-        // actually travel through the glass. Not a full refractive ray path.
-        float3 geomN=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
-        float facing=abs(dot(geomN,ray.direction));
-        float f0=saturate(material.dielectricF0);
-        float fresnel=f0+(1.f-f0)*pow(1.f-facing,5.f);
-        float transmittedWeight=saturate(transmission*(1.f-fresnel));
-        result+=throughput*(1.f-transmittedWeight)*lit;
-        throughput*=transmittedWeight;
-        if(throughput<.02f)return result;
-        ray.origin+=ray.direction*(h.t+.065f);
+    float3 throughput=float3(1.f,1.f,1.f);
+    maxBounces=clamp(maxBounces,1u,4u);
+    [loop] for(uint bounce=0u;bounce<maxBounces;++bounce) {
+        bool launchedNext=false;
+        [loop] for(uint layer=0u;layer<4u;++layer) {
+            HitInfo h;
+            uint state=traceClosest(ray,farPlane,false,0xffffffffu,h);
+            if(state==0u)return result+throughput*background(ray);
+            if(state!=1u)return result;
+            GpuTriangle tri=Triangles[h.primitive];
+            GpuMaterial material=Materials[tri.material];
+            float k=1.f-h.bary.x-h.bary.y;
+            float3 n=normalize(tri.n0*k+tri.n1*h.bary.x+tri.n2*h.bary.y);
+            float2 uv=textureCoordinates(tri,h.bary);
+            float mip=estimateMip(tri,h.t);
+            float3 base=srgbToLinear(PbrMaps.SampleLevel(RepeatTrilinear,
+                                                        float3(uv,tri.material*3),mip).rgb);
+            float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
+                                             float3(uv,tri.material*3+1),mip).xyz*2.f-1.f;
+            if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
+            float roughness=clamp(PbrMaps.SampleLevel(RepeatTrilinear,
+                                    float3(uv,tri.material*3+2),mip).r*material.roughnessScale,
+                                    .04f,.98f);
+            float3 lit=shadeSurface(ray,h,n,base,roughness,material);
+            float transmission=saturate(material.transmission);
+            if(transmission<=.05f) {
+                result+=throughput*lit;
+                if(bounce+1u>=maxBounces)return result;
+                float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
+                if(dot(geom,ray.direction)>0.f)geom=-geom;
+                float3 transportNormal=normalize(geom*.85f+n*.15f);
+                if(dot(transportNormal,ray.direction)>0.f)transportNormal=-transportNormal;
+                throughput*=base*(1.f-saturate(material.metallic));
+                if(max(throughput.x,max(throughput.y,throughput.z))<.02f)return result;
+                float3 axis=abs(transportNormal.y)<.9f?float3(0.f,1.f,0.f):float3(1.f,0.f,0.f);
+                float3 tangent=normalize(cross(axis,transportNormal));
+                float3 bitangent=normalize(cross(transportNormal,tangent));
+                seed=mix32(seed^(h.primitive*0x9e3779b9u)^((bounce+1u)*0x85ebca6bu));
+                float u=rand01(seed),v=rand01(seed^0xc2b2ae35u);
+                float r=sqrt(u),phi=6.28318530718f*v;
+                ray.origin=ray.origin+ray.direction*h.t+geom*.06f;
+                ray.direction=normalize(tangent*(r*cos(phi))+bitangent*(r*sin(phi))+
+                                        transportNormal*sqrt(max(0.f,1.f-u)));
+                launchedNext=true;
+                break;
+            }
+            // Preserve a small pane reflection while transmitting the rest.
+            float3 geomN=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
+            float facing=abs(dot(geomN,ray.direction));
+            float f0=saturate(material.dielectricF0);
+            float fresnel=f0+(1.f-f0)*pow(1.f-facing,5.f);
+            float transmittedWeight=saturate(transmission*(1.f-fresnel));
+            result+=throughput*(1.f-transmittedWeight)*lit;
+            throughput*=transmittedWeight;
+            if(max(throughput.x,max(throughput.y,throughput.z))<.02f)return result;
+            ray.origin+=ray.direction*(h.t+.065f);
+        }
+        if(!launchedNext)return result+throughput*background(ray);
     }
-    return result+throughput*background(ray);
+    return result;
 }
 float3 diffuseBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
-                     float metallic) {
+                     float metallic,uint seed) {
     uint samples=min(gpuIndirectSamples,4u);
     if(samples==0u || metallic>=.99f)return float3(0,0,0);
     GpuTriangle tri=Triangles[hit.primitive];
@@ -342,7 +364,8 @@ float3 diffuseBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
         // Never launch from a bump-normal-under-surface position.
         Ray secondary;secondary.origin=p+geom*.06f;
         secondary.direction=dir;
-        bounced+=secondaryRadiance(secondary);
+        bounced+=secondaryRadiance(secondary,gpuIndirectBounces,
+                                   mix32(seed^(i*0x9e3779b9u)));
     }
     return bounced*(albedo*(1.f-saturate(metallic))/float(samples));
 }
@@ -353,7 +376,8 @@ float3 diffuseBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
 float3 reusableBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
                        float metallic,uint2 pixelCoord) {
     if(gpuIndirectSamples==0u)return float3(0,0,0);
-    if(adaptiveGI==0u)return diffuseBounce(primary,hit,n,albedo,metallic);
+    if(adaptiveGI==0u)return diffuseBounce(primary,hit,n,albedo,metallic,
+                                            pixelCoord.x+pixelCoord.y*width);
     GpuTriangle tri=Triangles[hit.primitive];
     float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
     if(dot(geom,primary.direction)>0.f)geom=-geom;
@@ -383,7 +407,8 @@ float3 reusableBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
     // Disocclusions, glass borders, geometry edges: never blur GI over
     // unrelated surfaces. Expensive fallback is local to these pixels.
     if(weightSum<.02f)
-        return diffuseBounce(primary,hit,n,albedo,metallic);
+        return diffuseBounce(primary,hit,n,albedo,metallic,
+                             pixelCoord.x+pixelCoord.y*width);
     // Store incident irradiance in the atlas, not the producer texel color.
     // Albedo/metallicity are applied at each final Full HD shading point.
     return (result/weightSum)*albedo*(1.f-saturate(metallic));
@@ -425,7 +450,8 @@ void CSIndirect(uint3 tid:SV_DispatchThreadID) {
         // GI cache stores the incoming radiance before material response.
         // This avoids 2x2 color blocks on textured grass, plaster and wood.
         float3 incoming=mat.metallic>=.99f?float3(0.f,0.f,0.f):
-                         diffuseBounce(ray,hit,n,float3(1.f,1.f,1.f),0.f);
+                         diffuseBounce(ray,hit,n,float3(1.f,1.f,1.f),0.f,
+                                       tid.x+tid.y*indirectWidth);
         IndirectOut[tid.xy]=float4(incoming,1.f);
         IndirectGeoOut[tid.xy]=float4(geom,depth);
         return;
@@ -472,7 +498,9 @@ float4 tracePrimary(Ray ray,uint2 pixelCoord) {
             if(dot(g,ray.direction)>0.f)g=-g;
             reflected.origin=ray.origin+ray.direction*hit.t+g*.06f;
             reflected.direction=reflect(ray.direction,n);
-            float3 reflectedLight=secondaryRadiance(reflected);
+            float3 reflectedLight=secondaryRadiance(reflected,1u,
+                                                    mix32(hit.primitive^pixelCoord.x^
+                                                          (pixelCoord.y*width)));
             local=lerp(local,reflectedLight,.27f+.33f*edge);
         }
         float t=saturate(material.transmission);

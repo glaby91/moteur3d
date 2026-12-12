@@ -35,7 +35,8 @@ Stats render(const Scene&s,const ShadowMap&sm,const Camera&cam,int w,int h,std::
      if(count==8){primaryRays8Avx2(cam,y,x,w,h,ox,oy,packet);local.simdRayPackets++;}else for(int k=0;k<count;k++){float fx=x+k+ox,fy=y+oy,rx=(2*fx/w-1)*cam.tanHalf,ry=(1-2*fy/h)*cam.tanHalf/cam.aspect;packet[k]={cam.eye,norm(cam.f+cam.r*rx+cam.u*ry)};}
      for(int k=0;k<count;k++)acc[k]=acc[k]+traceColor(s,sm,cam,packet[k],local,fog);
     }
-    for(int k=0;k<count;k++)pixels[size_t(y)*w+x+k]=pack(acc[k]*(1.f/sampleCount));x+=count;
+    for(int k=0;k<count;k++)pixels[size_t(y)*w+x+k]=pack(acc[k]*(1.f/sampleCount));
+    x+=count;
    }}else{for(int x=bx;x<endX;x++){V accumulated{0,0,0};
     for(unsigned sampleIndex=0;sampleIndex<sampleCount;sampleIndex++){if(generation.load()!=token)return;
      const uint64_t sampleSeed=(uint64_t(uint32_t(x+1))*0x9e3779b185ebca87ull)^(uint64_t(uint32_t(y+1))*0xc2b2ae3d27d4eb4full)^(uint64_t(sampleIndex+1)*0x165667b19e3779f9ull);
@@ -63,15 +64,18 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
     std::vector<uint32_t>& preview,uint32_t firstSample,uint32_t batchSamples,
     unsigned threads,const std::atomic<uint64_t>& generation,uint64_t token,
     unsigned maxBounces){
+ maxBounces=clampCpuPathBounces(maxBounces);
  if(w<=0||h<=0||size_t(w)>SIZE_MAX/size_t(h)||
-    !batchSamples||firstSample>4096||batchSamples>4096-firstSample)return {};
+    !batchSamples||firstSample>kMaxGiAccumulationSamples||
+    batchSamples>kMaxGiAccumulationSamples-firstSample)return {};
  const size_t n=size_t(w)*h;
  if(firstSample==0)accum.assign(n,V{});
  else if(accum.size()!=n)return {};
  preview.resize(n);
  const auto start=std::chrono::steady_clock::now();
  std::atomic<int> nextTile{0};
- std::atomic<uint64_t> rays{0},tests{0},aabb{0},hits{0};
+ std::atomic<uint64_t> rays{0},tests{0},aabb{0},nodes{0},hits{0},skies{0},
+     texels{0},depthReads{0},shadowRays{0};
  const int nx=(w+15)/16,ny=(h+15)/16,total=nx*ny;
  auto worker=[&]{
     Stats local;
@@ -107,7 +111,9 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
         }
     }
     rays.fetch_add(local.rays);tests.fetch_add(local.tests);
-    aabb.fetch_add(local.aabb);hits.fetch_add(local.hits);
+    aabb.fetch_add(local.aabb);nodes.fetch_add(local.nodes);hits.fetch_add(local.hits);
+    skies.fetch_add(local.sky);texels.fetch_add(local.texels);
+    depthReads.fetch_add(local.depthReads);shadowRays.fetch_add(local.shadowRays);
  };
  threads=std::max(1u,std::min(threads,unsigned(total)));
  std::vector<std::thread> pool;
@@ -117,7 +123,9 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
  if(generation.load(std::memory_order_relaxed)!=token)return {};
  const float inv=1.f/float(firstSample+batchSamples);
  for(size_t i=0;i<n;++i)preview[i]=packHdr(accum[i]*inv);
- Stats st;st.rays=rays;st.tests=tests;st.aabb=aabb;st.hits=hits;st.threads=threads;
+ Stats st;st.rays=rays;st.tests=tests;st.aabb=aabb;st.nodes=nodes;st.hits=hits;
+ st.sky=skies;st.texels=texels;st.depthReads=depthReads;st.shadowRays=shadowRays;
+ st.primarySamples=uint64_t(w)*uint64_t(h)*batchSamples;st.threads=threads;
  st.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
  return st;
 }

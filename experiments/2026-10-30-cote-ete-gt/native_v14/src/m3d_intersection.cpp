@@ -36,7 +36,8 @@ void closest(const Scene&s,const Ray&r,Hit&best,Stats*st,bool ground,int ignoreO
   Entry entry=pop();int idx=entry.index;if(entry.nearDist>best.t)continue;const Node&n=s.node[idx];if(st)st->nodes++;
   if(n.count){int i=n.start;while(i<n.start+n.count){bool done=false;if(st&&st->avx2&&i+8<=n.start+n.count){uint32_t ids[8];bool ok=true;for(int k=0;k<8;k++){ids[k]=s.order[i+k];const Obj&o=s.obj[ids[k]];if(o.kind!=Kind::Triangle||(int)ids[k]==ignoreObject||(ignoreTransparent&&s.mat[o.mat].transmissionPercent)){ok=false;break;}}if(ok){float ts[8];if(intersectTriangles8Avx2(s,r,ids,best.t,ts)){st->simdTrianglePackets++;st->tests+=8;for(int k=0;k<8;k++)if(ts[k]<best.t){best.t=ts[k];best.id=(int)ids[k];best.mat=s.obj[ids[k]].mat;}i+=8;done=true;}}}if(done)continue;uint32_t oi=s.order[i++];const Obj&o=s.obj[oi];if((int)oi==ignoreObject||(ignoreTransparent&&s.mat[o.mat].transmissionPercent))continue;if(st)st->tests++;float t;if(intersect(r,o,best.t,t)){best.t=t;best.id=(int)oi;best.mat=o.mat;}}}
   else{
-   if(st)st->aabb+=2;float a=INF,b=INF;bool ha,hb;ha=boundsHit(r,box,s.node[n.left],best.t,a);hb=boundsHit(r,box,s.node[n.right],best.t,b);
+   if(st)st->aabb+=2;
+   float a=INF,b=INF;bool ha,hb;ha=boundsHit(r,box,s.node[n.left],best.t,a);hb=boundsHit(r,box,s.node[n.right],best.t,b);
    bool simdDone=false;
    if(st&&st->avx2&&n.simdTrianglePair&&ha&&hb){
     const Node& l=s.node[n.left];const Node& rr=s.node[n.right];uint32_t ids[8];int count=0;bool ok=true;
