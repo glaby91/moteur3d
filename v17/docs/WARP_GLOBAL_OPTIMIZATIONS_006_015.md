@@ -14,3 +14,10 @@ Five prior changes and Snail Vision remain untouched. No C++ compilation or hard
 - 015 Mip Memory: reserve three mip level vectors on cache miss.
 
 Only modified module owners increment revisions. New optional legacy parser registry entry; no engine version increment. All source changes remain pending native compilation and rendering validation. No new runtime algorithm flags or shader changes.
+
+## Source and independent numerical preflight
+
+- Reversed the mechanical material-tag substitutions in the shading implementation: the original function bodies match exactly after reversing 82 material-name comparisons and the sports-prefix condition. The original texture generation loop matches exactly after reversing 30 pattern comparisons and the guarded fine noise evaluation.
+- Executed independent Python/NumPy models using deterministic seed 20261212: 3,226,153 scalar AA output pixels compared across seven dimensions (including tiny images and 1080p); 2,097,152 packed 16/32-bit texels decoded against explicit byte shifts; 337,948 LIFO pops in 1,000 randomized sequences with overflow. No mismatch. These are models, not compiled C++ tests.
+- Registry preflight: 43 modules, 153 unique sources, no missing or duplicate source or invalid dependency.
+- Remaining checks: native build, Qt buffer cleanup and progressive frame lifetime, actual legacy binary parser truncation/endian tests, cache eviction under concurrent writes and real frame timing. No CI requested.
