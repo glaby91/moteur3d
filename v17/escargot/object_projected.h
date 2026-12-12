@@ -1,6 +1,7 @@
 #pragma once
 #include "sampling.h"
 #include "prepared_footprint.h"
+#include "atlas010.h"
 #include "src/m3d_lt2_visibility.h"
 #include <array>
 #include <atomic>
@@ -103,7 +104,8 @@ class Session {
     const v16::Runtime& rt_;std::vector<uint32_t> owners_;std::unique_ptr<Traversal> trace_;
     std::vector<Candidate> catalogue_;std::vector<ReceiverPatch> patches_;
     std::vector<Source> sources_;std::map<uint32_t,std::map<uint32_t,Seen>> seen_;
-    bool gpuResident_=false,adaptive_=false;
+    bool gpuResident_=false,adaptive_=false,atlas_=false;
+    std::vector<atlas010::Tile> atlasTiles_;
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
     using LockedBlocks=std::map<uint32_t,std::vector<uint32_t>>;
@@ -131,7 +133,7 @@ class Session {
             poseLockOrder_.push_back(key);
         }
         // Preserve the exact incoming lock state used to build this camera pose.
-        poseLockCache_[key]=locked_;
+        poseLockCache_.emplace(key,locked_); // existing pose already holds the exact incoming state
     }
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
@@ -327,7 +329,7 @@ class Session {
         struct Work{
             size_t slot;uint32_t id;double distance2;
             std::vector<size_t> visibleBlocks;
-            bool priorBlocksVisible=false,priorBlockRetained=false,priorBlockCutoff=false;
+            bool priorBlocksVisible=false,priorBlockRetained=false,priorBlockCutoff=false,prior=false;
         };
         std::vector<ReceiverWork> work(admitted.size());
         std::vector<Work> ranked;
@@ -371,15 +373,26 @@ class Session {
             return previousSourceBlocks(item.slot,item.id);
         };
         const auto wasSelectedLastFrame=[&](const Work& item){return previousBlocks(item)!=nullptr;};
+        for(auto& item:ranked)item.prior=wasSelectedLastFrame(item);
         std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
-            const bool aLocked=wasSelectedLastFrame(a),bLocked=wasSelectedLastFrame(b);
+            const bool aLocked=a.prior,bLocked=b.prior;
             if(aLocked!=bLocked)return aLocked;
             return opticalDistanceLess(a.distance2,admitted[a.slot].index,a.id,
                                        b.distance2,admitted[b.slot].index,b.id);
         });
         m.rankMs+=ms(stage);stage=Clock::now();
 
-        uint32_t globalCost=0;
+        uint32_t globalCost=0,baseCost=0;
+        const bool extra=atlas_&&admitted.size()>maxReceivers;
+        // Reserve one quarter of the total padded work for the small receivers.
+        const uint32_t baseLimit=extra?triangleBudget*3/4:triangleBudget;
+        const uint32_t extraLimit=extra?(triangleBudget-baseLimit)/uint32_t(admitted.size()-maxReceivers):0;
+        const auto fits=[&](size_t slot,uint32_t padded){
+            if(globalCost>triangleBudget||padded>triangleBudget-globalCost)return false;
+            if(!extra)return true;
+            return slot<maxReceivers?(baseCost<=baseLimit&&padded<=baseLimit-baseCost):
+                (work[slot].cost<=extraLimit&&padded<=extraLimit-work[slot].cost);
+        };
         const auto appendBlock=[&](ReceiverWork& rw,uint32_t sourceId,const ResidentSourceBlock& sourceBlock){
             const uint32_t padded=escargotResidentWidth(sourceBlock.draw.count);
             if(sourceBlock.alpha){
@@ -394,6 +407,7 @@ class Session {
             rw.count+=sourceBlock.draw.count;
             rw.cost+=padded;
             globalCost+=padded;
+            if(size_t(&rw-work.data())<maxReceivers)baseCost+=padded;
             rw.next[sourceId].push_back(sourceBlock.draw.first);
         };
 
@@ -411,7 +425,7 @@ class Session {
                 if(!std::binary_search(item.visibleBlocks.begin(),item.visibleBlocks.end(),blockIndex))continue;
                 item.priorBlocksVisible=true;
                 const uint32_t padded=escargotResidentWidth(found->draw.count);
-                if(globalCost>triangleBudget||padded>triangleBudget-globalCost){
+                if(!fits(item.slot,padded)){
                     item.priorBlockCutoff=true;continue;
                 }
                 appendBlock(work[item.slot],item.id,*found);
@@ -432,7 +446,7 @@ class Session {
             const size_t oldSolid=receiverWork.solid.size(),oldAlpha=receiverWork.alpha.size();
             const uint32_t oldCount=receiverWork.count,oldCost=receiverWork.cost;
             const uint32_t oldOpaque=receiverWork.opaqueCount,oldTransparent=receiverWork.alphaCount;
-            const uint32_t oldGlobal=globalCost;
+            const uint32_t oldGlobal=globalCost,oldBase=baseCost;
             bool overflow=false;
             const auto& blocks=sourceBlocks_[item.id];
             auto& selected=receiverWork.next[item.id];
@@ -443,20 +457,20 @@ class Session {
                 const auto& block=blocks[blockIndex];
                 if(std::binary_search(selected.begin(),selected.begin()+retained,block.draw.first))continue;
                 const uint32_t padded=escargotResidentWidth(block.draw.count);
-                if(globalCost>triangleBudget||padded>triangleBudget-globalCost){
+                if(!fits(item.slot,padded)){
                     overflow=true;
-                    if(locked)continue;
+                    if(locked||(extra&&item.slot>=maxReceivers))continue;
                     break;
                 }
                 appendBlock(receiverWork,item.id,block);
             }
             if(overflow){
                 ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;
-                if(!locked){
+                if(!locked&&!(extra&&item.slot>=maxReceivers)){
                     receiverWork.solid.resize(oldSolid);receiverWork.alpha.resize(oldAlpha);
                     receiverWork.count=oldCount;receiverWork.cost=oldCost;
                     receiverWork.opaqueCount=oldOpaque;receiverWork.alphaCount=oldTransparent;
-                    globalCost=oldGlobal;receiverWork.next.erase(item.id);
+                    globalCost=oldGlobal;baseCost=oldBase;receiverWork.next.erase(item.id);
                 }
             }
             const auto selectedAfter=receiverWork.next.find(item.id);
@@ -486,7 +500,7 @@ class Session {
             locked_[admitted[k].index]=std::move(next);
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
-            r.resolutionPercent=opticalPercent(a.opticalRoughness);
+            r.resolutionPercent=extra&&k>=maxReceivers?50u:opticalPercent(a.opticalRoughness);
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
@@ -501,13 +515,23 @@ class Session {
             plan.data[meta]=dot(p.p,p.n);
             plan.data[meta+1]=float(opticalDimension(w,r.resolutionPercent))/opticalDimension(w,75);
             plan.data[meta+2]=float(opticalDimension(h,r.resolutionPercent))/opticalDimension(h,75);
+            if(extra&&k>=maxReceivers){
+                const auto& t=atlasTiles_[k-maxReceivers];
+                plan.data[at]=float(atlas010::atlasSlice);
+                plan.data[meta+3]=1.f;
+                const size_t dst=4*(2*size_t(rt_.objects.size())+2+2*size_t(a.object));
+                plan.data[dst]=float(t.ox);plan.data[dst+1]=float(t.oy);
+                plan.data[dst+2]=float(t.x);plan.data[dst+3]=float(t.y);
+                plan.data[dst+4]=float(t.w);plan.data[dst+5]=float(t.h);
+                plan.data[dst+6]=float(t.vw);plan.data[dst+7]=float(t.vh);
+            }
             plan.projectedRanges.push_back(r);m.triangles+=rw.count;m.submittedTriangles+=rw.cost;++m.receivers;
             if(waterMaterial(s.mat[a.material]))++m.water;
         }
         m.emitMs+=ms(stage);
     }
 public:
-    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive){
+    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas){
         if(!objectMap(rt,owners_))return;
         if(!adaptive_){trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
         if(!trace_->valid()){trace_.reset();return;}}
@@ -644,10 +668,26 @@ public:
             if(a.candidate.priority!=b.candidate.priority)return a.candidate.priority>b.candidate.priority;
             return a.area>b.area;});
         std::vector<ReceiverPatch> admitted;std::set<uint32_t> used;
+        atlasTiles_.clear();
+        atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75));
         for(const auto& a:candidates){
             if(used.count(a.candidate.object))continue;
-            if(admitted.size()>=maxReceivers){++m.deferred;continue;}
+            if(admitted.size()>=maxReceivers){
+                atlas010::Tile tile;
+                const auto& b=a.candidate.bounds;
+                if(!atlas_||admitted.size()>=atlas010::maxReceivers||
+                   !pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
+                      std::min(w,b.x+b.w+1)-std::max(0,b.x-1),
+                      std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,50,tile)){
+                    ++m.deferred;continue;
+                }
+                atlasTiles_.push_back(tile);
+            }
             used.insert(a.candidate.object);admitted.push_back(a);
+        }
+        if(atlas_){
+            plan.data[1]=1.f; // D3D11 experimental metadata and metal composite flag
+            if(!atlasTiles_.empty())plan.data.resize((4*size_t(rt_.objects.size())+4)*4,0.f);
         }
         if(adaptive_){
             std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;
