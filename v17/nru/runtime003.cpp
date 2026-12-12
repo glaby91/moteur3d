@@ -128,7 +128,7 @@ void verifyDisk(const PhaseTable& table,int radius){
 Model synthetic(){
     Model m;m.grid=48;m.radius=1;
     // Six faces of a unit cube, sampled at regular lattice positions.
-    for(int x=-24;x<=24;x+=2)for(int y=-24;y<=24;y+=2)for(int z=-24;z<=24;z+=2)
+    for(int x=-24;x<=24;++x)for(int y=-24;y<=24;++y)for(int z=-24;z<=24;++z)
         if(x==-24||x==24||y==-24||y==24||z==-24||z==24)m.q.push_back({int8_t(x),int8_t(y),int8_t(z)});
     return m;
 }
