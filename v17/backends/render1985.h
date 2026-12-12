@@ -118,9 +118,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     depth.assign(count,0.f);
     auto vertex=[&](m3d::V p,m3d::V uv){const auto d=p-cam.eye;return Vertex{m3d::dot(d,cam.r),m3d::dot(d,cam.u),m3d::dot(d,cam.f),uv.x,uv.y};};
     auto project=[&](Vertex a){const float q=1.f/a.z;return Screen{w*.5f+fx*a.x*q,h*.5f-fy*a.y*q,q,a.u*q,a.v*q};};
-    const auto clearEnd=std::chrono::steady_clock::now();
     const auto& bank=prepareTextures(req);
-    const auto textureEnd=std::chrono::steady_clock::now();
     std::size_t spans=0,coveredBlocks=0;
     const bool reference=qEnvironmentVariableIntValue("M3D_1985_REFERENCE")==1;
     const int strength=std::clamp(qEnvironmentVariableIsSet("M3D_1985_XOR_BITS")?
@@ -211,12 +209,13 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
     std::size_t candidates=prepared?0:(useTree?visibleCount:scene.obj.size());
     std::size_t subpixelRejected=0,cardDraws=0,quadDraws=0;
     double bakeMs=0;
+    const bool allowCards=qEnvironmentVariableIntValue("M3D_1985_NO_CARDS")!=1;
     const std::size_t groupCount=prepared?activeGroups.size():1u;
     for(std::size_t groupIndex=0;groupIndex<groupCount;++groupIndex){
       scene25d::Group* group=prepared?&prepared->groups[activeGroups[groupIndex]]:nullptr;
       const scene25d::Card* card=nullptr;
       std::array<m3d::V,4> cardCorners{};
-      if(group&&group->cardEligible&&qEnvironmentVariableIntValue("M3D_1985_NO_CARDS")!=1){
+      if(group&&group->cardEligible&&allowCards){
         const auto center=(group->lo+group->hi)*.5f,half=(group->hi-group->lo)*.5f;
         const auto delta=center-cam.eye;
         const float z=m3d::dot(delta,cam.f),radius=m3d::length(half);
@@ -234,7 +233,7 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             card=&scene25d::bake(*group,scene,dir);
             bakeMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
             cardCorners={center-right+up,center+right+up,center+right-up,center-right-up};
-            ++cardDraws;
+            if(card->usable)++cardDraws;else card=nullptr;
         }
       }
       const std::size_t begin=group?group->first:0,end=group?(card?begin+1:begin+group->count):scene.obj.size();
