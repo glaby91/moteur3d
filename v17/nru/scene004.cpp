@@ -240,7 +240,8 @@ struct Engine{
             bool far=i.c.z>o.radius*8&&rad<=48&&std::abs(i.c.x)<i.c.z*.55&&std::abs(i.c.y)<i.c.z*.55;
             if(!forceExact&&far&&(f.mode==1||f.mode==2)&&std::abs(v.forward.y)<.98)drawTile(o,f,i.c,v);
             else exact(o,f,v);};
-        for(auto i:opaque)draw(i);for(auto i:trans)draw(i);
+        for(auto i:opaque)draw(i);
+        for(auto i:trans)draw(i);
         lastPos=cam.pos;lastTarget=cam.target;lastFov=cam.fov;lastExact=forceExact;lastValid=true;return frame;
     }
 };
