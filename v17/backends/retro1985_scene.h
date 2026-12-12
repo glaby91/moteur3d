@@ -10,7 +10,7 @@
 namespace cse::v17render::retro1985::scene25d {
 using m3d::V;
 struct Face {std::uint32_t first;bool quad;};
-struct Card {std::vector<std::uint32_t> pixels;};
+struct Card {std::vector<std::uint32_t> pixels;bool usable=false;};
 struct Group {
     V lo{},hi{};
     std::size_t first=0,count=0,sourceFirst=0,sourceCount=0;
@@ -75,7 +75,13 @@ inline Prepared build(const Request& req){
         const auto extent=g.hi-g.lo;
         // Only complex, opaque, spatially nondegenerate objects. Buildings
         // made of authored boxes remain real planes, never solid proxies.
-        g.cardEligible=opaque&&g.sourceCount>=128&&g.count*3>g.sourceCount*2&&
+        const QString label=(object.parent+"/"+object.id).toLower();
+        const bool structure=label.contains("escalier")||label.contains("fresque")||
+            label.contains("mosaique")||label.contains(QStringLiteral("mosaïque"))||
+            label.contains("garde-corps")||label.contains("seuil")||
+            label.contains("fond du bassin")||label.contains("verriere")||
+            label.contains(QStringLiteral("verrière"));
+        g.cardEligible=!structure&&opaque&&g.sourceCount>=128&&g.count*3>g.sourceCount*2&&
             extent.y>1.e-4f&&std::min(extent.x,extent.z)>1.e-4f;
         if(g.cardEligible)++out.cardGroups;
         out.groups.push_back(std::move(g));
@@ -153,6 +159,7 @@ inline const Card& bake(Group& g,const m3d::Scene& scene,unsigned dir){
             }
         }
     }
+    card.usable=std::any_of(card.pixels.begin(),card.pixels.end(),[](auto p){return p!=0;});
     return card;
 }
 }
