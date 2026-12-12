@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "escargot/snail_vision.h"
 #include "vulkan/escargot_spirv/plan_session.h"
 
 namespace cse::v17render {
@@ -72,6 +73,7 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
             *packet,optical.pixels,optical.stats,optical.reason);
     }
     if(!optical.ok)return optical;
+    if(request.snailVision)optical.snailMarkers=snail::collect(request,camera,*packet,metrics.reused);
     copyMetrics(metrics,optical.escargotTelemetry);
     optical.stats.rays=metrics.rays;optical.stats.primarySamples=metrics.rays;
     // This pass selects projected geometry; it does not trace rays. Report the

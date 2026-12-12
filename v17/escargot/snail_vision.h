@@ -1,0 +1,85 @@
+#pragma once
+#include "../moteur3d_v17_render.h"
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <QFont>
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <utility>
+namespace cse::v17render::snail {
+// Exact submitted resident geometry. Count each source triangle once even
+// when several receiver patches reuse it. Never fabricate rejected/locked IDs.
+// This diagnostic is deliberately independent of scene objects and BVH.
+inline std::vector<SnailMarker> collect(const Request& req,const m3d::Camera& cam,
+                                      const m3d::EscargotPacketBuild& plan,bool cached){
+    std::vector<SnailMarker> result;
+    if(!req.snailVision||req.directPresent||!req.scene||!plan.resident.enabled||
+       !plan.rasterProjected||req.width<=0||req.height<=0||cam.tanHalf<=0||cam.aspect<=0)return result;
+    const auto& scene=req.scene->renderScene;
+    const auto& owner=scene.escargotReceiverIds;
+    if(owner.size()!=scene.obj.size())return result;
+    struct Bounds{m3d::V lo{},hi{};uint32_t count=0;};
+    std::map<uint32_t,Bounds> sources;
+    std::set<std::pair<uint32_t,uint32_t>> seen;
+    for(const auto& block:plan.resident.blocks){
+        if(!block.count||size_t(block.first)>=owner.size()||
+           size_t(block.count)>owner.size()-block.first||
+           !seen.emplace(block.first,block.count).second)continue;
+        for(uint32_t k=0;k<block.count;++k){
+            const size_t i=size_t(block.first)+k;
+            const uint32_t id=owner[i];
+            if(!id)continue;
+            const auto& obj=scene.obj[i];
+            auto& box=sources[id];
+            if(!box.count){box.lo=obj.mn;box.hi=obj.mx;}
+            else{
+                box.lo={std::min(box.lo.x,obj.mn.x),std::min(box.lo.y,obj.mn.y),std::min(box.lo.z,obj.mn.z)};
+                box.hi={std::max(box.hi.x,obj.mx.x),std::max(box.hi.y,obj.mx.y),std::max(box.hi.z,obj.mx.z)};
+            }
+            ++box.count;
+        }
+    }
+    for(const auto& entry:sources){
+        const auto& b=entry.second;
+        const m3d::V top{(b.lo.x+b.hi.x)*.5f,b.hi.y,(b.lo.z+b.hi.z)*.5f};
+        const auto q=top-cam.eye;
+        const float z=m3d::dot(q,cam.f);
+        if(!std::isfinite(z)||z<.08f)continue;
+        const float x=(.5f+.5f*m3d::dot(q,cam.r)/(z*cam.tanHalf))*req.width;
+        const float y=(.5f-.5f*m3d::dot(q,cam.u)*cam.aspect/(z*cam.tanHalf))*req.height;
+        if(!std::isfinite(x)||!std::isfinite(y)||x<0||y<0||x>=req.width||y>=req.height)continue;
+        result.push_back({x,y,entry.first,b.count,cached});
+    }
+    return result;
+}
+// Small vector glyph rather than emoji/font dependency; only on the final
+// QImage. Green = selected, blue = entire cached plan reused. Counts are
+// submitted source triangles, not inferred visibility or ray counts.
+inline void paint(QImage& image,const std::vector<SnailMarker>& markers){
+    if(image.isNull())return;
+    QPainter p(&image);p.setRenderHint(QPainter::Antialiasing,true);
+    QFont font=p.font();font.setPixelSize(11);p.setFont(font);
+    for(const auto& marker:markers){
+        p.save();
+        p.translate(std::clamp(marker.x,18.f,float(std::max(18,image.width()-18))),
+                    std::clamp(marker.y-17.f,14.f,float(std::max(14,image.height()-23))));
+        const QColor c=marker.cached?QColor(83,190,255):QColor(104,238,115);
+        p.setPen(QPen(QColor(16,24,30,220),2.5));p.setBrush(c);
+        p.drawRoundedRect(QRectF(-13,2,27,6),3,3);
+        p.drawEllipse(QRectF(-11,-11,19,19));
+        p.drawEllipse(QRectF(8,-3,7,9));
+        p.setPen(QPen(QColor(20,65,48),1.4));p.setBrush(Qt::NoBrush);
+        QPainterPath shell; shell.moveTo(-2,-2);shell.cubicTo(4,-8,8,2,0,4);shell.cubicTo(-9,6,-13,-5,-5,-8);p.drawPath(shell);
+        p.setPen(QPen(c,2));p.drawLine(QPointF(11,-1),QPointF(9,-9));p.drawLine(QPointF(13,-1),QPointF(17,-8));
+        const QString label=QString::number(marker.triangles)+QStringLiteral(" tri");
+        const QRectF labelRect(-28,10,56,15);p.fillRect(labelRect,QColor(10,18,24,215));p.setPen(Qt::white);p.drawText(labelRect,Qt::AlignCenter,label);
+        p.restore();
+    }
+    p.setPen(Qt::white);p.fillRect(QRectF(7,image.height()-30,250,23),QColor(10,18,24,210));
+    p.drawText(QRectF(13,image.height()-30,240,23),Qt::AlignVCenter,
+        QStringLiteral("SNAIL VISION | %1 sources à l’écran").arg(qulonglong(markers.size())));
+}
+}

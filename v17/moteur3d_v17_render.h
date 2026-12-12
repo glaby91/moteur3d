@@ -72,8 +72,10 @@ struct EscargotTelemetry {
     uint64_t residentPlanSignature{};
     uint32_t asyncRankHits=0;
 };
+struct SnailMarker {float x=0,y=0;uint32_t object=0,triangles=0;bool cached=false;};
 struct Result {
     QImage image;
+    std::vector<SnailMarker> snailMarkers;
     scenecompat::CameraPose cameraPose;
     QString renderer;
     QString error;
@@ -133,6 +135,7 @@ struct Request {
     std::shared_ptr<scenecompat::Runtime> scene;
     std::shared_ptr<const scenecompat::Database> sceneDatabase;
     bool escargot=false;
+    bool snailVision=false; // diagnostic QImage only; never enters scene geometry
     std::shared_ptr<CpuShadowCache> shadowCache;
     std::shared_ptr<std::atomic<uint64_t>> serial;
     uint64_t generation=0;
@@ -166,6 +169,7 @@ struct Request {
 
 struct BackendResult {
     QImage image;
+    std::vector<SnailMarker> snailMarkers;
     QString renderer;
     double milliseconds=0.0;
     std::vector<uint32_t> pixels;

@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "escargot/snail_vision.h"
 #include "weather/solar_cycle.h"
 #include "backends/resource_lifecycle.h"
 #include "backends/backend_camera_policy.h"
@@ -243,6 +244,7 @@ void collectRasterPresentation(const Request& request,BackendResult& backend,
                                Result& result,const RenderWork& work){
     if(backend.escargotTelemetry.available)
         result.escargotTelemetry=backend.escargotTelemetry;
+    result.snailMarkers=std::move(backend.snailMarkers);
     result.nativeFailure=std::move(backend.nativeFailure);
     result.nativeFallback=backend.nativeFallback;
     result.featureFallback=backend.featureFallback;
@@ -379,6 +381,8 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
     for(int y=0;y<request.height;++y)
         std::memcpy(image.scanLine(y),work.pixels.data()+size_t(y)*request.width,
                     size_t(request.width)*4);
+    if(request.snailVision&&result.escargotTelemetry.available&&!result.featureFallback)
+        snail::paint(image,result.snailMarkers);
     result.image=std::move(image);
     return result;
 }

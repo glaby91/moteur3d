@@ -1109,6 +1109,7 @@ private:
     quint64 radioAttempt_=0;
     quint64 radioPlayerAttempt_=0;
     bool rendererHudVisible_=true;
+    bool snailVision_=false;
     cse::RadioAudio radioAudio_;
     QTimer audioTimer_;
     QNetworkAccessManager* radioNetwork_=nullptr;
@@ -1707,6 +1708,10 @@ protected:
         if(exploring_ && (event->type()==QEvent::KeyPress ||
                           event->type()==QEvent::KeyRelease)){
             auto* key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_E && key->modifiers()==(Qt::ControlModifier|Qt::AltModifier)){
+                if(event->type()==QEvent::KeyPress&&!key->isAutoRepeat())toggleSnailVision();
+                key->accept();return true;
+            }
             if(isPipboyKey(key)){
                 key->accept();
                 const bool dashboardVisible=diagnosticsDashboard_ &&
@@ -1790,7 +1795,21 @@ protected:
         }
         return QMainWindow::eventFilter(watched,event);
     }
+    void toggleSnailVision(){
+        if(!snailVision_&&!escargotSelected()){
+            statusBar()->showMessage(QStringLiteral("Snail Vision : activez Z Escargot (F8)."),4000);return;
+        }
+        snailVision_=!snailVision_;
+        renderSerial_->fetch_add(1);
+        selectBackendOutputWindow();
+        restoreExplorationViewportFocus();
+        requestRender();
+        statusBar()->showMessage(snailVision_?QStringLiteral("Snail Vision : diagnostic QImage activé"):QStringLiteral("Snail Vision désactivé"),4000);
+    }
     void keyPressEvent(QKeyEvent* e) override{
+        if(e->key()==Qt::Key_E&&e->modifiers()==(Qt::ControlModifier|Qt::AltModifier)){
+            if(!e->isAutoRepeat())toggleSnailVision();e->accept();return;
+        }
         if(e->key()==Qt::Key_F8 && escargotBox_ && escargotBox_->isEnabled()){
             if(!e->isAutoRepeat())escargotBox_->setChecked(!escargotBox_->isChecked());
             e->accept();return;
@@ -3059,8 +3078,9 @@ private:
         form->addRow(escargotBox_);
         connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
             if(!backendBox_||!supportsEscargotBackend(backendBox_->currentIndex()))return;
-            // Keep the same HWND, swapchain and presentation option on F8.
+            // Keep the normal HWND/swapchain on F8; diagnostic mode needs QImage.
             renderSerial_->fetch_add(1);
+            if(snailVision_)selectBackendOutputWindow();
             updateRendererStamp();
             requestRender();
         });
@@ -3948,6 +3968,8 @@ private:
                escargotBox_&&escargotBox_->isChecked();
     }
     bool nativeDirectSelected() const{
+        // Debug glyphs are composited on QImage, never into the optical scene.
+        if(snailVision_&&escargotSelected())return false;
 #ifdef _WIN32
         // Each native backend presents into its own backend-specific top-level
         // ImageView HWND; DXGI and Vulkan never share a target window.
@@ -4547,6 +4569,7 @@ private:
         renderRequest.scene=snapshot;
         renderRequest.sceneDatabase=sceneDatabase_;
         renderRequest.escargot=escargotSelected();
+        renderRequest.snailVision=snailVision_&&renderRequest.escargot;
         renderRequest.shadowCache=shadowCache;
         renderRequest.serial=serial;
         renderRequest.generation=token;

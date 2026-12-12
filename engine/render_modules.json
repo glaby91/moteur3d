@@ -411,7 +411,7 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v17"
       ],
@@ -463,17 +463,18 @@
     },
     {
       "id": "z_escargot_debug",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Standalone world-space snail/matrix debug geometry, no scene mutation",
+      "description": "Standalone world-space debug geometry and opt-in QImage Snail Vision from actual submitted resident blocks; no scene mutation.",
       "dependencies": [
         "z_escargot"
       ],
       "sources": [
-        "v17/escargot/debug.h"
+        "v17/escargot/debug.h",
+        "v17/escargot/snail_vision.h"
       ]
     },
     {
@@ -492,13 +493,13 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
@@ -560,7 +561,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v17"
       ],

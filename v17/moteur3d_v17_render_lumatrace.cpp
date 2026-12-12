@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "escargot/snail_vision.h"
 #include "telemetry/escargot_snapshot.h"
 #ifdef _WIN32
 #include "escargot/gpu_packet.h"
@@ -104,6 +105,7 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
                 ?m3d::renderD3D11EscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason)
                 :m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(!result.ok)return result; // Never silently switch to per-pixel BVH4.
+        if(request.snailVision)result.snailMarkers=snail::collect(request,camera,plan,m.reused);
         result.escargotTelemetry=cse::telemetry::projectedMetrics(m);
         result.escargotTelemetry.asyncRankHits=m.asyncRankHits;
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
