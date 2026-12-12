@@ -1,4 +1,5 @@
 #include "m3d_engine.h"
+#include "m3d_texture_mip_policy.h"
 #include "m3d_zshadow005.h"
 #include <optional>
 #include "m3d_static_geometry_prepare.h"
@@ -2429,14 +2430,14 @@ private:
             const Material& material=scene.mat[m];
             if(!reuseColor){
             if(!material.colorMip.empty()){
-                const ColorLevel& l=material.colorMip[std::min<size_t>(level,material.colorMip.size()-1)];
+                const ColorLevel& l=material.colorMip[texture_mip::sourceIndex(material.colorMip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint32_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=(c>>16)&255,g=(c>>8)&255,b=c&255;
                     color[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
                 }
             }else if(!material.mip.empty()){
-                const Level& l=material.mip[std::min<size_t>(level,material.mip.size()-1)];
+                const Level& l=material.mip[texture_mip::sourceIndex(material.mip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint16_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=((c>>11)&31)*255/31,g=((c>>5)&63)*255/63,b=(c&31)*255/31;
@@ -2445,7 +2446,7 @@ private:
             }else std::fill(color.begin(),color.end(),0xff808080u);
             }
             if(!material.normalMip.empty()){
-                const Level& l=material.normalMip[std::min<size_t>(level,material.normalMip.size()-1)];
+                const Level& l=material.normalMip[texture_mip::sourceIndex(material.normalMip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint16_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=((c>>11)&31)*255/31,g=((c>>5)&63)*255/63,b=(c&31)*255/31;
@@ -2453,7 +2454,7 @@ private:
                 }
             }
             if(!material.roughnessMip.empty()){
-                const Level& l=material.roughnessMip[std::min<size_t>(level,material.roughnessMip.size()-1)];
+                const Level& l=material.roughnessMip[texture_mip::sourceIndex(material.roughnessMip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     (*rough)[size_t(y)*targetSize+x]=uint8_t(((l.p[size_t(sy)*l.size+sx]>>11)&31)*255/31);
@@ -2540,7 +2541,7 @@ private:
                 for(UINT level=0;level<preservedMips;level++){
                     const UINT targetSize=std::max(1u,preservedSize>>level);
                     const ColorLevel& source=material.colorMip[
-                        std::min<size_t>(level,material.colorMip.size()-1)];
+                        texture_mip::sourceIndex(material.colorMip,targetSize)];
                     if(!source.size||source.p.size()<size_t(source.size)*source.size){
                         error=L"Invalid protected texture color mip.";return false;
                     }
