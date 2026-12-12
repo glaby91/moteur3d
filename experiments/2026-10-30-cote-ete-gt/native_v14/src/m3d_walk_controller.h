@@ -113,7 +113,7 @@ inline bool sideBlocked(const Scene& scene,V from,V to,
             V start=V{from.x,feetY+h,from.z}
                     +direction*(cfg.radius*.90f)+side*(lateral*cfg.radius);
             Hit wall{};
-            closest(scene,Ray{start,direction},wall,nullptr,false,-1,false);
+            closest(scene,Ray{start,direction},wall,nullptr,false,-1,false,d+.015f);
             if(wall.id>=0&&wall.t<d+.015f &&
                wall.n.y<cfg.minWalkableNormalY){
                 return true;
@@ -126,7 +126,7 @@ inline bool ceilingBlocked(const Scene& scene,V feet,
                            const Settings& cfg={},bool crouched=false){
     Hit top{};
     closest(scene,Ray{feet+V{0.f,.42f,0.f},{0.f,1.f,0.f}},top,
-            nullptr,false,-1,false);
+            nullptr,false,-1,false,(crouched?cfg.crouchedBodyHeight:cfg.bodyHeight)-.42f);
     const float bodyHeight=crouched?cfg.crouchedBodyHeight:cfg.bodyHeight;
     return top.id>=0 && top.t<(bodyHeight-.42f);
 }

@@ -19,6 +19,36 @@ inline std::pair<Cell,Cell> split(Cell c,int w){
     auto mid=c.ids.begin()+c.ids.size()/2;
     Cell a,b;a.ids.assign(c.ids.begin(),mid);b.ids.assign(mid,c.ids.end());return {std::move(a),std::move(b)};
 }
+// Balanced implicit KD tree; exact lexicographic (squared distance,id)
+// order. Equal-distance subtrees are never pruned.
+using Neighbor=std::pair<int64_t,int>;
+using Neighbors=std::array<Neighbor,4>;
+inline void insertNeighbor(Neighbors& nearest,Neighbor p){
+    if(p>=nearest.back())return;
+    for(int k=0;k<4;++k)if(p<nearest[k]){for(int l=3;l>k;--l)nearest[l]=nearest[l-1];nearest[k]=p;break;}
+}
+class ExactNeighbors {
+    std::vector<int> ids_;int w_;
+    int coord(int i,int axis)const{return axis?i/w_:i%w_;}
+    void build(size_t lo,size_t hi,int axis){
+        if(hi-lo<2)return;
+        const size_t mid=lo+(hi-lo)/2;
+        std::nth_element(ids_.begin()+lo,ids_.begin()+mid,ids_.begin()+hi,[&](int a,int b){return std::pair<int,int>{coord(a,axis),a}<std::pair<int,int>{coord(b,axis),b};});
+        build(lo,mid,axis^1);build(mid+1,hi,axis^1);
+    }
+    void visit(int i,size_t lo,size_t hi,int axis,Neighbors& nearest)const{
+        if(lo==hi)return;
+        const size_t mid=lo+(hi-lo)/2;const int j=ids_[mid];
+        insertNeighbor(nearest,{distance(i,j,w_),j});
+        const int64_t delta=int64_t(coord(i,axis))-coord(j,axis);
+        if(delta<0){visit(i,lo,mid,axis^1,nearest);if(delta*delta<=nearest.back().first)visit(i,mid+1,hi,axis^1,nearest);}
+        else{visit(i,mid+1,hi,axis^1,nearest);if(delta*delta<=nearest.back().first)visit(i,lo,mid,axis^1,nearest);}
+    }
+public:
+    ExactNeighbors(const std::vector<int>& ids,int w):w_(w){if(ids.size()>=64&&w>0){ids_=ids;build(0,ids_.size(),0);}}
+    bool active()const{return !ids_.empty();}
+    void query(int i,Neighbors& nearest)const{visit(i,0,ids_.size(),0,nearest);}
+};
 // All points supplied are geometrically valid receiver/source intersections.
 // No ray lookup at a rectangle corner outside the reflected object.
 // Budget is a count of observations (caller reserves two BVH queries each).
@@ -91,15 +121,13 @@ template<class Trace> Stats reconstruct(int w,const std::vector<int>& domain,int
     // Shared global stencil for the visibility scalar only; UV projection
     // is not touched. No independent tile-local texture or mask transforms.
     // Exact measured values override the interpolation. No samples => unknown.
+    const ExactNeighbors spatial(measured,w);
     for(int i:domain){
         if(values[i]>=0){mask[i]=float(values[i]);continue;}
         std::array<std::pair<int64_t,int>,4> nearest;
         nearest.fill({std::numeric_limits<int64_t>::max(),-1});
-        for(int j:measured){
-            auto p=std::pair<int64_t,int>{distance(i,j,w),j};
-            if(p>=nearest.back())continue;
-            for(int k=0;k<4;++k)if(p<nearest[k]){for(int l=3;l>k;--l)nearest[l]=nearest[l-1];nearest[k]=p;break;}
-        }
+        if(spatial.active())spatial.query(i,nearest);
+        else for(int j:measured)insertNeighbor(nearest,{distance(i,j,w),j});
         double sum=0,weight=0;for(auto p:nearest)if(p.second>=0){double z=1./(1.+double(p.first));sum+=z*values[p.second];weight+=z;}
         if(weight>0)mask[i]=float(sum/weight);
     }

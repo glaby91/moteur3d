@@ -50,6 +50,11 @@ V unpack565(uint16_t c){return{float(c>>11)*1.f/31,float(c>>5&63)/63,float(c&31)
 float srgbToLinear(float c){return c<=.04045f?c/12.92f:std::pow((c+.055f)/1.055f,2.4f);}
 float linearToSrgb(float c){return c<=.0031308f?c*12.92f:1.055f*std::pow(c,1.f/2.4f)-.055f;}
 V srgbToLinear(V c){return{srgbToLinear(c.x),srgbToLinear(c.y),srgbToLinear(c.z)};}
+// All mip inputs are packed RGB8: cache the exact original float expression.
+V linearRgb8(uint32_t c){
+    static const auto lut=[](){std::array<float,256> a{};for(unsigned i=0;i<256;++i)a[i]=srgbToLinear(float(i)/255);return a;}();
+    return {lut[(c>>16)&255],lut[(c>>8)&255],lut[c&255]};
+}
 V linearToSrgb(V c){return{linearToSrgb(c.x),linearToSrgb(c.y),linearToSrgb(c.z)};}
 uint32_t hash32(uint32_t x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}
 float noise(int x,int y,uint32_t seed){return float(hash32(uint32_t(x)*73856093u ^ uint32_t(y)*19349663u ^ seed)&0xffffu)/65535.f;}
@@ -492,7 +497,7 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
             V sum{},normal{};float squared=0;
             for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++){
                 const size_t at=size_t(y*2+dy)*prev+x*2+dx;
-                sum=sum+srgbToLinear(unpack(source.p[at]));
+                sum=sum+linearRgb8(source.p[at]);
                 const V n=unpack565(normals.p[at])*2.f-V{1,1,1};normal=normal+n;
                 const float r=unpack565(rough.p[at]).x;squared+=r*r;
             }
@@ -535,8 +540,8 @@ bool replaceAlbedoWithImage(Material& mat,const QString& file,QString& error){
         for(int y=0;y<d;y++)for(int x=0;x<d;x++){
             V sum{};
             for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++)
-                sum=sum+srgbToLinear(unpack(previous.p[
-                    size_t(2*y+dy)*from+size_t(2*x+dx)]));
+                sum=sum+linearRgb8(previous.p[
+                    size_t(2*y+dy)*from+size_t(2*x+dx)]);
             next.p[size_t(y)*d+x]=rgb(linearToSrgb(sum*.25f));
         }
     }

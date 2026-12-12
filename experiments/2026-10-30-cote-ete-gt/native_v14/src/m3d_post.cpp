@@ -41,7 +41,25 @@ std::vector<uint32_t> bloomGlow(const std::vector<uint32_t>&src,int w,int h,unsi
  constexpr int radius=5,weightSum=(radius+1)*(radius+1);
  auto parallel=[&](auto&&fn,int rows){std::atomic<int>next{0};auto work=[&]{for(;;){int y0=next.fetch_add(8);if(y0>=rows)break;for(int y=y0;y<std::min(rows,y0+8);y++)fn(y);}};threads=std::max(1u,std::min(threads,(unsigned)rows));if(threads==1)work();else{std::vector<std::thread>pool;pool.reserve(threads-1);for(unsigned i=1;i<threads;i++)pool.emplace_back(work);work();for(auto&t:pool)t.join();}};
  parallel([&](int y){for(int x=0;x<w;x++){uint32_t p=src[size_t(y)*w+x];bright[size_t(y)*w+x]={std::max(0.f,float((p>>16)&255)-185.f),std::max(0.f,float((p>>8)&255)-185.f),std::max(0.f,float(p&255)-185.f)};}},h);
- parallel([&](int y){for(int x=0;x<w;x++){RGB sum;for(int k=-radius;k<=radius;k++){int sx=std::clamp(x+k,0,w-1),weight=radius+1-std::abs(k);const RGB q=bright[size_t(y)*w+sx];sum.r+=q.r*weight;sum.g+=q.g*weight;sum.b+=q.b*weight;}horizontal[size_t(y)*w+x]={sum.r/weightSum,sum.g/weightSum,sum.b/weightSum};}},h);
+ // Integer-valued bright channels (0..70) and sums are exact in float.
+ // T(x+1)-T(x) = sum[x+1..x+6] - sum[x-5..x], with edge replication.
+ parallel([&](int y){
+  const size_t row=size_t(y)*w;
+  auto at=[&](int x){return bright[row+std::clamp(x,0,w-1)];};
+  auto add=[](RGB& a,RGB b){a.r+=b.r;a.g+=b.g;a.b+=b.b;};
+  auto sub=[](RGB& a,RGB b){a.r-=b.r;a.g-=b.g;a.b-=b.b;};
+  RGB sum,left,right;
+  for(int k=-radius;k<=radius;++k){const RGB q=at(k);const int weight=radius+1-std::abs(k);add(sum,{q.r*weight,q.g*weight,q.b*weight});}
+  for(int k=-radius;k<=0;++k)add(left,at(k));
+  for(int k=1;k<=radius+1;++k)add(right,at(k));
+  for(int x=0;x<w;++x){
+   horizontal[row+x]={sum.r/weightSum,sum.g/weightSum,sum.b/weightSum};
+   if(x+1==w)break;
+   add(sum,right);sub(sum,left);
+   add(left,at(x+1));sub(left,at(x-radius));
+   add(right,at(x+radius+2));sub(right,at(x+1));
+  }
+ },h);
  parallel([&](int y){for(int x=0;x<w;x++){RGB sum;for(int k=-radius;k<=radius;k++){int sy=std::clamp(y+k,0,h-1),weight=radius+1-std::abs(k);const RGB q=horizontal[size_t(sy)*w+x];sum.r+=q.r*weight;sum.g+=q.g*weight;sum.b+=q.b*weight;}const RGB q={sum.r/weightSum,sum.g/weightSum,sum.b/weightSum};const uint32_t p=src[size_t(y)*w+x];auto add=[&](int shift,float glow){return std::min(255.f,float((p>>shift)&255)+glow*strength);};out[size_t(y)*w+x]=0xff000000u|(uint32_t(add(16,q.r))<<16)|(uint32_t(add(8,q.g))<<8)|uint32_t(add(0,q.b));}},h);
  return out;
 }
@@ -50,9 +68,12 @@ std::vector<uint32_t> denoiseBilateral(const std::vector<uint32_t>&src,int w,int
  std::vector<uint32_t>out(size_t(w)*size_t(h));std::atomic<int>nextRow{0};
  const float spatial[5]={.1353f,.6065f,1.f,.6065f,.1353f};const float sigma=20.f,invVariance=1.f/(2.f*sigma*sigma);
  auto luma=[](uint32_t p){return .2126f*float((p>>16)&255)+.7152f*float((p>>8)&255)+.0722f*float(p&255);};
+ // Read-only luminance map: same float operations and accumulation order.
+ std::vector<float> luminance(size_t(w)*size_t(h));
+ for(size_t i=0;i<luminance.size();++i)luminance[i]=luma(src[i]);
  auto worker=[&](){for(;;){const int y=nextRow.fetch_add(1);if(y>=h)break;for(int x=0;x<w;x++){
-  const uint32_t center=src[size_t(y)*w+x];const float centerLuma=luma(center);float sumR=0,sumG=0,sumB=0,sumW=0;
-  for(int dy=-2;dy<=2;dy++){const int sy=std::clamp(y+dy,0,h-1);for(int dx=-2;dx<=2;dx++){const int sx=std::clamp(x+dx,0,w-1);const uint32_t p=src[size_t(sy)*w+sx];const float dl=luma(p)-centerLuma;const float weight=spatial[dy+2]*spatial[dx+2]*std::exp(-dl*dl*invVariance);sumR+=float((p>>16)&255)*weight;sumG+=float((p>>8)&255)*weight;sumB+=float(p&255)*weight;sumW+=weight;}}
+  const float centerLuma=luminance[size_t(y)*w+x];float sumR=0,sumG=0,sumB=0,sumW=0;
+  for(int dy=-2;dy<=2;dy++){const int sy=std::clamp(y+dy,0,h-1);for(int dx=-2;dx<=2;dx++){const int sx=std::clamp(x+dx,0,w-1);const uint32_t p=src[size_t(sy)*w+sx];const float dl=luminance[size_t(sy)*w+sx]-centerLuma;const float weight=spatial[dy+2]*spatial[dx+2]*std::exp(-dl*dl*invVariance);sumR+=float((p>>16)&255)*weight;sumG+=float((p>>8)&255)*weight;sumB+=float(p&255)*weight;sumW+=weight;}}
   out[size_t(y)*w+x]=0xff000000u|(uint32_t(std::lround(sumR/sumW))<<16)|(uint32_t(std::lround(sumG/sumW))<<8)|uint32_t(std::lround(sumB/sumW));
  }}};
  threads=std::max(1u,std::min(threads,unsigned(h)));std::vector<std::thread>pool;pool.reserve(threads>0?threads-1:0);for(unsigned i=1;i<threads;i++)pool.emplace_back(worker);worker();for(auto&t:pool)t.join();return out;

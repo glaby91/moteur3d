@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "scene_runtime",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v16",
         "v17"
@@ -84,7 +84,7 @@
     },
     {
       "id": "cpu_postprocess",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
@@ -430,7 +430,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v17"
       ],
@@ -457,7 +457,8 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_raster_d3d11.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h",
-        "v17/escargot/prepared_footprint.h"
+        "v17/escargot/prepared_footprint.h",
+        "v17/escargot/object_visibility.h"
       ]
     },
     {
@@ -693,6 +694,22 @@
       ],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lt2_experimental004.h"
+      ]
+    },
+    {
+      "id": "walk_collision",
+      "revision": "001",
+      "engines": [
+        "v16",
+        "v17"
+      ],
+      "optional": false,
+      "description": "Bounded horizontal and ceiling collision queries; existing walking behavior retained.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_walk_controller.h"
+      ],
+      "dependencies": [
+        "cpu_intersection"
       ]
     }
   ]
