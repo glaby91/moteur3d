@@ -1,0 +1,78 @@
+name: Z Escargot 009 diagnostic
+on:
+  push:
+    branches: [feature/z-escargot-009-diagnostic]
+    paths: ['.github/workflows/z-escargot-009.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - name: Fetch experimental scene
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force scene-download | Out-Null
+          curl.exe -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene-download/V17-scene.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive scene-download/V17-scene.zip -DestinationPath scene-data
+      - name: Compile isolated benchmark
+        shell: pwsh
+        run: |
+          $scene = (Resolve-Path scene-data/benchmark-civic).Path
+          cmake -S v17 -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DM3D_REQUIRE_VULKAN=OFF -DCSE_WARP_EXTERNAL_BACKENDS=ON -DCSE_WARP_BACKEND_TESTS=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target v17_escargot009_diagnostic --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package autonomous diagnostic
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build -Recurse -Filter v17_escargot009_diagnostic.exe | Select-Object -First 1
+          if (!$exe) { throw "missing benchmark" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "$($exe.DirectoryName)/*" dist -Recurse -Force
+          $core=Get-ChildItem build -Recurse -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          Copy-Item $core.FullName dist -Force
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-translations dist/v17_escargot009_diagnostic.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item scene-download/V17-scene.zip dist/
+          Copy-Item v17/tools/LANCER_ESCARGOT009.bat,v17/tools/escargot009_run.ps1,v17/tools/escargot009_summary.py dist/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Z-Escargot-009-hardware-diagnostic
+          path: dist/
+          if-no-files-found: error
+      - name: Run bounded software smoke only
+        shell: pwsh
+        run: |
+          $scene=(Resolve-Path scene-data/benchmark-civic/scene.json).Path
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          $status=@{}
+          foreach($mode in @('A','B','C','D')){
+            & dist/v17_escargot009_diagnostic.exe $scene "smoke/$mode" $mode --ci-smoke
+            $status[$mode]=$LASTEXITCODE
+          }
+          $status | ConvertTo-Json | Set-Content smoke/exit-codes.json
+          python v17/tools/escargot009_summary.py smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (@($status.Values | Where-Object { $_ -ne 0 }).Count) { throw "one or more smoke modes failed" }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Z-Escargot-009-software-smoke
+          path: smoke/
+          if-no-files-found: ignore
