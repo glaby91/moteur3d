@@ -746,17 +746,18 @@
     },
     {
       "id": "render1985",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Experimental software scanline renderer, opaque textured scene geometry, independent of PBR and shadows.",
+      "description": "Experimental CPU scanline renderer with bounded prelit RGB/LIGHT textures, fixed point sampling and Boolean XOR variation; independent of PBR and shadows.",
       "dependencies": [
         "scene_runtime"
       ],
       "sources": [
-        "v17/backends/render1985.h"
+        "v17/backends/render1985.h",
+        "v17/backends/retro1985_bits.h"
       ]
     }
   ]
