@@ -14,8 +14,11 @@ foreach($period in @('day','night')){
    if($variant -eq '010'){$opts+='--atlas'}
    if($mode -eq 'B'){$opts+='--capture'}
    Write-Host "Diagnostic $key (fresh process, 720p, MSAA 1x)"
-   & "$PSScriptRoot/v17_escargot010_diagnostic.exe" $scene (Join-Path $out $key) $mode @opts
-   $status[$key]=$LASTEXITCODE
+   $target=Join-Path $out $key
+   New-Item -ItemType Directory -Force $target | Out-Null
+   $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $target),$mode)+$opts
+   $p=Start-Process -FilePath "$PSScriptRoot/v17_escargot010_diagnostic.exe" -ArgumentList $arguments -Wait -PassThru -RedirectStandardError "$target/startup.log" -RedirectStandardOutput "$target/stdout.log"
+   $status[$key]=$p.ExitCode
    $status | ConvertTo-Json | Set-Content "$out/exit-codes.json"
   }
  }
