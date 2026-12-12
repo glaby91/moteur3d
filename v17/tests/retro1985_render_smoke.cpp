@@ -27,6 +27,10 @@ int main(int argc,char** argv){
     for(unsigned i=0;i<1000;++i)scene.obj.push_back(triangle(0,4,1));
     for(unsigned i=0;i<1000;++i)scene.obj.push_back(triangle(50,4,1));
     scene.order.resize(scene.obj.size());std::iota(scene.order.begin(),scene.order.end(),0u);
+    // BVH leaf order is intentionally unlike submission order, including
+    // equal-depth overlaps and crossing visibility-word boundaries.
+    std::reverse(scene.order.begin(),scene.order.begin()+1001);
+    std::reverse(scene.order.begin()+1001,scene.order.end());
     scene.node.resize(3);scene.root=0;
     scene.node[0].mn={-1,-1,2};scene.node[0].mx={51,1,4};
     scene.node[0].left=1;scene.node[0].right=2;
