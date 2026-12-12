@@ -1,0 +1,126 @@
+name: NRU 005 — cache-first scene compositor
+on:
+  push:
+    branches: ['feature/nru-scene-005']
+    paths: ['v17/nru/**', '.github/workflows/nru-scene-005.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile reference and candidate on identical runner
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene004.cpp -o nru_scene004
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene005.cpp -o nru_scene005
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-004-linux-scene
+          run-id: 48997659818
+          github-token: ${{ github.token }}
+          path: source004
+      - name: Benchmark baseline then enlarged cache
+        run: |
+          set -o pipefail
+          mkdir -p results/{baseline,ram,baked,motion_ram,motion_baked}
+          test -f source004/nru004/scene.nru
+          ./nru_scene004 source004/nru004 results/baseline 640 360 | tee results/baseline/runtime.log
+          ./nru_scene005 source004/nru004 results/ram 640 360 no-bake | tee results/ram/runtime.log
+      - name: Offline bake of reference camera patterns
+        run: |
+          set -o pipefail
+          ./nru_scene005 source004/nru004 results 640 360 bake | tee results/bake.log
+      - name: Benchmark persistent bank and independent nearby camera poses
+        run: |
+          set -o pipefail
+          ./nru_scene005 source004/nru004 results/baked 640 360 | tee results/baked/runtime.log
+          ./nru_scene005 source004/nru004 results/motion_ram 640 360 motion-no-bake | tee results/motion_ram/runtime.log
+          ./nru_scene005 source004/nru004 results/motion_baked 640 360 motion | tee results/motion_baked/runtime.log
+      - name: Verify identical frames and report measured gains
+        run: |
+          python - <<'PY'
+          import csv,json,pathlib,statistics,hashlib
+          root=pathlib.Path("results")
+          groups={}
+          for name in ("baseline","ram","baked","motion_ram","motion_baked"):
+              p=root/name
+              rows=list(csv.DictReader((p/"bench.csv").open()))
+              assert len(rows)==116
+              hashes={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.glob("*.ppm")}
+              assert len(hashes)==58
+              groups[name]=(rows,hashes)
+          for a,b in (("baseline","ram"),("baseline","baked"),("motion_ram","motion_baked")):
+              assert groups[a][1]==groups[b][1],f"image difference {a}/{b}"
+          summary={}
+          for name,(rows,_) in groups.items():
+              summary[name]={}
+              for mode in ("cold","warm","unchanged","exact"):
+                  r=[x for x in rows if x["mode"]==mode]
+                  times=[float(x["ms"]) for x in r]
+                  stats={"mean_ms":statistics.mean(times),"median_ms":statistics.median(times),"max_ms":max(times)}
+                  for field in ("cache_hit","cache_miss","stamps","triangles","baked_hits","occluded_tiles"):
+                      stats[field]=sum(int(x.get(field,0)) for x in r)
+                  summary[name][mode]=stats
+          out={"same_images":True,"cameras":29,"resolution":[640,360],
+               "precomputed_bytes":pathlib.Path("source004/nru004/precomputed.nrt").stat().st_size,
+               "stats":summary,"scope":"Flat-color independent NRU prototype. Motion poses displaced 0.25m and target shifted 0.85m from master cameras. Exact geometry fallback remains."}
+          (root/"summary.json").write_text(json.dumps(out,indent=2))
+          print(json.dumps(out,indent=2))
+          PY
+      - name: Publish comparisons
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-005-benchmarks
+          path: results/
+          if-no-files-found: warn
+      - name: Publish standalone Linux scene
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-005-linux-scene
+          path: |
+            nru_scene005
+            source004/nru004/
+          compression-level: 3
+  windows:
+    needs: compare
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile Windows standalone
+        run: cl /nologo /O2 /MT /std:c++17 /EHsc /W4 v17/nru/scene005.cpp /Fe:nru_scene005.exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-005-linux-scene
+          path: package
+      - name: Assemble offline Windows package and test
+        shell: pwsh
+        run: |
+          Copy-Item nru_scene005.exe package/
+          Remove-Item package/nru_scene005 -ErrorAction SilentlyContinue
+          if (!(Test-Path package/source004/nru004/scene.nru)) { throw 'Scene missing' }
+          @'
+          @echo off
+          cd /d "%~dp0"
+          nru_scene005.exe source004\nru004 preview 640 360
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_NRU005.bat
+          Push-Location package
+          .\nru_scene005.exe source004/nru004 preview 640 360
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-005-windows-offline
+          path: package/
+          compression-level: 3
