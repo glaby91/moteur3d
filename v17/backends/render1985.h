@@ -228,12 +228,21 @@ inline BackendResult render(const Request& req,const m3d::Camera& cam){
             const unsigned dir=scene25d::direction(toEye);
             const auto basis=scene25d::view(dir);
             const float rx=std::abs(basis.r.x)*half.x+std::abs(basis.r.z)*half.z;
-            const auto right=basis.r*rx;const m3d::V up{0,half.y,0};
-            const auto t=std::chrono::steady_clock::now();
-            card=&scene25d::bake(*group,scene,dir);
-            bakeMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
-            cardCorners={center-right+up,center+right+up,center+right-up,center-right-up};
-            if(card->usable)++cardDraws;else card=nullptr;
+            // The chosen baked view faces the observer horizontally;
+            // this avoids the narrow, edge-on silhouette of a fixed card.
+            const m3d::V right{toEye.z/horizontal*rx,0,-toEye.x/horizontal*rx};
+            const m3d::V up{0,half.y,0};
+            const bool cached=!group->cards[dir].pixels.empty();
+            constexpr std::size_t cardBytes=scene25d::cardSide*scene25d::cardSide*sizeof(std::uint32_t);
+            // Bound additional cache memory; on exhaustion keep source geometry.
+            if(cached||prepared->cachedCardBytes+cardBytes<=32u*1024u*1024u){
+                const auto t=std::chrono::steady_clock::now();
+                card=&scene25d::bake(*group,scene,dir);
+                if(!cached)prepared->cachedCardBytes+=cardBytes;
+                bakeMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
+                cardCorners={center-right+up,center+right+up,center+right-up,center-right-up};
+                if(card->usable)++cardDraws;else card=nullptr;
+            }
         }
       }
       const std::size_t begin=group?group->first:0,end=group?(card?begin+1:begin+group->count):scene.obj.size();
