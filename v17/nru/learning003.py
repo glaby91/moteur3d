@@ -58,9 +58,9 @@ def decode_view(alpha,depth,yaw,elev):
 def points_from_atlas(alpha,depth,views,grid):
     points=np.concatenate([decode_view(alpha[(e+90)//30,a//15],depth[(e+90)//30,a//15],a,e)
                            for a,e in views])
-    if not len(points):return np.empty((0,3),np.int16)
+    if not len(points):return np.empty((0,3),np.int8)
     # Quantize to a shared spatial lattice and eliminate duplicate samples.
-    q=np.clip(np.rint(points*grid),-grid,grid).astype(np.int16)
+    q=np.clip(np.rint(points*grid),-grid,grid).astype(np.int8)
     q=np.unique(q,axis=0)
     return q
 
@@ -118,7 +118,7 @@ def score(q,grid,radius,refs,matrices):
     return {"mask":stats(ms),"depth":stats(ds),"no_depth_overlap":missing}
 
 def objective(s,n):
-    return s["mask"]["mean"]+DEPTH_WEIGHT*s["depth"]["mean"]+BYTE_WEIGHT*n*6/65536+POINT_WEIGHT*n/4096
+    return s["mask"]["mean"]+DEPTH_WEIGHT*s["depth"]["mean"]+BYTE_WEIGHT*n*3/65536+POINT_WEIGHT*n/4096
 
 @njit(cache=True)
 def surface_lattice(v,f,grid):
@@ -154,7 +154,7 @@ def surface_lattice(v,f,grid):
     return occupied
 
 def points_from_surface(v,f,grid):
-    return (np.argwhere(surface_lattice(v,f,grid))-grid).astype(np.int16)
+    return (np.argwhere(surface_lattice(v,f,grid))-grid).astype(np.int8)
 
 def select_model(a,d,refs,mats,v,f):
     best=None;trials=0
@@ -178,6 +178,48 @@ def select_model(a,d,refs,mats,v,f):
                 best=(val,q,grid,radius,0,s)
     return best,trials
 
+def atlas_sample(alpha,depth,ys,es,yaw,elev):
+    yaw=yaw%360
+    hi=int(np.searchsorted(ys,yaw,side="right"))
+    lo=(hi-1)%len(ys);hi%=len(ys)
+    delta=(ys[hi]-ys[lo])%360
+    u=((yaw-ys[lo])%360)/delta if delta else 0.
+    ej=int(np.clip(np.searchsorted(es,elev,side="right"),1,len(es)-1))
+    v=float(np.clip((elev-es[ej-1])/(es[ej]-es[ej-1]),0.,1.))
+    weights=((1-u)*(1-v),u*(1-v),(1-u)*v,u*v)
+    ids=((ej-1,lo),(ej-1,hi),(ej,lo),(ej,hi))
+    a=sum(alpha[i].astype(np.float32)*w for i,w in zip(ids,weights))
+    d=sum(depth[i].astype(np.float32)*alpha[i]*w for i,w in zip(ids,weights))/np.maximum(a,1.e-6)
+    return np.rint(a).astype(np.uint8),np.rint(d).astype(np.uint16)
+
+def atlas_score(alpha,depth,ys,es,refs,poses):
+    ms=[];ds=[];missing=0
+    for (a,d),(yaw,elev) in zip(refs,poses):
+        x,z=atlas_sample(alpha,depth,ys,es,yaw,elev)
+        ms.append(base.mask_error(a,x))
+        err=base.depth_error(d,z,a,x)
+        if err is None:
+            err=0. if not np.any(a) and not np.any(x) else 1.
+            missing+=1
+        ds.append(err)
+    return {"mask":stats(ms),"depth":stats(ds),"no_depth_overlap":missing}
+
+def quality_loss(s):
+    return s["mask"]["mean"]+DEPTH_WEIGHT*s["depth"]["mean"]
+
+def select_atlas(a,d,refs):
+    candidates=[]
+    for ystep,estep in ((4,3),(2,2),(2,1),(1,1)):
+        yi=np.arange(0,len(base.YAW),ystep)
+        ei=np.unique(np.append(np.arange(0,len(base.ELEV),estep),len(base.ELEV)-1))
+        ys,es=base.YAW[yi],base.ELEV[ei]
+        aa,dd=a[np.ix_(ei,yi)],d[np.ix_(ei,yi)]
+        s=atlas_score(aa,dd,ys,es,refs,CAL)
+        candidates.append((aa,dd,ys,es,s))
+    best=min(quality_loss(x[4]) for x in candidates)
+    # Choose the smallest candidate within a one percentage point loss budget.
+    return min((x for x in candidates if quality_loss(x[4])<=best+.01),key=lambda x:x[0].nbytes+x[1].nbytes)
+
 def fingerprint(a,d):
     # Coarse view signature for candidate search only; never proof of similarity.
     rows=[]
@@ -197,6 +239,7 @@ def main():
     args=p.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
     models=args.out/"models";models.mkdir(exist_ok=True)
+    hybrid=args.out/"hybrid_atlases";hybrid.mkdir(exist_ok=True)
     base_rows=json.loads((args.baseline/"patterns.json").read_text())
     rev,groups,instances,types=base.catalogue(args.scene)
     ordered=sorted(groups.items(),key=lambda kv:(-len(kv[1]["ids"]),kv[0]))
@@ -241,7 +284,9 @@ def main():
                 if best_merge is None or val<best_merge[0]:
                     best_merge=(val,rid,s)
         with np.load(args.baseline/"patterns"/f"{pid:05d}.npz",allow_pickle=False) as atlas:
-            best,n=select_model(atlas["alpha"],atlas["depth"],cal,cmats,v,f);trials+=n
+            aa,dd=atlas["alpha"],atlas["depth"]
+            best,n=select_model(aa,dd,cal,cmats,v,f);trials+=n
+            alternative=select_atlas(aa,dd,cal);trials+=4
         val,q,grid,rad,views,s=best
         # A merge may not materially degrade the fitted model on calibration.
         if best_merge is not None and best_merge[0]<=val+.005:
@@ -253,17 +298,29 @@ def main():
             np.savez_compressed(path,q=q,grid=np.int16(grid),radius=np.float32(rad))
             size=path.stat().st_size
         assigned[pid]=rid
+        aa,dd,ys,es,alt_score=alternative
+        # Fallback decision uses calibration only, never the final evaluation.
+        use_atlas=quality_loss(alt_score)+.02<quality_loss(s)
+        alt_bytes=0
+        if use_atlas:
+            alt_path=hybrid/f"{pid:05d}.npz"
+            np.savez_compressed(alt_path,alpha=aa,depth=dd,yaw=ys,elevation=es)
+            alt_bytes=alt_path.stat().st_size
         runtime_eval+=time.perf_counter()-t
         t=time.perf_counter()
         held=[base.capture(v,f,a,e) for a,e in TEST]
         source_eval+=time.perf_counter()-t
         t=time.perf_counter()
         quality=score(q,grid,rad,held,tmats)
+        hybrid_quality=atlas_score(aa,dd,ys,es,held,TEST) if use_atlas else quality
         runtime_eval+=time.perf_counter()-t
         b=base_rows[pid]["quality"]
         row={"id":pid,"model":rid,"instances":len(g["ids"]),"kind":g["mesh"]["type"],
              "points":len(q),"grid":grid,"stamp_radius":rad,"anchor_views":views,
              "bytes":size,"calibration":s,"held_out":quality,
+             "hybrid_type":"atlas" if use_atlas else "points","hybrid_atlas_bytes":alt_bytes,
+             "hybrid_atlas_views":len(ys)*len(es) if use_atlas else 0,
+             "hybrid_calibration":alt_score if use_atlas else s,"hybrid_held_out":hybrid_quality,
              "baseline_nearest":b["nearest"]["mean"],"baseline_bilinear":b["bilinear"]["mean"],
              "center":center,"radius":radius,"ratio":key[1],"geometry":key[0]}
         records.append(row);log.write(json.dumps(row)+"\n");log.flush()
@@ -277,12 +334,22 @@ def main():
     count=sum(r["instances"] for r in records)
     unique_raw=sum(q.nbytes for q,_,_,_ in owned.values())
     baseline_bytes=sum(base_rows[r["id"]]["bytes"] for r in records)
+    hybrid_used={r["model"] for r in records if r["hybrid_type"]=="points"}
+    hybrid_bytes=sum((models/f"{rid:05d}.npz").stat().st_size for rid in hybrid_used)+sum(r["hybrid_atlas_bytes"] for r in records)
     result={"revision":rev,"families":len(records),"instances":count,"models":len(owned),"merged":merges,
             "candidate_trials":trials,"calibration_views_per_family":len(CAL),
             "held_out_views_per_family":len(TEST),"source_capture_seconds":source_eval,
             "candidate_and_validation_seconds":runtime_eval,"campaign_seconds":time.perf_counter()-start,
             "point_payload_raw_bytes":unique_raw,"model_files_bytes":sum(r["bytes"] for r in records),
             "baseline_model_files_bytes":baseline_bytes,"mean_points_per_family":mean(lambda r:r["points"]),
+            "hybrid_files_bytes":hybrid_bytes,
+            "hybrid_atlas_families":sum(r["hybrid_type"]=="atlas" for r in records),
+            "hybrid_point_models":len(hybrid_used),
+            "hybrid_mean_mask_error":mean(lambda r:r["hybrid_held_out"]["mask"]["mean"]),
+            "hybrid_weighted_mask_error":weighted(lambda r:r["hybrid_held_out"]["mask"]["mean"]),
+            "hybrid_mean_depth_error":mean(lambda r:r["hybrid_held_out"]["depth"]["mean"]),
+            "hybrid_worst_mask_error":max(r["hybrid_held_out"]["mask"]["max"] for r in records),
+            "hybrid_families_improved":sum(r["hybrid_held_out"]["mask"]["mean"]<r["baseline_bilinear"] for r in records),
             "mean_mask_error":mean(lambda r:r["held_out"]["mask"]["mean"]),
             "weighted_mask_error":weighted(lambda r:r["held_out"]["mask"]["mean"]),
             "baseline_bilinear_mean":mean(lambda r:r["baseline_bilinear"]),
@@ -291,9 +358,10 @@ def main():
             "worst_mask_error":max(r["held_out"]["mask"]["max"] for r in records),
             "families_improved":sum(r["held_out"]["mask"]["mean"]<r["baseline_bilinear"] for r in records),
             "surface_models":sum(views==0 for _,_,_,views in owned.values()),
-            "scope":"NRU 003 research model: quantized surface points distilled from 002 orthographic masks/depth or source geometry; circular coverage stamps; no textures, scene compositor, perspective or integrated runtime. Approximate family merging gated by calibration. No claim of global error bound."}
+            "scope":"NRU 003 research model: quantized surface points distilled from 002 orthographic masks/depth or source geometry; circular coverage stamps; no textures, scene compositor, perspective or integrated runtime. Approximate family merging gated by calibration. Optional sparse atlas fallback chosen on calibration only. No claim of global error bound."}
     family_id={key:pid for pid,(key,_) in enumerate(ordered)}
-    inst={k:dict(v,family=family_id[v["family"]],model=assigned[family_id[v["family"]]])
+    inst={k:dict(v,family=family_id[v["family"]],model=assigned[family_id[v["family"]]],
+                 hybrid_type=records[family_id[v["family"]]]["hybrid_type"])
           for k,v in instances.items() if v["family"] in family_id}
     assert len(inst)==count
     (args.out/"instances.json").write_text(json.dumps(inst,indent=2))
