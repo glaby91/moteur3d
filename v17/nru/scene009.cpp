@@ -279,17 +279,21 @@ uint32_t shade(uint32_t rgb,double k){
 }
 struct Frame{
     int w,h;std::vector<uint32_t> rgb;std::vector<float> z;mutable Stats st;bool fast=false;bool hierarchical=false;
+    // Optional ownership confidence for independent frame interpolation.
+    bool trackSamples=false;std::vector<uint8_t> solid;
     static constexpr int Cell=8;
     int cw;bool coarse=false;mutable std::vector<float> low;mutable std::vector<uint8_t> dirty;
     Frame(int W,int H):w(W),h(H),rgb(size_t(W)*H),z(rgb.size()),cw((W+Cell-1)/Cell),low(size_t(cw)*((H+Cell-1)/Cell)),dirty(low.size()){}
     void clear(){std::fill(rgb.begin(),rgb.end(),0x64798b);std::fill(z.begin(),z.end(),0.f);st={};
-        if(coarse){std::fill(low.begin(),low.end(),0.f);std::fill(dirty.begin(),dirty.end(),0);}}
+        if(coarse){std::fill(low.begin(),low.end(),0.f);std::fill(dirty.begin(),dirty.end(),0);}
+        if(trackSamples)solid.assign(rgb.size(),0);}
     void changed(int x,int y){if(coarse)dirty[size_t(y/Cell)*cw+x/Cell]=1;}
     void pixel(int x,int y,double iz,uint32_t col,unsigned a,bool transparent){
         if(a==0||iz<=0)return;
         size_t k=size_t(y)*w+x;float q=float(iz);if(q<=z[k])return;
         if(a==255)rgb[k]=col;
         else {uint32_t v=rgb[k],c=0;for(unsigned s:{0u,8u,16u})c|=((((v>>s)&255)*(255-a)+((col>>s)&255)*a+127)/255)<<s;rgb[k]=c;}
+        if(trackSamples)solid[k]=uint8_t(!transparent&&a==255);
         if(!transparent){z[k]=q;changed(x,y);}
         ++st.pixels;
     }
@@ -438,7 +442,7 @@ struct Frame{
                 for(int x=x0;x<=x1;++x,++k){
                     double u=edge(q,r,x+.5,y+.5)/d,v=edge(r,p,x+.5,y+.5)/d,t=1-u-v;
                     if(u>=0&&v>=0&&t>=0){double iz=u*p.z+v*q.z+t*r.z;
-                        if(iz>0){float depth=float(iz);if(depth>z[k]){rgb[k]=col;z[k]=depth;changed(x,y);++st.pixels;}}}
+                        if(iz>0){float depth=float(iz);if(depth>z[k]){rgb[k]=col;z[k]=depth;changed(x,y);if(trackSamples)solid[k]=1;++st.pixels;}}}
                 }}
         }else for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
             double u=edge(q,r,x+.5,y+.5)/d,v=edge(r,p,x+.5,y+.5)/d,t=1-u-v;
