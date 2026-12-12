@@ -746,18 +746,19 @@
     },
     {
       "id": "render1985",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Experimental CPU scanline renderer with source mip selection, BVH frustum rejection, opaque depth rejection, optional prelit RGB/LIGHT textures and Boolean XOR; free camera exploration.",
+      "description": "Derived 2.5D scene, exact planar quads, object-level visibility and distant textured silhouette cards; independent CPU raster.",
       "dependencies": [
         "scene_runtime"
       ],
       "sources": [
         "v17/backends/render1985.h",
-        "v17/backends/retro1985_bits.h"
+        "v17/backends/retro1985_bits.h",
+        "v17/backends/retro1985_scene.h"
       ]
     }
   ]
