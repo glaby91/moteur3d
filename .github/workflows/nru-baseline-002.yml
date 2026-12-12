@@ -1,0 +1,52 @@
+name: NRU 002 — full scene baseline learning
+on:
+  push:
+    branches: ['feature/nru-baseline-002']
+    paths: ['v17/nru/baseline002.py', '.github/workflows/nru-baseline-002.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nru-baseline-002-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install offline learning dependencies
+        run: python -m pip install numpy==2.2.6 numba==0.61.2
+      - name: Fetch and verify exact scene V17.648
+        run: python v17/backends/fetch_reference_scene.py reference
+      - name: Full scene geometric learning and independent validation
+        run: |
+          set -o pipefail
+          mkdir -p nru-baseline
+          python -u v17/nru/baseline002.py --scene reference/scene/benchmark-civic/scene.json --out nru-baseline | tee nru-baseline/campaign.log
+      - name: Upload measurements even on failure
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-002-measurements
+          path: |
+            nru-baseline/*.json
+            nru-baseline/*.jsonl
+            nru-baseline/*.log
+          if-no-files-found: warn
+      - name: Upload learned dictionary
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-002-full-dictionary
+          path: |
+            nru-baseline/patterns/
+            nru-baseline/patterns.json
+            nru-baseline/instances.json
+          compression-level: 0
