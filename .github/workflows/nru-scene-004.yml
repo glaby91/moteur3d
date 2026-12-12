@@ -1,0 +1,97 @@
+name: NRU 004 — master scene compositor
+on:
+  push:
+    branches: ['feature/nru-scene-004']
+    paths: ['v17/nru/**', '.github/workflows/nru-scene-004.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile C++ scene compositor
+        run: g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene004.cpp -o nru_scene004
+      - name: Install offline compiler dependencies
+        run: python -m pip install numpy==2.2.6 numba==0.61.2
+      - name: Fetch and verify exact master
+        run: python v17/backends/fetch_reference_scene.py reference
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-002-measurements
+          run-id: 48993667273
+          github-token: ${{ github.token }}
+          path: nru-baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-003-pattern-dictionary
+          run-id: 48995544029
+          github-token: ${{ github.token }}
+          path: nru-learned
+      - name: Compile derived scene
+        run: |
+          set -o pipefail
+          mkdir -p nru004
+          python -u v17/nru/compile_scene004.py --scene reference/scene/benchmark-civic/scene.json --baseline nru-baseline --learned nru-learned --out nru004 | tee nru004/compile.log
+      - name: Render all master cameras and benchmark
+        run: |
+          set -o pipefail
+          mkdir -p preview
+          ./nru_scene004 nru004 preview 640 360 | tee preview/runtime.log
+      - name: Summarize actual frame differences and times
+        run: |
+          python - <<'PY'
+          import csv, json, pathlib, numpy as np
+          root=pathlib.Path("preview")
+          rows=list(csv.DictReader((root/"bench.csv").open()))
+          stats={}
+          for mode in ("cold","warm","unchanged","exact"):
+              r=[x for x in rows if x["mode"]==mode]
+              assert r
+              stats[mode]={"mean_ms":float(np.mean([float(x["ms"]) for x in r])),
+                           "median_ms":float(np.median([float(x["ms"]) for x in r])),
+                           "max_ms":max(float(x["ms"]) for x in r),
+                           "tiles":sum(int(x["tiles"]) for x in r),
+                           "stamps":sum(int(x["stamps"]) for x in r),
+                           "triangles":sum(int(x["triangles"]) for x in r)}
+          diffs=[]
+          for p in sorted(root.glob("*_nru.ppm")):
+              q=p.with_name(p.name.replace("_nru","_exact"))
+              a=np.frombuffer(p.read_bytes().split(b"\n",3)[3],dtype=np.uint8).astype(np.int16)
+              b=np.frombuffer(q.read_bytes().split(b"\n",3)[3],dtype=np.uint8).astype(np.int16)
+              assert len(a)==len(b)==640*360*3
+              diffs.append({"camera":p.name,"mean_absolute_rgb_error":float(np.abs(a-b).mean()/255),
+                            "different_pixels":float(np.any(a.reshape(-1,3)!=b.reshape(-1,3),axis=1).mean())})
+          result={"cameras":len(diffs),"resolution":[640,360],"stats":stats,"differences":diffs,
+                  "scope":"NRU flat-color reference comparison, not full WARP image-quality or interactive performance."}
+          (root/"summary.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          PY
+      - name: Publish measurements and previews
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-004-previews-and-benchmarks
+          path: |
+            preview/
+            nru004/*.json
+            nru004/*.log
+          if-no-files-found: warn
+      - name: Publish standalone compiled scene
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NRU-004-linux-scene
+          path: |
+            nru_scene004
+            nru004/
+          compression-level: 3
