@@ -1938,8 +1938,8 @@ private:
     qint64 lastPresentMs_=-1;
     double lastCompletedRenderMs_=0.0;
     uint64_t pacingRejected_=0, pacingQueued_=0;
-    std::vector<cse::pacing::Sample> pacingSamples_;
     static constexpr int pacingCapacity_=5000;
+    cse::pacing::History pacingSamples_{pacingCapacity_};
     int selectedMaterial_=-1;
     QString scenePath_;
     QString materialsPath_;
@@ -4329,9 +4329,7 @@ private:
             sample.intervalMs=lastPresentMs_>=0?double(ms-lastPresentMs_):0.0;
             sample.renderMs=lastCompletedRenderMs_;
             sample.pendingRequests=unsigned(pacingQueued_);
-            if(pacingSamples_.size()>=pacingCapacity_)
-                pacingSamples_.erase(pacingSamples_.begin());
-            pacingSamples_.push_back(sample);
+            pacingSamples_.push(sample);
             const double interval=lastPresentMs_>=0?double(ms-lastPresentMs_):0.0;
             if(interval>=1.0){
                 presentIntervalFilteredMs_=presentIntervalFilteredMs_==0.0
@@ -4356,10 +4354,11 @@ private:
         QDir().mkpath(root);
         const QString name=QStringLiteral("V%1-PACING-").arg(CSE_WARP_PRODUCT_VERSION)
             +QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-hhmmss"));
-        const auto stats=cse::pacing::summarize(pacingSamples_,pacingRejected_,pacingQueued_);
+        const auto samples=pacingSamples_.snapshot();
+        const auto stats=cse::pacing::summarize(samples,pacingRejected_,pacingQueued_);
         QJsonArray records;
         QString csv=QStringLiteral("timestamp_ms,present_interval_ms,render_ms,requests_queued\n");
-        for(const auto& sample:pacingSamples_){
+        for(const auto& sample:samples){
             records.push_back(QJsonObject{
                 {"timestampMs",double(sample.timestampMs)},
                 {"presentIntervalMs",sample.intervalMs},

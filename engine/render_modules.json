@@ -561,7 +561,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v17"
       ],
@@ -578,7 +578,8 @@
         "v17/scene_runtime_compat.h",
         "v17/moteur3d_v17_render_cpu.cpp",
         "v17/moteur3d_v17_render_compute.cpp",
-        "v17/backends/owned_pixel_image.h"
+        "v17/backends/owned_pixel_image.h",
+        "v17/frame_pacing.h"
       ]
     },
     {

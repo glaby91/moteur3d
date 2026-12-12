@@ -21,6 +21,31 @@ struct Sample {
     double cameraLagMs = 0;
     unsigned pendingRequests = 0;
 };
+// Bounded chronological history. Only export materializes a linear snapshot;
+// the presentation hot path never shifts existing samples.
+class History {
+    std::vector<Sample> samples_;
+    size_t capacity_;
+    size_t next_=0;
+public:
+    explicit History(size_t capacity):capacity_(capacity){}
+    bool empty()const noexcept{return samples_.empty();}
+    void clear()noexcept{samples_.clear();next_=0;}
+    void push(const Sample& sample){
+        if(!capacity_)return;
+        if(samples_.empty())samples_.reserve(capacity_);
+        if(samples_.size()<capacity_){samples_.push_back(sample);return;}
+        samples_[next_]=sample;
+        if(++next_==capacity_)next_=0;
+    }
+    std::vector<Sample> snapshot()const{
+        std::vector<Sample> result;
+        result.reserve(samples_.size());
+        result.insert(result.end(),samples_.begin()+next_,samples_.end());
+        result.insert(result.end(),samples_.begin(),samples_.begin()+next_);
+        return result;
+    }
+};
 struct Summary {
     size_t frames = 0;
     double medianPresentMs = 0;
