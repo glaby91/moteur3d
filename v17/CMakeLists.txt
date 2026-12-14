@@ -896,3 +896,7 @@ if(WIN32 AND TARGET v17_vulkan_spirv)
     endif()
 endif()
 add_executable(v17_escargot010_atlas_test EXCLUDE_FROM_ALL tools/escargot010_atlas_test.cpp)
+
+# NRU012 research backend: dedicated compositor translation unit, no GPU shader changes.
+target_sources(moteur3d_v17 PRIVATE nru/warp_nru012.cpp)
+target_compile_definitions(moteur3d_v17 PRIVATE CSE_NRU012=1)
