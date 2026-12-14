@@ -1,0 +1,46 @@
+name: ZE2 Spiral Cluster - internal budget experiment
+on:
+  push:
+    branches: [feature/z-escargot2-spiral-cluster-001]
+    paths: ['v17/escargot/spiral_cluster2_bench.cpp','.github/workflows/ze2-spiral-cluster.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile strict C++17 planner
+        run: g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/escargot/spiral_cluster2_bench.cpp -o ze2-bench
+      - name: Internal A B C comparison
+        run: ./ze2-bench ze2-results.csv
+      - name: Sanitized regression
+        run: |
+          g++ -O1 -g -std=c++17 -fsanitize=undefined -fno-sanitize-recover=all v17/escargot/spiral_cluster2_bench.cpp -o ze2-ubsan
+          ./ze2-ubsan ze2-ubsan-results.csv > ze2-ubsan.log
+      - name: Summarize selected cases
+        run: |
+          python3 - <<'PY'
+          import csv
+          rows=list(csv.DictReader(open('ze2-results.csv')))
+          assert len(rows)==60
+          for row in rows:
+              assert float(row['mean_padded_triangles'])<=int(row['cap'])
+              assert float(row['peak_atlas_bytes'])<=32*1024*1024
+              assert 0<=float(row['weighted_coverage'])<=1.00001
+              assert 0<=float(row['receiver_coverage'])<=1.00001
+              if int(row['mirrors']) in (1,4,620):
+                  print(row)
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ZE2-internal-planner-results
+          path: |
+            ze2-results.csv
+            ze2-ubsan-results.csv
+            ze2-ubsan.log
+            ze2-bench
+          if-no-files-found: warn
