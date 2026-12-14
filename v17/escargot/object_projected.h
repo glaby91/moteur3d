@@ -2,6 +2,7 @@
 #include "sampling.h"
 #include "prepared_footprint.h"
 #include "atlas010.h"
+#include "ze2_visibility.h"
 #include "src/m3d_lt2_visibility.h"
 #include <array>
 #include <atomic>
@@ -104,7 +105,36 @@ class Session {
     const v16::Runtime& rt_;std::vector<uint32_t> owners_;std::unique_ptr<Traversal> trace_;
     std::vector<Candidate> catalogue_;std::vector<ReceiverPatch> patches_;
     std::vector<Source> sources_;std::map<uint32_t,std::map<uint32_t,Seen>> seen_;
-    bool gpuResident_=false,adaptive_=false,atlas_=false;
+    bool gpuResident_=false,adaptive_=false,atlas_=false,ze2_=false;
+
+    // Simple low-transmission panels can use exact projected vertex extrema. A panel
+    // crossing the near plane falls back to the clipped box, also on the worker.
+    bool panel(const ReceiverPatch& patch,const Camera& c,int w,int h,Rect& box,
+               ze2::Visibility* mask=nullptr,size_t id=0)const{
+        const auto& a=patch.candidate;
+        const auto& o=rt_.objects[int(a.object)-1];
+        const auto& mat=rt_.renderScene.mat[a.material];
+        if(o.triangleCount<1||o.triangleCount>2||waterMaterial(mat)||transmission(mat)>=.10f)return false;
+        int left=w,top=h,right=0,bottom=0;
+        ze2::Point vertices[6];
+        int n=0;
+        for(int i=0;i<o.triangleCount;++i){
+            const auto& t=rt_.renderScene.obj[o.firstTriangle+i];
+            for(V point:{t.a,t.b,t.c}){
+                const V d=point-c.eye;
+                const ze2::Point q{dot(d,c.r)/c.tanHalf,dot(d,c.u)*c.aspect/c.tanHalf,dot(d,c.f)};
+                if(!(q.z>=.08)||!std::isfinite(q.x)||!std::isfinite(q.y)||!std::isfinite(q.z))return false;
+                vertices[n++]=q;
+                const double x=std::clamp((.5+.5*q.x/q.z)*w,0.,double(w));
+                const double y=std::clamp((.5-.5*q.y/q.z)*h,0.,double(h));
+                left=std::min(left,int(x));right=std::max(right,int(std::ceil(x)));
+                top=std::min(top,int(y));bottom=std::max(bottom,int(std::ceil(y)));
+            }
+        }
+        if(mask)for(int j=0;j<n;j+=3)mask->add(id,vertices[j],vertices[j+1],vertices[j+2]);
+        box={left,top,std::max(0,right-left),std::max(0,bottom-top)};
+        return true;
+    }
     std::vector<atlas010::Tile> atlasTiles_;
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
@@ -550,7 +580,7 @@ class Session {
         m.emitMs+=ms(stage);
     }
 public:
-    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas){
+    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2){
         if(!objectMap(rt,owners_))return;
         if(!adaptive_){trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
         if(!trace_->valid()){trace_.reset();return;}}
@@ -635,6 +665,7 @@ public:
                 auto patch=self->patches_[id];
                 if(patch.plane.side&&patch.plane.side*dot(c.eye-patch.plane.p,patch.plane.n)<-.001f)continue;
                 patch.candidate.bounds=projectBounds(patch.candidate.lo,patch.candidate.hi,c,w,h);
+                if(self->ze2_)self->panel(patch,c,w,h,patch.candidate.bounds);
                 if(!patch.candidate.bounds.valid()||uint64_t(patch.candidate.bounds.w)*patch.candidate.bounds.h<16)continue;
                 const auto found=locks->find(id);static const LockedSources empty;
                 auto item=self->rankOne(c,w,h,patch,found==locks->end()?empty:found->second,true);
@@ -672,16 +703,34 @@ public:
             hasPatch.insert(r.candidate.object);
             if(r.plane.side&&r.plane.side*dot(c.eye-r.plane.p,r.plane.n)<-.001f)continue;
             r.candidate.bounds=projectBounds(r.candidate.lo,r.candidate.hi,c,w,h);
+            if(ze2_)panel(r,c,w,h,r.candidate.bounds);
             if(!r.candidate.bounds.valid()||uint64_t(r.candidate.bounds.w)*r.candidate.bounds.h<16)continue;
             r.candidate.priority*=std::sqrt(double(r.candidate.bounds.w)*r.candidate.bounds.h);
             candidates.push_back(r);
         }
         m.visible=uint32_t(candidates.size());m.curved=m.catalogue-uint32_t(hasPatch.size());
+        const bool dense=ze2_&&candidates.size()>atlas010::maxReceivers;
+        if(dense){
+            ze2::Visibility mask(160,90);
+            std::vector<bool> simple(candidates.size());
+            for(size_t i=0;i<candidates.size();++i){
+                auto& p=candidates[i];
+                simple[i]=panel(p,c,w,h,p.candidate.bounds,&mask,i);
+            }
+            const auto hits=mask.counts(candidates.size());
+            for(size_t i=0;i<candidates.size();++i){
+                auto& p=candidates[i];
+                const bool prior=locked_.count(p.index)!=0;
+                const double area=double(p.candidate.bounds.w)*p.candidate.bounds.h;
+                if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/14400.,prior,1.35)/std::sqrt(area);
+                else if(prior)p.candidate.priority*=1.35;
+            }
+        }
         std::stable_sort(candidates.begin(),candidates.end(),[&](const ReceiverPatch& a,const ReceiverPatch& b){
             const bool aw=waterMaterial(rt_.renderScene.mat[a.candidate.material]),bw=waterMaterial(rt_.renderScene.mat[b.candidate.material]);
             // Keep water ahead of optional mirrors in every backend mode.
             if(aw!=bw)return aw;
-            if(adaptive_){
+            if(adaptive_&&!dense){
                 const bool aLocked=locked_.count(a.index)!=0,bLocked=locked_.count(b.index)!=0;
                 if(aLocked!=bLocked)return aLocked;
             }
@@ -695,7 +744,7 @@ public:
             if(admitted.size()>=maxReceivers){
                 atlas010::Tile tile;
                 const auto& b=a.candidate.bounds;
-                if(!atlas_||admitted.size()>=atlas010::maxReceivers||
+                if(!atlas_||admitted.size()>=(dense?64u:atlas010::maxReceivers)||
                    !pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
                       std::min(w,b.x+b.w+1)-std::max(0,b.x-1),
                       std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,50,tile)){
