@@ -14,9 +14,23 @@ fn pixel(i:u32)->vec2u{
     let xy=sampleId(i);
     return pixels[xy.y*g.inputCols+xy.x];
 }
-fn radius(i:u32)->f32{
+fn rawRadius(i:u32)->f32{
     let p=pixel(i);
     return select(0.,bitcast<f32>(p.x),(p.y>>24u)>=128u);
+}
+// Extend the support grid by one cell. The fine mask clips the contour.
+fn radius(i:u32)->f32{
+    let r=rawRadius(i);
+    if r>0. {return r;}
+    let x=i%g.cols;
+    let y=i/g.cols;
+    let next=(x+1u)%g.cols;
+    let prev=(x+g.cols-1u)%g.cols;
+    let up=max(y,1u)-1u;
+    let down=min(y+1u,g.cols/2u-1u);
+    let horiz=max(rawRadius(y*g.cols+prev),rawRadius(y*g.cols+next));
+    let vert=max(rawRadius(up*g.cols+x),rawRadius(down*g.cols+x));
+    return max(horiz,vert);
 }
 fn emit(k:u32,a:u32,b:u32,c:u32){
     let r=vec3f(radius(a),radius(b),radius(c));

@@ -57,7 +57,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           pyinstaller --clean --onedir --name NRU016 --collect-all wgpu --add-data "orb.npz;." --add-data "v17/nru/gpu016/*.wgsl;." v17/nru/gpu016/run.py
           if ($LASTEXITCODE) { exit 1 }
-          Copy-Item v17/nru/gpu016/LANCER_NRU016.bat dist/NRU016/
+          Copy-Item v17/nru/gpu016/LANCER_NRU016*.bat dist/NRU016/
           dist/NRU016/NRU016.exe --help
           if ($LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v6

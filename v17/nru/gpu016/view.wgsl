@@ -7,7 +7,7 @@ fn lookup(p:vec3f,fallback:vec3f)->vec3f{
     let x=u32(fract(u)*f32(w))%w;
     let y=min(u32(v*f32(w/2u)),w/2u-1u);
     let packed=atlas[y*w+x].y;
-    if (packed>>24u)<128u { return normalize(fallback); }
+    if (packed>>24u)<128u { discard; }
     return normalize(unpack4x8snorm(packed).xyz);
 }
 struct Camera { eye:vec4f, right:vec4f, up:vec4f, forward:vec4f }
