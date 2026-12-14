@@ -900,3 +900,19 @@ add_executable(v17_escargot010_atlas_test EXCLUDE_FROM_ALL tools/escargot010_atl
 # NRU012 research backend: dedicated compositor translation unit, no GPU shader changes.
 target_sources(moteur3d_v17 PRIVATE nru/warp_nru012.cpp)
 target_compile_definitions(moteur3d_v17 PRIVATE CSE_NRU012=1)
+
+if(WIN32 AND TARGET v17_escargot010_diagnostic)
+    add_executable(v17_nru012_smoke EXCLUDE_FROM_ALL
+        tools/nru012_smoke.cpp nru/warp_nru012.cpp moteur3d_v17_render.cpp
+        moteur3d_v17_render_cpu.cpp moteur3d_v17_render_compute.cpp
+        moteur3d_v17_render_d3d11.cpp moteur3d_v17_render_lumatrace.cpp
+        moteur3d_v17_render_vulkan.cpp)
+    target_compile_definitions(v17_nru012_smoke PRIVATE CSE_NRU012=1)
+    target_include_directories(v17_nru012_smoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_nru012_smoke PRIVATE cse_warp::core Qt6::Core Qt6::Gui Qt6::Network user32 dxgi crypt32 psapi)
+    add_dependencies(v17_nru012_smoke v17_vulkan_spirv)
+    if(MSVC)
+        target_compile_options(v17_nru012_smoke PRIVATE /O2 /EHsc /utf-8)
+    endif()
+endif()
