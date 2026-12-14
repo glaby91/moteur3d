@@ -27,3 +27,15 @@ The 400000 ceiling is an experimental absolute maximum, not the normal target. 2
 Sparse history and precomputed ranking (`fast_full`, `fast_lod`) must match the dense reference on every frame: exact selected pairs, counts, checksums, accumulated coverage/detail and memory payload. The measured timings exclude the parity check. The original modes remain in the benchmark. 100 configurations, 4800 frame plans, plus per-frame parity executions.
 
 `spiral_proxy2_bench.cpp` is a second standalone test with real indexed proxy meshes and CPU triangle rasterization, per-facet mirror transforms, perspective-correct object-local colour and shared depth. Three synthetic canonical surface families (box, sphere, irregular radial surface) are acquired once in a centre-out spiral on six charts. LODs are real 12, 48, 192, 768, 3072 and 12288 triangles per object. Tested at 32, 64 and 128 pixels per mirror axis. The high-resolution reference shares the rasterizer; this tests approximation, not physical accuracy or real WARP materials. The adaptive pass selects the minimum LOD per family on 12 calibration views, then tests a separate 24-view trajectory with shifted mirrors and different camera positions. Reports aggregate silhouette IoU, foreground owner recall, RGB MAE and depth error; gate failures are explicitly reported. All meshes and bank payload are counted, but not total process/GPU memory. PPM images are actual software-rendered captures. This remains an experimental ZE2 component, not integrated in LT2, and does not modify NRU or LT3.
+
+## Pass 5 — CPU proxy benchmark
+
+Compared with 1b9b2b1 using GCC 14.2, C++17 -O3, eight runs per binary alternating AB/BA. Median process wall time including calibration and file output dropped from 828 to 597 ms. Calibration now renders 108 reference images instead of 324, retaining up to 12 images at a time (3 MiB pixel payload at 128 px with 16-byte pixels). Triangle bounds exclude rows and columns without a pixel centre, with padding for edge tolerance.
+
+| Mirror axis | Adaptive before / after (ms) | Dense before / after (ms) |
+| --- | --- | --- |
+| 32 | 0.120 / 0.114 | 1.617 / 1.176 |
+| 64 | 0.231 / 0.229 | 1.836 / 1.531 |
+| 128 | 0.601 / 0.591 | 2.597 / 2.335 |
+
+Values are medians of the 24-view means. Small adaptive differences may be timing noise. A separate local comparison called both raster functions on each of the 1,584 render inputs of the optimized benchmark. All 11,354,112 pixels matched exactly in RGB, owner and depth. All three holdout gates passed at 1,548 triangles. These measurements cover synthetic CPU proxies only. Actual LT2 GPU performance and stability on the pool and geodesic scene remain unmeasured.
