@@ -24,13 +24,13 @@ ProjOut VSResident(uint vertex:SV_VertexID,uint instance:SV_InstanceID){
     uint2 b=opticalBlocks[opticalBase+instance];
     uint tri=vertex/3u;
     if(tri>=b.y){o.p=float4(0,0,0,1);o.planeDistance=-1;return o;}
-    uint triangle=(b.x+tri)*104u;
-    uint at=triangle+(vertex%3u)*32u;
+    uint triangleOffset=(b.x+tri)*104u;
+    uint at=triangleOffset+(vertex%3u)*32u;
     float3 pos=asfloat(opticalVertices.Load3(at));
     float3 n=asfloat(opticalVertices.Load3(at+12u));
     o.uv=asfloat(opticalVertices.Load2(at+24u));
-    o.mat=opticalVertices.Load(triangle+96u);
-    o.alpha=asfloat(opticalVertices.Load(triangle+100u));
+    o.mat=opticalVertices.Load(triangleOffset+96u);
+    o.alpha=asfloat(opticalVertices.Load(triangleOffset+100u));
     float distance=dot(pos,opticalPlane.xyz)-opticalPlane.w;
     float3 q=pos-2*distance*opticalPlane.xyz-eye;
     float z=dot(q,forward);
