@@ -25,7 +25,7 @@ jobs:
           python3 - <<'PY'
           import csv
           rows=list(csv.DictReader(open('ze2-results.csv')))
-          assert len(rows)==60
+          assert len(rows)==100
           for row in rows:
               assert float(row['mean_padded_triangles'])<=int(row['cap'])
               assert float(row['peak_atlas_bytes'])<=32*1024*1024
