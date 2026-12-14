@@ -3,6 +3,7 @@
 #include "prepared_footprint.h"
 #include "atlas010.h"
 #include "ze2_visibility.h"
+#include "ze2_temporal.h"
 #include <cstdlib>
 #include <cstring>
 #include "src/m3d_lt2_visibility.h"
@@ -147,6 +148,23 @@ class Session {
     // snapshots let block membership be re-decided on every return to a pose.
     using PoseLocks=std::map<size_t,LockedSources>;
     std::map<size_t,LockedSources> locked_;
+    bool temporal_=false;
+    struct Anchor { V eye,front,up; Rect bounds; };
+    std::map<size_t,Anchor> anchors_;
+    bool holdPanel(const ReceiverPatch& patch,const Camera& c,int w)const{
+        const auto it=anchors_.find(patch.index);
+        if(it==anchors_.end())return false;
+        const auto& a=it->second;
+        const auto& b=patch.candidate.bounds;
+        const auto& r=a.bounds;
+        const int shift=std::max({std::abs(b.x-r.x),std::abs(b.y-r.y),
+            std::abs(b.x+b.w-r.x-r.w),std::abs(b.y+b.h-r.y-r.h)});
+        const auto& p=patch.plane;
+        if(dot(c.eye-p.p,p.n)*dot(a.eye-p.p,p.n)<=0)return false;
+        const V center=(patch.candidate.lo+patch.candidate.hi)*.5f;
+        return ze2::holdSources(length(c.eye-a.eye),dot(center-c.eye,c.f),
+            std::max(length(c.f-a.front),length(c.u-a.up)),c.tanHalf,shift,w,patch.index);
+    }
     // Cache incoming lock state per view so replaying a pose rebuilds the same plan,
     // independent of lock changes made later along the route.
     std::map<PoseKey,PoseLocks> poseLockCache_;
@@ -328,9 +346,9 @@ class Session {
         return c;
     }
     void prepareTiles(const Camera& c,int w,int h,const std::vector<ReceiverPatch>& admitted,
-                      size_t first,TileQueues& queues)const{
+                      size_t first,TileQueues& queues,const std::vector<unsigned char>& held)const{
         using Lanes=std::array<unsigned,tileBatch>;
-        Lanes lanes{};
+        Lanes lanes{};size_t activeCount=0;
         std::array<const LockedSources*,tileBatch> history{};
         std::vector<PreparedFootprint<V>> wide;
         wide.reserve(tileBatch);
@@ -341,7 +359,7 @@ class Session {
             const auto found=locked_.find(patch.index);
             if(found!=locked_.end())history[i]=&found->second;
             wide.emplace_back(reflectedCamera(c,patch.plane),guardRect(patch.candidate.bounds,w,h),w,h,margin);
-            lanes[i]=unsigned(i);
+            if(!held[first+i])lanes[activeCount++]=unsigned(i);
             queues[i].keys.clear();queues[i].visits=0;
         }
         const auto visit=[&](auto&& recurse,size_t node,const Lanes& active,size_t n)->void{
@@ -370,7 +388,7 @@ class Session {
                 }
             }
         };
-        if(!sourceIndex_.empty())visit(visit,0,lanes,count);
+        if(activeCount&&!sourceIndex_.empty())visit(visit,0,lanes,activeCount);
         for(size_t i=0;i<count;++i)std::make_heap(queues[i].keys.begin(),queues[i].keys.end());
     }
     // Rank geometry using only immutable catalogue data and explicit history.
@@ -497,6 +515,19 @@ class Session {
             }
         }
         const auto slotLimit=[&](size_t k){return k<maxReceivers?primaryLimits[k]:panelLimit;};
+        std::vector<unsigned char> held(admitted.size());
+        std::map<size_t,Anchor> nextAnchors;
+        if(panelField&&temporal_){
+            for(size_t k=0;k<admitted.size();++k){
+                const auto& p=admitted[k];
+                if(!mirrorPanel(p))continue;
+                const auto old=locked_.find(p.index);
+                held[k]=old!=locked_.end()&&!old->second.empty()&&holdPanel(p,c,w);
+                nextAnchors.emplace(p.index,held[k]?anchors_.at(p.index):
+                    Anchor{c.eye,c.f,c.u,p.candidate.bounds});
+            }
+        }
+        anchors_.swap(nextAnchors);
         lastAdmitted_.clear();
         TileQueues queues;
         for(size_t k=0;k<admitted.size();++k){
@@ -506,6 +537,9 @@ class Session {
             auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
             rw.reflected.f=reflectBasis(c.f);rw.reflected.r=reflectBasis(c.r);rw.reflected.u=reflectBasis(c.u);
             rw.sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
+            if(ze2_&&optimized&&k>=maxReceivers&&(k-maxReceivers)%tileBatch==0)
+                prepareTiles(c,w,h,admitted,k,queues,held);
+            if(held[k])continue;
             const auto found=locked_.find(patch.index);
             const auto& locks=found==locked_.end()?emptyLocks:found->second;
             const RankedReceiver* ready=nullptr;
@@ -520,7 +554,6 @@ class Session {
                 TileQueue* tile=nullptr;
                 if(ze2_&&optimized&&quota&&k>=maxReceivers){
                     const size_t lane=(k-maxReceivers)%tileBatch;
-                    if(!lane)prepareTiles(c,w,h,admitted,k,queues);
                     tile=&queues[lane];
                 }
                 fallback=rankOne(c,w,h,patch,locks,optimized,quota,tile);ready=&fallback;}
@@ -575,12 +608,29 @@ class Session {
             rw.next[sourceId].push_back(sourceBlock.draw.first);
         };
 
+        // Reproject the same immutable geometry using the current reflected
+        // camera. Depth sorting and atlas placement still run every frame.
+        for(size_t k=0;k<held.size();++k)if(held[k]){
+            const auto& sources=locked_.at(admitted[k].index);
+            for(const auto& source:sources){
+                const auto& blocks=sourceBlocks_[source.first];
+                for(uint32_t first:source.second){
+                    auto it=std::lower_bound(blocks.begin(),blocks.end(),first,
+                        [](const ResidentSourceBlock& b,uint32_t id){return b.draw.first<id;});
+                    if(it!=blocks.end()&&it->draw.first==first&&fits(k,escargotResidentWidth(it->draw.count)))
+                        appendBlock(work[k],source.first,*it);
+                }
+            }
+            m.lockedKept+=uint32_t(work[k].next.size());
+        }
+
         // Optional ZE2 experiment. A nearby bounding box can fill an atlas
         // quota without contributing a single pixel. Reserve actual ray hits
         // first, then reuse the existing locks and distance ranking.
         if(ze2_&&trace_){
             const auto begin=Clock::now();
             for(size_t k=0;k<admitted.size()&&m.rays<rayBudget;++k){
+                if(held[k])continue;
                 const auto& patch=admitted[k];
                 const auto& a=patch.candidate;
                 const auto& object=rt_.objects[int(a.object)-1];
@@ -722,6 +772,12 @@ class Session {
                 std::sort(source.second.begin(),source.second.end());
                 next.emplace(source.first,std::move(source.second));
             }
+            if(ze2::audit&&mirrorPanel(admitted[k])){
+                ze2::PanelRecord record{a.object,held[k]!=0,{}};
+                for(const auto& entry:next)
+                    record.blocks.insert(record.blocks.end(),entry.second.begin(),entry.second.end());
+                ze2::audit->push_back(std::move(record));
+            }
             locked_[admitted[k].index]=std::move(next);
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
@@ -758,6 +814,8 @@ class Session {
 public:
     Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2){
         if(!objectMap(rt,owners_))return;
+        const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
+        temporal_=ze2_&&(!temporal||std::strcmp(temporal,"0")!=0);
         const char* hits=std::getenv("CSE_WARP_ZE2_HITS");
         if(!adaptive_||(ze2_&&hits&&std::strcmp(hits,"1")==0)){
             trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
@@ -873,6 +931,14 @@ public:
         const bool spiral=ze2_&&bool(trace_);
         // Sliding history must follow the actual previous frame, even when
         // returning to a pose visited before a camera movement.
+        if(temporal_&&spiral&&cacheValid_){
+            const V oldEye{key_[0],key_[1],key_[2]},oldFront{key_[3],key_[4],key_[5]};
+            if(!std::equal(key.begin()+12,key.end(),key_.begin()+12)||
+               length(c.eye-oldEye)>1.f||dot(c.f,oldFront)<.94f){
+                anchors_.clear();
+                locked_.clear();
+            }
+        }
         if(adaptive_&&!spiral){
             // Replay the incoming lock state that produced this exact view. On first
             // visit, snapshot the current state before candidate and receiver ranking.
@@ -914,6 +980,8 @@ public:
                     }
                 }
                 const bool prior=locked_.count(p.index)!=0;
+                if(spiral&&temporal_&&prior&&frontMirror[p.index]&&holdPanel(p,c,w))
+                    p.candidate.priority*=2.;
                 const double area=double(p.candidate.bounds.w)*p.candidate.bounds.h;
                 if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/(14400.*scale*scale),prior,spiral?2.:1.35)/std::sqrt(area);
                 else if(prior)p.candidate.priority*=1.35;

@@ -9,6 +9,8 @@
 #include "../telemetry/frame_snapshot.h"
 #include "../escargot/snail_vision.h"
 #include <QGuiApplication>
+#include <QJsonArray>
+#include "../escargot/ze2_temporal.h"
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -103,6 +105,47 @@ int main(int argc,char** argv){
   log(row);++frames;if(!ok){++failures;const auto msg=QString("phase=%1 error=%2 native=%3 feature=%4").arg(phase,result.error,result.nativeFailure,result.featureFailure).toUtf8();std::fprintf(stderr,"%s\n",msg.constData());std::fflush(stderr);}
   return ok;
  };
+ if(args.contains("--temporal-route")){
+  if(!esc||!atlas)return 14;
+  r.directPresent=false;
+  // Micro-movements, threshold crossings and a return to the start.
+  const float offsets[]={0,.01f,.025f,.04f,.055f,.04f,.025f,.01f,0,
+                         .04f,.08f,.12f,.16f,.20f,.24f,.28f,.32f,.28f,.24f,.20f,.16f,.12f,.08f,.04f,0};
+  for(int route=0;route<3;++route){
+   int step=0;
+   for(float dx:offsets){
+    auto pose=*ext;pose.fov=61.f;
+    if(route==0)pose.eye={44.f+dx,1.855f,62.f};
+    if(route==1)pose.eye={32.356f+dx,1.855f,41.826f};
+    if(route==2)pose.eye={53.927f+dx,1.855f,33.541f};
+    pose.target={44.f,4.9555f,26.f};
+    r.cameraPose=pose;++r.generation;r.serial->store(r.generation);
+    std::vector<m3d::escargot::ze2::PanelRecord> panels;
+    m3d::escargot::ze2::audit=&panels;
+    auto shot=execute(r);
+    m3d::escargot::ze2::audit=nullptr;
+    auto e=shot.escargotTelemetry;
+    QString file=QStringLiteral("route%1-%2.png").arg(route).arg(step);
+    bool ok=shot.error.isEmpty()&&!shot.featureFallback&&!shot.nativeFallback&&e.available&&
+      e.rays<=768&&e.submittedTriangles<=120000&&!panels.empty()&&
+      shot.image.size()==QSize(r.width,r.height)&&shot.image.save(out.filePath(file));
+    QJsonObject ids;int held=0;
+    for(const auto& p:panels){
+     QJsonArray indices;
+     for(auto id:p.blocks)indices.append(double(id));
+     ids.insert(QString::number(p.receiver),indices);
+     if(p.held)++held;
+    }
+    log({{"type","motion"},{"route",route},{"step",step},{"dx",dx},{"held",held},{"blocks",ids},
+         {"rays",double(e.rays)},{"triangles",double(e.submittedTriangles)},{"plan_ms",e.totalMs},
+         {"ok",ok},{"error",shot.error},{"file",file}});
+    if(!ok)return 15;
+    ++step;
+   }
+  }
+  m3d::releaseDirectX11ResourcesForCurrentThread();
+  return 0;
+ }
  const int steps=smoke?4:48,laps=smoke?1:3;
  if(!draw(*inside,"cold_start",-1,0))return 12;
  if(fixed){
