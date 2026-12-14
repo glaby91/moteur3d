@@ -78,7 +78,9 @@ int main(int argc,char** argv){
  std::wstring err;if(!m3d::setRasterQualitySettings(q,err))return 8;
  m3d::setLumaTrace2Enabled(true);m3d::setRasterHybridLightingEnabled(true);m3d::setRasterColorEnergyBalanceEnabled(true);
  m3d::setRasterFilmicTonemapEnabled(true);m3d::setRasterColorExposure(.85f);m3d::setRasterPeripheralMultiresOverride(0);m3d::setRasterCloudsEnabled(false);
- r.width=smoke?320:1280;r.height=smoke?180:720;
+ const bool fullHd=!smoke&&args.contains("--fullhd");
+ r.width=smoke?320:(fullHd?1920:1280);r.height=smoke?180:(fullHd?1080:720);
+ log({{"type","resolution"},{"width",r.width},{"height",r.height}});
  HWND hwnd=CreateWindowExW(0,L"STATIC",L"Z Escargot 010 diagnostic",WS_OVERLAPPEDWINDOW|WS_VISIBLE,0,0,r.width+16,r.height+40,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
  if(!hwnd)return 9;
  struct Guard{HWND h;~Guard(){m3d::releaseDirectX11ResourcesForCurrentThread();DestroyWindow(h);}} guard{hwnd};
