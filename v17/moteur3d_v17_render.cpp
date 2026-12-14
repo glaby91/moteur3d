@@ -355,6 +355,9 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
     result.zReflectActive=work.stats.zReflectActive;
     result.zReflectTotal=work.stats.zReflectTotal;result.zReflectDeferred=work.stats.zReflectDeferred;
     result.zReflectSelectUs=work.stats.zReflectSelectUs;result.zReflectEnabled=work.stats.zReflectEnabled;
+    if(request.backend==int(Backend::D3D11Raster)&&qgetenv("CSE_WARP_NRU_DX11")=="1"){
+        result.renderer+=work.stats.geometryPreparationEnabled?QStringLiteral(" — NRU013 dictionnaire indexé"):QStringLiteral(" — NRU013 flux original");
+    }
     result.renderer+=QStringLiteral(" — %1×%2").arg(request.width).arg(request.height);
     if(result.nativeFallback){
         result.renderer+=work.vulkan
