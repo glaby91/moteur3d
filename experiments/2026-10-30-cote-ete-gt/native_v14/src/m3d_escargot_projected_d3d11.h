@@ -1,6 +1,8 @@
 #pragma once
 #include "m3d_directx11_raster_shader.h"
+#include "m3d_ze2_shared_light.h"
 #include <array>
+#include <cstdlib>
 #include <chrono>
 namespace m3d::escargot_gpu {
 inline constexpr char kProjectedPass[]=R"(
@@ -19,11 +21,40 @@ inline constexpr char kResidentPass[]=R"(
 ByteAddressBuffer opticalVertices : register(t14);
 Buffer<uint2> opticalBlocks : register(t15);
 cbuffer Optical007 : register(b1) { float4 opticalPlane; float opticalSign; uint opticalBase; float2 opticalPad; };
+float sourceIllumination(float3 pos,float3 n,uint materialId){
+    float shadow=1;
+    if(shadowSize>0&&shadowSpan>0){
+        float3 delta=pos-shadowBase;float scale=shadowSize/(2*shadowSpan);
+        int2 coord=int2(floor(float2(dot(delta,shadowRight),dot(delta,shadowUp))*scale+float2(zShadowDirection.w,shadowSize)*.5));
+        if(all(coord>=0)&&all(coord<int2(zShadowDirection.w,shadowSize)))
+            shadow=shadowDist-dot(delta,zShadowDirection.xyz)<=zShadow005Depth(coord)+.045?1:.22;
+    }
+    float day=materialDiffuse[materialId].w;
+    return .16+.34*day+.50*day*saturate(dot(normalize(n),lightDir))*shadow;
+}
+#ifdef ZE2_WRITE
+RWBuffer<float> ze2LightOutput : register(u0);
+[numthreads(32,1,1)]
+void CSSharedLight(uint3 groupId:SV_GroupID,uint lane:SV_GroupIndex){
+    uint2 b=opticalBlocks[opticalBase+groupId.x];
+    uint start=((b.y>>6)-1u)*3u;
+    for(uint v=lane;v<(b.y&63u)*3u;v+=32u){
+        uint tri=(b.x+v/3u)*104u;
+        uint at=tri+(v%3u)*32u;
+        float3 pos=asfloat(opticalVertices.Load3(at));
+        float3 n=asfloat(opticalVertices.Load3(at+12u));
+        ze2LightOutput[start+v]=sourceIllumination(pos,n,opticalVertices.Load(tri+96u));
+    }
+}
+#else
+#ifdef ZE2_READ
+Buffer<float> ze2VertexLight : register(t16);
+#endif
 ProjOut VSResident(uint vertex:SV_VertexID,uint instance:SV_InstanceID){
     ProjOut o=(ProjOut)0;
     uint2 b=opticalBlocks[opticalBase+instance];
     uint tri=vertex/3u;
-    if(tri>=b.y){o.p=float4(0,0,0,1);o.planeDistance=-1;return o;}
+    if(tri>=(b.y&63u)){o.p=float4(0,0,0,1);o.planeDistance=-1;return o;}
     uint triangleOffset=(b.x+tri)*104u;
     uint at=triangleOffset+(vertex%3u)*32u;
     float3 pos=asfloat(opticalVertices.Load3(at));
@@ -36,17 +67,16 @@ ProjOut VSResident(uint vertex:SV_VertexID,uint instance:SV_InstanceID){
     float z=dot(q,forward);
     o.p=float4(dot(q,right)/tanHalf,dot(q,up)*aspect/tanHalf,(farPlane/(farPlane-nearPlane))*z-(farPlane*nearPlane)/(farPlane-nearPlane),z);
     o.planeDistance=opticalSign*distance-.0001;
-    float shadow=1;
-    if(shadowSize>0&&shadowSpan>0){
-        float3 delta=pos-shadowBase;float scale=shadowSize/(2*shadowSpan);
-        int2 coord=int2(floor(float2(dot(delta,shadowRight),dot(delta,shadowUp))*scale+float2(zShadowDirection.w,shadowSize)*.5));
-        if(all(coord>=0)&&all(coord<int2(zShadowDirection.w,shadowSize)))
-            shadow=shadowDist-dot(delta,zShadowDirection.xyz)<=zShadow005Depth(coord)+.045?1:.22;
-    }
-    float day=materialDiffuse[o.mat].w;
-    o.illum=.16+.34*day+.50*day*saturate(dot(normalize(n),lightDir))*shadow;
+#ifdef ZE2_READ
+    uint lightOffset=b.y>>6;
+    [branch] if(lightOffset!=0u)
+        o.illum=ze2VertexLight[(lightOffset-1u)*3u+vertex];
+    else
+#endif
+        o.illum=sourceIllumination(pos,n,o.mat);
     return o;
 }
+#endif
 )";
 class ProjectedOptics {
     ID3D11Device* device_=nullptr;
@@ -65,6 +95,54 @@ class ProjectedOptics {
     struct OpticalCB {float plane[4],sign;uint32_t base;float pad[2];};
     static_assert(sizeof(OpticalCB)==32,"007 constant layout");
     static_assert(sizeof(EscargotResidentBlock)==8,"007 typed buffer layout");
+    SharedLightPlan<EscargotResidentBlock> lightPlan_;
+    ComPtr<ID3D11ComputeShader> lightCs_;
+    ComPtr<ID3D11VertexShader> lightVs_;
+    ComPtr<ID3D11UnorderedAccessView> lightOutput_;
+    ComPtr<ID3D11ShaderResourceView> lightInput_;
+    bool attemptedLight_=false;
+    bool prepareSharedLight(ID3D11Device* d){
+        if(attemptedLight_)return lightInput_.Get()!=nullptr;
+        attemptedLight_=true;
+        const std::string src=std::string(dx11::shaders::raster::kShader)+dx11::shaders::raster::kShadow005Continuation+kProjectedPass+kResidentPass;
+        auto compile=[&](const char* flag,const char* entry,const char* stage,ComPtr<ID3DBlob>& code){
+            const D3D_SHADER_MACRO defs[]={{flag,"1"},{nullptr,nullptr}};
+            return SUCCEEDED(D3DCompile(src.data(),src.size(),"ZE2Light",defs,nullptr,entry,stage,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.ReleaseAndGetAddressOf(),nullptr));
+        };
+        ComPtr<ID3DBlob> cs,vs;
+        if(!compile("ZE2_WRITE","CSSharedLight","cs_5_0",cs)||!compile("ZE2_READ","VSResident","vs_5_0",vs))return false;
+        if(FAILED(d->CreateComputeShader(cs->GetBufferPointer(),cs->GetBufferSize(),nullptr,lightCs_.ReleaseAndGetAddressOf()))||
+           FAILED(d->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,lightVs_.ReleaseAndGetAddressOf())))return false;
+        // Every cached triangle occurs at least twice in the 120000-triangle plan.
+        constexpr UINT elements=60000u*3u;
+        D3D11_BUFFER_DESC b{};b.ByteWidth=elements*sizeof(float);b.Usage=D3D11_USAGE_DEFAULT;
+        b.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Buffer> buffer;
+        if(FAILED(d->CreateBuffer(&b,nullptr,buffer.ReleaseAndGetAddressOf())))return false;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_R32_FLOAT;u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=elements;
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_R32_FLOAT;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=elements;
+        return SUCCEEDED(d->CreateUnorderedAccessView(buffer.Get(),&u,lightOutput_.ReleaseAndGetAddressOf()))&&
+               SUCCEEDED(d->CreateShaderResourceView(buffer.Get(),&v,lightInput_.ReleaseAndGetAddressOf()));
+    }
+    bool dispatchLight(ID3D11DeviceContext* c,ID3D11Buffer* frame,ID3D11ShaderResourceView* shadow,UINT base){
+        OpticalCB cb{};cb.base=base;
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if(FAILED(c->Map(opticalConstants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return false;
+        std::memcpy(map.pData,&cb,sizeof(cb));c->Unmap(opticalConstants_.Get(),0);
+        ID3D11Buffer* bindings[]={frame,opticalConstants_.Get()};
+        ID3D11ShaderResourceView* inputs[]={sourceView_.Get(),blockView_.Get()};
+        ID3D11UnorderedAccessView* output=lightOutput_.Get();
+        c->CSSetShader(lightCs_.Get(),nullptr,0);
+        c->CSSetConstantBuffers(0,2,bindings);
+        c->CSSetShaderResources(1,1,&shadow);c->CSSetShaderResources(14,2,inputs);
+        c->CSSetUnorderedAccessViews(0,1,&output,nullptr);
+        c->Dispatch(lightPlan_.groups,1,1);
+        output=nullptr;inputs[0]=inputs[1]=nullptr;bindings[0]=bindings[1]=nullptr;
+        c->CSSetUnorderedAccessViews(0,1,&output,nullptr);
+        c->CSSetShaderResources(1,1,inputs);c->CSSetShaderResources(14,2,inputs);
+        c->CSSetConstantBuffers(0,2,bindings);c->CSSetShader(nullptr,nullptr,0);
+        return true;
+    }
     bool ensureOpticalSampler(ID3D11Device* d,std::wstring& error){
         if(opticalTextureSampler_)return true;
         D3D11_SAMPLER_DESC desc{};
@@ -185,16 +263,30 @@ class ProjectedOptics {
         profile.allocationMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         if(plan.projectedKey&&renderedKey_==plan.projectedKey&&residentShadowRevision_==shadowRevision&&residentShadowKey_==shadowKey&&residentLightKey_==lightKey&&std::equal(renderedClear_.begin(),renderedClear_.end(),clear)){profile.cacheHit=true;return true;}
         renderedKey_=0;start=Clock::now();
-        if(!blocks.empty()&&(!source(d,scene,profile,error)||!uploadBlocks(d,c,blocks,profile,error)))return false;
+        const char* ze2=std::getenv("CSE_WARP_ZE2_VISIBILITY");
+        const char* sharing=std::getenv("CSE_WARP_ZE2_SHARED_LIGHT");
+        bool sharedLight=atlas&&plan.projectedRanges.size()>4&&ze2&&std::strcmp(ze2,"1")==0&&
+            (!sharing||std::strcmp(sharing,"0")!=0)&&lightPlan_.build(blocks)&&prepareSharedLight(d);
+        if(!blocks.empty()&&(!source(d,scene,profile,error)||
+           !uploadBlocks(d,c,sharedLight?lightPlan_.records:blocks,profile,error)))return false;
+        if(sharedLight){
+            sharedLight=dispatchLight(c,constants,shadow,UINT(blocks.size()));
+            if(sharedLight){
+                profile.ze2LitTriangles=lightPlan_.unique;
+                profile.ze2SavedTriangles=lightPlan_.saved;
+                profile.ze2LightGroups=lightPlan_.groups;
+            }else if(!uploadBlocks(d,c,blocks,profile,error))return false;
+        }
         profile.uploadMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         D3D11_VIEWPORT vp{};vp.Width=float(tw);vp.Height=float(th);vp.MaxDepth=1;c->RSSetViewports(1,&vp);
         c->RSSetState(raster);c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        c->VSSetShader(residentVs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,&constants);
+        if(sharedLight){ID3D11ShaderResourceView* light=lightInput_.Get();c->VSSetShaderResources(16,1,&light);}
+        c->VSSetShader(sharedLight?lightVs_.Get():residentVs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,&constants);
         ID3D11Buffer* optical=opticalConstants_.Get();c->VSSetConstantBuffers(1,1,&optical);
         c->PSSetShader(ps_.Get(),nullptr,0);c->PSSetConstantBuffers(0,1,&constants);
         c->VSSetShaderResources(1,1,&shadow);ID3D11ShaderResourceView* views[]={sourceView_.Get(),blockView_.Get()};c->VSSetShaderResources(14,2,views);
         c->PSSetShaderResources(0,1,&albedo);c->PSSetShaderResources(6,1,&preserved);ID3D11SamplerState* samplers[]={wrap,clamp,opticalTextureSampler_.Get()};c->PSSetSamplers(0,3,samplers);
-        auto finish=[&](){ID3D11ShaderResourceView* nulls[2]{};c->VSSetShaderResources(14,2,nulls);c->VSSetShaderResources(1,1,nulls);c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,0xffffffffu);};
+        auto finish=[&](){ID3D11ShaderResourceView* nulls[2]{};c->VSSetShaderResources(14,2,nulls);if(sharedLight)c->VSSetShaderResources(16,1,nulls);c->VSSetShaderResources(1,1,nulls);c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,0xffffffffu);};
         for(UINT i=0;i<plan.projectedRanges.size();++i){
             const auto& r=plan.projectedRanges[i];const bool tiled=atlas&&i>=4;
             ID3D11RenderTargetView* target=rtv_[tiled?4:i].Get();
