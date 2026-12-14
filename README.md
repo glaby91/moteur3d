@@ -1,5 +1,9 @@
 # CSE WARP — moteur 3D V17
 
+## NoRender Ultimate • NRU 017 Vector
+
+[Consulter le dossier NoRender](v17/nru/vector017/README.md) pour retrouver les versions 012 à 016, les 72 mesures Intel HD 620, les références historiques et le prototype 017. Le compositeur CPU expérimental sélectionne et transforme des vues 2D sans reconstruire de triangles de scène. Il reste indépendant du moteur officiel.
+
 ## Intégration CPU PBR + GI unifié — 12 décembre 2026
 
 La branche `codex/cpu-pbr-gi-unified-build-20261211` (source `80a06a5`, [Build Windows 59 réussi](https://github.com/glaby91/moteur3d/actions/runs/48677026917)) est réunie avec le profil LT2 G2 + masque 7. Les anciens profils CPU restent des alias du même intégrateur. Fresnel, Snell, Beer-Lambert, réflexion totale interne et contrôles d'échantillons/rebonds sont décrits dans [CPU PBR + GI](v17/docs/CPU_PBR_GI_UNIFIED.md). Le Compute DX11 possède trois profils GI ; Vulkan refuse explicitement les maillages dépassant sa limite. Les optimisations LT2 Async et Geometry sont préservées.
