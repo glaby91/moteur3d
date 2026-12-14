@@ -12,6 +12,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 namespace zeproxy {
 constexpr double pi=3.14159265358979323846;
@@ -92,10 +93,19 @@ std::vector<Pixel> render(int w,const Mirror& mirror,V eye,const std::vector<Obj
         }
         for(auto t:m.triangles){
             P a=proj[t.a],b=proj[t.b],c=proj[t.c];double ar=edge(a,b,c.x,c.y);if(std::abs(ar)<1e-10)continue;
-            int x0=int(std::floor(std::clamp(std::min({a.x,b.x,c.x}),0.,double(w))));
-            int x1=int(std::ceil(std::clamp(std::max({a.x,b.x,c.x}),0.,double(w))));
-            int y0=int(std::floor(std::clamp(std::min({a.y,b.y,c.y}),0.,double(w))));
-            int y1=int(std::ceil(std::clamp(std::max({a.y,b.y,c.y}),0.,double(w))));
+            // Only test pixel centres in the original box. Keep a margin for
+            // the -1e-9 barycentric tolerance and clamp before conversion.
+            auto bounds=[w](double u,double v,double z){
+                double lo=std::min({u,v,z}),hi=std::max({u,v,z});
+                double pad=4e-9*(1+hi-lo);
+                int first=int(std::clamp(std::ceil(lo-.5-pad),0.,double(w)));
+                int end=int(std::clamp(std::floor(hi-.5+pad)+1,0.,double(w)));
+                return std::pair<int,int>{first,end};
+            };
+            auto [x0,x1]=bounds(a.x,b.x,c.x);
+            if(x0>=x1)continue;
+            auto [y0,y1]=bounds(a.y,b.y,c.y);
+            if(y0>=y1)continue;
             for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
                 double aa=edge(b,c,x+.5,y+.5)/ar,bb=edge(c,a,x+.5,y+.5)/ar,cc=1-aa-bb;
                 if(std::min({aa,bb,cc})<-1e-9)continue;
@@ -167,12 +177,15 @@ int main(int argc,char** argv){
             std::array<size_t,3> levels{};
             for(unsigned f=0;f<3;++f){
                 std::vector<Obj> single{objs[f]};
+                // Reference depends on family, resolution and pose only.
+                std::array<std::vector<Pixel>,12> reference;
                 for(size_t l=0;l<lods.size();++l){
                     Metric metric;
                     for(int k=0;k<12;++k){double a=(k+.5)*2*pi/12,b=.22*std::sin(a);
                         Mirror m{{0,0,0},{std::cos(b),0,-std::sin(b)},{0,1,0},{std::sin(b),0,std::cos(b)},1.35};
                         V eye{1.8*std::cos(a),.7*std::sin(a),3.7+.3*std::cos(2*a)};
-                        compare(metric,render(w,m,eye,single,lods[l]),render(w,m,eye,single,lods.back()));
+                        if(l==0)reference[k]=render(w,m,eye,single,lods.back());
+                        compare(metric,render(w,m,eye,single,lods[l]),reference[k]);
                     }
                     double iou=double(metric.inter)/metric.uni,recall=double(metric.owner)/metric.foreground,mae=metric.err/(3*metric.n);
                     if(iou>=.97&&recall>=.97&&mae<=.20){levels[f]=l;break;}
