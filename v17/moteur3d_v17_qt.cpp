@@ -1,4 +1,5 @@
 #include "v17_build_info.h"
+#include "escargot_mode.h"
 #include "telemetry/z_telemetry.h"
 #include "telemetry/frame_snapshot.h"
 #include <QInputDialog>
@@ -808,6 +809,12 @@ public:
     // preference to free flight. Previously that disabling was persisted in
     // QSettings and removed ALL collision checks on subsequent launches.
     void smokeWalkingCollisionPreference(){
+        const auto expected=qEnvironmentVariable("CSE_TEST_ESCARGOT_LABEL");
+        if(!expected.isEmpty()&&(!escargotBox_||!escargotBox_->text().contains(expected)||
+           !escargotBox_->toolTip().contains(expected)||!requestedRendererStamp().contains(expected))){
+            QTimer::singleShot(0,this,[]{QCoreApplication::exit(63);});
+            return;
+        }
         auto* poll=new QTimer(this);
         poll->setInterval(100);
         connect(poll,&QTimer::timeout,this,[this,poll]{
@@ -4008,15 +4015,31 @@ private:
         return false;
 #endif
     }
+    QString escargotModeName(int index) const{
+        if(index==int(cse::v17render::Backend::Vulkan))
+            return QStringLiteral("Z Escargot 008C — SPIR-V Vulkan");
+        return cse::v17render::EscargotConfig::read().label();
+    }
     void updateEscargotModeLabel(int index){
         if(!escargotBox_)return;
-        if(index==int(cse::v17render::Backend::Vulkan)){
-            escargotBox_->setText(QStringLiteral("Z Escargot 008C — SPIR-V Vulkan (test) (F8)"));
-            escargotBox_->setToolTip(QStringLiteral("Vulkan Raster : active le module SPIR-V Z-Escargot 008C pour les essais. Ce choix ne sélectionne pas Z Reflect ; en cas d’échec, le statut indique le rendu Vulkan standard. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
-        }else{
-            escargotBox_->setText(QStringLiteral("Z Escargot 008C — HLSL DX11 / LumaTrace (F8)"));
-            escargotBox_->setToolTip(QStringLiteral("DX11 Raster et LumaTrace utilisent la variante HLSL du plan Z-Escargot 008C. Un échec Escargot reste signalé et ne bascule pas automatiquement vers Z Reflect, désactivé par défaut. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
+        if(!supportsEscargotBackend(index)){
+            escargotBox_->setText(QStringLiteral("Z Escargot (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("Indisponible avec ce moteur de rendu."));
+            return;
         }
+        const QString label=escargotModeName(index);
+        escargotBox_->setText(label+QStringLiteral(" (F8)"));
+        if(index==int(cse::v17render::Backend::Vulkan)){
+            escargotBox_->setToolTip(label+QStringLiteral(" — Module Vulkan expérimental. En cas d’échec, le statut indique le rendu Vulkan standard."));
+            return;
+        }
+        const auto config=cse::v17render::EscargotConfig::read();
+        QString description=label+QStringLiteral(" — HLSL pour DX11 et LumaTrace.");
+        if(config.sharedLight)
+            description+=QStringLiteral(" Le GPU partage l’éclairage entre les miroirs lorsque la scène le permet. Le statut indique le traitement de l’image.");
+        else if(config.ze2)
+            description+=QStringLiteral(" Les miroirs partagent la recherche des sources. Chaque reflet calcule son éclairage.");
+        escargotBox_->setToolTip(description);
     }
     bool escargotSelected() const{
         return backendBox_&&supportsEscargotBackend(backendBox_->currentIndex())&&
@@ -4198,9 +4221,10 @@ private:
         if(!backendBox_)return QStringLiteral("Rendu en attente");
         const int index=backendBox_->currentIndex();
         QString name=backendBox_->currentText();
-        if(index==4)name=escargotSelected()?QStringLiteral("V17 D3D11 Raster — Z Escargot 008C"):QStringLiteral("V17 D3D11 Raster");
-        else if(index==5)name=escargotSelected()?QStringLiteral("V17 Vulkan Raster — Z-Escargot SPIR-V 008C"):QStringLiteral("V17 Vulkan Raster");
-        else if(index==6)name=escargotSelected()?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot 008C"):QStringLiteral("V17 LumaTrace BVH4");
+        if(index==4)name=QStringLiteral("V17 D3D11 Raster");
+        else if(index==5)name=QStringLiteral("V17 Vulkan Raster");
+        else if(index==6)name=QStringLiteral("V17 LumaTrace BVH4");
+        if(escargotSelected())name+=QStringLiteral(" — ")+escargotModeName(index);
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){
             requestedSize=canvas_?canvas_->size().boundedTo(QSize(1600,900)):QSize(1000,680);
