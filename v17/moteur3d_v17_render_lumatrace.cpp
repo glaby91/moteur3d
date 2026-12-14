@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "escargot_mode.h"
 #include "escargot/snail_vision.h"
 #include "telemetry/escargot_snapshot.h"
 #ifdef _WIN32
@@ -31,23 +32,6 @@ namespace e=m3d::escargot;
 // Cache immutable catalogue/BVH references only; never reuse an optical image.
 // The request owns both inputs for the entire frame. Weak keys prevent holding
 // an obsolete large scene in the render worker after a scene switch.
-struct EscargotConfig {
-    bool gpuResident=true, adaptive=true, objectGpu=false, legacy=false, atlas=false,ze2=false;
-    static EscargotConfig read() {
-        const auto equals=[](const char* name,const char* value){
-            const char* raw=std::getenv(name);
-            return raw&&std::strcmp(raw,value)==0;
-        };
-        EscargotConfig c;
-        c.gpuResident=!equals("CSE_WARP_ESCARGOT_RESIDENT_007","0");
-        c.adaptive=c.gpuResident&&!equals("CSE_WARP_ESCARGOT_ADAPTIVE_008","0");
-        c.objectGpu=equals("CSE_WARP_ESCARGOT_OBJECT_GPU","1");
-        c.legacy=equals("CSE_WARP_ESCARGOT_LEGACY_F16","1");
-        c.atlas=c.adaptive&&!c.objectGpu&&!c.legacy&&equals("CSE_WARP_ESCARGOT_ATLAS_010","1");
-        c.ze2=c.atlas&&equals("CSE_WARP_ZE2_VISIBILITY","1");
-        return c;
-    }
-};
 struct ExplorationSession {
     std::weak_ptr<scenecompat::Runtime> runtime;
     std::weak_ptr<const scenecompat::Database> database;
@@ -112,8 +96,14 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         result.escargotTelemetry.asyncRankHits=m.asyncRankHits;
         result.stats.rays=m.rays;result.stats.primarySamples=m.rays;
         result.stats.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        result.renderer=(config.ze2?QStringLiteral("%1 — ZE2 Visibility — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):config.atlas?QStringLiteral("%1 — Z Escargot Object 010 Atlas — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):adaptive?QStringLiteral("%1 — Z Escargot Object 008 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):gpuResident?QStringLiteral("%1 — Z Escargot Object 007 GPU — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"):QStringLiteral("%1 — Z Escargot Object 006 Resident — %2 — rays %3 / tri %4 / omitted %5 / deferred %6"))
-            .arg(backendLabel)
+        QString mode=config.label();
+        if(config.sharedLight){
+            const auto& profile=result.stats.escProfile;
+            if(profile.cacheHit)mode+=QStringLiteral(" (cache)");
+            else if(!profile.ze2LightGroups)mode=QStringLiteral("Z Escargot 2 (ZE2) — éclairage direct sur cette image");
+        }
+        result.renderer=QStringLiteral("%1 — %2 — %3 — rays %4 / tri %5 / omitted %6 / deferred %7")
+            .arg(backendLabel).arg(mode)
             .arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"))
             .arg(m.rays).arg(m.triangles).arg(m.omitted).arg(m.deferred+m.curved);
         if(!m.receivers)result.renderer+=QStringLiteral(" — catalogue %1 / patches %2 / visible %3").arg(m.catalogue).arg(m.patches).arg(m.visible);
