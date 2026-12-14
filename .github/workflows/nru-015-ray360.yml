@@ -1,0 +1,39 @@
+name: NRU 015 Ray 360
+on:
+  push:
+    branches: [feature/nru-015-ray360]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-numpy zstd
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -fopenmp v17/nru/ray360/bake.cpp -o bake
+          /usr/bin/python3 v17/nru/ray360/check.py
+      - name: Check official scene, make preview bank and 16K master
+        run: |
+          curl -fLsS --retry 2 -o scene.zip https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip -d civic
+          p=v17/nru/ray360
+          s=civic/benchmark-civic/scene.json
+          python3 "$p/scene.py" "$s" bank --width 128
+          /usr/bin/python3 "$p/rebuild.py" bank proxy
+          python3 "$p/scene.py" "$s" master --outer-orb
+          zstd -t master/*.zst
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU015-Linux
+          path: |
+            bake
+            bank
+            proxy
+            master
+          retention-days: 7
+          compression-level: 0
