@@ -124,29 +124,35 @@ unsigned proxy(const Pair& p){
     unsigned n=p.pixels<16?32:p.pixels<64?64:p.pixels<256?128:p.pixels<1024?512:p.pixels<4096?1024:2048;
     return std::min(p.cost,n);
 }
-Result clustered(const Frame& f,const std::vector<Source>& s,const std::vector<Receiver>& r,V eye,unsigned cap,Previous& prev,Cache& cache){
+Result clustered(const Frame& f,const std::vector<Source>& s,const std::vector<Receiver>& r,V eye,unsigned cap,Previous& prev,Cache& cache,bool lod){
     auto start=Clock::now();Result out;auto next=history(f.pairs.size(),s.size());
     std::vector<unsigned char> seen(s.size()),active(f.pairs.size());
     std::vector<Pair> all;for(auto& list:f.pairs)all.insert(all.end(),list.begin(),list.end());
-    auto score=[&](const Pair& p){return p.pixels/std::sqrt(double(proxy(p)))*(prev[p.receiver][p.source]?1.12:1.);};
+    auto target=[&](const Pair& p){return lod?proxy(p):p.cost;};
+    std::vector<unsigned> costs(f.pairs.size()*s.size());
+    auto index=[&](const Pair& p){return size_t(p.receiver)*s.size()+p.source;};
+    auto score=[&](const Pair& p){return p.pixels/std::sqrt(double(target(p)))*(prev[p.receiver][p.source]?1.12:1.);};
     std::stable_sort(all.begin(),all.end(),[&](const Pair& a,const Pair& b){double x=score(a),y=score(b);return x!=y?x>y:(a.receiver!=b.receiver?a.receiver<b.receiver:a.source<b.source);});
     auto add=[&](const Pair& p,unsigned cost){
         if(cost>cap-out.used||next[p.receiver][p.source])return;
         if(!seen[p.source])out.acquired+=cache.acquire(p.source,s[p.source]);
         if(cache.data[p.source].empty())return;
-        record(out,p,cost,seen,active,next);
+        record(out,p,cost,seen,active,next);costs[index(p)]=cost;
         // Verify each mirror's own transform using one acquired sample; the bank is shared.
         const auto& q=cache.data[p.source].front();V point=s[p.source].p+V{q.x,q.y,q.z};
         V reflected=mirror(point,r[p.receiver].p,r[p.receiver].n);
         double z=norm(reflected-eye);out.checksum+=uint64_t(z*1000.);
     };
     // First pass: reserve at least one coarse source per eligible reflector when affordable.
-    for(const auto& p:all)if(!active[p.receiver])add(p,std::min(p.cost,32u));
+    for(const auto& p:all)if(!active[p.receiver])add(p,lod?std::min(p.cost,32u):p.cost);
     // Second pass: cover other sources at an area-dependent cost, degrading before dropping.
-    for(const auto& p:all)if(!next[p.receiver][p.source]){unsigned cost=proxy(p);while(cost>cap-out.used&&cost>32)cost/=2;add(p,cost);}
-    // Third pass: spend remaining budget on upgrades, no new allocation or re-acquisition.
-    // In this planning prototype, a selected pair's proxy cost is conservatively tracked by
-    // the initial allocation only; upgrades are left for the actual optical mesh prototype.
+    for(const auto& p:all)if(!next[p.receiver][p.source]){unsigned cost=target(p);while(lod&&cost>cap-out.used&&cost>32)cost/=2;add(p,cost);}
+    // Third pass: upgrade admitted proxy levels without re-acquisition.
+    if(lod)for(const auto& p:all){auto& old=costs[index(p)];if(!old)continue;
+        unsigned wanted=target(p);if(wanted<=old)continue;
+        unsigned extra=std::min(wanted-old,unsigned((cap-out.used)/32)*32u);
+        out.used+=extra;old+=extra;out.weightedDetail+=p.pixels*double(extra)/p.cost;
+    }
     prev.swap(next);out.cacheBytes=cache.bytes;
     out.ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();return out;
 }
@@ -169,15 +175,15 @@ int main(int argc,char** argv){
             auto r=receivers(count);std::vector<Frame> frames;std::vector<V> eyes;
             for(unsigned k=0;k<48;++k){double a=(k+.5)*2*pi/48;V eye{15*std::cos(a),7+std::sin(a*2),15*std::sin(a)};eyes.push_back(eye);frames.push_back(candidates(s,r,eye));}
             for(unsigned cap:{120000u,250000u,300000u,400000u}){
-                for(bool modern:{false,true}){
+                for(int mode:{0,1,2}){
                     auto prev=history(r.size(),s.size());Cache cache(s.size());Sum sum;
                     for(size_t k=0;k<frames.size();++k){
-                        auto res=modern?clustered(frames[k],s,r,eyes[k],cap,prev,cache):legacy(frames[k],unsigned(s.size()),cap,prev);
+                        auto res=mode?clustered(frames[k],s,r,eyes[k],cap,prev,cache,mode==2):legacy(frames[k],unsigned(s.size()),cap,prev);
                         check(res.used<=cap,"triangle ceiling");check(res.weight<=frames[k].weight+1e-6,"duplicate pair");
                         append(sum,res,frames[k]);
                     }
                     double f=sum.frames;
-                    auto row=[&](std::ostream& o){o<<std::fixed<<std::setprecision(5)<<count<<','<<cap<<','<<(modern?"cluster":"legacy_model")<<','<<sum.frames<<','<<sum.ms/f<<','<<sum.coverage/f<<','<<sum.detail/f<<','<<sum.receivers/f<<','<<sum.pairs/f<<','<<sum.unique/f<<','<<sum.used/f<<','<<sum.acquired<<','<<sum.memory<<'\n';};
+                    auto row=[&](std::ostream& o){o<<std::fixed<<std::setprecision(5)<<count<<','<<cap<<','<<(mode==0?"legacy_model":mode==1?"cluster_full":"cluster_lod")<<','<<sum.frames<<','<<sum.ms/f<<','<<sum.coverage/f<<','<<sum.detail/f<<','<<sum.receivers/f<<','<<sum.pairs/f<<','<<sum.unique/f<<','<<sum.used/f<<','<<sum.acquired<<','<<sum.memory<<'\n';};
                     row(csv);row(std::cout);
                 }
             }
