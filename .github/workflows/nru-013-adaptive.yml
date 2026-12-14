@@ -30,6 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
+        id: python312
         with:
           python-version: '3.12'
       - uses: jurplel/install-qt-action@v4
@@ -47,6 +48,15 @@ jobs:
           cache: true
           stripdown: true
           install_swiftshader: false
+      - name: Verify explicit Python 3.12 and prebuilt image comparison dependency
+        run: |
+          $python = '${{ steps.python312.outputs.python-path }}'
+          & $python -c "import sys; assert sys.version_info[:2] == (3,12), sys.version"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -m pip install --only-binary=:all: Pillow==11.3.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -c "from PIL import Image, ImageChops; print('Image comparison dependency OK')"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Fetch and verify immutable V17.650 scene
         run: |
           $base=Join-Path $env:RUNNER_TEMP 'native-reference'
@@ -135,41 +145,6 @@ jobs:
           name: NRU012-WARP-render-captures
           path: nru-smoke/
           if-no-files-found: warn
-      - name: Compare original DX11, learned indices and restarted cache
-        timeout-minutes: 18
-        env:
-          M3D_V16_FORCE_WARP: '1'
-          M3D_V17_ANIMATE_CLOUDS: '0'
-          M3D_V17_STATIC_GEOMETRY_PREP: '0'
-        run: |
-          $root=(Resolve-Path dist-vulkan-windows).Path
-          $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
-          $env:CSE_WARP_NRU_CACHE="$PWD/nru013-knowledge"
-          New-Item -ItemType Directory -Force nru013-knowledge,nru013-results | Out-Null
-          foreach ($mode in @('original','learn','reuse')) {
-            $env:CSE_WARP_NRU_DX11=if($mode -eq 'original'){'0'}else{'1'}
-            $dir="$PWD/nru013-results/$mode"
-            New-Item -ItemType Directory -Force $dir | Out-Null
-            $p=Start-Process -FilePath "$root/v17_nru012_smoke.exe" -ArgumentList @(('"{0}"' -f "$root/benchmark-civic/scene.json"),('"{0}"' -f $dir),'dx11') -Wait -PassThru -RedirectStandardOutput "$dir/stdout.log" -RedirectStandardError "$dir/stderr.log"
-            Get-Content "$dir/stderr.log"
-            if ($p.ExitCode -ne 0) { throw "DX11 $mode failed: $($p.ExitCode)" }
-          }
-          python -m pip install Pillow==11.3.0
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python v17/tools/nru013_compare.py nru013-results nru013-knowledge
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: NRU013-DX11-comparison
-          path: nru013-results/
-          if-no-files-found: warn
-      - uses: actions/upload-artifact@v6
-        if: success()
-        with:
-          name: NRU013-validated-learning
-          path: nru013-knowledge/*.nri3
-          if-no-files-found: warn
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
@@ -189,6 +164,39 @@ jobs:
           path: package-root/
           if-no-files-found: error
           compression-level: 1
+      - name: Compare original DX11, learned indices and restarted cache
+        timeout-minutes: 18
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          M3D_V17_ANIMATE_CLOUDS: '0'
+          M3D_V17_STATIC_GEOMETRY_PREP: '0'
+        run: |
+          $root=(Resolve-Path dist-vulkan-windows).Path
+          $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:CSE_WARP_NRU_CACHE="$PWD/nru013-knowledge"
+          New-Item -ItemType Directory -Force nru013-knowledge,nru013-results | Out-Null
+          foreach ($mode in @('original','learn','reuse')) {
+            $env:CSE_WARP_NRU_DX11=if($mode -eq 'original'){'0'}else{'1'}
+            $dir="$PWD/nru013-results/$mode"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $p=Start-Process -FilePath "$root/v17_nru012_smoke.exe" -ArgumentList @(('"{0}"' -f "$root/benchmark-civic/scene.json"),('"{0}"' -f $dir),'dx11') -Wait -PassThru -RedirectStandardOutput "$dir/stdout.log" -RedirectStandardError "$dir/stderr.log"
+            Get-Content "$dir/stderr.log"
+            if ($p.ExitCode -ne 0) { throw "DX11 $mode failed: $($p.ExitCode)" }
+          }
+          & '${{ steps.python312.outputs.python-path }}' v17/tools/nru013_compare.py nru013-results nru013-knowledge
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU013-DX11-comparison
+          path: nru013-results/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          name: NRU013-validated-learning
+          path: nru013-knowledge/*.nri3
+          if-no-files-found: warn
       - name: Minimal packaged scene and controls smoke
         timeout-minutes: 4
         env:
