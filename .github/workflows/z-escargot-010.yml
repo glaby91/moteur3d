@@ -100,9 +100,10 @@ jobs:
             if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
           }
           @{productVersion='17.037'; experiment='ZE2-Visibility'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','LANCER_WARP.bat uses ZE2 with direct lighting. LANCER_ZE2_GPU.bat enables experimental shared lighting. BENCH_ZE2_1080P.bat runs day/night A/B. Use LANCER_WARP_010.bat for the original atlas, LANCER_WARP_008.bat for the four-layer reference.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
-          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
-          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_SHARED_LIGHT=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_GPU.bat" -Encoding ascii
+          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','LANCER_WARP.bat uses ZE2 with direct lighting. LANCER_ZE2_SPIRALE.bat tests reflected hit selection. LANCER_ZE2_GPU.bat enables experimental shared lighting. BENCH_ZE2_1080P.bat runs day/night A/B. Use LANCER_WARP_010.bat for the original atlas, LANCER_WARP_008.bat for the four-layer reference.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=0','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=1','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_SPIRALE.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=0','set CSE_WARP_ZE2_SHARED_LIGHT=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_GPU.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ze2_bench.ps1"','pause') | Set-Content "$dist/BENCH_ZE2_1080P.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_010.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_008.bat" -Encoding ascii
@@ -159,6 +160,18 @@ jobs:
           Copy-Item "$($dir.FullName)/night-shared" smoke010/ZE2-night-B -Recurse
           Copy-Item "$($dir.FullName)/day-direct" smoke010/direct-B -Recurse
           Copy-Item "$($dir.FullName)/night-direct" smoke010/direct-night-B -Recurse
+          $env:CSE_WARP_ZE2_VISIBILITY='1'
+          $env:CSE_WARP_ZE2_SHARED_LIGHT='0'
+          $env:CSE_WARP_ZE2_HITS='1'
+          foreach ($period in @('day','night')) {
+            $opts=@('--ci-smoke','--capture','--atlas')
+            if ($period -eq 'night') { $opts+='--night' }
+            & "$root/v17_escargot010_diagnostic.exe" $scene "smoke010/spiral-$period" B @opts
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $rows=Get-Content "smoke010/spiral-$period/frames.jsonl" | ForEach-Object { ConvertFrom-Json $_ } | Where-Object { $_.type -eq 'frame' }
+            if (!($rows | Where-Object { $_.escargot_plan_rays -gt 0 })) { throw 'No spiral probes on this scene' }
+            if ($rows | Where-Object { $_.escargot_plan_rays -gt 768 -or $_.escargot_plan_submitted_triangles -gt 120000 }) { throw 'ZE2 budget exceeded' }
+          }
           python v17/tools/escargot010_summary.py smoke010
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6

@@ -5,7 +5,7 @@
 
 namespace cse::v17render {
 struct EscargotConfig {
-    bool gpuResident=true, adaptive=true, objectGpu=false, legacy=false, atlas=false,ze2=false,sharedLight=false;
+    bool gpuResident=true, adaptive=true, objectGpu=false, legacy=false, atlas=false,ze2=false,sharedLight=false,hits=false;
     static EscargotConfig read() {
         const auto equals=[](const char* name,const char* value){
             const char* raw=std::getenv(name);
@@ -19,11 +19,14 @@ struct EscargotConfig {
         c.atlas=c.adaptive&&!c.objectGpu&&!c.legacy&&equals("CSE_WARP_ESCARGOT_ATLAS_010","1");
         c.ze2=c.atlas&&equals("CSE_WARP_ZE2_VISIBILITY","1");
         c.sharedLight=c.ze2&&!equals("CSE_WARP_ZE2_SHARED_LIGHT","0");
+        c.hits=c.ze2&&equals("CSE_WARP_ZE2_HITS","1");
         return c;
     }
     QString label() const {
         if(objectGpu)return QStringLiteral("Z Escargot Object 004");
         if(legacy)return QStringLiteral("Z Escargot G F16");
+        if(hits)return sharedLight?QStringLiteral("Z Escargot 2 (ZE2) — Spirale + GPU partagé"):
+                                   QStringLiteral("Z Escargot 2 (ZE2) — Spirale");
         if(ze2)return sharedLight?QStringLiteral("Z Escargot 2 (ZE2) — GPU partagé"):
                                   QStringLiteral("Z Escargot 2 (ZE2) — éclairage direct");
         if(atlas)return QStringLiteral("Z Escargot 010 Atlas");

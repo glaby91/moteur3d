@@ -3,6 +3,8 @@
 #include "prepared_footprint.h"
 #include "atlas010.h"
 #include "ze2_visibility.h"
+#include <cstdlib>
+#include <cstring>
 #include "src/m3d_lt2_visibility.h"
 #include <array>
 #include <atomic>
@@ -545,12 +547,62 @@ class Session {
             rw.next[sourceId].push_back(sourceBlock.draw.first);
         };
 
+        // Optional ZE2 experiment. A nearby bounding box can fill an atlas
+        // quota without contributing a single pixel. Reserve actual ray hits
+        // first, then reuse the existing locks and distance ranking.
+        if(ze2_&&extra&&trace_){
+            const auto begin=Clock::now();
+            for(size_t k=0;k<admitted.size()&&m.rays<rayBudget;++k){
+                const auto& patch=admitted[k];
+                const auto& a=patch.candidate;
+                const auto& object=rt_.objects[int(a.object)-1];
+                const auto& material=s.mat[a.material];
+                if(object.triangleCount<1||object.triangleCount>2||waterMaterial(material)||
+                   transmission(material)>=.10f||material.metallic<.8f)continue;
+                auto& rw=work[k];
+                const int points=12/object.triangleCount;
+                for(int sample=0;sample<12&&m.rays<rayBudget;++sample){
+                    const uint32_t primitive=uint32_t(object.firstTriangle+sample%object.triangleCount);
+                    const auto& t=s.obj[primitive];
+                    // Stable centre-out spiral in barycentric coordinates.
+                    // Stretch each spoke to the corresponding triangle edge.
+                    const int j=sample/object.triangleCount;
+                    const float angle=2.39996323f*j;
+                    const float x=std::cos(angle),y=std::cos(angle+2.0943951f),z=-x-y;
+                    const float radius=.9f*std::sqrt(float(j)/float(points-1));
+                    const float scale=radius/(-3.f*std::min({x,y,z}));
+                    const V pos=t.a*(1.f/3+x*scale)+t.b*(1.f/3+y*scale)+t.c*(1.f/3+z*scale);
+                    if(std::abs(dot(pos-patch.plane.p,patch.plane.n))>.003f)continue;
+                    const V delta=pos-c.eye;
+                    if(dot(delta,c.f)<.08f)continue;
+                    const Ray ray{pos,reflect(norm(delta),patch.plane.n)};
+                    HitSample hit;
+                    ++m.rays;
+                    if(!trace_->closest(ray,.0005f,hit,primitive)||!hit.object||hit.object==a.object)continue;
+                    const auto& blocks=sourceBlocks_[hit.object];
+                    auto it=std::upper_bound(blocks.begin(),blocks.end(),hit.primitive,
+                        [](uint32_t id,const ResidentSourceBlock& b){return id<b.draw.first;});
+                    if(it==blocks.begin())continue;
+                    --it;
+                    if(hit.primitive-it->draw.first>=it->draw.count||!fits(k,escargotResidentWidth(it->draw.count)))continue;
+                    auto& ids=rw.next[hit.object];
+                    if(std::find(ids.begin(),ids.end(),it->draw.first)!=ids.end())continue;
+                    appendBlock(rw,hit.object,*it);
+                }
+            }
+            m.discoverMs+=ms(begin);
+            stage=Clock::now();
+        }
+
         // Reserve every still-visible block from the previous frame before
         // spending the remaining budget on newly visible geometry.
         for(auto& item:ranked){
             const auto* lockedBlocks=previousBlocks(item);
             if(!lockedBlocks||lockedBlocks->empty())continue;
             const auto& blocks=sourceBlocks_[item.id];
+            const auto& seeded=work[item.slot].next;
+            const auto seed=seeded.find(item.id);
+            const size_t seedCount=seed==seeded.end()?0:seed->second.size();
             for(uint32_t first:*lockedBlocks){
                 const auto found=std::lower_bound(blocks.begin(),blocks.end(),first,
                     [](const ResidentSourceBlock& block,uint32_t triangle){return block.draw.first<triangle;});
@@ -558,6 +610,10 @@ class Session {
                 const size_t blockIndex=size_t(found-blocks.begin());
                 if(!std::binary_search(item.visibleBlocks.begin(),item.visibleBlocks.end(),blockIndex))continue;
                 item.priorBlocksVisible=true;
+                if(seedCount&&std::find(seed->second.begin(),seed->second.begin()+seedCount,first)!=seed->second.begin()+seedCount){
+                    item.priorBlockRetained=true;
+                    continue;
+                }
                 const uint32_t padded=escargotResidentWidth(found->draw.count);
                 if(!fits(item.slot,padded)){
                     item.priorBlockCutoff=true;continue;
@@ -584,7 +640,8 @@ class Session {
             bool overflow=false;
             const auto& blocks=sourceBlocks_[item.id];
             auto& selected=receiverWork.next[item.id];
-            // Prior blocks were inserted in sorted order; new visible block
+            if(ze2_&&trace_)std::sort(selected.begin(),selected.end());
+            // Prior blocks are in sorted order; new visible block
             // indices are unique. Search only the immutable retained prefix.
             const size_t retained=selected.size();
             for(size_t blockIndex:item.visibleBlocks){
@@ -604,7 +661,9 @@ class Session {
                     receiverWork.solid.resize(oldSolid);receiverWork.alpha.resize(oldAlpha);
                     receiverWork.count=oldCount;receiverWork.cost=oldCost;
                     receiverWork.opaqueCount=oldOpaque;receiverWork.alphaCount=oldTransparent;
-                    globalCost=oldGlobal;baseCost=oldBase;receiverWork.next.erase(item.id);
+                    globalCost=oldGlobal;baseCost=oldBase;
+                    if(retained)selected.resize(retained);
+                    else receiverWork.next.erase(item.id);
                 }
             }
             const auto selectedAfter=receiverWork.next.find(item.id);
@@ -615,6 +674,10 @@ class Session {
                 if(hasSelection)++m.lockedKept;
                 else if(item.priorBlocksVisible)++m.lockedLost;
             }
+        }
+        if(ze2_&&trace_){
+            m.sources=0;
+            for(const auto& receiver:work)m.sources+=uint32_t(receiver.next.size());
         }
         m.cullMs+=ms(stage);stage=Clock::now();
 
@@ -667,8 +730,11 @@ class Session {
 public:
     Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2){
         if(!objectMap(rt,owners_))return;
-        if(!adaptive_){trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
-        if(!trace_->valid()){trace_.reset();return;}}
+        const char* hits=std::getenv("CSE_WARP_ZE2_HITS");
+        if(!adaptive_||(ze2_&&hits&&std::strcmp(hits,"1")==0)){
+            trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
+            if(!trace_->valid()){trace_.reset();if(!adaptive_)return;}
+        }
         catalogue_=staticCandidates(rt,db,Mode::Reflection);
         // The production optical index already recognizes thin slabs and the top water face.
         // Split merged planes by exact triangle ownership to preserve author permissions.

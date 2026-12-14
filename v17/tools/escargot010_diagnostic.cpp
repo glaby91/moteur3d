@@ -127,6 +127,20 @@ int main(int argc,char** argv){
    }else{log({{"type","capture"},{"camera",pose->id},{"ok",false},{"error",shot.error}});++failures;}
   }
  }
+ // Reproduce the rounded free-camera HUD pose separately from the benchmark.
+ if(smoke&&capture&&atlas&&!night&&!failures){
+  const float yaw=24.9f*m3d::PI/180.f,pitch=14.1f*m3d::PI/180.f;
+  auto pose=*ext;pose.eye={32.356f,1.855f,41.826f};pose.fov=61.f;
+  pose.target=pose.eye+m3d::V{std::sin(yaw)*std::cos(pitch),std::sin(pitch),-std::cos(yaw)*std::cos(pitch)};
+  r.width=1000;r.height=680;r.cameraPose=pose;r.directPresent=false;
+  ++r.generation;r.serial->store(r.generation);
+  auto shot=execute(r);
+  const bool ok=shot.error.isEmpty()&&!shot.featureFallback&&!shot.nativeFallback&&shot.escargotTelemetry.available&&
+      shot.image.size()==QSize(1000,680)&&out.mkpath("qa")&&shot.image.save(out.filePath("qa/free-camera.png"));
+  log({{"type","free_camera"},{"ok",ok},{"renderer",shot.renderer},{"error",shot.error},
+       {"receivers",double(shot.escargotTelemetry.receivers)}});
+  if(!ok)++failures;
+ }
  log({{"type","before_release"},{"memory",mem()},{"dxgi_memory",video.sample()}});
  m3d::releaseDirectX11ResourcesForCurrentThread();log({{"type","after_gpu_release"},{"memory",mem()},{"dxgi_memory",video.sample()}});
  log({{"type","end"},{"frames",int(frames)},{"failed",int(failures)},{"memory",mem()}});
