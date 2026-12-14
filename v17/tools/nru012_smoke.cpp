@@ -6,7 +6,7 @@
 #include <QDebug>
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
-    if(argc!=3)return 2;
+    if(argc!=3&&argc!=4)return 2;
     auto loaded=cse::v17render::scenecompat::loadScene(QString::fromLocal8Bit(argv[1]));
     if(!loaded){qCritical()<<loaded.error;return 3;}
     auto db=std::make_shared<const cse::v17render::scenecompat::Database>(std::move(loaded.scene));
@@ -21,6 +21,20 @@ int main(int argc,char** argv){
     auto pose=rt->cameras.front();
     for(const auto& p:rt->cameras)if(p.id.contains("zorb",Qt::CaseInsensitive)){pose=p;break;}
     req.cameraPose=pose;
+    if(argc==4&&std::string(argv[3])=="dx11"){
+        req.backend=4;req.backendKey="d3d11_raster";req.shadowCache=std::make_shared<cse::v17render::CpuShadowCache>();
+        req.escargot=false;req.edgeAA=false;req.directPresent=false;
+        for(int i=0;i<3;++i){
+            if(i==1){req.cameraPose.eye.x+=.2f;req.cameraPose.target.x+=.35f;}
+            if(i==2){req.cameraPose.eye.x-=.4f;req.cameraPose.target.x-=.7f;}
+            auto a=cse::v17render::execute(req);
+            if(!a.error.isEmpty()||a.image.isNull()||!a.gpu){qCritical()<<a.error;return 12;}
+            if(!a.image.save(out.filePath(QStringLiteral("dx11-%1.png").arg(i))))return 13;
+            const auto& s=a.telemetryStats;
+            qInfo()<<"DX11 NRU013 frame"<<i<<"ms"<<a.milliseconds<<"indexed"<<s.geometryPreparationEnabled
+                <<"vertex_bytes"<<qulonglong(s.geometryVertexBytes)<<"index_bytes"<<qulonglong(s.geometryIndexBytes);
+        }return 0;
+    }
     for(const char* mode:{"flat","texture","color"}){
         qputenv("CSE_WARP_NRU_MODE",mode);
         auto a=cse::v17render::execute(req);
