@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 using namespace cse::v17render;
 using Microsoft::WRL::ComPtr;
 static void env(const char* k,const char* v){_putenv_s(k,v);SetEnvironmentVariableA(k,v);}
@@ -97,7 +98,7 @@ int main(int argc,char** argv){
   bool ok=result.error.isEmpty()&&result.gpu&&result.directPresented&&!result.nativeFallback&&!result.featureFallback&&result.telemetryStats.readbackBufferCount==0&&(!esc||result.escargotTelemetry.available)&&result.telemetryStats.lumaTrace2Enabled;
   auto row=cse::telemetry::frameSnapshot(result,revision,ctx);
   row["type"]="frame";row["mode"]=mode;row["phase"]=phase;row["lap"]=lap;row["frame"]=i;row["ok"]=ok;row["event_ms"]=eventMs;row["execute_ms"]=executeMs;row["wall_ms"]=wall;row["reported_render_ms"]=result.milliseconds;row["reported_wall_ms"]=result.telemetryWallMs;row["overlay_paint_ms"]=paintMs;row["snail_markers"]=double(result.snailMarkers.size());row["memory"]=mem();row["dxgi_memory"]=video.sample();row["renderer"]=result.renderer;row["error"]=result.error;row["native_failure"]=result.nativeFailure;row["feature_failure"]=result.featureFailure;
-  log(row);++frames;if(!ok){++failures;qWarning()<<phase<<result.error<<result.nativeFailure<<result.featureFailure;}
+  log(row);++frames;if(!ok){++failures;const auto msg=QString("phase=%1 error=%2 native=%3 feature=%4").arg(phase,result.error,result.nativeFailure,result.featureFailure).toUtf8();std::fprintf(stderr,"%s\n",msg.constData());std::fflush(stderr);}
   return ok;
  };
  const int steps=smoke?4:48,laps=smoke?1:3;
