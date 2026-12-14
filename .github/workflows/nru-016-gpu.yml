@@ -1,0 +1,66 @@
+name: NRU 016 GPU
+on:
+  push:
+    branches: [feature/nru-016-gpu]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y zstd mesa-vulkan-drivers
+          pip install wgpu==0.28.1 numpy pillow
+          curl -fLsS --retry 2 -o scene.zip https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip -d civic
+          p=v17/nru/ray360
+          s=civic/benchmark-civic/scene.json
+          g++ -O3 -std=c++17 -fopenmp "$p/bake.cpp" -o bake
+          python "$p/scene.py" "$s" master --outer-orb
+          python v17/nru/gpu016/prepare.py master "$s" orb.npz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU016-data
+          path: orb.npz
+      - run: |
+          python v17/nru/gpu016/run.py --data orb.npz
+          python -c "import json; r=json.load(open('NRU016-results/report.json'))['results'][-1]; assert r['iou']>.99 and r['mae255']<3,r"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU016-Linux-results
+          path: NRU016-results/
+  windows:
+    needs: verify
+    if: always() && !cancelled()
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v6
+        with:
+          name: NRU016-data
+      - shell: pwsh
+        run: |
+          pip install wgpu==0.28.1 numpy pillow pyinstaller
+          if ($LASTEXITCODE) { exit 1 }
+          pyinstaller --clean --onedir --name NRU016 --collect-all wgpu --add-data "orb.npz;." --add-data "v17/nru/gpu016/*.wgsl;." v17/nru/gpu016/run.py
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item v17/nru/gpu016/LANCER_NRU016.bat dist/NRU016/
+          dist/NRU016/NRU016.exe --help
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU016-Windows-x64
+          path: dist/NRU016/
