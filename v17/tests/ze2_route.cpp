@@ -2,6 +2,7 @@
 #include "../escargot/ze2_visibility.h"
 #include "../escargot/atlas010.h"
 #include <array>
+#include <string>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -19,7 +20,8 @@ struct Run{
     std::vector<bool> prior;
     uint64_t covered=0,changes=0,slots=0,visible=0;
 };
-int main(int argc,char**){
+int main(int argc,char** argv){
+    const bool stability=argc==2&&std::string(argv[1])=="--stability";
     const bool tight=argc==2;
     int n=0;std::cin>>n;if(n!=620)return 1;
     std::vector<std::vector<Tri>> panels(n);
@@ -30,18 +32,24 @@ int main(int argc,char**){
     std::cout<<"route,cap,bonus,coverage,changes_per_frame,mean_slots\n";
     for(int route=0;route<4;++route){
         V pos=read(),target=read();double fov=0;std::cin>>fov;
+        // Identical lateral paths at one and four times the horizontal distance.
+        if(stability){pos={32.356,1.855,41.826};target={44,4.9555,26};fov=61;}
         const double pi=std::acos(-1.),tanHalf=std::tan(fov*pi/360);
         int w=route<2?1920:1366,h=route<2?1080:768;
         std::vector<Run> runs;
-        for(int cap:{24,48,64,96})for(double bonus:{0.,1.,1.15,1.35,1.75})
+        if(stability){
+            for(double bonus:{1.35,1.6,2.,2.5})runs.push_back({64,bonus,std::vector<bool>(n)});
+        }else for(int cap:{24,48,64,96})for(double bonus:{0.,1.,1.15,1.35,1.75})
             runs.push_back({cap,bonus,std::vector<bool>(n)});
         for(int frame=0;frame<256;++frame){
             double a=2*pi*(frame+.27*route)/256;
+            if(stability)a=route%2?.003*std::sin(frame*.18):.24*std::sin(frame*.024);
             V d=sub(pos,target),off{d.x*std::cos(a)+d.z*std::sin(a),d.y,d.z*std::cos(a)-d.x*std::sin(a)};
-            V eye=route%2?pos:V{target.x+off.x,target.y+off.y,target.z+off.z};
+            if(stability&&route>=2){off.x*=4;off.z*=4;}
+            V eye=!stability&&route%2?pos:V{target.x+off.x,target.y+off.y,target.z+off.z};
             V f=unit(sub({},off)),r=unit({f.z,0,-f.x}),u={-f.y*r.z,f.z*r.x-f.x*r.z,f.y*r.x};
             auto camera=[&](V p){p=sub(p,eye);return V{dot(p,r)/tanHalf,dot(p,u)*w/(h*tanHalf),dot(p,f)};};
-            ze2::Visibility coarse(160,90),fine(640,360);
+            ze2::Visibility coarse(160,90),mid(stability?480:1,stability?270:1),fine(640,360);
             std::vector<Rect> bounds(n);
             std::vector<int> ids;
             for(int i=0;i<n;++i){
@@ -52,6 +60,7 @@ int main(int argc,char**){
                         hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
                         p=camera(p);
                     }
+                    if(stability)mid.add(i,tri[0],tri[1],tri[2]);
                     coarse.add(i,tri[0],tri[1],tri[2]);fine.add(i,tri[0],tri[1],tri[2]);
                 }
                 int l=w,t=h,b=0,right=0;
@@ -79,15 +88,21 @@ int main(int argc,char**){
                         }
                     }
                 }
-                if(right>l&&b>t&&(right-l)*(b-t)>=16){bounds[i]={l,t,right-l,b-t};ids.push_back(i);}
+                if(right>l&&b>t&&(right-l)*(b-t)>=(stability?4:16)){bounds[i]={l,t,right-l,b-t};ids.push_back(i);}
             }
-            auto samples=coarse.counts(n),truth=fine.counts(n);
+            auto samples=coarse.counts(n),better=mid.counts(n),truth=fine.counts(n);
             const auto total=std::accumulate(truth.begin(),truth.end(),0u);
             if(!total)return 3;
             for(auto& run:runs){
                 auto order=ids;
                 std::vector<double> scores(n);
-                for(int i:ids)scores[i]=run.bonus?ze2::priority(bounds[i].area(),samples[i],double(w*h)/14400,run.prior[i],run.bonus):bounds[i].area();
+                const bool spiral=stability&&run.bonus!=1.35;
+                if(stability&&!spiral)order.erase(std::remove_if(order.begin(),order.end(),[&](int i){
+                    return bounds[i].area()<16;
+                }),order.end());
+                for(int i:order)scores[i]=run.bonus?ze2::priority(bounds[i].area(),
+                    spiral?better[i]:samples[i],double(w*h)/(spiral?129600:14400),
+                    run.prior[i],run.bonus):bounds[i].area();
                 std::stable_sort(order.begin(),order.end(),[&](int i,int j){
                     if(!run.bonus&&run.prior[i]!=run.prior[j])return bool(run.prior[i]);
                     return scores[i]>scores[j];
