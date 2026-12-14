@@ -159,15 +159,16 @@ class Session {
     };
     using History=std::deque<Anchor>;
     std::map<size_t,History> anchors_;
-    const Anchor* nearestAnchor(const ReceiverPatch& patch,const Camera& c,int w)const{
+    const Anchor* stableAnchor(const ReceiverPatch& patch,const Camera& c,int w)const{
         auto it=anchors_.find(patch.index);
         if(it==anchors_.end())return nullptr;
         const auto& b=patch.candidate.bounds;
         const auto& p=patch.plane;
         const V center=(patch.candidate.lo+patch.candidate.hi)*.5f;
         const float depth=dot(center-c.eye,c.f);
-        float best=std::numeric_limits<float>::max();
-        const Anchor* choice=nullptr;
+        // Preserve the oldest still-valid discovery. Choosing the nearest
+        // changes the boundary retroactively when another anchor is added,
+        // so reversing the same walk can otherwise swap reflected objects.
         for(const auto& a:it->second){
             if(dot(c.eye-p.p,p.n)*dot(a.eye-p.p,p.n)<=0)continue;
             const auto& r=a.bounds;
@@ -176,10 +177,9 @@ class Session {
             const float travel=length(c.eye-a.eye);
             const float turn=std::max(length(c.f-a.front),length(c.u-a.up));
             if(!ze2::holdSources(travel,depth,turn,c.tanHalf,shift,w,patch.index))continue;
-            const float score=travel+depth*turn;
-            if(score<best){best=score;choice=&a;}
+            return &a;
         }
-        return choice;
+        return nullptr;
     }
     // Cache incoming lock state per view so replaying a pose rebuilds the same plan,
     // independent of lock changes made later along the route.
@@ -540,7 +540,7 @@ class Session {
                 else ++it;
             }
             for(size_t k=0;k<admitted.size();++k)if(mirrorPanel(admitted[k])){
-                selectedAnchors[k]=nearestAnchor(admitted[k],c,w);
+                selectedAnchors[k]=stableAnchor(admitted[k],c,w);
                 held[k]=selectedAnchors[k]!=nullptr;
             }
         }
@@ -786,7 +786,7 @@ class Session {
             }
             if(temporal_&&panelField&&!held[k]&&!next.empty()&&mirrorPanel(admitted[k])){
                 auto& history=anchors_[admitted[k].index];
-                if(history.size()>=4)history.pop_front();
+                if(history.size()>=8)history.pop_front();
                 history.push_back({c.eye,c.f,c.u,a.bounds,{}});
                 auto& ids=history.back().blocks;
                 ids.reserve(rw.solid.size()+rw.alpha.size());

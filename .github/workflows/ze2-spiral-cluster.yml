@@ -24,9 +24,9 @@ jobs:
         run: |
           g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/escargot/spiral_proxy2_bench.cpp -o ze2-proxy-bench
           ./ze2-proxy-bench ze2-proxy
-      - name: Check shared lighting offsets and independent depth oracle
+      - name: Check shared lighting, depth and temporal limits
         run: |
-          for test in ze2_light_test ze2_depth; do
+          for test in ze2_light_test ze2_depth ze2_temporal_test; do
             g++ -O2 -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=undefined,address -fno-sanitize-recover=all "v17/tests/$test.cpp" -o "$test"
             "./$test"
           done
