@@ -295,16 +295,90 @@ class Session {
             plan.projectedVertices.insert(plan.projectedVertices.end(),std::begin(data),std::end(data));
         }
     }
+    // ZE2: traverse each source node once for up to eight atlas tiles.
+    // Keys remain per reflected eye. No image, side test or history is shared.
+    struct TileKey {
+        double distance2;
+        size_t index;
+        uint32_t id;
+        bool prior;
+        bool operator<(const TileKey& other)const{
+            if(prior!=other.prior)return !prior;
+            return distance2==other.distance2?id>other.id:distance2>other.distance2;
+        }
+    };
+    struct TileQueue {
+        std::vector<TileKey> keys;
+        uint32_t visits=0;
+        size_t take(){
+            std::pop_heap(keys.begin(),keys.end());
+            auto index=keys.back().index;
+            keys.pop_back();
+            return index;
+        }
+    };
+    static constexpr size_t tileBatch=8;
+    using TileQueues=std::array<TileQueue,tileBatch>;
+    static Camera reflectedCamera(Camera c,Plane p){
+        c.eye=mirror(c.eye,p);
+        auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
+        c.f=reflectBasis(c.f);c.r=reflectBasis(c.r);c.u=reflectBasis(c.u);
+        return c;
+    }
+    void prepareTiles(const Camera& c,int w,int h,const std::vector<ReceiverPatch>& admitted,
+                      size_t first,TileQueues& queues)const{
+        using Lanes=std::array<unsigned,tileBatch>;
+        Lanes lanes{};
+        std::array<const LockedSources*,tileBatch> history{};
+        std::vector<PreparedFootprint<V>> wide;
+        wide.reserve(tileBatch);
+        const size_t count=std::min(tileBatch,admitted.size()-first);
+        const float margin=float(std::clamp(std::min(w,h)/48,8,24));
+        for(size_t i=0;i<count;++i){
+            const auto& patch=admitted[first+i];
+            const auto found=locked_.find(patch.index);
+            if(found!=locked_.end())history[i]=&found->second;
+            wide.emplace_back(reflectedCamera(c,patch.plane),guardRect(patch.candidate.bounds,w,h),w,h,margin);
+            lanes[i]=unsigned(i);
+            queues[i].keys.clear();queues[i].visits=0;
+        }
+        const auto visit=[&](auto&& recurse,size_t node,const Lanes& active,size_t n)->void{
+            const auto& b=sourceIndex_[node];
+            Lanes visible{};
+            size_t used=0;
+            for(size_t j=0;j<n;++j){
+                unsigned lane=active[j];++queues[lane].visits;
+                if(!wide[lane].outside(b.box))visible[used++]=lane;
+            }
+            if(!used)return;
+            if(!b.leaf){
+                recurse(recurse,b.left,visible,used);
+                recurse(recurse,b.right,visible,used);
+                return;
+            }
+            for(size_t j=b.begin;j<b.end;++j){
+                const auto index=sourceOrder_[j];
+                const auto& source=sources_[index];
+                for(size_t k=0;k<used;++k){
+                    unsigned lane=visible[k];
+                    double d=opticalDistanceSquared(wide[lane].eye,{source.lo,source.hi});
+                    if(!std::isfinite(d))d=std::numeric_limits<double>::infinity();
+                    const bool prior=history[lane]&&history[lane]->count(source.id);
+                    queues[lane].keys.push_back({d,index,source.id,prior});
+                }
+            }
+        };
+        if(!sourceIndex_.empty())visit(visit,0,lanes,count);
+        for(size_t i=0;i<count;++i)std::make_heap(queues[i].keys.begin(),queues[i].keys.end());
+    }
     // Rank geometry using only immutable catalogue data and explicit history.
     // The original per-block visibility and lock margin are unchanged.
     RankedReceiver rankOne(const Camera& c,int w,int h,const ReceiverPatch& patch,
-                           const LockedSources& locks,bool optimized,uint32_t smallQuota=0)const{
+                           const LockedSources& locks,bool optimized,uint32_t smallQuota=0,TileQueue* tile=nullptr)const{
         RankedReceiver result;result.patch=patch.index;
         const auto& a=patch.candidate;const auto p=patch.plane;
         const Rect footprint=guardRect(a.bounds,w,h);
-        Camera reflected=c;reflected.eye=mirror(c.eye,p);
-        auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
-        reflected.f=reflectBasis(c.f);reflected.r=reflectBasis(c.r);reflected.u=reflectBasis(c.u);
+        const Camera reflected=reflectedCamera(c,p);
         const V sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
         const float margin=float(std::clamp(std::min(w,h)/48,8,24));
         const PreparedFootprint<V> narrow(reflected,footprint,w,h,2.f),wide(reflected,footprint,w,h,margin);
@@ -317,14 +391,15 @@ class Session {
             return dot(support-p.p,sideNormal)>=-.001f;
         };
         Metrics m;std::vector<size_t> indices;
-        if(!sourceIndex_.empty()){
+        if(tile)m.indexVisits=tile->visits;
+        else if(!sourceIndex_.empty()){
             if(optimized)queryPreparedIndex(0,wide,indices,m);
             else queryIndex(0,reflected,footprint,w,h,indices,m,margin);
         }
         // For cropped small receivers, rank nearest sources first and stop
         // inspecting new distant blocks when their per-tile quota is covered.
         // Old locked sources always get inspected, preserving the history policy.
-        if(smallQuota)std::sort(indices.begin(),indices.end(),[&](size_t x,size_t y){
+        if(smallQuota&&!tile)std::sort(indices.begin(),indices.end(),[&](size_t x,size_t y){
             const auto& a=sources_[x];const auto& b=sources_[y];
             bool al=locks.count(a.id)!=0,bl=locks.count(b.id)!=0;
             if(al!=bl)return al;
@@ -334,14 +409,17 @@ class Session {
             return da==db?a.id<b.id:da<db;
         });
         uint32_t availableCost=0;
-        for(size_t index:indices){
+        const size_t candidates=tile?tile->keys.size():indices.size();
+        for(size_t j=0;j<candidates;++j){
+            const double cachedDistance=tile?tile->keys.front().distance2:0.;
+            const size_t index=tile?tile->take():indices[j];
             const auto& source=sources_[index];if(source.id==a.object)continue;++m.testedObjects;
             const auto found=locks.find(source.id);
             const auto* previous=found==locks.end()?nullptr:&found->second;
             if(smallQuota&&!previous&&availableCost>=smallQuota+32u)break;
             const Box box{source.lo,source.hi};
             if(!onSide(box)||outside(box,previous!=nullptr))continue;
-            const double distance2=opticalDistanceSquared(reflected.eye,box);
+            const double distance2=tile?cachedDistance:opticalDistanceSquared(reflected.eye,box);
             if(!std::isfinite(distance2))continue;
             std::vector<size_t> visibleBlocks;
             const auto& blocks=sourceBlocks_[source.id];
@@ -391,6 +469,7 @@ class Session {
         const bool compatible=prepared&&prepared->owner.get()==this&&prepared->w==w&&prepared->h==h&&
             lt2::sameCamera(prepared->camera,c);
         lastAdmitted_.clear();
+        TileQueues queues;
         for(size_t k=0;k<admitted.size();++k){
             const auto& patch=admitted[k];const auto& a=patch.candidate;const auto p=patch.plane;auto& rw=work[k];
             lastAdmitted_.push_back(patch.index);
@@ -409,7 +488,13 @@ class Session {
             }
             RankedReceiver fallback;
             if(!ready){const uint32_t quota=atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
-                fallback=rankOne(c,w,h,patch,locks,optimized,quota);ready=&fallback;}
+                TileQueue* tile=nullptr;
+                if(ze2_&&optimized&&quota){
+                    const size_t lane=(k-maxReceivers)%tileBatch;
+                    if(!lane)prepareTiles(c,w,h,admitted,k,queues);
+                    tile=&queues[lane];
+                }
+                fallback=rankOne(c,w,h,patch,locks,optimized,quota,tile);ready=&fallback;}
             else ++m.asyncRankHits;
             m.indexVisits+=ready->visits;m.testedObjects+=ready->objects;
             if(ready==&fallback){
