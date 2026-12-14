@@ -1,8 +1,8 @@
 name: Z Escargot 010 atlas and Windows application
-run-name: Z Escargot 010 — Windows V17.650 ${{ github.run_number }}
+run-name: ZE2 Visibility — Windows V17.650 ${{ github.run_number }}
 on:
   push:
-    branches: [feature/z-escargot-010-mirrors]
+    branches: [feature/z-escargot-010-mirrors, feature/z-escargot2-spiral-cluster-001]
     paths: ['.github/workflows/z-escargot-010.yml', 'v17/escargot/**', 'v17/tools/escargot010*', 'v17/CMakeLists.txt', 'v17/moteur3d_v17_render_lumatrace.cpp', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h']
   workflow_dispatch:
 permissions:
@@ -92,15 +92,16 @@ jobs:
           foreach ($name in @('CSE_WARP_Scene_Editor.exe','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
             if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
           }
-          @{productVersion='17.037'; experiment='Z-Escargot-010'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start LANCER_WARP.bat to enable 010, LANCER_WARP_008.bat for the four-layer reference.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
-          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @{productVersion='17.037'; experiment='ZE2-Visibility'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start LANCER_WARP.bat to enable ZE2 visibility in LT2 DX11, LANCER_WARP_010.bat for the original atlas, LANCER_WARP_008.bat for the four-layer reference.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_010.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_008.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "CSE-WARP-Z-Escargot-010-V17.650-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $name = "CSE-WARP-ZE2-Visibility-V17.650-Windows-x64-$env:GITHUB_RUN_NUMBER"
           New-Item -ItemType Directory -Force package-root | Out-Null
           $dest = Join-Path (Resolve-Path package-root).Path $name
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
@@ -112,7 +113,7 @@ jobs:
       - name: Publish Windows ZIP immediately
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-Z-Escargot-010-V17.650-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-ZE2-Visibility-V17.650-Windows-x64-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1
@@ -134,9 +135,10 @@ jobs:
           $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
           New-Item -ItemType Directory -Force smoke010 | Out-Null
           $status=@{}
-          foreach ($variant in @('008','010')) {
-            $opts=@('--ci-smoke','--capture')
-            if ($variant -eq '010') { $opts+='--atlas' }
+          foreach ($variant in @('010','ZE2','ZE2-night')) {
+            $opts=@('--ci-smoke','--capture','--atlas')
+            $env:CSE_WARP_ZE2_VISIBILITY=if ($variant -eq '010') { '0' } else { '1' }
+            if ($variant -eq 'ZE2-night') { $opts+='--night' }
             & "$root/v17_escargot010_diagnostic.exe" $scene "smoke010/$variant-B" B @opts
             $status[$variant]=$LASTEXITCODE
           }
