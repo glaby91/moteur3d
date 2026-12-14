@@ -1,5 +1,28 @@
 # CSE WARP — moteur 3D V17
 
+## ZE2 Spirale et NoRender Ultimate 012 — 14 décembre 2026
+
+**[Télécharger le paquet Windows x64 n° 16](https://github.com/glaby91/moteur3d/actions/runs/49406580410/artifacts/16817610172)** · [Compilation et tests](https://github.com/glaby91/moteur3d/actions/runs/49406580410) · [Sources du paquet](https://github.com/glaby91/moteur3d/commit/ff20faeccd3794c08b1cd0d7c85779ab587676d2)
+
+Version expérimentale de la branche `feature/z-escargot2-spiral-cluster-001`, moteur V17.037 et scène V17.650. Extraire le ZIP entier dans un nouveau dossier et ouvrir le lanceur voulu.
+
+| Lanceur | Usage |
+|---|---|
+| `LANCER_ZE2_SPIRALE.bat` | LumaTrace DX11, sondes en spirale et sélection stabilisée des facettes |
+| `LANCER_WARP.bat` | ZE2 de référence pour comparaison |
+| `LANCER_ZE2_GPU.bat` | Essai de mutualisation de l’éclairage |
+| `LANCER_NRU_texture.bat` | NoRender Ultimate 012 sur CPU avec textures |
+| `LANCER_NRU_flat.bat` et `LANCER_NRU_color.bat` | Rendu simplifié et mode couleur |
+| `BENCH_ZE2_1080P.bat` | Comparaison de jour et de nuit en 1080p |
+
+### Résultats et limites
+
+- **NoRender** retrouve son dictionnaire complet dans `benchmark-civic/nru012/`. Le test Windows a produit une image puis une vue déplacée pour chacun des trois modes. Les images initiales de `texture` et `color` sont identiques sur cette vue.
+- **Géode** — À 36 m, la [comparaison des paquets 12 et 15](https://github.com/glaby91/moteur3d/actions/runs/49406128307) montre une meilleure couverture des reflets. Le nombre de sondes passe de 132 à 576 au retour sur la vue extérieure. Le scintillement en mouvement reste à vérifier sur GPU physique. La simulation mesure les changements de facettes sélectionnées, distincts des variations de couleur du reflet.
+- **Piscine** — Les captures de référence de jour et de nuit sont identiques entre les paquets 12 et 16 en mode Spirale. Les contrôles Windows ont utilisé un rendu logiciel.
+
+[Protocole de stabilité](docs/research/ZE2_STABILITY.md) · [Résultats sur 1 024 poses](docs/research/ZE2_STABILITY_1024.csv) · [Sondes en spirale](docs/research/ZE2_SPIRAL_HITS.md) · [Éclairage mutualisé](docs/research/ZE2_GPU_LIGHT.md)
+
 ## Intégration CPU PBR + GI unifié — 12 décembre 2026
 
 La branche `codex/cpu-pbr-gi-unified-build-20261211` (source `80a06a5`, [Build Windows 59 réussi](https://github.com/glaby91/moteur3d/actions/runs/48677026917)) est réunie avec le profil LT2 G2 + masque 7. Les anciens profils CPU restent des alias du même intégrateur. Fresnel, Snell, Beer-Lambert, réflexion totale interne et contrôles d'échantillons/rebonds sont décrits dans [CPU PBR + GI](v17/docs/CPU_PBR_GI_UNIFIED.md). Le Compute DX11 possède trois profils GI ; Vulkan refuse explicitement les maillages dépassant sa limite. Les optimisations LT2 Async et Geometry sont préservées.
