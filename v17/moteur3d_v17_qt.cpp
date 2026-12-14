@@ -703,7 +703,7 @@ public:
                 if(!view||!view->isWindow())allWindows=false;
                 else handles.insert(quintptr(view->winId()));
             }
-            const bool dx11Ready=backendBox_ && backendBox_->count()==7 &&
+            const bool dx11Ready=backendBox_ && backendBox_->count()==8 &&
                 backendWindows_[4] && backendWindows_[4]->isWindow() &&
                 backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster) && directDisplayBox_->isChecked() &&
                 backendBox_->itemText(5).contains(QStringLiteral("Vulkan")) &&
@@ -1158,11 +1158,11 @@ private:
     QSlider* radioVolumeSlider_=nullptr;
 
     ImageView* canvas_=nullptr;
-    std::array<ImageView*,7> backendWindows_{};
-    std::array<QString,7> backendLastRenderer_{};
-    std::array<QString,7> backendLastRequest_{};
-    std::array<bool,7> nativeDirectFailed_{};
-    std::array<QString,7> nativeDirectFailureReason_{};
+    std::array<ImageView*,8> backendWindows_{};
+    std::array<QString,8> backendLastRenderer_{};
+    std::array<QString,8> backendLastRequest_{};
+    std::array<bool,8> nativeDirectFailed_{};
+    std::array<QString,8> nativeDirectFailureReason_{};
     int outputBackendIndex_=-1;
     int activeRenderBackend_=-1;
     bool activeRenderDirect_=false;
@@ -1700,7 +1700,7 @@ private:
     static bool supportsExplorationBackend(int index){
         // HLSL compute is available for slower full-quality camera exploration
         // through the existing QImage output. V17 raster remains the fast path.
-        return index==1||index==4||index==5||index==6;
+        return index==1||index==4||index==5||index==6||index==7;
     }
 protected:
     void closeEvent(QCloseEvent* event) override {
@@ -2939,7 +2939,8 @@ private:
             QStringLiteral("CPU PBR + GI — ancien profil 4 rebonds"),
             QStringLiteral("V17 GPU D3D11 Raster — exploration rapide"),
             QStringLiteral("V17 Vulkan Raster — expérimental (GPU matériel)"),
-            QStringLiteral("LumaTrace BVH4 — éclairage GPU + réflexions")
+            QStringLiteral("LumaTrace BVH4 — éclairage GPU + réflexions"),
+            QStringLiteral("NoRender Ultimate 012 — expérimental CPU")
         });
         // The row indices are preserved for old settings and telemetry. New
         // requests carry the canonical backend name, independent of UI labels.
@@ -2967,6 +2968,7 @@ private:
         if(sceneProfile==QStringLiteral("dx11"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
         else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
+        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
         auto* fastBackend=new QComboBox(camerasToolbar_);
@@ -3922,6 +3924,7 @@ private:
             backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
 #endif
         }
+        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
         sceneLoading_=false;
         selectBackendOutputWindow();
         canvas_->setPlaceholder(extremeStress
