@@ -1,0 +1,75 @@
+name: NRU 014 Spherical Matrix - independent prototype
+run-name: NRU 014 - Canonical object atlases / 360 degree validation ${{ github.run_number }}
+on:
+  push:
+    branches: [feature/nru-014-sphere-matrix]
+    paths: ['v17/nru/sphere_matrix014*', '.github/workflows/nru-014-sphere-matrix.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nru014-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile independent composer
+        run: g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/sphere_matrix014.cpp -o nru014
+      - name: Validate 72 poses and depth composition
+        run: ./nru014 results 320 180
+      - name: Package portable prototype
+        run: |
+          mkdir -p NRU014-linux
+          cp nru014 NRU014-linux/
+          cp -r results NRU014-linux/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU014-linux-prototype
+          path: NRU014-linux/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU014-linux-validation
+          path: results/
+          if-no-files-found: warn
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile standalone Windows composer
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 v17\nru\sphere_matrix014.cpp /Fe:nru014.exe
+          if errorlevel 1 exit /b 1
+      - name: Validate 360 degree orbit and persistence
+        shell: pwsh
+        run: |
+          ./nru014.exe results 320 180
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Create offline test package
+        shell: pwsh
+        run: |
+          $dest="package/NRU014-SphereMatrix-${{ github.run_number }}"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item nru014.exe $dest
+          Copy-Item results $dest -Recurse
+          @('@echo off','cd /d "%~dp0"','nru014.exe results 320 180','pause') | Set-Content "$dest/LANCER_NRU014.bat" -Encoding ascii
+          @('NRU014 independent CPU prototype','One canonical atlas per shape family; no DirectX or Vulkan required.','This is a synthetic validation scene, not the complete WARP scene.','Open results/orbit-0.bmp or summary.json after running the BAT.','Optional: nru014.exe results 640 360') | Set-Content "$dest/README.txt" -Encoding UTF8
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU014-Windows-prototype-${{ github.run_number }}
+          path: package/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU014-Windows-validation
+          path: results/
+          if-no-files-found: warn
