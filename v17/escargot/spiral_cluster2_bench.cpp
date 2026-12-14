@@ -94,6 +94,8 @@ Frame candidates(const std::vector<Source>& s,const std::vector<Receiver>& r,V e
 using Previous=std::vector<std::vector<unsigned char>>;
 Previous history(size_t n,size_t s){return Previous(n,std::vector<unsigned char>(s));}
 void record(Result& out,const Pair& p,unsigned cost,std::vector<unsigned char>& seen,std::vector<unsigned char>& active,Previous& next){
+    check(cost>=32&&cost%32==0,"padded allocation alignment");
+    check(!next[p.receiver][p.source],"duplicate pair allocation");
     out.used+=cost;++out.selected;out.weight+=p.pixels;
     // Detail proxy only: budget fraction, not image quality.
     out.weightedDetail+=p.pixels*std::min(1.,double(cost)/p.cost);
@@ -146,7 +148,7 @@ Result clustered(const Frame& f,const std::vector<Source>& s,const std::vector<R
     // First pass: reserve at least one coarse source per eligible reflector when affordable.
     for(const auto& p:all)if(!active[p.receiver])add(p,lod?std::min(p.cost,32u):p.cost);
     // Second pass: cover other sources at an area-dependent cost, degrading before dropping.
-    for(const auto& p:all)if(!next[p.receiver][p.source]){unsigned cost=target(p);while(lod&&cost>cap-out.used&&cost>32)cost/=2;add(p,cost);}
+    for(const auto& p:all)if(!next[p.receiver][p.source]){unsigned cost=target(p);while(lod&&cost>cap-out.used&&cost>32)cost=std::max(32u,(cost/64u)*32u);add(p,cost);}
     // Third pass: upgrade admitted proxy levels without re-acquisition.
     if(lod)for(const auto& p:all){auto& old=costs[index(p)];if(!old)continue;
         unsigned wanted=target(p);if(wanted<=old)continue;
