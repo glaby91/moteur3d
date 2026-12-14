@@ -2,6 +2,7 @@
 #include "m3d_zshadow005.h"
 #include <optional>
 #include "m3d_static_geometry_prepare.h"
+#include "m3d_nru_learning013.h"
 #include "m3d_surface_continuity.h"
 #include "m3d_gi_bake.h"
 #include "m3d_lumatrace_bvh4.h"
@@ -1963,7 +1964,8 @@ private:
         const bool useFoliageInstancing=useInstancing &&
             !(disableFoliage && std::strcmp(disableFoliage,"1")==0);
         const char* staticPrepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
-        const bool useStaticGeometry=staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
+        const bool requestNru=nru013::enabled()&&!lumaTrace;
+        const bool requestedStatic=staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
         const char* splitOpt=std::getenv("M3D_V17_ZMEMORY_VERTEX_SPLIT");
         const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(!splitOpt||std::strcmp(splitOpt,"0")!=0);
         const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
@@ -1973,7 +1975,7 @@ private:
            boxInstancingEnabled_==useBoxInstancing &&
            ellipseInstancingEnabled_==useEllipseInstancing &&
            foliageInstancingEnabled_==useFoliageInstancing &&
-           staticGeometryPreparationEnabled_==useStaticGeometry &&
+           requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
            splitRequested_==wantSplit &&
            zMemoryTexturesCompact_==compactTextures &&
            lumaTraceGeometryEnabled_==lumaTrace &&
@@ -2257,7 +2259,9 @@ private:
             foliageInstanceCount_=UINT(foliage_.size());
         }
         const auto prepareStarted=Clock::now();
-        auto prepared=static_geometry::prepareStaticMesh(mesh.vertices,useStaticGeometry);
+        auto prepared=requestNru?nru013::prepare(mesh.vertices):static_geometry::prepareStaticMesh(mesh.vertices,requestedStatic);
+        const bool useStaticGeometry=prepared.indexedPreparationEnabled;
+        requestedStaticGeometry_=requestedStatic;nruRequested_=requestNru;
         geometryPrepareMs_=std::chrono::duration<double,std::milli>(Clock::now()-prepareStarted).count();
         if(!prepared.valid){error=L"Préparation de la géométrie statique DirectX 11 invalide.";return false;}
         staticGeometryPreparationEnabled_=useStaticGeometry;
@@ -2914,7 +2918,7 @@ private:
     std::vector<uint8_t> dxChunkMask_,dxBoxMask_;
     ComPtr<ID3D11Buffer> indexBuffer_;
     UINT indexCount_=0,boxInstanceCount_=0;
-    bool staticGeometryPreparationEnabled_=false,splitRequested_=false,splitGeometry_=false;
+    bool staticGeometryPreparationEnabled_=false,requestedStaticGeometry_=false,nruRequested_=false,splitRequested_=false,splitGeometry_=false;
     double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     uint64_t geometryVertexBytes_=0,geometryIndexBytes_=0;
