@@ -158,6 +158,61 @@ Result clustered(const Frame& f,const std::vector<Source>& s,const std::vector<R
     prev.swap(next);out.cacheBytes=cache.bytes;
     out.ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();return out;
 }
+// Sparse frame history: memory scales with admitted pairs, not receivers*sources.
+// Rank keys and target costs are evaluated once, rather than in every sort comparison.
+struct SparseHistory{std::vector<uint64_t> selected;};
+struct RankedPair{const Pair* p;uint64_t key;double score;unsigned target,allocated=0;};
+Result clusteredFast(const Frame& f,const std::vector<Source>& s,const std::vector<Receiver>& r,V eye,unsigned cap,SparseHistory& prev,Cache& cache,bool lod){
+    auto start=Clock::now();Result out;
+    std::vector<unsigned char> seen(s.size()),active(f.pairs.size());
+    std::vector<RankedPair> ranked;ranked.reserve(size_t(f.count));
+    for(auto& list:f.pairs)for(const auto& p:list){
+        uint64_t key=uint64_t(p.receiver)*s.size()+p.source;
+        unsigned target=lod?proxy(p):p.cost;
+        bool retained=std::binary_search(prev.selected.begin(),prev.selected.end(),key);
+        ranked.push_back({&p,key,p.pixels/std::sqrt(double(target))*(retained?1.12:1.),target,0});
+    }
+    std::sort(ranked.begin(),ranked.end(),[](const RankedPair& a,const RankedPair& b){return a.score!=b.score?a.score>b.score:a.key<b.key;});
+    std::vector<uint64_t> next;next.reserve(std::min<size_t>(ranked.size(),cap/32));
+    auto add=[&](RankedPair& item,unsigned cost){
+        if(cost>cap-out.used||item.allocated)return;
+        const auto& p=*item.p;
+        if(!seen[p.source])out.acquired+=cache.acquire(p.source,s[p.source]);
+        if(cache.data[p.source].empty())return;
+        check(cost>=32&&cost%32==0,"fast padded allocation");
+        item.allocated=cost;next.push_back(item.key);
+        out.used+=cost;++out.selected;out.weight+=p.pixels;
+        out.weightedDetail+=p.pixels*std::min(1.,double(cost)/p.cost);
+        if(!seen[p.source]){seen[p.source]=1;++out.unique;}
+        if(!active[p.receiver]){active[p.receiver]=1;++out.receivers;}
+        const auto& q=cache.data[p.source].front();V point=s[p.source].p+V{q.x,q.y,q.z};
+        V reflected=mirror(point,r[p.receiver].p,r[p.receiver].n);
+        out.checksum+=uint64_t(norm(reflected-eye)*1000.);
+    };
+    for(auto& item:ranked)if(!active[item.p->receiver])add(item,lod?std::min(item.p->cost,32u):item.p->cost);
+    for(auto& item:ranked)if(!item.allocated){
+        unsigned cost=item.target;
+        while(lod&&cost>cap-out.used&&cost>32)cost=std::max(32u,(cost/64u)*32u);
+        add(item,cost);
+    }
+    if(lod)for(auto& item:ranked)if(item.allocated&&item.target>item.allocated){
+        unsigned extra=std::min(item.target-item.allocated,unsigned((cap-out.used)/32)*32u);
+        out.used+=extra;item.allocated+=extra;out.weightedDetail+=item.p->pixels*double(extra)/item.p->cost;
+    }
+    std::sort(next.begin(),next.end());
+    check(std::adjacent_find(next.begin(),next.end())==next.end(),"fast duplicate pair");
+    prev.selected.swap(next);
+    out.cacheBytes=cache.bytes;
+    out.ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    return out;
+}
+void parity(const Result& a,const Result& b,const Previous& dense,const SparseHistory& sparse,unsigned n){
+    check(a.used==b.used&&a.selected==b.selected&&a.receivers==b.receivers&&a.unique==b.unique&&a.acquired==b.acquired&&a.cacheBytes==b.cacheBytes&&a.checksum==b.checksum,"fast integer parity");
+    check(a.weight==b.weight&&a.weightedDetail==b.weightedDetail,"fast score parity");
+    std::vector<uint64_t> keys;
+    for(size_t j=0;j<dense.size();++j)for(unsigned k=0;k<n;++k)if(dense[j][k])keys.push_back(uint64_t(j)*n+k);
+    check(keys==sparse.selected,"fast exact history parity");
+}
 struct Sum{double ms=0,coverage=0,detail=0,receivers=0,pairs=0,unique=0,used=0,acquired=0;uint64_t memory=0;unsigned frames=0;};
 void append(Sum& a,const Result& r,const Frame& f){
     a.ms+=r.ms;a.coverage+=f.weight?r.weight/f.weight:1;a.detail+=f.weight?r.weightedDetail/f.weight:1;
@@ -177,15 +232,17 @@ int main(int argc,char** argv){
             auto r=receivers(count);std::vector<Frame> frames;std::vector<V> eyes;
             for(unsigned k=0;k<48;++k){double a=(k+.5)*2*pi/48;V eye{15*std::cos(a),7+std::sin(a*2),15*std::sin(a)};eyes.push_back(eye);frames.push_back(candidates(s,r,eye));}
             for(unsigned cap:{120000u,250000u,300000u,400000u}){
-                for(int mode:{0,1,2}){
-                    auto prev=history(r.size(),s.size());Cache cache(s.size());Sum sum;
+                for(int mode:{0,1,2,3,4}){
+                    auto prev=history(r.size(),s.size());Cache cache(s.size());SparseHistory sparse;Cache referenceCache(s.size());Sum sum;
                     for(size_t k=0;k<frames.size();++k){
-                        auto res=mode?clustered(frames[k],s,r,eyes[k],cap,prev,cache,mode==2):legacy(frames[k],unsigned(s.size()),cap,prev);
+                        Result res;
+                        if(mode>=3){res=clusteredFast(frames[k],s,r,eyes[k],cap,sparse,cache,mode==4);auto ref=clustered(frames[k],s,r,eyes[k],cap,prev,referenceCache,mode==4);parity(ref,res,prev,sparse,unsigned(s.size()));}
+                        else res=mode?clustered(frames[k],s,r,eyes[k],cap,prev,cache,mode==2):legacy(frames[k],unsigned(s.size()),cap,prev);
                         check(res.used<=cap,"triangle ceiling");check(res.weight<=frames[k].weight+1e-6,"duplicate pair");
                         append(sum,res,frames[k]);
                     }
                     double f=sum.frames;
-                    auto row=[&](std::ostream& o){o<<std::fixed<<std::setprecision(5)<<count<<','<<cap<<','<<(mode==0?"legacy_model":mode==1?"cluster_full":"cluster_lod")<<','<<sum.frames<<','<<sum.ms/f<<','<<sum.coverage/f<<','<<sum.detail/f<<','<<sum.receivers/f<<','<<sum.pairs/f<<','<<sum.unique/f<<','<<sum.used/f<<','<<sum.acquired<<','<<sum.memory<<'\n';};
+                    auto row=[&](std::ostream& o){o<<std::fixed<<std::setprecision(5)<<count<<','<<cap<<','<<(mode==0?"legacy_model":mode==1?"cluster_full":mode==2?"cluster_lod":mode==3?"fast_full":"fast_lod")<<','<<sum.frames<<','<<sum.ms/f<<','<<sum.coverage/f<<','<<sum.detail/f<<','<<sum.receivers/f<<','<<sum.pairs/f<<','<<sum.unique/f<<','<<sum.used/f<<','<<sum.acquired<<','<<sum.memory<<'\n';};
                     row(csv);row(std::cout);
                 }
             }
