@@ -892,7 +892,10 @@ public:
         }
         m.visible=uint32_t(candidates.size());m.curved=m.catalogue-uint32_t(hasPatch.size());
         const bool dense=ze2_&&candidates.size()>atlas010::maxReceivers;
+        std::vector<unsigned char> frontMirror;
+        unsigned mirrorPixels=0;
         if(dense){
+            if(spiral)frontMirror.resize(patches_.size());
             const int scale=spiral?3:1;
             ze2::Visibility mask(160*scale,90*scale);
             std::vector<bool> simple(candidates.size());
@@ -903,6 +906,13 @@ public:
             const auto hits=mask.counts(candidates.size());
             for(size_t i=0;i<candidates.size();++i){
                 auto& p=candidates[i];
+                if(spiral&&simple[i]&&hits[i]){
+                    const auto& mat=rt_.renderScene.mat[p.candidate.material];
+                    if(mat.metallic>=.8f){
+                        frontMirror[p.index]=1;
+                        mirrorPixels+=hits[i];
+                    }
+                }
                 const bool prior=locked_.count(p.index)!=0;
                 const double area=double(p.candidate.bounds.w)*p.candidate.bounds.h;
                 if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/(14400.*scale*scale),prior,spiral?2.:1.35)/std::sqrt(area);
@@ -919,6 +929,27 @@ public:
             }
             if(a.candidate.priority!=b.candidate.priority)return a.candidate.priority>b.candidate.priority;
             return a.area>b.area;});
+        // Large glass bounds must not evict an entire group of visible
+        // small mirrors. Protect water and the four primary objects first.
+        // Grow the reservation by aggregate coverage, not by panel size.
+        if(mirrorPixels>=192){
+            const unsigned target=std::min(48u,mirrorPixels/24u);
+            unsigned selected=0;
+            std::set<uint32_t> distinct;
+            std::vector<unsigned char> early(patches_.size());
+            for(const auto& p:candidates){
+                if(!distinct.insert(p.candidate.object).second)continue;
+                const bool mirror=frontMirror[p.index]!=0;
+                if(distinct.size()<=maxReceivers||waterMaterial(rt_.renderScene.mat[p.candidate.material])||
+                   (mirror&&selected<target)){
+                    early[p.index]=1;
+                    if(mirror)++selected;
+                }
+                if(selected>=target)break;
+            }
+            std::stable_partition(candidates.begin(),candidates.end(),
+                [&](const ReceiverPatch& p){return early[p.index]!=0;});
+        }
         std::vector<ReceiverPatch> admitted;std::set<uint32_t> used;
         atlasTiles_.clear();
         atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75));
