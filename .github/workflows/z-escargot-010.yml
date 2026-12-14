@@ -84,7 +84,7 @@ jobs:
           $diagnostic=Get-ChildItem build-windows-native -Recurse -Filter v17_escargot010_diagnostic.exe | Select-Object -First 1
           if (!$diagnostic) { throw 'Diagnostic missing' }
           Copy-Item $diagnostic.FullName $dist
-          Copy-Item v17/tools/LANCER_ESCARGOT010.bat,v17/tools/escargot010_run.ps1,v17/tools/escargot010_summary.py $dist
+          Copy-Item v17/tools/LANCER_ESCARGOT010.bat,v17/tools/escargot010_run.ps1,v17/tools/escargot010_summary.py,v17/tools/ze2_bench.ps1 $dist
           windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
@@ -93,8 +93,10 @@ jobs:
             if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
           }
           @{productVersion='17.037'; experiment='ZE2-Visibility'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
-          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start LANCER_WARP.bat to enable ZE2 visibility in LT2 DX11, LANCER_WARP_010.bat for the original atlas, LANCER_WARP_008.bat for the four-layer reference.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
-          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','LANCER_WARP.bat uses ZE2 with direct lighting. LANCER_ZE2_GPU.bat enables experimental shared lighting. BENCH_ZE2_1080P.bat runs day/night A/B. Use LANCER_WARP_010.bat for the original atlas, LANCER_WARP_008.bat for the four-layer reference.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_SHARED_LIGHT=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_GPU.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ze2_bench.ps1"','pause') | Set-Content "$dist/BENCH_ZE2_1080P.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_010.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_008.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
@@ -133,24 +135,30 @@ jobs:
           $root=(Resolve-Path dist-vulkan-windows).Path
           $scene="$root/benchmark-civic/scene.json"
           $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
-          New-Item -ItemType Directory -Force smoke010 | Out-Null
-          $status=@{}
-          foreach ($variant in @('010','ZE2','ZE2-night')) {
-            $opts=@('--ci-smoke','--capture','--atlas')
-            $env:CSE_WARP_ZE2_VISIBILITY=if ($variant -eq '010') { '0' } else { '1' }
-            if ($variant -eq 'ZE2-night') { $opts+='--night' }
-            & "$root/v17_escargot010_diagnostic.exe" $scene "smoke010/$variant-B" B @opts
-            $status[$variant]=$LASTEXITCODE
-          }
-          $status | ConvertTo-Json | Set-Content smoke010/exit-codes.json
+          $env:CSE_WARP_ZE2_VISIBILITY='0'
+          & "$root/v17_escargot010_diagnostic.exe" $scene "smoke010/010-B" B --ci-smoke --capture --atlas
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/ze2_bench.ps1" -Smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir=Get-ChildItem -Directory $root -Filter 'ZE2-AB-*' | Select-Object -First 1
+          if (!$dir) { throw 'No diagnostic folder' }
+          Copy-Item "$($dir.FullName)/summary.csv" smoke010
+          Copy-Item "$($dir.FullName)/day-shared" smoke010/ZE2-B -Recurse
+          Copy-Item "$($dir.FullName)/night-shared" smoke010/ZE2-night-B -Recurse
+          Copy-Item "$($dir.FullName)/day-direct" smoke010/direct-B -Recurse
+          Copy-Item "$($dir.FullName)/night-direct" smoke010/direct-night-B -Recurse
           python v17/tools/escargot010_summary.py smoke010
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (@($status.Values | Where-Object { $_ -ne 0 }).Count) { throw 'A/B diagnostic failed' }
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: Z-Escargot-010-software-validation
           path: smoke010/
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: ZE2-diagnostic-errors
+          path: dist-vulkan-windows/ZE2-AB-*/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v6
         if: failure()
