@@ -35,7 +35,7 @@ std::vector<Atlas> loadBank(const fs::path& path){
         require(s<=2&&style<=100&&n>=2&&n<=1024,"bank metadata");
         auto sh=Shape(s);require(size==uint32_t(charts(sh))*n*n,"bank texel count");
         total+=size;require(total<=16*1024*1024,"bank memory limit");
-        a.emplace_back(sh,int(style),int(n));for(auto& p:a.back().texels)p=get(f,3);
+        a.emplace_back(sh,int(style),int(n),false);for(auto& p:a.back().texels)p=get(f,3);
     }
     require(f.peek()==EOF,"trailing bank bytes");return a;
 }
