@@ -2,7 +2,7 @@ name: ZE2 Spiral Cluster - internal budget experiment
 on:
   push:
     branches: [feature/z-escargot2-spiral-cluster-001]
-    paths: ['v17/escargot/spiral_cluster2_bench.cpp','v17/escargot/spiral_proxy2_bench.cpp','.github/workflows/ze2-spiral-cluster.yml']
+    paths: ['v17/tests/ze2_*','v17/escargot/ze2_visibility.h','v17/escargot/spiral_cluster2_bench.cpp','v17/escargot/spiral_proxy2_bench.cpp','.github/workflows/ze2-spiral-cluster.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +24,12 @@ jobs:
         run: |
           g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/escargot/spiral_proxy2_bench.cpp -o ze2-proxy-bench
           ./ze2-proxy-bench ze2-proxy
+      - name: Compare 1024 poses on the V17.650 receiver geometry
+        run: |
+          curl -fsSL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip 'benchmark-civic/*/v17_650-z-orb.json'
+          python3 v17/tests/ze2_check.py benchmark-civic
       - name: Summarize selected cases
         run: |
           python3 - <<'PY'
@@ -44,6 +50,8 @@ jobs:
           name: ZE2-internal-planner-results
           path: |
             ze2-results.csv
+            ze2-box.csv
+            ze2-tight.csv
             ze2-ubsan-results.csv
             ze2-ubsan.log
             ze2-bench
