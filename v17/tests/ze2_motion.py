@@ -42,4 +42,4 @@ if __name__ == "__main__":
             a,b = [measure(x[:n]) for x in data]
             print(i,n,a,b)
         assert b["held"] and b["common"] >= .95*a["common"]
-        assert b["changed"] <= a["changed"]
+        assert b["changed"] * a["common"] <= a["changed"] * b["common"]

@@ -149,21 +149,37 @@ class Session {
     using PoseLocks=std::map<size_t,LockedSources>;
     std::map<size_t,LockedSources> locked_;
     bool temporal_=false;
-    struct Anchor { V eye,front,up; Rect bounds; };
-    std::map<size_t,Anchor> anchors_;
-    bool holdPanel(const ReceiverPatch& patch,const Camera& c,int w)const{
-        const auto it=anchors_.find(patch.index);
-        if(it==anchors_.end())return false;
-        const auto& a=it->second;
+    bool compactAtlas_=false;
+    // A small spatial history per active panel, independent of atlas slot.
+    // Store identifiers only. No colour, depth or camera-dependent shading.
+    struct Anchor {
+        V eye,front,up;
+        Rect bounds;
+        std::vector<std::pair<uint32_t,uint32_t>> blocks;
+    };
+    using History=std::deque<Anchor>;
+    std::map<size_t,History> anchors_;
+    const Anchor* nearestAnchor(const ReceiverPatch& patch,const Camera& c,int w)const{
+        auto it=anchors_.find(patch.index);
+        if(it==anchors_.end())return nullptr;
         const auto& b=patch.candidate.bounds;
-        const auto& r=a.bounds;
-        const int shift=std::max({std::abs(b.x-r.x),std::abs(b.y-r.y),
-            std::abs(b.x+b.w-r.x-r.w),std::abs(b.y+b.h-r.y-r.h)});
         const auto& p=patch.plane;
-        if(dot(c.eye-p.p,p.n)*dot(a.eye-p.p,p.n)<=0)return false;
         const V center=(patch.candidate.lo+patch.candidate.hi)*.5f;
-        return ze2::holdSources(length(c.eye-a.eye),dot(center-c.eye,c.f),
-            std::max(length(c.f-a.front),length(c.u-a.up)),c.tanHalf,shift,w,patch.index);
+        const float depth=dot(center-c.eye,c.f);
+        float best=std::numeric_limits<float>::max();
+        const Anchor* choice=nullptr;
+        for(const auto& a:it->second){
+            if(dot(c.eye-p.p,p.n)*dot(a.eye-p.p,p.n)<=0)continue;
+            const auto& r=a.bounds;
+            const int shift=std::max({std::abs(b.x-r.x),std::abs(b.y-r.y),
+                std::abs(b.x+b.w-r.x-r.w),std::abs(b.y+b.h-r.y-r.h)});
+            const float travel=length(c.eye-a.eye);
+            const float turn=std::max(length(c.f-a.front),length(c.u-a.up));
+            if(!ze2::holdSources(travel,depth,turn,c.tanHalf,shift,w,patch.index))continue;
+            const float score=travel+depth*turn;
+            if(score<best){best=score;choice=&a;}
+        }
+        return choice;
     }
     // Cache incoming lock state per view so replaying a pose rebuilds the same plan,
     // independent of lock changes made later along the route.
@@ -516,18 +532,18 @@ class Session {
         }
         const auto slotLimit=[&](size_t k){return k<maxReceivers?primaryLimits[k]:panelLimit;};
         std::vector<unsigned char> held(admitted.size());
-        std::map<size_t,Anchor> nextAnchors;
-        if(panelField&&temporal_){
-            for(size_t k=0;k<admitted.size();++k){
-                const auto& p=admitted[k];
-                if(!mirrorPanel(p))continue;
-                const auto old=locked_.find(p.index);
-                held[k]=old!=locked_.end()&&!old->second.empty()&&holdPanel(p,c,w);
-                nextAnchors.emplace(p.index,held[k]?anchors_.at(p.index):
-                    Anchor{c.eye,c.f,c.u,p.candidate.bounds});
+        std::vector<const Anchor*> selectedAnchors(admitted.size());
+        if(!panelField)anchors_.clear();
+        else if(temporal_){
+            for(auto it=anchors_.begin();it!=anchors_.end();){
+                if(!locked_.count(it->first))it=anchors_.erase(it);
+                else ++it;
+            }
+            for(size_t k=0;k<admitted.size();++k)if(mirrorPanel(admitted[k])){
+                selectedAnchors[k]=nearestAnchor(admitted[k],c,w);
+                held[k]=selectedAnchors[k]!=nullptr;
             }
         }
-        anchors_.swap(nextAnchors);
         lastAdmitted_.clear();
         TileQueues queues;
         for(size_t k=0;k<admitted.size();++k){
@@ -611,15 +627,11 @@ class Session {
         // Reproject the same immutable geometry using the current reflected
         // camera. Depth sorting and atlas placement still run every frame.
         for(size_t k=0;k<held.size();++k)if(held[k]){
-            const auto& sources=locked_.at(admitted[k].index);
-            for(const auto& source:sources){
-                const auto& blocks=sourceBlocks_[source.first];
-                for(uint32_t first:source.second){
-                    auto it=std::lower_bound(blocks.begin(),blocks.end(),first,
-                        [](const ResidentSourceBlock& b,uint32_t id){return b.draw.first<id;});
-                    if(it!=blocks.end()&&it->draw.first==first&&fits(k,escargotResidentWidth(it->draw.count)))
-                        appendBlock(work[k],source.first,*it);
-                }
+            for(const auto& ref:selectedAnchors[k]->blocks){
+                const auto& blocks=sourceBlocks_[ref.first];
+                const auto& block=blocks[ref.second];
+                if(fits(k,escargotResidentWidth(block.draw.count)))
+                    appendBlock(work[k],ref.first,block);
             }
             m.lockedKept+=uint32_t(work[k].next.size());
         }
@@ -772,6 +784,22 @@ class Session {
                 std::sort(source.second.begin(),source.second.end());
                 next.emplace(source.first,std::move(source.second));
             }
+            if(temporal_&&panelField&&!held[k]&&!next.empty()&&mirrorPanel(admitted[k])){
+                auto& history=anchors_[admitted[k].index];
+                if(history.size()>=4)history.pop_front();
+                history.push_back({c.eye,c.f,c.u,a.bounds,{}});
+                auto& ids=history.back().blocks;
+                ids.reserve(rw.solid.size()+rw.alpha.size());
+                for(const auto& source:next){
+                    const auto& blocks=sourceBlocks_[source.first];
+                    for(uint32_t first:source.second){
+                        auto it=std::lower_bound(blocks.begin(),blocks.end(),first,
+                            [](const ResidentSourceBlock& b,uint32_t id){return b.draw.first<id;});
+                        if(it!=blocks.end()&&it->draw.first==first)
+                            ids.emplace_back(source.first,uint32_t(it-blocks.begin()));
+                    }
+                }
+            }
             if(ze2::audit&&mirrorPanel(admitted[k])){
                 ze2::PanelRecord record{a.object,held[k]!=0,{}};
                 for(const auto& entry:next)
@@ -781,7 +809,7 @@ class Session {
             locked_[admitted[k].index]=std::move(next);
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
-            r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?50u:opticalPercent(a.opticalRoughness);
+            r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?(compactAtlas_?35u:50u):opticalPercent(a.opticalRoughness);
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
@@ -936,6 +964,7 @@ public:
             if(!std::equal(key.begin()+12,key.end(),key_.begin()+12)||
                length(c.eye-oldEye)>1.f||dot(c.f,oldFront)<.94f){
                 anchors_.clear();
+                compactAtlas_=false;
                 locked_.clear();
             }
         }
@@ -980,8 +1009,6 @@ public:
                     }
                 }
                 const bool prior=locked_.count(p.index)!=0;
-                if(spiral&&temporal_&&prior&&frontMirror[p.index]&&holdPanel(p,c,w))
-                    p.candidate.priority*=2.;
                 const double area=double(p.candidate.bounds.w)*p.candidate.bounds.h;
                 if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/(14400.*scale*scale),prior,spiral?2.:1.35)/std::sqrt(area);
                 else if(prior)p.candidate.priority*=1.35;
@@ -1019,6 +1046,9 @@ public:
                 [&](const ReceiverPatch& p){return early[p.index]!=0;});
         }
         std::vector<ReceiverPatch> admitted;std::set<uint32_t> used;
+        // Avoid losing whole facets when the close-up fills the atlas.
+        // Hysteresis prevents zoom jitter at the density boundary.
+        compactAtlas_=spiral&&temporal_&&mirrorPixels>(compactAtlas_?66096u:77760u);
         atlasTiles_.clear();
         atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75));
         for(const auto& a:candidates){
@@ -1029,7 +1059,7 @@ public:
                 if(!atlas_||admitted.size()>=(dense?64u:atlas010::maxReceivers)||
                    !pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
                       std::min(w,b.x+b.w+1)-std::max(0,b.x-1),
-                      std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,50,tile)){
+                      std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,compactAtlas_?35:50,tile)){
                     ++m.deferred;continue;
                 }
                 atlasTiles_.push_back(tile);
