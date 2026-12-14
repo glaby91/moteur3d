@@ -1,0 +1,193 @@
+name: NRU 010 — learned motif dictionary and image patches
+on:
+  push:
+    branches: ['feature/nru-scene-010']
+    paths: ['v17/nru/**', '.github/workflows/nru-scene-010.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: nru-010-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile strict reference and 010 compositor
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene009.cpp -o nru_scene009
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene010.cpp -o nru_scene010
+          ./nru_scene010 selftest
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-009-linux-offline
+          run-id: 49003749654
+          github-token: ${{ github.token }}
+          path: source009
+      - name: Learn shared geometric patterns and genuine images
+        run: |
+          set -o pipefail
+          mkdir -p results source-master
+          ./nru_scene010 learnrows source009/scene/precomputed.nrt6 source009/scene/precomputed.nr10 | tee results/motif-learning.log
+          python -m pip install numpy==2.2.6 Pillow==11.3.0
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/V17-scene.zip -o source-master/V17-scene.zip
+          echo 'dd550759da6994f075e84a8fd277742bebb7a1eafe0dea75acc6dd2efae7d8b7  source-master/V17-scene.zip' | sha256sum -c
+          python -m zipfile -e source-master/V17-scene.zip source-master
+          python v17/nru/compile_images010.py source-master/benchmark-civic/scene.json source009/scene | tee results/image-learning.log
+          cp source009/scene/image010.json results/
+      - name: Compare exact flat-colour variants on the same runner
+        run: |
+          set -o pipefail
+          ./nru_scene009 source009/scene results/ref 640 360 spans
+          ./nru_scene009 source009/scene results/path-ref 640 360 path-spans
+          for opt in spans motifs dictionary motifdict; do
+            ./nru_scene010 source009/scene "results/$opt" 640 360 "$opt"
+            ./nru_scene010 source009/scene "results/path-$opt" 640 360 "path-$opt"
+          done
+          ./nru_scene010 source009/scene results/texture 640 360 texture
+      - name: Exact image validation and selection
+        run: |
+          python - <<'PY'
+          import csv,json,pathlib,statistics,hashlib
+          import numpy as np
+          root=pathlib.Path("results")
+          scene=pathlib.Path("source009/scene")
+          def rows(n):
+              r=list(csv.DictReader((root/n/"bench.csv").open()))
+              assert len(r)==(120 if n.startswith("path-") else 116)
+              return r
+          def hashes(n):return [(x["camera"],x["mode"],x["hash"]) for x in rows(n)]
+          def images(n):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/n).glob("*.ppm")}
+          def stat(n,mode):
+              r=[x for x in rows(n) if x["mode"]==mode];t=sorted(float(x["ms"]) for x in r)
+              return dict(mean_ms=statistics.mean(t),median_ms=statistics.median(t),p95_ms=t[int(.95*(len(t)-1))],frames=len(t),triangles=sum(int(x["triangles"]) for x in r),stamps=sum(int(x["stamps"]) for x in r))
+          old=scene/"precomputed.nrt6";new=scene/"precomputed.nr10"
+          report={"bank_bytes":{"nrt6":old.stat().st_size,"nr10":new.stat().st_size},"reference":{"warm":stat("ref","warm"),"path":stat("path-ref","path")},"variants":{}}
+          scores={}
+          for n in ("spans","motifs","dictionary","motifdict"):
+              same=hashes(n)==hashes("ref") and images(n)==images("ref")
+              same_path=hashes("path-"+n)==hashes("path-ref") and images("path-"+n)==images("path-ref")
+              v=dict(identity=same,path_identity=same_path,warm=stat(n,"warm"),path=stat("path-"+n,"path"))
+              report["variants"][n]=v
+              a=v["warm"]["mean_ms"]/report["reference"]["warm"]["mean_ms"]
+              b=v["path"]["mean_ms"]/report["reference"]["path"]["mean_ms"]
+              if same and same_path and a<=.97 and b<=.97 and ("dict" not in n or new.stat().st_size<=old.stat().st_size):
+                  scores[n]=(a+b)/2
+          assert report["variants"]["spans"]["identity"] and report["variants"]["spans"]["path_identity"],"010 reference regression"
+          selected=min(scores,key=scores.get) if scores else "spans"
+          report["selected_candidate"]=selected
+          def pixels(path):return np.frombuffer(path.read_bytes().split(b"\n",3)[3],dtype=np.uint8).reshape(-1,3)
+          texture_report=json.loads((root/"image010.json").read_text())
+          changed=[]
+          for p in sorted((root/"texture").glob("*_nru.ppm")):
+              a,b=pixels(p),pixels(root/"ref"/p.name)
+              changed.append(dict(camera=p.name,changed_pixels=int(np.any(a!=b,axis=1).sum())))
+          texture_report["changed_pixels_by_camera"]=changed
+          texture_report["preview_changed_pixels"]=sum(x["changed_pixels"] for x in changed)
+          if texture_report["textured_box_instances"]>0:assert texture_report["preview_changed_pixels"]>0,"authored image preview never exercised"
+          report["image_preview"]=texture_report
+          (root/"summary.json").write_text(json.dumps(report,indent=2))
+          (root/"selected.txt").write_text(selected+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Confirm 720p movement on independent higher resolution
+        run: |
+          ./nru_scene009 source009/scene results/720-ref 1280 720 path-spans
+          ./nru_scene010 source009/scene results/720-candidate 1280 720 "path-$(cat results/selected.txt)"
+          python - <<'PY'
+          import csv,json,pathlib,statistics,hashlib
+          root=pathlib.Path("results")
+          def read(n):return list(csv.DictReader((root/n/"bench.csv").open()))
+          a,b=read("720-ref"),read("720-candidate")
+          assert len(a)==len(b)==120
+          identical=[x["hash"] for x in a]==[x["hash"] for x in b]
+          def images(n):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/n).glob("*.ppm")}
+          identical=identical and images("720-ref")==images("720-candidate")
+          x,y=(statistics.mean(float(t["ms"]) for t in s) for s in (a,b))
+          report=json.loads((root/"summary.json").read_text())
+          report["720p"]={"reference_ms":x,"candidate_ms":y,"identity":identical,"frames":120}
+          selected=report["selected_candidate"] if identical and y<=x*.97 else "spans"
+          report["selected"]=selected
+          (root/"selected.txt").write_text(selected+"\n")
+          (root/"summary.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report["720p"]), "selected",selected)
+          assert identical,"720p fidelity regression"
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU-010-benchmarks
+          path: results/
+          if-no-files-found: warn
+          compression-level: 3
+      - name: Package offline scene, retain experimental motifs
+        run: |
+          mkdir -p package
+          cp nru_scene010 results/selected.txt results/summary.json package/
+          mv source009/scene package/scene
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene010 scene preview 640 360 "$(cat selected.txt)"\n' > package/TEST_NRU010.sh
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene010 scene textured 1280 720 texture\n' > package/TEST_TEXTURE010.sh
+          chmod +x package/*.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-010-linux-offline
+          path: package/
+          compression-level: 3
+  windows:
+    needs: compare
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile and run selftests
+        run: |
+          cl /nologo /O2 /MT /std:c++17 /EHsc /W4 /fp:precise v17/nru/scene010.cpp /Fe:nru_scene010.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\nru_scene010.exe selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-010-linux-offline
+          path: package
+      - name: Test offline Windows package and launchers
+        shell: pwsh
+        run: |
+          Copy-Item nru_scene010.exe package/
+          Remove-Item package/nru_scene010,package/*.sh -ErrorAction SilentlyContinue
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene010.exe scene preview 640 360 %NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_NRU010.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene010.exe scene motion720 1280 720 path-%NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/BENCH_NRU010_720P.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          nru_scene010.exe scene textured 1280 720 texture
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_TEXTURE010.bat
+          Push-Location package
+          $mode=(Get-Content selected.txt).Trim()
+          .\nru_scene010.exe scene preview 640 360 $mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item preview -Recurse -Force
+          Pop-Location
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-010-windows-offline
+          path: package/
+          compression-level: 3
