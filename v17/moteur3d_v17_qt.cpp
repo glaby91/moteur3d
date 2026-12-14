@@ -2969,6 +2969,7 @@ private:
         else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
         else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
         if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
+        if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
         auto* fastBackend=new QComboBox(camerasToolbar_);
@@ -3925,6 +3926,7 @@ private:
 #endif
         }
         if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
+        if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         sceneLoading_=false;
         selectBackendOutputWindow();
         canvas_->setPlaceholder(extremeStress
