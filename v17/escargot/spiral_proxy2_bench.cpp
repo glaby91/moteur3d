@@ -119,7 +119,8 @@ void compare(Metric& m,const std::vector<Pixel>& a,const std::vector<Pixel>& b){
 }
 void ppm(const std::filesystem::path& path,int w,const std::vector<Pixel>& a){
     std::ofstream f(path,std::ios::binary);f<<"P6\n"<<w<<' '<<w<<"\n255\n";
-    for(auto p:a)for(int shift:{16,8,0})f.put(char((p.rgb>>shift)&255));check(bool(f),"capture write");
+    for(auto p:a)for(int shift:{16,8,0})f.put(char((p.rgb>>shift)&255));
+    check(bool(f),"capture write");
 }
 }
 int main(int argc,char** argv){
