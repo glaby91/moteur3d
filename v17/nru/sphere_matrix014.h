@@ -46,10 +46,10 @@ inline RGB teacher(Shape s,int style,int chart,double u,double v){
 }
 struct Atlas{
     Shape shape;int style,size;std::vector<uint32_t> texels;
-    Atlas(Shape s,int st,int n):shape(s),style(st),size(n){
+    Atlas(Shape s,int st,int n,bool bake=true):shape(s),style(st),size(n){
         if(n<2||n>1024)throw std::runtime_error("invalid atlas size");
         texels.resize(size_t(charts(s))*n*n);
-        for(int c=0;c<charts(s);++c)for(int y=0;y<n;++y)for(int x=0;x<n;++x)
+        if(bake)for(int c=0;c<charts(s);++c)for(int y=0;y<n;++y)for(int x=0;x<n;++x)
             texels[(size_t(c)*n+y)*n+x]=pack(teacher(s,st,c,(x+.5)/n,(y+.5)/n));
     }
     RGB sample(int c,double u,double v)const{
