@@ -2,7 +2,7 @@ name: ZE2 Spiral Cluster - internal budget experiment
 on:
   push:
     branches: [feature/z-escargot2-spiral-cluster-001]
-    paths: ['v17/tests/ze2_*','v17/escargot/ze2_visibility.h','v17/escargot/spiral_cluster2_bench.cpp','v17/escargot/spiral_proxy2_bench.cpp','.github/workflows/ze2-spiral-cluster.yml']
+    paths: ['experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ze2_shared_light.h','v17/tests/ze2_*','v17/escargot/ze2_visibility.h','v17/escargot/spiral_cluster2_bench.cpp','v17/escargot/spiral_proxy2_bench.cpp','.github/workflows/ze2-spiral-cluster.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +24,17 @@ jobs:
         run: |
           g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/escargot/spiral_proxy2_bench.cpp -o ze2-proxy-bench
           ./ze2-proxy-bench ze2-proxy
+      - name: Check shared lighting offsets and independent depth oracle
+        run: |
+          for test in ze2_light_test ze2_depth; do
+            g++ -O2 -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=undefined,address -fno-sanitize-recover=all "v17/tests/$test.cpp" -o "$test"
+            "./$test"
+          done
+      - name: Evaluate spiral mesh levels on 1024 held-out renders
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/tests/ze2_spiral_lod.cpp -o ze2-lod
+          ./ze2-lod > ze2-lod.csv
+          grep '^holdout,' ze2-lod.csv
       - name: Compare 1024 poses on the V17.650 receiver geometry
         run: |
           curl -fsSL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
@@ -50,6 +61,7 @@ jobs:
           name: ZE2-internal-planner-results
           path: |
             ze2-results.csv
+            ze2-lod.csv
             ze2-box.csv
             ze2-tight.csv
             ze2-ubsan-results.csv
