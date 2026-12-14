@@ -1,0 +1,164 @@
+name: NRU 011 - learned textured mesh motifs
+on:
+  push:
+    branches: ['feature/nru-scene-011']
+    paths: ['v17/nru/**', '.github/workflows/nru-scene-011.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: nru-011-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile strict reference and NRU011
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene009.cpp -o nru_scene009
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/nru/scene011.cpp -o nru_scene011
+          ./nru_scene011 selftest
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-010-linux-offline
+          run-id: 49282761236
+          github-token: ${{ github.token }}
+          path: source010
+      - name: Learn mesh UV and RGBD patterns from original scene
+        run: |
+          set -o pipefail
+          mkdir -p results source-master
+          python -m pip install numpy==2.2.6 Pillow==11.3.0
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/V17-scene.zip -o source-master/V17-scene.zip
+          echo 'dd550759da6994f075e84a8fd277742bebb7a1eafe0dea75acc6dd2efae7d8b7  source-master/V17-scene.zip' | sha256sum -c
+          python -m zipfile -e source-master/V17-scene.zip source-master
+          python v17/nru/compile_images011.py source-master/benchmark-civic/scene.json source010/scene | tee results/image-learning.log
+          ./nru_scene011 learncolors source010/scene | tee results/color-learning.log
+          cp source010/scene/image011.json results/
+      - name: Verify unchanged flat reference and compare textured modes
+        run: |
+          set -o pipefail
+          ./nru_scene009 source010/scene results/ref 640 360 spans
+          ./nru_scene011 source010/scene results/flat 640 360 spans
+          for opt in texture color; do
+            ./nru_scene011 source010/scene "results/$opt" 640 360 "$opt"
+            ./nru_scene011 source010/scene "results/path-$opt" 640 360 "path-$opt"
+            ./nru_scene011 source010/scene "results/720-$opt" 1280 720 "path-$opt"
+          done
+      - name: Evaluate held-out movement and texture coverage
+        run: |
+          python - <<'PY'
+          import csv,json,pathlib,statistics,hashlib
+          import numpy as np
+          root=pathlib.Path("results")
+          def rows(n):return list(csv.DictReader((root/n/"bench.csv").open()))
+          def hashes(n):return [(x["camera"],x["mode"],x["hash"]) for x in rows(n)]
+          def sha(n):return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/n).glob("*.ppm")}
+          assert hashes("ref")==hashes("flat") and sha("ref")==sha("flat"),"flat reference regression"
+          def pix(p):return np.frombuffer(p.read_bytes().split(b"\n",3)[3],dtype=np.uint8).reshape(-1,3)
+          def stats(n,mode):
+              r=[x for x in rows(n) if x["mode"]==mode]
+              t=sorted(float(x["ms"]) for x in r)
+              return dict(frames=len(r),mean_ms=statistics.mean(t),median_ms=statistics.median(t),p95_ms=t[int(.95*(len(t)-1))],color_tiles=sum(int(x["color_tiles"]) for x in r),color_fallback=sum(int(x["color_fallback"]) for x in r),textured_triangles=sum(int(x["textured_triangles"]) for x in r))
+          def compare(a,b,mode,suffix,expected):
+              pa={p.name:p for p in (root/a).glob(suffix)}
+              pb={p.name:p for p in (root/b).glob(suffix)}
+              assert set(pa)==set(pb) and len(pa)==expected
+              errors=[];changes=[]
+              for name in sorted(pa):
+                  x,y=pix(pa[name]),pix(pb[name]);errors.append(float(np.abs(x.astype(np.int16)-y).mean()/255));changes.append(float(np.any(x!=y,axis=1).mean()))
+              x,y=stats(a,mode),stats(b,mode)
+              return dict(reference=x,candidate=y,mean_rgb_mae=statistics.mean(errors),max_rgb_mae=max(errors),max_changed_pixel_fraction=max(changes),time_ratio=y["mean_ms"]/x["mean_ms"])
+          report=dict(flat_identity=True,image_learning=json.loads((root/"image011.json").read_text()),bank_bytes=(pathlib.Path("source010/scene/color011.nrc").stat().st_size),preset=compare("texture","color","warm","*_nru.ppm",29),moving360=compare("path-texture","path-color","path","*_path.ppm",120),moving720=compare("720-texture","720-color","path","*_path.ppm",120))
+          changed=sum(int(np.any(pix(p)!=pix(root/"flat"/p.name),axis=1).sum()) for p in (root/"texture").glob("*_nru.ppm"))
+          report["texture_changed_pixels"]=changed
+          assert report["image_learning"]["textured_mesh_instances"]>0 and changed>0,"textured meshes not exercised"
+          report["selected"]="color" if all(report[k]["candidate"]["color_tiles"]>0 and report[k]["mean_rgb_mae"]<=.002 and report[k]["max_rgb_mae"]<=.01 and report[k]["time_ratio"]<=.97 for k in ("moving360","moving720")) else "texture"
+          (root/"summary.json").write_text(json.dumps(report,indent=2))
+          (root/"selected.txt").write_text(report["selected"]+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU-011-benchmarks
+          path: results/
+          if-no-files-found: warn
+          compression-level: 3
+      - name: Assemble offline scene
+        run: |
+          mkdir -p package
+          cp nru_scene009 nru_scene011 results/selected.txt results/summary.json package/
+          mv source010/scene package/scene
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\n./nru_scene011 scene preview 640 360 "$(cat selected.txt)"\n' > package/TEST_NRU011.sh
+          chmod +x package/*.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-011-linux-offline
+          path: package/
+          compression-level: 3
+  windows:
+    needs: compare
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile Windows and test
+        run: |
+          cl /nologo /O2 /MT /std:c++17 /EHsc /W4 /fp:precise v17/nru/scene011.cpp /Fe:nru_scene011.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\nru_scene011.exe selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cl /nologo /O2 /MT /std:c++17 /EHsc /W4 /fp:precise v17/nru/scene009.cpp /Fe:nru_scene009.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU-011-linux-offline
+          path: package
+      - name: Test Windows offline package and launchers
+        shell: pwsh
+        run: |
+          Copy-Item nru_scene011.exe,nru_scene009.exe package/
+          Remove-Item package/nru_scene011,package/nru_scene009,package/*.sh -ErrorAction SilentlyContinue
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set /p NRUMODE=<selected.txt
+          nru_scene011.exe scene preview 640 360 %NRUMODE%
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_NRU011.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          nru_scene011.exe scene motion720 1280 720 path-color
+          pause
+          '@ | Set-Content -Encoding ascii package/BENCH_COLOR011_720P.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          nru_scene011.exe scene textured 1280 720 texture
+          pause
+          '@ | Set-Content -Encoding ascii package/TEST_TEXTURE011.bat
+          @'
+          @echo off
+          cd /d "%~dp0"
+          nru_scene009.exe scene reference720 1280 720 path-spans
+          pause
+          '@ | Set-Content -Encoding ascii package/BENCH_NRU009_720P.bat
+          Push-Location package
+          $mode=(Get-Content selected.txt).Trim()
+          .\nru_scene011.exe scene preview 640 360 $mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item preview -Recurse -Force
+          Pop-Location
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-011-windows-offline
+          path: package/
+          compression-level: 3
