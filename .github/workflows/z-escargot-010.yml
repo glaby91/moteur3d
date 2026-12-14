@@ -3,7 +3,7 @@ run-name: ZE2 Visibility — Windows V17.650 ${{ github.run_number }}
 on:
   push:
     branches: [feature/z-escargot-010-mirrors, feature/z-escargot2-spiral-cluster-001]
-    paths: ['.github/workflows/z-escargot-010.yml', 'v17/escargot/**', 'v17/tools/escargot010*', 'v17/CMakeLists.txt', 'v17/moteur3d_v17_render_lumatrace.cpp', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h']
+    paths: ['v17/moteur3d_v17_qt.cpp', 'v17/escargot_mode.h', 'v17/telemetry/optical_mode.h', 'v17/tests/telemetry_optical_mode_smoke.cpp', '.github/workflows/z-escargot-010.yml', 'v17/escargot/**', 'v17/tools/escargot010*', 'v17/CMakeLists.txt', 'v17/moteur3d_v17_render_lumatrace.cpp', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h']
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,7 +55,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build integrated Windows V17 application
         run: |
-          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot010_diagnostic v17_escargot010_atlas_test --parallel 4
+          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot010_diagnostic v17_escargot010_atlas_test v17_telemetry_optical_mode_smoke --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate Escargot mode and telemetry labels
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          $exe=Get-ChildItem build-windows-native -Recurse -Filter v17_telemetry_optical_mode_smoke.exe | Select-Object -First 1
+          if (!$exe) { throw 'Optical mode test missing' }
+          & $exe.FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Validate atlas tile packing
         run: |
@@ -124,6 +131,11 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           M3D_V16_FORCE_WARP: '1'
+          CSE_WARP_ESCARGOT: '1'
+          CSE_WARP_ESCARGOT_ATLAS_010: '1'
+          CSE_WARP_ZE2_VISIBILITY: '1'
+          CSE_WARP_ZE2_SHARED_LIGHT: '1'
+          CSE_TEST_ESCARGOT_LABEL: 'ZE2'
         run: |
           $root = (Resolve-Path dist-vulkan-windows).Path
           $p = Start-Process -FilePath "$root/moteur3d_v17.exe" -ArgumentList @('--smoke-walking-collisions', ('"{0}"' -f "$root/benchmark-civic/scene.json")) -WorkingDirectory $root -PassThru
