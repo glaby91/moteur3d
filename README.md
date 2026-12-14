@@ -2,13 +2,14 @@
 
 ## ZE2 Spirale et NoRender Ultimate 012 — 14 décembre 2026
 
-**[Télécharger le paquet Windows x64 n° 16](https://github.com/glaby91/moteur3d/actions/runs/49406580410/artifacts/16817610172)** · [Compilation et tests](https://github.com/glaby91/moteur3d/actions/runs/49406580410) · [Sources du paquet](https://github.com/glaby91/moteur3d/commit/ff20faeccd3794c08b1cd0d7c85779ab587676d2)
+**[Télécharger le paquet Windows x64 n° 19](https://github.com/glaby91/moteur3d/actions/runs/49415777001/artifacts/16821096592)** · [Compilation et tests](https://github.com/glaby91/moteur3d/actions/runs/49415777001) · [Sources du paquet](https://github.com/glaby91/moteur3d/commit/8344abd955f4db60c8a85427f5c3d96fb637c556)
 
 Version expérimentale de la branche `feature/z-escargot2-spiral-cluster-001`, moteur V17.037 et scène V17.650. Extraire le ZIP entier dans un nouveau dossier et ouvrir le lanceur voulu.
 
 | Lanceur | Usage |
 |---|---|
 | `LANCER_ZE2_SPIRALE.bat` | LumaTrace DX11, sondes en spirale et sélection stabilisée des facettes |
+| `LANCER_ZE2_SPIRALE_TEMOIN.bat` | Même scène et mêmes exécutables avec la sélection du paquet 16 |
 | `LANCER_WARP.bat` | ZE2 de référence pour comparaison |
 | `LANCER_ZE2_GPU.bat` | Essai de mutualisation de l’éclairage |
 | `LANCER_NRU_texture.bat` | NoRender Ultimate 012 sur CPU avec textures |
@@ -18,8 +19,8 @@ Version expérimentale de la branche `feature/z-escargot2-spiral-cluster-001`, m
 ### Résultats et limites
 
 - **NoRender** retrouve son dictionnaire complet dans `benchmark-civic/nru012/`. Le test Windows a produit une image puis une vue déplacée pour chacun des trois modes. Les images initiales de `texture` et `color` sont identiques sur cette vue.
-- **Géode** — À 36 m, la [comparaison des paquets 12 et 15](https://github.com/glaby91/moteur3d/actions/runs/49406128307) montre une meilleure couverture des reflets. Le nombre de sondes passe de 132 à 576 au retour sur la vue extérieure. Le scintillement en mouvement reste à vérifier sur GPU physique. La simulation mesure les changements de facettes sélectionnées, distincts des variations de couleur du reflet.
-- **Piscine** — Les captures de référence de jour et de nuit sont identiques entre les paquets 12 et 16 en mode Spirale. Les contrôles Windows ont utilisé un rendu logiciel.
+- **Géode** — [Stabilité des reflets et résultats sur 150 images](docs/research/ZE2_TEMPORAL.md). Sur les trois trajets, les 48 panneaux suivis restent présents. Les retours à la même pose sont plus stables. En gros plan, les reflets peuvent perdre en finesse et les variations modérées augmentent sur les plus grands déplacements testés.
+- **Piscine** — Les captures de référence de jour et de nuit sont identiques entre les paquets 16 et 19 en mode Spirale. Les contrôles Windows ont utilisé un rendu logiciel.
 
 [Protocole de stabilité](docs/research/ZE2_STABILITY.md) · [Résultats sur 1 024 poses](docs/research/ZE2_STABILITY_1024.csv) · [Sondes en spirale](docs/research/ZE2_SPIRAL_HITS.md) · [Éclairage mutualisé](docs/research/ZE2_GPU_LIGHT.md)
 
