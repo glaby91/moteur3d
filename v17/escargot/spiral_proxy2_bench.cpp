@@ -160,6 +160,44 @@ int main(int argc,char** argv){
                 auto row=[&](std::ostream& f){f<<std::fixed<<std::setprecision(6)<<w<<','<<scene<<','<<12*ns[l]*ns[l]<<','<<elapsed/cameras.size()<<','<<iou<<','<<recall<<','<<mae<<','<<dep<<'\n';};row(csv);row(std::cout);
             }
         }
+        // Per-family calibrated geometry budgets; use a different camera trajectory for evaluation.
+        // Train separately at each mirror resolution, not on the final composite.
+        std::ofstream adaptive(out/"adaptive.csv");adaptive<<"mirror_px,box_triangles,sphere_triangles,irregular_triangles,total_triangles,reference_triangles,mean_ms,reference_ms,silhouette_iou,owner_recall,mae_rgb,mean_depth_error\n";
+        for(int w:{32,64,128}){
+            std::array<size_t,3> levels{};
+            for(unsigned f=0;f<3;++f){
+                std::vector<Obj> single{objs[f]};
+                for(size_t l=0;l<lods.size();++l){
+                    Metric metric;
+                    for(int k=0;k<12;++k){double a=(k+.5)*2*pi/12,b=.22*std::sin(a);
+                        Mirror m{{0,0,0},{std::cos(b),0,-std::sin(b)},{0,1,0},{std::sin(b),0,std::cos(b)},1.35};
+                        V eye{1.8*std::cos(a),.7*std::sin(a),3.7+.3*std::cos(2*a)};
+                        compare(metric,render(w,m,eye,single,lods[l]),render(w,m,eye,single,lods.back()));
+                    }
+                    double iou=double(metric.inter)/metric.uni,recall=double(metric.owner)/metric.foreground,mae=metric.err/(3*metric.n);
+                    if(iou>=.97&&recall>=.97&&mae<=.20){levels[f]=l;break;}
+                    check(l+1<lods.size(),"calibration must accept reference");
+                }
+            }
+            std::array<Mesh,3> selected{{lods[levels[0]][0],lods[levels[1]][1],lods[levels[2]][2]}};
+            Metric metric;double elapsed=0,refMs=0;
+            for(int k=0;k<24;++k){
+                double a=(k+.173)*2*pi/24,b=.27*std::cos(a+.13);
+                Mirror m{{.12*std::sin(a),.08*std::cos(a),0},{std::cos(b),0,-std::sin(b)},{0,1,0},{std::sin(b),0,std::cos(b)},1.35};
+                V eye{2.1*std::cos(a),.85*std::sin(a),4.0+.45*std::cos(2*a+.2)};
+                start=Clock::now();auto im=render(w,m,eye,objs,selected);elapsed+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                start=Clock::now();auto ref=render(w,m,eye,objs,lods.back());refMs+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                compare(metric,im,ref);
+                if(k==0&&w==128){ppm(out/"adaptive-holdout.ppm",w,im);ppm(out/"reference-holdout.ppm",w,ref);}
+            }
+            size_t total=0;for(auto& mesh:selected)total+=mesh.triangles.size();
+            double iou=double(metric.inter)/metric.uni,recall=double(metric.owner)/metric.foreground,mae=metric.err/(3*metric.n),dep=metric.depth/std::max<uint64_t>(1,metric.owner);
+            auto row=[&](std::ostream& f){f<<std::fixed<<std::setprecision(6)<<w<<','<<selected[0].triangles.size()<<','<<selected[1].triangles.size()<<','<<selected[2].triangles.size()<<','<<total<<','<<3*12*high*high<<','<<elapsed/24<<','<<refMs/24<<','<<iou<<','<<recall<<','<<mae<<','<<dep<<'\n';};
+            row(adaptive);std::cout<<"ADAPTIVE,";row(std::cout);
+            // Report the held-out quality gate; do not silently approve failures.
+            std::cout<<"HOLDOUT,"<<w<<','<<(iou>=.97&&recall>=.97&&mae<=.25?"PASS":"REJECT")<<'\n';
+        }
+        check(bool(adaptive),"adaptive csv write");
         check(bool(csv),"csv write");return 0;
     }catch(const std::exception& e){std::cerr<<"ZE2 proxy FAIL: "<<e.what()<<'\n';return 1;}
 }
