@@ -470,6 +470,17 @@ class Session {
         static const LockedSources emptyLocks;
         const bool compatible=prepared&&prepared->owner.get()==this&&prepared->w==w&&prepared->h==h&&
             lt2::sameCamera(prepared->camera,c);
+        // In a dense field of mirrors the first four layers are storage
+        // slots, not a reason to exchange almost the entire source set.
+        const bool panelField=ze2_&&trace_&&admitted.size()>atlas010::maxReceivers&&
+            std::all_of(admitted.begin(),admitted.begin()+maxReceivers,[&](const ReceiverPatch& patch){
+                const auto& a=patch.candidate;
+                const auto& mat=s.mat[a.material];
+                return rt_.objects[int(a.object)-1].triangleCount<=2&&
+                    !waterMaterial(mat)&&transmission(mat)<.10f&&mat.metallic>=.8f;
+            });
+        constexpr uint32_t panelLimit=(triangleBudget/64u/32u)*32u;
+        static_assert(panelLimit*64u<=triangleBudget,"panel budget");
         lastAdmitted_.clear();
         TileQueues queues;
         for(size_t k=0;k<admitted.size();++k){
@@ -482,16 +493,16 @@ class Session {
             const auto found=locked_.find(patch.index);
             const auto& locks=found==locked_.end()?emptyLocks:found->second;
             const RankedReceiver* ready=nullptr;
-            if(compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
+            if(!panelField&&compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
                 const auto old=prepared->locks->find(patch.index);
                 const auto& preparedLocks=old==prepared->locks->end()?emptyLocks:old->second;
                 if(preparedLocks==locks)for(const auto& item:prepared->receivers)
                     if(item.patch==patch.index){ready=&item;break;}
             }
             RankedReceiver fallback;
-            if(!ready){const uint32_t quota=atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
+            if(!ready){const uint32_t quota=panelField?panelLimit:atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
                 TileQueue* tile=nullptr;
-                if(ze2_&&optimized&&quota){
+                if(ze2_&&optimized&&quota&&k>=maxReceivers){
                     const size_t lane=(k-maxReceivers)%tileBatch;
                     if(!lane)prepareTiles(c,w,h,admitted,k,queues);
                     tile=&queues[lane];
@@ -525,6 +536,7 @@ class Session {
         const uint32_t extraLimit=extra?(triangleBudget-baseLimit)/uint32_t(admitted.size()-maxReceivers):0;
         const auto fits=[&](size_t slot,uint32_t padded){
             if(globalCost>triangleBudget||padded>triangleBudget-globalCost)return false;
+            if(panelField)return work[slot].cost<=panelLimit&&padded<=panelLimit-work[slot].cost;
             if(!extra)return true;
             return slot<maxReceivers?(baseCost<=baseLimit&&padded<=baseLimit-baseCost):
                 (work[slot].cost<=extraLimit&&padded<=extraLimit-work[slot].cost);
@@ -550,7 +562,7 @@ class Session {
         // Optional ZE2 experiment. A nearby bounding box can fill an atlas
         // quota without contributing a single pixel. Reserve actual ray hits
         // first, then reuse the existing locks and distance ranking.
-        if(ze2_&&extra&&trace_){
+        if(ze2_&&trace_){
             const auto begin=Clock::now();
             for(size_t k=0;k<admitted.size()&&m.rays<rayBudget;++k){
                 const auto& patch=admitted[k];
@@ -650,14 +662,14 @@ class Session {
                 const uint32_t padded=escargotResidentWidth(block.draw.count);
                 if(!fits(item.slot,padded)){
                     overflow=true;
-                    if(locked||(extra&&item.slot>=maxReceivers))continue;
+                    if(panelField||locked||(extra&&item.slot>=maxReceivers))continue;
                     break;
                 }
                 appendBlock(receiverWork,item.id,block);
             }
             if(overflow){
                 ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;
-                if(!locked&&!(extra&&item.slot>=maxReceivers)){
+                if(!panelField&&!locked&&!(extra&&item.slot>=maxReceivers)){
                     receiverWork.solid.resize(oldSolid);receiverWork.alpha.resize(oldAlpha);
                     receiverWork.count=oldCount;receiverWork.cost=oldCost;
                     receiverWork.opaqueCount=oldOpaque;receiverWork.alphaCount=oldTransparent;
@@ -697,7 +709,7 @@ class Session {
             locked_[admitted[k].index]=std::move(next);
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
-            r.resolutionPercent=extra&&k>=maxReceivers?50u:opticalPercent(a.opticalRoughness);
+            r.resolutionPercent=panelField||(extra&&k>=maxReceivers)?50u:opticalPercent(a.opticalRoughness);
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
@@ -817,7 +829,7 @@ public:
                 if(patch.plane.side&&patch.plane.side*dot(c.eye-patch.plane.p,patch.plane.n)<-.001f)continue;
                 patch.candidate.bounds=projectBounds(patch.candidate.lo,patch.candidate.hi,c,w,h);
                 if(self->ze2_)self->panel(patch,c,w,h,patch.candidate.bounds);
-                if(!patch.candidate.bounds.valid()||uint64_t(patch.candidate.bounds.w)*patch.candidate.bounds.h<16)continue;
+                if(!patch.candidate.bounds.valid()||uint64_t(patch.candidate.bounds.w)*patch.candidate.bounds.h<(self->ze2_&&self->trace_?4u:16u))continue;
                 const auto found=locks->find(id);static const LockedSources empty;
                 auto item=self->rankOne(c,w,h,patch,found==locks->end()?empty:found->second,true);
                 result->receivers.push_back(std::move(item));
@@ -842,7 +854,10 @@ public:
         static std::atomic<uint64_t> nextKey{1};plan.projectedKey=nextKey.fetch_add(1,std::memory_order_relaxed);
         plan.data.assign((2+2*size_t(rt_.objects.size()))*4,0);plan.data[0]=float(rt_.objects.size());
         m.catalogue=uint32_t(catalogue_.size());m.patches=uint32_t(patches_.size());
-        if(adaptive_){
+        const bool spiral=ze2_&&bool(trace_);
+        // Sliding history must follow the actual previous frame, even when
+        // returning to a pose visited before a camera movement.
+        if(adaptive_&&!spiral){
             // Replay the incoming lock state that produced this exact view. On first
             // visit, snapshot the current state before candidate and receiver ranking.
             const auto poseLocks=poseLockCache_.find(key);
@@ -855,14 +870,15 @@ public:
             if(r.plane.side&&r.plane.side*dot(c.eye-r.plane.p,r.plane.n)<-.001f)continue;
             r.candidate.bounds=projectBounds(r.candidate.lo,r.candidate.hi,c,w,h);
             if(ze2_)panel(r,c,w,h,r.candidate.bounds);
-            if(!r.candidate.bounds.valid()||uint64_t(r.candidate.bounds.w)*r.candidate.bounds.h<16)continue;
+            if(!r.candidate.bounds.valid()||uint64_t(r.candidate.bounds.w)*r.candidate.bounds.h<(spiral?4u:16u))continue;
             r.candidate.priority*=std::sqrt(double(r.candidate.bounds.w)*r.candidate.bounds.h);
             candidates.push_back(r);
         }
         m.visible=uint32_t(candidates.size());m.curved=m.catalogue-uint32_t(hasPatch.size());
         const bool dense=ze2_&&candidates.size()>atlas010::maxReceivers;
         if(dense){
-            ze2::Visibility mask(160,90);
+            const int scale=spiral?3:1;
+            ze2::Visibility mask(160*scale,90*scale);
             std::vector<bool> simple(candidates.size());
             for(size_t i=0;i<candidates.size();++i){
                 auto& p=candidates[i];
@@ -873,7 +889,7 @@ public:
                 auto& p=candidates[i];
                 const bool prior=locked_.count(p.index)!=0;
                 const double area=double(p.candidate.bounds.w)*p.candidate.bounds.h;
-                if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/14400.,prior,1.35)/std::sqrt(area);
+                if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/(14400.*scale*scale),prior,spiral?2.:1.35)/std::sqrt(area);
                 else if(prior)p.candidate.priority*=1.35;
             }
         }
