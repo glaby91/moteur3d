@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ['49398330105','49403789934']
+        build: ['49398330105','49405329608']
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
