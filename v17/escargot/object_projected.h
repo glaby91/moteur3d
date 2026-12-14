@@ -472,15 +472,31 @@ class Session {
             lt2::sameCamera(prepared->camera,c);
         // In a dense field of mirrors the first four layers are storage
         // slots, not a reason to exchange almost the entire source set.
-        const bool panelField=ze2_&&trace_&&admitted.size()>atlas010::maxReceivers&&
-            std::all_of(admitted.begin(),admitted.begin()+maxReceivers,[&](const ReceiverPatch& patch){
-                const auto& a=patch.candidate;
-                const auto& mat=s.mat[a.material];
-                return rt_.objects[int(a.object)-1].triangleCount<=2&&
-                    !waterMaterial(mat)&&transmission(mat)<.10f&&mat.metallic>=.8f;
-            });
-        constexpr uint32_t panelLimit=(triangleBudget/64u/32u)*32u;
+        const auto mirrorPanel=[&](const ReceiverPatch& patch){
+            const auto& a=patch.candidate;
+            const auto& mat=s.mat[a.material];
+            const auto n=rt_.objects[int(a.object)-1].triangleCount;
+            return n>=1&&n<=2&&!waterMaterial(mat)&&transmission(mat)<.10f&&mat.metallic>=.8f;
+        };
+        const bool panelField=ze2_&&trace_&&admitted.size()>maxReceivers&&
+            std::count_if(admitted.begin(),admitted.end(),mirrorPanel)>=8;
+        // A pool in a primary layer must not toggle the entire field back
+        // to the old 75/25 split. Reserve at least 23232 for other primaries.
+        constexpr uint32_t panelLimit=1536;
         static_assert(panelLimit*64u<=triangleBudget,"panel budget");
+        std::array<uint32_t,maxReceivers> primaryLimits{};
+        if(panelField){
+            uint32_t other=0;
+            for(size_t k=0;k<maxReceivers;++k){
+                if(mirrorPanel(admitted[k]))primaryLimits[k]=panelLimit;
+                else ++other;
+            }
+            if(other){
+                const uint32_t reserved=panelLimit*(uint32_t(admitted.size())-other);
+                for(auto& limit:primaryLimits)if(!limit)limit=(triangleBudget-reserved)/other;
+            }
+        }
+        const auto slotLimit=[&](size_t k){return k<maxReceivers?primaryLimits[k]:panelLimit;};
         lastAdmitted_.clear();
         TileQueues queues;
         for(size_t k=0;k<admitted.size();++k){
@@ -493,14 +509,14 @@ class Session {
             const auto found=locked_.find(patch.index);
             const auto& locks=found==locked_.end()?emptyLocks:found->second;
             const RankedReceiver* ready=nullptr;
-            if(!panelField&&compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
+            if((!panelField||slotLimit(k)!=panelLimit)&&compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
                 const auto old=prepared->locks->find(patch.index);
                 const auto& preparedLocks=old==prepared->locks->end()?emptyLocks:old->second;
                 if(preparedLocks==locks)for(const auto& item:prepared->receivers)
                     if(item.patch==patch.index){ready=&item;break;}
             }
             RankedReceiver fallback;
-            if(!ready){const uint32_t quota=panelField?panelLimit:atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
+            if(!ready){const uint32_t quota=panelField?slotLimit(k):atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
                 TileQueue* tile=nullptr;
                 if(ze2_&&optimized&&quota&&k>=maxReceivers){
                     const size_t lane=(k-maxReceivers)%tileBatch;
@@ -536,7 +552,7 @@ class Session {
         const uint32_t extraLimit=extra?(triangleBudget-baseLimit)/uint32_t(admitted.size()-maxReceivers):0;
         const auto fits=[&](size_t slot,uint32_t padded){
             if(globalCost>triangleBudget||padded>triangleBudget-globalCost)return false;
-            if(panelField)return work[slot].cost<=panelLimit&&padded<=panelLimit-work[slot].cost;
+            if(panelField)return work[slot].cost<=slotLimit(slot)&&padded<=slotLimit(slot)-work[slot].cost;
             if(!extra)return true;
             return slot<maxReceivers?(baseCost<=baseLimit&&padded<=baseLimit-baseCost):
                 (work[slot].cost<=extraLimit&&padded<=extraLimit-work[slot].cost);
@@ -709,7 +725,7 @@ class Session {
             locked_[admitted[k].index]=std::move(next);
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
-            r.resolutionPercent=panelField||(extra&&k>=maxReceivers)?50u:opticalPercent(a.opticalRoughness);
+            r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?50u:opticalPercent(a.opticalRoughness);
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
