@@ -31,6 +31,10 @@
 #endif
 
 namespace cse::v17render {
+#ifdef CSE_NRU012
+Result renderNru012(const Request&,Result);
+void releaseNru012();
+#endif
 
 std::shared_ptr<const m3d::ShadowMap> getOrBuildShadow(
     const Request& request,double* buildMilliseconds,bool profileRasterBuild,bool* reused,Result* result){
@@ -392,6 +396,12 @@ static Result executeImpl(const Request& request){
     initializeResult(request,result);
     if(!validateRequest(request,result)||!currentRequest(request))return result;
     switchResources(request.backend);
+#ifdef CSE_NRU012
+    if(request.backend==int(Backend::NoRenderUltimate))return renderNru012(request,std::move(result));
+    releaseNru012();
+#else
+    if(request.backend==int(Backend::NoRenderUltimate)){result.error=QStringLiteral("NRU012 not built into this executable");return result;}
+#endif
     if(!currentRequest(request))return result;
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
     const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
