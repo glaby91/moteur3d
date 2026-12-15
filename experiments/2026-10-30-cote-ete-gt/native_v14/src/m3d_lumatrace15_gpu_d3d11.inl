@@ -135,6 +135,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         context->CSSetShader(nullptr,nullptr,0);
         surfaceKey_=sk;surfaceCacheValid_=surfaceUpdated_=true;
     }else{
+        surfaceReused_=true;
         p.surfaceControls[0]=uint32_t(surfacePlan_.gpu.size());
         p.surfaceControls[1]=uint32_t(surfacePlan_.jobs.size());
         p.surfaceControls[2]=surfacePlan_.visibility;
