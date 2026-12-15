@@ -1,0 +1,241 @@
+name: NRU 013 Adaptive DX11 - Windows
+run-name: NRU 013 + Escargot 010 V17.650 ${{ github.run_number }}
+on:
+  push:
+    branches: [feature/nru-013-adaptive]
+    paths: ['v17/nru/**', 'v17/tools/nru01*', 'v17/tools/SYNCHRONISER_NRU013.ps1', 'v17/moteur3d_v17_qt.cpp', 'v17/moteur3d_v17_render.cpp', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_nru_learning013.h', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp', '.github/workflows/nru-013-adaptive.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: nru-013-adaptive-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  learning-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate lossless learning and persistence
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=undefined v17/tools/nru013_learning_test.cpp -o nru013_test
+          ./nru013_test
+  package:
+    needs: learning-unit
+    runs-on: windows-2022
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        id: python312
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Verify explicit Python 3.12 and prebuilt image comparison dependency
+        run: |
+          $python = '${{ steps.python312.outputs.python-path }}'
+          & $python -c "import sys; assert sys.version_info[:2] == (3,12), sys.version"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -m pip install --only-binary=:all: Pillow==11.3.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -c "from PIL import Image, ImageChops; print('Image comparison dependency OK')"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Fetch and verify immutable V17.650 scene
+        run: |
+          $base=Join-Path $env:RUNNER_TEMP 'native-reference'
+          New-Item -ItemType Directory -Force $base | Out-Null
+          curl.exe -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o "$base/V17-scene.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash "$base/V17-scene.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162') { throw 'Scene SHA256 mismatch' }
+          Expand-Archive "$base/V17-scene.zip" -DestinationPath "$base/scene"
+          Copy-Item "$base/scene/SCENE_VERSION.json" $base
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU012-V17.650-dictionary
+          run-id: 49288923293
+          github-token: ${{ github.token }}
+          path: nru012
+      - name: Configure complete application with Vulkan and bundled scene
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic").Path
+          if (!(Test-Path "$scene/scene.json" -PathType Leaf)) { throw 'Reference scene missing' }
+          cmake -S v17 -B build-windows-native -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF -DCSE_WARP_BACKEND_TESTS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build integrated Windows V17 application
+        run: |
+          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot010_diagnostic v17_escargot010_atlas_test v17_nru012_smoke --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate atlas tile packing
+        run: |
+          $exe=Get-ChildItem build-windows-native -Recurse -Filter v17_escargot010_atlas_test.exe | Select-Object -First 1
+          if (!$exe) { throw 'atlas test missing' }
+          & $exe.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble portable offline package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $executables = @(Get-ChildItem build-windows-native -Recurse -File -Filter moteur3d_v17.exe)
+          if ($executables.Count -ne 1) { throw "Expected one application, found $($executables.Count)" }
+          $source = $executables[0].DirectoryName
+          $dist = Join-Path $PWD 'dist-vulkan-windows'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          foreach ($item in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
+            $p = Join-Path $source $item
+            if (!(Test-Path -LiteralPath $p)) { throw "Missing application resource: $item" }
+            Copy-Item -LiteralPath $p -Destination $dist -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force "$dist/materials" | Out-Null
+          Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
+          Copy-Item "$env:RUNNER_TEMP/native-reference/SCENE_VERSION.json" $dist
+          $scene = Get-Content "$dist/benchmark-civic/scene.json" -Raw | ConvertFrom-Json
+          if ($scene.revision -ne 'V17.650') { throw "Unexpected scene revision: $($scene.revision)" }
+          $diagnostic=Get-ChildItem build-windows-native -Recurse -Filter v17_escargot010_diagnostic.exe | Select-Object -First 1
+          if (!$diagnostic) { throw 'Diagnostic missing' }
+          Copy-Item $diagnostic.FullName $dist
+          $nrutest=Get-ChildItem build-windows-native -Recurse -Filter v17_nru012_smoke.exe | Select-Object -First 1
+          if (!$nrutest) { throw 'NRU smoke missing' }
+          Copy-Item $nrutest.FullName $dist
+          Copy-Item nru012 "$dist/benchmark-civic/nru012" -Recurse
+          Copy-Item v17/tools/LANCER_ESCARGOT010.bat,v17/tools/escargot010_run.ps1,v17/tools/escargot010_summary.py $dist
+          windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($name in @('CSE_WARP_Scene_Editor.exe','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
+            if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
+          }
+          @{productVersion='17.037'; experiment='NRU013+NRU012+Z-Escargot-010'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','Start LANCER_WARP.bat to enable 010, LANCER_WARP_008.bat for the four-layer reference.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_008.bat" -Encoding ascii
+          Copy-Item v17/tools/SYNCHRONISER_NRU013.ps1 $dist
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_NRU_DX11=1','set CSE_WARP_ESCARGOT_ATLAS_010=1','set "CSE_WARP_NRU_CACHE=%LOCALAPPDATA%\CSE-WARP\NRU013"','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_DX11_NRU013.bat" -Encoding ascii
+          foreach ($mode in @('flat','texture','color')) {
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_START_NRU=1',"set CSE_WARP_NRU_MODE=$mode",'start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_NRU_$mode.bat" -Encoding ascii
+          }
+          @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
+      - name: Test production NRU dispatcher with three modes
+        timeout-minutes: 8
+        run: |
+          $root=(Resolve-Path dist-vulkan-windows).Path
+          $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
+          & "$root/v17_nru012_smoke.exe" "$root/benchmark-civic/scene.json" "$PWD/nru-smoke"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU012-WARP-render-captures
+          path: nru-smoke/
+          if-no-files-found: warn
+      - name: Wrap package in one versioned root folder
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "CSE-WARP-NRU013-ZE010-V17.650-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          New-Item -ItemType Directory -Force package-root | Out-Null
+          $dest = Join-Path (Resolve-Path package-root).Path $name
+          if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
+          Copy-Item -LiteralPath dist-vulkan-windows -Destination $dest -Recurse -Force
+          $roots = @(Get-ChildItem package-root -Force)
+          if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe") -or !(Test-Path -LiteralPath "$dest/CSE_WARP_Scene_Editor.exe")) {
+            throw 'Invalid package root structure'
+          }
+      - name: Publish Windows ZIP immediately
+        uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-NRU013-ZE010-V17.650-Windows-x64-${{ github.run_number }}
+          path: package-root/
+          if-no-files-found: error
+          compression-level: 1
+      - name: Compare original DX11, learned indices and restarted cache
+        timeout-minutes: 18
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          M3D_V17_ANIMATE_CLOUDS: '0'
+          M3D_V17_STATIC_GEOMETRY_PREP: '0'
+        run: |
+          $root=(Resolve-Path dist-vulkan-windows).Path
+          $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:CSE_WARP_NRU_CACHE="$PWD/nru013-knowledge"
+          New-Item -ItemType Directory -Force nru013-knowledge,nru013-results | Out-Null
+          foreach ($mode in @('original','learn','reuse')) {
+            $env:CSE_WARP_NRU_DX11=if($mode -eq 'original'){'0'}else{'1'}
+            $dir="$PWD/nru013-results/$mode"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $p=Start-Process -FilePath "$root/v17_nru012_smoke.exe" -ArgumentList @(('"{0}"' -f "$root/benchmark-civic/scene.json"),('"{0}"' -f $dir),'dx11') -Wait -PassThru -RedirectStandardOutput "$dir/stdout.log" -RedirectStandardError "$dir/stderr.log"
+            Get-Content "$dir/stderr.log"
+            if ($p.ExitCode -ne 0) { throw "DX11 $mode failed: $($p.ExitCode)" }
+          }
+          & '${{ steps.python312.outputs.python-path }}' v17/tools/nru013_compare.py nru013-results nru013-knowledge
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU013-DX11-comparison
+          path: nru013-results/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          name: NRU013-validated-learning
+          path: nru013-knowledge/*.nri3
+          if-no-files-found: warn
+      - name: Minimal packaged scene and controls smoke
+        timeout-minutes: 4
+        env:
+          QT_QPA_PLATFORM: offscreen
+          M3D_V16_FORCE_WARP: '1'
+        run: |
+          $root = (Resolve-Path dist-vulkan-windows).Path
+          $p = Start-Process -FilePath "$root/moteur3d_v17.exe" -ArgumentList @('--smoke-walking-collisions', ('"{0}"' -f "$root/benchmark-civic/scene.json")) -WorkingDirectory $root -PassThru
+          if (!$p.WaitForExit(180000)) { $p.Kill(); throw 'Packaged smoke timeout' }
+          if ($p.ExitCode -ne 0) { throw "Packaged smoke exit $($p.ExitCode)" }
+      - name: A/B software GPU smoke with scene captures
+        timeout-minutes: 15
+        run: |
+          $root=(Resolve-Path dist-vulkan-windows).Path
+          $scene="$root/benchmark-civic/scene.json"
+          $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
+          New-Item -ItemType Directory -Force smoke010 | Out-Null
+          $status=@{}
+          foreach ($variant in @('008','010')) {
+            $opts=@('--ci-smoke','--capture')
+            if ($variant -eq '010') { $opts+='--atlas' }
+            & "$root/v17_escargot010_diagnostic.exe" $scene "smoke010/$variant-B" B @opts
+            $status[$variant]=$LASTEXITCODE
+          }
+          $status | ConvertTo-Json | Set-Content smoke010/exit-codes.json
+          python v17/tools/escargot010_summary.py smoke010
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (@($status.Values | Where-Object { $_ -ne 0 }).Count) { throw 'A/B diagnostic failed' }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Z-Escargot-010-software-validation
+          path: smoke010/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: windows-native-package-configure-log
+          path: |
+            build-windows-native/CMakeCache.txt
+            build-windows-native/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn

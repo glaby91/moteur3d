@@ -1,5 +1,29 @@
 # CSE WARP — moteur 3D V17
 
+## ZE2 Spirale et NoRender Ultimate 012 — 14 décembre 2026
+
+**[Télécharger le paquet Windows x64 n° 19](https://github.com/glaby91/moteur3d/actions/runs/49415777001/artifacts/16821096592)** · [Compilation et tests](https://github.com/glaby91/moteur3d/actions/runs/49415777001) · [Sources du paquet](https://github.com/glaby91/moteur3d/commit/8344abd955f4db60c8a85427f5c3d96fb637c556)
+
+Version expérimentale de la branche `feature/z-escargot2-spiral-cluster-001`, moteur V17.037 et scène V17.650. Extraire le ZIP entier dans un nouveau dossier et ouvrir le lanceur voulu.
+
+| Lanceur | Usage |
+|---|---|
+| `LANCER_ZE2_SPIRALE.bat` | LumaTrace DX11, sondes en spirale et sélection stabilisée des facettes |
+| `LANCER_ZE2_SPIRALE_TEMOIN.bat` | Même scène et mêmes exécutables avec la sélection du paquet 16 |
+| `LANCER_WARP.bat` | ZE2 de référence pour comparaison |
+| `LANCER_ZE2_GPU.bat` | Essai de mutualisation de l’éclairage |
+| `LANCER_NRU_texture.bat` | NoRender Ultimate 012 sur CPU avec textures |
+| `LANCER_NRU_flat.bat` et `LANCER_NRU_color.bat` | Rendu simplifié et mode couleur |
+| `BENCH_ZE2_1080P.bat` | Comparaison de jour et de nuit en 1080p |
+
+### Résultats et limites
+
+- **NoRender** retrouve son dictionnaire complet dans `benchmark-civic/nru012/`. Le test Windows a produit une image puis une vue déplacée pour chacun des trois modes. Les images initiales de `texture` et `color` sont identiques sur cette vue.
+- **Géode** — [Stabilité des reflets et résultats sur 150 images](docs/research/ZE2_TEMPORAL.md). Sur les trois trajets, les 48 panneaux suivis restent présents. Les retours à la même pose sont plus stables. En gros plan, les reflets peuvent perdre en finesse et les variations modérées augmentent sur les plus grands déplacements testés.
+- **Piscine** — Les captures de référence de jour et de nuit sont identiques entre les paquets 16 et 19 en mode Spirale. Les contrôles Windows ont utilisé un rendu logiciel.
+
+[Protocole de stabilité](docs/research/ZE2_STABILITY.md) · [Résultats sur 1 024 poses](docs/research/ZE2_STABILITY_1024.csv) · [Sondes en spirale](docs/research/ZE2_SPIRAL_HITS.md) · [Éclairage mutualisé](docs/research/ZE2_GPU_LIGHT.md)
+
 ## Intégration CPU PBR + GI unifié — 12 décembre 2026
 
 La branche `codex/cpu-pbr-gi-unified-build-20261211` (source `80a06a5`, [Build Windows 59 réussi](https://github.com/glaby91/moteur3d/actions/runs/48677026917)) est réunie avec le profil LT2 G2 + masque 7. Les anciens profils CPU restent des alias du même intégrateur. Fresnel, Snell, Beer-Lambert, réflexion totale interne et contrôles d'échantillons/rebonds sont décrits dans [CPU PBR + GI](v17/docs/CPU_PBR_GI_UNIFIED.md). Le Compute DX11 possède trois profils GI ; Vulkan refuse explicitement les maillages dépassant sa limite. Les optimisations LT2 Async et Geometry sont préservées.
@@ -1128,3 +1152,16 @@ Windows : LT2 V15 est sélectionné par défaut dans LumaTrace ; décocher la ca
 Référence matérielle build 40 : HD620, 1920×1080, 6/6 séquences, LT2 23,16 / 29,67 FPS sur deux séquences rapides. NVIDIA 930MX : capture NVML reçue, résultats FPS non validés. La nouvelle gestion des processus nécessite une validation Windows. Différences lumineuses résiduelles entre triangles connues ; aucune diffusion lumineuse supplémentaire ni modification de scène.
 
 Voir [intégration MEMORY 004](docs/performance/MASTER_MEMORY004_INTEGRATION.md).
+
+
+## Z Escargot 2 — Documentation technique et décisions (15/12/2026)
+
+- [Documentation technique indépendante de Z Escargot](docs/research/Z_ESCARGOT_TECHNIQUE.md) : principes optiques, spirale, architecture, atlas, budgets, configuration et validation.
+- [Journal des décisions ZE2](docs/research/ZE2_DECISIONS_2026-12-15.md) : choix retenus, commits, référence Blender V17.650 et limites des comparaisons.
+- Passage expérimental à 128 récepteurs adaptatifs, plafond inchangé de 400 000 triangles soumis et 768 rayons. Compilation et qualification GPU requises avant promotion.
+- [Référence Blender indépendante](https://github.com/glaby91/moteur3d/actions/runs/49523038402) ; [Build 34 témoin](https://github.com/glaby91/moteur3d/actions/runs/49516434204).
+
+
+### Z Grain Light — recherche ouverte (15/12/2026)
+
+Finition photographique localisée inspirée des fines poussières éclairées par les rayons lumineux, sans brouillard global ni recalcul de carte de luminosité. Priorité au coût marginal et à la réutilisation des données existantes. Aucun algorithme retenu, aucune implémentation ou performance validée. [Documentation et protocole expérimental](docs/research/Z_GRAIN_LIGHT.md).

@@ -1,4 +1,5 @@
 #include "v17_build_info.h"
+#include "escargot_mode.h"
 #include "telemetry/z_telemetry.h"
 #include "telemetry/frame_snapshot.h"
 #include <QInputDialog>
@@ -47,6 +48,7 @@
 #include <QDateTime>
 #include <QStandardPaths>
 #include <QFormLayout>
+#include <QListView>
 #include <QFutureWatcher>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -703,7 +705,7 @@ public:
                 if(!view||!view->isWindow())allWindows=false;
                 else handles.insert(quintptr(view->winId()));
             }
-            const bool dx11Ready=backendBox_ && backendBox_->count()==7 &&
+            const bool dx11Ready=backendBox_ && backendBox_->count()==8 &&
                 backendWindows_[4] && backendWindows_[4]->isWindow() &&
                 backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster) && directDisplayBox_->isChecked() &&
                 backendBox_->itemText(5).contains(QStringLiteral("Vulkan")) &&
@@ -808,6 +810,12 @@ public:
     // preference to free flight. Previously that disabling was persisted in
     // QSettings and removed ALL collision checks on subsequent launches.
     void smokeWalkingCollisionPreference(){
+        const auto expected=qEnvironmentVariable("CSE_TEST_ESCARGOT_LABEL");
+        if(!expected.isEmpty()&&(!escargotBox_||!escargotBox_->text().contains(expected)||
+           !escargotBox_->toolTip().contains(expected)||!requestedRendererStamp().contains(expected))){
+            QTimer::singleShot(0,this,[]{QCoreApplication::exit(63);});
+            return;
+        }
         auto* poll=new QTimer(this);
         poll->setInterval(100);
         connect(poll,&QTimer::timeout,this,[this,poll]{
@@ -1158,11 +1166,11 @@ private:
     QSlider* radioVolumeSlider_=nullptr;
 
     ImageView* canvas_=nullptr;
-    std::array<ImageView*,7> backendWindows_{};
-    std::array<QString,7> backendLastRenderer_{};
-    std::array<QString,7> backendLastRequest_{};
-    std::array<bool,7> nativeDirectFailed_{};
-    std::array<QString,7> nativeDirectFailureReason_{};
+    std::array<ImageView*,8> backendWindows_{};
+    std::array<QString,8> backendLastRenderer_{};
+    std::array<QString,8> backendLastRequest_{};
+    std::array<bool,8> nativeDirectFailed_{};
+    std::array<QString,8> nativeDirectFailureReason_{};
     int outputBackendIndex_=-1;
     int activeRenderBackend_=-1;
     bool activeRenderDirect_=false;
@@ -1700,7 +1708,7 @@ private:
     static bool supportsExplorationBackend(int index){
         // HLSL compute is available for slower full-quality camera exploration
         // through the existing QImage output. V17 raster remains the fast path.
-        return index==1||index==4||index==5||index==6;
+        return index==1||index==4||index==5||index==6||index==7;
     }
 protected:
     void closeEvent(QCloseEvent* event) override {
@@ -2933,13 +2941,14 @@ private:
         directDisplayBox_->setEnabled(false);
 #endif
         backendBox_->addItems({
-            QStringLiteral("CPU Ray Tracing PBR + GI — chemin unifié"),
-            QStringLiteral("GPU D3D11 Compute — rapide, ombres + verre"),
-            QStringLiteral("CPU PBR + GI — ancien profil 2 rebonds"),
-            QStringLiteral("CPU PBR + GI — ancien profil 4 rebonds"),
-            QStringLiteral("V17 GPU D3D11 Raster — exploration rapide"),
-            QStringLiteral("V17 Vulkan Raster — expérimental (GPU matériel)"),
-            QStringLiteral("LumaTrace BVH4 — éclairage GPU + réflexions")
+            QStringLiteral("CPU Ray Tracing PBR + GI"),
+            QStringLiteral("DirectX 11 Compute"),
+            QStringLiteral("CPU GI — profil historique 2 rebonds"),
+            QStringLiteral("CPU GI — profil historique 4 rebonds"),
+            QStringLiteral("DirectX 11 Raster"),
+            QStringLiteral("Vulkan Raster"),
+            QStringLiteral("LumaTrace"),
+            QStringLiteral("NoRender Ultimate 012 (CPU, expérimental)")
         });
         // The row indices are preserved for old settings and telemetry. New
         // requests carry the canonical backend name, independent of UI labels.
@@ -2967,6 +2976,8 @@ private:
         if(sceneProfile==QStringLiteral("dx11"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
         else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
+        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
+        if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
         auto* fastBackend=new QComboBox(camerasToolbar_);
@@ -2974,10 +2985,7 @@ private:
         fastBackend->setMinimumWidth(220);
         fastBackend->setMaximumWidth(330);
         for(int i=0;i<backendBox_->count();++i){
-            fastBackend->addItem(i==4?QStringLiteral("DirectX 11 Raster"):
-                (i==5?QStringLiteral("Vulkan Raster"):
-                (i==6?QStringLiteral("LumaTrace BVH4"):
-                backendBox_->itemText(i))));
+            fastBackend->addItem(backendBox_->itemText(i));
             fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole),Qt::UserRole);
             fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole-1),
                                     Qt::UserRole-1);
@@ -3099,7 +3107,7 @@ private:
         escargotBox_->setEnabled(supportsEscargotBackend(backendBox_->currentIndex()));
         updateEscargotModeLabel(backendBox_->currentIndex());
         escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
-        auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 V15 — MEMORY 004"));
+        auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 (V15)"));
         lt2PreparationBox_=lt2Box;
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
         lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
@@ -3151,7 +3159,7 @@ private:
         // One quality source for Qt and embedding host applications.
         // All controls update an atomic engine snapshot; the GPU worker
         // applies the new settings only at the next frame boundary.
-        auto* rasterQuality=new QGroupBox(QStringLiteral("Qualité Raster DirectX 11"));
+        auto* rasterQuality=new QGroupBox(QStringLiteral("Qualité raster GPU"));
         auto* rasterForm=new QFormLayout(rasterQuality);
         rasterPresetBox_=new QComboBox;
         rasterPresetBox_->addItems({
@@ -3242,6 +3250,49 @@ private:
                 [this](bool){applyRasterSettings(true);});
         connect(rasterDynamicLodBox_,&QCheckBox::toggled,this,
                 [this](bool){applyRasterSettings(true);});
+        // Presentation only: keep legacy row IDs, persisted settings and
+        // benchmark controls intact. Advanced diagnostics are opt-in.
+        auto* advancedRender=new QCheckBox(QStringLiteral("Réglages avancés / diagnostics"));
+        advancedRender->setObjectName(QStringLiteral("v17AdvancedRendererControls"));
+        advancedRender->setChecked(qEnvironmentVariableIntValue("CSE_WARP_ADVANCED_UI")==1);
+        vertical->addWidget(advancedRender);
+        auto refreshRenderControls=[this,form,rasterForm,rasterQuality,fastBackend,advancedRender,lt2Box](){
+            const int index=backendBox_->currentIndex();
+            const bool advanced=advancedRender->isChecked();
+            const bool cpu=cse::v17render::isCpu(index);
+            const bool raster=cse::v17render::isRaster(index);
+            const bool compute=index==int(cse::v17render::Backend::D3D11Compute);
+            const bool lt=cse::v17render::isLumaTrace(index);
+            auto row=[](QFormLayout* layout,QWidget* field,bool show){
+                field->setVisible(show);
+                if(auto* label=layout->labelForField(field))label->setVisible(show);
+            };
+            for(auto* combo:{backendBox_,fastBackend}){
+                if(auto* view=qobject_cast<QListView*>(combo->view()))
+                    for(int i:{2,3})view->setRowHidden(i,!advanced&&i!=index);
+            }
+            row(form,directDisplayBox_,raster&&advanced);
+            row(form,lt2Box,lt);
+            row(form,escargotBox_,supportsEscargotBackend(index));
+            row(form,giSamples_,cpu);
+            row(form,giBounces_,cpu);
+            row(form,computeGiProfileBox_,compute);
+            progressiveGi_->setVisible(cpu);
+            denoiseGi_->setVisible(cpu&&advanced);
+            edgeAa_->setVisible(cpu&&advanced);
+            row(form,hybridLightBox_,raster&&advanced);
+            row(form,colorEnergyBox_,raster&&advanced);
+            row(form,colorExposureBox_,raster);
+            row(form,filmicToneBox_,raster&&advanced);
+            row(form,cloudAnimationBox_,raster&&advanced);
+            rasterQuality->setVisible(raster);
+            row(rasterForm,rasterCullBox_,advanced);
+            row(rasterForm,rasterDynamicLodBox_,advanced);
+            row(rasterForm,vulkanQualityNote_,index==int(cse::v17render::Backend::Vulkan)&&advanced);
+        };
+        connect(advancedRender,&QCheckBox::toggled,this,[refreshRenderControls](bool){refreshRenderControls();});
+        connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[refreshRenderControls](int){refreshRenderControls();});
+        refreshRenderControls();
         explorationButton_=new QPushButton(QStringLiteral("Démarrer exploration (V17)"));
         vertical->addWidget(explorationButton_);
         walkingModeBox_=new QCheckBox(QStringLiteral("Marcher au sol (yeux à 1,70 m, escaliers et obstacles)"));
@@ -3922,6 +3973,8 @@ private:
             backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
 #endif
         }
+        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
+        if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         sceneLoading_=false;
         selectBackendOutputWindow();
         canvas_->setPlaceholder(extremeStress
@@ -4003,15 +4056,31 @@ private:
         return false;
 #endif
     }
+    QString escargotModeName(int index) const{
+        if(index==int(cse::v17render::Backend::Vulkan))
+            return QStringLiteral("Z Escargot 008C — SPIR-V Vulkan");
+        return cse::v17render::EscargotConfig::read().label();
+    }
     void updateEscargotModeLabel(int index){
         if(!escargotBox_)return;
-        if(index==int(cse::v17render::Backend::Vulkan)){
-            escargotBox_->setText(QStringLiteral("Z Escargot 008C — SPIR-V Vulkan (test) (F8)"));
-            escargotBox_->setToolTip(QStringLiteral("Vulkan Raster : active le module SPIR-V Z-Escargot 008C pour les essais. Ce choix ne sélectionne pas Z Reflect ; en cas d’échec, le statut indique le rendu Vulkan standard. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
-        }else{
-            escargotBox_->setText(QStringLiteral("Z Escargot 008C — HLSL DX11 / LumaTrace (F8)"));
-            escargotBox_->setToolTip(QStringLiteral("DX11 Raster et LumaTrace utilisent la variante HLSL du plan Z-Escargot 008C. Un échec Escargot reste signalé et ne bascule pas automatiquement vers Z Reflect, désactivé par défaut. Les sources choisies restent verrouillées tant qu’elles sont visibles ; les nouvelles sont admises par ordre d’importance."));
+        if(!supportsEscargotBackend(index)){
+            escargotBox_->setText(QStringLiteral("Z Escargot (F8)"));
+            escargotBox_->setToolTip(QStringLiteral("Indisponible avec ce moteur de rendu."));
+            return;
         }
+        const QString label=escargotModeName(index);
+        escargotBox_->setText(label+QStringLiteral(" (F8)"));
+        if(index==int(cse::v17render::Backend::Vulkan)){
+            escargotBox_->setToolTip(label+QStringLiteral(" — Module Vulkan expérimental. En cas d’échec, le statut indique le rendu Vulkan standard."));
+            return;
+        }
+        const auto config=cse::v17render::EscargotConfig::read();
+        QString description=label+QStringLiteral(" — HLSL pour DX11 et LumaTrace.");
+        if(config.sharedLight)
+            description+=QStringLiteral(" Le GPU partage l’éclairage entre les miroirs lorsque la scène le permet. Le statut indique le traitement de l’image.");
+        else if(config.ze2)
+            description+=QStringLiteral(" Les miroirs partagent la recherche des sources. Chaque reflet calcule son éclairage.");
+        escargotBox_->setToolTip(description);
     }
     bool escargotSelected() const{
         return backendBox_&&supportsEscargotBackend(backendBox_->currentIndex())&&
@@ -4193,9 +4262,10 @@ private:
         if(!backendBox_)return QStringLiteral("Rendu en attente");
         const int index=backendBox_->currentIndex();
         QString name=backendBox_->currentText();
-        if(index==4)name=escargotSelected()?QStringLiteral("V17 D3D11 Raster — Z Escargot 008C"):QStringLiteral("V17 D3D11 Raster");
-        else if(index==5)name=escargotSelected()?QStringLiteral("V17 Vulkan Raster — Z-Escargot SPIR-V 008C"):QStringLiteral("V17 Vulkan Raster");
-        else if(index==6)name=escargotSelected()?QStringLiteral("V17 LumaTrace BVH4 — Z Escargot 008C"):QStringLiteral("V17 LumaTrace BVH4");
+        if(index==4)name=QStringLiteral("DirectX 11 Raster");
+        else if(index==5)name=QStringLiteral("Vulkan Raster");
+        else if(index==6)name=QStringLiteral("LumaTrace");
+        if(escargotSelected())name+=QStringLiteral(" — ")+escargotModeName(index);
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){
             requestedSize=canvas_?canvas_->size().boundedTo(QSize(1600,900)):QSize(1000,680);

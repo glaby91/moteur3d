@@ -1,0 +1,72 @@
+name: ZE2 Spiral Cluster - internal budget experiment
+on:
+  push:
+    branches: [feature/z-escargot2-spiral-cluster-001]
+    paths: ['experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ze2_shared_light.h','v17/tests/ze2_*','v17/escargot/ze2_visibility.h','v17/escargot/spiral_cluster2_bench.cpp','v17/escargot/spiral_proxy2_bench.cpp','.github/workflows/ze2-spiral-cluster.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile strict C++17 planner
+        run: g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/escargot/spiral_cluster2_bench.cpp -o ze2-bench
+      - name: Internal A B C comparison
+        run: ./ze2-bench ze2-results.csv
+      - name: Sanitized regression
+        run: |
+          g++ -O1 -g -std=c++17 -fsanitize=undefined -fno-sanitize-recover=all v17/escargot/spiral_cluster2_bench.cpp -o ze2-ubsan
+          ./ze2-ubsan ze2-ubsan-results.csv > ze2-ubsan.log
+      - name: Build and rasterize actual optical proxy meshes
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/escargot/spiral_proxy2_bench.cpp -o ze2-proxy-bench
+          ./ze2-proxy-bench ze2-proxy
+      - name: Check shared lighting, depth and temporal limits
+        run: |
+          for test in ze2_light_test ze2_depth ze2_temporal_test; do
+            g++ -O2 -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=undefined,address -fno-sanitize-recover=all "v17/tests/$test.cpp" -o "$test"
+            "./$test"
+          done
+      - name: Evaluate spiral mesh levels on 1024 held-out renders
+        run: |
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror -pedantic v17/tests/ze2_spiral_lod.cpp -o ze2-lod
+          ./ze2-lod > ze2-lod.csv
+          grep '^holdout,' ze2-lod.csv
+      - name: Compare 1024 poses on the V17.650 receiver geometry
+        run: |
+          curl -fsSL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip 'benchmark-civic/*/v17_650-z-orb.json'
+          python3 v17/tests/ze2_check.py benchmark-civic
+      - name: Summarize selected cases
+        run: |
+          python3 - <<'PY'
+          import csv
+          rows=list(csv.DictReader(open('ze2-results.csv')))
+          assert len(rows)==100
+          for row in rows:
+              assert float(row['mean_padded_triangles'])<=int(row['cap'])
+              assert float(row['peak_atlas_bytes'])<=32*1024*1024
+              assert 0<=float(row['weighted_coverage'])<=1.00001
+              assert 0<=float(row['receiver_coverage'])<=1.00001
+              if int(row['mirrors']) in (1,4,620):
+                  print(row)
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ZE2-internal-planner-results
+          path: |
+            ze2-results.csv
+            ze2-lod.csv
+            ze2-box.csv
+            ze2-tight.csv
+            ze2-ubsan-results.csv
+            ze2-ubsan.log
+            ze2-bench
+            ze2-proxy-bench
+            ze2-proxy/
+          if-no-files-found: warn

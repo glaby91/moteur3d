@@ -84,6 +84,9 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_optical_submit_ms",double(t.escProfile.opticalSubmitMs));
     d.insert("escargot_wait_ms",double(t.escProfile.waitMs));
     d.insert("escargot_upload_bytes",double(t.escProfile.uploadBytes));
+    d.insert("ze2_light_triangles",double(t.escProfile.ze2LitTriangles));
+    d.insert("ze2_light_saved_triangles",double(t.escProfile.ze2SavedTriangles));
+    d.insert("ze2_light_groups",double(t.escProfile.ze2LightGroups));
     d.insert("escargot_layer_pixels",double(t.escProfile.layerPixels));
     d.insert("escargot_scissor_pixels",double(t.escProfile.scissorPixels));
     d.insert("escargot_resident_geometry_bytes",double(t.escProfile.residentGeometryBytes));

@@ -1,6 +1,11 @@
 #pragma once
 #include "sampling.h"
 #include "prepared_footprint.h"
+#include "atlas010.h"
+#include "ze2_visibility.h"
+#include "ze2_temporal.h"
+#include <cstdlib>
+#include <cstring>
 #include "src/m3d_lt2_visibility.h"
 #include <array>
 #include <atomic>
@@ -102,8 +107,40 @@ struct TriangleRef{uint32_t id;float depth;};
 class Session {
     const v16::Runtime& rt_;std::vector<uint32_t> owners_;std::unique_ptr<Traversal> trace_;
     std::vector<Candidate> catalogue_;std::vector<ReceiverPatch> patches_;
+    uint32_t curvedCount_=0;
     std::vector<Source> sources_;std::map<uint32_t,std::map<uint32_t,Seen>> seen_;
-    bool gpuResident_=false,adaptive_=false;
+    bool gpuResident_=false,adaptive_=false,atlas_=false,ze2_=false;
+
+    // Simple low-transmission panels can use exact projected vertex extrema. A panel
+    // crossing the near plane falls back to the clipped box, also on the worker.
+    bool panel(const ReceiverPatch& patch,const Camera& c,int w,int h,Rect& box,
+               ze2::Visibility* mask=nullptr,size_t id=0)const{
+        const auto& a=patch.candidate;
+        const auto& o=rt_.objects[int(a.object)-1];
+        const auto& mat=rt_.renderScene.mat[a.material];
+        if(o.triangleCount<1||o.triangleCount>2||waterMaterial(mat)||transmission(mat)>=.10f)return false;
+        int left=w,top=h,right=0,bottom=0;
+        ze2::Point vertices[6];
+        int n=0;bool crossing=false;
+        for(int i=0;i<o.triangleCount;++i){
+            const auto& t=rt_.renderScene.obj[o.firstTriangle+i];
+            for(V point:{t.a,t.b,t.c}){
+                const V d=point-c.eye;
+                const ze2::Point q{dot(d,c.r)/c.tanHalf,dot(d,c.u)*c.aspect/c.tanHalf,dot(d,c.f)};
+                if(!std::isfinite(q.x)||!std::isfinite(q.y)||!std::isfinite(q.z))return false;
+                vertices[n++]=q;
+                if(q.z<.08){if(!atomicSources_)return false;crossing=true;continue;}
+                const double x=std::clamp((.5+.5*q.x/q.z)*w,0.,double(w));
+                const double y=std::clamp((.5-.5*q.y/q.z)*h,0.,double(h));
+                left=std::min(left,int(x));right=std::max(right,int(std::ceil(x)));
+                top=std::min(top,int(y));bottom=std::max(bottom,int(std::ceil(y)));
+            }
+        }
+        if(mask)for(int j=0;j<n;j+=3)mask->add(id,vertices[j],vertices[j+1],vertices[j+2]);
+        if(!crossing)box={left,top,std::max(0,right-left),std::max(0,bottom-top)};
+        return true;
+    }
+    std::vector<atlas010::Tile> atlasTiles_;
     std::vector<SourceNode> sourceIndex_;
     std::vector<size_t> sourceOrder_;
     using LockedBlocks=std::map<uint32_t,std::vector<uint32_t>>;
@@ -113,6 +150,42 @@ class Session {
     // snapshots let block membership be re-decided on every return to a pose.
     using PoseLocks=std::map<size_t,LockedSources>;
     std::map<size_t,LockedSources> locked_;
+    bool temporal_=false;
+    bool atomicSources_=false;
+    uint32_t ze2MaxBudget_=400000;
+    bool ze2AutoBudget_=true;
+    bool compactAtlas_=false;
+    // A small spatial history per active panel, independent of atlas slot.
+    // Store identifiers only. No colour, depth or camera-dependent shading.
+    struct Anchor {
+        V eye,front,up;
+        Rect bounds;
+        std::vector<std::pair<uint32_t,uint32_t>> blocks;
+    };
+    using History=std::deque<Anchor>;
+    std::map<size_t,History> anchors_;
+    const Anchor* stableAnchor(const ReceiverPatch& patch,const Camera& c,int w)const{
+        auto it=anchors_.find(patch.index);
+        if(it==anchors_.end())return nullptr;
+        const auto& b=patch.candidate.bounds;
+        const auto& p=patch.plane;
+        const V center=(patch.candidate.lo+patch.candidate.hi)*.5f;
+        const float depth=dot(center-c.eye,c.f);
+        // Preserve the oldest still-valid discovery. Choosing the nearest
+        // changes the boundary retroactively when another anchor is added,
+        // so reversing the same walk can otherwise swap reflected objects.
+        for(const auto& a:it->second){
+            if(dot(c.eye-p.p,p.n)*dot(a.eye-p.p,p.n)<=0)continue;
+            const auto& r=a.bounds;
+            const int shift=std::max({std::abs(b.x-r.x),std::abs(b.y-r.y),
+                std::abs(b.x+b.w-r.x-r.w),std::abs(b.y+b.h-r.y-r.h)});
+            const float travel=length(c.eye-a.eye);
+            const float turn=std::max(length(c.f-a.front),length(c.u-a.up));
+            if(!ze2::holdSources(travel,depth,turn,c.tanHalf,shift,w,patch.index))continue;
+            return &a;
+        }
+        return nullptr;
+    }
     // Cache incoming lock state per view so replaying a pose rebuilds the same plan,
     // independent of lock changes made later along the route.
     std::map<PoseKey,PoseLocks> poseLockCache_;
@@ -131,7 +204,7 @@ class Session {
             poseLockOrder_.push_back(key);
         }
         // Preserve the exact incoming lock state used to build this camera pose.
-        poseLockCache_[key]=locked_;
+        if(found==poseLockCache_.end())poseLockCache_.emplace(key,locked_); // avoid copying existing snapshots
     }
     size_t indexBuild(size_t begin,size_t end){
         Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
@@ -193,6 +266,7 @@ class Session {
         std::vector<RankedReceiver> receivers;
     };
     std::vector<size_t> lastAdmitted_,providerPatches_;
+    bool lastAtomicPanelField_=false;
     std::shared_ptr<const PoseLocks> providerLocks_;
     std::weak_ptr<const lt2::OpticalProvider> providerCache_;
     uint32_t epoch_=1,frame_=0;float day_=-1;V sun_{};
@@ -263,16 +337,120 @@ class Session {
             plan.projectedVertices.insert(plan.projectedVertices.end(),std::begin(data),std::end(data));
         }
     }
+    // ZE2: traverse each source node once for up to eight atlas tiles.
+    // Keys remain per reflected eye. No image, side test or history is shared.
+    struct TileKey {
+        double distance2;
+        size_t index;
+        uint32_t id;
+        bool prior;
+        bool operator<(const TileKey& other)const{
+            if(prior!=other.prior)return !prior;
+            return distance2==other.distance2?id>other.id:distance2>other.distance2;
+        }
+    };
+    struct TileQueue {
+        std::vector<TileKey> keys;
+        uint32_t visits=0;
+        size_t take(){
+            std::pop_heap(keys.begin(),keys.end());
+            auto index=keys.back().index;
+            keys.pop_back();
+            return index;
+        }
+    };
+    static constexpr size_t tileBatch=8;
+    using TileQueues=std::array<TileQueue,tileBatch>;
+    static Camera reflectedCamera(Camera c,Plane p){
+        c.eye=mirror(c.eye,p);
+        auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
+        c.f=reflectBasis(c.f);c.r=reflectBasis(c.r);c.u=reflectBasis(c.u);
+        return c;
+    }
+    void prepareTiles(const Camera& c,int w,int h,const std::vector<ReceiverPatch>& admitted,
+                      size_t first,TileQueues& queues,const std::vector<unsigned char>& held)const{
+        using Lanes=std::array<unsigned,tileBatch>;
+        Lanes lanes{};size_t activeCount=0;
+        std::array<const LockedSources*,tileBatch> history{};
+        std::vector<PreparedFootprint<V>> wide;
+        wide.reserve(tileBatch);
+        const size_t count=std::min(tileBatch,admitted.size()-first);
+        const float margin=float(std::clamp(std::min(w,h)/48,8,24));
+        for(size_t i=0;i<count;++i){
+            const auto& patch=admitted[first+i];
+            const auto found=locked_.find(patch.index);
+            if(found!=locked_.end())history[i]=&found->second;
+            wide.emplace_back(reflectedCamera(c,patch.plane),guardRect(patch.candidate.bounds,w,h),w,h,margin);
+            if(!held[first+i])lanes[activeCount++]=unsigned(i);
+            queues[i].keys.clear();queues[i].visits=0;
+        }
+        const auto visit=[&](auto&& recurse,size_t node,const Lanes& active,size_t n)->void{
+            const auto& b=sourceIndex_[node];
+            Lanes visible{};
+            size_t used=0;
+            for(size_t j=0;j<n;++j){
+                unsigned lane=active[j];++queues[lane].visits;
+                if(!wide[lane].outside(b.box))visible[used++]=lane;
+            }
+            if(!used)return;
+            if(!b.leaf){
+                recurse(recurse,b.left,visible,used);
+                recurse(recurse,b.right,visible,used);
+                return;
+            }
+            for(size_t j=b.begin;j<b.end;++j){
+                const auto index=sourceOrder_[j];
+                const auto& source=sources_[index];
+                for(size_t k=0;k<used;++k){
+                    unsigned lane=visible[k];
+                    double d=opticalDistanceSquared(wide[lane].eye,{source.lo,source.hi});
+                    if(!std::isfinite(d))d=std::numeric_limits<double>::infinity();
+                    const bool prior=history[lane]&&history[lane]->count(source.id);
+                    queues[lane].keys.push_back({d,index,source.id,prior});
+                }
+            }
+        };
+        if(activeCount&&!sourceIndex_.empty())visit(visit,0,lanes,activeCount);
+        for(size_t i=0;i<count;++i)std::make_heap(queues[i].keys.begin(),queues[i].keys.end());
+    }
     // Rank geometry using only immutable catalogue data and explicit history.
     // The original per-block visibility and lock margin are unchanged.
+    // Packet traversal for complete atomic sources: no heap and no distance
+    // evaluation at leaves. Each lane preserves scalar DFS leaf order.
+    using IndexPacket=std::array<std::vector<size_t>,tileBatch>;
+    void prepareCompleteIndices(const Camera& c,int w,int h,const std::vector<ReceiverPatch>& admitted,
+                                size_t first,const std::vector<unsigned char>& complete,
+                                IndexPacket& lists,std::array<uint32_t,tileBatch>& visits)const{
+        using Lanes=std::array<unsigned,tileBatch>;
+        Lanes lanes{};size_t active=0;
+        std::vector<PreparedFootprint<V>> wide;wide.reserve(tileBatch);
+        const size_t count=std::min(tileBatch,admitted.size()-first);
+        const float margin=float(std::clamp(std::min(w,h)/48,8,24));
+        for(size_t i=0;i<count;++i){
+            const auto& patch=admitted[first+i];
+            wide.emplace_back(reflectedCamera(c,patch.plane),guardRect(patch.candidate.bounds,w,h),w,h,margin);
+            lists[i].clear();visits[i]=0;
+            if(complete[first+i])lanes[active++]=unsigned(i);
+        }
+        const auto visit=[&](auto&& recurse,size_t id,const Lanes& incoming,size_t n)->void{
+            const auto& node=sourceIndex_[id];Lanes visible{};size_t used=0;
+            for(size_t i=0;i<n;++i){const unsigned lane=incoming[i];++visits[lane];
+                if(!wide[lane].outside(node.box))visible[used++]=lane;}
+            if(!used)return;
+            if(node.leaf){
+                for(size_t i=0;i<used;++i){auto& dst=lists[visible[i]];
+                    dst.insert(dst.end(),sourceOrder_.begin()+node.begin,sourceOrder_.begin()+node.end);}
+            }else{recurse(recurse,node.left,visible,used);recurse(recurse,node.right,visible,used);}
+        };
+        if(active&&!sourceIndex_.empty())visit(visit,0,lanes,active);
+    }
     RankedReceiver rankOne(const Camera& c,int w,int h,const ReceiverPatch& patch,
-                           const LockedSources& locks,bool optimized)const{
+                           const LockedSources& locks,bool optimized,uint32_t smallQuota=0,TileQueue* tile=nullptr,bool complete=false,
+                           const std::vector<size_t>* packet=nullptr,uint32_t packetVisits=0)const{
         RankedReceiver result;result.patch=patch.index;
         const auto& a=patch.candidate;const auto p=patch.plane;
         const Rect footprint=guardRect(a.bounds,w,h);
-        Camera reflected=c;reflected.eye=mirror(c.eye,p);
-        auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
-        reflected.f=reflectBasis(c.f);reflected.r=reflectBasis(c.r);reflected.u=reflectBasis(c.u);
+        const Camera reflected=reflectedCamera(c,p);
         const V sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
         const float margin=float(std::clamp(std::min(w,h)/48,8,24));
         const PreparedFootprint<V> narrow(reflected,footprint,w,h,2.f),wide(reflected,footprint,w,h,margin);
@@ -285,24 +463,52 @@ class Session {
             return dot(support-p.p,sideNormal)>=-.001f;
         };
         Metrics m;std::vector<size_t> indices;
-        if(!sourceIndex_.empty()){
+        if(packet)m.indexVisits=packetVisits;
+        else if(tile)m.indexVisits=tile->visits;
+        else if(!sourceIndex_.empty()){
             if(optimized)queryPreparedIndex(0,wide,indices,m);
             else queryIndex(0,reflected,footprint,w,h,indices,m,margin);
         }
-        for(size_t index:indices){
+        // For cropped small receivers, rank nearest sources first and stop
+        // inspecting new distant blocks when their per-tile quota is covered.
+        // Old locked sources always get inspected, preserving the history policy.
+        if(smallQuota&&!tile&&!complete){
+            std::vector<TileKey> keys;keys.reserve(indices.size());
+            for(size_t i:indices){
+                const auto& source=sources_[i];
+                double d=opticalDistanceSquared(reflected.eye,{source.lo,source.hi});
+                if(!std::isfinite(d))d=std::numeric_limits<double>::infinity();
+                keys.push_back({d,i,source.id,locks.count(source.id)!=0});
+            }
+            std::sort(keys.begin(),keys.end(),[](const TileKey& a,const TileKey& b){return b<a;});
+            for(size_t i=0;i<keys.size();++i)indices[i]=keys[i].index;
+        }
+        uint32_t availableCost=0;
+        const auto& candidateIndices=packet?*packet:indices;
+        const size_t candidates=tile?tile->keys.size():candidateIndices.size();
+        for(size_t j=0;j<candidates;++j){
+            const double cachedDistance=tile?tile->keys.front().distance2:0.;
+            const size_t index=tile?tile->take():candidateIndices[j];
             const auto& source=sources_[index];if(source.id==a.object)continue;++m.testedObjects;
             const auto found=locks.find(source.id);
             const auto* previous=found==locks.end()?nullptr:&found->second;
+            if(!complete&&smallQuota&&!previous&&availableCost>=smallQuota+32u)break;
             const Box box{source.lo,source.hi};
             if(!onSide(box)||outside(box,previous!=nullptr))continue;
-            const double distance2=opticalDistanceSquared(reflected.eye,box);
+            const double distance2=tile?cachedDistance:opticalDistanceSquared(reflected.eye,box);
             if(!std::isfinite(distance2))continue;
             std::vector<size_t> visibleBlocks;
             const auto& blocks=sourceBlocks_[source.id];
+            auto lockIt=previous?previous->begin():std::vector<uint32_t>::const_iterator{};
             for(size_t i=0;i<blocks.size();++i){
                 const auto& block=blocks[i];
-                const bool wasLocked=previous&&std::binary_search(previous->begin(),previous->end(),block.draw.first);
-                if(onSide(block.bounds)&&!outside(block.bounds,wasLocked))visibleBlocks.push_back(i);
+                if(previous)while(lockIt!=previous->end()&&*lockIt<block.draw.first)++lockIt;
+                const bool wasLocked=previous&&lockIt!=previous->end()&&*lockIt==block.draw.first;
+                if(onSide(block.bounds)&&!outside(block.bounds,wasLocked)){
+                    visibleBlocks.push_back(i);
+                    if(smallQuota&&!complete){availableCost=std::min(smallQuota+32u,availableCost+escargotResidentWidth(block.draw.count));
+                        if(!complete&&!previous&&availableCost>=smallQuota+32u)break;}
+                }
             }
             if(!visibleBlocks.empty())result.sources.push_back({source.id,distance2,std::move(visibleBlocks)});
         }
@@ -327,7 +533,9 @@ class Session {
         struct Work{
             size_t slot;uint32_t id;double distance2;
             std::vector<size_t> visibleBlocks;
-            bool priorBlocksVisible=false,priorBlockRetained=false,priorBlockCutoff=false;
+            bool priorBlocksVisible=false,priorBlockRetained=false,priorBlockCutoff=false,prior=false;
+            const std::vector<uint32_t>* priorBlocks=nullptr;
+            uint32_t spiralHits=0;
         };
         std::vector<ReceiverWork> work(admitted.size());
         std::vector<Work> ranked;
@@ -340,25 +548,118 @@ class Session {
         static const LockedSources emptyLocks;
         const bool compatible=prepared&&prepared->owner.get()==this&&prepared->w==w&&prepared->h==h&&
             lt2::sameCamera(prepared->camera,c);
-        lastAdmitted_.clear();
+        // In a dense field of mirrors the first four layers are storage
+        // slots, not a reason to exchange almost the entire source set.
+        const auto mirrorPanel=[&](const ReceiverPatch& patch){
+            const auto& a=patch.candidate;
+            const auto& mat=s.mat[a.material];
+            const auto n=rt_.objects[int(a.object)-1].triangleCount;
+            return n>=1&&n<=2&&!waterMaterial(mat)&&transmission(mat)<.10f&&mat.metallic>=.8f;
+        };
+        const bool panelField=ze2_&&trace_&&admitted.size()>maxReceivers&&
+            std::count_if(admitted.begin(),admitted.end(),mirrorPanel)>=8;
+        lastAtomicPanelField_=panelField&&atomicSources_;
+        // A pool in a primary layer must not toggle the entire field back
+        // to the old 75/25 split. Reserve at least 23232 for other primaries.
+        constexpr uint32_t panelLimit=1536;
+        static_assert(panelLimit*64u<=triangleBudget,"panel budget");
+        std::array<uint32_t,maxReceivers> primaryLimits{};
+        if(panelField&&!atomicSources_){
+            uint32_t other=0;
+            for(size_t k=0;k<maxReceivers;++k){
+                if(mirrorPanel(admitted[k]))primaryLimits[k]=panelLimit;
+                else ++other;
+            }
+            if(other){
+                const uint32_t reserved=panelLimit*(uint32_t(admitted.size())-other);
+                for(auto& limit:primaryLimits)if(!limit)limit=(triangleBudget-reserved)/other;
+            }
+        }
+        // Keep the legacy plan unchanged unless atomic ZE2 is explicitly enabled.
+        // Redistribute the existing padded budget by projected receiver area.
+        uint32_t activeBudget=triangleBudget;
+        if(panelField&&atomicSources_){
+            // Start at the economical tier; allow escalation only when groups cannot fit.
+            activeBudget=ze2AutoBudget_?std::min(triangleBudget,ze2MaxBudget_):ze2MaxBudget_;
+        }
+        std::vector<uint32_t> adaptiveLimits(admitted.size());
+        if(panelField&&atomicSources_){
+            // The cap is opt-in. Actual allocation remains bounded by demand.
+            uint32_t remaining=activeBudget;
+            double sum=0.;
+            std::vector<double> weights(admitted.size());
+            for(size_t k=0;k<admitted.size();++k){
+                const bool mirror=mirrorPanel(admitted[k]);
+                adaptiveLimits[k]=std::min(remaining,mirror?512u:4096u);
+                remaining-=adaptiveLimits[k];
+                const auto& b=admitted[k].candidate.bounds;
+                weights[k]=std::sqrt(std::max(1.,double(b.w)*b.h));
+                sum+=weights[k];
+            }
+            const uint32_t available=remaining;
+            for(size_t k=0;k<admitted.size();++k){
+                const uint32_t share=std::min(remaining,uint32_t(double(available)*weights[k]/sum));
+                adaptiveLimits[k]+=share;remaining-=share;
+            }
+            for(size_t k=0;remaining&&k<adaptiveLimits.size();++k,--remaining)++adaptiveLimits[k];
+        }
+        const auto slotLimit=[&](size_t k){
+            if(panelField&&atomicSources_)return adaptiveLimits[k];
+            return k<maxReceivers?primaryLimits[k]:panelLimit;
+        };
+        const auto atomicSlot=[&](size_t k){return atomicSources_&&panelField&&mirrorPanel(admitted[k]);};
+        std::vector<std::map<uint32_t,uint32_t>> discovered(admitted.size());
+        std::vector<unsigned char> held(admitted.size());
+        std::vector<const Anchor*> selectedAnchors(admitted.size());
+        if(!panelField)anchors_.clear();
+        else if(temporal_){
+            for(auto it=anchors_.begin();it!=anchors_.end();){
+                if(!locked_.count(it->first))it=anchors_.erase(it);
+                else ++it;
+            }
+            for(size_t k=0;k<admitted.size();++k)if(mirrorPanel(admitted[k])){
+                if(atomicSlot(k))continue;
+                selectedAnchors[k]=stableAnchor(admitted[k],c,w);
+                held[k]=selectedAnchors[k]!=nullptr;
+            }
+        }
+        lastAdmitted_.clear();lastAdmitted_.reserve(admitted.size());
+        TileQueues queues;
+        IndexPacket completeIndices;
+        std::array<uint32_t,tileBatch> completeVisits{};
+        std::vector<unsigned char> completeLanes(admitted.size());
+        for(size_t k=0;k<admitted.size();++k)completeLanes[k]=atomicSlot(k)&&!held[k];
         for(size_t k=0;k<admitted.size();++k){
+            if(optimized&&lastAtomicPanelField_&&k%tileBatch==0)
+                prepareCompleteIndices(c,w,h,admitted,k,completeLanes,completeIndices,completeVisits);
             const auto& patch=admitted[k];const auto& a=patch.candidate;const auto p=patch.plane;auto& rw=work[k];
             lastAdmitted_.push_back(patch.index);
             rw.footprint=guardRect(a.bounds,w,h);rw.reflected=c;rw.reflected.eye=mirror(c.eye,p);
             auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
             rw.reflected.f=reflectBasis(c.f);rw.reflected.r=reflectBasis(c.r);rw.reflected.u=reflectBasis(c.u);
             rw.sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
+            if(ze2_&&optimized&&!atomicSources_&&k>=maxReceivers&&(k-maxReceivers)%tileBatch==0)
+                prepareTiles(c,w,h,admitted,k,queues,held);
+            if(held[k])continue;
             const auto found=locked_.find(patch.index);
             const auto& locks=found==locked_.end()?emptyLocks:found->second;
             const RankedReceiver* ready=nullptr;
-            if(compatible&&prepared->locks){
+            if(!(panelField&&atomicSources_)&&!atomicSlot(k)&&(!panelField||slotLimit(k)!=panelLimit)&&compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
                 const auto old=prepared->locks->find(patch.index);
                 const auto& preparedLocks=old==prepared->locks->end()?emptyLocks:old->second;
                 if(preparedLocks==locks)for(const auto& item:prepared->receivers)
                     if(item.patch==patch.index){ready=&item;break;}
             }
             RankedReceiver fallback;
-            if(!ready){fallback=rankOne(c,w,h,patch,locks,optimized);ready=&fallback;}
+            if(!ready){const uint32_t quota=panelField?slotLimit(k):atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
+                TileQueue* tile=nullptr;
+                if(ze2_&&optimized&&!atomicSources_&&quota&&k>=maxReceivers){
+                    const size_t lane=(k-maxReceivers)%tileBatch;
+                    tile=&queues[lane];
+                }
+                const bool packet=optimized&&completeLanes[k];
+                fallback=rankOne(c,w,h,patch,locks,optimized,quota,tile,atomicSlot(k),
+                    packet?&completeIndices[k%tileBatch]:nullptr,packet?completeVisits[k%tileBatch]:0);ready=&fallback;}
             else ++m.asyncRankHits;
             m.indexVisits+=ready->visits;m.testedObjects+=ready->objects;
             if(ready==&fallback){
@@ -368,18 +669,31 @@ class Session {
             }
         }
         const auto previousBlocks=[&](const Work& item)->const std::vector<uint32_t>*{
-            return previousSourceBlocks(item.slot,item.id);
+            return item.priorBlocks;
         };
         const auto wasSelectedLastFrame=[&](const Work& item){return previousBlocks(item)!=nullptr;};
+        for(auto& item:ranked){item.priorBlocks=previousSourceBlocks(item.slot,item.id);item.prior=item.priorBlocks!=nullptr;}
         std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
-            const bool aLocked=wasSelectedLastFrame(a),bLocked=wasSelectedLastFrame(b);
+            const bool aLocked=a.prior,bLocked=b.prior;
             if(aLocked!=bLocked)return aLocked;
             return opticalDistanceLess(a.distance2,admitted[a.slot].index,a.id,
                                        b.distance2,admitted[b.slot].index,b.id);
         });
         m.rankMs+=ms(stage);stage=Clock::now();
 
-        uint32_t globalCost=0;
+        uint32_t globalCost=0,baseCost=0;
+        const bool extra=atlas_&&admitted.size()>maxReceivers;
+        // Reserve one quarter of the total padded work for the small receivers.
+        const uint32_t baseLimit=extra?triangleBudget*3/4:triangleBudget;
+        const uint32_t extraLimit=extra?(triangleBudget-baseLimit)/uint32_t(admitted.size()-maxReceivers):0;
+        const auto fits=[&](size_t slot,uint32_t padded){
+            const uint32_t cap=activeBudget;
+            if(globalCost>cap||padded>cap-globalCost)return false;
+            if(panelField)return work[slot].cost<=slotLimit(slot)&&padded<=slotLimit(slot)-work[slot].cost;
+            if(!extra)return true;
+            return slot<maxReceivers?(baseCost<=baseLimit&&padded<=baseLimit-baseCost):
+                (work[slot].cost<=extraLimit&&padded<=extraLimit-work[slot].cost);
+        };
         const auto appendBlock=[&](ReceiverWork& rw,uint32_t sourceId,const ResidentSourceBlock& sourceBlock){
             const uint32_t padded=escargotResidentWidth(sourceBlock.draw.count);
             if(sourceBlock.alpha){
@@ -394,15 +708,138 @@ class Session {
             rw.count+=sourceBlock.draw.count;
             rw.cost+=padded;
             globalCost+=padded;
+            if(size_t(&rw-work.data())<maxReceivers)baseCost+=padded;
             rw.next[sourceId].push_back(sourceBlock.draw.first);
         };
 
+        // Reproject the same immutable geometry using the current reflected
+        // camera. Depth sorting and atlas placement still run every frame.
+        for(size_t k=0;k<held.size();++k)if(held[k]){
+            for(const auto& ref:selectedAnchors[k]->blocks){
+                const auto& blocks=sourceBlocks_[ref.first];
+                const auto& block=blocks[ref.second];
+                if(fits(k,escargotResidentWidth(block.draw.count)))
+                    appendBlock(work[k],ref.first,block);
+            }
+            m.lockedKept+=uint32_t(work[k].next.size());
+        }
+
+        // Optional ZE2 experiment. A nearby bounding box can fill an atlas
+        // quota without contributing a single pixel. Reserve actual ray hits
+        // first, then reuse the existing locks and distance ranking.
+        if(ze2_&&trace_){
+            const auto begin=Clock::now();
+            // Reserve samples only for actual eligible mirror panels. Allocate
+            // by screen area, in complete rounds across the panel triangles.
+            std::vector<int> samplePoints(admitted.size(),0),sampleStep(admitted.size(),0);
+            std::vector<double> sampleWeight(admitted.size(),0.);
+            if(atomicSources_){
+                unsigned spare=rayBudget;
+                for(size_t k=0;k<admitted.size();++k){
+                    if(held[k]||!mirrorPanel(admitted[k]))continue;
+                    const auto& a=admitted[k].candidate;
+                    const int n=rt_.objects[int(a.object)-1].triangleCount;
+                    sampleStep[k]=n;
+                    sampleWeight[k]=std::sqrt(std::max(1.,double(a.bounds.w)*a.bounds.h));
+                    const unsigned base=unsigned(n)*2u;
+                    if(spare>=base){samplePoints[k]=2;spare-=base;}
+                }
+                while(spare){
+                    size_t best=admitted.size();double score=-1.;
+                    for(size_t k=0;k<admitted.size();++k){
+                        const int n=sampleStep[k];
+                        if(!n||unsigned(n)>spare||(samplePoints[k]+1)*n>12)continue;
+                        const double q=sampleWeight[k]/double(samplePoints[k]+1);
+                        if(q>score){best=k;score=q;}
+                    }
+                    if(best==admitted.size())break;
+                    ++samplePoints[best];spare-=unsigned(sampleStep[best]);
+                }
+            }
+            // The spiral coefficients depend only on sample count, never on
+            // receiver geometry. Compute once per count and reuse across panels.
+            struct SpiralPoint{float x,y,z,scale;};
+            std::array<std::array<SpiralPoint,12>,13> spiralPoints{};
+            std::array<bool,13> spiralReady{};
+            const auto coefficients=[&](int count)->const std::array<SpiralPoint,12>&{
+                auto& row=spiralPoints[size_t(count)];
+                if(!spiralReady[size_t(count)]){
+                    for(int j=0;j<count;++j){
+                        const float angle=2.39996323f*j;
+                        const float x=std::cos(angle),y=std::cos(angle+2.0943951f),z=-x-y;
+                        const float radius=.9f*std::sqrt(float(j)/float(std::max(1,count-1)));
+                        const float scale=radius/(-3.f*std::min({x,y,z}));
+                        row[size_t(j)]={x,y,z,scale};
+                    }
+                    spiralReady[size_t(count)]=true;
+                }
+                return row;
+            };
+            for(size_t k=0;k<admitted.size()&&m.rays<rayBudget;++k){
+                if(held[k])continue;
+                const auto& patch=admitted[k];
+                const auto& a=patch.candidate;
+                const auto& object=rt_.objects[int(a.object)-1];
+                const auto& material=s.mat[a.material];
+                if(object.triangleCount<1||object.triangleCount>2||waterMaterial(material)||
+                   transmission(material)>=.10f||material.metallic<.8f)continue;
+                auto& rw=work[k];
+                const int points=atomicSources_?samplePoints[k]:12/object.triangleCount;
+                for(int sample=0;sample<points*object.triangleCount&&m.rays<rayBudget;++sample){
+                    const uint32_t primitive=uint32_t(object.firstTriangle+sample%object.triangleCount);
+                    const auto& t=s.obj[primitive];
+                    // Stable centre-out spiral in barycentric coordinates.
+                    // Stretch each spoke to the corresponding triangle edge.
+                    const int j=sample/object.triangleCount;
+                    const auto& q=coefficients(points)[size_t(j)];
+                    const float x=q.x,y=q.y,z=q.z,scale=q.scale;
+                    const V pos=t.a*(1.f/3+x*scale)+t.b*(1.f/3+y*scale)+t.c*(1.f/3+z*scale);
+                    if(std::abs(dot(pos-patch.plane.p,patch.plane.n))>.003f)continue;
+                    const V delta=pos-c.eye;
+                    const float depth=dot(delta,c.f);
+                    if(depth<.08f)continue;
+                    if(atomicSlot(k)&&(std::abs(dot(delta,c.r))>depth*c.tanHalf||
+                       std::abs(dot(delta,c.u))*c.aspect>depth*c.tanHalf))continue;
+                    const Ray ray{pos,reflect(norm(delta),patch.plane.n)};
+                    HitSample hit;
+                    ++m.rays;
+                    if(!trace_->closest(ray,.0005f,hit,primitive)||!hit.object||hit.object==a.object)continue;
+                    if(atomicSlot(k)){++discovered[k][hit.object];continue;}
+                    const auto& blocks=sourceBlocks_[hit.object];
+                    auto it=std::upper_bound(blocks.begin(),blocks.end(),hit.primitive,
+                        [](uint32_t id,const ResidentSourceBlock& b){return id<b.draw.first;});
+                    if(it==blocks.begin())continue;
+                    --it;
+                    if(hit.primitive-it->draw.first>=it->draw.count||!fits(k,escargotResidentWidth(it->draw.count)))continue;
+                    auto& ids=rw.next[hit.object];
+                    if(std::find(ids.begin(),ids.end(),it->draw.first)!=ids.end())continue;
+                    appendBlock(rw,hit.object,*it);
+                }
+            }
+            m.discoverMs+=ms(begin);
+            stage=Clock::now();
+        }
+
+        if(atomicSources_){
+            const auto hits=[&](const Work& item)->uint32_t{
+                if(!atomicSlot(item.slot))return 0;
+                const auto& d=discovered[item.slot];const auto it=d.find(item.id);
+                return it==d.end()?0:it->second;
+            };
+            // Cache immutable hit counts once rather than searching maps per comparison.
+            for(auto& item:ranked)item.spiralHits=hits(item);
+            std::stable_sort(ranked.begin(),ranked.end(),[](const Work& a,const Work& b){return a.spiralHits>b.spiralHits;});
+        }
         // Reserve every still-visible block from the previous frame before
         // spending the remaining budget on newly visible geometry.
         for(auto& item:ranked){
+            if(atomicSlot(item.slot))continue;
             const auto* lockedBlocks=previousBlocks(item);
             if(!lockedBlocks||lockedBlocks->empty())continue;
             const auto& blocks=sourceBlocks_[item.id];
+            const auto& seeded=work[item.slot].next;
+            const auto seed=seeded.find(item.id);
+            const size_t seedCount=seed==seeded.end()?0:seed->second.size();
             for(uint32_t first:*lockedBlocks){
                 const auto found=std::lower_bound(blocks.begin(),blocks.end(),first,
                     [](const ResidentSourceBlock& block,uint32_t triangle){return block.draw.first<triangle;});
@@ -410,8 +847,12 @@ class Session {
                 const size_t blockIndex=size_t(found-blocks.begin());
                 if(!std::binary_search(item.visibleBlocks.begin(),item.visibleBlocks.end(),blockIndex))continue;
                 item.priorBlocksVisible=true;
+                if(seedCount&&std::find(seed->second.begin(),seed->second.begin()+seedCount,first)!=seed->second.begin()+seedCount){
+                    item.priorBlockRetained=true;
+                    continue;
+                }
                 const uint32_t padded=escargotResidentWidth(found->draw.count);
-                if(globalCost>triangleBudget||padded>triangleBudget-globalCost){
+                if(!fits(item.slot,padded)){
                     item.priorBlockCutoff=true;continue;
                 }
                 appendBlock(work[item.slot],item.id,*found);
@@ -426,37 +867,51 @@ class Session {
         // Fill remaining capacity by deterministic optical distance. A locked
         // object keeps its old visible blocks if its newly exposed blocks do
         // not fit; an unlocked object remains atomic and is skipped as a whole.
+        struct DeferredAtomic {const Work* item;uint32_t cost;};
+        std::vector<DeferredAtomic> deferredAtomic;
         for(const auto& item:ranked){
             auto& receiverWork=work[item.slot];
             const bool locked=wasSelectedLastFrame(item);
+            if(atomicSlot(item.slot)){
+                const auto& blocks=sourceBlocks_[item.id];
+                uint64_t cost=0;
+                for(size_t i:item.visibleBlocks)cost+=escargotResidentWidth(blocks[i].draw.count);
+                if(cost>ze2MaxBudget_){++m.budgetCutoffs;++m.omitted;continue;}
+                if(!fits(item.slot,uint32_t(cost))){deferredAtomic.push_back({&item,uint32_t(cost)});continue;}
+                for(size_t i:item.visibleBlocks)appendBlock(receiverWork,item.id,blocks[i]);
+                continue;
+            }
             const size_t oldSolid=receiverWork.solid.size(),oldAlpha=receiverWork.alpha.size();
             const uint32_t oldCount=receiverWork.count,oldCost=receiverWork.cost;
             const uint32_t oldOpaque=receiverWork.opaqueCount,oldTransparent=receiverWork.alphaCount;
-            const uint32_t oldGlobal=globalCost;
+            const uint32_t oldGlobal=globalCost,oldBase=baseCost;
             bool overflow=false;
             const auto& blocks=sourceBlocks_[item.id];
             auto& selected=receiverWork.next[item.id];
-            // Prior blocks were inserted in sorted order; new visible block
+            if(ze2_&&trace_)std::sort(selected.begin(),selected.end());
+            // Prior blocks are in sorted order; new visible block
             // indices are unique. Search only the immutable retained prefix.
             const size_t retained=selected.size();
             for(size_t blockIndex:item.visibleBlocks){
                 const auto& block=blocks[blockIndex];
                 if(std::binary_search(selected.begin(),selected.begin()+retained,block.draw.first))continue;
                 const uint32_t padded=escargotResidentWidth(block.draw.count);
-                if(globalCost>triangleBudget||padded>triangleBudget-globalCost){
+                if(!fits(item.slot,padded)){
                     overflow=true;
-                    if(locked)continue;
+                    if(panelField||locked||(extra&&item.slot>=maxReceivers))continue;
                     break;
                 }
                 appendBlock(receiverWork,item.id,block);
             }
             if(overflow){
                 ++m.budgetCutoffs;++m.distanceExcluded;++m.omitted;
-                if(!locked){
+                if(!panelField&&!locked&&!(extra&&item.slot>=maxReceivers)){
                     receiverWork.solid.resize(oldSolid);receiverWork.alpha.resize(oldAlpha);
                     receiverWork.count=oldCount;receiverWork.cost=oldCost;
                     receiverWork.opaqueCount=oldOpaque;receiverWork.alphaCount=oldTransparent;
-                    globalCost=oldGlobal;receiverWork.next.erase(item.id);
+                    globalCost=oldGlobal;baseCost=oldBase;
+                    if(retained)selected.resize(retained);
+                    else receiverWork.next.erase(item.id);
                 }
             }
             const auto selectedAfter=receiverWork.next.find(item.id);
@@ -467,6 +922,26 @@ class Session {
                 if(hasSelection)++m.lockedKept;
                 else if(item.priorBlocksVisible)++m.lockedLost;
             }
+        }
+        // Spend unused quotas only on complete groups, never on fragments.
+        // First pass protects every receiver's share. The second pass is global.
+        if(panelField&&atomicSources_){
+            for(const auto& deferred:deferredAtomic){
+                const auto& item=*deferred.item;
+                if(ze2AutoBudget_&&globalCost<=activeBudget&&deferred.cost>activeBudget-globalCost){
+                    const uint64_t need=uint64_t(globalCost)+deferred.cost;
+                    if(need<=ze2MaxBudget_)activeBudget=std::min(ze2MaxBudget_,need<=250000?250000u:400000u);
+                }
+                if(globalCost>activeBudget||deferred.cost>activeBudget-globalCost){
+                    ++m.budgetCutoffs;++m.omitted;continue;
+                }
+                const auto& blocks=sourceBlocks_[item.id];
+                for(size_t i:item.visibleBlocks)appendBlock(work[item.slot],item.id,blocks[i]);
+            }
+        }
+        if(ze2_&&trace_){
+            m.sources=0;
+            for(const auto& receiver:work)m.sources+=uint32_t(receiver.next.size());
         }
         m.cullMs+=ms(stage);stage=Clock::now();
 
@@ -483,10 +958,34 @@ class Session {
                 std::sort(source.second.begin(),source.second.end());
                 next.emplace(source.first,std::move(source.second));
             }
+            if(temporal_&&panelField&&!atomicSlot(k)&&!held[k]&&!next.empty()&&mirrorPanel(admitted[k])){
+                auto& history=anchors_[admitted[k].index];
+                if(history.size()>=8)history.pop_front();
+                history.push_back({c.eye,c.f,c.u,a.bounds,{}});
+                auto& ids=history.back().blocks;
+                ids.reserve(rw.solid.size()+rw.alpha.size());
+                for(const auto& source:next){
+                    const auto& blocks=sourceBlocks_[source.first];
+                    for(uint32_t first:source.second){
+                        auto it=std::lower_bound(blocks.begin(),blocks.end(),first,
+                            [](const ResidentSourceBlock& b,uint32_t id){return b.draw.first<id;});
+                        if(it!=blocks.end()&&it->draw.first==first)
+                            ids.emplace_back(source.first,uint32_t(it-blocks.begin()));
+                    }
+                }
+            }
+            if(ze2::audit&&mirrorPanel(admitted[k])){
+                ze2::PanelRecord record{a.object,held[k]!=0,{}};
+                for(const auto& entry:next)
+                    record.blocks.insert(record.blocks.end(),entry.second.begin(),entry.second.end());
+                ze2::audit->push_back(std::move(record));
+            }
             locked_[admitted[k].index]=std::move(next);
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
-            r.resolutionPercent=opticalPercent(a.opticalRoughness);
+            r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?(compactAtlas_?35u:50u):opticalPercent(a.opticalRoughness);
+            if(atomicSources_&&panelField&&mirrorPanel(admitted[k])&&k<maxReceivers)r.resolutionPercent=75u;
+            if(atomicSources_&&extra&&k>=maxReceivers)r.resolutionPercent=atlasTiles_[k-maxReceivers].percent;
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
@@ -501,16 +1000,39 @@ class Session {
             plan.data[meta]=dot(p.p,p.n);
             plan.data[meta+1]=float(opticalDimension(w,r.resolutionPercent))/opticalDimension(w,75);
             plan.data[meta+2]=float(opticalDimension(h,r.resolutionPercent))/opticalDimension(h,75);
+            if(extra&&k>=maxReceivers){
+                const auto& t=atlasTiles_[k-maxReceivers];
+                plan.data[at]=float(atlas010::atlasSlice);
+                plan.data[meta+3]=1.f;
+                const size_t dst=4*(2*size_t(rt_.objects.size())+2+2*size_t(a.object));
+                plan.data[dst]=float(t.ox);plan.data[dst+1]=float(t.oy);
+                plan.data[dst+2]=float(t.x);plan.data[dst+3]=float(t.y);
+                plan.data[dst+4]=float(t.w);plan.data[dst+5]=float(t.h);
+                plan.data[dst+6]=float(t.vw);plan.data[dst+7]=float(t.vh);
+            }
             plan.projectedRanges.push_back(r);m.triangles+=rw.count;m.submittedTriangles+=rw.cost;++m.receivers;
             if(waterMaterial(s.mat[a.material]))++m.water;
         }
         m.emitMs+=ms(stage);
     }
 public:
-    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive){
+    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2){
         if(!objectMap(rt,owners_))return;
-        if(!adaptive_){trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
-        if(!trace_->valid()){trace_.reset();return;}}
+        const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
+        temporal_=ze2_&&(!temporal||std::strcmp(temporal,"0")!=0);
+        const char* atomic=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
+        atomicSources_=ze2_&&atomic&&std::strcmp(atomic,"1")==0;
+        if(atomicSources_){
+            const char* cap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
+            if(cap&&std::strcmp(cap,"400000")==0){ze2MaxBudget_=400000;ze2AutoBudget_=false;}
+            else if(cap&&std::strcmp(cap,"250000")==0){ze2MaxBudget_=250000;ze2AutoBudget_=false;}
+            else if(cap&&std::strcmp(cap,"120000")==0){ze2MaxBudget_=120000;ze2AutoBudget_=false;}
+        }
+        const char* hits=std::getenv("CSE_WARP_ZE2_HITS");
+        if(!adaptive_||(ze2_&&hits&&std::strcmp(hits,"1")==0)){
+            trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
+            if(!trace_->valid()){trace_.reset();if(!adaptive_)return;}
+        }
         catalogue_=staticCandidates(rt,db,Mode::Reflection);
         // The production optical index already recognizes thin slabs and the top water face.
         // Split merged planes by exact triangle ownership to preserve author permissions.
@@ -552,7 +1074,7 @@ public:
                 lo={std::min(lo.x,t.mn.x),std::min(lo.y,t.mn.y),std::min(lo.z,t.mn.z)};
                 hi={std::max(hi.x,t.mx.x),std::max(hi.y,t.mx.y),std::max(hi.z,t.mx.z)};}
             sources_.push_back({uint32_t(i)+1,lo,hi});}
-        for(size_t i=0;i<patches_.size();++i)patches_[i].index=i;
+        {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){patches_[i].index=i;objects.insert(patches_[i].candidate.object);}curvedCount_=uint32_t(catalogue_.size()-objects.size());}
         if(adaptive_&&!sources_.empty()){sourceOrder_.resize(sources_.size());for(size_t i=0;i<sources_.size();++i)sourceOrder_[i]=i;indexBuild(0,sources_.size());}
         if(gpuResident_){
             sourceBlocks_.resize(size_t(rt.objects.size())+1);
@@ -576,10 +1098,11 @@ public:
     bool valid()const{return adaptive_?!sourceIndex_.empty():bool(trace_);}
     std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self,bool force=false){
         // Small pool/interior plans cost less than scheduling a second worker.
-        if(!adaptive_||lastAdmitted_.empty()||(!force&&cachedMetrics_.testedObjects<256))return {};
+        if(!adaptive_||lastAdmitted_.empty()||lastAtomicPanelField_||(!force&&cachedMetrics_.testedObjects<256))return {};
         if(providerPatches_==lastAdmitted_&&providerLocks_&&*providerLocks_==locked_)
             if(auto existing=providerCache_.lock())return existing;
-        const auto patches=lastAdmitted_;
+        auto patches=lastAdmitted_;
+        if(atlas_&&patches.size()>maxReceivers)patches.resize(maxReceivers);
         auto locks=std::make_shared<const PoseLocks>(locked_); // exact history after N
         providerPatches_=patches;providerLocks_=locks;
         auto provider=std::make_shared<lt2::OpticalProvider>();
@@ -591,7 +1114,8 @@ public:
                 auto patch=self->patches_[id];
                 if(patch.plane.side&&patch.plane.side*dot(c.eye-patch.plane.p,patch.plane.n)<-.001f)continue;
                 patch.candidate.bounds=projectBounds(patch.candidate.lo,patch.candidate.hi,c,w,h);
-                if(!patch.candidate.bounds.valid()||uint64_t(patch.candidate.bounds.w)*patch.candidate.bounds.h<16)continue;
+                if(self->ze2_)self->panel(patch,c,w,h,patch.candidate.bounds);
+                if(!patch.candidate.bounds.valid()||uint64_t(patch.candidate.bounds.w)*patch.candidate.bounds.h<(self->ze2_&&self->trace_?4u:16u))continue;
                 const auto found=locks->find(id);static const LockedSources empty;
                 auto item=self->rankOne(c,w,h,patch,found==locks->end()?empty:found->second,true);
                 result->receivers.push_back(std::move(item));
@@ -616,45 +1140,131 @@ public:
         static std::atomic<uint64_t> nextKey{1};plan.projectedKey=nextKey.fetch_add(1,std::memory_order_relaxed);
         plan.data.assign((2+2*size_t(rt_.objects.size()))*4,0);plan.data[0]=float(rt_.objects.size());
         m.catalogue=uint32_t(catalogue_.size());m.patches=uint32_t(patches_.size());
-        if(adaptive_){
+        const bool spiral=ze2_&&bool(trace_);
+        // Sliding history must follow the actual previous frame, even when
+        // returning to a pose visited before a camera movement.
+        if(temporal_&&spiral&&cacheValid_){
+            const V oldEye{key_[0],key_[1],key_[2]},oldFront{key_[3],key_[4],key_[5]};
+            if(!std::equal(key.begin()+12,key.end(),key_.begin()+12)||
+               length(c.eye-oldEye)>1.f||dot(c.f,oldFront)<.94f){
+                anchors_.clear();
+                compactAtlas_=false;
+                locked_.clear();
+            }
+        }
+        if(adaptive_&&!spiral){
             // Replay the incoming lock state that produced this exact view. On first
             // visit, snapshot the current state before candidate and receiver ranking.
             const auto poseLocks=poseLockCache_.find(key);
             if(poseLocks!=poseLockCache_.end())locked_=poseLocks->second;
             rememberPoseLocks(key);
         }
-        std::vector<ReceiverPatch> candidates;
-        std::set<uint32_t> hasPatch;for(auto r:patches_){
-            hasPatch.insert(r.candidate.object);
+        std::vector<ReceiverPatch> candidates;candidates.reserve(patches_.size());
+        for(auto r:patches_){
             if(r.plane.side&&r.plane.side*dot(c.eye-r.plane.p,r.plane.n)<-.001f)continue;
             r.candidate.bounds=projectBounds(r.candidate.lo,r.candidate.hi,c,w,h);
-            if(!r.candidate.bounds.valid()||uint64_t(r.candidate.bounds.w)*r.candidate.bounds.h<16)continue;
+            if(ze2_)panel(r,c,w,h,r.candidate.bounds);
+            if(!r.candidate.bounds.valid()||uint64_t(r.candidate.bounds.w)*r.candidate.bounds.h<(spiral?4u:16u))continue;
             r.candidate.priority*=std::sqrt(double(r.candidate.bounds.w)*r.candidate.bounds.h);
             candidates.push_back(r);
         }
-        m.visible=uint32_t(candidates.size());m.curved=m.catalogue-uint32_t(hasPatch.size());
+        m.visible=uint32_t(candidates.size());m.curved=curvedCount_;
+        const bool dense=ze2_&&candidates.size()>atlas010::maxReceivers;
+        std::vector<unsigned char> frontMirror;
+        unsigned mirrorPixels=0;
+        if(dense){
+            if(spiral)frontMirror.resize(patches_.size());
+            const int scale=spiral?3:1;
+            ze2::Visibility mask(160*scale,90*scale);
+            std::vector<bool> simple(candidates.size());
+            for(size_t i=0;i<candidates.size();++i){
+                auto& p=candidates[i];
+                simple[i]=panel(p,c,w,h,p.candidate.bounds,&mask,i);
+            }
+            const auto hits=mask.counts(candidates.size());
+            for(size_t i=0;i<candidates.size();++i){
+                auto& p=candidates[i];
+                if(spiral&&simple[i]&&hits[i]){
+                    const auto& mat=rt_.renderScene.mat[p.candidate.material];
+                    if(mat.metallic>=.8f){
+                        frontMirror[p.index]=1;
+                        mirrorPixels+=hits[i];
+                    }
+                }
+                const bool prior=locked_.count(p.index)!=0;
+                const double area=double(p.candidate.bounds.w)*p.candidate.bounds.h;
+                if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/(14400.*scale*scale),prior,spiral?2.:1.35)/std::sqrt(area);
+                else if(prior)p.candidate.priority*=1.35;
+            }
+        }
         std::stable_sort(candidates.begin(),candidates.end(),[&](const ReceiverPatch& a,const ReceiverPatch& b){
             const bool aw=waterMaterial(rt_.renderScene.mat[a.candidate.material]),bw=waterMaterial(rt_.renderScene.mat[b.candidate.material]);
             // Keep water ahead of optional mirrors in every backend mode.
             if(aw!=bw)return aw;
-            if(adaptive_){
+            if(adaptive_&&!dense){
                 const bool aLocked=locked_.count(a.index)!=0,bLocked=locked_.count(b.index)!=0;
                 if(aLocked!=bLocked)return aLocked;
             }
             if(a.candidate.priority!=b.candidate.priority)return a.candidate.priority>b.candidate.priority;
             return a.area>b.area;});
-        std::vector<ReceiverPatch> admitted;std::set<uint32_t> used;
+        // Large glass bounds must not evict an entire group of visible
+        // small mirrors. Protect water and the four primary objects first.
+        // Grow the reservation by aggregate coverage, not by panel size.
+        if(mirrorPixels>=192){
+            const unsigned target=std::min(atomicSources_?124u:48u,mirrorPixels/24u);
+            unsigned selected=0;
+            std::set<uint32_t> distinct;
+            std::vector<unsigned char> early(patches_.size());
+            for(const auto& p:candidates){
+                if(!distinct.insert(p.candidate.object).second)continue;
+                const bool mirror=frontMirror[p.index]!=0;
+                if(distinct.size()<=maxReceivers||waterMaterial(rt_.renderScene.mat[p.candidate.material])||
+                   (mirror&&selected<target)){
+                    early[p.index]=1;
+                    if(mirror)++selected;
+                }
+                if(selected>=target)break;
+            }
+            std::stable_partition(candidates.begin(),candidates.end(),
+                [&](const ReceiverPatch& p){return early[p.index]!=0;});
+        }
+        std::vector<ReceiverPatch> admitted;std::vector<unsigned char> used(size_t(rt_.objects.size())+1,0);
+        // Avoid losing whole facets when the close-up fills the atlas.
+        // Hysteresis prevents zoom jitter at the density boundary.
+        compactAtlas_=spiral&&temporal_&&mirrorPixels>(compactAtlas_?66096u:77760u);
+        atlasTiles_.clear();
+        // Dense atomic mode admits up to 128 distinct visible receivers;
+        // the actual count is bounded by the existing atlas and candidates.
+        const size_t receiverLimit=dense?(atomicSources_?128u:64u):atlas010::maxReceivers;
+        atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75),atomicSources_&&dense);
         for(const auto& a:candidates){
-            if(used.count(a.candidate.object))continue;
-            if(admitted.size()>=maxReceivers){++m.deferred;continue;}
-            used.insert(a.candidate.object);admitted.push_back(a);
+            if(used[a.candidate.object])continue;
+            if(admitted.size()>=maxReceivers){
+                atlas010::Tile tile;
+                const auto& b=a.candidate.bounds;
+                if(!atlas_||admitted.size()>=receiverLimit){++m.deferred;continue;}
+                const unsigned preferred=atomicSources_&&dense?(uint64_t(b.w)*b.h>=4000?75u:50u):(compactAtlas_?35u:50u);
+                auto place=[&](unsigned percent){return pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
+                      std::min(w,b.x+b.w+1)-std::max(0,b.x-1),
+                      std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,percent,tile);};
+                if(!place(preferred)&&!(atomicSources_&&dense&&((preferred>50&&place(50))||place(35)))){
+                    ++m.deferred;continue;
+                }
+                atlasTiles_.push_back(tile);
+            }
+            used[a.candidate.object]=1;admitted.push_back(a);
+        }
+        if(atlas_){
+            plan.data[1]=1.f; // D3D11 experimental metadata and metal composite flag
+            plan.data[2]=atomicSources_?1.f:0.f; // directional background, premultiplied optical atlas
+            if(!atlasTiles_.empty())plan.data.resize((4*size_t(rt_.objects.size())+4)*4,0.f);
         }
         if(adaptive_){
             std::set<size_t> active;for(const auto& r:admitted)active.insert(r.index);for(auto i=locked_.begin();i!=locked_.end();)if(!active.count(i->first))i=locked_.erase(i);else ++i;
         }
         m.receiverMs=ms(stage);const auto& s=rt_.renderScene;
         if(adaptive_){
-            buildAdaptive(c,w,h,admitted,plan,m,optimized,dynamic_cast<const RankPreparation*>(optical));
+            buildAdaptive(c,w,h,admitted,plan,m,optimized||atlas_,dynamic_cast<const RankPreparation*>(optical));
             m.residentPlanSignature=escargotResidentPlanSignature(plan);
             m.totalMs=ms(start);key_=key;cacheValid_=true;cachedMetrics_=m;return cached_;
         }
