@@ -17,6 +17,7 @@ public:
             try {
                 Frame result=*cached_;
                 result.catalogue=owner;
+                result.camera=cam; // Refresh non-culling camera metadata for optical work.
                 return result;
             } catch(...) { cached_.reset(); owner_.reset(); }
         }
