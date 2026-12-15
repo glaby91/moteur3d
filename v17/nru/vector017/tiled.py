@@ -35,6 +35,9 @@ class Session:
             k=1+h*l+i*t
             if abs(k)<1e-9:raise ValueError('projective origin on horizon')
             inv=tuple(v/k for v in (*inv,h,i))
+        if len(p.inverse)==9:
+            h,i,j=p.inverse[6:]
+            inv=(*inv,h,i,j+h*l+i*t)
         tile=self.atlas.compose((r-l,b-t),[Patch(p.region,(0,0,r-l,b-t),inv,p.order,mask)])
         cost=(r-l)*(b-t)*4+(len(key[3]) if key[3] else 0)+512
         if cost<=self.limit:
@@ -58,7 +61,7 @@ class Session:
                 lights[index]=(gain,emit)
             a,b,c=s.reciprocal_depth
             if not all(isfinite(v) for v in (a,b,c)):raise ValueError('invalid depth')
-            if len(p.inverse) not in (6,8) or not all(isfinite(v) for v in p.inverse):raise ValueError('invalid transform')
+            if len(p.inverse) not in (6,8,9) or not all(isfinite(v) for v in p.inverse):raise ValueError('invalid transform')
             x,y,r,d=p.bounds
             if r<=x or d<=y:raise ValueError('invalid bounds')
             l,t,rr,bb=max(0,x),max(0,y),min(w,r),min(h,d)
