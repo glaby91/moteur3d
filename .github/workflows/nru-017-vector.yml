@@ -19,3 +19,4 @@ jobs:
       - run: python v17/nru/vector017/check.py
       - run: python v17/nru/vector017/test_compose.py
       - run: python v17/nru/vector017/test_canonical.py
+      - run: python v17/nru/vector017/test_prepare.py
