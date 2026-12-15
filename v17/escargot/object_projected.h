@@ -756,6 +756,25 @@ class Session {
                     ++samplePoints[best];spare-=unsigned(sampleStep[best]);
                 }
             }
+            // The spiral coefficients depend only on sample count, never on
+            // receiver geometry. Compute once per count and reuse across panels.
+            struct SpiralPoint{float x,y,z,scale;};
+            std::array<std::array<SpiralPoint,12>,13> spiralPoints{};
+            std::array<bool,13> spiralReady{};
+            const auto coefficients=[&](int count)->const std::array<SpiralPoint,12>&{
+                auto& row=spiralPoints[size_t(count)];
+                if(!spiralReady[size_t(count)]){
+                    for(int j=0;j<count;++j){
+                        const float angle=2.39996323f*j;
+                        const float x=std::cos(angle),y=std::cos(angle+2.0943951f),z=-x-y;
+                        const float radius=.9f*std::sqrt(float(j)/float(std::max(1,count-1)));
+                        const float scale=radius/(-3.f*std::min({x,y,z}));
+                        row[size_t(j)]={x,y,z,scale};
+                    }
+                    spiralReady[size_t(count)]=true;
+                }
+                return row;
+            };
             for(size_t k=0;k<admitted.size()&&m.rays<rayBudget;++k){
                 if(held[k])continue;
                 const auto& patch=admitted[k];
@@ -772,10 +791,8 @@ class Session {
                     // Stable centre-out spiral in barycentric coordinates.
                     // Stretch each spoke to the corresponding triangle edge.
                     const int j=sample/object.triangleCount;
-                    const float angle=2.39996323f*j;
-                    const float x=std::cos(angle),y=std::cos(angle+2.0943951f),z=-x-y;
-                    const float radius=.9f*std::sqrt(float(j)/float(std::max(1,points-1)));
-                    const float scale=radius/(-3.f*std::min({x,y,z}));
+                    const auto& q=coefficients(points)[size_t(j)];
+                    const float x=q.x,y=q.y,z=q.z,scale=q.scale;
                     const V pos=t.a*(1.f/3+x*scale)+t.b*(1.f/3+y*scale)+t.c*(1.f/3+z*scale);
                     if(std::abs(dot(pos-patch.plane.p,patch.plane.n))>.003f)continue;
                     const V delta=pos-c.eye;
