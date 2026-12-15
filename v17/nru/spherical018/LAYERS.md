@@ -48,3 +48,78 @@ presentation. Offline acquisition can use mesh rendering.
 Initial milestone uses albedo, coverage and depth only. Optional channels
 are reserved, not yet acquired or rendered. Exact cache reuse applies to
 identical sampled views and scaling, not merely identical world rotation.
+
+## NRU018 format contract — draft 0.2
+
+An asset is immutable and identified by a content digest and revision. One
+logical map per distinct appearance/geometry asset, not per instance or view.
+An instance owns center XYZ (meters), orientation (unit quaternion), and
+uniform scale (>0). Nonuniform scale is reserved until depth and view
+reprojection are validated. Reference radius encloses all acquired geometry.
+A photograph, calibrated multi-view capture, or external offline renderer may
+supply observations; a source mesh is never required by runtime.
+
+### Coordinates and layer descriptors
+Right-handed local coordinates, +Y up, azimuth atan2(x,z), elevation asin(y).
+View direction is from object center toward observer. Each observation declares
+its camera basis, normalized image footprint, acquisition projection and
+angular sample. Wrap azimuth at 2*pi. The poles need explicit basis conventions.
+A circular window is a logical spherical neighborhood, not an ordinary circle
+crop in equirectangular pixel coordinates. The discrete view atlas is the
+initial implementation; interpolation and near-field correction remain open.
+Depth is signed offset from center along the acquisition viewing axis pointing
+away from the observer, divided by reference radius; smaller means nearer.
+Runtime depth conversion must account for the selected view and camera frame.
+
+Every layer descriptor carries semantic, scalar type, channel count, dimensions,
+angular layout id, encoding, units, mip policy, validity mask if needed,
+content digest, and format revision. Missing optional layers are explicitly absent.
+Suggested encodings (not frozen until measured):
+
+| Semantic | Channels | Candidate encoding | Meaning |
+|---|---:|---|---|
+| albedo | 3 | RGB8 sRGB | intrinsic unlit color |
+| coverage | 1 | UNORM8 | geometric pixel coverage |
+| depth | 1+ | float32 reference / 16-bit candidate | signed normalized depth |
+| normal | 3 | signed normalized or octahedral 2-channel | local unit normal |
+| tangent | 3+sign | signed normalized | material grain direction and handedness |
+| bump | 1 | UNORM16 with scale | height in declared local units |
+| bump_gradient | 2 | signed normalized | height derivatives in tangent frame |
+| opacity | 1 | UNORM8 | material opacity, not silhouette |
+| transmission | 1 or 3 | UNORM8/16 | transmitted fraction/color |
+| roughness | 1 | UNORM8 | declared roughness convention |
+| metalness | 1 | UNORM8 | metallic fraction |
+| emission | 3 | float16 | linear emitted radiance |
+| luminance | 1 | float16 | photometric luminance, cd/m2 if calibrated |
+| radiance | 3+ | float16 | directional linear radiance with lighting-state metadata |
+
+Normal, tangent and bump gradient constitute the material vector table. These
+are NOT geometry vertices or transformation matrices. Tangent frame must be
+consistent across views; grain direction is transformed by instance rotation.
+Radiance requires direction and lighting reference, and cannot be assumed
+invariant when lighting/environment changes. Luminance may be derived, avoiding
+duplicate data. For Basic, coverage and opacity may be packed into effective
+alpha for presentation, but retain distinct source channels when acquired.
+Absent optional effects do not change Basic albedo. Multiple depth samples
+may be required at transparent surfaces; do not claim first-hit depth suffices.
+
+### Runtime acceptance
+- Basic: albedo + coverage/effective alpha + depth; uniform ambient gain 1.
+- No triangle traversal, ray tracing or mesh reconstruction in presentation.
+- Sphere interval and conservative coverage/depth rejection before map access.
+- Cache keyed by asset revision, view, projected dimensions and sampling mode;
+  cache layer set included when optional effects become active.
+- Direct reuse only for identical sampled transform; instance depth/placement
+  remains independent. No rejection based on bounding sphere opacity alone.
+- Verify 1000 deterministic differential cases with/without cache and early Z,
+  including depth ties, transparency, overlapping bounds, clipping and angle seam.
+- Benchmark on actual WARP scenes, report acquisition, memory, projection,
+  cache hits, composition and image error separately. No FPS target is assumed met.
+- Optional material and lighting layers remain disabled until Basic is validated.
+
+### Open implementation decisions
+Physical file container and codec, angular density, layer mip filtering,
+near-field perspective approximation, camera roll handling, nonuniform scaling,
+multilayer transparency, quality metrics and reference assets remain to validate.
+The current runtime is a prototype with discrete orthographic views and yaw-only
+instances; it is not a complete implementation of this contract.
