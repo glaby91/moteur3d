@@ -9,7 +9,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -29,3 +29,14 @@ jobs:
         with:
           name: NRU017-CPU-render
           path: nru-output/
+      - name: Fetch immutable WARP V17.650
+        run: |
+          mkdir -p source650
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
+          python -m zipfile -e source650/V17-scene.zip source650
+      - run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-scene-output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU017-V17.650-CPU-boxes
+          path: nru-scene-output/
