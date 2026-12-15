@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <vector>
+#include <utility>
 namespace m3d::escargot::atlas010 {
 // Four full-resolution-compatible layers + one cropped atlas layer.
 // Tiles use a 2 pixel border; scale is defined in integer viewport pixels.
@@ -27,13 +28,24 @@ public:
             for(const auto& u:used_){xs.push_back(u.x+u.w);ys.push_back(u.y+u.h);}
             std::sort(xs.begin(),xs.end());xs.erase(std::unique(xs.begin(),xs.end()),xs.end());
             std::sort(ys.begin(),ys.end());ys.erase(std::unique(ys.begin(),ys.end()),ys.end());
-            for(int ny:ys)for(int nx:xs){
-                if(nx+tw>w_||ny+th>h_)continue;
-                bool free=true;
-                for(const auto& u:used_)if(nx<u.x+u.w&&nx+tw>u.x&&ny<u.y+u.h&&ny+th>u.y){free=false;break;}
-                if(!free)continue;
-                t={nx,ny,tw,th,nx-a,ny-b,vw,vh,percent};
-                used_.push_back(t);return true;
+            for(int ny:ys){
+                if(ny+th>h_)break;
+                // At a fixed Y, merge forbidden X intervals. Preserve the
+                // exact original bottom-left candidate order, but do not
+                // retest every rectangle for every X coordinate.
+                std::vector<std::pair<int,int>> blocked;
+                for(const auto& u:used_)
+                    if(ny<u.y+u.h&&ny+th>u.y)
+                        blocked.emplace_back(u.x-tw+1,u.x+u.w-1);
+                std::sort(blocked.begin(),blocked.end());
+                size_t interval=0;
+                for(int nx:xs){
+                    if(nx+tw>w_)break;
+                    while(interval<blocked.size()&&blocked[interval].second<nx)++interval;
+                    if(interval<blocked.size()&&blocked[interval].first<=nx)continue;
+                    t={nx,ny,tw,th,nx-a,ny-b,vw,vh,percent};
+                    used_.push_back(t);return true;
+                }
             }
             return false;
         }
