@@ -221,9 +221,10 @@ class ProjectedOptics {
         uint64_t triangleCap=120000;
         const char* atomicMode=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
         const char* requestedCap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
-        if(atomicMode&&std::strcmp(atomicMode,"1")==0&&requestedCap){
-            if(std::strcmp(requestedCap,"400000")==0)triangleCap=400000;
-            else if(std::strcmp(requestedCap,"250000")==0)triangleCap=250000;
+        if(atomicMode&&std::strcmp(atomicMode,"1")==0){
+            triangleCap=400000;
+            if(requestedCap&&std::strcmp(requestedCap,"120000")==0)triangleCap=120000;
+            else if(requestedCap&&std::strcmp(requestedCap,"250000")==0)triangleCap=250000;
         }
         if(w<=0||h<=0||plan.projectedRanges.size()>64||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
         const bool atlas=plan.data[1]>.5f;
