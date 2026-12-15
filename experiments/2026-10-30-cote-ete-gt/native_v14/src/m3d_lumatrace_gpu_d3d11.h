@@ -97,7 +97,10 @@ public:
     void resetSurface() noexcept;
     void resetExtended() noexcept;
     void reset() noexcept;
-    void beginUploadFrame() noexcept {paramsMemo_.beginFrame();}
+    void beginUploadFrame() noexcept {paramsMemo_.beginFrame();radianceReused_=probeReused_=surfaceReused_=false;}
+    bool radianceReused()const noexcept{return radianceReused_;}
+    bool probeReused()const noexcept{return probeReused_;}
+    bool surfaceReused()const noexcept{return surfaceReused_;}
     lt25::UploadCounts uploadCounts()const noexcept{return paramsMemo_.counts();}
 private:
     struct alignas(16) Params {
@@ -113,6 +116,7 @@ private:
     };
     static_assert(sizeof(Params)==15488 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
     lt25::UploadMemo<Params> paramsMemo_;
+    bool radianceReused_=false,probeReused_=false,surfaceReused_=false;
     bool uploadParams(ID3D11DeviceContext* context,const Params& p);
 
     bool makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
