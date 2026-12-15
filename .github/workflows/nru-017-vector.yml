@@ -24,3 +24,8 @@ jobs:
       - run: python v17/nru/vector017/test_tiled.py
       - run: python v17/nru/vector017/test_light.py
       - run: python v17/nru/vector017/test_project.py
+      - run: python v17/nru/vector017/render_demo.py nru-output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU017-CPU-render
+          path: nru-output/
