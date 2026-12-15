@@ -16,14 +16,18 @@ template<class Block> struct SharedLightPlan {
         if(input.size()<2||input.size()>120000)return false;
         uint32_t capacity=4;
         while(capacity<input.size()*2)capacity*=2;
+        // Validate once before allocating or populating the draw records.
+        // Over-budget input always takes the ordinary resident draw path.
+        uint32_t triangles=0;
+        for(const auto& block:input){
+            if(!block.count||block.count>32||block.count>120000-triangles)return false;
+            triangles+=block.count;
+        }
         lookup.assign(capacity,0);
         records.reserve(input.size()+input.size()/2);
         records.assign(input.begin(),input.end());
-        uint32_t triangles=0;
         for(uint32_t i=0;i<input.size();++i){
             const auto b=input[i];
-            if(!b.count||b.count>32||b.count>120000-triangles)return false;
-            triangles+=b.count;
             uint32_t hash=b.first*2654435761u+b.count;
             hash^=hash>>16;
             uint32_t slot=hash&(capacity-1);
