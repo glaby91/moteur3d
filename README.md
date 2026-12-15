@@ -2,7 +2,7 @@
 
 ## NoRender Ultimate • NRU 017 Vector
 
-[Consulter le dossier NoRender](v17/nru/vector017/README.md) pour retrouver les versions 012 à 016, les 72 mesures Intel HD 620, les références historiques et le prototype 017. Le compositeur CPU expérimental sélectionne et transforme des vues 2D sans reconstruire de triangles de scène. Il reste indépendant du moteur officiel.
+[Consulter le dossier NoRender](v17/nru/vector017/README.md) pour retrouver les versions 012 à 016, les 72 mesures Intel HD 620, les références historiques et le prototype 017. Le compositeur CPU expérimental sélectionne et transforme des vues 2D sans reconstruire de triangles de scène. Il reste indépendant du moteur officiel. La [cible à aplat unique](v17/nru/vector017/README.md#un-seul-aplat-par-objet) sépare l’adressage des surfaces, leur visibilité et leur réponse à la lumière.
 
 ## Intégration CPU PBR + GI unifié — 12 décembre 2026
 
