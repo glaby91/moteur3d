@@ -566,7 +566,7 @@ class Session {
             return k<maxReceivers?primaryLimits[k]:panelLimit;
         };
         const auto atomicSlot=[&](size_t k){return atomicSources_&&panelField&&mirrorPanel(admitted[k]);};
-        std::vector<std::set<uint32_t>> discovered(admitted.size());
+        std::vector<std::map<uint32_t,uint32_t>> discovered(admitted.size());
         std::vector<unsigned char> held(admitted.size());
         std::vector<const Anchor*> selectedAnchors(admitted.size());
         if(!panelField)anchors_.clear();
@@ -702,12 +702,15 @@ class Session {
                     const V pos=t.a*(1.f/3+x*scale)+t.b*(1.f/3+y*scale)+t.c*(1.f/3+z*scale);
                     if(std::abs(dot(pos-patch.plane.p,patch.plane.n))>.003f)continue;
                     const V delta=pos-c.eye;
-                    if(dot(delta,c.f)<.08f)continue;
+                    const float depth=dot(delta,c.f);
+                    if(depth<.08f)continue;
+                    if(atomicSlot(k)&&(std::abs(dot(delta,c.r))>depth*c.tanHalf||
+                       std::abs(dot(delta,c.u))*float(w)/float(h)>depth*c.tanHalf))continue;
                     const Ray ray{pos,reflect(norm(delta),patch.plane.n)};
                     HitSample hit;
                     ++m.rays;
                     if(!trace_->closest(ray,.0005f,hit,primitive)||!hit.object||hit.object==a.object)continue;
-                    if(atomicSlot(k)){discovered[k].insert(hit.object);continue;}
+                    if(atomicSlot(k)){++discovered[k][hit.object];continue;}
                     const auto& blocks=sourceBlocks_[hit.object];
                     auto it=std::upper_bound(blocks.begin(),blocks.end(),hit.primitive,
                         [](uint32_t id,const ResidentSourceBlock& b){return id<b.draw.first;});
@@ -723,9 +726,15 @@ class Session {
             stage=Clock::now();
         }
 
-        if(atomicSources_)std::stable_partition(ranked.begin(),ranked.end(),[&](const Work& item){
-            return atomicSlot(item.slot)&&discovered[item.slot].count(item.id)!=0;
-        });
+        if(atomicSources_){
+            const auto hits=[&](const Work& item)->uint32_t{
+                if(!atomicSlot(item.slot))return 0;
+                const auto& d=discovered[item.slot];const auto it=d.find(item.id);
+                return it==d.end()?0:it->second;
+            };
+            // Stable ties retain the existing optical distance/history ordering.
+            std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){return hits(a)>hits(b);});
+        }
         // Reserve every still-visible block from the previous frame before
         // spending the remaining budget on newly visible geometry.
         for(auto& item:ranked){
