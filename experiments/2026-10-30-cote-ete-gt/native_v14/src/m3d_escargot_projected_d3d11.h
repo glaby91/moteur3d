@@ -292,6 +292,7 @@ class ProjectedOptics {
         if(sharedLight){
             const lt25::LightKey key{memoEnabled?*memoInputs:lt25::LightInputs{},shadowRevision,sourceView_.Get(),shadow,c};
             const bool lightHit=memoEnabled&&lightMemo_.gpuHit(key,sameLightPlan);
+            profile.ze2LightDispatchSkipped=lightHit;
             if(!lightHit){
                 lightMemo_.invalidateGpu();
                 sharedLight=dispatchLight(c,constants,shadow,UINT(blocks.size()));
