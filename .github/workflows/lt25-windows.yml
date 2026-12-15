@@ -1,0 +1,219 @@
+name: LT2.5.011 — Windows complete benchmark package
+run-name: LT2.5.011 V17.650 Windows x64 — ${{ github.run_number }}
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/lt25-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: lt25-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and run all LT2.5 standalone tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          INC=experiments/2026-10-30-cote-ete-gt/native_v14/src
+          mkdir -p lt25-test-logs
+          for test in temporal_core_test visibility_memo_test visibility_region_test temporal_pipeline_test audit_edge_test shared_light_cache_test shared_light_plan_test upload_memo_test; do
+            for variant in strict ubsan; do
+              flags=(-O2)
+              if [[ "$variant" = ubsan ]]; then flags=(-O1 -fsanitize=undefined -fno-sanitize-recover=all); fi
+              g++ -std=c++17 -Wall -Wextra -Werror -pedantic -ffp-contract=off -fno-fast-math "${flags[@]}" -I "$INC" "v17/temporal/$test.cpp" -o "/tmp/$test-$variant"
+              "/tmp/$test-$variant" | tee "lt25-test-logs/$test-$variant.txt"
+            done
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: LT25-portable-tests
+          path: lt25-test-logs/
+          if-no-files-found: warn
+  package:
+    needs: portable
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Parse PowerShell campaign scripts before native build
+        run: |
+          foreach ($file in @('v17/tools/BENCH_LT25_COMPLET.ps1','v17/tools/BENCH_LT25_IMAGES.ps1')) {
+            $tokens=$null; $errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { $errors | Format-List; throw "PowerShell parse error: $file" }
+          }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Fetch and verify immutable V17.650 scene
+        run: |
+          $base=Join-Path $env:RUNNER_TEMP 'native-reference'
+          New-Item -ItemType Directory -Force $base | Out-Null
+          curl.exe -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o "$base/V17-scene.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash "$base/V17-scene.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162') { throw 'Scene SHA256 mismatch' }
+          Expand-Archive "$base/V17-scene.zip" -DestinationPath "$base/scene"
+          Copy-Item "$base/scene/SCENE_VERSION.json" $base
+      - name: Configure complete application with Vulkan and bundled scene
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scene = (Resolve-Path "$env:RUNNER_TEMP/native-reference/scene/benchmark-civic").Path
+          if (!(Test-Path "$scene/scene.json" -PathType Leaf)) { throw 'Reference scene missing' }
+          cmake -S v17 -B build-windows-native -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF -DCSE_WARP_BACKEND_TESTS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build integrated Windows V17 application
+        run: |
+          cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot010_diagnostic v17_escargot010_atlas_test v17_telemetry_optical_mode_smoke v17_nru012_smoke --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate Escargot mode and telemetry labels
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          $exe=Get-ChildItem build-windows-native -Recurse -Filter v17_telemetry_optical_mode_smoke.exe | Select-Object -First 1
+          if (!$exe) { throw 'Optical mode test missing' }
+          & $exe.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate atlas tile packing
+        run: |
+          $exe=Get-ChildItem build-windows-native -Recurse -Filter v17_escargot010_atlas_test.exe | Select-Object -First 1
+          if (!$exe) { throw 'atlas test missing' }
+          & $exe.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Fetch NRU012 dictionary for the verified V17.650 scene
+        uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49288923293
+          name: NRU012-V17.650-dictionary
+          path: nru012
+      - name: Assemble portable offline package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $executables = @(Get-ChildItem build-windows-native -Recurse -File -Filter moteur3d_v17.exe)
+          if ($executables.Count -ne 1) { throw "Expected one application, found $($executables.Count)" }
+          $source = $executables[0].DirectoryName
+          $dist = Join-Path $PWD 'dist-vulkan-windows'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          foreach ($item in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic')) {
+            $p = Join-Path $source $item
+            if (!(Test-Path -LiteralPath $p)) { throw "Missing application resource: $item" }
+            Copy-Item -LiteralPath $p -Destination $dist -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force "$dist/materials" | Out-Null
+          Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
+          Copy-Item "$env:RUNNER_TEMP/native-reference/SCENE_VERSION.json" $dist
+          $scene = Get-Content "$dist/benchmark-civic/scene.json" -Raw | ConvertFrom-Json
+          if ($scene.revision -ne 'V17.650') { throw "Unexpected scene revision: $($scene.revision)" }
+          $diagnostic=Get-ChildItem build-windows-native -Recurse -Filter v17_escargot010_diagnostic.exe | Select-Object -First 1
+          if (!$diagnostic) { throw 'Diagnostic missing' }
+          Copy-Item $diagnostic.FullName $dist
+          $nrutest=Get-ChildItem build-windows-native -Recurse -Filter v17_nru012_smoke.exe | Select-Object -First 1
+          if (!$nrutest) { throw 'NRU smoke missing' }
+          Copy-Item $nrutest.FullName $dist
+          Copy-Item nru012 "$dist/benchmark-civic/nru012" -Recurse
+          foreach ($item in @('source012.json','scene.nru','texture011.map','image011.nri','color011.nrc')) {
+            if (!(Test-Path "$dist/benchmark-civic/nru012/$item" -PathType Leaf)) { throw "Missing NRU012 data $item" }
+          }
+          Copy-Item v17/tools/LANCER_ESCARGOT010.bat,v17/tools/escargot010_run.ps1,v17/tools/escargot010_summary.py,v17/tools/ze2_bench.ps1 $dist
+          foreach ($file in @('BENCH_LT25_COMPLET.ps1','BENCH_LT25_COMPLET.bat','BENCH_LT25_RAPIDE.bat','BENCH_LT25_IMAGES.ps1','BENCH_LT25_IMAGES.bat','LANCER_LT25.bat','LANCER_LT25_TEMOIN.bat')) {
+            Copy-Item "v17/tools/$file" $dist
+          }
+          Copy-Item docs/research/LUMATRACE25_BENCH_011.md "$dist/README_LT25.md"
+          windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($name in @('CSE_WARP_Scene_Editor.exe','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
+            if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
+          }
+          @{productVersion='17.037'; experiment='LT2.5.011'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','LANCER_WARP.bat uses ZE2 with direct lighting. LANCER_ZE2_SPIRALE.bat uses temporal source retention. LANCER_ZE2_SPIRALE_TEMOIN.bat restores the package 16 policy. LANCER_ZE2_GPU.bat enables experimental shared lighting. BENCH_ZE2_1080P.bat runs day/night A/B. Use LANCER_WARP_010.bat for the original atlas, LANCER_WARP_008.bat for the four-layer reference.','LANCER_NRU_texture.bat starts NoRender Ultimate 012 with the bundled dictionary.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=0','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=1','set CSE_WARP_ZE2_TEMPORAL=1','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_SPIRALE.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=1','set CSE_WARP_ZE2_TEMPORAL=0','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_SPIRALE_TEMOIN.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=0','set CSE_WARP_ZE2_SHARED_LIGHT=1','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_GPU.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ze2_bench.ps1"','pause') | Set-Content "$dist/BENCH_ZE2_1080P.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_010.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP_008.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"') | Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
+          foreach ($mode in @('flat','texture','color')) {
+            @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_NRU_DIR=','set CSE_WARP_START_NRU=1',"set CSE_WARP_NRU_MODE=$mode",'start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_NRU_$mode.bat" -Encoding ascii
+          }
+      - name: Test production NRU dispatcher with three modes
+        timeout-minutes: 8
+        run: |
+          $root=(Resolve-Path dist-vulkan-windows).Path
+          $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
+          & "$root/v17_nru012_smoke.exe" "$root/benchmark-civic/scene.json" "$PWD/nru-smoke"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: NRU012-WARP-render-captures
+          path: nru-smoke/
+          if-no-files-found: warn
+      - name: Validate packaged LT2.5 image parity on software D3D11
+        timeout-minutes: 20
+        run: |
+          $root=(Resolve-Path dist-vulkan-windows).Path
+          $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/BENCH_LT25_IMAGES.ps1" -Software -OutDirectory "$PWD/lt25-ci-images"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: LT25-software-image-parity
+          path: lt25-ci-images/
+          if-no-files-found: warn
+      - name: Wrap package in one versioned root folder
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "CSE-WARP-LT25.011-V17.650-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          New-Item -ItemType Directory -Force package-root | Out-Null
+          $dest = Join-Path (Resolve-Path package-root).Path $name
+          if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
+          Copy-Item -LiteralPath dist-vulkan-windows -Destination $dest -Recurse -Force
+          $roots = @(Get-ChildItem package-root -Force)
+          if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe") -or !(Test-Path -LiteralPath "$dest/CSE_WARP_Scene_Editor.exe")) {
+            throw 'Invalid package root structure'
+          }
+      - name: Publish complete LT2.5 Windows ZIP
+        uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-LT25.011-V17.650-Windows-x64-${{ github.run_number }}
+          path: package-root/
+          if-no-files-found: error
+          compression-level: 1
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: LT25-windows-configure-diagnostics
+          path: |
+            build-windows-native/CMakeCache.txt
+            build-windows-native/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
