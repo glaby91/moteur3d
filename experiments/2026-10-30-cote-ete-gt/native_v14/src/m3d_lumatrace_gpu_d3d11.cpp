@@ -22,7 +22,7 @@
 namespace m3d { namespace lumatrace_gpu {
 
 void Compute::reset() noexcept {
-    paramsMemo_.invalidate();paramsMemo_.beginFrame();
+    paramsMemo_.invalidate();beginUploadFrame();
     resetSurface();resetExtended();lightGeneration_=0;sharedRaySrv_.Reset();
     bvhBuffer_.Reset();orderBuffer_.Reset();radianceBuffer_.Reset();paramsBuffer_.Reset();
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
@@ -298,7 +298,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
         context->Dispatch((triangleCount_+63)/64,1,1);unbind();
         radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;++lightGeneration_;
-    }
+    }else radianceReused_=true;
     if(probes&&(!probeCacheValid_||fullKey!=probeKey_||probeAlbedoKey_!=albedo||probePreservedKey_!=preserved)){
         probeCacheValid_=false;
         ID3D11ShaderResourceView* noProbes[2]{};context->PSSetShaderResources(4,2,noProbes);
@@ -314,7 +314,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
             context->Dispatch((12u*5u*12u+63u)/64u,1,1);unbind();
         }
         probeKey_=fullKey;probeAlbedoKey_=albedo;probePreservedKey_=preserved;probeCacheValid_=true;
-    }
+    }else if(probes)probeReused_=true;
     if(extendedReady())extendedParams_=p;
     return true;
 }
