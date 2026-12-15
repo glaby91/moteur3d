@@ -44,7 +44,9 @@ struct PrepareCamera {
         auto frame=[&] {
             if(!memoEnabled)return m3d::lt2::prepare(camera,k.catalogue);
             thread_local cse::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;
-            return memo.prepare(camera,k.catalogue,m3d::lt2::sameCamera,m3d::lt2::prepare);
+            bool hit=false;
+            auto value=memo.prepare(camera,k.catalogue,m3d::lt2::sameCamera,m3d::lt2::prepare,&hit);
+            value.lt25MemoHit=hit;return value;
         }();
         if(k.optical&&k.optical->prepare){
             try {frame.optical=k.optical->prepare(frame.camera,k.width,k.height);}
