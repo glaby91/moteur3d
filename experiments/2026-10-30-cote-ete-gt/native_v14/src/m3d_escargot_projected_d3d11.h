@@ -305,7 +305,9 @@ class ProjectedOptics {
             const float* tile=tiled?&plan.data[4*(2*objects+2+2*size_t(r.receiver))]:nullptr;
             if(tile){vp.TopLeftX=tile[0];vp.TopLeftY=tile[1];}
             c->RSSetViewports(1,&vp);
-            c->OMSetRenderTargets(1,&target,dsv_.Get());
+            // All atlas receivers use the identical color/depth target pair.
+            // Viewport/scissor changes do not require rebinding it.
+            if(!tiled||i==4)c->OMSetRenderTargets(1,&target,dsv_.Get());
             // Disjoint scissors share the atlas depth surface: one clear is
             // sufficient for the entire fifth layer, just like its color.
             if(!tiled||i==4){c->ClearRenderTargetView(target,opticalClear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);}
@@ -322,14 +324,16 @@ class ProjectedOptics {
                 if(!n)return true;cb.base=base;D3D11_MAPPED_SUBRESOURCE map{};
                 if(FAILED(c->Map(optical,0,D3D11_MAP_WRITE_DISCARD,0,&map))){error=L"Object007 plane upload";return false;}
                 std::memcpy(map.pData,&cb,sizeof(cb));c->Unmap(optical,0);c->DrawInstanced(verts,n,0,0);++profile.draws;profile.residentSubmittedVertices+=uint64_t(verts)*n;return true;};
-            c->OMSetDepthStencilState(opaque,0);c->OMSetBlendState(nullptr,nullptr,0xffffffffu);
+            if(r.blockOpaque){c->OMSetDepthStencilState(opaque,0);c->OMSetBlendState(nullptr,nullptr,0xffffffffu);}
             for(UINT start=0;start<r.blockOpaque;){
                 const UINT width=escargotResidentWidth(blocks[r.blockFirst+start].count);UINT end=start+1;
                 while(end<r.blockOpaque&&escargotResidentWidth(blocks[r.blockFirst+end].count)==width)++end;
                 if(!draw(end-start,r.blockFirst+start,width*3)){finish();return false;}start=end;
             }
-            c->OMSetDepthStencilState(transparent,0);c->OMSetBlendState(blend,nullptr,0xffffffffu);
-            if(!draw(r.blockTransparent,r.blockFirst+r.blockOpaque,3)){finish();return false;}
+            if(r.blockTransparent){
+                c->OMSetDepthStencilState(transparent,0);c->OMSetBlendState(blend,nullptr,0xffffffffu);
+                if(!draw(r.blockTransparent,r.blockFirst+r.blockOpaque,3)){finish();return false;}
+            }
         }
         finish();renderedKey_=plan.projectedKey;residentShadowRevision_=shadowRevision;residentShadowKey_=shadowKey;residentLightKey_=lightKey;std::copy(clear,clear+4,renderedClear_.begin());return true;
     }
