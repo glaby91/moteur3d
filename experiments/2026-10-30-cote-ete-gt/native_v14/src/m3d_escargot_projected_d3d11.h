@@ -218,7 +218,14 @@ class ProjectedOptics {
         ID3D11DepthStencilState* opaque,ID3D11DepthStencilState* transparent,ID3D11BlendState* blend,EscargotProfile& profile,std::wstring& error){
         using Clock=std::chrono::steady_clock;auto start=Clock::now();
         const auto& blocks=plan.resident.blocks;
-        if(w<=0||h<=0||plan.projectedRanges.size()>64||!plan.projectedVertices.empty()||blocks.size()>120000||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
+        uint64_t triangleCap=120000;
+        const char* atomicMode=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
+        const char* requestedCap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
+        if(atomicMode&&std::strcmp(atomicMode,"1")==0&&requestedCap){
+            if(std::strcmp(requestedCap,"400000")==0)triangleCap=400000;
+            else if(std::strcmp(requestedCap,"250000")==0)triangleCap=250000;
+        }
+        if(w<=0||h<=0||plan.projectedRanges.size()>64||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
         const bool atlas=plan.data[1]>.5f;
         if(!atlas&&plan.projectedRanges.size()>4){error=L"Object008 invalid layer count";return false;}
         uint64_t total=0,work=0,next=0;const size_t objects=size_t(plan.data[0]);
@@ -248,7 +255,7 @@ class ProjectedOptics {
                 usedTiles.push_back({t[2],t[3],t[2]+t[4],t[3]+t[5]});
             }
         }
-        if(next!=blocks.size()||total>360000||work>360000){error=L"Object007 geometry budget exceeded";return false;}
+        if(next!=blocks.size()||total>triangleCap*3||work>triangleCap*3){error=L"Object007 geometry budget exceeded";return false;}
         ID3D11ShaderResourceView* none=nullptr;c->PSSetShaderResources(8,1,&none);
         if(plan.projectedRanges.empty())return true;
         const int tw=std::max(1,w*3/4),th=std::max(1,h*3/4);
