@@ -226,7 +226,7 @@ class ProjectedOptics {
             if(requestedCap&&std::strcmp(requestedCap,"120000")==0)triangleCap=120000;
             else if(requestedCap&&std::strcmp(requestedCap,"250000")==0)triangleCap=250000;
         }
-        if(w<=0||h<=0||plan.projectedRanges.size()>64||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
+        if(w<=0||h<=0||plan.projectedRanges.size()>((atomicMode&&std::strcmp(atomicMode,"1")==0)?128u:64u)||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
         const bool atlas=plan.data[1]>.5f;
         const float emptyOptical[4]={0,0,0,0};
         const float* opticalClear=atlas&&plan.data[2]>.5f?emptyOptical:clear;
