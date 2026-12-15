@@ -107,6 +107,7 @@ struct TriangleRef{uint32_t id;float depth;};
 class Session {
     const v16::Runtime& rt_;std::vector<uint32_t> owners_;std::unique_ptr<Traversal> trace_;
     std::vector<Candidate> catalogue_;std::vector<ReceiverPatch> patches_;
+    uint32_t curvedCount_=0;
     std::vector<Source> sources_;std::map<uint32_t,std::map<uint32_t,Seen>> seen_;
     bool gpuResident_=false,adaptive_=false,atlas_=false,ze2_=false;
 
@@ -471,15 +472,17 @@ class Session {
         // For cropped small receivers, rank nearest sources first and stop
         // inspecting new distant blocks when their per-tile quota is covered.
         // Old locked sources always get inspected, preserving the history policy.
-        if(smallQuota&&!tile&&!complete)std::sort(indices.begin(),indices.end(),[&](size_t x,size_t y){
-            const auto& a=sources_[x];const auto& b=sources_[y];
-            bool al=locks.count(a.id)!=0,bl=locks.count(b.id)!=0;
-            if(al!=bl)return al;
-            double da=opticalDistanceSquared(reflected.eye,{a.lo,a.hi}),db=opticalDistanceSquared(reflected.eye,{b.lo,b.hi});
-            if(!std::isfinite(da))da=std::numeric_limits<double>::infinity();
-            if(!std::isfinite(db))db=std::numeric_limits<double>::infinity();
-            return da==db?a.id<b.id:da<db;
-        });
+        if(smallQuota&&!tile&&!complete){
+            std::vector<TileKey> keys;keys.reserve(indices.size());
+            for(size_t i:indices){
+                const auto& source=sources_[i];
+                double d=opticalDistanceSquared(reflected.eye,{source.lo,source.hi});
+                if(!std::isfinite(d))d=std::numeric_limits<double>::infinity();
+                keys.push_back({d,i,source.id,locks.count(source.id)!=0});
+            }
+            std::sort(keys.begin(),keys.end(),[](const TileKey& a,const TileKey& b){return b<a;});
+            for(size_t i=0;i<keys.size();++i)indices[i]=keys[i].index;
+        }
         uint32_t availableCost=0;
         const auto& candidateIndices=packet?*packet:indices;
         const size_t candidates=tile?tile->keys.size():candidateIndices.size();
@@ -496,9 +499,11 @@ class Session {
             if(!std::isfinite(distance2))continue;
             std::vector<size_t> visibleBlocks;
             const auto& blocks=sourceBlocks_[source.id];
+            auto lockIt=previous?previous->begin():std::vector<uint32_t>::const_iterator{};
             for(size_t i=0;i<blocks.size();++i){
                 const auto& block=blocks[i];
-                const bool wasLocked=previous&&std::binary_search(previous->begin(),previous->end(),block.draw.first);
+                if(previous)while(lockIt!=previous->end()&&*lockIt<block.draw.first)++lockIt;
+                const bool wasLocked=previous&&lockIt!=previous->end()&&*lockIt==block.draw.first;
                 if(onSide(block.bounds)&&!outside(block.bounds,wasLocked)){
                     visibleBlocks.push_back(i);
                     if(smallQuota&&!complete){availableCost=std::min(smallQuota+32u,availableCost+escargotResidentWidth(block.draw.count));
@@ -618,7 +623,7 @@ class Session {
                 held[k]=selectedAnchors[k]!=nullptr;
             }
         }
-        lastAdmitted_.clear();
+        lastAdmitted_.clear();lastAdmitted_.reserve(admitted.size());
         TileQueues queues;
         IndexPacket completeIndices;
         std::array<uint32_t,tileBatch> completeVisits{};
@@ -1052,7 +1057,7 @@ public:
                 lo={std::min(lo.x,t.mn.x),std::min(lo.y,t.mn.y),std::min(lo.z,t.mn.z)};
                 hi={std::max(hi.x,t.mx.x),std::max(hi.y,t.mx.y),std::max(hi.z,t.mx.z)};}
             sources_.push_back({uint32_t(i)+1,lo,hi});}
-        for(size_t i=0;i<patches_.size();++i)patches_[i].index=i;
+        {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){patches_[i].index=i;objects.insert(patches_[i].candidate.object);}curvedCount_=uint32_t(catalogue_.size()-objects.size());}
         if(adaptive_&&!sources_.empty()){sourceOrder_.resize(sources_.size());for(size_t i=0;i<sources_.size();++i)sourceOrder_[i]=i;indexBuild(0,sources_.size());}
         if(gpuResident_){
             sourceBlocks_.resize(size_t(rt.objects.size())+1);
@@ -1137,9 +1142,8 @@ public:
             if(poseLocks!=poseLockCache_.end())locked_=poseLocks->second;
             rememberPoseLocks(key);
         }
-        std::vector<ReceiverPatch> candidates;
-        std::set<uint32_t> hasPatch;for(auto r:patches_){
-            hasPatch.insert(r.candidate.object);
+        std::vector<ReceiverPatch> candidates;candidates.reserve(patches_.size());
+        for(auto r:patches_){
             if(r.plane.side&&r.plane.side*dot(c.eye-r.plane.p,r.plane.n)<-.001f)continue;
             r.candidate.bounds=projectBounds(r.candidate.lo,r.candidate.hi,c,w,h);
             if(ze2_)panel(r,c,w,h,r.candidate.bounds);
@@ -1147,7 +1151,7 @@ public:
             r.candidate.priority*=std::sqrt(double(r.candidate.bounds.w)*r.candidate.bounds.h);
             candidates.push_back(r);
         }
-        m.visible=uint32_t(candidates.size());m.curved=m.catalogue-uint32_t(hasPatch.size());
+        m.visible=uint32_t(candidates.size());m.curved=curvedCount_;
         const bool dense=ze2_&&candidates.size()>atlas010::maxReceivers;
         std::vector<unsigned char> frontMirror;
         unsigned mirrorPixels=0;
@@ -1207,7 +1211,7 @@ public:
             std::stable_partition(candidates.begin(),candidates.end(),
                 [&](const ReceiverPatch& p){return early[p.index]!=0;});
         }
-        std::vector<ReceiverPatch> admitted;std::set<uint32_t> used;
+        std::vector<ReceiverPatch> admitted;std::vector<unsigned char> used(size_t(rt_.objects.size())+1,0);
         // Avoid losing whole facets when the close-up fills the atlas.
         // Hysteresis prevents zoom jitter at the density boundary.
         compactAtlas_=spiral&&temporal_&&mirrorPixels>(compactAtlas_?66096u:77760u);
@@ -1217,7 +1221,7 @@ public:
         const size_t receiverLimit=dense?(atomicSources_?128u:64u):atlas010::maxReceivers;
         atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75),atomicSources_&&dense);
         for(const auto& a:candidates){
-            if(used.count(a.candidate.object))continue;
+            if(used[a.candidate.object])continue;
             if(admitted.size()>=maxReceivers){
                 atlas010::Tile tile;
                 const auto& b=a.candidate.bounds;
@@ -1231,7 +1235,7 @@ public:
                 }
                 atlasTiles_.push_back(tile);
             }
-            used.insert(a.candidate.object);admitted.push_back(a);
+            used[a.candidate.object]=1;admitted.push_back(a);
         }
         if(atlas_){
             plan.data[1]=1.f; // D3D11 experimental metadata and metal composite flag
