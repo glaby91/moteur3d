@@ -757,6 +757,8 @@ class Session {
         // Fill remaining capacity by deterministic optical distance. A locked
         // object keeps its old visible blocks if its newly exposed blocks do
         // not fit; an unlocked object remains atomic and is skipped as a whole.
+        struct DeferredAtomic {const Work* item;uint32_t cost;};
+        std::vector<DeferredAtomic> deferredAtomic;
         for(const auto& item:ranked){
             auto& receiverWork=work[item.slot];
             const bool locked=wasSelectedLastFrame(item);
@@ -764,7 +766,8 @@ class Session {
                 const auto& blocks=sourceBlocks_[item.id];
                 uint64_t cost=0;
                 for(size_t i:item.visibleBlocks)cost+=escargotResidentWidth(blocks[i].draw.count);
-                if(cost>ze2MaxBudget_||!fits(item.slot,uint32_t(cost))){++m.budgetCutoffs;++m.omitted;continue;}
+                if(cost>ze2MaxBudget_){++m.budgetCutoffs;++m.omitted;continue;}
+                if(!fits(item.slot,uint32_t(cost))){deferredAtomic.push_back({&item,uint32_t(cost)});continue;}
                 for(size_t i:item.visibleBlocks)appendBlock(receiverWork,item.id,blocks[i]);
                 continue;
             }
@@ -808,6 +811,18 @@ class Session {
             if(locked){
                 if(hasSelection)++m.lockedKept;
                 else if(item.priorBlocksVisible)++m.lockedLost;
+            }
+        }
+        // Spend unused quotas only on complete groups, never on fragments.
+        // First pass protects every receiver's share. The second pass is global.
+        if(panelField&&atomicSources_){
+            for(const auto& deferred:deferredAtomic){
+                const auto& item=*deferred.item;
+                if(globalCost>ze2MaxBudget_||deferred.cost>ze2MaxBudget_-globalCost){
+                    ++m.budgetCutoffs;++m.omitted;continue;
+                }
+                const auto& blocks=sourceBlocks_[item.id];
+                for(size_t i:item.visibleBlocks)appendBlock(work[item.slot],item.id,blocks[i]);
             }
         }
         if(ze2_&&trace_){
