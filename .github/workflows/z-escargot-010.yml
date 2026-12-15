@@ -2,7 +2,7 @@ name: Z Escargot 010 atlas and Windows application
 run-name: ZE2 Visibility — Windows V17.650 ${{ github.run_number }}
 on:
   push:
-    branches: [feature/z-escargot-010-mirrors, feature/z-escargot2-spiral-cluster-001]
+    branches: [feature/z-escargot-010-mirrors, feature/z-escargot2-spiral-cluster-001, feature/ze2-lossless-optimization-batch]
     paths: ['v17/moteur3d_v17_qt.cpp', 'v17/escargot_mode.h', 'v17/telemetry/optical_mode.h', 'v17/tests/telemetry_optical_mode_smoke.cpp', '.github/workflows/z-escargot-010.yml', 'v17/escargot/**', 'v17/tools/escargot010*', 'v17/CMakeLists.txt', 'v17/moteur3d_v17_render_lumatrace.cpp', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h', 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h']
   workflow_dispatch:
 permissions:
