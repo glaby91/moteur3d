@@ -228,6 +228,8 @@ class ProjectedOptics {
         }
         if(w<=0||h<=0||plan.projectedRanges.size()>64||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
         const bool atlas=plan.data[1]>.5f;
+        const float emptyOptical[4]={0,0,0,0};
+        const float* opticalClear=atlas&&plan.data[2]>.5f?emptyOptical:clear;
         if(!atlas&&plan.projectedRanges.size()>4){error=L"Object008 invalid layer count";return false;}
         uint64_t total=0,work=0,next=0;const size_t objects=size_t(plan.data[0]);
         if(objects+2>plan.data.size()/4||2*objects+2>plan.data.size()/4){error=L"Object007 invalid receiver table";return false;}
@@ -306,7 +308,7 @@ class ProjectedOptics {
             c->OMSetRenderTargets(1,&target,dsv_.Get());
             // Disjoint scissors share the atlas depth surface: one clear is
             // sufficient for the entire fifth layer, just like its color.
-            if(!tiled||i==4){c->ClearRenderTargetView(target,clear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);}
+            if(!tiled||i==4){c->ClearRenderTargetView(target,opticalClear);c->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);}
             const LONG x0=std::max(0,int(int64_t(r.x)*vw/w)-1),y0=std::max(0,int(int64_t(r.y)*vh/h)-1);
             const LONG x1=std::min(vw,int((int64_t(r.x+r.w)*vw+w-1)/w)+1),y1=std::min(vh,int((int64_t(r.y+r.h)*vh+h-1)/h)+1);
             D3D11_RECT rect{x0,y0,x1,y1};
