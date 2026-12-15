@@ -32,6 +32,8 @@ def main():
     parser.add_argument('--learn-only',action='store_true')
     parser.add_argument('--no-cull',action='store_true')
     parser.add_argument('--repeat',type=int,default=1)
+    parser.add_argument('--baseline-compositor',action='store_true')
+
     a=parser.parse_args();a.out.mkdir(parents=True,exist_ok=True)
     root=a.scene.resolve().parent;doc=read(root,a.scene.name)
     tables={k:{} for k in ('geometry','instances','materials','pbr','cameras')}
@@ -72,11 +74,11 @@ def main():
     signature=hashlib.sha256(json.dumps([tables['geometry'],[(o['geometry'],o.get('size')) for o in tables['instances'].values()]],sort_keys=True).encode()+Path(__file__).with_name('mesh_charts.py').read_bytes()+Path(__file__).with_name('sphere_charts.py').read_bytes()).hexdigest()
     def family_key(obj,mesh):
         return json.dumps([obj['geometry'],obj.get('size',mesh.get('size',[1,1,1]))],separators=(',',':'))
-    learned={};learn_start=time.perf_counter()
+    learned={};bounds={};learn_start=time.perf_counter()
     if a.dictionary and a.dictionary.exists():
         with gzip.open(a.dictionary,'rt') as f: stored=json.load(f)
         if stored['signature']!=signature:raise ValueError('stale dictionary')
-        learned=stored['families']
+        learned=stored['families'];bounds=stored.get('bounds',{})
     else:
         for obj in tables['instances'].values():
             mesh=tables['geometry'][obj['geometry']]
@@ -85,18 +87,21 @@ def main():
             if family in learned:continue
             dims=obj.get('size',mesh.get('size',[1,1,1]))
             learned[family]=(sphere_charts(dims,int(mesh.get('segments',24)),int(mesh.get('rings',12))) if mesh['type']=='uv_sphere' else compile_mesh([tuple(x*d for x,d in zip(v,dims)) for v in mesh['vertices']],mesh['faces']))
+        for key,charts in learned.items():
+            points=[tuple(o[i]+u[i]*x+v[i]*y for i in range(3)) for o,u,v,outline,normal,merged in charts for x,y in outline]
+            if points:bounds[key]=tuple((min(p[i] for p in points),max(p[i] for p in points)) for i in range(3))
         if a.dictionary:
             a.dictionary.parent.mkdir(parents=True,exist_ok=True)
             tmp=a.dictionary.with_suffix('.tmp')
-            with gzip.open(tmp,'wt',compresslevel=3) as f:json.dump(dict(signature=signature,families=learned),f,separators=(',',':'))
+            with gzip.open(tmp,'wt',compresslevel=3) as f:json.dump(dict(signature=signature,families=learned,bounds=bounds),f,separators=(',',':'))
             tmp.replace(a.dictionary)
     learn_seconds=time.perf_counter()-learn_start
     print('Dictionary families',len(learned),'seconds',learn_seconds,flush=True)
     if a.learn_only:return
-    bounds={}
-    for key,charts in learned.items():
-        points=[tuple(o[i]+u[i]*x+v[i]*y for i in range(3)) for o,u,v,outline,normal,merged in charts for x,y in outline]
-        if points:bounds[key]=tuple((min(p[i] for p in points),max(p[i] for p in points)) for i in range(3))
+    if not bounds:
+        for key,charts in learned.items():
+            points=[tuple(o[i]+u[i]*x+v[i]*y for i in range(3)) for o,u,v,outline,normal,merged in charts for x,y in outline]
+            if points:bounds[key]=tuple((min(p[i] for p in points),max(p[i] for p in points)) for i in range(3))
     hfov=float(cam.get('fovDegrees',70));tx=math.tan(math.radians(hfov)/2);ty=tx*size[1]/size[0]
     def outside(points):
         if a.no_cull:return False
@@ -145,14 +150,15 @@ def main():
                 surfaces.append(surf)
         if len(surfaces)>before:counts['visible box']+=1
     prep=time.perf_counter()-start
-    session=Session(atlas);start=time.perf_counter();image,stats=session.compose(size,surfaces,16,lighting);elapsed=time.perf_counter()-start
-    repeat_times=[]
+    session=Session(atlas);start=time.perf_counter();image,stats=session.compose(size,surfaces,16,lighting,optimized=not a.baseline_compositor);elapsed=time.perf_counter()-start
+    repeat_times=[];repeat_hits=[]
     for _ in range(max(0,a.repeat-1)):
         start=time.perf_counter();repeat,repeat_stats=session.compose(size,surfaces,16,lighting);repeat_times.append(time.perf_counter()-start)
+        repeat_hits.append(repeat_stats['cache_hits'])
         assert image.tobytes()==repeat.tobytes(), 'repeat image mismatch'
     bg=Image.new('RGBA',size,(130,165,190,255));bg.alpha_composite(image);bg.convert('RGB').save(a.out/'nru_scene.png')
     im.save(a.out/'atlas.png')
-    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),learned_mesh_families=len(learned),dictionary_s=learn_seconds,preparation_s=prep,composition_s=elapsed,repeat_composition_s=repeat_times,**stats,limitations='Box and authored mesh planar charts; curved mesh facets remain separate; approximate material mapping and light; spheres use planar approximation; no native reflections, exact UV, texture repeat or reference parity.')
+    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),learned_mesh_families=len(learned),dictionary_s=learn_seconds,preparation_s=prep,composition_s=elapsed,repeat_composition_s=repeat_times,repeat_cache_hits=repeat_hits,**stats,limitations='Box and authored mesh planar charts; curved mesh facets remain separate; approximate material mapping and light; spheres use planar approximation; no native reflections, exact UV, texture repeat or reference parity.')
     (a.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2),flush=True)
     assert surfaces and image.getbbox(), 'empty render'
 if __name__=='__main__':main()
