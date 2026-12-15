@@ -7,6 +7,7 @@ from clip_project import chart
 from project import box_faces
 from tiled import Session
 from light import encode
+from mesh_charts import compile_mesh
 
 def read(root,rel):
     p=(root/rel).resolve()
@@ -62,17 +63,33 @@ def main():
     for i,(k,tile) in enumerate(tiles.items()):
         x,y=(i%cols)*n,(i//cols)*n;im.paste(tile,(x,y));regions[k]=Region((x,y,x+n,y+n))
     atlas=Atlas(im,regions);surfaces=[];lighting={};counts=collections.Counter()
+    learned={}
     start=time.perf_counter()
     for obj in tables['instances'].values():
         mesh=tables['geometry'][obj['geometry']];kind=mesh['type']
         counts['total '+kind]+=1
-        if kind!='box':counts['unsupported '+kind]+=1;continue
+        if kind not in ('box','triangle_mesh'):counts['unsupported '+kind]+=1;continue
         dims=obj.get('size',mesh.get('size',[1,1,1]));pos=obj.get('position',[0,0,0]);theta=math.radians(float(obj.get('rotationY',0)))
         c,s=math.cos(theta),math.sin(theta)
         def world(p):
             x,y,z=p;return (pos[0]+c*x+s*z,pos[1]+y,pos[2]-s*x+c*z)
         key=obj.get('material');key=key if key in regions else '__default__'
         before=len(surfaces)
+        if kind=='triangle_mesh':
+            family=(obj['geometry'],tuple(dims))
+            if family not in learned:
+                vertices=[tuple(x*d for x,d in zip(v,dims)) for v in mesh['vertices']]
+                learned[family]=compile_mesh(vertices,mesh['faces'])
+            for origin,U,V,outline,normal,merged in learned[family]:
+                p=view(world(origin))
+                q=view(world(tuple(x+y for x,y in zip(origin,U))))
+                r=view(world(tuple(x+y for x,y in zip(origin,V))))
+                surf=chart(key,p,tuple(x/n for x in sub(q,p)),tuple(x/n for x in sub(r,p)),(n,n),size,float(cam.get('fovDegrees',70)),.05,len(surfaces),2,[(x*n,y*n) for x,y in outline])
+                if surf:
+                    lighting[len(surfaces)]=(.45+.55*abs(dot((c*normal[0]+s*normal[2],normal[1],-s*normal[0]+c*normal[2]),unit((.4,.8,-.3)))),(0,0,0))
+                    surfaces.append(surf)
+            if len(surfaces)>before:counts['visible triangle_mesh']+=1
+            continue
         for axis,sign,face in box_faces(dims):
             # For opaque closed boxes only, discard back-facing planes.
             normal=[0.,0.,0.];normal[axis]=sign
@@ -89,7 +106,7 @@ def main():
     session=Session(atlas);start=time.perf_counter();image,stats=session.compose(size,surfaces,16,lighting);elapsed=time.perf_counter()-start
     bg=Image.new('RGBA',size,(130,165,190,255));bg.alpha_composite(image);bg.convert('RGB').save(a.out/'nru_scene.png')
     im.save(a.out/'atlas.png')
-    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),preparation_s=prep,composition_s=elapsed,**stats,limitations='Box instances only; approximate material mapping and light; no curved meshes, native reflections, texture repeat or reference parity.')
+    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),learned_mesh_families=len(learned),preparation_s=prep,composition_s=elapsed,**stats,limitations='Box and authored mesh planar charts; curved mesh facets remain separate; approximate material mapping and light; no spheres, native reflections, exact UV, texture repeat or reference parity.')
     (a.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2),flush=True)
     assert surfaces and image.getbbox(), 'empty render'
 if __name__=='__main__':main()
