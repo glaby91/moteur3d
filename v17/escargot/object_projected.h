@@ -120,14 +120,15 @@ class Session {
         if(o.triangleCount<1||o.triangleCount>2||waterMaterial(mat)||transmission(mat)>=.10f)return false;
         int left=w,top=h,right=0,bottom=0;
         ze2::Point vertices[6];
-        int n=0;
+        int n=0;bool crossing=false;
         for(int i=0;i<o.triangleCount;++i){
             const auto& t=rt_.renderScene.obj[o.firstTriangle+i];
             for(V point:{t.a,t.b,t.c}){
                 const V d=point-c.eye;
                 const ze2::Point q{dot(d,c.r)/c.tanHalf,dot(d,c.u)*c.aspect/c.tanHalf,dot(d,c.f)};
-                if(!(q.z>=.08)||!std::isfinite(q.x)||!std::isfinite(q.y)||!std::isfinite(q.z))return false;
+                if(!std::isfinite(q.x)||!std::isfinite(q.y)||!std::isfinite(q.z))return false;
                 vertices[n++]=q;
+                if(q.z<.08){if(!atomicSources_)return false;crossing=true;continue;}
                 const double x=std::clamp((.5+.5*q.x/q.z)*w,0.,double(w));
                 const double y=std::clamp((.5-.5*q.y/q.z)*h,0.,double(h));
                 left=std::min(left,int(x));right=std::max(right,int(std::ceil(x)));
@@ -135,7 +136,7 @@ class Session {
             }
         }
         if(mask)for(int j=0;j<n;j+=3)mask->add(id,vertices[j],vertices[j+1],vertices[j+2]);
-        box={left,top,std::max(0,right-left),std::max(0,bottom-top)};
+        if(!crossing)box={left,top,std::max(0,right-left),std::max(0,bottom-top)};
         return true;
     }
     std::vector<atlas010::Tile> atlasTiles_;
@@ -705,7 +706,7 @@ class Session {
                     const float depth=dot(delta,c.f);
                     if(depth<.08f)continue;
                     if(atomicSlot(k)&&(std::abs(dot(delta,c.r))>depth*c.tanHalf||
-                       std::abs(dot(delta,c.u))*float(w)/float(h)>depth*c.tanHalf))continue;
+                       std::abs(dot(delta,c.u))*c.aspect>depth*c.tanHalf))continue;
                     const Ray ray{pos,reflect(norm(delta),patch.plane.n)};
                     HitSample hit;
                     ++m.rays;
