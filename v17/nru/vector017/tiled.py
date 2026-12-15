@@ -51,7 +51,7 @@ class Session:
         w,h=size
         if min(w,h,block)<=0:raise ValueError('invalid dimensions')
         bins={};lights={}
-        stats=dict(empty=0,single=0,multiple=0,cache_hits=0,fragment_tests=0)
+        stats=dict(empty=0,single=0,multiple=0,cache_hits=0,fragment_tests=0,occlusion_rejected=0,transparent_rejected=0)
         for index,s in enumerate(surfaces):
             p=s.patch
             if lighting is not None:
@@ -68,6 +68,8 @@ class Session:
             if rr<=l or bb<=t:continue
             image,hit=self.sample(p,(l,t,rr,bb))
             stats['cache_hits']+=hit
+            if image.getchannel('A').getbbox() is None:
+                stats['transparent_rejected']+=1;continue
             item=(l,t,rr,bb,image,image.load(),a,b,c,p.order,index)
             for by in range(t//block,(bb-1)//block+1):
                 for bx in range(l//block,(rr-1)//block+1):
@@ -77,6 +79,24 @@ class Session:
         for (bx,by),items in bins.items():
             x0,y0=bx*block,by*block
             x1,y1=min(w,x0+block),min(h,y0+block)
+            # Conservative tile-wide occlusion: an opaque covering layer must
+            # be strictly nearer than the entire candidate at every corner.
+            occluders=[]
+            for item in items:
+                l,t,r,b,im,px,a,d,c,order,index=item
+                if l<=x0 and t<=y0 and r>=x1 and b>=y1:
+                    if im.getchannel('A').crop((x0-l,y0-t,x1-l,y1-t)).getextrema()==(255,255):
+                        zmin=min(a*(x+.5)+d*(y+.5)+c for x in (x0,x1-1) for y in (y0,y1-1))
+                        if zmin>0:occluders.append((zmin,index))
+            if occluders:
+                cutoff,owner=max(occluders)
+                kept=[]
+                for item in items:
+                    l,t,r,b,im,px,a,d,c,order,index=item
+                    zmax=max(a*(x+.5)+d*(y+.5)+c for x in (max(l,x0),min(r,x1)-1) for y in (max(t,y0),min(b,y1)-1))
+                    if index!=owner and zmax<cutoff-1e-10:stats['occlusion_rejected']+=1
+                    else:kept.append(item)
+                items=kept
             if len(items)==1:
                 l,t,r,b,im,px,a,d,c,_,index=items[0]
                 u,v,rr,bb=max(l,x0),max(t,y0),min(r,x1),min(b,y1)
