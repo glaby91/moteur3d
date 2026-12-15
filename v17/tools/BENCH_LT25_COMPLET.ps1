@@ -110,6 +110,10 @@ try{
   finally{if($script:child -and !$script:child.HasExited){Stop-Process -Id $script:child.Id -Force -ErrorAction SilentlyContinue};$script:child=$null}
   Save-Results
  }
+ if(!$Quick){
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -OutDirectory (Join-Path $out 'images')
+  if($LASTEXITCODE){$script:errors+=('Image parity: exit '+$LASTEXITCODE)}
+ }
  if((Get-FileHash $exe -Algorithm SHA256).Hash -ne $identity.exe_sha256 -or (Get-FileHash $scene -Algorithm SHA256).Hash -ne $identity.scene_sha256){throw 'Files changed during campaign'}
 }catch{$script:errors+=$_.ToString();Write-Warning $_.ToString()}
 finally{
