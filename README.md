@@ -1152,3 +1152,11 @@ Windows : LT2 V15 est sélectionné par défaut dans LumaTrace ; décocher la ca
 Référence matérielle build 40 : HD620, 1920×1080, 6/6 séquences, LT2 23,16 / 29,67 FPS sur deux séquences rapides. NVIDIA 930MX : capture NVML reçue, résultats FPS non validés. La nouvelle gestion des processus nécessite une validation Windows. Différences lumineuses résiduelles entre triangles connues ; aucune diffusion lumineuse supplémentaire ni modification de scène.
 
 Voir [intégration MEMORY 004](docs/performance/MASTER_MEMORY004_INTEGRATION.md).
+
+
+## Z Escargot 2 — Documentation technique et décisions (15/12/2026)
+
+- [Documentation technique indépendante de Z Escargot](docs/research/Z_ESCARGOT_TECHNIQUE.md) : principes optiques, spirale, architecture, atlas, budgets, configuration et validation.
+- [Journal des décisions ZE2](docs/research/ZE2_DECISIONS_2026-12-15.md) : choix retenus, commits, référence Blender V17.650 et limites des comparaisons.
+- Passage expérimental à 128 récepteurs adaptatifs, plafond inchangé de 400 000 triangles soumis et 768 rayons. Compilation et qualification GPU requises avant promotion.
+- [Référence Blender indépendante](https://github.com/glaby91/moteur3d/actions/runs/49523038402) ; [Build 34 témoin](https://github.com/glaby91/moteur3d/actions/runs/49516434204).
