@@ -23,3 +23,4 @@ jobs:
       - run: python v17/nru/vector017/test_visibility.py
       - run: python v17/nru/vector017/test_tiled.py
       - run: python v17/nru/vector017/test_light.py
+      - run: python v17/nru/vector017/test_project.py
