@@ -549,7 +549,7 @@ class Session {
             std::vector<double> weights(admitted.size());
             for(size_t k=0;k<admitted.size();++k){
                 const bool mirror=mirrorPanel(admitted[k]);
-                adaptiveLimits[k]=mirror?512u:4096u;
+                adaptiveLimits[k]=std::min(remaining,mirror?512u:4096u);
                 remaining-=adaptiveLimits[k];
                 const auto& b=admitted[k].candidate.bounds;
                 weights[k]=std::sqrt(std::max(1.,double(b.w)*b.h));
@@ -689,8 +689,9 @@ class Session {
                 if(object.triangleCount<1||object.triangleCount>2||waterMaterial(material)||
                    transmission(material)>=.10f||material.metallic<.8f)continue;
                 auto& rw=work[k];
-                const int points=12/object.triangleCount;
-                for(int sample=0;sample<12&&m.rays<rayBudget;++sample){
+                const int samples=atomicSources_?int(std::min<size_t>(12,rayBudget/std::max<size_t>(1,admitted.size()))):12;
+                const int points=std::max(1,samples/object.triangleCount);
+                for(int sample=0;sample<points*object.triangleCount&&m.rays<rayBudget;++sample){
                     const uint32_t primitive=uint32_t(object.firstTriangle+sample%object.triangleCount);
                     const auto& t=s.obj[primitive];
                     // Stable centre-out spiral in barycentric coordinates.
@@ -698,7 +699,7 @@ class Session {
                     const int j=sample/object.triangleCount;
                     const float angle=2.39996323f*j;
                     const float x=std::cos(angle),y=std::cos(angle+2.0943951f),z=-x-y;
-                    const float radius=.9f*std::sqrt(float(j)/float(points-1));
+                    const float radius=.9f*std::sqrt(float(j)/float(std::max(1,points-1)));
                     const float scale=radius/(-3.f*std::min({x,y,z}));
                     const V pos=t.a*(1.f/3+x*scale)+t.b*(1.f/3+y*scale)+t.c*(1.f/3+z*scale);
                     if(std::abs(dot(pos-patch.plane.p,patch.plane.n))>.003f)continue;
@@ -890,6 +891,7 @@ class Session {
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
             r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?(compactAtlas_?35u:50u):opticalPercent(a.opticalRoughness);
+            if(atomicSources_&&extra&&k>=maxReceivers)r.resolutionPercent=atlasTiles_[k-maxReceivers].percent;
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
@@ -1116,7 +1118,7 @@ public:
         // small mirrors. Protect water and the four primary objects first.
         // Grow the reservation by aggregate coverage, not by panel size.
         if(mirrorPixels>=192){
-            const unsigned target=std::min(48u,mirrorPixels/24u);
+            const unsigned target=std::min(atomicSources_?124u:48u,mirrorPixels/24u);
             unsigned selected=0;
             std::set<uint32_t> distinct;
             std::vector<unsigned char> early(patches_.size());
@@ -1138,16 +1140,21 @@ public:
         // Hysteresis prevents zoom jitter at the density boundary.
         compactAtlas_=spiral&&temporal_&&mirrorPixels>(compactAtlas_?66096u:77760u);
         atlasTiles_.clear();
+        // Dense atomic mode admits up to 128 distinct visible receivers;
+        // the actual count is bounded by the existing atlas and candidates.
+        const size_t receiverLimit=dense?(atomicSources_?128u:64u):atlas010::maxReceivers;
         atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75),atomicSources_&&dense);
         for(const auto& a:candidates){
             if(used.count(a.candidate.object))continue;
             if(admitted.size()>=maxReceivers){
                 atlas010::Tile tile;
                 const auto& b=a.candidate.bounds;
-                if(!atlas_||admitted.size()>=(dense?64u:atlas010::maxReceivers)||
-                   !pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
+                if(!atlas_||admitted.size()>=receiverLimit){++m.deferred;continue;}
+                const unsigned preferred=atomicSources_&&dense?(uint64_t(b.w)*b.h>=16000?75u:uint64_t(b.w)*b.h>=4000?50u:35u):(compactAtlas_?35u:50u);
+                auto place=[&](unsigned percent){return pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
                       std::min(w,b.x+b.w+1)-std::max(0,b.x-1),
-                      std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,compactAtlas_?35:50,tile)){
+                      std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,percent,tile);};
+                if(!place(preferred)&&!(atomicSources_&&dense&&((preferred>50&&place(50))||(preferred>35&&place(35))||place(25)))){
                     ++m.deferred;continue;
                 }
                 atlasTiles_.push_back(tile);
