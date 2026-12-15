@@ -35,6 +35,7 @@ struct PreparedFrame {
     std::shared_ptr<const Catalogue> catalogue;
     std::vector<uint8_t> opaque,boxes;
     std::shared_ptr<const OpticalResult> optical;
+    bool lt25MemoHit=false;
 };
 inline PreparedFrame prepare(const Camera& camera,std::shared_ptr<const Catalogue> catalogue){
     PreparedFrame frame;frame.camera=camera;frame.catalogue=std::move(catalogue);
