@@ -49,7 +49,7 @@ function Measure-Segment($frames,$p,[int]$phase,[string]$segment){
  status=if($iv.Count -ge 2){'ok'}else{'insufficient'};frames=$steady.Count;intervals=$iv.Count;fps=$fps;fps_1pct_low=$low;p50_ms=(Percentile $iv .5);p95_ms=(Percentile $iv .95);p99_ms=(Percentile $iv .99);
  first_frame_ms=($frames|Select-Object -First 1).phase_first_frame_ms;phase_frames=$frames.Count;cpu_ms=(Mean $steady 'lt2_cpu_before_present_ms');present_ms=(Mean $steady 'lt2_present_ms');gpu_samples=$gpu.Count;gpu_total_ms=(Mean $gpu 'zmemory_gpu_total_ms');gpu_compute_ms=(Mean $gpu 'zmemory_gpu_compute_ms');gpu_optical_ms=(Mean $gpu 'zmemory_gpu_optical_ms');gpu_main_ms=(Mean $gpu 'zmemory_gpu_main_ms');gpu_copy_ms=(Mean $gpu 'zmemory_gpu_copy_ms');
  uploads=(Sum $steady 'lt25_constant_uploads');upload_skips=(Sum $steady 'lt25_constant_upload_skips');bytes_skipped=(Sum $steady 'lt25_constant_bytes_skipped');ze2_dispatch_skips=@($steady|Where-Object{$_.ze2_light_dispatch_skipped}).Count;ze2_eligible_frames=@($steady|Where-Object{$_.ze2_light_groups -gt 0}).Count;optical_image_hits=@($steady|Where-Object{$_.escargot_cache_hit}).Count;
- radiance_hits=@($steady|Where-Object{$_.lt25_radiance_reused}).Count;probe_hits=@($steady|Where-Object{$_.lt25_probe_reused}).Count;surface_hits=@($steady|Where-Object{$_.lt25_surface_reused}).Count;async_hits=@($steady|Where-Object{$_.lt2_prepare_hit}).Count;visibility_used=@($steady|Where-Object{$_.lt2_prepare_visibility_used}).Count;
+ radiance_hits=@($steady|Where-Object{$_.lt25_radiance_reused}).Count;probe_hits=@($steady|Where-Object{$_.lt25_probe_reused}).Count;surface_hits=@($steady|Where-Object{$_.lt25_surface_reused}).Count;async_hits=@($steady|Where-Object{$_.lt2_prepare_hit}).Count;visibility_used=@($steady|Where-Object{$_.lt2_prepare_visibility_used}).Count;geometry_memo_hits=@($steady|Where-Object{$_.lt25_visibility_memo_hit -and $_.lt2_prepare_visibility_used}).Count;
  triangles=(Mean $steady 'escargot_plan_submitted_triangles');rays=(Mean $steady 'escargot_plan_rays');draw_calls=(Mean $steady 'draw_calls');ram_percent=(Mean $steady 'system_ram_percent');texture_bytes=(Mean $steady 'zmemory_texture_bytes');vertex_bytes=(Mean $steady 'geometry_vertex_bytes');index_bytes=(Mean $steady 'geometry_index_bytes');shadow_ms=(Mean $steady 'shadow_build_ms')
  }
 }
@@ -75,6 +75,8 @@ function Run-Profile($p){
   foreach($f in $frames){
    if($f.width -ne $p.width -or $f.height -ne $p.height -or $f.msaa_requested -ne 8 -or $f.msaa_actual -ne 8 -or $f.anisotropy_actual -ne 16 -or !$f.direct -or !$f.lt2_enabled -or !$f.lt2_prepare_enabled -or !$f.escargot_selected -or $f.readback_buffers -ne 0){throw "Native quality mismatch phase $i"}
    if(!$f.PSObject.Properties['lt25_constant_upload_skips'] -or !$f.PSObject.Properties['ze2_light_dispatch_skipped']){throw 'LT2.5 telemetry missing'}
+   if(!$f.PSObject.Properties['lt25_visibility_memo_hit']){throw 'Geometry memo telemetry missing'}
+   if($p.mask -notin @(1,7) -and $f.lt25_visibility_memo_hit){throw 'Geometry memo OFF unexpectedly hit'}
    if($p.mask -notin @(4,7) -and $f.lt25_constant_upload_skips -gt 0){throw 'Upload OFF unexpectedly skipped'}
    if($p.mask -notin @(2,7) -and $f.ze2_light_dispatch_skipped){throw 'Light OFF unexpectedly skipped'}
   }
