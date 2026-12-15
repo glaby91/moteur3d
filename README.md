@@ -1160,3 +1160,8 @@ Voir [intégration MEMORY 004](docs/performance/MASTER_MEMORY004_INTEGRATION.md)
 - [Journal des décisions ZE2](docs/research/ZE2_DECISIONS_2026-12-15.md) : choix retenus, commits, référence Blender V17.650 et limites des comparaisons.
 - Passage expérimental à 128 récepteurs adaptatifs, plafond inchangé de 400 000 triangles soumis et 768 rayons. Compilation et qualification GPU requises avant promotion.
 - [Référence Blender indépendante](https://github.com/glaby91/moteur3d/actions/runs/49523038402) ; [Build 34 témoin](https://github.com/glaby91/moteur3d/actions/runs/49516434204).
+
+
+### Z Grain Light — recherche ouverte (15/12/2026)
+
+Finition photographique localisée inspirée des fines poussières éclairées par les rayons lumineux, sans brouillard global ni recalcul de carte de luminosité. Priorité au coût marginal et à la réutilisation des données existantes. Aucun algorithme retenu, aucune implémentation ou performance validée. [Documentation et protocole expérimental](docs/research/Z_GRAIN_LIGHT.md).
