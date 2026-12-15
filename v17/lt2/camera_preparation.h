@@ -5,6 +5,7 @@
 #include "m3d_engine.h"
 #include "src/m3d_v16_bridge.h"
 #include "src/m3d_lt2_visibility.h"
+#include "src/m3d_lt25_upload_memo.h"
 #include <array>
 #include <cmath>
 
@@ -39,10 +40,7 @@ struct PrepareCamera {
         const auto camera=m3d::v16::makeCamera(p,k.width,k.height);
         // Experimental LT2.5.002: one exact mask cache per preparation worker.
         // Optical provider remains independent, including its lock history.
-        static const bool memoEnabled=[] {
-            const char* v=std::getenv("CSE_WARP_LT25_VISIBILITY_MEMO");
-            return v&&v[0]=='1'&&v[1]=='\0';
-        }();
+        static const bool memoEnabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_VISIBILITY_MEMO");
         auto frame=[&] {
             if(!memoEnabled)return m3d::lt2::prepare(camera,k.catalogue);
             thread_local cse::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;
