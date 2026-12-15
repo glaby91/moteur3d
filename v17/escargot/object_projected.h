@@ -1146,6 +1146,7 @@ public:
         }
         if(atlas_){
             plan.data[1]=1.f; // D3D11 experimental metadata and metal composite flag
+            plan.data[2]=atomicSources_?1.f:0.f; // directional background, premultiplied optical atlas
             if(!atlasTiles_.empty())plan.data.resize((4*size_t(rt_.objects.size())+4)*4,0.f);
         }
         if(adaptive_){
