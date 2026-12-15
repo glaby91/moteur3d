@@ -1,6 +1,7 @@
 #pragma once
 #include "m3d_directx11_raster_shader.h"
 #include "m3d_ze2_shared_light.h"
+#include "m3d_lt25_shared_light_cache.h"
 #include <array>
 #include <cstdlib>
 #include <chrono>
@@ -96,6 +97,8 @@ class ProjectedOptics {
     static_assert(sizeof(OpticalCB)==32,"007 constant layout");
     static_assert(sizeof(EscargotResidentBlock)==8,"007 typed buffer layout");
     SharedLightPlan<EscargotResidentBlock> lightPlan_;
+    lt25::LightMemo<EscargotResidentBlock> lightMemo_;
+    uint64_t lightSceneIdentity_=0,lightSceneRevision_=0;
     ComPtr<ID3D11ComputeShader> lightCs_;
     ComPtr<ID3D11VertexShader> lightVs_;
     ComPtr<ID3D11UnorderedAccessView> lightOutput_;
@@ -215,7 +218,7 @@ class ProjectedOptics {
         const EscargotPacketBuild& plan,int w,int h,const float clear[4],ID3D11Buffer* constants,
         ID3D11ShaderResourceView* albedo,ID3D11ShaderResourceView* preserved,ID3D11ShaderResourceView* shadow,
         ID3D11SamplerState* wrap,ID3D11SamplerState* clamp,ID3D11RasterizerState* raster,
-        ID3D11DepthStencilState* opaque,ID3D11DepthStencilState* transparent,ID3D11BlendState* blend,EscargotProfile& profile,std::wstring& error){
+        ID3D11DepthStencilState* opaque,ID3D11DepthStencilState* transparent,ID3D11BlendState* blend,EscargotProfile& profile,std::wstring& error,const lt25::LightInputs* memoInputs){
         using Clock=std::chrono::steady_clock;auto start=Clock::now();
         const auto& blocks=plan.resident.blocks;
         uint64_t triangleCap=120000;
@@ -275,12 +278,25 @@ class ProjectedOptics {
         renderedKey_=0;start=Clock::now();
         const char* ze2=std::getenv("CSE_WARP_ZE2_VISIBILITY");
         const char* sharing=std::getenv("CSE_WARP_ZE2_SHARED_LIGHT");
+        const bool memoEnabled=memoInputs!=nullptr;
+        if(!memoEnabled||lightSceneIdentity_!=scene.gpuCacheIdentity||lightSceneRevision_!=scene.gpuCacheRevision){
+            lightMemo_.invalidate();lightSceneIdentity_=scene.gpuCacheIdentity;lightSceneRevision_=scene.gpuCacheRevision;
+        }
+        bool sameLightPlan=false;
         bool sharedLight=atlas&&plan.projectedRanges.size()>4&&ze2&&std::strcmp(ze2,"1")==0&&
-            (!sharing||std::strcmp(sharing,"0")!=0)&&lightPlan_.build(blocks)&&prepareSharedLight(d);
+            (!sharing||std::strcmp(sharing,"0")!=0)&&
+            (memoEnabled?lightMemo_.prepare(lightPlan_,blocks,sameLightPlan):lightPlan_.build(blocks))&&prepareSharedLight(d);
+        if(!sharedLight)lightMemo_.invalidateGpu();
         if(!blocks.empty()&&(!source(d,scene,profile,error)||
            !uploadBlocks(d,c,sharedLight?lightPlan_.records:blocks,profile,error)))return false;
         if(sharedLight){
-            sharedLight=dispatchLight(c,constants,shadow,UINT(blocks.size()));
+            const lt25::LightKey key{memoEnabled?*memoInputs:lt25::LightInputs{},shadowRevision,sourceView_.Get(),shadow,c};
+            const bool lightHit=memoEnabled&&lightMemo_.gpuHit(key,sameLightPlan);
+            if(!lightHit){
+                lightMemo_.invalidateGpu();
+                sharedLight=dispatchLight(c,constants,shadow,UINT(blocks.size()));
+                if(sharedLight&&memoEnabled)lightMemo_.commit(key);
+            }
             if(sharedLight){
                 profile.ze2LitTriangles=lightPlan_.unique;
                 profile.ze2SavedTriangles=lightPlan_.saved;
@@ -375,14 +391,14 @@ class ProjectedOptics {
     }
 public:
     ID3D11ShaderResourceView* view()const{return srv_.Get();}
-    void invalidate(){renderedKey_=0;sourceView_.Reset();sourceBuffer_.Reset();uploadedBlocks_.clear();for(auto& layer:resident_)layer.data.clear();}
+    void invalidate(){lightMemo_.invalidate();renderedKey_=0;sourceView_.Reset();sourceBuffer_.Reset();uploadedBlocks_.clear();for(auto& layer:resident_)layer.data.clear();}
     bool render(ID3D11Device* d,ID3D11DeviceContext* c,const Scene& scene,const Camera& cam,const ShadowMap& sh,uint64_t shadowRevision,ID3D11ShaderResourceView* shadow,const EscargotPacketBuild& plan,int w,int h,const float clear[4],
         ID3D11Buffer* constants,ID3D11ShaderResourceView* albedo,ID3D11ShaderResourceView* preserved,
         ID3D11SamplerState* wrap,ID3D11SamplerState* clamp,ID3D11RasterizerState* raster,
-        ID3D11DepthStencilState* opaque,ID3D11DepthStencilState* transparent,ID3D11BlendState* blend,EscargotProfile& profile,std::wstring& error){
+        ID3D11DepthStencilState* opaque,ID3D11DepthStencilState* transparent,ID3D11BlendState* blend,EscargotProfile& profile,std::wstring& error,const lt25::LightInputs* memoInputs=nullptr){
         using Clock=std::chrono::steady_clock;auto started=Clock::now();
         if(device_!=d){*this=ProjectedOptics{};device_=d;}
-        if(plan.resident.enabled)return renderResident(d,c,scene,cam,sh,shadowRevision,plan,w,h,clear,constants,albedo,preserved,shadow,wrap,clamp,raster,opaque,transparent,blend,profile,error);
+        if(plan.resident.enabled)return renderResident(d,c,scene,cam,sh,shadowRevision,plan,w,h,clear,constants,albedo,preserved,shadow,wrap,clamp,raster,opaque,transparent,blend,profile,error,memoInputs);
         const auto count=plan.projectedVertices.size()/10;
         if(w<=0||h<=0||plan.projectedRanges.size()>4||plan.projectedVertices.size()%10||count>360000){error=L"Object006 projection budget exceeded";return false;}
         if(plan.data.size()<8||plan.data.size()%4){error=L"Object006 invalid receiver map";return false;}
