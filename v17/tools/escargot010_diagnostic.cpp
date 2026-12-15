@@ -105,6 +105,28 @@ int main(int argc,char** argv){
   log(row);++frames;if(!ok){++failures;const auto msg=QString("phase=%1 error=%2 native=%3 feature=%4").arg(phase,result.error,result.nativeFailure,result.featureFailure).toUtf8();std::fprintf(stderr,"%s\n",msg.constData());std::fflush(stderr);}
   return ok;
  };
+ if(args.contains("--lt25-parity")){
+  if(!esc||!atlas)return 14;
+  const auto* place=find("v4_place");if(!place)return 10;
+  r.directPresent=false;r.renderHour=r.shadowHour=night?1.f:14.75f;
+  const float offsets[]={0.f,.01f,.01f,.025f,0.f,0.f};
+  for(const auto* pose:{place,pool,ext,inside}){
+   int step=0;
+   for(float dx:offsets){
+    r.cameraPose=*pose;r.cameraPose.eye.x+=dx;r.cameraPose.target.x+=dx;
+    ++r.generation;r.serial->store(r.generation);
+    const auto shot=execute(r);
+    const QString name=pose->id+QStringLiteral("-%1.png").arg(step);
+    const bool ok=shot.error.isEmpty()&&!shot.featureFallback&&!shot.nativeFallback&&shot.escargotTelemetry.available&&
+      shot.image.size()==QSize(r.width,r.height)&&shot.image.save(out.filePath(name));
+    log({{"type","lt25_parity"},{"camera",pose->id},{"step",step},{"file",name},{"ok",ok},{"error",shot.error}});
+    if(!ok)return 15;
+    ++step;
+   }
+  }
+  m3d::releaseDirectX11ResourcesForCurrentThread();
+  log({{"type","end"},{"frames",24},{"failed",0}});return 0;
+ }
  if(args.contains("--temporal-route")){
   if(!esc||!atlas)return 14;
   r.directPresent=false;
