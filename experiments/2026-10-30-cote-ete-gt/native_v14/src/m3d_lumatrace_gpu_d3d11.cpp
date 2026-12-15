@@ -22,6 +22,7 @@
 namespace m3d { namespace lumatrace_gpu {
 
 void Compute::reset() noexcept {
+    paramsMemo_.invalidate();paramsMemo_.beginFrame();
     resetSurface();resetExtended();lightGeneration_=0;sharedRaySrv_.Reset();
     bvhBuffer_.Reset();orderBuffer_.Reset();radianceBuffer_.Reset();paramsBuffer_.Reset();
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
@@ -187,6 +188,14 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
     return true;
 }
 
+bool Compute::uploadParams(ID3D11DeviceContext* context,const Params& p){
+    if(!context||!paramsBuffer_){paramsMemo_.invalidate();return false;}
+    return paramsMemo_.submit(p,paramsBuffer_.Get(),context,lt25::uploadMemoEnabled(),[&](const Params& value){
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+        std::memcpy(mapped.pData,&value,sizeof(value));context->Unmap(paramsBuffer_.Get(),0);return true;
+    });
+}
 bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertexStream,
                        ID3D11ShaderResourceView* indices,const Scene& scene,ID3D11ShaderResourceView* albedo,
                        ID3D11ShaderResourceView* preserved,ID3D11SamplerState* sampler,
@@ -271,10 +280,8 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
     std::memcpy(localKey.data(),&local,sizeof(local));
     std::memcpy(fullKey.data(),&p,sizeof(p));
     auto upload=[&](const Params& params){
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
-            error=L"Upload constantes LumaTrace impossible.";return false;}
-        std::memcpy(mapped.pData,&params,sizeof(params));context->Unmap(paramsBuffer_.Get(),0);return true;
+        if(!uploadParams(context,params)){error=L"Upload constantes LumaTrace impossible.";return false;}
+        return true;
     };
     auto unbind=[&](){
         ID3D11ShaderResourceView* ns[16]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
