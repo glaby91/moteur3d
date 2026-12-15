@@ -7,6 +7,7 @@
 #include "m3d_lumatrace2_plan.h"
 #include "m3d_lumatrace2_safety.h"
 #include "m3d_lumatrace15_plan.h"
+#include "m3d_lt25_upload_memo.h"
 #include <new>
 #include <stdexcept>
 
@@ -96,6 +97,8 @@ public:
     void resetSurface() noexcept;
     void resetExtended() noexcept;
     void reset() noexcept;
+    void beginUploadFrame() noexcept {paramsMemo_.beginFrame();}
+    lt25::UploadCounts uploadCounts()const noexcept{return paramsMemo_.counts();}
 private:
     struct alignas(16) Params {
         uint32_t counts[4];
@@ -109,6 +112,8 @@ private:
         float cones[lumatrace_adaptive::maxLocalLights][4];
     };
     static_assert(sizeof(Params)==15488 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
+    lt25::UploadMemo<Params> paramsMemo_;
+    bool uploadParams(ID3D11DeviceContext* context,const Params& p);
 
     bool makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
                               UINT stride,UINT bind,D3D11_USAGE usage,
