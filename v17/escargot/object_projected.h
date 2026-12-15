@@ -265,6 +265,7 @@ class Session {
         std::vector<RankedReceiver> receivers;
     };
     std::vector<size_t> lastAdmitted_,providerPatches_;
+    bool lastAtomicPanelField_=false;
     std::shared_ptr<const PoseLocks> providerLocks_;
     std::weak_ptr<const lt2::OpticalProvider> providerCache_;
     uint32_t epoch_=1,frame_=0;float day_=-1;V sun_{};
@@ -413,8 +414,38 @@ class Session {
     }
     // Rank geometry using only immutable catalogue data and explicit history.
     // The original per-block visibility and lock margin are unchanged.
+    // Packet traversal for complete atomic sources: no heap and no distance
+    // evaluation at leaves. Each lane preserves scalar DFS leaf order.
+    using IndexPacket=std::array<std::vector<size_t>,tileBatch>;
+    void prepareCompleteIndices(const Camera& c,int w,int h,const std::vector<ReceiverPatch>& admitted,
+                                size_t first,const std::vector<unsigned char>& complete,
+                                IndexPacket& lists,std::array<uint32_t,tileBatch>& visits)const{
+        using Lanes=std::array<unsigned,tileBatch>;
+        Lanes lanes{};size_t active=0;
+        std::vector<PreparedFootprint<V>> wide;wide.reserve(tileBatch);
+        const size_t count=std::min(tileBatch,admitted.size()-first);
+        const float margin=float(std::clamp(std::min(w,h)/48,8,24));
+        for(size_t i=0;i<count;++i){
+            const auto& patch=admitted[first+i];
+            wide.emplace_back(reflectedCamera(c,patch.plane),guardRect(patch.candidate.bounds,w,h),w,h,margin);
+            lists[i].clear();visits[i]=0;
+            if(complete[first+i])lanes[active++]=unsigned(i);
+        }
+        const auto visit=[&](auto&& recurse,size_t id,const Lanes& incoming,size_t n)->void{
+            const auto& node=sourceIndex_[id];Lanes visible{};size_t used=0;
+            for(size_t i=0;i<n;++i){const unsigned lane=incoming[i];++visits[lane];
+                if(!wide[lane].outside(node.box))visible[used++]=lane;}
+            if(!used)return;
+            if(node.leaf){
+                for(size_t i=0;i<used;++i){auto& dst=lists[visible[i]];
+                    dst.insert(dst.end(),sourceOrder_.begin()+node.begin,sourceOrder_.begin()+node.end);}
+            }else{recurse(recurse,node.left,visible,used);recurse(recurse,node.right,visible,used);}
+        };
+        if(active&&!sourceIndex_.empty())visit(visit,0,lanes,active);
+    }
     RankedReceiver rankOne(const Camera& c,int w,int h,const ReceiverPatch& patch,
-                           const LockedSources& locks,bool optimized,uint32_t smallQuota=0,TileQueue* tile=nullptr,bool complete=false)const{
+                           const LockedSources& locks,bool optimized,uint32_t smallQuota=0,TileQueue* tile=nullptr,bool complete=false,
+                           const std::vector<size_t>* packet=nullptr,uint32_t packetVisits=0)const{
         RankedReceiver result;result.patch=patch.index;
         const auto& a=patch.candidate;const auto p=patch.plane;
         const Rect footprint=guardRect(a.bounds,w,h);
@@ -431,7 +462,8 @@ class Session {
             return dot(support-p.p,sideNormal)>=-.001f;
         };
         Metrics m;std::vector<size_t> indices;
-        if(tile)m.indexVisits=tile->visits;
+        if(packet)m.indexVisits=packetVisits;
+        else if(tile)m.indexVisits=tile->visits;
         else if(!sourceIndex_.empty()){
             if(optimized)queryPreparedIndex(0,wide,indices,m);
             else queryIndex(0,reflected,footprint,w,h,indices,m,margin);
@@ -449,10 +481,11 @@ class Session {
             return da==db?a.id<b.id:da<db;
         });
         uint32_t availableCost=0;
-        const size_t candidates=tile?tile->keys.size():indices.size();
+        const auto& candidateIndices=packet?*packet:indices;
+        const size_t candidates=tile?tile->keys.size():candidateIndices.size();
         for(size_t j=0;j<candidates;++j){
             const double cachedDistance=tile?tile->keys.front().distance2:0.;
-            const size_t index=tile?tile->take():indices[j];
+            const size_t index=tile?tile->take():candidateIndices[j];
             const auto& source=sources_[index];if(source.id==a.object)continue;++m.testedObjects;
             const auto found=locks.find(source.id);
             const auto* previous=found==locks.end()?nullptr:&found->second;
@@ -520,6 +553,7 @@ class Session {
         };
         const bool panelField=ze2_&&trace_&&admitted.size()>maxReceivers&&
             std::count_if(admitted.begin(),admitted.end(),mirrorPanel)>=8;
+        lastAtomicPanelField_=panelField&&atomicSources_;
         // A pool in a primary layer must not toggle the entire field back
         // to the old 75/25 split. Reserve at least 23232 for other primaries.
         constexpr uint32_t panelLimit=1536;
@@ -586,7 +620,13 @@ class Session {
         }
         lastAdmitted_.clear();
         TileQueues queues;
+        IndexPacket completeIndices;
+        std::array<uint32_t,tileBatch> completeVisits{};
+        std::vector<unsigned char> completeLanes(admitted.size());
+        for(size_t k=0;k<admitted.size();++k)completeLanes[k]=atomicSlot(k)&&!held[k];
         for(size_t k=0;k<admitted.size();++k){
+            if(optimized&&lastAtomicPanelField_&&k%tileBatch==0)
+                prepareCompleteIndices(c,w,h,admitted,k,completeIndices,completeVisits);
             const auto& patch=admitted[k];const auto& a=patch.candidate;const auto p=patch.plane;auto& rw=work[k];
             lastAdmitted_.push_back(patch.index);
             rw.footprint=guardRect(a.bounds,w,h);rw.reflected=c;rw.reflected.eye=mirror(c.eye,p);
@@ -612,7 +652,9 @@ class Session {
                     const size_t lane=(k-maxReceivers)%tileBatch;
                     tile=&queues[lane];
                 }
-                fallback=rankOne(c,w,h,patch,locks,optimized,quota,tile,atomicSlot(k));ready=&fallback;}
+                const bool packet=optimized&&completeLanes[k];
+                fallback=rankOne(c,w,h,patch,locks,optimized,quota,tile,atomicSlot(k),
+                    packet?&completeIndices[k%tileBatch]:nullptr,packet?completeVisits[k%tileBatch]:0);ready=&fallback;}
             else ++m.asyncRankHits;
             m.indexVisits+=ready->visits;m.testedObjects+=ready->objects;
             if(ready==&fallback){
@@ -1034,7 +1076,7 @@ public:
     bool valid()const{return adaptive_?!sourceIndex_.empty():bool(trace_);}
     std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self,bool force=false){
         // Small pool/interior plans cost less than scheduling a second worker.
-        if(!adaptive_||lastAdmitted_.empty()||(!force&&cachedMetrics_.testedObjects<256))return {};
+        if(!adaptive_||lastAdmitted_.empty()||lastAtomicPanelField_||(!force&&cachedMetrics_.testedObjects<256))return {};
         if(providerPatches_==lastAdmitted_&&providerLocks_&&*providerLocks_==locked_)
             if(auto existing=providerCache_.lock())return existing;
         auto patches=lastAdmitted_;
