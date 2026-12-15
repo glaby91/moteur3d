@@ -27,6 +27,8 @@ class AngularMap:
     def __post_init__(self):
         if self.rgba.ndim!=5 or self.rgba.shape[-1]!=4 or self.depth.shape!=self.rgba.shape[:-1]:
             raise ValueError('atlas shape')
+        if self.rgba.dtype!=np.uint8 or not np.isfinite(self.depth).all() or np.any(np.abs(self.depth)>1.000001):raise ValueError('atlas channels or depth range')
+        self.rgba.setflags(write=False);self.depth.setflags(write=False)
     def select(self,direction):
         x,y,z=unit(direction);e,a=self.rgba.shape[:2]
         yaw=math.atan2(x,z)%math.tau
@@ -43,15 +45,16 @@ class Instance:
 class Session:
     def __init__(self,maps,cache_bytes=64<<20):
         self.maps=maps;self.limit=cache_bytes;self.cache=OrderedDict();self.bytes=0
-    def pattern(self,asset,angle,diameter,stats):
-        key=(asset,angle,diameter)
+    def pattern(self,asset,angle,diameter,stats,m=None,clip=None):
+        key=(asset,angle,diameter,clip)
         if key in self.cache:
             self.cache.move_to_end(key);stats['cache_hits']+=1
             return self.cache[key]
-        m=self.maps[asset];rgba=m.rgba[angle];depth=m.depth[angle]
+        m=self.maps[asset] if m is None else m;rgba=m.rgba[angle];depth=m.depth[angle]
         # Nearest preserves mask/depth correspondence. Filtered mode is future work.
-        h,w=depth.shape;xs=np.minimum(w-1,((np.arange(diameter)+.5)*w/diameter).astype(int))
-        ys=np.minimum(h-1,((np.arange(diameter)+.5)*h/diameter).astype(int))
+        h,w=depth.shape;L,T,R,B=clip if clip is not None else (0,0,diameter,diameter)
+        xs=np.minimum(w-1,((np.arange(L,R)+.5)*w/diameter).astype(int))
+        ys=np.minimum(h-1,((np.arange(T,B)+.5)*h/diameter).astype(int))
         p=(rgba[ys[:,None],xs],depth[ys[:,None],xs])
         cost=sum(x.nbytes for x in p)
         stats['extractions']+=1
@@ -60,14 +63,17 @@ class Session:
                 _,old=self.cache.popitem(last=False);self.bytes-=sum(x.nbytes for x in old)
             self.cache[key]=p;self.bytes+=cost
         return p
-    def render(self,size,instances,eye=(0,0,0),target=(0,0,1),hfov=70,ambient=1.,early_z=True):
-        w,h=size;f=w/(2*math.tan(math.radians(hfov)/2));eye=np.asarray(eye,dtype=float)
+    def render(self,size,instances,eye=(0,0,0),target=(0,0,1),hfov=70,ambient=1.,early_z=True,use_cache=True):
+        w,h=size
+        if min(w,h)<=0 or not 0<hfov<180 or not math.isfinite(ambient) or ambient<0:raise ValueError('camera')
+        if not use_cache:self.cache.clear();self.bytes=0
+        f=w/(2*math.tan(math.radians(hfov)/2));eye=np.asarray(eye,dtype=float)
         right,up,forward=basis(np.asarray(target)-eye)
         rgb=np.zeros((h,w,3),np.uint8);zbuf=np.full((h,w),np.inf)
         owner=np.full((h,w),-1,np.int32);pending=[]
         stats=dict(objects=len(instances),outside=0,near_unsupported=0,occluded=0,extractions=0,cache_hits=0,placements=0,alpha_fragments=0)
         for i,obj in enumerate(instances):
-            if obj.radius<=0:raise ValueError('invalid radius')
+            if obj.radius<=0 or not np.isfinite((*obj.center,obj.radius,obj.yaw)).all():raise ValueError('invalid radius')
             p=np.asarray(obj.center)-eye;x,y,z=(p@right,p@up,p@forward);r=obj.radius
             if z+r<=.05:stats['outside']+=1;continue
             if z-r<=.05:stats['near_unsupported']+=1;continue
@@ -84,9 +90,12 @@ class Session:
             if early_z and np.all(Z<near-1e-8):stats['occluded']+=1;continue
             # Select camera direction in asset coordinates (inverse yaw).
             c,s=math.cos(obj.yaw),math.sin(obj.yaw);x,y,zz=-p
-            angle=self.maps[obj.asset].select((c*x-s*zz,y,s*x+c*zz))
-            rgba,dep=self.pattern(obj.asset,angle,d,stats)
-            rgba=rgba[T-t:B-t,L-l:R-l];dep=dep[T-t:B-t,L-l:R-l]
+            m=self.maps[obj.asset]
+            angle=m.select((c*x-s*zz,y,s*x+c*zz))
+            clip=None if d<=max(w,h)*2 else (L-l,T-t,R-l,B-t)
+            rgba,dep=self.pattern(obj.asset,angle,d,stats,m,clip)
+            if clip is None:rgba=rgba[T-t:B-t,L-l:R-l];dep=dep[T-t:B-t,L-l:R-l]
+            if not use_cache:self.cache.clear();self.bytes=0
             depth=z+dep*obj.radius
             alpha=rgba[:,:,3]
             O=owner[T:B,L:R]
