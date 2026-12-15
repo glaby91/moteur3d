@@ -1,0 +1,7 @@
+# LT2.5.002 — exact visibility memo
+
+Opt-in with CSE_WARP_LT25_VISIBILITY_MEMO=1 before launch; default OFF. Requires the existing LT2 async preparation worker. Only geometry masks are memoized; exact camera and immutable catalogue pointer identity are required, not the request sequence or optical provider identity. Existing downstream validity checks remain intact. Optical rank is always prepared independently. No images, predicted poses or lighting reused. One worker-local entry, weak owner, maximum 4 MiB of logical mask data, safe fallback if cache copy fails. Different cameras and catalogue rebuilds miss. Potential overhead on misses due to copying; profile before promotion.
+
+Local GCC C++17 -O2 -Wall -Wextra -Werror -pedantic and UBSan standalone tests passed: 10,000 synthetic frames, 3,956 builds and 6,044 cache hits, exact mask parity on all frames; returned mutation isolated, no retained catalogue ownership, null catalogue case. This workload is deliberately repetitive; no actual engine FPS gain inferred. Tested Git blobs: 8953ca4163bac611f1df6eba2d12e59c1334b86e and 616b2850af503e88b493c4ba471f63a8f9a81c16. Native adapter not compiled; actual camera/catalogue lifetime, miss cost, optical and visual parity and physical GPU A/B pending. Master unchanged.
+
+Next: prove conservative frustum reuse under moving cameras and compare with existing LT2 geometry optimizations. Do not reuse masks for nearby but different poses without per-chunk proof.
