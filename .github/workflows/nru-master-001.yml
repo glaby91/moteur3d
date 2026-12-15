@@ -45,8 +45,10 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           mkdir NRU-Master-001
           Copy-Item build/Release/nru_cpu_master.exe NRU-Master-001/
+          Copy-Item build/v16/Release/moteur3d_v16_core.dll NRU-Master-001/
+          Copy-Item v17/nru/master001/README.md NRU-Master-001/
           Copy-Item v17/nru/master001/*.bat NRU-Master-001/
-          windeployqt --release --no-translations NRU-Master-001/nru_cpu_master.exe
+          windeployqt --release --no-translations NRU-Master-001/nru_cpu_master.exe NRU-Master-001/moteur3d_v16_core.dll
           if ($LASTEXITCODE) { exit 1 }
           curl.exe -fLsS --retry 2 -o scene.zip https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip
           if ((Get-FileHash scene.zip).Hash -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162') { throw 'Scene checksum' }
@@ -54,7 +56,8 @@ jobs:
           Move-Item stage/benchmark-civic NRU-Master-001/
           cd NRU-Master-001
           ./nru_cpu_master.exe benchmark-civic/scene.json test 64 48 4 capture-piscine 256
-          if ($LASTEXITCODE) { exit 1 }
+          if ($LASTEXITCODE) { throw "Windows render test failed: $LASTEXITCODE" }
+          if (!(Test-Path test/master.pfm)) { throw "Missing HDR master" }
           Remove-Item -Recurse test
       - uses: actions/upload-artifact@v6
         with:
