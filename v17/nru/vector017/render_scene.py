@@ -9,6 +9,7 @@ from tiled import Session
 from light import encode
 from mesh_charts import compile_mesh
 from sphere_charts import sphere_charts
+from chart_dictionary import Dictionary,save
 
 def read(root,rel):
     p=(root/rel).resolve()
@@ -76,9 +77,7 @@ def main():
         return json.dumps([obj['geometry'],obj.get('size',mesh.get('size',[1,1,1]))],separators=(',',':'))
     learned={};bounds={};learn_start=time.perf_counter()
     if a.dictionary and a.dictionary.exists():
-        with gzip.open(a.dictionary,'rt') as f: stored=json.load(f)
-        if stored['signature']!=signature:raise ValueError('stale dictionary')
-        learned=stored['families'];bounds=stored.get('bounds',{})
+        learned=Dictionary(a.dictionary,signature);bounds=learned.bounds
     else:
         for obj in tables['instances'].values():
             mesh=tables['geometry'][obj['geometry']]
@@ -92,12 +91,12 @@ def main():
             if points:bounds[key]=tuple((min(p[i] for p in points),max(p[i] for p in points)) for i in range(3))
         if a.dictionary:
             a.dictionary.parent.mkdir(parents=True,exist_ok=True)
-            tmp=a.dictionary.with_suffix('.tmp')
-            with gzip.open(tmp,'wt',compresslevel=3) as f:json.dump(dict(signature=signature,families=learned,bounds=bounds),f,separators=(',',':'))
-            tmp.replace(a.dictionary)
+            save(a.dictionary,signature,learned,bounds)
     learn_seconds=time.perf_counter()-learn_start
     print('Dictionary families',len(learned),'seconds',learn_seconds,flush=True)
-    if a.learn_only:return
+    if a.learn_only:
+        if isinstance(learned,Dictionary):learned.close()
+        return
     if not bounds:
         for key,charts in learned.items():
             points=[tuple(o[i]+u[i]*x+v[i]*y for i in range(3)) for o,u,v,outline,normal,merged in charts for x,y in outline]
@@ -158,7 +157,8 @@ def main():
         assert image.tobytes()==repeat.tobytes(), 'repeat image mismatch'
     bg=Image.new('RGBA',size,(130,165,190,255));bg.alpha_composite(image);bg.convert('RGB').save(a.out/'nru_scene.png')
     im.save(a.out/'atlas.png')
-    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),learned_mesh_families=len(learned),dictionary_s=learn_seconds,preparation_s=prep,composition_s=elapsed,repeat_composition_s=repeat_times,repeat_cache_hits=repeat_hits,**stats,limitations='Box and authored mesh planar charts; curved mesh facets remain separate; approximate material mapping and light; spheres use planar approximation; no native reflections, exact UV, texture repeat or reference parity.')
+    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),learned_mesh_families=len(learned),loaded_families=learned.loaded if isinstance(learned,Dictionary) else len(learned),dictionary_bytes=a.dictionary.stat().st_size if a.dictionary else 0,dictionary_s=learn_seconds,preparation_s=prep,composition_s=elapsed,repeat_composition_s=repeat_times,repeat_cache_hits=repeat_hits,**stats,limitations='Box and authored mesh planar charts; curved mesh facets remain separate; approximate material mapping and light; spheres use planar approximation; no native reflections, exact UV, texture repeat or reference parity.')
     (a.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2),flush=True)
+    if isinstance(learned,Dictionary):learned.close()
     assert surfaces and image.getbbox(), 'empty render'
 if __name__=='__main__':main()
