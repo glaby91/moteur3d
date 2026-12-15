@@ -93,7 +93,7 @@ struct Result {
     uint32_t zReflectActive=0,zReflectTotal=0,zReflectDeferred=0;
     double zReflectSelectUs=0; bool zReflectEnabled=false;
     bool lumaTrace2Pending=false;
-    bool lt2PrepEnabled=false,lt2PrepHit=false;
+    bool lt2PrepEnabled=false,lt2PrepHit=false,lt25VisibilityMemoHit=false;
     bool shadowPrefetchHit=false;
     double shadowPrefetchWaitMs=0,shadowPrefetchComputeMs=0;
     double lt2PrepMs=0,lt2PrepAgeMs=0;
