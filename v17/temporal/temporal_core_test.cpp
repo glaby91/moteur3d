@@ -9,7 +9,10 @@ int main(){
     assert(d(k)==Decision::ExactReuse);
     auto p=k; ++p.pose;
     assert(d(p)==Decision::RevalidateCandidate);
-    assert(d(p,Scope::WorldInvariant)==Decision::ExactReuse);
+    assert(d(p,Scope::WorldInvariant)==Decision::RevalidateCandidate);
+    auto world=e; world.scope=Scope::WorldInvariant;
+    assert(classify(world,p,11,2,Scope::WorldInvariant)==Decision::ExactReuse);
+    assert(classify(world,p,11,2,Scope::ViewDependent)==Decision::RevalidateCandidate);
     assert(classify(e,k,9,2,Scope::ViewDependent)==Decision::Recompute);
     assert(classify(e,k,13,2,Scope::ViewDependent)==Decision::Recompute);
     assert(classify(e,k,12,2,Scope::ViewDependent)==Decision::ExactReuse);
