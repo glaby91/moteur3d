@@ -12,12 +12,14 @@ template<class Frame,class Catalogue> class VisibilityMemo {
 public:
     template<class Camera,class Same,class Build>
     Frame prepare(const Camera& cam,const std::shared_ptr<const Catalogue>& owner,
-                  Same same,Build build) {
+                  Same same,Build build,bool* hit=nullptr) {
+        if(hit)*hit=false;
         if(owner&&cached_&&owner_.lock()==owner&&same(cached_->camera,cam)) {
             try {
                 Frame result=*cached_;
                 result.catalogue=owner;
                 result.camera=cam; // Refresh non-culling camera metadata for optical work.
+                if(hit)*hit=true;
                 return result;
             } catch(...) { cached_.reset(); owner_.reset(); }
         }
