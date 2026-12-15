@@ -16,6 +16,25 @@ public:
     Visibility(int width,int height):w(width),h(height),samples(size_t(w)*h){}
     // Camera space x and y scaled by the horizontal/vertical half FOV tangents.
     bool add(size_t id,Point a,Point b,Point c){
+        // Clip triangles crossing the near plane rather than dropping the
+        // entire visible portion from receiver ranking.
+        constexpr double nearZ=.08;
+        if(a.z<nearZ||b.z<nearZ||c.z<nearZ){
+            Point input[3]={a,b,c},output[4];unsigned n=0;
+            for(unsigned i=0;i<3;++i){
+                const Point p=input[i],q=input[(i+1)%3];
+                const bool pin=p.z>=nearZ,qin=q.z>=nearZ;
+                if(pin)output[n++]=p;
+                if(pin!=qin){
+                    const double t=(nearZ-p.z)/(q.z-p.z);
+                    output[n++]={p.x+t*(q.x-p.x),p.y+t*(q.y-p.y),nearZ};
+                }
+            }
+            if(n<3)return false;
+            bool valid=false;
+            for(unsigned i=1;i+1<n;++i)valid=add(id,output[0],output[i],output[i+1])||valid;
+            return valid;
+        }
         for(auto p:{&a,&b,&c}){
             if(!(p->z>=.08))return false;
             p->z=1./p->z;
