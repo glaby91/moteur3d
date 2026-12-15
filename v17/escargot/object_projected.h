@@ -531,7 +531,32 @@ class Session {
                 for(auto& limit:primaryLimits)if(!limit)limit=(triangleBudget-reserved)/other;
             }
         }
-        const auto slotLimit=[&](size_t k){return k<maxReceivers?primaryLimits[k]:panelLimit;};
+        // Keep the legacy plan unchanged unless atomic ZE2 is explicitly enabled.
+        // Redistribute the existing padded budget by projected receiver area.
+        std::vector<uint32_t> adaptiveLimits(admitted.size());
+        if(panelField&&atomicSources_){
+            uint32_t remaining=triangleBudget;
+            double sum=0.;
+            std::vector<double> weights(admitted.size());
+            for(size_t k=0;k<admitted.size();++k){
+                const bool mirror=mirrorPanel(admitted[k]);
+                adaptiveLimits[k]=mirror?512u:4096u;
+                remaining-=adaptiveLimits[k];
+                const auto& b=admitted[k].candidate.bounds;
+                weights[k]=std::sqrt(std::max(1.,double(b.w)*b.h));
+                sum+=weights[k];
+            }
+            const uint32_t available=remaining;
+            for(size_t k=0;k<admitted.size();++k){
+                const uint32_t share=std::min(remaining,uint32_t(double(available)*weights[k]/sum));
+                adaptiveLimits[k]+=share;remaining-=share;
+            }
+            for(size_t k=0;remaining&&k<adaptiveLimits.size();++k,--remaining)++adaptiveLimits[k];
+        }
+        const auto slotLimit=[&](size_t k){
+            if(panelField&&atomicSources_)return adaptiveLimits[k];
+            return k<maxReceivers?primaryLimits[k]:panelLimit;
+        };
         const auto atomicSlot=[&](size_t k){return atomicSources_&&panelField&&mirrorPanel(admitted[k]);};
         std::vector<std::set<uint32_t>> discovered(admitted.size());
         std::vector<unsigned char> held(admitted.size());
@@ -563,7 +588,7 @@ class Session {
             const auto found=locked_.find(patch.index);
             const auto& locks=found==locked_.end()?emptyLocks:found->second;
             const RankedReceiver* ready=nullptr;
-            if(!atomicSlot(k)&&(!panelField||slotLimit(k)!=panelLimit)&&compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
+            if(!(panelField&&atomicSources_)&&!atomicSlot(k)&&(!panelField||slotLimit(k)!=panelLimit)&&compatible&&prepared->locks&&(!atlas_||k<maxReceivers)){
                 const auto old=prepared->locks->find(patch.index);
                 const auto& preparedLocks=old==prepared->locks->end()?emptyLocks:old->second;
                 if(preparedLocks==locks)for(const auto& item:prepared->receivers)
