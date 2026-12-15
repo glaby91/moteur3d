@@ -1,0 +1,37 @@
+name: ZE2 independent Blender reference
+on:
+  push:
+    branches: [feature/z-escargot2-spiral-cluster-001]
+    paths: ['v17/tools/ze2_blender_reference650.py','.github/workflows/ze2-independent-blender.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install independent renderer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+          blender --version
+      - name: Extract exact authored scene
+        run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip -d scene
+          test -f scene/benchmark-civic/scene.json
+      - name: Render and trace independent geometric reference
+        run: |
+          mkdir -p reference
+          blender -b -t 4 --python-exit-code 1 --python v17/tools/ze2_blender_reference650.py -- scene/benchmark-civic reference
+          test -s reference/cycles.png
+          test -s reference/reflection_ids.png
+          test -s reference/report.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: V17.650-independent-Blender-reference
+          path: reference/
