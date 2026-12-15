@@ -1128,7 +1128,7 @@ public:
         // Hysteresis prevents zoom jitter at the density boundary.
         compactAtlas_=spiral&&temporal_&&mirrorPixels>(compactAtlas_?66096u:77760u);
         atlasTiles_.clear();
-        atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75));
+        atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75),atomicSources_&&dense);
         for(const auto& a:candidates){
             if(used.count(a.candidate.object))continue;
             if(admitted.size()>=maxReceivers){
