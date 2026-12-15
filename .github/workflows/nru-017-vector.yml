@@ -24,6 +24,8 @@ jobs:
       - run: python v17/nru/vector017/test_tiled.py
       - run: python v17/nru/vector017/test_light.py
       - run: python v17/nru/vector017/test_project.py
+      - run: python v17/nru/vector017/chart_dictionary.py
+      - run: python v17/nru/vector017/test_upgrade.py
       - run: python v17/nru/vector017/render_demo.py nru-output
       - uses: actions/upload-artifact@v4
         with:
@@ -36,16 +38,18 @@ jobs:
           echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
           python -m zipfile -e source650/V17-scene.zip source650
       - name: Offline acquisition
-        run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-scene-output --dictionary nru-scene-output/dictionary.json.gz --learn-only
+        run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-scene-output --dictionary nru-scene-output/dictionary.zip --learn-only
       - name: Render pool from learned dictionary
-        run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-scene-output --dictionary nru-scene-output/dictionary.json.gz --repeat 3
-      - name: Render pool without frustum rejection
-        run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-reference --dictionary nru-scene-output/dictionary.json.gz --no-cull
+        run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-scene-output --dictionary nru-scene-output/dictionary.zip --repeat 3
+      - name: Render pool using previous compositor
+        run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-reference --dictionary nru-scene-output/dictionary.zip --baseline-compositor
       - name: Check image parity
         run: |
-          python -c "from PIL import Image,ImageChops; a=Image.open('nru-scene-output/nru_scene.png'); b=Image.open('nru-reference/nru_scene.png'); assert ImageChops.difference(a,b).getbbox() is None, 'culling changed pixels'"
+          python -c "from PIL import Image,ImageChops; a=Image.open('nru-scene-output/nru_scene.png'); b=Image.open('nru-reference/nru_scene.png'); assert ImageChops.difference(a,b).getbbox() is None, 'compositor upgrade changed pixels'"
           cp nru-reference/report.json nru-scene-output/reference-report.json
+      - name: Render exterior for sphere coverage
+        run: python v17/nru/vector017/render_scene.py source650/benchmark-civic/scene.json nru-scene-output/exterior --dictionary nru-scene-output/dictionary.zip --camera v4_place
       - uses: actions/upload-artifact@v4
         with:
-          name: NRU017-V17.650-CPU-optimized
+          name: NRU017-V17.650-CPU-upgrade1000
           path: nru-scene-output/
