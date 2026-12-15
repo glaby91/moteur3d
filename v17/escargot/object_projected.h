@@ -631,7 +631,7 @@ class Session {
         for(size_t k=0;k<admitted.size();++k)completeLanes[k]=atomicSlot(k)&&!held[k];
         for(size_t k=0;k<admitted.size();++k){
             if(optimized&&lastAtomicPanelField_&&k%tileBatch==0)
-                prepareCompleteIndices(c,w,h,admitted,k,completeIndices,completeVisits);
+                prepareCompleteIndices(c,w,h,admitted,k,completeLanes,completeIndices,completeVisits);
             const auto& patch=admitted[k];const auto& a=patch.candidate;const auto p=patch.plane;auto& rw=work[k];
             lastAdmitted_.push_back(patch.index);
             rw.footprint=guardRect(a.bounds,w,h);rw.reflected=c;rw.reflected.eye=mirror(c.eye,p);
