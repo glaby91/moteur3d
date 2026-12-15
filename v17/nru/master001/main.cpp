@@ -49,8 +49,16 @@ int main(int argc,char** argv){
     const auto id=args.value(6,"v7_pool_fresco");
     const auto it=std::find_if(rt.cameras.cbegin(),rt.cameras.cend(),
         [&](const auto& preset){return preset.id==id;});
-    if(it==rt.cameras.cend()){qCritical()<<"Missing camera"<<id;return 5;}
-    const auto cam=v16::makeCamera(*it,w,h);
+    v16::CameraPreset pose;
+    if(id=="capture-piscine"){
+        pose.eye={19.597f,3.300f,-19.768f};
+        const float yaw=229.5f*PI/180.f,pitch=.4f*PI/180.f;
+        pose.target=pose.eye+V{std::sin(yaw)*std::cos(pitch),std::sin(pitch),
+                              -std::cos(yaw)*std::cos(pitch)};
+        pose.fov=70.f;
+    }else if(it!=rt.cameras.cend())pose=*it;
+    else {qCritical()<<"Missing camera"<<id;return 5;}
+    const auto cam=v16::makeCamera(pose,w,h);
     updateLighting(rt.daylightHour);
     Stats shadowStats;
     const auto shadow=buildShadow(rt.renderScene,shadowStats);
@@ -59,9 +67,9 @@ int main(int argc,char** argv){
     QDir out(args[2]);
     if(!out.mkpath(".")) return 6;
     qInfo()<<id<<w<<h<<spp<<"spp, 8 bounces, texture limit"<<tex;
-    // Same camera, seeds, sample count and preview encoding for both paths.
-    for(int mode=0;mode<2;++mode){
-        const QString prefix=out.filePath(mode?"master":"reference");
+    // Same camera, seeds, sample count and preview encoding for all paths.
+    for(int mode=0;mode<3;++mode){
+        const QString prefix=out.filePath(mode==0?"reference":mode==1?"detail":"master");
         if(QFileInfo::exists(prefix+".pfm")||QFileInfo::exists(prefix+".png")){
             qCritical()<<"Choose a fresh output directory";return 7;
         }
@@ -69,7 +77,7 @@ int main(int argc,char** argv){
         std::vector<uint32_t> rgb;
         const float scale=spp>=16?.5f:1.f;
         const auto stats=mode
-            ?renderGiMasterPass(rt.renderScene,shadow,cam,w,h,sums,rgb,0,spp,workers,serial,1,8,true,scale)
+            ?renderGiMasterPass(rt.renderScene,shadow,cam,w,h,sums,rgb,0,spp,workers,serial,1,8,mode==2,scale)
             :renderGiAccumulatePass(rt.renderScene,shadow,cam,w,h,sums,rgb,0,spp,workers,serial,1,8);
         if(stats.primarySamples!=uint64_t(w)*h*spp||rgb.size()!=size_t(w)*h) return 8;
         if(!writeMaster(prefix+".pfm",sums,w,h,spp)) return 9;

@@ -20,10 +20,44 @@ jobs:
           curl -fLsS --retry 2 -o scene.zip https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip
           echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
           unzip -q scene.zip -d civic
-          build/nru_cpu_master civic/benchmark-civic/scene.json results 160 96 16 v7_pool_fresco 512
+          build/nru_cpu_master civic/benchmark-civic/scene.json results 400 272 32 capture-piscine 1024
           python3 v17/nru/master001/verify.py results
       - uses: actions/upload-artifact@v6
         with:
           name: NRU001-pool-comparison
           path: results/
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+      - shell: pwsh
+        run: |
+          cmake -S v17 -B build -G "Visual Studio 17 2022" -A x64 -DV17_REQUIRE_SCENE=OFF -DV17_BUNDLE_SCENE=OFF -DM3D_REQUIRE_VULKAN=OFF
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build --config Release --target nru_cpu_master --parallel 4
+          if ($LASTEXITCODE) { exit 1 }
+          mkdir NRU-Master-001
+          Copy-Item build/Release/nru_cpu_master.exe NRU-Master-001/
+          Copy-Item v17/nru/master001/*.bat NRU-Master-001/
+          windeployqt --release --no-translations NRU-Master-001/nru_cpu_master.exe
+          if ($LASTEXITCODE) { exit 1 }
+          curl.exe -fLsS --retry 2 -o scene.zip https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip
+          if ((Get-FileHash scene.zip).Hash -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162') { throw 'Scene checksum' }
+          Expand-Archive scene.zip stage
+          Move-Item stage/benchmark-civic NRU-Master-001/
+          cd NRU-Master-001
+          ./nru_cpu_master.exe benchmark-civic/scene.json test 64 48 4 capture-piscine 256
+          if ($LASTEXITCODE) { exit 1 }
+          Remove-Item -Recurse test
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU-Master-001-Windows
+          path: NRU-Master-001/
           if-no-files-found: error
