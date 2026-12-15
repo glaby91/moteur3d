@@ -1,5 +1,7 @@
 #pragma once
 #include "latest_preparation.h"
+#include "../temporal/visibility_memo.h"
+#include <cstdlib>
 #include "m3d_engine.h"
 #include "src/m3d_v16_bridge.h"
 #include "src/m3d_lt2_visibility.h"
@@ -34,7 +36,18 @@ struct PrepareCamera {
         m3d::v16::CameraPreset p{};
         p.eye={k.pose[0],k.pose[1],k.pose[2]};
         p.target={k.pose[3],k.pose[4],k.pose[5]};p.fov=k.pose[6];
-        auto frame=m3d::lt2::prepare(m3d::v16::makeCamera(p,k.width,k.height),k.catalogue);
+        const auto camera=m3d::v16::makeCamera(p,k.width,k.height);
+        // Experimental LT2.5.002: one exact mask cache per preparation worker.
+        // Optical provider remains independent, including its lock history.
+        static const bool memoEnabled=[] {
+            const char* v=std::getenv("CSE_WARP_LT25_VISIBILITY_MEMO");
+            return v&&v[0]=='1'&&v[1]=='\0';
+        }();
+        auto frame=[&] {
+            if(!memoEnabled)return m3d::lt2::prepare(camera,k.catalogue);
+            thread_local cse::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;
+            return memo.prepare(camera,k.catalogue,m3d::lt2::sameCamera,m3d::lt2::prepare);
+        }();
         if(k.optical&&k.optical->prepare){
             try {frame.optical=k.optical->prepare(frame.camera,k.width,k.height);}
             catch(...) { /* optical miss: exact synchronous fallback */ }
