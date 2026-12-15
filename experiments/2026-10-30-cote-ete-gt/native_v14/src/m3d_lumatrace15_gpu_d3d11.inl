@@ -107,10 +107,8 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
             D3D11_BOX box{0,0,0,UINT(surfacePlan_.jobs.size()*sizeof(lumatrace15::JobGPU)),1,1};
             context->UpdateSubresource(surfaceJobs_.Get(),0,&box,surfacePlan_.jobs.data(),0,0);
         }
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))
+        if(!uploadParams(context,p))
             return fallback(L"LT2 V15: constants upload failed");
-        std::memcpy(mapped.pData,&p,sizeof(p));context->Unmap(paramsBuffer_.Get(),0);
         ID3D11Buffer* constants[]={paramsBuffer_.Get()};
         context->CSSetConstantBuffers(0,1,constants);
         ID3D11ShaderResourceView* srvs[15]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,nullptr,nullptr,
