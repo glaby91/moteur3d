@@ -36,7 +36,8 @@ int main(){
     cache.put(e,42);assert(cache.get(k,11,2,Scope::ViewDependent)&&*cache.get(k,11,2,Scope::ViewDependent)==42);
     for(int i=0;i<10000;++i){auto changed=k;switch(rng()%5){case 0:++changed.geometry;break;case 1:++changed.material;break;case 2:++changed.lighting;break;case 3:++changed.session;break;default:++changed.content;}
         assert(!cache.get(changed,11,2,Scope::WorldInvariant));assert(dirty(Tile{e,true,false},changed,11,2));}
-    auto moved=k;++moved.pose;assert(exactLighting(e,moved,11,2,Surface::Diffuse,true));assert(!exactLighting(e,moved,11,2,Surface::Specular,true));assert(!exactLighting(e,moved,11,2,Surface::Transparent,true));
+    auto moved=k;++moved.pose;auto world=e;world.scope=Scope::WorldInvariant;
+    assert(!exactLighting(e,moved,11,2,Surface::Diffuse,true));assert(exactLighting(world,moved,11,2,Surface::Diffuse,true));assert(!exactLighting(e,moved,11,2,Surface::Specular,true));assert(!exactLighting(e,moved,11,2,Surface::Transparent,true));
     assert(!dirty(Tile{e,true,false},k,11,2));assert(dirty(Tile{e,true,true},k,11,2));assert(dirty(Tile{e,false,false},k,11,2));assert(!cache.get(k,13,2,Scope::ViewDependent));
     auto collision=k;collision.object+=8;cache.put(Entry{collision,11,true},99);assert(!cache.get(k,11,2,Scope::ViewDependent));cache.clear();assert(!cache.get(collision,11,2,Scope::ViewDependent));
     assert(optionalBudget(100,70,10)==20);assert(optionalBudget(100,110,1)==0);assert(optionalBudget(100,90,20)==0);Budget b{20,0};assert(b.reserve(15));assert(!b.reserve(6));assert(b.reserve(5));assert(!b.reserve(UINT64_MAX));
