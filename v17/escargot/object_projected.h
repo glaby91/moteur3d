@@ -468,7 +468,7 @@ class Session {
                 const bool wasLocked=previous&&std::binary_search(previous->begin(),previous->end(),block.draw.first);
                 if(onSide(block.bounds)&&!outside(block.bounds,wasLocked)){
                     visibleBlocks.push_back(i);
-                    if(smallQuota){availableCost=std::min(smallQuota+32u,availableCost+escargotResidentWidth(block.draw.count));
+                    if(smallQuota&&!complete){availableCost=std::min(smallQuota+32u,availableCost+escargotResidentWidth(block.draw.count));
                         if(!complete&&!previous&&availableCost>=smallQuota+32u)break;}
                 }
             }
@@ -496,6 +496,8 @@ class Session {
             size_t slot;uint32_t id;double distance2;
             std::vector<size_t> visibleBlocks;
             bool priorBlocksVisible=false,priorBlockRetained=false,priorBlockCutoff=false,prior=false;
+            const std::vector<uint32_t>* priorBlocks=nullptr;
+            uint32_t spiralHits=0;
         };
         std::vector<ReceiverWork> work(admitted.size());
         std::vector<Work> ranked;
@@ -620,10 +622,10 @@ class Session {
             }
         }
         const auto previousBlocks=[&](const Work& item)->const std::vector<uint32_t>*{
-            return previousSourceBlocks(item.slot,item.id);
+            return item.priorBlocks;
         };
         const auto wasSelectedLastFrame=[&](const Work& item){return previousBlocks(item)!=nullptr;};
-        for(auto& item:ranked)item.prior=wasSelectedLastFrame(item);
+        for(auto& item:ranked){item.priorBlocks=previousSourceBlocks(item.slot,item.id);item.prior=item.priorBlocks!=nullptr;}
         std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
             const bool aLocked=a.prior,bLocked=b.prior;
             if(aLocked!=bLocked)return aLocked;
@@ -760,8 +762,9 @@ class Session {
                 const auto& d=discovered[item.slot];const auto it=d.find(item.id);
                 return it==d.end()?0:it->second;
             };
-            // Stable ties retain the existing optical distance/history ordering.
-            std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){return hits(a)>hits(b);});
+            // Cache immutable hit counts once rather than searching maps per comparison.
+            for(auto& item:ranked)item.spiralHits=hits(item);
+            std::stable_sort(ranked.begin(),ranked.end(),[](const Work& a,const Work& b){return a.spiralHits>b.spiralHits;});
         }
         // Reserve every still-visible block from the previous frame before
         // spending the remaining budget on newly visible geometry.
