@@ -439,7 +439,7 @@ class Session {
         // For cropped small receivers, rank nearest sources first and stop
         // inspecting new distant blocks when their per-tile quota is covered.
         // Old locked sources always get inspected, preserving the history policy.
-        if(smallQuota&&!tile)std::sort(indices.begin(),indices.end(),[&](size_t x,size_t y){
+        if(smallQuota&&!tile&&!complete)std::sort(indices.begin(),indices.end(),[&](size_t x,size_t y){
             const auto& a=sources_[x];const auto& b=sources_[y];
             bool al=locks.count(a.id)!=0,bl=locks.count(b.id)!=0;
             if(al!=bl)return al;
@@ -523,7 +523,7 @@ class Session {
         constexpr uint32_t panelLimit=1536;
         static_assert(panelLimit*64u<=triangleBudget,"panel budget");
         std::array<uint32_t,maxReceivers> primaryLimits{};
-        if(panelField){
+        if(panelField&&!atomicSources_){
             uint32_t other=0;
             for(size_t k=0;k<maxReceivers;++k){
                 if(mirrorPanel(admitted[k]))primaryLimits[k]=panelLimit;
@@ -591,7 +591,7 @@ class Session {
             auto reflectBasis=[&](V v){return v-p.n*(2.f*dot(v,p.n));};
             rw.reflected.f=reflectBasis(c.f);rw.reflected.r=reflectBasis(c.r);rw.reflected.u=reflectBasis(c.u);
             rw.sideNormal=p.n*(dot(c.eye-p.p,p.n)>=0?1.f:-1.f);
-            if(ze2_&&optimized&&k>=maxReceivers&&(k-maxReceivers)%tileBatch==0)
+            if(ze2_&&optimized&&!atomicSources_&&k>=maxReceivers&&(k-maxReceivers)%tileBatch==0)
                 prepareTiles(c,w,h,admitted,k,queues,held);
             if(held[k])continue;
             const auto found=locked_.find(patch.index);
@@ -606,7 +606,7 @@ class Session {
             RankedReceiver fallback;
             if(!ready){const uint32_t quota=panelField?slotLimit(k):atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
                 TileQueue* tile=nullptr;
-                if(ze2_&&optimized&&quota&&k>=maxReceivers){
+                if(ze2_&&optimized&&!atomicSources_&&quota&&k>=maxReceivers){
                     const size_t lane=(k-maxReceivers)%tileBatch;
                     tile=&queues[lane];
                 }
@@ -680,6 +680,33 @@ class Session {
         // first, then reuse the existing locks and distance ranking.
         if(ze2_&&trace_){
             const auto begin=Clock::now();
+            // Reserve samples only for actual eligible mirror panels. Allocate
+            // by screen area, in complete rounds across the panel triangles.
+            std::vector<int> samplePoints(admitted.size(),0),sampleStep(admitted.size(),0);
+            std::vector<double> sampleWeight(admitted.size(),0.);
+            if(atomicSources_){
+                unsigned spare=rayBudget;
+                for(size_t k=0;k<admitted.size();++k){
+                    if(held[k]||!mirrorPanel(admitted[k]))continue;
+                    const auto& a=admitted[k].candidate;
+                    const int n=rt_.objects[int(a.object)-1].triangleCount;
+                    sampleStep[k]=n;
+                    sampleWeight[k]=std::sqrt(std::max(1.,double(a.bounds.w)*a.bounds.h));
+                    const unsigned base=unsigned(n)*2u;
+                    if(spare>=base){samplePoints[k]=2;spare-=base;}
+                }
+                while(spare){
+                    size_t best=admitted.size();double score=-1.;
+                    for(size_t k=0;k<admitted.size();++k){
+                        const int n=sampleStep[k];
+                        if(!n||unsigned(n)>spare||(samplePoints[k]+1)*n>12)continue;
+                        const double q=sampleWeight[k]/double(samplePoints[k]+1);
+                        if(q>score){best=k;score=q;}
+                    }
+                    if(best==admitted.size())break;
+                    ++samplePoints[best];spare-=unsigned(sampleStep[best]);
+                }
+            }
             for(size_t k=0;k<admitted.size()&&m.rays<rayBudget;++k){
                 if(held[k])continue;
                 const auto& patch=admitted[k];
@@ -689,8 +716,7 @@ class Session {
                 if(object.triangleCount<1||object.triangleCount>2||waterMaterial(material)||
                    transmission(material)>=.10f||material.metallic<.8f)continue;
                 auto& rw=work[k];
-                const int samples=atomicSources_?int(std::min<size_t>(12,rayBudget/std::max<size_t>(1,admitted.size()))):12;
-                const int points=std::max(1,samples/object.triangleCount);
+                const int points=atomicSources_?samplePoints[k]:12/object.triangleCount;
                 for(int sample=0;sample<points*object.triangleCount&&m.rays<rayBudget;++sample){
                     const uint32_t primitive=uint32_t(object.firstTriangle+sample%object.triangleCount);
                     const auto& t=s.obj[primitive];
@@ -891,6 +917,7 @@ class Session {
             EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
             r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?(compactAtlas_?35u:50u):opticalPercent(a.opticalRoughness);
+            if(atomicSources_&&panelField&&mirrorPanel(admitted[k])&&k<maxReceivers)r.resolutionPercent=75u;
             if(atomicSources_&&extra&&k>=maxReceivers)r.resolutionPercent=atlasTiles_[k-maxReceivers].percent;
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
@@ -1150,11 +1177,11 @@ public:
                 atlas010::Tile tile;
                 const auto& b=a.candidate.bounds;
                 if(!atlas_||admitted.size()>=receiverLimit){++m.deferred;continue;}
-                const unsigned preferred=atomicSources_&&dense?(uint64_t(b.w)*b.h>=16000?75u:uint64_t(b.w)*b.h>=4000?50u:35u):(compactAtlas_?35u:50u);
+                const unsigned preferred=atomicSources_&&dense?(uint64_t(b.w)*b.h>=4000?75u:50u):(compactAtlas_?35u:50u);
                 auto place=[&](unsigned percent){return pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
                       std::min(w,b.x+b.w+1)-std::max(0,b.x-1),
                       std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,percent,tile);};
-                if(!place(preferred)&&!(atomicSources_&&dense&&((preferred>50&&place(50))||(preferred>35&&place(35))||place(25)))){
+                if(!place(preferred)&&!(atomicSources_&&dense&&((preferred>50&&place(50))||place(35)))){
                     ++m.deferred;continue;
                 }
                 atlasTiles_.push_back(tile);
