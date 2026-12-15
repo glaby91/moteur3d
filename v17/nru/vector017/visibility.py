@@ -31,6 +31,9 @@ def compose_visible(atlas,size,surfaces):
             den=1+g*l+i*t
             if abs(den)<1e-9:raise ValueError('projective origin on horizon')
             inv=tuple(z/den for z in (*inv,g,i))
+        if len(p.inverse)==9:
+            h,i,j=p.inverse[6:]
+            inv=(*inv,h,i,j+h*l+i*t)
         mask=None
         if p.mask is not None:
             if p.mask.size!=(r-x,d-y):raise ValueError('mask dimensions')
