@@ -1182,8 +1182,7 @@ public:
         if(timing){context_->Begin(timing->disjoint.Get());context_->End(timing->begin.Get());}
         nativeTiming.mark(1);frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
         if(escProjected){
-            const char* memo=std::getenv("CSE_WARP_LT25_SHARED_LIGHT_CACHE");
-            const bool enabled=memo&&std::strcmp(memo,"1")==0;
+            static const bool enabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_SHARED_LIGHT_CACHE");
             const auto lightInputs=enabled?escargot_gpu::lt25::LightInputs::from(cb):escargot_gpu::lt25::LightInputs{};
             if(!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error,enabled?&lightInputs:nullptr))return false;
         }
@@ -1311,6 +1310,9 @@ public:
                 nativeStats->lt25ConstantUploads=rasterUploads.uploads+computeUploads.uploads;
                 nativeStats->lt25ConstantUploadSkips=rasterUploads.skips+computeUploads.skips;
                 nativeStats->lt25ConstantBytesSkipped=rasterUploads.bytesSkipped+computeUploads.bytesSkipped;
+                nativeStats->lt25RadianceReused=lumaBvh&&lumaTraceCompute_.radianceReused();
+                nativeStats->lt25ProbeReused=lumaBvh&&lumaTraceCompute_.probeReused();
+                nativeStats->lt25SurfaceReused=lumaBvh&&lumaTraceCompute_.surfaceReused();
                 nativeStats->lt2PresentMs=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
                 nativeStats->lt2CpuBeforePresentMs=std::chrono::duration<double,std::milli>(presentStart-started).count();
                 nativeStats->lt2PreparedVisibilityChunks=lt2VisibilityUsed?uint64_t(chunks_.size())+boxChunks_.size():0;
