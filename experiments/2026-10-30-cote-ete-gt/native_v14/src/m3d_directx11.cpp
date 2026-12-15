@@ -11,6 +11,7 @@
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
 #include "m3d_lt2_visibility.h"
+#include "m3d_lt25_upload_memo.h"
 #include "m3d_lt2_geometry001.h"
 #include "m3d_lt2_experimental004.h"
 #include "m3d_dx11_r001.h"
@@ -486,6 +487,7 @@ public:
                 lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
             if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
         }
+        frameConstantsMemo_.beginFrame();lumaTraceCompute_.beginUploadFrame();
         const auto* preparation=nativeHwnd&&lumaBvh?lt2::activeFrameContext:nullptr;
         bool preparedVisibility=false,lt2VisibilityUsed=false,lt2TransparentReused=false;
         const unsigned expFlags=nativeHwnd&&lumaBvh?lt2::experimental004::mask():0u;
@@ -639,10 +641,16 @@ public:
         if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
             cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        HRESULT hr=context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped);
-        if(FAILED(hr)){error=L"Impossible de transmettre les paramètres à DirectX 11.";return false;}
-        std::memcpy(mapped.pData,&cb,sizeof(cb));context_->Unmap(constants_.Get(),0);
+        HRESULT hr=S_OK;
+        auto uploadFrameConstants=[&](const FrameConstants& value){
+            return frameConstantsMemo_.submit(value,constants_.Get(),context_.Get(),
+                m3d::lt25::uploadMemoEnabled(),[&](const FrameConstants& data){
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    if(FAILED(context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+                    std::memcpy(mapped.pData,&data,sizeof(data));context_->Unmap(constants_.Get(),0);return true;
+                });
+        };
+        if(!uploadFrameConstants(cb)){error=L"Impossible de transmettre les paramètres à DirectX 11.";return false;}
         // Animate wind on the sky hemisphere; geometry and PBR are untouched.
         CloudConstants cloudCB{};
         cloudCB.forward[0]=cam.f.x;cloudCB.forward[1]=cam.f.y;cloudCB.forward[2]=cam.f.z;
@@ -749,11 +757,9 @@ public:
             cb.up[0]=activeCam.u.x;cb.up[1]=activeCam.u.y;cb.up[2]=activeCam.u.z;
             cb.tanHalf=activeCam.tanHalf;cb.aspect=activeCam.aspect;
             cb.reflectionControls[1]=1.f/float(pw);cb.reflectionControls[2]=1.f/float(ph);
-            D3D11_MAPPED_SUBRESOURCE mp{};
-            if(FAILED(context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mp))){
+            if(!uploadFrameConstants(cb)){
                 error=L"Upload constantes de rendu impossible.";return false;
             }
-            std::memcpy(mp.pData,&cb,sizeof(cb));context_->Unmap(constants_.Get(),0);
             if(anyReflection){
                 cloudCB.forward[0]=activeCam.f.x;cloudCB.forward[1]=activeCam.f.y;cloudCB.forward[2]=activeCam.f.z;
                 cloudCB.right[0]=activeCam.r.x;cloudCB.right[1]=activeCam.r.y;cloudCB.right[2]=activeCam.r.z;
@@ -1301,6 +1307,10 @@ public:
                 nativeStats->lt2PreparedVisibilityUsed=lt2VisibilityUsed;
                 nativeStats->lt2ExperimentalBatchUsed=expBatchUsed;
                 nativeStats->lt2TransparentUploadReused=lt2TransparentReused;
+                const auto rasterUploads=frameConstantsMemo_.counts(),computeUploads=lumaTraceCompute_.uploadCounts();
+                nativeStats->lt25ConstantUploads=rasterUploads.uploads+computeUploads.uploads;
+                nativeStats->lt25ConstantUploadSkips=rasterUploads.skips+computeUploads.skips;
+                nativeStats->lt25ConstantBytesSkipped=rasterUploads.bytesSkipped+computeUploads.bytesSkipped;
                 nativeStats->lt2PresentMs=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
                 nativeStats->lt2CpuBeforePresentMs=std::chrono::duration<double,std::milli>(presentStart-started).count();
                 nativeStats->lt2PreparedVisibilityChunks=lt2VisibilityUsed?uint64_t(chunks_.size())+boxChunks_.size():0;
@@ -1916,6 +1926,7 @@ private:
                   +std::to_wstring(uint32_t(ellipseLayoutResult));return false;
         }
         D3D11_BUFFER_DESC cbd{};cbd.ByteWidth=sizeof(FrameConstants);cbd.Usage=D3D11_USAGE_DYNAMIC;cbd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        frameConstantsMemo_.invalidate();
         if(FAILED(device_->CreateBuffer(&cbd,nullptr,&constants_))){error=L"Création du buffer de constantes DirectX 11 impossible.";return false;}
         cbd.ByteWidth=sizeof(CloudConstants);
         if(FAILED(device_->CreateBuffer(&cbd,nullptr,&skyConstants_))){error=L"Création du buffer de nuages impossible.";return false;}
@@ -2795,6 +2806,7 @@ private:
     ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
+    m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
