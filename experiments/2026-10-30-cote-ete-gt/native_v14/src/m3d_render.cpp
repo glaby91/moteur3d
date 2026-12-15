@@ -64,6 +64,16 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
     std::vector<uint32_t>& preview,uint32_t firstSample,uint32_t batchSamples,
     unsigned threads,const std::atomic<uint64_t>& generation,uint64_t token,
     unsigned maxBounces){
+ return renderGiMasterPass(scene,shadow,cam,w,h,accum,preview,firstSample,batchSamples,
+                           threads,generation,token,maxBounces,false,1.f);
+}
+
+Stats renderGiMasterPass(const Scene& scene,const ShadowMap& shadow,
+    const Camera& cam,int w,int h,std::vector<V>& accum,
+    std::vector<uint32_t>& preview,uint32_t firstSample,uint32_t batchSamples,
+    unsigned threads,const std::atomic<uint64_t>& generation,uint64_t token,
+    unsigned maxBounces,bool omitSkyFill,float primaryFootprint){
+ if(!(primaryFootprint>0.f && primaryFootprint<=1.f))return {};
  maxBounces=clampCpuPathBounces(maxBounces);
  if(w<=0||h<=0||size_t(w)>SIZE_MAX/size_t(h)||
     !batchSamples||firstSample>kMaxGiAccumulationSamples||
@@ -105,7 +115,7 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
                 const uint64_t seed=(uint64_t(uint32_t(x+1))*0x9e3779b185ebca87ull)^
                                     (uint64_t(uint32_t(y+1))*0xc2b2ae3d27d4eb4full)^
                                     (uint64_t(sample+1)*0x165667b19e3779f9ull);
-                sum=sum+traceOfflineColor(scene,shadow,cam,ray,local,false,seed,maxBounces);
+                sum=sum+traceMasterColor(scene,shadow,cam,ray,local,false,seed,maxBounces,omitSkyFill,primaryFootprint);
             }
             accum[at]=sum;
         }

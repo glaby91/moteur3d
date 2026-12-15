@@ -916,3 +916,9 @@ if(WIN32 AND TARGET v17_escargot010_diagnostic)
         target_compile_options(v17_nru012_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
 endif()
+
+# Independent offline tool. No change to the interactive backend selection.
+add_executable(nru_cpu_master EXCLUDE_FROM_ALL nru/master001/main.cpp)
+target_include_directories(nru_cpu_master PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+target_link_libraries(nru_cpu_master PRIVATE cse_warp::core Qt6::Core Qt6::Gui)

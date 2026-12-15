@@ -1,0 +1,29 @@
+name: NRU CPU master 001
+on:
+  push:
+    branches: [feature/nru-cpu-master-001]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qt6-base-dev qt6-multimedia-dev libvulkan-dev glslang-tools ninja-build
+          cmake -S v17 -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DV17_REQUIRE_SCENE=OFF -DV17_BUNDLE_SCENE=OFF -DM3D_REQUIRE_VULKAN=OFF
+          cmake --build build --target nru_cpu_master --parallel 4
+      - run: |
+          curl -fLsS --retry 2 -o scene.zip https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip -d civic
+          build/nru_cpu_master civic/benchmark-civic/scene.json results 160 96 16 v7_pool_fresco 512
+          python3 v17/nru/master001/verify.py results
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NRU001-pool-comparison
+          path: results/
+          if-no-files-found: error

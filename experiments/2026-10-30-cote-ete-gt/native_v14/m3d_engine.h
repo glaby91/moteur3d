@@ -293,6 +293,12 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
     std::vector<uint32_t>& preview,uint32_t firstSample,uint32_t batchSamples,
     unsigned threads,const std::atomic<uint64_t>& generation,uint64_t token,
     unsigned maxBounces);
+Stats renderGiMasterPass(const Scene& scene,const ShadowMap& shadow,
+    const Camera& cam,int w,int h,std::vector<V>& accum,
+    std::vector<uint32_t>& preview,uint32_t firstSample,uint32_t batchSamples,
+    unsigned threads,const std::atomic<uint64_t>& generation,uint64_t token,
+    unsigned maxBounces, bool omitSkyFill, float primaryFootprint);
+V traceMasterColor(const Scene&,const ShadowMap&,const Camera&,const Ray&,Stats&,bool,uint64_t,unsigned,bool,float);
 
 RendererCapabilities detectRendererCapabilities() noexcept;
 // GI arguments are optional for older callers. Passing an explicit sample

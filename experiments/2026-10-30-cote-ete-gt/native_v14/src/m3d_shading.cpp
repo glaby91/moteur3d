@@ -328,7 +328,7 @@ static V fresnelSchlick(V f0,float vDotH){
  const float f=std::pow(1.f-clampf(vDotH,0.f,1.f),5.f);
  return f0+oneMinus(f0)*f;
 }
-static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&r,const Hit&h,Stats&st,bool fog,float* roughOut=nullptr,float* metallicOut=nullptr,V* baseOut=nullptr,V* normalOut=nullptr){
+static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&r,const Hit&h,Stats&st,bool fog,bool omitSkyFill,float* roughOut=nullptr,float* metallicOut=nullptr,V* baseOut=nullptr,V* normalOut=nullptr){
  if(h.id==-1){const V env=sky(r.d,fog,s.underwaterEnvironment);return rgbBytesToLinear(env);}
  const int mi=h.id==-2?groundMaterial(s,h.p):h.mat;
  const Material& material=s.mat[mi];const auto name=legacyMaterialTag(s,size_t(mi));
@@ -366,7 +366,7 @@ static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const
  const float skyFacing=clampf(.5f+.5f*n.y,0.f,1.f);
  const V skyIrradiance=rgbBytesToLinear(skyZenith)*(.25f+.55f*skyFacing)+
                        rgbBytesToLinear(skyHorizon)*(.50f-.20f*skyFacing);
- result=result+mul(base,skyIrradiance)*(.22f*(1.f-metallic)*(1.f-transmission));
+ if(!omitSkyFill)result=result+mul(base,skyIrradiance)*(.22f*(1.f-metallic)*(1.f-transmission));
  V emission{0,0,0};
  if(material.emissionAuthored)emission=material.emissionColor*material.emissionIntensity;
  else if(name==LegacyMaterialTag::M_lamp)emission=rgbBytesToLinear({255,166,91})*(.7f+2.f*lampFactor);
@@ -378,6 +378,13 @@ static V offlinePbrShade(const Scene&s,const ShadowMap&sm,const Camera&cam,const
  return result;
 }
 V traceOfflineColor(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&input,Stats&st,bool fog,uint64_t seed,unsigned maxBounces){
+ return traceMasterColor(s,sm,cam,input,st,fog,seed,maxBounces,false,1.f);
+}
+
+V traceMasterColor(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&input,
+ Stats&st,bool fog,uint64_t seed,unsigned maxBounces,bool omitSkyFill,float primaryFootprint){
+ Camera primary=cam;
+ primary.pixelAngle*=primaryFootprint;
  auto random01=[&](){seed+=0x9e3779b97f4a7c15ull;uint64_t z=seed;z=(z^(z>>30))*0xbf58476d1ce4e5b9ull;z=(z^(z>>27))*0x94d049bb133111ebull;z^=z>>31;return float((z>>40)&0xffffffu)/16777216.f;};
  maxBounces=clampCpuPathBounces(maxBounces);
  struct Medium {int material=-1;float ior=1.f;V absorption{};};
@@ -388,7 +395,7 @@ V traceOfflineColor(const Scene&s,const ShadowMap&sm,const Camera&cam,const Ray&
   if(mediumCount&&hit.id!=-1)
    throughput=mul(throughput,beerLambert(media[mediumCount-1].absorption,hit.t));
   float roughness=.72f,metallic=0.f;V base{1,1,1},n{0,1,0};
-  const V direct=offlinePbrShade(s,sm,cam,ray,hit,st,fog,&roughness,&metallic,&base,&n);
+  const V direct=offlinePbrShade(s,sm,bounce==0?primary:cam,ray,hit,st,fog,omitSkyFill,&roughness,&metallic,&base,&n);
   radiance=radiance+mul(throughput,direct);
   if(hit.id==-1||bounce==maxBounces)break;
   const Material& bounceMaterial=hit.id>=0?s.mat[hit.mat]:s.mat[groundMaterial(s,hit.p)];
