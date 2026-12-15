@@ -492,7 +492,7 @@ public:
                 return;
             }
             const auto outcome=watcher_.result();
-            if(!lt2BenchOutput_.isEmpty()&&lt2BenchPhase_>=0&&lt2BenchPhase_<4&&lt2BenchClock_.isValid()){
+            if(!lt2BenchOutput_.isEmpty()&&lt2BenchPhase_>=0&&lt2BenchPhase_<lt2BenchPhaseLimit()&&lt2BenchClock_.isValid()){
                 if(!outcome.error.isEmpty()||!outcome.directPresented||outcome.telemetryStats.readbackBufferCount!=0||
                    !outcome.telemetryStats.lumaTrace2Enabled||outcome.featureFallback||
                    outcome.lt2PrepEnabled!=(!qEnvironmentVariableIsSet("CSE_WARP_LT2_ASYNC_PREPARE")||qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1)){
@@ -506,6 +506,7 @@ public:
                     auto row=cse::telemetry::frameSnapshot(outcome,sceneRevision_,ctx);
                     row.insert("phase",lt2BenchPhase_);row.insert("elapsed_ms",double(now));
                     row.insert("warmup",now<5000);
+                    if(lt25BenchMode())row.insert("lt25_segment",now<10000?QStringLiteral("static"):QStringLiteral("motion"));
                     row.insert("phase_first_frame_ms",lt2BenchLastFrameMs_<0?double(now):0.0);
                     row.insert("interval_ms",lt2BenchLastFrameMs_<0?0.0:double(now-lt2BenchLastFrameMs_));
                     row.insert("render_ms",outcome.milliseconds);
@@ -991,6 +992,8 @@ public:
         }
         lt2ProfileSize_=QSize(w,h);lt2ProfileMsaa_=msaa;return true;
     }
+    bool lt25BenchMode()const{return qEnvironmentVariableIntValue("CSE_WARP_LT25_BENCH")==1;}
+    int lt2BenchPhaseLimit()const{return lt25BenchMode()?8:4;}
     void startLt2AsyncBench(const QString& output){
         lt2BenchOutput_=output;
         configureLt2Profile();
@@ -1008,7 +1011,7 @@ public:
                     lt2BenchError_=QStringLiteral("Too few native frames");finishLt2AsyncBench(timer);return;
                 }
                 ++lt2BenchPhase_;
-                if(lt2BenchPhase_==4){finishLt2AsyncBench(timer);return;}
+                if(lt2BenchPhase_==lt2BenchPhaseLimit()){finishLt2AsyncBench(timer);return;}
                 if(lt2BenchPhase_==0){
                     if(!nativeDirectSelected()||!cse::v17render::isLumaTrace(backendBox_->currentIndex())||
                        !lt2PreparationBox_||!lt2PreparationBox_->isChecked()||!escargotSelected()){
@@ -1030,12 +1033,14 @@ public:
                     const QSize desired=lt2ProfileSize_.isValid()?lt2ProfileSize_:QSize(1920,1080);
                     canvas_->resize(int(desired.width()/dpr),int(desired.height()/dpr));
                 }
-                const QString id=lt2BenchPhase_%2==0?QStringLiteral("v4_place"):QStringLiteral("v7_pool_fresco");
+                const QString id=lt25BenchMode()
+                    ?QStringList{QStringLiteral("v4_place"),QStringLiteral("v7_pool_fresco"),QStringLiteral("v650_zorb_facade"),QStringLiteral("v650_zorb_interieur")}.at(lt2BenchPhase_%4)
+                    :(lt2BenchPhase_%2==0?QStringLiteral("v4_place"):QStringLiteral("v7_pool_fresco"));
                 bool found=false;
                 for(const auto& pose:runtime_->cameras)if(pose.id==id){lt2BenchBase_=pose;found=true;break;}
                 if(!found){lt2BenchError_=QStringLiteral("Missing camera: ")+id;finishLt2AsyncBench(timer);return;}
                 lt2Preparation_.discard();
-                const float hour=lt2BenchPhase_<2?14.75f:1.0f;
+                const float hour=lt2BenchPhase_<(lt2BenchPhaseLimit()/2)?14.75f:1.0f;
                 {const QSignalBlocker b(sunHour_);sunHour_->setValue(hour);}
                 runtime_->daylightHour=hour;
                 freeCameraActive_=true;freeCamera_=lt2BenchBase_;
@@ -1046,13 +1051,16 @@ public:
                 return;
             }
             if(!exploring_)return;
-            const float t=float(lt2BenchClock_.elapsed())/1000.f;
+            const float elapsed=float(lt2BenchClock_.elapsed())/1000.f;
+            const float t=lt25BenchMode()?std::max(0.f,elapsed-10.f):elapsed;
             const float a=.12f*std::sin(t*.9f);
             const V forward=norm(lt2BenchBase_.target-lt2BenchBase_.eye);
             const V right=norm(cross(forward,V{0,1,0}));
             freeCamera_=lt2BenchBase_;
-            freeCamera_.eye=lt2BenchBase_.eye+right*(.6f*std::sin(t*.75f));
-            freeCamera_.target=freeCamera_.eye+forward*std::cos(a)+right*std::sin(a);
+            if(!lt25BenchMode()||elapsed>=10.f){
+                freeCamera_.eye=lt2BenchBase_.eye+right*(.6f*std::sin(t*.75f));
+                freeCamera_.target=freeCamera_.eye+forward*std::cos(a)+right*std::sin(a);
+            }
             if(watcher_.isRunning())prepareLt2NextPose();
             else requestRender();
         });
@@ -1073,7 +1081,12 @@ public:
             {"experimental004_mask",qEnvironmentVariableIsSet("CSE_WARP_LT2_EXPERIMENT_004")?qEnvironmentVariableIntValue("CSE_WARP_LT2_EXPERIMENT_004"):7},
             {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"scene",sceneRevision_},{"scene_path",scenePath_},
             {"profile_width",lt2ProfileSize_.width()},{"profile_height",lt2ProfileSize_.height()},{"profile_msaa",lt2ProfileMsaa_},
-            {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_}};
+            {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_},
+            {"lt25_bench",lt25BenchMode()},{"phase_count",lt2BenchPhaseLimit()},
+            {"lt25_global",qEnvironmentVariableIntValue("CSE_WARP_LT25_GLOBAL")},
+            {"lt25_visibility",qEnvironmentVariableIntValue("CSE_WARP_LT25_VISIBILITY_MEMO")},
+            {"lt25_light",qEnvironmentVariableIntValue("CSE_WARP_LT25_SHARED_LIGHT_CACHE")},
+            {"lt25_upload",qEnvironmentVariableIntValue("CSE_WARP_LT25_UPLOAD_MEMO")}};
         bool ok=file.open(QIODevice::WriteOnly);
         if(ok){ok=file.write(QJsonDocument(report).toJson(QJsonDocument::Compact))>=0&&file.commit();}
         QCoreApplication::exit(ok&&lt2BenchError_.isEmpty()?0:71);
