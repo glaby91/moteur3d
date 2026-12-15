@@ -108,12 +108,10 @@ bool Compute::submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResour
                                  ID3D11ShaderResourceView* indices,std::wstring& error){
         if(extendedPlan_.work.size()>lumatrace2::budget){error=L"LumaTrace2 : dépassement du buffer de travail.";return false;}
         Params p=extendedParams_;p.geometryLayout[2]=uint32_t(extendedPlan_.work.size());
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
+        if(!uploadParams(context,p)){
             // A failed submission must not publish CPU-marked valid samples.
             error=L"Upload constantes LumaTrace2 impossible.";return false;
         }
-        std::memcpy(mapped.pData,&p,sizeof(p));context->Unmap(paramsBuffer_.Get(),0);
         D3D11_BOX range{};range.right=UINT(extendedPlan_.work.size()*sizeof(lumatrace2::Work));range.bottom=range.back=1;
         context->UpdateSubresource(extendedWork_.Get(),0,&range,extendedPlan_.work.data(),0,0);
         ID3D11Buffer* constants[]={paramsBuffer_.Get()};
