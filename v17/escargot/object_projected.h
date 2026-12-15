@@ -150,7 +150,8 @@ class Session {
     std::map<size_t,LockedSources> locked_;
     bool temporal_=false;
     bool atomicSources_=false;
-    uint32_t ze2MaxBudget_=triangleBudget;
+    uint32_t ze2MaxBudget_=400000;
+    bool ze2AutoBudget_=true;
     bool compactAtlas_=false;
     // A small spatial history per active panel, independent of atlas slot.
     // Store identifiers only. No colour, depth or camera-dependent shading.
@@ -534,10 +535,15 @@ class Session {
         }
         // Keep the legacy plan unchanged unless atomic ZE2 is explicitly enabled.
         // Redistribute the existing padded budget by projected receiver area.
+        uint32_t activeBudget=triangleBudget;
+        if(panelField&&atomicSources_){
+            // Start at the economical tier; allow escalation only when groups cannot fit.
+            activeBudget=ze2AutoBudget_?std::min(triangleBudget,ze2MaxBudget_):ze2MaxBudget_;
+        }
         std::vector<uint32_t> adaptiveLimits(admitted.size());
         if(panelField&&atomicSources_){
             // The cap is opt-in. Actual allocation remains bounded by demand.
-            uint32_t remaining=ze2MaxBudget_;
+            uint32_t remaining=activeBudget;
             double sum=0.;
             std::vector<double> weights(admitted.size());
             for(size_t k=0;k<admitted.size();++k){
@@ -631,7 +637,7 @@ class Session {
         const uint32_t baseLimit=extra?triangleBudget*3/4:triangleBudget;
         const uint32_t extraLimit=extra?(triangleBudget-baseLimit)/uint32_t(admitted.size()-maxReceivers):0;
         const auto fits=[&](size_t slot,uint32_t padded){
-            const uint32_t cap=panelField&&atomicSources_?ze2MaxBudget_:triangleBudget;
+            const uint32_t cap=activeBudget;
             if(globalCost>cap||padded>cap-globalCost)return false;
             if(panelField)return work[slot].cost<=slotLimit(slot)&&padded<=slotLimit(slot)-work[slot].cost;
             if(!extra)return true;
@@ -818,7 +824,11 @@ class Session {
         if(panelField&&atomicSources_){
             for(const auto& deferred:deferredAtomic){
                 const auto& item=*deferred.item;
-                if(globalCost>ze2MaxBudget_||deferred.cost>ze2MaxBudget_-globalCost){
+                if(ze2AutoBudget_&&globalCost<=activeBudget&&deferred.cost>activeBudget-globalCost){
+                    const uint64_t need=uint64_t(globalCost)+deferred.cost;
+                    if(need<=ze2MaxBudget_)activeBudget=std::min(ze2MaxBudget_,need<=250000?250000u:400000u);
+                }
+                if(globalCost>activeBudget||deferred.cost>activeBudget-globalCost){
                     ++m.budgetCutoffs;++m.omitted;continue;
                 }
                 const auto& blocks=sourceBlocks_[item.id];
@@ -908,8 +918,9 @@ public:
         atomicSources_=ze2_&&atomic&&std::strcmp(atomic,"1")==0;
         if(atomicSources_){
             const char* cap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
-            if(cap&&std::strcmp(cap,"400000")==0)ze2MaxBudget_=400000;
-            else if(cap&&std::strcmp(cap,"250000")==0)ze2MaxBudget_=250000;
+            if(cap&&std::strcmp(cap,"400000")==0){ze2MaxBudget_=400000;ze2AutoBudget_=false;}
+            else if(cap&&std::strcmp(cap,"250000")==0){ze2MaxBudget_=250000;ze2AutoBudget_=false;}
+            else if(cap&&std::strcmp(cap,"120000")==0){ze2MaxBudget_=120000;ze2AutoBudget_=false;}
         }
         const char* hits=std::getenv("CSE_WARP_ZE2_HITS");
         if(!adaptive_||(ze2_&&hits&&std::strcmp(hits,"1")==0)){
