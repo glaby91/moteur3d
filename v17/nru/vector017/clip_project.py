@@ -16,7 +16,7 @@ def clip_polygon(poly,near):
             out.append((a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]),near))
     return out
 
-def chart(region,origin,U,V,extent,viewport,hfov=70.,near=.05,order=0,aa=4):
+def chart(region,origin,U,V,extent,viewport,hfov=70.,near=.05,order=0,aa=4,outline=None):
     # Camera position of a chart texel (u,v): origin + u*U + v*V.
     w,h=viewport;tw,th=extent
     if min(w,h,tw,th,near)<=0 or not 0<hfov<180 or aa not in (1,2,4,8):
@@ -24,7 +24,7 @@ def chart(region,origin,U,V,extent,viewport,hfov=70.,near=.05,order=0,aa=4):
     if not all(len(p)==3 and all(isfinite(x) for x in p) for p in (origin,U,V)):
         raise ValueError('invalid chart basis')
     f=w/(2*tan(radians(hfov)/2))
-    poly=[tuple(o+u*a+v*b for o,a,b in zip(origin,U,V)) for u,v in ((0,0),(tw,0),(tw,th),(0,th))]
+    poly=[tuple(o+u*a+v*b for o,a,b in zip(origin,U,V)) for u,v in (outline if outline is not None else ((0,0),(tw,0),(tw,th),(0,th)))]
     poly=clip_polygon(poly,near)
     if len(poly)<3:return None
     screen=[(w*.5+f*x/z,h*.5-f*y/z) for x,y,z in poly]
