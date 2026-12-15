@@ -39,18 +39,8 @@ def chart(region,origin,U,V,extent,viewport,hfov=70.,near=.05,order=0,aa=4):
         cols=[solve([(*row,float(i==j)) for i,row in enumerate(M)]) for j in range(3)]
     except ValueError:return None # edge-on chart has zero screen area
     A,B,C=zip(*cols)
-    # Homography may have zero constant at global origin. Use a cropped
-    # coordinate system for stability, then shift the patch at composition.
-    # Current Patch contract requires global constant nonzero.
-    if abs(C[2])<1e-12:raise ValueError('global homography origin singular')
-    k=C[2]
-    inv=tuple(x/k for x in (*A,*B,C[0],C[1]))
+    inv=(*A,*B,*C)
     mask=Image.new('L',((r-l)*aa,(b-t)*aa))
     ImageDraw.Draw(mask).polygon([((x-l)*aa,(y-t)*aa) for x,y in screen],fill=255)
     if aa>1:mask=mask.resize((r-l,b-t),Image.Resampling.BOX)
-    # Rectangle may cross the mathematical horizon outside the polygon.
-    # The canonical sampler rejects such rectangles; subdividing is pending.
-    den=[1+inv[6]*x+inv[7]*y for x in (l,r) for y in (t,b)]
-    if min(den)*max(den)<=0 or min(abs(d) for d in den)<1e-9:
-        raise ValueError('chart bounding rectangle crosses horizon')
     return Surface(Patch(region,(l,t,r,b),inv,order,mask),tuple(C))
