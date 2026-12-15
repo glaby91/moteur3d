@@ -8,6 +8,7 @@ from project import box_faces
 from tiled import Session
 from light import encode
 from mesh_charts import compile_mesh
+from sphere_charts import sphere_charts
 
 def read(root,rel):
     p=(root/rel).resolve()
@@ -30,6 +31,7 @@ def main():
     parser.add_argument('--dictionary',type=Path)
     parser.add_argument('--learn-only',action='store_true')
     parser.add_argument('--no-cull',action='store_true')
+    parser.add_argument('--repeat',type=int,default=1)
     a=parser.parse_args();a.out.mkdir(parents=True,exist_ok=True)
     root=a.scene.resolve().parent;doc=read(root,a.scene.name)
     tables={k:{} for k in ('geometry','instances','materials','pbr','cameras')}
@@ -67,7 +69,7 @@ def main():
         x,y=(i%cols)*n,(i//cols)*n;im.paste(tile,(x,y));regions[k]=Region((x,y,x+n,y+n))
     atlas=Atlas(im,regions);surfaces=[];lighting={};counts=collections.Counter()
     # Persist only JSON descriptors, never executable pickle. Exact source and compiler hashes.
-    signature=hashlib.sha256(json.dumps([tables['geometry'],[(o['geometry'],o.get('size')) for o in tables['instances'].values()]],sort_keys=True).encode()+Path(__file__).with_name('mesh_charts.py').read_bytes()).hexdigest()
+    signature=hashlib.sha256(json.dumps([tables['geometry'],[(o['geometry'],o.get('size')) for o in tables['instances'].values()]],sort_keys=True).encode()+Path(__file__).with_name('mesh_charts.py').read_bytes()+Path(__file__).with_name('sphere_charts.py').read_bytes()).hexdigest()
     def family_key(obj,mesh):
         return json.dumps([obj['geometry'],obj.get('size',mesh.get('size',[1,1,1]))],separators=(',',':'))
     learned={};learn_start=time.perf_counter()
@@ -78,11 +80,11 @@ def main():
     else:
         for obj in tables['instances'].values():
             mesh=tables['geometry'][obj['geometry']]
-            if mesh['type']!='triangle_mesh':continue
+            if mesh['type'] not in ('triangle_mesh','uv_sphere'):continue
             family=family_key(obj,mesh)
             if family in learned:continue
             dims=obj.get('size',mesh.get('size',[1,1,1]))
-            learned[family]=compile_mesh([tuple(x*d for x,d in zip(v,dims)) for v in mesh['vertices']],mesh['faces'])
+            learned[family]=(sphere_charts(dims,int(mesh.get('segments',24)),int(mesh.get('rings',12))) if mesh['type']=='uv_sphere' else compile_mesh([tuple(x*d for x,d in zip(v,dims)) for v in mesh['vertices']],mesh['faces']))
         if a.dictionary:
             a.dictionary.parent.mkdir(parents=True,exist_ok=True)
             tmp=a.dictionary.with_suffix('.tmp')
@@ -103,19 +105,19 @@ def main():
     for obj in tables['instances'].values():
         mesh=tables['geometry'][obj['geometry']];kind=mesh['type']
         counts['total '+kind]+=1
-        if kind not in ('box','triangle_mesh'):counts['unsupported '+kind]+=1;continue
+        if kind not in ('box','triangle_mesh','uv_sphere'):counts['unsupported '+kind]+=1;continue
         dims=obj.get('size',mesh.get('size',[1,1,1]));pos=obj.get('position',[0,0,0]);theta=math.radians(float(obj.get('rotationY',0)))
         c,s=math.cos(theta),math.sin(theta)
         def world(p):
             x,y,z=p;return (pos[0]+c*x+s*z,pos[1]+y,pos[2]-s*x+c*z)
         key=obj.get('material');key=key if key in regions else '__default__'
         before=len(surfaces)
-        if kind=='triangle_mesh':
+        if kind in ('triangle_mesh','uv_sphere'):
             family=family_key(obj,mesh)
             if family in bounds:
                 X,Y,Z=bounds[family]
                 if outside([view(world((x,y,z))) for x in X for y in Y for z in Z]):
-                    counts['culled triangle_mesh']+=1;continue
+                    counts['culled '+kind]+=1;continue
             for origin,U,V,outline,normal,merged in learned[family]:
                 p=view(world(origin))
                 q=view(world(tuple(x+y for x,y in zip(origin,U))))
@@ -126,7 +128,7 @@ def main():
                 if surf:
                     lighting[len(surfaces)]=(.45+.55*abs(dot((c*normal[0]+s*normal[2],normal[1],-s*normal[0]+c*normal[2]),unit((.4,.8,-.3)))),(0,0,0))
                     surfaces.append(surf)
-            if len(surfaces)>before:counts['visible triangle_mesh']+=1
+            if len(surfaces)>before:counts['visible '+kind]+=1
             continue
         if outside([view(world((x*dims[0]/2,y*dims[1]/2,z*dims[2]/2))) for x in (-1,1) for y in (-1,1) for z in (-1,1)]):
             counts['culled box']+=1;continue
@@ -144,9 +146,13 @@ def main():
         if len(surfaces)>before:counts['visible box']+=1
     prep=time.perf_counter()-start
     session=Session(atlas);start=time.perf_counter();image,stats=session.compose(size,surfaces,16,lighting);elapsed=time.perf_counter()-start
+    repeat_times=[]
+    for _ in range(max(0,a.repeat-1)):
+        start=time.perf_counter();repeat,repeat_stats=session.compose(size,surfaces,16,lighting);repeat_times.append(time.perf_counter()-start)
+        assert image.tobytes()==repeat.tobytes(), 'repeat image mismatch'
     bg=Image.new('RGBA',size,(130,165,190,255));bg.alpha_composite(image);bg.convert('RGB').save(a.out/'nru_scene.png')
     im.save(a.out/'atlas.png')
-    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),learned_mesh_families=len(learned),dictionary_s=learn_seconds,preparation_s=prep,composition_s=elapsed,**stats,limitations='Box and authored mesh planar charts; curved mesh facets remain separate; approximate material mapping and light; no spheres, native reflections, exact UV, texture repeat or reference parity.')
+    report=dict(revision=doc['revision'],camera=cam['id'],size=size,counts=dict(counts),warnings=dict(warnings),surfaces=len(surfaces),materials=len(tiles),learned_mesh_families=len(learned),dictionary_s=learn_seconds,preparation_s=prep,composition_s=elapsed,repeat_composition_s=repeat_times,**stats,limitations='Box and authored mesh planar charts; curved mesh facets remain separate; approximate material mapping and light; spheres use planar approximation; no native reflections, exact UV, texture repeat or reference parity.')
     (a.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2),flush=True)
     assert surfaces and image.getbbox(), 'empty render'
 if __name__=='__main__':main()
