@@ -1,0 +1,8 @@
+# Z Temporal Core 001
+Independent C++17 policy kernel shared by future LT2 and LT3 adapters. No engine hook, cache allocation or image reuse yet. Default renderer unchanged.
+- ExactReuse only for matching complete calculation dependencies, with pose equality for view-dependent work. WorldInvariant is a caller-proven property, not automatically inferred.
+- RevalidateCandidate is never authorization to reuse a result; reproject/recheck with current pose or recalculate.
+- Recompute for invalid tokens, reference=false, future/expired frame, changed scene/geometry/material/light/object/content/projection/size. Session tokens must prevent identity reuse; tokens must represent all inputs including quality, shader and policy settings as appropriate; no hash-only equality guarantee.
+- First LT2 adapters to investigate: exact async preparation key and ZE2 selection validity. Preserve existing locks, coverage checks and current projection. Compare on/off, no readback, no image blending. Later LT3 uses the same policy for prediction admission; generated data never becomes reference by default.
+- Tests: from this directory run `c++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic temporal_core_test.cpp -o test && ./test`. Local PASS 10,000 random invalidations / 20,000 decisions plus edge cases; separate UBSan PASS. Tested blob hashes 9c19a38b15cc87c1d710c06826581d9cf985843c and aa20aea6855ed557a865d1c7811f7bacbdc69d88.
+- Not a performance benchmark or full engine compilation. Native adapters, complete dependency audit, image parity and physical GPU A/B pending. No third-party code copied. No master change.
