@@ -3,16 +3,20 @@ from collections import OrderedDict
 from math import isfinite
 from PIL import Image
 from canonical import Patch
+from light import SRGB_TO_LINEAR, encode, shade
 
 class Session:
     def __init__(self,atlas,cache_bytes=32*1024*1024):
-        self.atlas=atlas
+        self.atlas=atlas # immutable while cached; replace via set_atlas
         self.limit=max(0,cache_bytes)
         self.cache=OrderedDict()
         self.bytes=0
     def invalidate(self):
         self.cache.clear()
         self.bytes=0
+    def set_atlas(self,atlas):
+        self.invalidate()
+        self.atlas=atlas
     def sample(self,p,box):
         l,t,r,b=box
         x,y,rr,bb=p.bounds
@@ -38,13 +42,20 @@ class Session:
                 _,(_,n)=self.cache.popitem(last=False);self.bytes-=n
             self.cache[key]=(tile,cost);self.bytes+=cost
         return tile,False
-    def compose(self,size,surfaces,block=16):
+    def compose(self,size,surfaces,block=16,lighting=None):
+        # Optional per-surface linear (gain, emission RGB) values. With
+        # lighting=None, preserve the encoded-RGBA reference exactly.
         w,h=size
         if min(w,h,block)<=0:raise ValueError('invalid dimensions')
-        bins={};samples=[]
+        bins={};lights={}
         stats=dict(empty=0,single=0,multiple=0,cache_hits=0,fragment_tests=0)
         for index,s in enumerate(surfaces):
             p=s.patch
+            if lighting is not None:
+                gain,emit=lighting.get(index,(1.,(0.,0.,0.)))
+                if len(emit)!=3 or not all(isfinite(q) and q>=0 for q in (gain,*emit)):
+                    raise ValueError('invalid photometry')
+                lights[index]=(gain,emit)
             a,b,c=s.reciprocal_depth
             if not all(isfinite(v) for v in (a,b,c)):raise ValueError('invalid depth')
             if len(p.inverse) not in (6,8) or not all(isfinite(v) for v in p.inverse):raise ValueError('invalid transform')
@@ -64,10 +75,16 @@ class Session:
             x0,y0=bx*block,by*block
             x1,y1=min(w,x0+block),min(h,y0+block)
             if len(items)==1:
-                l,t,r,b,im,px,a,d,c,_,_=items[0]
+                l,t,r,b,im,px,a,d,c,_,index=items[0]
                 u,v,rr,bb=max(l,x0),max(t,y0),min(r,x1),min(b,y1)
                 if min(a*(x+.5)+d*(y+.5)+c for x in (u,rr-1) for y in (v,bb-1))>0:
-                    out.paste(im.crop((u-l,v-t,rr-l,bb-t)),(u,v))
+                    crop=im.crop((u-l,v-t,rr-l,bb-t))
+                    if lighting is not None:
+                        gain,emit=lights[index]
+                        crop=shade(crop,gain,emission=emit)
+                        # Maintain zero RGB at zero coverage.
+                        crop=Image.composite(crop,Image.new('RGBA',crop.size),crop.getchannel('A').point([0]+[255]*255))
+                    out.paste(crop,(u,v))
                     stats['single']+=1
                     continue
             stats['multiple']+=1
@@ -80,11 +97,17 @@ class Session:
                         rgba=px[x-l,y-t];z=a*(x+.5)+d*(y+.5)+c
                         if rgba[3] and z>0:fr.append((z,order,index,rgba))
                     remain=1.;rgb=[0.,0.,0.]
-                    for _,_,_,rgba in sorted(fr,reverse=True):
+                    for _,_,index,rgba in sorted(fr,reverse=True):
                         weight=remain*rgba[3]/255
-                        for k in range(3):rgb[k]+=weight*rgba[k]
+                        if lighting is None:
+                            for k in range(3):rgb[k]+=weight*rgba[k]
+                        else:
+                            gain,emit=lights[index]
+                            for k in range(3):rgb[k]+=weight*(SRGB_TO_LINEAR[rgba[k]]*gain+emit[k])
                         remain-=weight
                         if remain<=1e-12:break
                     alpha=1-remain
-                    if alpha>0:dst[x,y]=tuple(round(v/alpha) for v in rgb)+(round(alpha*255),)
+                    if alpha>0:
+                        color=tuple((round(v/alpha) if lighting is None else encode(v/alpha)) for v in rgb)
+                        dst[x,y]=color+(round(alpha*255),)
         return out,stats
