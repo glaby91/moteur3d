@@ -12,6 +12,12 @@ class Packer {
     int w_,h_,x_=0,y_=0,row_=0;
     bool compact_=false;
     std::vector<Tile> used_;
+    std::vector<int> xs_{0},ys_{0};
+    std::vector<std::pair<int,int>> blocked_;
+    static void insertEdge(std::vector<int>& edges,int value){
+        const auto it=std::lower_bound(edges.begin(),edges.end(),value);
+        if(it==edges.end()||*it!=value)edges.insert(it,value);
+    }
 public:
     Packer(int w,int h,bool compact=false):w_(w),h_(h),compact_(compact){}
     bool add(int x,int y,int w,int h,int fullW,int fullH,unsigned percent,Tile& t){
@@ -24,27 +30,27 @@ public:
         if(compact_){
             // Candidate coordinates are the origin or the right/bottom edge
             // of a previously placed rectangle. No extra atlas memory.
-            std::vector<int> xs{0},ys{0};
-            for(const auto& u:used_){xs.push_back(u.x+u.w);ys.push_back(u.y+u.h);}
-            std::sort(xs.begin(),xs.end());xs.erase(std::unique(xs.begin(),xs.end()),xs.end());
-            std::sort(ys.begin(),ys.end());ys.erase(std::unique(ys.begin(),ys.end()),ys.end());
-            for(int ny:ys){
+            // Edges are maintained in sorted order after each successful placement.
+            for(size_t yi=0;yi<ys_.size();++yi){
+                const int ny=ys_[yi];
                 if(ny+th>h_)break;
                 // At a fixed Y, merge forbidden X intervals. Preserve the
                 // exact original bottom-left candidate order, but do not
                 // retest every rectangle for every X coordinate.
-                std::vector<std::pair<int,int>> blocked;
+                blocked_.clear();
                 for(const auto& u:used_)
                     if(ny<u.y+u.h&&ny+th>u.y)
-                        blocked.emplace_back(u.x-tw+1,u.x+u.w-1);
-                std::sort(blocked.begin(),blocked.end());
+                        blocked_.emplace_back(u.x-tw+1,u.x+u.w-1);
+                std::sort(blocked_.begin(),blocked_.end());
                 size_t interval=0;
-                for(int nx:xs){
+                for(size_t xi=0;xi<xs_.size();++xi){
+                    const int nx=xs_[xi];
                     if(nx+tw>w_)break;
-                    while(interval<blocked.size()&&blocked[interval].second<nx)++interval;
-                    if(interval<blocked.size()&&blocked[interval].first<=nx)continue;
+                    while(interval<blocked_.size()&&blocked_[interval].second<nx)++interval;
+                    if(interval<blocked_.size()&&blocked_[interval].first<=nx)continue;
                     t={nx,ny,tw,th,nx-a,ny-b,vw,vh,percent};
-                    used_.push_back(t);return true;
+                    used_.push_back(t);
+                    insertEdge(xs_,nx+tw);insertEdge(ys_,ny+th);return true;
                 }
             }
             return false;
