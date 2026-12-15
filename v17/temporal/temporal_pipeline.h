@@ -46,14 +46,17 @@ public:
     const Value* get(const Key& k,std::uint64_t frame,std::uint64_t age,Scope scope)const{
         const auto& s=slots_[index(k)];return s&&classify(s->entry,k,frame,age,scope)==Decision::ExactReuse?&s->value:nullptr;
     }
-    void put(Entry e,const Value& v){if(e.reference&&e.frame&&valid(e.key))slots_[index(e.key)]=Slot{e,v};}
+    void put(Entry e,const Value& v){if(e.reference&&e.frame&&valid(e.key)){
+        auto& slot=slots_[index(e.key)]; slot.reset();
+        slot.emplace(Slot{e,v});
+    }}
     void clear(){for(auto& s:slots_)s.reset();}
 };
 // No optical approximation: moving/specular/transparent pixels require an
 // independent genuine reference; a candidate is never an exact hit.
 enum class Surface { Diffuse, Specular, Transparent, Unknown };
 inline bool exactLighting(const Entry& e,const Key& k,std::uint64_t frame,std::uint64_t age,Surface s,bool worldInvariant){
-    if(s==Surface::Unknown)return false;
+    if(s!=Surface::Diffuse&&s!=Surface::Specular&&s!=Surface::Transparent)return false;
     return classify(e,k,frame,age,s==Surface::Diffuse&&worldInvariant?Scope::WorldInvariant:Scope::ViewDependent)==Decision::ExactReuse;
 }
 // Tile dependencies must cover all inputs and the complete footprint, including
