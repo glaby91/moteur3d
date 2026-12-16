@@ -77,7 +77,7 @@ class Session:
             if obj.radius<=0 or not np.isfinite((*obj.center,obj.radius,obj.yaw)).all():raise ValueError('invalid radius')
             p=np.asarray(obj.center)-eye;x,y,z=(p@right,p@up,p@forward);r=obj.radius
             if z+r<=.05:stats['outside']+=1;continue
-            if z-r<=.05:
+            if z-r<=.05 or obj.box_half is not None:
                 if obj.box_half is None:
                     # Conservative sphere/frustum rejection before loading learned views.
                     tx=w/(2*f);ty=h/(2*f)
