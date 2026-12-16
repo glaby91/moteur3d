@@ -43,11 +43,14 @@ struct PrepareCamera {
         static const bool memoEnabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_VISIBILITY_MEMO");
         static const bool movingEnabled=[](){const char* v=std::getenv("CSE_WARP_LT25_FAST_VISIBILITY_012");return v&&v[0]=='1'&&v[1]=='\0';}();
         auto frame=[&] {
-            if(movingEnabled){thread_local m3d::lt2::MovingVisibility moving;return moving.prepare(camera,k.catalogue);}
-            if(!memoEnabled)return m3d::lt2::prepare(camera,k.catalogue);
+            if(!memoEnabled&&!movingEnabled)return m3d::lt2::prepare(camera,k.catalogue);
             thread_local cse::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;
+            auto build=[&](const auto& cam,const auto& catalogue){
+                if(movingEnabled){thread_local m3d::lt2::MovingVisibility moving;return moving.prepare(cam,catalogue);}
+                return m3d::lt2::prepare(cam,catalogue);
+            };
             bool hit=false;
-            auto value=memo.prepare(camera,k.catalogue,m3d::lt2::sameCamera,m3d::lt2::prepare,&hit);
+            auto value=memo.prepare(camera,k.catalogue,m3d::lt2::sameCamera,build,&hit);
             value.lt25MemoHit=hit;return value;
         }();
         if(k.optical&&k.optical->prepare){
