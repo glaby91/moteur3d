@@ -99,6 +99,11 @@ int main(int argc,char** argv){
  try{
   bool warp=argc>1&&std::string(argv[1])=="--warp";
   const std::string profile=argc==3&&std::string(argv[1])=="--profile"?argv[2]:"";
+  const auto shaderRoot=std::filesystem::absolute("register-shaders");
+  if(!profile.empty()){
+   if(profile.find_first_not_of("gcr_0123456789")!=std::string::npos)throw std::runtime_error("Invalid profile name");
+   const auto dir=std::filesystem::path("profiles")/profile;std::filesystem::create_directories(dir);std::filesystem::current_path(dir);
+  }
   U count=warp?259u:8195u;int repeats=warp?1:5;
   Device g(warp);Scene s;s.build(0,0,32);
   auto nb=g.buffer(U(s.nodes.size()),sizeof(Node),D3D11_BIND_SHADER_RESOURCE);
@@ -121,14 +126,14 @@ int main(int argc,char** argv){
   struct Variant{U group,capacity,compact;ComPtr<ID3D11ComputeShader> shader;};
   std::vector<Variant> variants;
   auto variantName=[](U group,U capacity,U compact){return "g"+std::to_string(group)+"_c"+std::to_string(capacity)+"_r"+std::to_string(compact);};
-  auto load=[&](U group,U capacity,U compact){auto name=variantName(group,capacity,compact);if(!profile.empty()&&name!=profile&&name!="g64_c128_r0")return;variants.push_back({group,capacity,compact,g.compile(std::filesystem::path("register-shaders")/(name+".hlsl"))});};
+  auto load=[&](U group,U capacity,U compact){auto name=variantName(group,capacity,compact);if(!profile.empty()&&name!=profile&&name!="g64_c128_r0")return;variants.push_back({group,capacity,compact,g.compile(shaderRoot/(name+".hlsl"))});};
   {std::ofstream stats("DXBC_020_REFLECTION.csv");stats<<"variant,bytes,instructions,temp_registers,temp_arrays,static_flow,dynamic_flow,texture_load,float_instructions,int_instructions,uint_instructions\n";}
   load(64,128,0);
   for(U cap:{8u,36u,37u,38u,39u,40u})load(64,cap,0);
   for(U cap:{16u,32u,40u,64u,128u})load(64,cap,4);
   for(U group:{16u,32u,64u})load(group,0,5);
   for(U cap:{32u,128u})load(64,cap,6);
-  auto repairShader=g.compile(std::filesystem::path("register-shaders")/"repair.hlsl");
+  auto repairShader=g.compile(shaderRoot/"repair.hlsl");
   std::ofstream csv("ZE2_STACKLESS_020.csv");if(!csv)throw std::runtime_error("CSV");
   csv<<"pattern,group,capacity,mode,stack_bytes,rays,repeat,raw_gpu_ms,repair_gpu_ms,overflow,identical,warp\n";
   U stressOverflows=0;
