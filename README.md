@@ -1,5 +1,11 @@
 # CSE WARP — moteur 3D V17
 
+## LumaTrace — LT2.5.028 / Z-FLOW R027 — 17 décembre 2026
+
+**Branche expérimentale `feature/lt25-temporal-core-001` : V17.038, scène V17.650.** [Registre complet des travaux LT](docs/research/LUMATRACE_WORK_INDEX.md) · [Modules et révisions](engine/render_modules.json) · [Index de la campagne](v17/tools/MODULE_INDEX_028.json) · [CI Windows](https://github.com/glaby91/moteur3d/actions/runs/49934132910).
+
+La spécialisation du pixel shader LumaTrace réduit les instructions DXBC statiques de 4 796 à 1 995 et les temporaires de 31 à 23. Le gain FPS n'est pas encore mesuré. Les résultats Z-FLOW 025/026 démontrent un gain sur les chemins optiques isolés, pas sur le moteur complet. Les vingt pistes R028 restent des travaux de recherche. Le benchmark unique `BENCH_LT25_028.bat` compare le témoin 88 au candidat 4184 à qualité identique, après le contrôle CI des 48 paires d'images. Publication du package en attente de la validation complète. Master non modifié.
+
 ## ZE2 Spirale et NoRender Ultimate 012 — 14 décembre 2026
 
 **[Télécharger le paquet Windows x64 n° 19](https://github.com/glaby91/moteur3d/actions/runs/49415777001/artifacts/16821096592)** · [Compilation et tests](https://github.com/glaby91/moteur3d/actions/runs/49415777001) · [Sources du paquet](https://github.com/glaby91/moteur3d/commit/8344abd955f4db60c8a85427f5c3d96fb637c556)
