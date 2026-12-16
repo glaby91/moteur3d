@@ -10,7 +10,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -24,8 +24,8 @@ jobs:
           run-id: 49772161237
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: nru018-library
-      - run: python v17/nru/spherical018/bench_viewbank.py nru018-library nru018-viewbench --npm-budget-mib 3072
+      - run: python v17/nru/spherical018/bench_hybrid.py nru018-library nru018-hybridbench
       - uses: actions/upload-artifact@v4
         with:
-          name: NRU018-NPM-comparison
-          path: nru018-viewbench/report.json
+          name: NRU018-NPM-hybrid-comparison
+          path: nru018-hybridbench/report.json
