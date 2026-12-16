@@ -1,0 +1,38 @@
+name: NRU020 RayLearn Cycles
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-020-raylearn.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+          blender --version
+      - name: Cycles floating point master fixture
+        run: blender -b --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --profile smoke --out raylearn-smoke --max-views 9
+      - name: Verify masters
+        run: |
+          python - <<'PY'
+          import json,pathlib
+          p=pathlib.Path('raylearn-smoke')
+          m=json.loads((p/'manifest.json').read_text())
+          assert len(m['views'])==9
+          for v in m['views']:
+              f=p/v['file']
+              assert f.stat().st_size>100 and f.open('rb').read(4)==bytes.fromhex('762f3101')
+          print('Verified 9 EXR files, manifest and OpenEXR magic')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NRU020-Cycles-master-smoke
+          path: raylearn-smoke/
