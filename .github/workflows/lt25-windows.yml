@@ -1,5 +1,5 @@
-name: LT2.5.011 — Windows complete benchmark package
-run-name: LT2.5.011 V17.650 Windows x64 — ${{ github.run_number }}
+name: LT2.5.012 — Windows complete benchmark package
+run-name: LT2.5.012 V17.650 Windows x64 — ${{ github.run_number }}
 on:
   push:
     branches: ['feature/lt25-temporal-core-001']
@@ -23,11 +23,11 @@ jobs:
           set -euo pipefail
           INC=experiments/2026-10-30-cote-ete-gt/native_v14/src
           mkdir -p lt25-test-logs
-          for test in temporal_core_test visibility_memo_test visibility_region_test temporal_pipeline_test audit_edge_test shared_light_cache_test shared_light_plan_test upload_memo_test; do
+          for test in temporal_core_test visibility_memo_test visibility_region_test temporal_pipeline_test audit_edge_test shared_light_cache_test shared_light_plan_test upload_memo_test lt25_ranges_test lt25_block_slots_test lt25_moving_visibility_test; do
             for variant in strict ubsan; do
               flags=(-O2)
               if [[ "$variant" = ubsan ]]; then flags=(-O1 -fsanitize=undefined -fno-sanitize-recover=all); fi
-              g++ -std=c++17 -Wall -Wextra -Werror -pedantic -ffp-contract=off -fno-fast-math "${flags[@]}" -I "$INC" "v17/temporal/$test.cpp" -o "/tmp/$test-$variant"
+              g++ -std=c++17 -Wall -Wextra -Werror -pedantic -ffp-contract=off -fno-fast-math "${flags[@]}" -I "$INC" -I "$INC/.." "v17/temporal/$test.cpp" -o "/tmp/$test-$variant"
               "/tmp/$test-$variant" | tee "lt25-test-logs/$test-$variant.txt"
             done
           done
@@ -104,6 +104,14 @@ jobs:
         run: |
           cmake --build build-windows-native --config Release --target moteur3d_v17 v17_scene_editor v17_escargot010_diagnostic v17_escargot010_atlas_test v17_telemetry_optical_mode_smoke v17_nru012_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build standalone Intel/NVIDIA GPU Analyzer
+        run: |
+          cmake -S tools/z_gpu_analyzer -B build-zgpu -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-zgpu --config Release --target ZGpuAnalyzer zgpu_tests zgpu_nvml_test --parallel 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build-zgpu -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Validate Escargot mode and telemetry labels
         run: |
           $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
@@ -153,10 +161,25 @@ jobs:
             if (!(Test-Path "$dist/benchmark-civic/nru012/$item" -PathType Leaf)) { throw "Missing NRU012 data $item" }
           }
           Copy-Item v17/tools/LANCER_ESCARGOT010.bat,v17/tools/escargot010_run.ps1,v17/tools/escargot010_summary.py,v17/tools/ze2_bench.ps1 $dist
-          foreach ($file in @('BENCH_LT25_COMPLET.ps1','BENCH_LT25_COMPLET.bat','BENCH_LT25_RAPIDE.bat','BENCH_LT25_IMAGES.ps1','BENCH_LT25_IMAGES.bat','LANCER_LT25.bat','LANCER_LT25_TEMOIN.bat')) {
+          foreach ($file in @('BENCH_LT25_COMPLET.ps1','BENCH_LT25_COMPLET.bat','BENCH_LT25_RAPIDE.bat','BENCH_LT25_IMAGES.ps1','BENCH_LT25_IMAGES.bat','LANCER_LT25.bat','LANCER_LT25_TEMOIN.bat','BENCH_LT25_012.bat','BENCH_LT25_012_RAPIDE.bat','BENCH_LT25_012_EU.bat')) {
             Copy-Item "v17/tools/$file" $dist
           }
-          Copy-Item docs/research/LUMATRACE25_BENCH_011.md "$dist/README_LT25.md"
+          Copy-Item docs/research/LUMATRACE25_BENCH_011.md "$dist/README_LT25_011.md"
+          Copy-Item docs/research/LUMATRACE25_012.md "$dist/README_LT25.md"
+          $analyzer=Join-Path $dist 'tools/gpu-analyzer'
+          New-Item -ItemType Directory -Force $analyzer | Out-Null
+          Copy-Item build-zgpu/Release/ZGpuAnalyzer.exe $analyzer
+          foreach ($file in @('Z_GPU_ANALYZER.ps1','Z_GPU_ANALYZER.bat','Z_GPU_ANALYZER_NVIDIA.bat','README.md','AUDIT_001.md')) { Copy-Item "tools/z_gpu_analyzer/$file" $analyzer }
+          Copy-Item tools/z_gpu_analyzer/vendor/LICENSE.md "$analyzer/INTEL_LICENSE.md"
+          $sceneManifest=Get-Content "$dist/benchmark-civic/scene.json" -Raw|ConvertFrom-Json
+          foreach($sector in $sceneManifest.sectors){
+            foreach($kind in @('geometry','instances','materials','pbr','lighting','cameras','environment')){
+              foreach($ref in $sector.$kind){
+                if([IO.Path]::IsPathRooted($ref) -or ($ref -split '[\\/]') -contains '..'){throw "Unsafe resource: $ref"}
+                if(!(Test-Path -LiteralPath (Join-Path "$dist/benchmark-civic" $ref) -PathType Leaf)){throw "Incomplete scene: $ref"}
+              }
+            }
+          }
           windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
@@ -164,7 +187,7 @@ jobs:
           foreach ($name in @('CSE_WARP_Scene_Editor.exe','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','imageformats/qjpeg.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv','vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv','shaders/m3d_raytrace_compute.hlsl')) {
             if (!(Test-Path -LiteralPath (Join-Path $dist $name) -PathType Leaf)) { throw "Deployment incomplete: $name" }
           }
-          @{productVersion='17.037'; experiment='LT2.5.011'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
+          @{productVersion='17.037'; experiment='LT2.5.012'; architecture='integrated-renderers'; vulkanBackend=$true; zEscargotSpirv=$true; sourceCommit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; githubActionsRun=$env:GITHUB_RUN_ID; githubRunNumber=$env:GITHUB_RUN_NUMBER; sceneRevision='V17.650'} | ConvertTo-Json | Set-Content "$dist/BUILD_INFO.json" -Encoding UTF8
           @('CSE WARP V17 — Vulkan + Z-Escargot SPIR-V','LANCER_WARP.bat uses ZE2 with direct lighting. LANCER_ZE2_SPIRALE.bat uses temporal source retention. LANCER_ZE2_SPIRALE_TEMOIN.bat restores the package 16 policy. LANCER_ZE2_GPU.bat enables experimental shared lighting. BENCH_ZE2_1080P.bat runs day/night A/B. Use LANCER_WARP_010.bat for the original atlas, LANCER_WARP_008.bat for the four-layer reference.','LANCER_NRU_texture.bat starts NoRender Ultimate 012 with the bundled dictionary.','The V17.650 pool scene and Vulkan SPIR-V shaders are included.','A Vulkan-capable graphics driver is required.','This is a branch validation build.') | Set-Content "$dist/README.txt" -Encoding UTF8
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=0','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ESCARGOT_ATLAS_010=1','set CSE_WARP_ZE2_VISIBILITY=1','set CSE_WARP_ZE2_HITS=1','set CSE_WARP_ZE2_TEMPORAL=1','set CSE_WARP_ZE2_SHARED_LIGHT=0','start "" "%~dp0moteur3d_v17.exe"') | Set-Content "$dist/LANCER_ZE2_SPIRALE.bat" -Encoding ascii
@@ -195,7 +218,7 @@ jobs:
         run: |
           $root=(Resolve-Path dist-vulkan-windows).Path
           $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/BENCH_LT25_IMAGES.ps1" -Software -OutDirectory "$PWD/lt25-ci-images"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/BENCH_LT25_IMAGES.ps1" -Software -Next -OutDirectory "$PWD/lt25-ci-images"
           $code=$LASTEXITCODE
           if (Test-Path "$PWD/lt25-ci-images/image_manifest.json") { Get-Content "$PWD/lt25-ci-images/image_manifest.json" }
           if ($code) {
@@ -211,7 +234,7 @@ jobs:
       - name: Wrap package in one versioned root folder
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "CSE-WARP-LT25.011-V17.650-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $name = "CSE-WARP-LT25.012-V17.650-Windows-x64-$env:GITHUB_RUN_NUMBER"
           New-Item -ItemType Directory -Force package-root | Out-Null
           $dest = Join-Path (Resolve-Path package-root).Path $name
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
@@ -223,7 +246,7 @@ jobs:
       - name: Publish complete LT2.5 Windows ZIP
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-LT25.011-V17.650-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-LT25.012-V17.650-Windows-x64-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1
