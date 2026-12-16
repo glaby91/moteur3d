@@ -66,19 +66,21 @@ def partition(data,maximum=4.):
     if maximum<=0 or not np.isfinite(data).all():raise ValueError('bad input')
     lo=data[...,:3].min(axis=(0,1));hi=data[...,:3].max(axis=(0,1))
     count=np.maximum(1,np.ceil((hi-lo)/maximum).astype(int))
-    step=np.where(hi>lo,(hi-lo)/count,maximum)
+    # Use one shared set of boundaries, with exact endpoints. A flat axis
+    # must enclose its source plane rather than round it out of the cell.
+    edges=[np.linspace(lo[ax],hi[ax],count[ax]+1) if hi[ax]>lo[ax] else np.array([lo[ax]-maximum/2,hi[ax]+maximum/2]) for ax in range(3)]
     buckets=defaultdict(list)
     for tri in data:
         if area(tri)<=1e-14:continue
-        mn=np.minimum(count-1,np.maximum(0,np.floor((tri[:,:3].min(axis=0)-lo)/step).astype(int)))
-        mx=np.minimum(count-1,np.maximum(0,np.floor((tri[:,:3].max(axis=0)-lo)/step).astype(int)))
+        mn=np.array([np.clip(np.searchsorted(edges[ax],tri[:,ax].min(),side='right')-1,0,count[ax]-1) for ax in range(3)])
+        mx=np.array([np.clip(np.searchsorted(edges[ax],tri[:,ax].max(),side='right')-1,0,count[ax]-1) for ax in range(3)])
         for i in range(mn[0],mx[0]+1):
             for j in range(mn[1],mx[1]+1):
                 for k in range(mn[2],mx[2]+1):
                     index=(i,j,k);p=tri
                     for ax,t in enumerate(index):
-                        p=clip(p,ax,lo[ax]+t*step[ax],True)
-                        p=clip(p,ax,lo[ax]+(t+1)*step[ax],False)
+                        p=clip(p,ax,edges[ax][t],True)
+                        p=clip(p,ax,edges[ax][t+1],False)
                         if len(p)<3:break
                     for t in range(1,len(p)-1):
                         q=p[[0,t,t+1]]
@@ -116,7 +118,7 @@ def main():
             if not len(arr):raise ValueError('empty geometry')
             parts=partition(arr,a.max_size)
             original=sum(map(area,arr));reconstructed=sum(sum(map(area,x[2])) for x in parts)
-            if not math.isclose(original,reconstructed,rel_tol=1e-8,abs_tol=1e-8):raise ValueError('partition surface area mismatch')
+            if not math.isclose(original,reconstructed,rel_tol=1e-8,abs_tol=1e-8):raise ValueError(f'partition surface area mismatch: geometry={inst["geometry"]} instance={inst["id"]} dimensions={dims.tolist()} source={original:.17g} output={reconstructed:.17g} delta={reconstructed-original:.17g}')
             cache[gkey]=(parts,original,reconstructed)
         parts,original,reconstructed=cache[gkey]
         source_area+=original;output_area+=reconstructed;split+=len(parts)>1
