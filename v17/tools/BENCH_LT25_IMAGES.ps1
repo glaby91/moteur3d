@@ -1,5 +1,5 @@
 #requires -Version 5.1
-param([string]$OutDirectory='', [switch]$Software)
+param([string]$OutDirectory='', [switch]$Software,[switch]$Next)
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $exe=Join-Path $root 'v17_escargot010_diagnostic.exe'
@@ -8,7 +8,7 @@ $standalone=[string]::IsNullOrWhiteSpace($OutDirectory)
 if($standalone){$OutDirectory=Join-Path $root ('LT25-images-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))}
 New-Item -ItemType Directory -Force $OutDirectory|Out-Null
 $out=(Resolve-Path $OutDirectory).Path
-$settings=@{CSE_WARP_ZE2_VISIBILITY='1';CSE_WARP_ZE2_SHARED_LIGHT='1';CSE_WARP_ZE2_HITS='1';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_LT25_GLOBAL='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE=$null;CSE_WARP_LT25_UPLOAD_MEMO=$null;CSE_WARP_LT25_VISIBILITY_MEMO=$null;M3D_V16_FORCE_WARP='0'}
+$settings=@{CSE_WARP_LT25_MAIN_012='0';CSE_WARP_LT25_BLOCK_LIGHT_012='0';CSE_WARP_LT25_RANGES_012='0';CSE_WARP_LT25_FAST_VISIBILITY_012='0';CSE_WARP_ZE2_VISIBILITY='1';CSE_WARP_ZE2_SHARED_LIGHT='1';CSE_WARP_ZE2_HITS='1';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_LT25_GLOBAL='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE=$null;CSE_WARP_LT25_UPLOAD_MEMO=$null;CSE_WARP_LT25_VISIBILITY_MEMO=$null;M3D_V16_FORCE_WARP='0'}
 $old=@{};foreach($n in $settings.Keys){$old[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
 $results=@();$errors=@();$child=$null
 try{
@@ -16,7 +16,8 @@ try{
  foreach($n in $settings.Keys){[Environment]::SetEnvironmentVariable($n,$settings[$n],'Process')}
  foreach($period in @('day','night')){
   foreach($mode in @(0,1)){
-   $env:CSE_WARP_LT25_GLOBAL=[string]$mode
+   $env:CSE_WARP_LT25_GLOBAL=if($Next){'0'}else{[string]$mode}
+   foreach($flag in @('CSE_WARP_LT25_MAIN_012','CSE_WARP_LT25_BLOCK_LIGHT_012','CSE_WARP_LT25_RANGES_012','CSE_WARP_LT25_FAST_VISIBILITY_012')){[Environment]::SetEnvironmentVariable($flag,$(if($Next){[string]$mode}else{'0'}),'Process')}
    $target=Join-Path $out "$period-$mode";New-Item -ItemType Directory -Force $target|Out-Null
    $argsList=@(('"{0}"' -f $scene),('"{0}"' -f $target),'B','--atlas','--lt25-parity')
    if($Software){$argsList+='--ci-smoke'}else{$argsList+='--msaa8'}
