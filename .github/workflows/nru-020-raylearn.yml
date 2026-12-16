@@ -29,7 +29,7 @@ jobs:
         run: blender -b --python-use-system-env --python-exit-code 1 --python-expr "import bpy; f=bpy.context.scene.render.image_settings; setattr(f,'media_type','MULTI_LAYER_IMAGE') if hasattr(f,'media_type') else None; f.file_format='OPEN_EXR_MULTILAYER'; f.color_depth='32'; f.exr_codec='ZIP'; print(f.file_format,f.color_depth,f.exr_codec)"
       - name: Cycles floating point master fixture
         run: blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --profile smoke --out raylearn-smoke --max-views 9
-      - name: Verify decoded masters
+      - name: Verify all multipart EXR channels
         run: python v17/nru/spherical018/verify_raylearn020.py raylearn-smoke 9
       - uses: actions/upload-artifact@v4
         if: always()
