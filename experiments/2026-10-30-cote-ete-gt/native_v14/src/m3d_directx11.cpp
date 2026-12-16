@@ -1769,6 +1769,8 @@ private:
         std::string lt2ShaderPrefix;
         if(lt2Mode&1)lt2ShaderPrefix+="#define CSE_LT2_TEXTURE_002 1\n";
         if(lt2Mode&2)lt2ShaderPrefix+="#define CSE_LT2_LIGHT_002 1\n";
+        const char* main012=std::getenv("CSE_WARP_LT25_MAIN_012");
+        if(main012&&std::strcmp(main012,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_MAIN_012 1\n";
         const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
