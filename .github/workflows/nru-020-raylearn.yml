@@ -12,6 +12,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install OpenEXR numpy
       - name: Install Blender
         run: |
           sudo apt-get update
@@ -25,23 +29,22 @@ jobs:
         run: blender -b --python-use-system-env --python-exit-code 1 --python-expr "import bpy; f=bpy.context.scene.render.image_settings; setattr(f,'media_type','MULTI_LAYER_IMAGE') if hasattr(f,'media_type') else None; f.file_format='OPEN_EXR_MULTILAYER'; f.color_depth='32'; f.exr_codec='ZIP'; print(f.file_format,f.color_depth,f.exr_codec)"
       - name: Cycles floating point master fixture
         run: blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --profile smoke --out raylearn-smoke --max-views 9
-      - name: Verify masters
-        run: |
-          python - <<'PY'
-          import json,pathlib
-          p=pathlib.Path('raylearn-smoke')
-          m=json.loads((p/'manifest.json').read_text())
-          assert len(m['views'])==9
-          for v in m['views']:
-              f=p/v['file']
-              assert f.stat().st_size>100 and f.open('rb').read(4)==bytes.fromhex('762f3101')
-          print('Verified 9 EXR files, manifest and OpenEXR magic')
-          PY
+      - name: Verify decoded masters
+        run: python v17/nru/spherical018/verify_raylearn020.py raylearn-smoke 9
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: NRU020-Cycles-master-smoke
           path: raylearn-smoke/
+  partition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy
       - name: Fetch immutable WARP scene
         run: |
           mkdir -p source650
@@ -49,11 +52,59 @@ jobs:
           echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
           python3 -m zipfile -e source650/V17-scene.zip source650
       - name: Partition full scene
-        run: /usr/bin/python3 v17/nru/spherical018/scene_to_objects020.py source650/benchmark-civic/scene.json catalogue --max-size 4
+        run: python v17/nru/spherical018/scene_to_objects020.py source650/benchmark-civic/scene.json catalogue --max-size 4
+      - name: Check catalogue conservation
+        run: |
+          python - <<'PY'
+          import json,math
+          r=json.load(open('catalogue/report.json'))
+          assert r['assets']>0 and r['placements']>=r['source_instances']
+          assert r['max_dimension']<=4.00000001
+          assert math.isclose(r['source_area'],r['output_area'],rel_tol=1e-8,abs_tol=1e-8)
+          assert not r['unsupported'],r
+          print(r)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU020-catalogue
+          path: catalogue/
+  real:
+    needs: [smoke, partition]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install OpenEXR numpy
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+          blender --version
+      - name: Install NumPy for Blender Python
+        run: |
+          sudo apt-get install -y python3-numpy
+          blender -b --python-use-system-env --python-exit-code 1 --python-expr "import sys,numpy; print(sys.version,numpy.__version__)"
+      - name: Check Blender multilayer EXR API
+        run: blender -b --python-use-system-env --python-exit-code 1 --python-expr "import bpy; f=bpy.context.scene.render.image_settings; setattr(f,'media_type','MULTI_LAYER_IMAGE') if hasattr(f,'media_type') else None; f.file_format='OPEN_EXR_MULTILAYER'; f.color_depth='32'; f.exr_codec='ZIP'; print(f.file_format,f.color_depth,f.exr_codec)"
+      - name: Fetch immutable WARP scene
+        run: |
+          mkdir -p source650
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
+          python3 -m zipfile -e source650/V17-scene.zip source650
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-catalogue
+          path: catalogue
       - name: Acquire real textured asset
         run: |
           ASSET=$(/usr/bin/python3 -c "import json; a=json.load(open('catalogue/assets.json')); m=json.load(open('catalogue/materials.json')); p=json.load(open('catalogue/pbr.json')); print(next(x['id'] for x in a if p.get(m[x['material']].get('textureSet'),{}).get('imageFile') and len(x['faces'])>=2))")
-          blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --catalogue catalogue --asset "$ASSET" --profile smoke --out raylearn-real
+          blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --catalogue catalogue --texture-root source650/benchmark-civic --asset "$ASSET" --profile smoke --out raylearn-real
+      - name: Verify real asset masters
+        run: python v17/nru/spherical018/verify_raylearn020.py raylearn-real 24
       - uses: actions/upload-artifact@v4
         if: always()
         with:
