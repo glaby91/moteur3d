@@ -1,5 +1,11 @@
 # CSE WARP — moteur 3D V17
 
+## NoRender Ultimate — NRU018 à NRU020 (RayLearn)
+
+[**Dossier NRU complet : sources, architecture, mesures, rendus et téléchargements**](v17/nru/spherical018/README.md) · [Roadmap](v17/nru/spherical018/ROADMAP-NRU.md) · [Dernière acquisition Master](https://github.com/glaby91/moteur3d/actions/runs/49931937540).
+
+NRU018 : composition angulaire et NPM Hybrid, parité CPU/DX11 logiciel. NRU019 : scène texturée, perspective et UV. NRU020 : partitionnement, acquisition Cycles HDR 44 canaux, validation EXR et conversion NPM expérimentale. Le Master 1024² est validé sur des observations isolées ; le remplacement de toute la bibliothèque et l'intégration interactive WARP restent à réaliser. Aucune promotion vers master ni validation des performances GPU physique.
+
 ## NoRender Ultimate • NRU 017 Vector
 
 [Consulter le dossier NoRender](v17/nru/vector017/README.md) pour retrouver les versions 012 à 016, les 72 mesures Intel HD 620, les références historiques et le prototype 017. Le compositeur CPU expérimental sélectionne et transforme des vues 2D sans reconstruire de triangles de scène. Il reste indépendant du moteur officiel. La [cible à aplat unique](v17/nru/vector017/README.md#un-seul-aplat-par-objet) sépare l’adressage des surfaces, leur visibilité et leur réponse à la lumière.
