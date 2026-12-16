@@ -294,19 +294,19 @@ class ProjectedOptics {
         if(!sharedLight){lightMemo_.invalidateGpu();invalidateBlockLight();}
         if(!blocks.empty()&&!source(d,scene,profile,error)){invalidateBlockLight();return false;}
         const lt25::LightKey key{memoEnabled?*memoInputs:lt25::LightInputs{},shadowRevision,sourceView_.Get(),shadow,c};
-        lt25::BlockSlots<EscargotResidentBlock>::Work work;
+        lt25::BlockSlots<EscargotResidentBlock>::Work lightWork;
         bool partial=false;
         if(sharedLight&&blockCacheEnabled()&&key.valid()){
             if(!blockKey_.matches(key)){profile.lt25LightKeyReset=true;invalidateBlockLight();}
-            try{partial=blockSlots_.prepare(lightPlan_,blocks.size(),work);}catch(...){partial=false;}
+            try{partial=blockSlots_.prepare(lightPlan_,blocks.size(),lightWork);}catch(...){partial=false;}
         }
         if(!partial)invalidateBlockLight();
-        if(!blocks.empty()&&!uploadBlocks(d,c,partial?work.records:(sharedLight?lightPlan_.records:blocks),profile,error)){invalidateBlockLight();lightMemo_.invalidateGpu();return false;}
+        if(!blocks.empty()&&!uploadBlocks(d,c,partial?lightWork.records:(sharedLight?lightPlan_.records:blocks),profile,error)){invalidateBlockLight();lightMemo_.invalidateGpu();return false;}
         if(sharedLight){
             if(partial){
                 lightMemo_.invalidateGpu();
-                sharedLight=!work.dirty||dispatchLight(c,constants,shadow,UINT(blocks.size()),work.dirty);
-                if(sharedLight){blockKey_=key;profile.ze2LightDispatchSkipped=work.dirty==0;profile.lt25LightBlockHits=work.hits;profile.lt25LightBlockMisses=work.dirty;}
+                sharedLight=!lightWork.dirty||dispatchLight(c,constants,shadow,UINT(blocks.size()),lightWork.dirty);
+                if(sharedLight){blockKey_=key;profile.ze2LightDispatchSkipped=lightWork.dirty==0;profile.lt25LightBlockHits=lightWork.hits;profile.lt25LightBlockMisses=lightWork.dirty;}
                 else invalidateBlockLight();
             }else{
                 const bool lightHit=memoEnabled&&lightMemo_.gpuHit(key,sameLightPlan);
