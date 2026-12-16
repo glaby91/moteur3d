@@ -44,7 +44,7 @@ def material(spec,desc,root):
     return m
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--scene',type=Path);p.add_argument('--instance');p.add_argument('--out',type=Path,required=True)
+    p=argparse.ArgumentParser();p.add_argument('--scene',type=Path);p.add_argument('--instance');p.add_argument('--catalogue',type=Path);p.add_argument('--asset');p.add_argument('--texture-root',type=Path);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--profile',choices=['smoke','ultimate','master'],default='master')
     p.add_argument('--device',choices=['CPU','GPU'],default='CPU');p.add_argument('--environment',type=Path)
     p.add_argument('--max-views',type=int,default=0);p.add_argument('--size',type=int);p.add_argument('--samples',type=int)
@@ -66,7 +66,18 @@ def main():
     layer=bpy.context.view_layer
     for name in ('z','normal','diffuse_color','diffuse_direct','diffuse_indirect','glossy_color','glossy_direct','glossy_indirect','transmission_color','transmission_direct','transmission_indirect','emit','environment','ao'):
         setattr(layer,'use_pass_'+name,True)
-    if args.scene:
+    if args.catalogue:
+        cat=args.catalogue.resolve();assets=json.loads((cat/'assets.json').read_text());item=next(x for x in assets if x['id']==args.asset)
+        spec=json.loads((cat/'materials.json').read_text())[item['material']];desc=json.loads((cat/'pbr.json').read_text()).get(spec.get('textureSet'),{})
+        root=args.texture_root.resolve() if args.texture_root else Path(json.loads((cat/'report.json').read_text())['source_root'])
+        v=np.asarray(item['vertices'],float);center=np.zeros(3);radius=float(np.linalg.norm(v,axis=1).max())
+        if radius<=0:raise ValueError('degenerate asset')
+        m=bpy.data.meshes.new('partition');m.from_pydata(v.tolist(),[],item['faces']);m.update()
+        obj=bpy.data.objects.new('partition',m);sc.collection.objects.link(obj)
+        uv=m.uv_layers.new(name='Preserved source UV')
+        for loop in m.loops:uv.data[loop.index].uv=item['uv'][loop.vertex_index]
+        obj.data.materials.append(material(spec,desc,root))
+    elif args.scene:
         tables=read_scene(args.scene);inst=tables['instances'][args.instance];mesh=tables['geometry'][inst['geometry']]
         spec=tables['materials'][inst['material']];desc=tables['pbr'].get(spec.get('textureSet'),{})
         dims=np.asarray(inst.get('size',mesh.get('size',[1,1,1])),float)
@@ -109,7 +120,7 @@ def main():
             light.rotation_euler=(-light.location).to_track_quat('-Z','Y').to_euler()
     data=bpy.data.cameras.new('Angular capture');cam=bpy.data.objects.new('Angular capture',data);sc.collection.objects.link(cam);sc.camera=cam
     data.type='ORTHO';data.ortho_scale=2*radius;data.clip_start=max(radius*.001,1e-6);data.clip_end=8*radius
-    meta=dict(profile=args.profile,resolution=n,elevations=e,azimuths=a,samples=samples,max_bounces=bounces,radius=radius,center=center.tolist(),camera_distance=3*radius,device=args.device,views=[],scope='isolated asset, studio or supplied HDRI; not scene-context reflections; linear EXR master; no runtime rays')
+    meta=dict(asset=args.asset,profile=args.profile,resolution=n,elevations=e,azimuths=a,samples=samples,max_bounces=bounces,radius=radius,center=center.tolist(),camera_distance=3*radius,device=args.device,views=[],scope='isolated asset, studio or supplied HDRI; not scene-context reflections; linear EXR master; no runtime rays')
     start=time.perf_counter()
     for j in range(e):
         for i in range(a):
