@@ -497,7 +497,7 @@ public:
                    !outcome.telemetryStats.lumaTrace2Enabled||outcome.featureFallback||
                    outcome.lt2PrepEnabled!=(!qEnvironmentVariableIsSet("CSE_WARP_LT2_ASYNC_PREPARE")||qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1)){
                     lt2BenchError_=QStringLiteral("Native LT2 render or A/B setting invalid: ")+outcome.error;
-                }else if(lt2BenchClock_.elapsed()<20000){
+                }else if(lt2BenchClock_.elapsed()<lt2BenchDurationMs()){
                     const qint64 now=lt2BenchClock_.elapsed();
                     cse::telemetry::SnapshotContext ctx;
                     const auto quality=m3d::rasterQualitySettings();
@@ -505,12 +505,12 @@ public:
                     ctx.ramPercent=systemMemoryLoadPercent();
                     auto row=cse::telemetry::frameSnapshot(outcome,sceneRevision_,ctx);
                     row.insert("phase",lt2BenchPhase_);row.insert("elapsed_ms",double(now));
-                    row.insert("warmup",now<5000);
-                    if(lt25BenchMode())row.insert("lt25_segment",now<10000?QStringLiteral("static"):QStringLiteral("motion"));
+                    row.insert("warmup",now<lt2BenchWarmupMs());
+                    if(lt25BenchMode())row.insert("lt25_segment",now<lt2BenchStaticMs()?QStringLiteral("static"):QStringLiteral("motion"));
                     row.insert("phase_first_frame_ms",lt2BenchLastFrameMs_<0?double(now):0.0);
                     row.insert("interval_ms",lt2BenchLastFrameMs_<0?0.0:double(now-lt2BenchLastFrameMs_));
                     row.insert("render_ms",outcome.milliseconds);
-                    lt2BenchRows_.append(row);lt2BenchLastFrameMs_=now;if(now>=5000)++lt2BenchFramesInPhase_;
+                    lt2BenchRows_.append(row);lt2BenchLastFrameMs_=now;if(now>=lt2BenchWarmupMs())++lt2BenchFramesInPhase_;
                 }
             }
             collectTelemetry(outcome);
@@ -994,6 +994,10 @@ public:
     }
     bool lt25BenchMode()const{return qEnvironmentVariableIntValue("CSE_WARP_LT25_BENCH")==1;}
     int lt2BenchPhaseLimit()const{return lt25BenchMode()?8:4;}
+    bool lt25Short026()const{return lt25BenchMode()&&qEnvironmentVariableIntValue("CSE_WARP_LT25_SHORT_026")==1;}
+    int lt2BenchDurationMs()const{return lt25Short026()?8000:20000;}
+    int lt2BenchWarmupMs()const{return lt25Short026()?2000:5000;}
+    int lt2BenchStaticMs()const{return lt25Short026()?4000:10000;}
     void startLt2AsyncBench(const QString& output){
         lt2BenchOutput_=output;
         configureLt2Profile();
@@ -1002,7 +1006,7 @@ public:
         connect(timer,&QTimer::timeout,this,[this,timer]{
             if(!lt2BenchError_.isEmpty()){exploring_=false;pending_=false;if(!watcher_.isRunning())finishLt2AsyncBench(timer);return;}
             if(!runtime_||sceneLoading_||runtime_->cameras.isEmpty())return;
-            if(lt2BenchPhase_<0||lt2BenchClock_.elapsed()>=20000){
+            if(lt2BenchPhase_<0||lt2BenchClock_.elapsed()>=lt2BenchDurationMs()){
                 // Stop resubmitting while draining N; change light only when idle.
                 exploring_=false;
                 if(watcher_.isRunning())return;
@@ -1052,12 +1056,12 @@ public:
             }
             if(!exploring_)return;
             const float elapsed=float(lt2BenchClock_.elapsed())/1000.f;
-            const float t=lt25BenchMode()?std::max(0.f,elapsed-10.f):elapsed;
+            const float t=lt25BenchMode()?std::max(0.f,elapsed-float(lt2BenchStaticMs())*.001f):elapsed;
             const float a=.12f*std::sin(t*.9f);
             const V forward=norm(lt2BenchBase_.target-lt2BenchBase_.eye);
             const V right=norm(cross(forward,V{0,1,0}));
             freeCamera_=lt2BenchBase_;
-            if(!lt25BenchMode()||elapsed>=10.f){
+            if(!lt25BenchMode()||elapsed>=float(lt2BenchStaticMs())*.001f){
                 freeCamera_.eye=lt2BenchBase_.eye+right*(.6f*std::sin(t*.75f));
                 freeCamera_.target=freeCamera_.eye+forward*std::cos(a)+right*std::sin(a);
             }
@@ -1084,6 +1088,8 @@ public:
             {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_},
             {"lt25_bench",lt25BenchMode()},{"phase_count",lt2BenchPhaseLimit()},
             {"lt25_completed",lt2BenchPhase_==lt2BenchPhaseLimit()&&lt2BenchError_.isEmpty()},
+            {"lt25_short_026",lt25Short026()},{"lt25_phase_ms",lt2BenchDurationMs()},
+            {"zflow_residual_026",qEnvironmentVariable("CSE_WARP_ZFLOW_RESIDUAL_026")==QStringLiteral("1")},
             {"lt25_main_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_MAIN_012")},
             {"lt25_block_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_BLOCK_LIGHT_012")},
             {"lt25_ranges_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_RANGES_012")},
