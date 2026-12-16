@@ -109,6 +109,17 @@ function Save-Results {
 try{
  if(!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $scene -PathType Leaf)){throw 'Extract the complete LT2.5 Windows package first'}
  if(Get-Process -Name 'moteur3d_v17' -ErrorAction SilentlyContinue){throw 'Close all WARP windows first'}
+ $sceneRoot=Split-Path -Parent $scene
+ $sceneManifest=Get-Content -LiteralPath $scene -Raw|ConvertFrom-Json
+ if($sceneManifest.revision -ne 'V17.650'){throw 'Unexpected scene revision'}
+ foreach($sector in $sceneManifest.sectors){
+  foreach($kind in @('geometry','instances','materials','pbr','lighting','cameras','environment')){
+   foreach($ref in $sector.$kind){
+    if([IO.Path]::IsPathRooted($ref) -or ($ref -split '[\\/]') -contains '..'){throw "Unsafe scene resource: $ref"}
+    if(!(Test-Path -LiteralPath (Join-Path $sceneRoot $ref) -PathType Leaf)){throw "Missing scene resource: $ref. Extract the complete package to a short local path (C:\WARP\LT25)."}
+   }
+  }
+ }
  foreach($n in $settings.Keys){Set-Proc $n $settings[$n]}
  $identity=@{exe_sha256=(Get-FileHash $exe -Algorithm SHA256).Hash;scene_sha256=(Get-FileHash $scene -Algorithm SHA256).Hash}
  $identity|ConvertTo-Json|Set-Content (Join-Path $out 'identity.json') -Encoding UTF8
