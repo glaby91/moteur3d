@@ -214,6 +214,20 @@ try{
   }
  }
  foreach($n in $settings.Keys){Set-Proc $n $settings[$n]}
+ if($Consolidation026){
+  $pathRoot=Join-Path $root 'zflow-026'
+  $pathExe=Join-Path $pathRoot 'ZFLOW_026_PATHS.exe'
+  if(!(Test-Path $pathExe)){throw 'Missing optical transcript test'}
+  $pathOut=Join-Path $out 'optical';New-Item -ItemType Directory -Force $pathOut|Out-Null
+  $test=Start-Process $pathExe -WorkingDirectory $pathRoot -PassThru -RedirectStandardOutput (Join-Path $pathOut 'bench.log') -RedirectStandardError (Join-Path $pathOut 'bench.err')
+  $null=$test.Handle
+  if(!$test.WaitForExit(120000)){$test.Kill();$test.WaitForExit();throw 'Optical test timeout'}
+  $testCode=$test.ExitCode;$test.Dispose()
+  foreach($file in @('ZFLOW_026_PATHS.csv','ZFLOW_021_REFLECTION.csv')){if(Test-Path (Join-Path $pathRoot $file)){Copy-Item (Join-Path $pathRoot $file) $pathOut}}
+  if($null -eq $testCode -or $testCode -ne 0){throw 'Optical transcript parity failed'}
+  $pathRows=@(Import-Csv (Join-Path $pathOut 'ZFLOW_026_PATHS.csv'))
+  if($pathRows.Count -ne 18 -or @($pathRows|Where-Object {$_.validated -ne '1' -or $_.warp -ne '0' -or [double]$_.gpu_ms -le 0}).Count){throw 'Invalid native optical rows'}
+ }
  $identity=@{exe_sha256=(Get-FileHash $exe -Algorithm SHA256).Hash;scene_sha256=(Get-FileHash $scene -Algorithm SHA256).Hash}
  $identity|ConvertTo-Json|Set-Content (Join-Path $out 'identity.json') -Encoding UTF8
  if(Test-Path (Join-Path $root 'BUILD_INFO.json')){Copy-Item (Join-Path $root 'BUILD_INFO.json') $out}
