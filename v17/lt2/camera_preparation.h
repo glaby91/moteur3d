@@ -41,7 +41,9 @@ struct PrepareCamera {
         // Experimental LT2.5.002: one exact mask cache per preparation worker.
         // Optical provider remains independent, including its lock history.
         static const bool memoEnabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_VISIBILITY_MEMO");
+        static const bool movingEnabled=[](){const char* v=std::getenv("CSE_WARP_LT25_FAST_VISIBILITY_012");return v&&v[0]=='1'&&v[1]=='\0';}();
         auto frame=[&] {
+            if(movingEnabled){thread_local m3d::lt2::MovingVisibility moving;return moving.prepare(camera,k.catalogue);}
             if(!memoEnabled)return m3d::lt2::prepare(camera,k.catalogue);
             thread_local cse::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;
             bool hit=false;
