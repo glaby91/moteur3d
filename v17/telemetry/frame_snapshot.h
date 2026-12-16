@@ -61,6 +61,7 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("zmemory_grid_enabled",t.zMemoryGridEnabled);d.insert("zmemory_shared_ray_bytes",double(t.zMemorySharedRayBytes));
     d.insert("zmemory_shared_ray_used",t.zMemorySharedRayUsed);d.insert("zmemory_atlas_active",int(t.zMemoryAtlasActive));
     d.insert("zmemory_split_vertices",double(t.zMemorySplitVertices));d.insert("zmemory_depth_only_indices",double(t.zMemoryDepthOnlyIndices));
+    d.insert("lt25_depth_runs",int(t.lt25DepthRuns));d.insert("lt25_depth_plan_used",t.lt25DepthPlanUsed);d.insert("lt25_depth_reordered",t.lt25DepthReordered);
     const auto& zt=t.zMemoryGpuTiming;d.insert("zmemory_gpu_valid",zt.valid);
     if(zt.valid){d.insert("zmemory_gpu_sample_frame",double(zt.frame));d.insert("zmemory_gpu_sample_age",double(zt.age));
         d.insert("zmemory_gpu_sample_hour",double(zt.hour));d.insert("zmemory_gpu_sample_eye_x",double(zt.eye[0]));d.insert("zmemory_gpu_sample_eye_y",double(zt.eye[1]));d.insert("zmemory_gpu_sample_eye_z",double(zt.eye[2]));
