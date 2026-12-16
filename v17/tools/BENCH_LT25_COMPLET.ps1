@@ -58,8 +58,12 @@ function Run-Profile($p){
  Set-Proc CSE_WARP_LT2_PROFILE_WIDTH ([string]$p.width);Set-Proc CSE_WARP_LT2_PROFILE_HEIGHT ([string]$p.height)
  $json=Join-Path $out ($p.id+'.json');Set-Proc CSE_WARP_LT2_BENCH_OUTPUT $json
  $script:child=Start-Process -FilePath $exe -ArgumentList ('"'+$scene+'"') -WorkingDirectory $root -PassThru
- if(!$script:child.WaitForExit(720000)){throw 'Engine timeout'}
- $code=$script:child.ExitCode;$script:child=$null
+ # Retain the native process handle before waiting (Windows PowerShell 5.1).
+   $null=$script:child.Handle
+   if(!$script:child.WaitForExit(720000)){throw 'Engine timeout'}
+ $code=$script:child.ExitCode
+   if($null -eq $code){throw 'Process exit code unavailable; inspect diagnostic logs'}
+   $script:child.Dispose();$script:child=$null
  if($code -ne 0 -or !(Test-Path -LiteralPath $json)){throw "Engine failed ($code); see raw JSON if available"}
  $r=Get-Content -LiteralPath $json -Raw|ConvertFrom-Json
  if($r.error -or !$r.lt25_bench -or $r.phase_count -ne 8 -or $r.schema -ne 2 -or $r.async -ne 1 -or $r.shader002_mode -ne 0 -or $r.geometry001_mode -ne 2 -or $r.experimental004_mask -ne 7 -or $r.profile_width -ne $p.width -or $r.profile_height -ne $p.height -or $r.profile_msaa -ne 8){throw 'Wrong report configuration'}
