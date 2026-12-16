@@ -1,6 +1,7 @@
 // Z-FLOW 023: bounded in-flight queue, occupancy and useful throughput.
 #include "zflow_021_dx11.h"
 #include <numeric>
+#include <iterator>
 #include <iomanip>
 #include <cmath>
 using Clock=std::chrono::steady_clock;
@@ -75,7 +76,7 @@ int main(int argc,char** argv){
    U group=isAlu?64u:groups[gi];auto cs=isAlu?alu.Get():shaders[gi].Get();
    const bool legacy=profile=="legacy";const U batches=legacy?1u:3u;
    // For large dispatches cap batch length to keep each queue bounded.
-   const U perBatch=legacy?16u:std::max(2u,std::min(16u,131072u/active));
+   const U perBatch=legacy||active<=8195u?16u:std::max(2u,std::min(16u,131072u/active));
    std::array<ComPtr<ID3D11Query>,3> events;for(auto& e:events)e=g.query(D3D11_QUERY_EVENT);
    auto wait=[&](ID3D11Query* e){
     BOOL done=FALSE;
