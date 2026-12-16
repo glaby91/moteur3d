@@ -7,6 +7,7 @@
 #include <vector>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <cstring>
 #include <chrono>
 using Microsoft::WRL::ComPtr;
