@@ -2,7 +2,7 @@
 Native floating-point multilayer EXR masters; no geometry needed by playback.
 Run inside Blender: blender -b --python-exit-code 1 --python raylearn020.py -- ...
 """
-import argparse,json,math,sys,time
+import argparse,hashlib,json,math,sys,time
 from pathlib import Path
 import bpy
 import numpy as np
@@ -26,17 +26,38 @@ def basis(d):
     if abs(z.dot(up))>.999:up=Vector((0,0,1))
     x=up.cross(z).normalized();return x,z.cross(x),z
 
+def configure_passes(layer):
+    required=('combined','z','normal','diffuse_color','diffuse_direct','diffuse_indirect','glossy_color','glossy_direct','glossy_indirect','transmission_color','transmission_direct','transmission_indirect','emit','environment','ambient_occlusion')
+    enabled={};missing=[]
+    for name in required:
+        options=['use_pass_'+name]
+        if name=='ambient_occlusion':options.append('use_pass_ao')
+        found=False
+        for owner in (layer,getattr(layer,'cycles',None)):
+            for prop in options:
+                if owner is not None and hasattr(owner,prop):
+                    setattr(owner,prop,True)
+                    enabled[name]=prop;found=True;break
+            if found:break
+        if not found:missing.append(name)
+    if missing:raise RuntimeError('Required optical passes unavailable: '+str(missing))
+    print('RAYLEARN_PASS_API',json.dumps(enabled),flush=True)
+    return enabled
+
 def material(spec,desc,root):
     m=bpy.data.materials.new('RayLearn material');m.use_nodes=True
     nodes=m.node_tree.nodes;links=m.node_tree.links;b=nodes.get('Principled BSDF')
     b.inputs['Base Color'].default_value=(*spec.get('baseColor',[.6,.6,.6])[:3],1.)
     for source,dest,default in [('roughness','Roughness',.5),('metallic','Metallic',0.),('transmission','Transmission Weight',0.),('ior','IOR',1.5)]:
-        b.inputs[dest].default_value=float(spec.get(source,default))
+        socket=b.inputs.get(dest)
+        if socket is None and source=='transmission':socket=b.inputs.get('Transmission')
+        if socket is None:raise RuntimeError('Missing Principled socket '+dest)
+        socket.default_value=float(spec.get(source,default))
     for field,dest,noncolor in [('imageFile','Base Color',False),('roughnessFile','Roughness',True),('normalFile','Normal',True)]:
         if not desc.get(field):continue
         p=(root/desc[field]).resolve()
         if not p.is_relative_to(root) or not p.is_file():raise ValueError('missing/unsafe texture '+str(p))
-        tex=nodes.new('ShaderNodeTexImage');tex.image=bpy.data.images.load(str(p),check_existing=True)
+        tex=nodes.new('ShaderNodeTexImage');tex.image=bpy.data.images.load(str(p),check_existing=False)
         if noncolor:tex.image.colorspace_settings.name='Non-Color'
         if dest=='Normal':
             normal=nodes.new('ShaderNodeNormalMap');links.new(tex.outputs['Color'],normal.inputs['Color']);links.new(normal.outputs['Normal'],b.inputs[dest])
@@ -49,11 +70,27 @@ def main():
     p.add_argument('--device',choices=['CPU','GPU'],default='CPU');p.add_argument('--environment',type=Path)
     p.add_argument('--max-views',type=int,default=0);p.add_argument('--size',type=int);p.add_argument('--samples',type=int)
     args=p.parse_args(sys.argv[sys.argv.index('--')+1:]);out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
+    if any(out.glob('*.exr')) or (out/'manifest.json').exists():raise FileExistsError('Refusing to overwrite immutable acquisition; choose a fresh output directory')
+    if args.catalogue and not args.asset: p.error('--catalogue requires --asset')
+    if args.scene and not args.instance: p.error('--scene requires --instance')
+    if args.catalogue and args.scene:p.error('choose one acquisition source')
     n,e,a,samples,bounces={'smoke':(64,3,8,16,8),'ultimate':(512,9,32,1024,24),'master':(1024,17,64,4096,32)}[args.profile]
     n=args.size or n;samples=args.samples or samples
     if n<16 or samples<1:raise ValueError('invalid acquisition')
     bpy.ops.wm.read_factory_settings(use_empty=True);sc=bpy.context.scene
     sc.render.engine='CYCLES';sc.cycles.device=args.device
+    if args.device=='GPU':
+        prefs=bpy.context.preferences.addons['cycles'].preferences
+        selected=False
+        for backend in ('OPTIX','CUDA','HIP','ONEAPI','METAL'):
+            try:
+                prefs.compute_device_type=backend;prefs.refresh_devices()
+                devices=[d for d in prefs.devices if d.type==backend]
+                if devices:
+                    for d in prefs.devices:d.use=d.type==backend
+                    selected=True;break
+            except (TypeError,RuntimeError,ValueError):continue
+        if not selected:raise RuntimeError('GPU requested but no compatible Cycles device found')
     sc.cycles.samples=samples;sc.cycles.use_adaptive_sampling=True;sc.cycles.adaptive_threshold=.002 if args.profile!='smoke' else .05
     sc.cycles.adaptive_min_samples=min(samples,256);sc.cycles.use_denoising=False
     sc.cycles.max_bounces=bounces;sc.cycles.diffuse_bounces=bounces;sc.cycles.glossy_bounces=bounces
@@ -67,8 +104,7 @@ def main():
     sc.render.image_settings.color_depth='32';sc.render.image_settings.exr_codec='ZIP'
     sc.view_settings.view_transform='Standard'
     layer=bpy.context.view_layer
-    for name in ('z','normal','diffuse_color','diffuse_direct','diffuse_indirect','glossy_color','glossy_direct','glossy_indirect','transmission_color','transmission_direct','transmission_indirect','emit','environment','ao'):
-        setattr(layer,'use_pass_'+name,True)
+    enabled_passes=configure_passes(layer)
     if args.catalogue:
         cat=args.catalogue.resolve();assets=json.loads((cat/'assets.json').read_text());item=next(x for x in assets if x['id']==args.asset)
         spec=json.loads((cat/'materials.json').read_text())[item['material']];desc=json.loads((cat/'pbr.json').read_text()).get(spec.get('textureSet'),{})
@@ -123,11 +159,14 @@ def main():
             light.rotation_euler=(-light.location).to_track_quat('-Z','Y').to_euler()
     data=bpy.data.cameras.new('Angular capture');cam=bpy.data.objects.new('Angular capture',data);sc.collection.objects.link(cam);sc.camera=cam
     data.type='ORTHO';data.ortho_scale=2*radius;data.clip_start=max(radius*.001,1e-6);data.clip_end=8*radius
-    meta=dict(asset=args.asset,profile=args.profile,resolution=n,elevations=e,azimuths=a,samples=samples,max_bounces=bounces,radius=radius,center=center.tolist(),camera_distance=3*radius,device=args.device,views=[],scope='isolated asset, studio or supplied HDRI; not scene-context reflections; linear EXR master; no runtime rays')
+    meta=dict(asset=args.asset,profile=args.profile,resolution=n,elevations=e,azimuths=a,samples=samples,max_bounces=bounces,radius=radius,center=center.tolist(),camera_distance=3*radius,device=args.device,blender=bpy.app.version_string,passes=enabled_passes,views=[],scope='isolated asset, studio or supplied HDRI; not scene-context reflections; linear EXR master; no runtime rays')
     start=time.perf_counter()
-    for j in range(e):
-        for i in range(a):
-            if args.max_views and len(meta['views'])>=args.max_views:break
+    angles=[(j,i) for j in range(e) for i in range(a)]
+    if args.max_views:
+        if args.max_views<0:raise ValueError('negative view limit')
+        # Sample across elevations and azimuths, not just the first pole.
+        angles=[angles[k] for k in np.linspace(0,len(angles)-1,min(args.max_views,len(angles)),dtype=int)]
+    for j,i in angles:
             pitch=math.pi*(j/(e-1)-.5);yaw=i*math.tau/a
             d=Vector((math.sin(yaw)*math.cos(pitch),math.sin(pitch),math.cos(yaw)*math.cos(pitch)))
             # Blender camera basis must be right-handed; NRU's legacy screen X is opposite.
@@ -136,9 +175,13 @@ def main():
             cam.rotation_euler=Matrix((tuple(-x),tuple(y),tuple(-z))).transposed().to_euler()
             file=f'{j:02d}-{i:03d}.exr';sc.render.filepath=str(out/file)
             sc.cycles.seed=2020+j*a+i;bpy.ops.render.render(write_still=True)
-            meta['views'].append(dict(elevation=j,azimuth=i,file=file,flip_x=True))
+            target=out/file
+            if not target.is_file() or target.stat().st_size<100:raise RuntimeError('Missing render '+file)
+            with target.open('rb') as f:
+                if f.read(4)!=bytes.fromhex('762f3101'):raise RuntimeError('Invalid EXR '+file)
+            with target.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
+            meta['views'].append(dict(elevation=j,azimuth=i,file=file,flip_x=True,sha256=digest,bytes=target.stat().st_size))
             (out/'manifest.json').write_text(json.dumps(meta,indent=2))
-        if args.max_views and len(meta['views'])>=args.max_views:break
     meta['seconds']=time.perf_counter()-start;(out/'manifest.json').write_text(json.dumps(meta,indent=2))
     print('RAYLEARN020',len(meta['views']),'views',meta['seconds'],'seconds',flush=True)
 if __name__=='__main__':main()
