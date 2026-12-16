@@ -24,8 +24,9 @@ def read_scene(path):
         tables[k]=table
     return doc['revision'],tables
 
-def bake(verts,color,n,e,a,texture=None,offset=None,radius=1.,period=1.):
+def bake(verts,color,n,e,a,texture=None,offset=None,radius=1.,period=1.,vector_layers=False):
     rgba=np.zeros((e,a,n,n,4),np.uint8);depth=np.zeros((e,a,n,n),np.float32)
+    normals=np.zeros((e,a,n,n,3),np.int8) if vector_layers else None
     for j in range(e):
         pitch=math.pi*(j/(e-1)-.5)
         for i in range(a):
@@ -46,20 +47,26 @@ def bake(verts,color,n,e,a,texture=None,offset=None,radius=1.,period=1.):
                 patch=best[lo[1]:hi[1],lo[0]:hi[0]]
                 hit=(b>=-1e-9)&(c>=-1e-9)&(b+c<=1+1e-9)&(zz<patch)
                 patch[hit]=zz[hit]
-                if texture is not None and np.any(hit):
+                if (texture is not None or vector_layers) and np.any(hit):
                     tri=verts[index];normal=np.cross(tri[1]-tri[0],tri[2]-tri[0])
+                    if vector_layers:
+                        nn=normal/max(np.linalg.norm(normal),1e-20)
+                        # Source winding is not guaranteed. Orient toward acquired observer.
+                        if nn@z>0:nn=-nn
+                        normals[j,i,lo[1]:hi[1],lo[0]:hi[0]][hit]=np.rint(nn*127).astype(np.int8)
+                if texture is not None and np.any(hit):
                     points=(tri[0]+b[hit,None]*(tri[1]-tri[0])+c[hit,None]*(tri[2]-tri[0]))*radius+offset
                     rgba[j,i,lo[1]:hi[1],lo[0]:hi[0],:3][hit]=sample(texture,points,normal,period)
             hit=np.isfinite(best)
             if texture is None:rgba[j,i][hit]=color
             else:rgba[j,i,:,:,3][hit]=color[3]
             depth[j,i][hit]=np.clip(best[hit],-1,1)
-    return rgba,depth
+    return (rgba,depth,{'normal':normals}) if vector_layers else (rgba,depth)
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('scene',type=Path);p.add_argument('output',type=Path)
     p.add_argument('--size',type=int,default=32);p.add_argument('--elevations',type=int,default=5);p.add_argument('--azimuths',type=int,default=8)
-    p.add_argument('--block-size',type=float,default=2.);p.add_argument('--max-assets',type=int,default=0);p.add_argument('--camera',default='v4_piscine');a=p.parse_args()
+    p.add_argument('--vector-layers',action='store_true');p.add_argument('--texture-size',type=int,default=48);p.add_argument('--block-size',type=float,default=2.);p.add_argument('--max-assets',type=int,default=0);p.add_argument('--camera',default='v4_piscine');a=p.parse_args()
     rev,t=read_scene(a.scene);out=a.output;out.mkdir(parents=True,exist_ok=True);lib=out/'assets';lib.mkdir(exist_ok=True)
     records=[];spatial=[];families={};geometry={};skipped={};start=time.perf_counter();expanded=[];split_parents=0;textures={};textured_instances=0;missing_textures=set()
     for original in t['instances'].values():
@@ -102,8 +109,8 @@ def main():
         if texture is not None:textured_instances+=1
         texoffset=center+np.asarray(obj.get('nru_parent_offset',[0,0,0]))
         period=1. # provisional metric repeat; authored UV import is future work
-        resolution=max(a.size,48) if texture is not None else a.size
-        key=hashlib.sha256(normalized.tobytes()+bytes(color)+str((resolution,a.elevations,a.azimuths,'texture-v2')).encode()+signature(texture,texoffset,radius,period)).hexdigest()
+        resolution=max(a.size,a.texture_size) if texture is not None else a.size
+        key=hashlib.sha256(normalized.tobytes()+bytes(color)+str((resolution,a.elevations,a.azimuths,a.vector_layers,'texture-v3')).encode()+signature(texture,texoffset,radius,period)).hexdigest()
         if key not in families:
             if a.max_assets and len(families)>=a.max_assets:skipped['asset limit']=skipped.get('asset limit',0)+1;continue
             families[key]=dict(triangles=normalized,color=color,texture=texture,offset=texoffset,radius=radius,period=period,resolution=resolution)
@@ -115,9 +122,10 @@ def main():
     for i,(key,fam) in enumerate(families.items()):
         target=lib/(key+'.nru')
         if not target.exists():
-            rgba,depth=bake(fam['triangles'],fam['color'],fam['resolution'],a.elevations,a.azimuths,fam['texture'],fam['offset'],fam['radius'],fam['period']);write_asset(target,rgba,depth)
+            data=bake(fam['triangles'],fam['color'],fam['resolution'],a.elevations,a.azimuths,fam['texture'],fam['offset'],fam['radius'],fam['period'],a.vector_layers)
+            write_asset(target,data[0],data[1],data[2] if a.vector_layers else None)
         if i%100==0:print('Baked',i+1,len(families),flush=True)
-    manifest=dict(revision=rev,instances=records,spatial=spatial,split_parents=split_parents,expanded_instances=len(expanded),cameras=t['cameras'],source_instances=len(t['instances']),unique_assets=len(families),skipped=skipped,acquisition_seconds=time.perf_counter()-start,textured_instances=textured_instances,missing_textures=sorted(missing_textures),scope='original texture images where available; parent-local dominant-axis mapping with provisional 1m repeat, not authored UV; unlit; first-hit transparency approximation')
+    manifest=dict(revision=rev,instances=records,spatial=spatial,split_parents=split_parents,expanded_instances=len(expanded),cameras=t['cameras'],source_instances=len(t['instances']),unique_assets=len(families),skipped=skipped,acquisition_seconds=time.perf_counter()-start,vector_layers=a.vector_layers,textured_instances=textured_instances,missing_textures=sorted(missing_textures),scope='original texture images where available; parent-local dominant-axis mapping with provisional 1m repeat, not authored UV; unlit; first-hit transparency approximation')
     (out/'scene.json').write_text(json.dumps(manifest),encoding='utf-8')
     print({k:v for k,v in manifest.items() if k not in ('instances','cameras','spatial')},flush=True)
 if __name__=='__main__':main()
