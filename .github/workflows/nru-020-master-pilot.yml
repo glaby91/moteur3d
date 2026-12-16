@@ -1,4 +1,4 @@
-name: NRU020 Master pilot
+name: NRU020 Master artistic acquisitions
 on:
   push:
     branches: [feature/nru018-spherical]
@@ -9,8 +9,12 @@ permissions:
   actions: read
 jobs:
   master:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [zorb, luminaire, lift]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -23,12 +27,6 @@ jobs:
           path: catalogue
           github-token: ${{ github.token }}
           run-id: 49910750467
-      - name: Plan full acquisition without launching it
-        run: python v17/nru/spherical018/master_plan020.py catalogue master-plan --chunk 8
-      - uses: actions/upload-artifact@v4
-        with:
-          name: NRU020-master-plan
-          path: master-plan/
       - name: Blender and dependencies
         run: |
           sudo apt-get update
@@ -40,9 +38,41 @@ jobs:
           curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
           echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
           python -m zipfile -e source650/V17-scene.zip source650
-      - name: Master acquisition pilot on validated real asset
+      - name: Select real scene asset
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
-          blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --catalogue catalogue --texture-root source650/benchmark-civic --asset 8faa218cc89302193c055df65b8c2312ac79239f5f41bd66f27cb829c7f31a78 --profile master --view-range 512:515 --out master-pilot
+          python - <<'PY'
+          import json,os
+          p=json.load(open('catalogue/placements.json'))
+          a={x['id']:x for x in json.load(open('catalogue/assets.json'))}
+          prefix={'zorb':'v650_zorb_facet_000_0_out','luminaire':'v633_lamp_1_0_diffuser','lift':'v613_car_door_1_a'}[os.environ['GROUP']]
+          candidates=[x for x in p if x['parent']==prefix]
+          assert candidates,prefix
+          x=max(candidates,key=lambda x:sum(y*y for y in x['extent']))
+          print('SELECTED',x,a[x['asset']]['material'])
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('ASSET='+x['asset']+'\n')
+          PY
+      - name: Master acquisition at separated equatorial angles
+        run: |
+          for i in 512 528 544; do
+            blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --catalogue catalogue --texture-root source650/benchmark-civic --asset "$ASSET" --profile master --view-range "$i:$((i+1))" --out "master-pilot/$i"
+          done
+          python - <<'PY'
+          import json,pathlib,shutil
+          p=pathlib.Path('master-pilot')
+          ms=[json.loads((p/str(i)/'manifest.json').read_text()) for i in (512,528,544)]
+          m=ms[0].copy()
+          m['views']=[]
+          m['seconds']=sum(x['seconds'] for x in ms)
+          for i,x in zip((512,528,544),ms):
+              assert x['asset_spec_sha256']==m['asset_spec_sha256']
+              for v in x['views']:
+                  shutil.move(p/str(i)/v['file'],p/v['file'])
+                  m['views'].append(v)
+              shutil.rmtree(p/str(i))
+          (p/'manifest.json').write_text(json.dumps(m,indent=2))
+          PY
       - name: Validate full quality optical data
         run: |
           python v17/nru/spherical018/verify_raylearn020.py master-pilot 3
@@ -64,5 +94,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: NRU020-master-pilot
+          name: NRU020-master-${{ matrix.group }}
           path: master-pilot/
