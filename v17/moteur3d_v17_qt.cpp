@@ -1091,6 +1091,7 @@ public:
             {"lt25_pcf_013",qEnvironmentVariableIntValue("CSE_WARP_LT25_PCF_013")},
             {"lt25_no_depth_013",qEnvironmentVariableIntValue("CSE_WARP_LT25_NO_DEPTH_013")},
             {"lt25_fine_013",qEnvironmentVariableIntValue("CSE_WARP_LT25_FINE_013")},
+            {"lt25_depth_order_014",qEnvironmentVariableIntValue("CSE_WARP_LT25_DEPTH_ORDER_014")},
             {"lt25_global",qEnvironmentVariableIntValue("CSE_WARP_LT25_GLOBAL")},
             {"lt25_visibility",qEnvironmentVariableIntValue("CSE_WARP_LT25_VISIBILITY_MEMO")},
             {"lt25_light",qEnvironmentVariableIntValue("CSE_WARP_LT25_SHARED_LIGHT_CACHE")},
