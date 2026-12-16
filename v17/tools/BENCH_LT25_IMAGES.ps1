@@ -23,8 +23,12 @@ try{
    if($period -eq 'night'){$argsList+='--night'}
    Write-Host "Image parity $period LT25=$mode"
    $child=Start-Process -FilePath $exe -ArgumentList $argsList -WorkingDirectory $root -PassThru -RedirectStandardOutput "$target/stdout.log" -RedirectStandardError "$target/stderr.log"
+   # Retain the native process handle before waiting (Windows PowerShell 5.1).
+   $null=$child.Handle
    if(!$child.WaitForExit(600000)){throw 'Image diagnostic timeout'}
-   $code=$child.ExitCode;$child=$null
+   $code=$child.ExitCode
+   if($null -eq $code){throw 'Process exit code unavailable; inspect diagnostic logs'}
+   $child.Dispose();$child=$null
    if($code -ne 0){throw "Image diagnostic failed ($code): $target"}
    $log=@(Get-Content "$target/frames.jsonl" -Encoding UTF8|ForEach-Object{ConvertFrom-Json $_})
    $images=@($log|Where-Object{$_.type -eq 'lt25_parity'})
