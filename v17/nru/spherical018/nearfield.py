@@ -52,6 +52,7 @@ def project_box(m,half,yaw,p,right,up,forward,f,w,h,near=.05,optimized=True,plan
         l,t,r,b=min(x[0] for x in faces),min(x[1] for x in faces),max(x[2] for x in faces),max(x[3] for x in faces)
     elif crop:l,t,r,b=0,0,0,0
     else:l,t,r,b=0,0,w,h
+    bounds=(l,t,r,b)
     rgba=np.zeros((b-t,r-l,4),np.uint8);best=np.full((b-t,r-l),np.inf)
     for L,T,R,B,normal,ue,ve,inv in faces:
             x=(np.arange(L,R)[None,:]+.5-w/2)/f
@@ -71,4 +72,4 @@ def project_box(m,half,yaw,p,right,up,forward,f,w,h,near=.05,optimized=True,plan
             iy=np.clip(((1-sy/radius)*nY/2).astype(int),0,nY-1)
             pix=src[iy,ix];valid &= pix[...,3]>0
             rgba[T:B,L:R][valid]=pix[valid];best[T:B,L:R][valid]=d[valid]
-    return (rgba,best,(l,t,r,b)) if crop else (rgba,best)
+    return (rgba,best,bounds) if crop else (rgba,best)
