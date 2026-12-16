@@ -143,6 +143,8 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     uint64_t lt2PreparedVisibilityChunks=0;
     uint64_t lt25ConstantUploads=0,lt25ConstantUploadSkips=0,lt25ConstantBytesSkipped=0;
     bool lt25RadianceReused=false,lt25ProbeReused=false,lt25SurfaceReused=false;
+    bool lt25RangeActive=false;
+    uint64_t lt25RangeCalls=0,lt25RangeBytes=0,lt25RangeFullBytes=0;
     uint32_t lumaTrace2AppliedBudget=0;
     bool lumaTrace15Enabled=false,lumaTrace15Updated=false;
     uint32_t lumaTrace15Charts=0,lumaTrace15Mapped=0,lumaTrace15VisibilityCells=0,lumaTrace15LightJobs=0;
