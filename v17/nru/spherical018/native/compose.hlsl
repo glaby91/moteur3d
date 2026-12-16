@@ -27,7 +27,7 @@ void main(uint3 p:SV_DispatchThreadID) {
  }
  // Select translucent fragments far-to-near, exact order for proxy depth.
  float prev=3.402823e38;uint prevId=0;bool first=true;
- for(uint pass=0;pass<tile.y;pass++){
+ for(uint iteration=0;iteration<tile.y;iteration++){
   float farZ=-3.402823e38;uint farId=0xffffffff;uint chosen=0;bool found=false;
   for(uint k=0;k<tile.y;k++){
    Draw d=Draws[Indices[tile.x+k]];uint c;float z;
