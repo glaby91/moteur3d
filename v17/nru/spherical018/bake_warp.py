@@ -93,8 +93,8 @@ def main():
             families[key]=dict(triangles=normalized,color=color)
         yaw=math.radians(float(obj.get('rotationY',0)));c,s=math.cos(yaw),math.sin(yaw)
         offset=np.array([c*center[0]+s*center[2],center[1],-s*center[0]+c*center[2]])
-        records.append(dict(asset=key,center=(np.asarray(obj.get('position',[0,0,0]))+offset).tolist(),radius=radius,yaw=yaw))
-        spatial.append(dict(center=records[-1]['center'],half_extent=half.tolist(),yaw=yaw,solid=bool(obj.get('collidable',False)),transmission=float(1-alpha/255)))
+        records.append(dict(asset=key,center=(np.asarray(obj.get('position',[0,0,0]))+offset).tolist(),radius=radius,yaw=yaw,box_half=half.tolist() if kind=='box' else None))
+        spatial.append(dict(center=records[-1]['center'],half_extent=half.tolist(),yaw=yaw,solid=bool(obj['collidable']) if isinstance(obj.get('collidable'),bool) else bool(kind=='box' and min(dims)<=.5 and max(dims)/min(dims)>=4),collision_source='authored' if isinstance(obj.get('collidable'),bool) else 'inferred_architectural_proxy',transmission=float(1-alpha/255)))
     print('Acquisition families',len(families),'instances',len(records),flush=True)
     for i,(key,fam) in enumerate(families.items()):
         target=lib/(key+'.nru')
