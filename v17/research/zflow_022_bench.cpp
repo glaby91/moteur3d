@@ -28,7 +28,7 @@ int main(int argc,char** argv){
   ComPtr<ID3D11Buffer> read;ck(g.d->CreateBuffer(&rd,nullptr,&read),"readback");
   auto cb=g.buffer(1,16,D3D11_BIND_CONSTANT_BUFFER,nullptr,false);
   auto dis=g.query(D3D11_QUERY_TIMESTAMP_DISJOINT),start=g.query(D3D11_QUERY_TIMESTAMP),end=g.query(D3D11_QUERY_TIMESTAMP);
-  {std::ofstream f("ZFLOW_022_REFLECTION.csv");f<<"variant,bytes,instructions,temp_registers,temp_arrays,static_flow,dynamic_flow,texture_load,float_instructions,int_instructions,uint_instructions\n";}
+  {std::ofstream f("ZFLOW_021_REFLECTION.csv");f<<"variant,bytes,instructions,temp_registers,temp_arrays,static_flow,dynamic_flow,texture_load,float_instructions,int_instructions,uint_instructions\n";}
   auto ref=g.compile(root/"trace_ref.hlsl");
   auto bind=[&](ID3D11ComputeShader* cs){ID3D11ShaderResourceView* sr[]={nv.Get(),ov.Get(),tv.Get(),rv.Get()};ID3D11UnorderedAccessView* ua=hv.Get();ID3D11Buffer* cc=cb.Get();
    g.c->CSSetShader(cs,nullptr,0);g.c->CSSetShaderResources(0,4,sr);g.c->CSSetUnorderedAccessViews(0,1,&ua,nullptr);g.c->CSSetConstantBuffers(0,1,&cc);};
@@ -40,7 +40,7 @@ int main(int argc,char** argv){
    g.c->CopyResource(read.Get(),hb.Get());D3D11_MAPPED_SUBRESOURCE m{};ck(g.c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"map");
    std::memcpy(actual.data(),m.pData,active*sizeof(Hit));g.c->Unmap(read.Get(),0);return ms;
   };
-  auto profileRun=[&](ID3D11ComputeShader* cs){bind(cs);auto event=g.query(D3D11_QUERY_EVENT);auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);uint64_t total=0;
+  auto profileRun=[&](ID3D11ComputeShader* cs){bind(cs);auto event=g.query(D3D11_QUERY_EVENT);auto until=std::chrono::steady_clock::now()+std::chrono::seconds(12);uint64_t total=0;
    std::cout<<"PROFILE_BEGIN "<<profile<<" rays_per_dispatch="<<active<<std::endl;
    do{for(int j=0;j<16;++j){g.c->Dispatch((active+63)/64,1,1);++total;}g.c->End(event.Get());BOOL done=FALSE;g.get(event.Get(),done);}while(std::chrono::steady_clock::now()<until);
    unbind();std::cout<<"PROFILE_END "<<profile<<" dispatches="<<total<<std::endl;};
@@ -105,7 +105,7 @@ int main(int argc,char** argv){
     const auto& result=mode?restored:actual;
     if(!std::equal(expected.begin(),expected.end(),result.begin()))throw std::runtime_error("exact parity failure");
     if(record){
-     if(gpu<0)throw std::runtime_error("invalid GPU timestamp");
+     if(gpu<=0)throw std::runtime_error("invalid GPU timestamp");
      csv<<pattern<<','<<seed<<','<<valid[mode]<<','<<rep<<','<<active<<','<<gpu<<','<<groupMs<<','<<restoreMs<<','<<wallMs<<",1,"<<warp<<'\n';csv.flush();
     }
    };
