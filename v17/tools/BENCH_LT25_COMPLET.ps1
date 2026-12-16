@@ -64,8 +64,13 @@ function Run-Profile($p){
  $code=$script:child.ExitCode
    if($null -eq $code){throw 'Process exit code unavailable; inspect diagnostic logs'}
    $script:child.Dispose();$script:child=$null
- if($code -ne 0 -or !(Test-Path -LiteralPath $json)){throw "Engine failed ($code); see raw JSON if available"}
+ if(!(Test-Path -LiteralPath $json)){throw "Engine failed ($code): no JSON report; check write permission and application startup"}
  $r=Get-Content -LiteralPath $json -Raw|ConvertFrom-Json
+ if($code -ne 0 -or $r.error){
+  $last=@($r.frames|Select-Object -Last 1)
+  $where=if($last.Count){"last phase=$($last[0].phase), elapsed=$($last[0].elapsed_ms) ms"}else{'no recorded frames'}
+  throw "Engine exit $code : $($r.error) ; $where ; report=$json"
+ }
  if($r.error -or !$r.lt25_bench -or $r.phase_count -ne 8 -or $r.schema -ne 2 -or $r.async -ne 1 -or $r.shader002_mode -ne 0 -or $r.geometry001_mode -ne 2 -or $r.experimental004_mask -ne 7 -or $r.profile_width -ne $p.width -or $r.profile_height -ne $p.height -or $r.profile_msaa -ne 8){throw 'Wrong report configuration'}
  if($p.mask -eq 7){if($r.lt25_global -ne 1){throw 'Global flag not active'}}else{if($r.lt25_global -ne 0 -or $r.lt25_visibility -ne [int](($p.mask -band 1)-ne 0) -or $r.lt25_light -ne [int](($p.mask -band 2)-ne 0) -or $r.lt25_upload -ne [int](($p.mask -band 4)-ne 0)){throw 'Individual flags mismatch'}}
  if(!$r.commit -or !$r.gpu -or $r.gpu -match 'Basic Render|WARP|software' -or $r.scene -ne 'V17.650'){throw 'Invalid GPU/scene/build'}
