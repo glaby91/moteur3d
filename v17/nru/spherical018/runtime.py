@@ -72,13 +72,17 @@ class Session:
         right,up,forward=basis(np.asarray(target)-eye)
         rgb=np.zeros((h,w,3),np.uint8);zbuf=np.full((h,w),np.inf)
         owner=np.full((h,w),-1,np.int32);pending=[]
-        stats=dict(objects=len(instances),outside=0,near_unsupported=0,near_projected=0,near_empty=0,near_culled=0,near_sample_pixels=0,occluded=0,extractions=0,cache_hits=0,placements=0,alpha_fragments=0)
+        stats=dict(objects=len(instances),outside=0,near_unsupported=0,near_reprojected=0,near_projected=0,near_empty=0,near_culled=0,near_sample_pixels=0,occluded=0,extractions=0,cache_hits=0,placements=0,alpha_fragments=0)
         for i,obj in enumerate(instances):
             if obj.radius<=0 or not np.isfinite((*obj.center,obj.radius,obj.yaw)).all():raise ValueError('invalid radius')
             p=np.asarray(obj.center)-eye;x,y,z=(p@right,p@up,p@forward);r=obj.radius
             if z+r<=.05:stats['outside']+=1;continue
             if z-r<=.05:
-                if obj.box_half is None:stats['near_unsupported']+=1;continue
+                if obj.box_half is None:
+                    # Conservative sphere/frustum rejection before loading learned views.
+                    tx=w/(2*f);ty=h/(2*f)
+                    if abs(x)-z*tx>r*math.sqrt(1+tx*tx) or abs(y)-z*ty>r*math.sqrt(1+ty*ty):stats['near_culled']+=1;continue
+                    pending.append((.05,i,obj,p,z,-1,0,0,0,0,w,h));continue
                 from nearfield import face_plan
                 plan=face_plan(obj.box_half,obj.yaw,p,right,up,forward,f,w,h)
                 if not plan:stats['near_culled']+=1;continue
@@ -98,8 +102,13 @@ class Session:
             # Select camera direction in asset coordinates (inverse yaw).
             c,s=math.cos(obj.yaw),math.sin(obj.yaw);x,y,zz=-p
             m=self.maps[obj.asset]
-            angle=m.select((c*x-s*zz,y,s*x+c*zz)) if d else None
-            if d==0:
+            angle=m.select((c*x-s*zz,y,s*x+c*zz)) if d>0 else None
+            if d==-1:
+                from reproject import project_samples
+                rgba,depth=project_samples(m,obj,p,right,up,forward,f,w,h)
+                stats['near_reprojected']+=1
+                if not np.any(rgba[...,3]):stats['near_empty']+=1;continue
+            elif d==0:
                 from nearfield import project_box
                 rgba,depth,bounds=project_box(m,obj.box_half,obj.yaw,p,right,up,forward,f,w,h,plan=l,crop=True)
                 assert bounds==(L,T,R,B)
