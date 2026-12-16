@@ -21,6 +21,7 @@ jobs:
         with:
           name: NRU018-CPU-first-render
           path: nru018-output/
+      - run: python v17/nru/spherical018/test_spatial.py
       - name: Fetch immutable WARP V17.650
         run: |
           mkdir -p source650
@@ -29,6 +30,7 @@ jobs:
           python -m zipfile -e source650/V17-scene.zip source650
       - name: Bake real scene initial low resolution library
         run: python v17/nru/spherical018/bake_warp.py source650/benchmark-civic/scene.json nru018-library --size 24 --elevations 3 --azimuths 8
+      - run: python v17/nru/spherical018/test_spatial.py nru018-library/scene.json
       - name: Remove original source before presentation
         run: rm -rf source650
       - run: python v17/nru/spherical018/render_warp.py nru018-library nru018-real/pool --camera v4_piscine
