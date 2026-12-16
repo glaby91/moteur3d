@@ -1,0 +1,61 @@
+name: ZE2 Stackless 020 — traversal experiment
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/ze2-stackless-020.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Generate original-shader variants and build standalone benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/ZE2_STACKLESS_020 | Out-Null
+          python v17/research/ze2_stackless_020_generate.py package/ZE2_STACKLESS_020/register-shaders
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cl.exe /nologo /std:c++17 /EHsc /O2 /MT v17/research/ze2_stackless_020_bench.cpp /Fe:package/ZE2_STACKLESS_020/ZE2_STACKLESS_020.exe /link d3d11.lib d3dcompiler.lib dxgi.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item docs/research/ZE2_STACKLESS_020.md package/ZE2_STACKLESS_020/README.md
+          @('@echo off','cd /d "%~dp0"','ZE2_STACKLESS_020.exe > ZE2_STACKLESS_020.log 2>&1','type ZE2_STACKLESS_020.log','pause') | Set-Content package/ZE2_STACKLESS_020/ZE2_STACKLESS_020.bat -Encoding ascii
+          foreach ($variant in @('g64_c36_r0','g64_c40_r0','g64_c128_r0','g64_c0_r5','g64_c32_r4','g64_c32_r6')) {
+            @('@echo off','cd /d "%~dp0"',("ZE2_STACKLESS_020.exe --profile " + $variant),'pause') | Set-Content ("package/ZE2_STACKLESS_020/PROFILE_" + $variant + ".bat") -Encoding ascii
+          }
+      - name: Verify raw results and exact overflow recovery on WARP
+        shell: pwsh
+        run: |
+          Push-Location package/ZE2_STACKLESS_020
+          & ./ZE2_STACKLESS_020.exe --warp
+          $code=$LASTEXITCODE
+          Pop-Location
+          if ($code) { exit $code }
+          $rows=@(Import-Csv package/ZE2_STACKLESS_020/ZE2_STACKLESS_020.csv)
+          if ($rows.Count -ne 102 -or @($rows | Where-Object { $_.identical -ne '1' -or $_.warp -ne '1' }).Count) { throw 'Incomplete WARP parity' }
+          if (!@($rows | Where-Object { $_.pattern -eq '3' -and [int]$_.overflow -gt 0 }).Count) { throw 'Missing overflow test' }
+          Move-Item package/ZE2_STACKLESS_020/ZE2_STACKLESS_020.csv WARP_STACKLESS_PARITY.csv
+      - name: Inspect compiled DXBC declarations and opcode counts
+        shell: pwsh
+        run: |
+          python v17/research/ze2_stackless_020_inspect.py package/ZE2_STACKLESS_020
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $reflection=@(Import-Csv package/ZE2_STACKLESS_020/DXBC_020_REFLECTION.csv)
+          if ($reflection.Count -ne 18) { throw 'Incomplete reflection output' }
+          $reflection | Format-Table -AutoSize
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZE2-STACKLESS-020-Intel-x64
+          path: package/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZE2-STACKLESS-020-WARP-parity
+          path: WARP_STACKLESS_PARITY.csv
+          if-no-files-found: error
