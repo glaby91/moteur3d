@@ -53,6 +53,19 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { $errors | Format-List; throw "PowerShell parse error: $file" }
           }
+      - name: Check Windows PowerShell process exit codes
+        shell: powershell
+        run: |
+          foreach ($expected in @(0,19)) {
+            $log = Join-Path $env:RUNNER_TEMP "lt25-process-$expected.log"
+            $err = Join-Path $env:RUNNER_TEMP "lt25-process-$expected.err"
+            $p = Start-Process -FilePath "$env:ComSpec" -ArgumentList "/d /c exit $expected" -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+            $null = $p.Handle
+            if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Process test timeout' }
+            $actual = $p.ExitCode
+            $p.Dispose()
+            if ($null -eq $actual -or $actual -ne $expected) { throw "Process test: expected $expected, got $actual" }
+          }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -183,7 +196,12 @@ jobs:
           $root=(Resolve-Path dist-vulkan-windows).Path
           $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/BENCH_LT25_IMAGES.ps1" -Software -OutDirectory "$PWD/lt25-ci-images"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $code=$LASTEXITCODE
+          if (Test-Path "$PWD/lt25-ci-images/image_manifest.json") { Get-Content "$PWD/lt25-ci-images/image_manifest.json" }
+          if ($code) {
+            Get-ChildItem "$PWD/lt25-ci-images" -Recurse -Filter frames.jsonl | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName -Tail 4 }
+            exit $code
+          }
       - uses: actions/upload-artifact@v6
         if: always()
         with:
