@@ -1,0 +1,26 @@
+name: NRU018 Native DX11
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['v17/nru/spherical018/native/**', '.github/workflows/nru-018-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dx11:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build native compute test
+        working-directory: v17/nru/spherical018/native
+        run: cl /nologo /std:c++17 /EHsc /O2 dx11_smoke.cpp /link d3d11.lib d3dcompiler.lib
+      - name: Execute software D3D11 reference
+        working-directory: v17/nru/spherical018/native
+        run: .\dx11_smoke.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU018-native-DX11
+          path: |
+            v17/nru/spherical018/native/dx11_smoke.exe
+            v17/nru/spherical018/native/compose.hlsl
