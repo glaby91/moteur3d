@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from runtime import basis
 from asset import write_asset
+from spatial import blocks
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ray360'))
 from scene import triangles
 
@@ -50,10 +51,19 @@ def bake(verts,color,n,e,a):
 def main():
     p=argparse.ArgumentParser();p.add_argument('scene',type=Path);p.add_argument('output',type=Path)
     p.add_argument('--size',type=int,default=32);p.add_argument('--elevations',type=int,default=5);p.add_argument('--azimuths',type=int,default=8)
-    p.add_argument('--max-assets',type=int,default=0);p.add_argument('--camera',default='v4_piscine');a=p.parse_args()
+    p.add_argument('--block-size',type=float,default=2.);p.add_argument('--max-assets',type=int,default=0);p.add_argument('--camera',default='v4_piscine');a=p.parse_args()
     rev,t=read_scene(a.scene);out=a.output;out.mkdir(parents=True,exist_ok=True);lib=out/'assets';lib.mkdir(exist_ok=True)
-    records=[];families={};geometry={};skipped={};start=time.perf_counter()
-    for obj in t['instances'].values():
+    records=[];spatial=[];families={};geometry={};skipped={};start=time.perf_counter();expanded=[];split_parents=0
+    for original in t['instances'].values():
+        mesh=t['geometry'][original['geometry']];dims=np.asarray(original.get('size',mesh.get('size',[1,1,1])),dtype=float)
+        # Only thin architectural boxes; compact objects remain intact.
+        if mesh['type']=='box' and np.all(dims>0) and max(dims)>a.block_size and min(dims)<=.5 and max(dims)/min(dims)>=4:
+            split_parents+=1;yaw=math.radians(float(original.get('rotationY',0)));c,s=math.cos(yaw),math.sin(yaw)
+            for offset,step in blocks(dims,a.block_size):
+                x,y,z=offset;pos=np.asarray(original.get('position',[0,0,0]))+np.array([c*x+s*z,y,-s*x+c*z])
+                expanded.append(dict(original,size=step.tolist(),position=pos.tolist()))
+        else:expanded.append(original)
+    for obj in expanded:
         mesh=t['geometry'][obj['geometry']];kind=mesh['type']
         if kind not in ('box','uv_sphere','triangle_mesh'):
             skipped[kind]=skipped.get(kind,0)+1;continue
@@ -70,8 +80,8 @@ def main():
             radius=float(np.linalg.norm(v-center,axis=2).max())
             if radius<=1e-12:skipped['degenerate']=skipped.get('degenerate',0)+1;continue
             normalized=np.ascontiguousarray((v-center)/radius,dtype='<f8')
-            geometry[gkey]=(normalized,center,radius)
-        normalized,center,radius=geometry[gkey]
+            geometry[gkey]=(normalized,center,radius,(v.max(axis=(0,1))-v.min(axis=(0,1)))/2)
+        normalized,center,radius,half=geometry[gkey]
         mat=t['materials'].get(obj.get('material'),{})
         linear=np.clip(np.array(mat.get('baseColor',[.6,.6,.6])[:3],dtype=float),0,1)
         rgb=np.rint(np.where(linear<=.0031308,12.92*linear,1.055*linear**(1/2.4)-.055)*255).astype(int)
@@ -84,13 +94,14 @@ def main():
         yaw=math.radians(float(obj.get('rotationY',0)));c,s=math.cos(yaw),math.sin(yaw)
         offset=np.array([c*center[0]+s*center[2],center[1],-s*center[0]+c*center[2]])
         records.append(dict(asset=key,center=(np.asarray(obj.get('position',[0,0,0]))+offset).tolist(),radius=radius,yaw=yaw))
+        spatial.append(dict(center=records[-1]['center'],half_extent=half.tolist(),yaw=yaw,solid=bool(obj.get('collidable',False)),transmission=float(1-alpha/255)))
     print('Acquisition families',len(families),'instances',len(records),flush=True)
     for i,(key,fam) in enumerate(families.items()):
         target=lib/(key+'.nru')
         if not target.exists():
             rgba,depth=bake(fam['triangles'],fam['color'],a.size,a.elevations,a.azimuths);write_asset(target,rgba,depth)
         if i%100==0:print('Baked',i+1,len(families),flush=True)
-    manifest=dict(revision=rev,instances=records,cameras=t['cameras'],source_instances=len(t['instances']),unique_assets=len(families),skipped=skipped,acquisition_seconds=time.perf_counter()-start,scope='unlit base color; discrete orthographic views; first-hit transparency approximation')
+    manifest=dict(revision=rev,instances=records,spatial=spatial,split_parents=split_parents,expanded_instances=len(expanded),cameras=t['cameras'],source_instances=len(t['instances']),unique_assets=len(families),skipped=skipped,acquisition_seconds=time.perf_counter()-start,scope='unlit base color; discrete orthographic views; first-hit transparency approximation')
     (out/'scene.json').write_text(json.dumps(manifest),encoding='utf-8')
-    print({k:v for k,v in manifest.items() if k not in ('instances','cameras')},flush=True)
+    print({k:v for k,v in manifest.items() if k not in ('instances','cameras','spatial')},flush=True)
 if __name__=='__main__':main()
