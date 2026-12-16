@@ -1822,6 +1822,8 @@ private:
         if(main012&&std::strcmp(main012,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_MAIN_012 1\n";
         const char* pcf013=std::getenv("CSE_WARP_LT25_PCF_013");
         if(pcf013&&std::strcmp(pcf013,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_PCF_013 1\n";
+        const char* raster027=std::getenv("CSE_WARP_ZFLOW_RASTER_027");
+        if(raster027&&std::strcmp(raster027,"1")==0)lt2ShaderPrefix+="#define CSE_ZFLOW_RASTER_027 1\n";
         const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
