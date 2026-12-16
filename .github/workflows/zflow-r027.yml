@@ -1,0 +1,42 @@
+name: Z-FLOW R027 — raster parity gate
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/zflow-r027.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Reproduce 500-pass shadow metadata search
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force r027 | Out-Null
+          node v17/research/zflow_r027_shadow_model.js | Tee-Object r027/model.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile real pixel shader and run packed-atlas parity
+        shell: pwsh
+        run: |
+          python v17/research/zflow_r027_generate.py r027/flow-shaders
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cl.exe /nologo /std:c++17 /EHsc /O2 /MT v17/research/zflow_r027_parity.cpp /Fe:r027/R027_PARITY.exe /link d3d11.lib d3dcompiler.lib dxgi.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Push-Location r027
+          & ./R027_PARITY.exe | Tee-Object parity.log
+          $code=$LASTEXITCODE
+          Pop-Location
+          if ($code) { exit $code }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: R027-compiler-and-parity
+          path: r027/
+          if-no-files-found: warn
