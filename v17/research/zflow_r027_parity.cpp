@@ -1,6 +1,8 @@
 // R027 actual shader correctness, no hardware timing.
 #include "zflow_021_dx11.h"
 #include <cmath>
+#include <iterator>
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zflow_r027_specialize.h"
 using F4=std::array<float,4>;
 struct Query{float sc[2],receiver,bias,slope[2],pad[2];};
 struct Params{F4 direction,dual;float size;U count;float pad[2];};
@@ -15,6 +17,27 @@ int main(){
    D3D11_SHADER_DESC desc{};ck(reflection->GetDesc(&desc),"describe");
    std::wcout<<name<<L" bytes="<<blob->GetBufferSize()<<L" instructions="<<desc.InstructionCount<<L" temps="<<desc.TempRegisterCount<<L" dynamic="<<desc.DynamicFlowControlCount<<L" loads="<<desc.TextureLoadInstructions<<L"\n";
   }
+  // Compile exactly the same specialization helper used by the engine.
+  for(const char* variant:{"raster_ref","raster_candidate"}){
+   std::ifstream input(std::filesystem::path("flow-shaders")/(std::string(variant)+".hlsl"),std::ios::binary);
+   if(!input)throw std::runtime_error("shader input");
+   const std::string source=m3d::dx11::r027::specialize(std::string(std::istreambuf_iterator<char>(input),{}));
+   ComPtr<ID3DBlob> blob,errors;auto hr=D3DCompile(source.data(),source.size(),variant,nullptr,nullptr,"PSMain","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&errors);
+   if(errors)std::cerr.write(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize());
+   ck(hr,"specialized PSMain compile");ComPtr<ID3D11ShaderReflection> reflection;ck(D3DReflect(blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&reflection)),"reflect");
+   D3D11_SHADER_DESC desc{};ck(reflection->GetDesc(&desc),"describe");
+   std::cout<<variant<<"_specialized bytes="<<blob->GetBufferSize()<<" instructions="<<desc.InstructionCount<<" temps="<<desc.TempRegisterCount<<" dynamic="<<desc.DynamicFlowControlCount<<" loads="<<desc.TextureLoadInstructions<<"\n";
+  }
+  std::mt19937 guardRng(270501);U accepted=0;
+  for(U pass=0;pass<500;++pass)for(U bits=0;bits<128;++bits){
+   float p[4]={0.f,0.f,0.f,1.f},h[4]={1.f,0.f,0.f,2.f},z[4]={0.f,0.f,-4.f,0.f};
+   float* fields[]={&p[0],&p[3],&h[0],&h[3],&z[2],&z[3]};
+   for(U k=0;k<6;++k)if(bits&(1u<<k))*fields[k]+=1.f+float(guardRng()%15u);
+   bool direct=(bits&64u)!=0,ok=m3d::dx11::r027::eligible(p,h,z,direct);
+   if(ok!=(bits==0))throw std::runtime_error("specialization guard mismatch");
+   if(ok)++accepted;
+  }
+  std::cout<<"PASS specialization guard 64000 cases, accepted="<<accepted<<"\n";
   Device g(true);auto ref=g.compile(L"flow-shaders/shadow_ref.hlsl"),cand=g.compile(L"flow-shaders/shadow_candidate.hlsl");
   const U count=32771;
   auto qb=g.buffer(count,sizeof(Query),D3D11_BIND_SHADER_RESOURCE),cb=g.buffer(1,sizeof(Params),D3D11_BIND_CONSTANT_BUFFER,nullptr,false);
