@@ -1,0 +1,68 @@
+name: NRU018 Native real scene
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-018-native-scene.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU018-WARP-library
+          run-id: 49772161237
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: library
+      - run: python v17/nru/spherical018/native_export.py library packets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-scene-packets
+          path: |
+            packets/*.bin
+            packets/*.png
+  native:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-scene-packets
+          path: packets
+      - name: Compile
+        working-directory: v17/nru/spherical018/native
+        run: cl /nologo /std:c++17 /EHsc /O2 dx11_smoke.cpp /link d3d11.lib d3dcompiler.lib
+      - name: Render
+        working-directory: v17/nru/spherical018/native
+        run: |
+          .\dx11_smoke.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($camera in @("v4_piscine","v4_place")) {
+            .\dx11_smoke.exe scene "../../../../packets/$camera.bin" "../../../../packets/$camera.raw"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Compare and retain actual output
+        run: python v17/nru/spherical018/native_compare.py packets
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NRU018-native-real-results
+          path: |
+            packets/*.png
+            packets/report.json
+            v17/nru/spherical018/native/dx11_smoke.exe
+            v17/nru/spherical018/native/compose.hlsl
