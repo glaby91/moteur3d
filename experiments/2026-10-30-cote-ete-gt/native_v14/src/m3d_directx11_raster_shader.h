@@ -205,6 +205,9 @@ Texture2DArray<float4> surfaceAtlas : register(t38);
 float3 surfaceDiffuse(uint id,float3 world){
  if(id>=lt2Bounds.x)return 0;
  uint chart=(surfaceMap[id>>1u]>>((id&1u)*16u))&65535u;
+ #if defined(CSE_LT25_MAIN_012)
+ [branch]
+ #endif
  if(chart==0||chart>lt2IndexBounds.y)return lumaTriangleRadiance[id].rgb;
  SurfaceChart c=surfaceCharts[chart-1];float k=c.originK.w;
  if(k<2||k>33||!isfinite(k))return 0;
@@ -602,6 +605,9 @@ void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artw
         normal=normalize(normal+float3(.028*waveA,0,.025*waveB));
         base=lerp(base,float3(.055,.38,.55),.62);
     }
+    #if defined(CSE_LT25_MAIN_012)
+    [branch]
+    #endif
     if (materialOpacity[i.mat].y > 0.5) {
         float2 duvdx=artworkDdx,duvdy=artworkDdy;
         float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
@@ -615,7 +621,8 @@ void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artw
             if(tangent2>1e-30){
                 float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
             tangent *= rsqrt(tangent2);
-            float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
+            float3 bitangentAxis=cross(normal,tangent);
+            float3 bitangent = normalize(bitangentAxis) * (dot(bitangentAxis, rawBitangent) < 0.0 ? -1.0 : 1.0);
             // V17.600: a modest tangent-space gain restores visible material relief
             // without tessellation or changing silhouette geometry.
             normal = normalize(tangent * (detailNormal.x * 1.25) + bitangent * (detailNormal.y * 1.25) + normal * detailNormal.z);
@@ -697,6 +704,10 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
     // visit local lights only for surfaces that can show a specular reflection.
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
+    #if defined(CSE_LT25_MAIN_012)
+    [branch] if(lightCount==0u)return color;
+    [branch]
+    #endif
     if(peripheralControls.w<.5 || localSpecEligible) {
 #if defined(CSE_LT2_LIGHT_002)
     [branch] if(peripheralControls.w>.5 && lightCount==0u)return color;
@@ -737,11 +748,20 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
                 // No diffuse/specular contribution when intensity or cone weight is zero.
                 [branch] if(peripheralControls.w>.5 && (beam==0.0 || lightColorIntensity[l].a==0.0))continue;
 #endif
+                #if defined(CSE_LT25_MAIN_012)
+                // Diffuse local irradiance is unused in LT; do not calculate it in that path.
+                [branch] if(peripheralControls.w<.5){
+                    float lambert=saturate(dot(normal,toLight));
+                    float3 localIrradiance=lightColorIntensity[l].rgb*(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
+                    color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
+                }
+                #else
                 float lambert = saturate(dot(normal, toLight));
                 float3 localIrradiance=lightColorIntensity[l].rgb
                     *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
                 if(peripheralControls.w<.5)
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
+                #endif
                 if(localSpecEligible){
                     float3 reflectedPoint=reflect(-toLight,normal);
                     float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
@@ -765,6 +785,9 @@ inline constexpr char kShaderPart2[] = R"(                    color += specTint*
 }
 
 void lt2RasterIndirect(VSOut i,float3 normal,float3 diffuseBase,float ambientEnergy,float zmMetal,float4 diffuseTerms,float diffuse,float shadowFactor,inout float3 color,inout float environmentEnergy) {
+    #if defined(CSE_LT25_MAIN_012)
+    [branch]
+    #endif
     if(hybridControls.x>0.5){
         // Indirect probes modify AMBIENT energy instead of adding an extra
         // full-strength light pass. This prevents washed-out concrete.
