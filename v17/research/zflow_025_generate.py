@@ -8,6 +8,8 @@ base=re.search(r'inline constexpr char kTrace\[\] = R"\((.*?)\)";',src,re.S).gro
 def once(s,a,b):
     assert s.count(a)==1,a
     return s.replace(a,b)
+# Preserve the 025 original baseline after 026 adds the opt-in macro.
+base=re.sub(r'#ifdef CSE_ZFLOW_RESIDUAL_026\n.*?\n#else\n(.*?)#endif\n',lambda m:m.group(1),base,flags=re.S)
 base=once(base,"[numthreads(64,1,1)]","[numthreads(16,1,1)]")
 a=base.index("    uint shiftCount=24u+sh;")
 b=base.index("    // Exact restoring division",a)
