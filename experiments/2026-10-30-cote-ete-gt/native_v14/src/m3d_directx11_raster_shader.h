@@ -64,6 +64,37 @@ float zShadow004Cell(int2 tap,float receiver,float2 slope,float bias){
     }
     return receiver<=zShadow005Depth(tap)+bias+zShadow005Bias()?1.0:0.0;
 }
+#if defined(CSE_ZFLOW_RASTER_027)
+uint zShadow027Tile(int2 tap,uint tw){return uint(tap.y/4)*tw+uint(tap.x/4);}
+float4 zShadow027Header(uint h){return shadowEdgeAtlas.Load(int3(int(h&511u),int(h>>9u),0));}
+float zShadow027Cell(int2 tap,float receiver,float2 slope,float bias,uint tw,uint th,uint tile,float4 meta){
+    uint comp=(tile&1u)*2u;
+    uint mask=uint(meta[comp+1u]),bit=1u<<uint((tap.y&3)*4+(tap.x&3));
+    [branch] if((mask&bit)!=0u){
+        uint index=((tw*th+1023u)/1024u)*512u+uint(meta[comp])+countbits(mask&(bit-1u));
+        float4 depths=shadowEdgeAtlas.Load(int3(int(index&511u),int(index>>9u),0));
+        float4 r=receiver+.25*float4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
+        return dot(step(r,depths+bias),float4(.25,.25,.25,.25));
+    }
+    return receiver<=zShadow005Depth(tap)+bias+zShadow005Bias()?1.0:0.0;
+}
+float zShadow027Quad(int2 cell,float2 f,float2 shadowCoord,float shadowDistance,float2 receiverSlope,float receiverBias){
+    uint tw=(uint(zShadowDirection.w)+3u)/4u,th=(uint(shadowSize)+3u)/4u;
+    int2 t0=cell,t1=cell+int2(1,0),t2=cell+int2(0,1),t3=cell+int2(1,1);
+    uint k0=zShadow027Tile(t0,tw),k1=zShadow027Tile(t1,tw),k2=zShadow027Tile(t2,tw),k3=zShadow027Tile(t3,tw);
+    uint h0=k0>>1u,h1=k1>>1u,h2=k2>>1u,h3=k3>>1u;
+    float4 m0=zShadow027Header(h0),m1,m2,m3;
+    float visible=0.0;
+    visible+=(1.0-f.x)*(1.0-f.y)*zShadow027Cell(t0,shadowDistance+dot(receiverSlope,float2(t0)-shadowCoord),receiverSlope,receiverBias,tw,th,k0,m0);
+    [branch] if(h1==h0)m1=m0;else m1=zShadow027Header(h1);
+    visible+=f.x*(1.0-f.y)*zShadow027Cell(t1,shadowDistance+dot(receiverSlope,float2(t1)-shadowCoord),receiverSlope,receiverBias,tw,th,k1,m1);
+    [branch] if(h2==h0)m2=m0;else m2=zShadow027Header(h2);
+    visible+=(1.0-f.x)*f.y*zShadow027Cell(t2,shadowDistance+dot(receiverSlope,float2(t2)-shadowCoord),receiverSlope,receiverBias,tw,th,k2,m2);
+    [branch] if(h3==h2)m3=m2;else if(h3==h1)m3=m1;else m3=zShadow027Header(h3);
+    visible+=f.x*f.y*zShadow027Cell(t3,shadowDistance+dot(receiverSlope,float2(t3)-shadowCoord),receiverSlope,receiverBias,tw,th,k3,m3);
+    return visible;
+}
+#endif
 float zShadow005GlobalVisibility(float3 q,float receiver,float2 slope,float bias,float fineScale){
     if(zShadowGlobal.w<2.0)return 1.0;
     float2 sc=(float2(dot(q,shadowRight),dot(q,shadowUp))-zShadowGlobal.xy)/zShadowGlobal.z+zShadowGlobal.w*.5-.5;
@@ -672,12 +703,16 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
     [branch] if (fineWeight>0.0 && shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(zShadowDirection.w) - 2 && shadowPixel.y < int(shadowSize) - 2) {
         [branch] if(zShadowDualRight.w>.5){
             int2 cell=int2(floor(shadowCoord));float2 f=shadowCoord-float2(cell);
+            #if defined(CSE_ZFLOW_RASTER_027)
+            float visible=zShadow027Quad(cell,f,shadowCoord,shadowDistance,receiverSlope,receiverBias);
+            #else
             float visible=0.0;
             [unroll] for(int j=0;j<2;++j) [unroll] for(int k=0;k<2;++k){
                 int2 tap=cell+int2(k,j);float2 delta=float2(tap)-shadowCoord;
                 float weight=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y);
                 visible+=weight*zShadow004Cell(tap,shadowDistance+dot(receiverSlope,delta),receiverSlope,receiverBias);
             }
+            #endif
             shadowFactor=.16+.84*saturate(visible);
         } else {
         float visible = 0.0;
