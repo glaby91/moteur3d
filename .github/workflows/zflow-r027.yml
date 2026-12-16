@@ -22,7 +22,7 @@ jobs:
           New-Item -ItemType Directory -Force r027 | Out-Null
           node v17/research/zflow_r027_shadow_model.js | Tee-Object r027/model.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Compile real pixel shader and run packed-atlas parity
+      - name: Compile real pixel shader and specialized atlas variant; run packed-atlas parity
         shell: pwsh
         run: |
           python v17/research/zflow_r027_generate.py r027/flow-shaders
