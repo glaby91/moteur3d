@@ -621,8 +621,12 @@ void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artw
             if(tangent2>1e-30){
                 float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
             tangent *= rsqrt(tangent2);
+            #if defined(CSE_LT25_MAIN_012)
             float3 bitangentAxis=cross(normal,tangent);
             float3 bitangent = normalize(bitangentAxis) * (dot(bitangentAxis, rawBitangent) < 0.0 ? -1.0 : 1.0);
+            #else
+            float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
+            #endif
             // V17.600: a modest tangent-space gain restores visible material relief
             // without tessellation or changing silhouette geometry.
             normal = normalize(tangent * (detailNormal.x * 1.25) + bitangent * (detailNormal.y * 1.25) + normal * detailNormal.z);
