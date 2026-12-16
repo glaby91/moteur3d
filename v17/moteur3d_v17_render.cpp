@@ -417,6 +417,7 @@ static Result executeImpl(const Request& request){
     if(prepared){
         result.lt2PrepHit=true;
         result.lt25VisibilityMemoHit=request.lt2Prepared->value.lt25MemoHit;
+        result.lt25FastVisibility=request.lt2Prepared->value.lt25FastVisibility;
         result.lt2PrepMs=request.lt2Prepared->computeMs;
         result.lt2PrepAgeMs=std::chrono::duration<double,std::milli>(
             cse::lt2::CameraPreparation::Clock::now()-request.lt2Prepared->finished).count();
