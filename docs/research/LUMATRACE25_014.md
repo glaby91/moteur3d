@@ -1,0 +1,4 @@
+# LT2.5.014 — lean depth and independent candidates
+Reference profile 88. Candidate 216 = 88+128 independent PCF row reads; 600 = 88+512 fine chunks; 1112 = 88+1024 depth-only ordering; 728 = 88+128+512; 1752 = combined. Exclude 256 (no prepass) after 013 regression. All optional, default off. Color order and draw ranges preserved; static and box depth plans use same bounded implementation, redundant earlier static planner removed. No change to artistic parameters.
+Quick launches all preview-approved candidates plus 0 at 720p once; full reverses order at 720p/1080p. Report paired_vs_88.csv and actual depth plan telemetry. 48 fixed-pose software PNG pairs per candidate; not native swapchain, no GPU performance claim. Run quick first; close other applications. No promotion to master.
+Independent Z Depth dynamic studies are not integrated. Shader/material and memory research remain separate.
