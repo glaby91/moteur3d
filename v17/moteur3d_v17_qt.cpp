@@ -499,6 +499,9 @@ public:
                     lt2BenchError_=QStringLiteral("Native LT2 render or A/B setting invalid: ")+outcome.error;
                 }else if(lt2BenchClock_.elapsed()<lt2BenchDurationMs()){
                     const qint64 now=lt2BenchClock_.elapsed();
+                    if(lt25Short026()&&lt2BenchPhase_==2&&lt2BenchLastFrameMs_<lt2BenchStaticMs()&&now>=lt2BenchStaticMs()){
+                        std::fprintf(stderr,"ZFLOW_R028_CAPTURE_MOTION_PHASE2 elapsed=%lld\n",static_cast<long long>(now));std::fflush(stderr);
+                    }
                     cse::telemetry::SnapshotContext ctx;
                     const auto quality=m3d::rasterQualitySettings();
                     ctx.msaa=int(quality.msaaSamples);ctx.anisotropy=int(quality.anisotropy);
