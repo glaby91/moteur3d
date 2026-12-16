@@ -1,0 +1,96 @@
+"""Offline WARP asset acquisition. Bake orthographic color/depth observations.
+Only the baker reads triangles. Runtime consumes the separate instance manifest.
+First reference uses authored base colors, no lighting or texture UV yet.
+"""
+import argparse,json,hashlib,math,time,sys
+from pathlib import Path
+import numpy as np
+from runtime import basis
+from asset import write_asset
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ray360'))
+from scene import triangles
+
+def read_scene(path):
+    doc=json.loads(path.read_text(encoding='utf-8-sig'));root=path.resolve().parent
+    tables={}
+    for k,field in [('geometry','meshes'),('instances','instances'),('materials','materials'),('cameras','cameras')]:
+        table={}
+        for rel in dict.fromkeys(p for s in doc['sectors'] for p in s.get(k,[])):
+            p=(root/rel).resolve()
+            if not p.is_relative_to(root):raise ValueError('unsafe path')
+            for item in json.loads(p.read_text(encoding='utf-8-sig'))[field]:table[item['id']]=item
+        tables[k]=table
+    return doc['revision'],tables
+
+def bake(verts,color,n,e,a):
+    rgba=np.zeros((e,a,n,n,4),np.uint8);depth=np.zeros((e,a,n,n),np.float32)
+    for j in range(e):
+        pitch=math.pi*(j/(e-1)-.5)
+        for i in range(a):
+            yaw=i*math.tau/a;d=(math.sin(yaw)*math.cos(pitch),math.sin(pitch),math.cos(yaw)*math.cos(pitch))
+            right,up,z=basis(-np.array(d))
+            projected=np.stack(((verts@right+1)*n/2,(1-verts@up)*n/2,verts@z),axis=-1)
+            best=np.full((n,n),np.inf)
+            for p in projected:
+                lo=np.maximum(0,np.floor(p[:,:2].min(axis=0)).astype(int))
+                hi=np.minimum(n,np.ceil(p[:,:2].max(axis=0)).astype(int))
+                if np.any(hi<=lo):continue
+                x,y=np.meshgrid(np.arange(lo[0],hi[0])+.5,np.arange(lo[1],hi[1])+.5)
+                u=p[1]-p[0];v=p[2]-p[0];det=u[0]*v[1]-u[1]*v[0]
+                if abs(det)<1e-12:continue
+                dx=x-p[0,0];dy=y-p[0,1]
+                b=(dx*v[1]-dy*v[0])/det;c=(u[0]*dy-u[1]*dx)/det
+                zz=p[0,2]+b*u[2]+c*v[2]
+                patch=best[lo[1]:hi[1],lo[0]:hi[0]]
+                hit=(b>=-1e-9)&(c>=-1e-9)&(b+c<=1+1e-9)&(zz<patch)
+                patch[hit]=zz[hit]
+            hit=np.isfinite(best);rgba[j,i][hit]=color;depth[j,i][hit]=np.clip(best[hit],-1,1)
+    return rgba,depth
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('scene',type=Path);p.add_argument('output',type=Path)
+    p.add_argument('--size',type=int,default=32);p.add_argument('--elevations',type=int,default=5);p.add_argument('--azimuths',type=int,default=8)
+    p.add_argument('--max-assets',type=int,default=0);p.add_argument('--camera',default='v4_piscine');a=p.parse_args()
+    rev,t=read_scene(a.scene);out=a.output;out.mkdir(parents=True,exist_ok=True);lib=out/'assets';lib.mkdir(exist_ok=True)
+    records=[];families={};geometry={};skipped={};start=time.perf_counter()
+    for obj in t['instances'].values():
+        mesh=t['geometry'][obj['geometry']];kind=mesh['type']
+        if kind not in ('box','uv_sphere','triangle_mesh'):
+            skipped[kind]=skipped.get(kind,0)+1;continue
+        dims=np.asarray(obj.get('size',mesh.get('size',[1,1,1])),dtype=float)
+        if np.any(dims<=0):skipped['invalid size']=skipped.get('invalid size',0)+1;continue
+        gkey=(obj['geometry'],tuple(dims))
+        if gkey not in geometry:
+            # Box source vertices are already sized by its mesh descriptor.
+            if kind=='box':
+                src=dict(mesh,size=dims.tolist());v=np.asarray(list(triangles(src)),dtype=float)
+            else:v=np.asarray(list(triangles(mesh)),dtype=float)*dims
+            if not v.size:skipped['empty mesh']=skipped.get('empty mesh',0)+1;continue
+            center=(v.min(axis=(0,1))+v.max(axis=(0,1)))/2
+            radius=float(np.linalg.norm(v-center,axis=2).max())
+            if radius<=1e-12:skipped['degenerate']=skipped.get('degenerate',0)+1;continue
+            normalized=np.ascontiguousarray((v-center)/radius,dtype='<f8')
+            geometry[gkey]=(normalized,center,radius)
+        normalized,center,radius=geometry[gkey]
+        mat=t['materials'].get(obj.get('material'),{})
+        linear=np.clip(np.array(mat.get('baseColor',[.6,.6,.6])[:3],dtype=float),0,1)
+        rgb=np.rint(np.where(linear<=.0031308,12.92*linear,1.055*linear**(1/2.4)-.055)*255).astype(int)
+        alpha=round(255*(1-np.clip(float(mat.get('transmission',0) or 0),0,1)))
+        color=(*rgb.tolist(),alpha)
+        key=hashlib.sha256(normalized.tobytes()+bytes(color)+str((a.size,a.elevations,a.azimuths,'flat-v1')).encode()).hexdigest()
+        if key not in families:
+            if a.max_assets and len(families)>=a.max_assets:skipped['asset limit']=skipped.get('asset limit',0)+1;continue
+            families[key]=dict(triangles=normalized,color=color)
+        yaw=math.radians(float(obj.get('rotationY',0)));c,s=math.cos(yaw),math.sin(yaw)
+        offset=np.array([c*center[0]+s*center[2],center[1],-s*center[0]+c*center[2]])
+        records.append(dict(asset=key,center=(np.asarray(obj.get('position',[0,0,0]))+offset).tolist(),radius=radius,yaw=yaw))
+    print('Acquisition families',len(families),'instances',len(records),flush=True)
+    for i,(key,fam) in enumerate(families.items()):
+        target=lib/(key+'.nru')
+        if not target.exists():
+            rgba,depth=bake(fam['triangles'],fam['color'],a.size,a.elevations,a.azimuths);write_asset(target,rgba,depth)
+        if i%100==0:print('Baked',i+1,len(families),flush=True)
+    manifest=dict(revision=rev,instances=records,cameras=t['cameras'],source_instances=len(t['instances']),unique_assets=len(families),skipped=skipped,acquisition_seconds=time.perf_counter()-start,scope='unlit base color; discrete orthographic views; first-hit transparency approximation')
+    (out/'scene.json').write_text(json.dumps(manifest),encoding='utf-8')
+    print({k:v for k,v in manifest.items() if k not in ('instances','cameras')},flush=True)
+if __name__=='__main__':main()
