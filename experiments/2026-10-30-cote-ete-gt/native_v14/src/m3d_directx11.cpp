@@ -120,6 +120,8 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
+#include "m3d_lt25_constant_ranges.h"
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
 #include "m3d_dx11_shader_cache.h"
@@ -488,6 +490,7 @@ public:
             if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
         }
         frameConstantsMemo_.beginFrame();lumaTraceCompute_.beginUploadFrame();
+        lt25RangeCalls_=lt25RangeBytes_=lt25RangeFullBytes_=0;
         const auto* preparation=nativeHwnd&&lumaBvh?lt2::activeFrameContext:nullptr;
         bool preparedVisibility=false,lt2VisibilityUsed=false,lt2TransparentReused=false;
         const unsigned expFlags=nativeHwnd&&lumaBvh?lt2::experimental004::mask():0u;
@@ -643,6 +646,18 @@ public:
         }
         HRESULT hr=S_OK;
         auto uploadFrameConstants=[&](const FrameConstants& value){
+            if(partialConstantsContext_){
+                const auto plan=frameRanges_.plan(&value);
+                lt25RangeFullBytes_+=sizeof(value);
+                const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
+                for(std::size_t i=0;i<plan.count;++i){
+                    const auto r=plan.ranges[i];
+                    if(r.begin==0&&r.end==sizeof(value))context_->UpdateSubresource(constants_.Get(),0,nullptr,bytes,0,0);
+                    else{D3D11_BOX box{UINT(r.begin),0,0,UINT(r.end),1,1};partialConstantsContext_->UpdateSubresource1(constants_.Get(),0,&box,bytes+r.begin,0,0,0);}
+                    ++lt25RangeCalls_;lt25RangeBytes_+=r.end-r.begin;
+                }
+                frameRanges_.commit(&value);return true;
+            }
             return frameConstantsMemo_.submit(value,constants_.Get(),context_.Get(),
                 m3d::lt25::uploadMemoEnabled(),[&](const FrameConstants& data){
                     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1310,6 +1325,8 @@ public:
                 nativeStats->lt25ConstantUploads=rasterUploads.uploads+computeUploads.uploads;
                 nativeStats->lt25ConstantUploadSkips=rasterUploads.skips+computeUploads.skips;
                 nativeStats->lt25ConstantBytesSkipped=rasterUploads.bytesSkipped+computeUploads.bytesSkipped;
+                nativeStats->lt25RangeActive=bool(partialConstantsContext_);nativeStats->lt25RangeCalls=lt25RangeCalls_;
+                nativeStats->lt25RangeBytes=lt25RangeBytes_;nativeStats->lt25RangeFullBytes=lt25RangeFullBytes_;
                 nativeStats->lt25RadianceReused=lumaBvh&&lumaTraceCompute_.radianceReused();
                 nativeStats->lt25ProbeReused=lumaBvh&&lumaTraceCompute_.probeReused();
                 nativeStats->lt25SurfaceReused=lumaBvh&&lumaTraceCompute_.surfaceReused();
@@ -1930,8 +1947,15 @@ private:
                   +std::to_wstring(uint32_t(ellipseLayoutResult));return false;
         }
         D3D11_BUFFER_DESC cbd{};cbd.ByteWidth=sizeof(FrameConstants);cbd.Usage=D3D11_USAGE_DYNAMIC;cbd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-        frameConstantsMemo_.invalidate();
-        if(FAILED(device_->CreateBuffer(&cbd,nullptr,&constants_))){error=L"Création du buffer de constantes DirectX 11 impossible.";return false;}
+        frameConstantsMemo_.invalidate();frameRanges_.invalidate();partialConstantsContext_.Reset();
+        const char* ranges012=std::getenv("CSE_WARP_LT25_RANGES_012");
+        D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+        if(ranges012&&std::strcmp(ranges012,"1")==0&&SUCCEEDED(device_->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS,&options,sizeof(options)))&&options.ConstantBufferPartialUpdate&&SUCCEEDED(context_.As(&partialConstantsContext_))){
+            cbd.Usage=D3D11_USAGE_DEFAULT;cbd.CPUAccessFlags=0;
+            if(FAILED(device_->CreateBuffer(&cbd,nullptr,&constants_)))partialConstantsContext_.Reset();
+        }
+        cbd.Usage=D3D11_USAGE_DYNAMIC;cbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        if(!partialConstantsContext_&&FAILED(device_->CreateBuffer(&cbd,nullptr,&constants_))){error=L"Création du buffer de constantes DirectX 11 impossible.";return false;}
         cbd.ByteWidth=sizeof(CloudConstants);
         if(FAILED(device_->CreateBuffer(&cbd,nullptr,&skyConstants_))){error=L"Création du buffer de nuages impossible.";return false;}
         D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;rd.MultisampleEnable=TRUE;
@@ -2811,6 +2835,9 @@ private:
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
     m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
+    m3d::lt25::ConstantRanges<sizeof(FrameConstants)> frameRanges_;
+    ComPtr<ID3D11DeviceContext1> partialConstantsContext_;
+    uint64_t lt25RangeCalls_=0,lt25RangeBytes_=0,lt25RangeFullBytes_=0;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
