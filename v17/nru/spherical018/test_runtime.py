@@ -17,6 +17,22 @@ def main(out):
     m,extras=read_asset(out/(key+'.nru'),('bump',))
     assert np.array_equal(m.rgba,rgba) and np.array_equal(m.depth,depth)
     assert extras['bump'].shape==depth.shape
+    # A thin wall close to camera: formerly rejected by its bounding sphere.
+    from bake_warp import bake
+    from scene import triangles
+    half=np.array([1.,1.,.05]);radius=float(np.linalg.norm(half))
+    v=np.asarray(list(triangles(dict(type='box',size=(2*half).tolist()))))/radius
+    wall_rgba,wall_depth=bake(v,(220,180,90,255),64,3,8)
+    wall=AngularMap(wall_rgba,wall_depth)
+    near_session=Session({'wall':wall})
+    near_obj=Instance('wall',(0,0,.4),radius,0.,tuple(half))
+    pic,near_stats=near_session.render((64,48),[near_obj])
+    assert near_stats['near_projected']==1 and near_stats['near_unsupported']==0
+    assert np.count_nonzero(np.asarray(pic)[...,0])>64*48*.9
+    pic.save(out/'near-wall.png')
+    # Camera inside bounding sphere but outside the box itself.
+    pic2,_=near_session.render((64,48),[near_obj],early_z=False,use_cache=False)
+    assert pic.tobytes()==pic2.tobytes()
     rng=Random(18001);totals=[0.,0.];hits=0;rejected=0
     for i in range(1000):
         objs=[Instance(key,(rng.uniform(-4,4),rng.uniform(-2,2),rng.uniform(2,15)),rng.uniform(.1,.9),rng.choice((0.,1.,2.))) for j in range(rng.randint(1,16))]
