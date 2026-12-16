@@ -16,7 +16,7 @@ Decision record, 16 December 2026. Experimental branch feature/nru018-spherical;
 |---|---|---|
 | NRU018 | Angular RGBA/depth, NPM Hybrid, native DX11 composition | CPU and software DX11 parity verified on two 960x540 cameras; not hardware performance or artistic validation |
 | NRU019 | Perspective architecture, authored UV, artwork, adaptive acquisition | Perspective CPU tests passed; quality campaign requires visual review |
-| NRU020 RayLearn | Offline Cycles EXR, SceneToObject, asset catalogue | Experimental code published; full acquisition and packing not validated |
+| NRU020 RayLearn | Offline Cycles EXR, SceneToObject, asset catalogue | Catalogue, smoke and real-asset packing validated; Master partial acquisitions validated; complete Master scene and replacement pending |
 | NRU021 NPM Advanced | Fine-grained paging, compression, shared memory | Planned |
 | NRU022 Adaptive Sampling | Independent runtime density and FSAA | Planned |
 | NRU023 Dynamic Lighting | Separate optical channels, relighting, temporal stability | Planned |
@@ -53,3 +53,7 @@ Learn authored internal layers, constituent materials, fracture surfaces and reu
 ## Future — Z-Deform / mathematical pattern transformations
 
 Represent a spatially 3D scene without requiring source meshes during presentation. Each learned object has an instance pose, local depth/coverage and an optional bounded deformation function F(local_position, time). Start with affine transforms, then bend, twist, compression and waves. Transform reconstructed depth samples consistently; transform normals with the inverse-transpose Jacobian where nonsingular. Preserve immutable masters. Use inverse mapping or depth-aware splats where appropriate; evaluate visibility, disocclusion, self-overlap, silhouettes, collision proxy and temporal stability. A deformation cannot recover unseen surfaces or changed light transport exactly; use additional learned states/internal layers or explicitly approximate. Keep Z-Deform independent of NRU for potential reuse in other WARP backends. Long-term research, not implemented.
+
+## Verified checkpoint — 17 December 2026
+
+See [NRU status and reproducibility index](README.md) for all code, CI measurements, artifacts and outstanding issues. Master artistic acquisitions run 49931937540: luminaire and ZORB facet passed three 1024-square views each; lift still running at checkpoint. These are isolated assets/fragments, not complete objects or contextual reflections. Never replace a complete angular bank with three views silently. Full-resolution master stays immutable; display derivatives are separate.
