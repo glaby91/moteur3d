@@ -1,5 +1,11 @@
 # CSE WARP Beta X — V17
 
+## LT2.5.028 — branche expérimentale V17.038
+
+[Registre des travaux LumaTrace](../docs/research/LUMATRACE_WORK_INDEX.md) · [Protocole du benchmark unique](../docs/research/LT25_028.md) · [Index des modules](tools/MODULE_INDEX_028.json) · [CI Windows](https://github.com/glaby91/moteur3d/actions/runs/49934132910).
+
+Scène V17.650, DX11 Raster 025, shader 013, Z-Escargot 014, LT2 018. Le candidat R027 spécialise le shader uniquement sous garde des constantes de frame. Aucun gain natif démontré à ce stade. Le témoin 88 reste inchangé et les essais non consolidés sont désactivés.
+
 **Révision moteur : V17.031 — Z Material 001 et profil de démarrage piscine V17.634 · scène CI V17.631.** [Z Material](docs/ZMATERIAL_001.md). [Validation L01/L02](docs/L01_SOLAR_PCF_V17029.md). Les fenêtres moteur et rendu dédié affichent les deux révisions. Le paquet Windows contient le moteur et ses outils ; la scène est versionnée et distribuée séparément. LumaTrace utilise maintenant les surfaces lumineuses de la scène comme sources locales et réutilise leur éclairage calculé par triangle.
 
 **V17 réunit l’exploration temps réel, les backends CPU/GPU et le noyau partagé avec V16.** DX11 Raster est le choix temps réel général ; Vulkan et LumaTrace sont expérimentaux. Le chemin de présentation GPU directe est disponible sous Windows, avec Qt/QImage comme solution de repli. La CI WARP ne mesure pas les performances du GPU matériel.
