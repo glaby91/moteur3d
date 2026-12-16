@@ -13,6 +13,7 @@ int main(int argc,char** argv){
    if(std::find(valid.begin(),valid.end(),profile)==valid.end())throw std::runtime_error("unknown profile");
    auto dir=std::filesystem::path("profiles")/profile;std::filesystem::create_directories(dir);std::filesystem::current_path(dir);
   }
+  std::cout<<"Z-FLOW 022b: timestamp polling outside roundtrip\n";
   Device g(warp);Scene s;s.build(0,0,32);
   const U count=warp?259u:8195u;
   const int repeats=warp?1:7;
@@ -36,9 +37,13 @@ int main(int argc,char** argv){
   U active=count;std::vector<Hit> actual(count);
   auto dispatch=[&](ID3D11ComputeShader* cs,bool timed){bind(cs);if(timed){g.c->Begin(dis.Get());g.c->End(start.Get());}
    g.c->Dispatch((active+63)/64,1,1);if(timed){g.c->End(end.Get());g.c->End(dis.Get());}unbind();
-   double ms=-1;if(timed){D3D11_QUERY_DATA_TIMESTAMP_DISJOINT di{};UINT64 a=0,b=0;g.get(dis.Get(),di);g.get(start.Get(),a);g.get(end.Get(),b);if(!di.Disjoint&&di.Frequency&&b>=a)ms=1000.*double(b-a)/double(di.Frequency);}
    g.c->CopyResource(read.Get(),hb.Get());D3D11_MAPPED_SUBRESOURCE m{};ck(g.c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"map");
-   std::memcpy(actual.data(),m.pData,active*sizeof(Hit));g.c->Unmap(read.Get(),0);return ms;
+   std::memcpy(actual.data(),m.pData,active*sizeof(Hit));g.c->Unmap(read.Get(),0);
+  };
+  auto readGpuMs=[&](){
+   D3D11_QUERY_DATA_TIMESTAMP_DISJOINT di{};UINT64 a=0,b=0;
+   g.get(dis.Get(),di);g.get(start.Get(),a);g.get(end.Get(),b);
+   return !di.Disjoint&&di.Frequency&&b>=a?1000.*double(b-a)/double(di.Frequency):-1.;
   };
   auto profileRun=[&](ID3D11ComputeShader* cs){bind(cs);auto event=g.query(D3D11_QUERY_EVENT);auto until=std::chrono::steady_clock::now()+std::chrono::seconds(12);uint64_t total=0;
    std::cout<<"PROFILE_BEGIN "<<profile<<" rays_per_dispatch="<<active<<std::endl;
@@ -99,9 +104,11 @@ int main(int argc,char** argv){
     auto wall=Clock::now();double groupMs=0,restoreMs=0;
     if(mode){auto t=Clock::now();group(mode);groupMs=elapsed(t);}
     upload(mode?packed.data():rays.data());
-    double gpu=dispatch(ref.Get(),record);
+    dispatch(ref.Get(),record);
     if(mode){auto t=Clock::now();for(U i=0;i<active;++i)restored[perm[i]]=actual[i];restoreMs=elapsed(t);}
     double wallMs=elapsed(wall);
+    // Query polling is deliberately outside round-trip timing.
+    double gpu=record?readGpuMs():-1.;
     const auto& result=mode?restored:actual;
     if(!std::equal(expected.begin(),expected.end(),result.begin()))throw std::runtime_error("exact parity failure");
     if(record){
