@@ -936,6 +936,7 @@ public:
             expBatchUsed=expBatchUsed||compact;
         }
         if(depthPrepass){
+            if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
             const bool leanDepth=lumaBvh&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
             if(leanDepth){
@@ -987,6 +988,7 @@ public:
                 context_->VSSetShader(vs_.Get(),nullptr,0);
                 context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             }
+            if(!secondary)nativeTiming.depthEnd();
             // Restore the selected color shader, including Object004, after Z-prepass.
             context_->OMSetRenderTargets(1,&rt,ds);
             context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
