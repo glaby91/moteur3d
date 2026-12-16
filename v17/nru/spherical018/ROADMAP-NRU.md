@@ -49,3 +49,7 @@ Learn authored internal layers, constituent materials, fracture surfaces and reu
 3. NPM conversion with correct depth, alpha and handedness; verify CPU/native parity and visual accuracy separately.
 4. Real HD620 720p/1080p benchmark with memory budget, frame-time percentiles, cache metrics and quality comparisons.
 5. Interactive WARP integration and packaging only after these gates. Keep experimental branch isolated.
+
+## Future — Z-Deform / mathematical pattern transformations
+
+Represent a spatially 3D scene without requiring source meshes during presentation. Each learned object has an instance pose, local depth/coverage and an optional bounded deformation function F(local_position, time). Start with affine transforms, then bend, twist, compression and waves. Transform reconstructed depth samples consistently; transform normals with the inverse-transpose Jacobian where nonsingular. Preserve immutable masters. Use inverse mapping or depth-aware splats where appropriate; evaluate visibility, disocclusion, self-overlap, silhouettes, collision proxy and temporal stability. A deformation cannot recover unseen surfaces or changed light transport exactly; use additional learned states/internal layers or explicitly approximate. Keep Z-Deform independent of NRU for potential reuse in other WARP backends. Long-term research, not implemented.
