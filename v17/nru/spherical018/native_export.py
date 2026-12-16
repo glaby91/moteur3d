@@ -24,7 +24,7 @@ def export(lib,objs,cam,w,h,path):
         p=np.asarray(obj.center)-eye;x,y,z=p@right,p@up,p@forward;r=obj.radius
         if z+r<=.05:continue
         mode=0
-        if z-r<=.05:
+        if z-r<=.05 or obj.box_half is not None:
             if obj.box_half is None:
                 sx=w/(2*f);sy=h/(2*f)
                 if abs(x)-z*sx>r*math.sqrt(1+sx*sx) or abs(y)-z*sy>r*math.sqrt(1+sy*sy):continue
