@@ -1,0 +1,31 @@
+name: NRU018 NPM cached benchmark
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-018-npm-cached.yml', 'v17/nru/spherical018/npm.py', 'v17/nru/spherical018/bench_viewbank.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy pillow
+      - run: python v17/nru/spherical018/test_npm.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU018-WARP-library
+          run-id: 49772161237
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: nru018-library
+      - run: python v17/nru/spherical018/bench_viewbank.py nru018-library nru018-viewbench --npm-budget-mib 3072
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU018-NPM-comparison
+          path: nru018-viewbench/report.json
