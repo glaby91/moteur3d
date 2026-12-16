@@ -20,12 +20,24 @@ $settings=[ordered]@{
 $old=@{};foreach($n in $settings.Keys){$old[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
 $script:comparablePairs=0;$script:excludedPairs=0;$script:rows=@();$script:errors=@();$script:shutdownWarnings=@();$script:child=$null;$script:commit=$null;$script:gpu=$null;$script:analyzer=$null
 $profiles=@()
+$recommended=120;$candidateMasks=@(8,16,32,64,120)
+if($Next){
+ $validationFile=Join-Path $root 'LT25_VALIDATED_MODES.json'
+ if(!(Test-Path -LiteralPath $validationFile -PathType Leaf)){throw 'Missing LT25 preview validation manifest: use the complete validated package'}
+ $validation=Get-Content -LiteralPath $validationFile -Raw|ConvertFrom-Json
+ $recommended=[int]$validation.recommended_mask
+ $candidateMasks=@($validation.preview_passed_masks|ForEach-Object{[int]$_}|Where-Object{$_ -in @(8,16,32,64)})
+ if($recommended -notin @($validation.preview_passed_masks) -or $recommended -le 0 -or ($recommended -band 120) -ne $recommended -or !$validation.isolated -or $validation.errors.Count){throw 'Invalid LT25 validation manifest'}
+ if($recommended -notin $candidateMasks){$candidateMasks+= $recommended}
+ Write-Host "LT25 preview-tested masks: $($candidateMasks -join ', '); recommended combined test: $recommended"
+ Write-Host "Excluded by preview parity: $($validation.rejected_masks -join ', ')"
+}
 $rounds=if($Quick){1}else{2}
 $sizes=if($Quick){@(720)}else{@(720,1080)}
 foreach($round in 0..($rounds-1)){
  foreach($height in $sizes){
   $width=if($height -eq 720){1280}else{1920}
-  $modes=if($Next){if($Quick){@(0,120)}elseif($round -eq 0){@(0,8,16,32,64,120)}else{@(120,64,32,16,8,0)}}elseif($Quick){@(0,7)}elseif($round -eq 0){@(0,1,2,4,7)}else{@(7,4,2,1,0)}
+  $modes=if($Next){if($Quick){@(0,$recommended)}elseif($round -eq 0){@(0)+$candidateMasks}else{$rev=@($candidateMasks);[array]::Reverse($rev);$rev+@(0)}}elseif($Quick){@(0,7)}elseif($round -eq 0){@(0,1,2,4,7)}else{@(7,4,2,1,0)}
   foreach($mask in $modes){$profiles+=[pscustomobject]@{id="r$round-$($height)p-m$mask";round=$round;width=$width;height=$height;mask=$mask}}
  }
 }
@@ -177,6 +189,7 @@ try{
  $identity=@{exe_sha256=(Get-FileHash $exe -Algorithm SHA256).Hash;scene_sha256=(Get-FileHash $scene -Algorithm SHA256).Hash}
  $identity|ConvertTo-Json|Set-Content (Join-Path $out 'identity.json') -Encoding UTF8
  if(Test-Path (Join-Path $root 'BUILD_INFO.json')){Copy-Item (Join-Path $root 'BUILD_INFO.json') $out}
+ if($Next){Copy-Item -LiteralPath $validationFile -Destination $out}
  try{Get-CimInstance Win32_VideoController|Select-Object Name,DriverVersion,AdapterRAM,CurrentHorizontalResolution,CurrentVerticalResolution|ConvertTo-Json|Set-Content (Join-Path $out 'gpu.json') -Encoding UTF8;Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors|ConvertTo-Json|Set-Content (Join-Path $out 'cpu.json') -Encoding UTF8}catch{Write-Warning 'Hardware inventory incomplete'}
  $i=0
  foreach($p in $profiles){
@@ -186,7 +199,7 @@ try{
   Save-Results
  }
  if(!$Quick){
-  if($Next){& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -Next -OutDirectory (Join-Path $out 'images')}
+  if($Next){& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -Next -Mask $recommended -OutDirectory (Join-Path $out 'images')}
   else{& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -OutDirectory (Join-Path $out 'images')}
   if($LASTEXITCODE){$script:errors+=('Image parity: exit '+$LASTEXITCODE)}
  }
