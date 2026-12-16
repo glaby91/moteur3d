@@ -214,18 +214,25 @@ jobs:
           name: NRU012-WARP-render-captures
           path: nru-smoke/
           if-no-files-found: warn
-      - name: Validate packaged LT2.5 image parity on software D3D11
-        timeout-minutes: 20
+      - name: Isolate LT2.5 candidates and validate exact software preview parity
+        timeout-minutes: 35
         run: |
           $root=(Resolve-Path dist-vulkan-windows).Path
           $env:PATH="$root;$env:QT_ROOT_DIR/bin;$env:PATH"
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/BENCH_LT25_IMAGES.ps1" -Software -Next -OutDirectory "$PWD/lt25-ci-images"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/BENCH_LT25_IMAGES.ps1" -Software -Next -Isolate -OutDirectory "$PWD/lt25-ci-images"
           $code=$LASTEXITCODE
           if (Test-Path "$PWD/lt25-ci-images/image_manifest.json") { Get-Content "$PWD/lt25-ci-images/image_manifest.json" }
           if ($code) {
             Get-ChildItem "$PWD/lt25-ci-images" -Recurse -Filter frames.jsonl | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName -Tail 4 }
             exit $code
           }
+          $manifest=Get-Content "$PWD/lt25-ci-images/image_manifest.json" -Raw|ConvertFrom-Json
+          $approved=[int]$manifest.recommended_mask
+          if(!$manifest.isolated -or $manifest.errors.Count -or $approved -le 0 -or $approved -notin @($manifest.preview_passed_masks)){throw 'No proven preview-parity combination'}
+          $pairs=@(Import-Csv "$PWD/lt25-ci-images/image_parity.csv"|Where-Object{[int]$_.mask -eq $approved})
+          if($pairs.Count -ne 48 -or @($pairs|Where-Object{$_.png_identical -ne 'True'}).Count){throw 'Recommended mask did not pass all 48 exact PNG comparisons'}
+          Copy-Item "$PWD/lt25-ci-images/image_manifest.json" "$root/LT25_VALIDATED_MODES.json"
+          Copy-Item "$PWD/lt25-ci-images/image_parity.csv" "$root/LT25_PREVIEW_PARITY.csv"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -241,7 +248,7 @@ jobs:
           if (Test-Path -LiteralPath $dest) { throw 'Package root already exists' }
           Copy-Item -LiteralPath dist-vulkan-windows -Destination $dest -Recurse -Force
           $roots = @(Get-ChildItem package-root -Force)
-          if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe") -or !(Test-Path -LiteralPath "$dest/CSE_WARP_Scene_Editor.exe")) {
+          if ($roots.Count -ne 1 -or $roots[0].Name -ne $name -or !(Test-Path -LiteralPath "$dest/moteur3d_v17.exe") -or !(Test-Path -LiteralPath "$dest/CSE_WARP_Scene_Editor.exe") -or !(Test-Path -LiteralPath "$dest/LT25_VALIDATED_MODES.json")) {
             throw 'Invalid package root structure'
           }
       - name: Publish complete LT2.5 Windows ZIP
