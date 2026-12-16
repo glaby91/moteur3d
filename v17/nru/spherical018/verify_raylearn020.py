@@ -8,7 +8,7 @@ def verify(root,count):
     m=json.loads((root/'manifest.json').read_text())
     assert len(m['views'])==count
     assert len({(v['elevation'],v['azimuth']) for v in m['views']})==count
-    groups=('Combined','Depth','Normal','DiffCol','DiffDir','DiffInd','GlossCol','GlossDir','GlossInd','TransCol','TransDir','TransInd','Emit','Env','AO')
+    groups={'Combined':('Combined',),'Depth':('Depth',),'Normal':('Normal',),'Diffuse Color':('Diffuse Color','DiffCol'),'Diffuse Direct':('Diffuse Direct','DiffDir'),'Diffuse Indirect':('Diffuse Indirect','DiffInd'),'Glossy Color':('Glossy Color','GlossCol'),'Glossy Direct':('Glossy Direct','GlossDir'),'Glossy Indirect':('Glossy Indirect','GlossInd'),'Transmission Color':('Transmission Color','TransCol'),'Transmission Direct':('Transmission Direct','TransDir'),'Transmission Indirect':('Transmission Indirect','TransInd'),'Emission':('Emission','Emit'),'Environment':('Environment','Env'),'Ambient Occlusion':('Ambient Occlusion','AO')}
     observed=set();visible=0
     for v in m['views']:
         p=root/v['file']
@@ -23,7 +23,11 @@ def verify(root,count):
                     if name in channels:raise ValueError('Duplicate EXR channel '+name)
                     channels[name]=ch
             names=set(channels)
-            assert all(any(g in name.split('.') for name in names) for g in groups), (p,sorted(names))
+            for group,aliases in groups.items():
+                suffixes={name.split('.')[-1] for name in names if any(a in name.split('.') for a in aliases)}
+                expected=set('RGBA' if group=='Combined' else 'Z' if group=='Depth' else 'XYZ' if group=='Normal' else 'RGB')
+                assert expected<=suffixes,(p,group,suffixes,expected)
+            assert all(part.header['compression']==OpenEXR.ZIP_COMPRESSION for part in f.parts),p
             assert all(ch.pixels.dtype==np.float32 for ch in channels.values()),p
             assert all(ch.pixels.shape==(m['resolution'],m['resolution']) for ch in channels.values()),p
             # Infinite depth is legitimate only outside the visible surface.
