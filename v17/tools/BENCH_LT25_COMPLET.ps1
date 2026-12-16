@@ -1,15 +1,16 @@
 #requires -Version 5.1
-param([switch]$Quick,[switch]$Next,[switch]$CaptureGpu,[switch]$Next013)
+param([switch]$Quick,[switch]$Next,[switch]$CaptureGpu,[switch]$Next013,[switch]$Next014)
+if($Next014){$Next013=$true}
 if($Next013){$Next=$true}
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $exe=Join-Path $root 'moteur3d_v17.exe'
 $scene=Join-Path $root 'benchmark-civic\scene.json'
-$revision=if($Next013){'013'}elseif($Next){'012'}else{'011'}
+$revision=if($Next014){'014'}elseif($Next013){'013'}elseif($Next){'012'}else{'011'}
 $out=Join-Path $root ('LT25-'+$revision+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $out | Out-Null
 $settings=[ordered]@{
- CSE_WARP_LT25_PCF_013='0'; CSE_WARP_LT25_NO_DEPTH_013='0'; CSE_WARP_LT25_FINE_013='0';
+ CSE_WARP_LT25_DEPTH_ORDER_014='0'; CSE_WARP_LT25_PCF_013='0'; CSE_WARP_LT25_NO_DEPTH_013='0'; CSE_WARP_LT25_FINE_013='0';
  CSE_WARP_LT25_MAIN_012='0'; CSE_WARP_LT25_BLOCK_LIGHT_012='0'; CSE_WARP_LT25_RANGES_012='0'; CSE_WARP_LT25_FAST_VISIBILITY_012='0';
  CSE_WARP_LT25_BENCH='1'; CSE_WARP_LT25_GLOBAL='0'; CSE_WARP_LT25_VISIBILITY_MEMO='0'; CSE_WARP_LT25_SHARED_LIGHT_CACHE='0'; CSE_WARP_LT25_UPLOAD_MEMO='0';
  CSE_WARP_LT2_ASYNC_PREPARE='1'; CSE_WARP_LT2_SHADER_002='0'; CSE_WARP_LT2_GEOMETRY_001='2'; CSE_WARP_LT2_EXPERIMENT_004='7';
@@ -24,13 +25,14 @@ $script:comparablePairs=0;$script:excludedPairs=0;$script:rows=@();$script:error
 $profiles=@()
 $recommended=120;$candidateMasks=@(8,16,32,64,120)
 if($Next){
- $validationFile=Join-Path $root $(if($Next013){'LT25_013_VALIDATED_MODES.json'}else{'LT25_VALIDATED_MODES.json'})
- $allowedMask=if($Next013){984}else{120}
- $individualMasks=if($Next013){@(88,128,256,512)}else{@(8,16,32,64)}
+ $validationFile=Join-Path $root $(if($Next014){'LT25_014_VALIDATED_MODES.json'}elseif($Next013){'LT25_013_VALIDATED_MODES.json'}else{'LT25_VALIDATED_MODES.json'})
+ $allowedMask=if($Next014){1752}elseif($Next013){984}else{120}
+ $individualMasks=if($Next014){@(88,216,600,1112,728)}elseif($Next013){@(88,128,256,512)}else{@(8,16,32,64)}
  if(!(Test-Path -LiteralPath $validationFile -PathType Leaf)){throw 'Missing LT25 preview validation manifest: use the complete validated package'}
  $validation=Get-Content -LiteralPath $validationFile -Raw|ConvertFrom-Json
  $recommended=[int]$validation.recommended_mask
  $candidateMasks=@($validation.preview_passed_masks|ForEach-Object{[int]$_}|Where-Object{$_ -in $individualMasks})
+ if($Next014 -and ($validation.revision -ne '014' -or 88 -notin $candidateMasks -or ($recommended -band 88) -ne 88)){throw 'Invalid 014 reference or manifest'}
  if($recommended -notin @($validation.preview_passed_masks) -or $recommended -le 0 -or ($recommended -band $allowedMask) -ne $recommended -or !$validation.isolated -or $validation.errors.Count){throw 'Invalid LT25 validation manifest'}
  if($recommended -notin $candidateMasks){$candidateMasks+= $recommended}
  Write-Host "LT25 preview-tested masks: $($candidateMasks -join ', '); recommended combined test: $recommended"
@@ -41,7 +43,7 @@ $sizes=if($Quick){@(720)}else{@(720,1080)}
 foreach($round in 0..($rounds-1)){
  foreach($height in $sizes){
   $width=if($height -eq 720){1280}else{1920}
-  $modes=if($Next){if($Quick){if($Next013 -and 88 -in $candidateMasks -and $recommended -ne 88){@(0,88,$recommended)}else{@(0,$recommended)}}elseif($round -eq 0){@(0)+$candidateMasks}else{$rev=@($candidateMasks);[array]::Reverse($rev);$rev+@(0)}}elseif($Quick){@(0,7)}elseif($round -eq 0){@(0,1,2,4,7)}else{@(7,4,2,1,0)}
+  $modes=if($Next){if($Quick){if($Next014){@(0)+$candidateMasks}elseif($Next013 -and 88 -in $candidateMasks -and $recommended -ne 88){@(0,88,$recommended)}else{@(0,$recommended)}}elseif($round -eq 0){@(0)+$candidateMasks}else{$rev=@($candidateMasks);[array]::Reverse($rev);$rev+@(0)}}elseif($Quick){@(0,7)}elseif($round -eq 0){@(0,1,2,4,7)}else{@(7,4,2,1,0)}
   foreach($mask in $modes){$profiles+=[pscustomobject]@{id="r$round-$($height)p-m$mask";round=$round;width=$width;height=$height;mask=$mask}}
  }
 }
@@ -54,6 +56,7 @@ function Set-Mode([int]$mask){
  for($i=0;$i -lt 4;$i++){Set-Proc $newNames[$i] ([string][int](($mask -band (8 -shl $i)) -ne 0))}
  $flags013=@('CSE_WARP_LT25_PCF_013','CSE_WARP_LT25_NO_DEPTH_013','CSE_WARP_LT25_FINE_013')
  for($i=0;$i -lt 3;$i++){Set-Proc $flags013[$i] ([string][int](($mask -band (128 -shl $i)) -ne 0))}
+ Set-Proc 'CSE_WARP_LT25_DEPTH_ORDER_014' ([string][int](($mask -band 1024) -ne 0))
 }
 function Mean($items,[string]$key){$v=@($items|ForEach-Object{if($null -ne $_.$key){[double]$_.$key}});if($v.Count){[math]::Round(($v|Measure-Object -Average).Average,4)}}
 function Sum($items,[string]$key){$v=@($items|ForEach-Object{if($null -ne $_.$key){[double]$_.$key}});if($v.Count){($v|Measure-Object -Sum).Sum}}
@@ -140,6 +143,7 @@ function Run-Profile($p){
  }
  if($r.error -or !$r.lt25_bench -or $r.phase_count -ne 8 -or $r.schema -ne 2 -or $r.async -ne 1 -or $r.shader002_mode -ne 0 -or $r.geometry001_mode -ne 2 -or $r.experimental004_mask -ne 7 -or $r.profile_width -ne $p.width -or $r.profile_height -ne $p.height -or $r.profile_msaa -ne 8){throw 'Wrong report configuration'}
  if($Next -and !$r.lt25_completed){throw 'Missing completed report marker'}
+ if($Next014 -and $r.lt25_depth_order_014 -ne [int](($p.mask -band 1024)-ne 0)){throw '014 flags mismatch'}
  if($Next013 -and ($r.lt25_pcf_013 -ne [int](($p.mask -band 128)-ne 0) -or $r.lt25_no_depth_013 -ne [int](($p.mask -band 256)-ne 0) -or $r.lt25_fine_013 -ne [int](($p.mask -band 512)-ne 0))){throw '013 flags mismatch'}
  if($Next -and ($r.lt25_main_012 -ne [int](($p.mask -band 8)-ne 0) -or $r.lt25_block_012 -ne [int](($p.mask -band 16)-ne 0) -or $r.lt25_ranges_012 -ne [int](($p.mask -band 32)-ne 0) -or $r.lt25_fast_visibility_012 -ne [int](($p.mask -band 64)-ne 0))){throw '012 flags mismatch'}
  if($p.mask -eq 7){if($r.lt25_global -ne 1){throw 'Global flag not active'}}else{if($r.lt25_global -ne 0 -or $r.lt25_visibility -ne [int](($p.mask -band 1)-ne 0) -or $r.lt25_light -ne [int](($p.mask -band 2)-ne 0) -or $r.lt25_upload -ne [int](($p.mask -band 4)-ne 0)){throw 'Individual flags mismatch'}}
@@ -216,7 +220,8 @@ try{
   Save-Results
  }
  if(!$Quick){
-  if($Next013){& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -Next013 -Mask $recommended -OutDirectory (Join-Path $out 'images')}
+  if($Next014){& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -Next014 -Mask $recommended -OutDirectory (Join-Path $out 'images')}
+  elseif($Next013){& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -Next013 -Mask $recommended -OutDirectory (Join-Path $out 'images')}
   elseif($Next){& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -Next -Mask $recommended -OutDirectory (Join-Path $out 'images')}
   else{& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -OutDirectory (Join-Path $out 'images')}
   if($LASTEXITCODE){$script:errors+=('Image parity: exit '+$LASTEXITCODE)}
