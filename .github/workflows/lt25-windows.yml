@@ -1,4 +1,5 @@
 name: LT2.5.012 — Windows complete benchmark package
+# Native fix: distinguish geometry budget work from block-light dispatch work.
 run-name: LT2.5.012 V17.650 Windows x64 — ${{ github.run_number }}
 on:
   push:
