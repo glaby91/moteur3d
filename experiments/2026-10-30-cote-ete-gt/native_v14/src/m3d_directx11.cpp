@@ -1182,7 +1182,7 @@ public:
         if(timing){context_->Begin(timing->disjoint.Get());context_->End(timing->begin.Get());}
         nativeTiming.mark(1);frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
         if(escProjected){
-            static const bool enabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_SHARED_LIGHT_CACHE");
+            static const bool enabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_SHARED_LIGHT_CACHE")||[](){const char* v=std::getenv("CSE_WARP_LT25_BLOCK_LIGHT_012");return v&&std::strcmp(v,"1")==0;}();
             const auto lightInputs=enabled?escargot_gpu::lt25::LightInputs::from(cb):escargot_gpu::lt25::LightInputs{};
             if(!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error,enabled?&lightInputs:nullptr))return false;
         }
