@@ -1,5 +1,13 @@
 # État des branches — moteur CSE WARP
 
+## LumaTrace LT2.5 — 17 décembre 2026
+
+| Branche | Version | État |
+|---|---|---|
+| `feature/lt25-temporal-core-001` | V17.038 / LT2.5.028 / scène V17.650 | [Travaux LT et résultats](docs/research/LUMATRACE_WORK_INDEX.md) ; [CI Windows](https://github.com/glaby91/moteur3d/actions/runs/49934132910) en cours à la rédaction ; tests portables et R027 réussis. |
+
+Pas de fusion master. R027 candidat opt-in, benchmark 88/4184 après validation de la parité visuelle. Les résultats historiques ci-dessous restent des jalons datés.
+
 ## Chantiers en cours — 29 novembre 2026
 
 La référence stable reste V17.031 ; aucune fusion des codes expérimentaux.
