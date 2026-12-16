@@ -9,7 +9,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -24,6 +24,7 @@ jobs:
       - run: python v17/nru/spherical018/test_spatial.py
       - run: python v17/nru/spherical018/test_nearfield.py
       - run: python v17/nru/spherical018/test_materials.py
+      - run: python v17/nru/spherical018/test_layers.py
       - name: Fetch immutable WARP V17.650
         run: |
           mkdir -p source650
@@ -31,7 +32,7 @@ jobs:
           echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
           python -m zipfile -e source650/V17-scene.zip source650
       - name: Bake real scene initial low resolution library
-        run: python v17/nru/spherical018/bake_warp.py source650/benchmark-civic/scene.json nru018-library --size 24 --elevations 3 --azimuths 8
+        run: python v17/nru/spherical018/bake_warp.py source650/benchmark-civic/scene.json nru018-library --size 32 --texture-size 64 --elevations 3 --azimuths 8 --vector-layers
       - run: python v17/nru/spherical018/test_spatial.py nru018-library/scene.json
       - name: Remove original source before presentation
         run: rm -rf source650
