@@ -7,6 +7,7 @@
 #include "m3d_gi_bake.h"
 #include "m3d_lumatrace_bvh4.h"
 #include "m3d_directx11_raster_shader.h"
+#include "m3d_zflow_r027_specialize.h"
 #include "m3d_directx11_sky_shader.h"
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
@@ -827,7 +828,11 @@ public:
             context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
-            context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
+            // The specialization is selected only on the exact uploaded constants.
+            ID3D11PixelShader* mainPixel=escDirect?objectPs_.Get():ps_.Get();
+            if(r027SpecialPs_&&dx11::r027::eligible(cb.peripheralControls,cb.hybridControls,cb.zPlaneIds,escDirect))
+                mainPixel=r027SpecialPs_.Get();
+            context_->PSSetShader(mainPixel,nullptr,0);
             ID3D11Buffer* cbuff=constants_.Get();
             context_->VSSetConstantBuffers(0,1,&cbuff);
             context_->PSSetConstantBuffers(0,1,&cbuff);
@@ -1013,7 +1018,7 @@ public:
             if(!secondary)nativeTiming.depthEnd();
             // Restore the selected color shader, including Object004, after Z-prepass.
             context_->OMSetRenderTargets(1,&rt,ds);
-            context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
+            context_->PSSetShader(mainPixel,nullptr,0);
             bindMainGeometry();
         }
         if(vertexCount_){
@@ -1876,6 +1881,16 @@ private:
             activeMacros,nullptr,"PSMain","ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&psCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du pixel shader DirectX 11 impossible");return false;}
+        const char* special027=std::getenv("CSE_WARP_ZFLOW_SPECIALIZE_027");
+        if(special027&&std::strcmp(special027,"1")==0){
+            try{
+                const auto specialized=dx11::r027::specialize(shaderSource);
+                ComPtr<ID3DBlob> code;errors.Reset();
+                hr=m3d::dx11::compileCached(specialized.c_str(),specialized.size(),"ZFLOW_R027_LumaAtlas",activeMacros,nullptr,"PSMain","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+                if(FAILED(hr)){error=shaderError(L"R027 specialized shader compile");return false;}
+                if(FAILED(device_->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&r027SpecialPs_))){error=L"R027 specialized shader creation";return false;}
+            }catch(const std::exception&){error=L"R027 specialized shader source changed";return false;}
+        }
         const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
         if(objectEnv&&std::strcmp(objectEnv,"1")==0){
             try{
@@ -2875,7 +2890,7 @@ private:
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
     ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
-    ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
+    ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_,r027SpecialPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
     m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
     m3d::lt25::ConstantRanges<sizeof(FrameConstants)> frameRanges_;
