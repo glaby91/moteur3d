@@ -1,4 +1,4 @@
-name: Z-FLOW 022 — quick repeatable A-B
+name: Z-FLOW 022b — corrected roundtrip A-B
 on:
   push:
     branches: ['feature/lt25-temporal-core-001']
@@ -52,11 +52,11 @@ jobs:
           Copy-Item tools/z_gpu_analyzer/vendor/LICENSE.md package/ZFLOW_022/analyzer/INTEL_LICENSE.md
       - uses: actions/upload-artifact@v6
         with:
-          name: ZFLOW-022-Intel-x64
+          name: ZFLOW-022b-Intel-x64
           path: package/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         with:
-          name: ZFLOW-022-WARP-parity
+          name: ZFLOW-022b-WARP-parity
           path: WARP_022.csv
           if-no-files-found: error
