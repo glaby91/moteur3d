@@ -17,8 +17,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y blender
           blender --version
+      - name: Install NumPy for Blender Python
+        run: |
+          sudo apt-get install -y python3-numpy
+          blender -b --python-use-system-env --python-exit-code 1 --python-expr "import sys,numpy; print(sys.version,numpy.__version__)"
       - name: Cycles floating point master fixture
-        run: blender -b --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --profile smoke --out raylearn-smoke --max-views 9
+        run: blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --profile smoke --out raylearn-smoke --max-views 9
       - name: Verify masters
         run: |
           python - <<'PY'
@@ -36,3 +40,22 @@ jobs:
         with:
           name: NRU020-Cycles-master-smoke
           path: raylearn-smoke/
+      - name: Fetch immutable WARP scene
+        run: |
+          mkdir -p source650
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
+          python3 -m zipfile -e source650/V17-scene.zip source650
+      - name: Partition full scene
+        run: /usr/bin/python3 v17/nru/spherical018/scene_to_objects020.py source650/benchmark-civic/scene.json catalogue --max-size 4
+      - name: Acquire real textured asset
+        run: |
+          ASSET=$(/usr/bin/python3 -c "import json; a=json.load(open('catalogue/assets.json')); m=json.load(open('catalogue/materials.json')); p=json.load(open('catalogue/pbr.json')); print(next(x['id'] for x in a if p.get(m[x['material']].get('textureSet'),{}).get('imageFile') and len(x['faces'])>=2))")
+          blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --catalogue catalogue --asset "$ASSET" --profile smoke --out raylearn-real
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NRU020-real-asset
+          path: |
+            raylearn-real/
+            catalogue/report.json
