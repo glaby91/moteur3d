@@ -91,7 +91,7 @@ int main(int argc,char** argv){
   auto ob=g.buffer(U(s.order.size()),sizeof(U),D3D11_BIND_SHADER_RESOURCE,s.order.data());
   auto tb=g.buffer(U(s.triangles.size()),sizeof(Triangle),D3D11_BIND_SHADER_RESOURCE,s.triangles.data());
   auto nv=g.srv(nb.Get(),U(s.nodes.size())),ov=g.srv(ob.Get(),U(s.order.size())),tv=g.srv(tb.Get(),U(s.triangles.size()));
-  auto rb=g.buffer(count,sizeof(Ray),D3D11_BIND_SHADER_RESOURCE),rv=g.srv(rb.Get(),count);
+  auto rb=g.buffer(count,sizeof(Ray),D3D11_BIND_SHADER_RESOURCE);auto rv=g.srv(rb.Get(),count);
   auto hb=g.buffer(count,sizeof(Hit),D3D11_BIND_UNORDERED_ACCESS);
   D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_UNKNOWN;ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Buffer.NumElements=count;
   ComPtr<ID3D11UnorderedAccessView> hv;ck(g.d->CreateUnorderedAccessView(hb.Get(),&ud,&hv),"uav");
