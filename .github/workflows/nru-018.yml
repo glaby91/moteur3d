@@ -46,3 +46,8 @@ jobs:
         with:
           name: NRU018-WARP-library
           path: nru018-library/
+      - run: python v17/nru/spherical018/bench_viewbank.py nru018-library nru018-viewbench
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU018-viewbank-benchmark
+          path: nru018-viewbench/report.json
