@@ -682,6 +682,26 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
         } else {
         float visible = 0.0;
         float weightSum = 0.0;
+        #if defined(CSE_LT25_PCF_013)
+        // Issue three independent depth reads before consuming the row. Preserve
+        // all nine taps, receiver-plane comparisons and original sum order.
+        const float quantBias=zShadow005Bias();
+        [unroll] for(int sy=-1;sy<=1;++sy){
+            int2 row=shadowPixel+int2(0,sy);
+            float3 stored=float3(zShadow005Depth(row+int2(-1,0)),
+                                 zShadow005Depth(row),
+                                 zShadow005Depth(row+int2(1,0)));
+            [unroll] for(int sx=-1;sx<=1;++sx){
+                int2 tap=row+int2(sx,0);
+                float2 delta=float2(tap)-shadowCoord;
+                float2 tent=max(float2(0.0,0.0),1.5-abs(delta));
+                float weight=tent.x*tent.y;
+                float receiverDepth=shadowDistance+dot(receiverSlope,delta);
+                visible+=weight*(receiverDepth<=stored[sx+1]+receiverBias+quantBias?1.0:0.0);
+                weightSum+=weight;
+            }
+        }
+        #else
         [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { 
             int2 tap = shadowPixel + int2(sx, sy);
             float2 delta = float2(tap) - shadowCoord;
@@ -692,6 +712,7 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
             visible += weight * (receiverDepth <= storedDepth + receiverBias + zShadow005Bias() ? 1.0 : 0.0);
             weightSum += weight;
         }
+        #endif
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
         }
     }
