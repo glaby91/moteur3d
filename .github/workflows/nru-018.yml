@@ -22,6 +22,7 @@ jobs:
           name: NRU018-CPU-first-render
           path: nru018-output/
       - run: python v17/nru/spherical018/test_spatial.py
+      - run: python v17/nru/spherical018/test_nearfield.py
       - name: Fetch immutable WARP V17.650
         run: |
           mkdir -p source650
