@@ -887,7 +887,10 @@ public:
             const double d=n[3],margin=.01+1.e-5*(std::abs(x)+std::abs(y)+std::abs(z)+std::abs(d));
             return !(x+y+z+d < -margin);
         };
-        const bool depthPrepass=lt2::experimental004::depthEnabled(secondary?0u:expFlags,
+        // Explicit A/B candidate only: retain color pass depth writes and all optical passes.
+        const char* depth013=std::getenv("CSE_WARP_LT25_NO_DEPTH_013");
+        const bool skipPrimaryDepth013=lumaBvh&&!secondary&&depth013&&std::strcmp(depth013,"1")==0;
+        const bool depthPrepass=!skipPrimaryDepth013&&lt2::experimental004::depthEnabled(secondary?0u:expFlags,
             (!secondary||reflectionDepth) && !(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0)
             &&!(zPrepassEnv&&std::strcmp(zPrepassEnv,"0")==0));
         const bool reuseVisibility=(dxR001||(lumaBvh&&!secondary&&lt2::geometry001::mode()!=0u&&!preparedVisibility))&&cullEnabled&&depthPrepass;
@@ -1788,6 +1791,8 @@ private:
         if(lt2Mode&2)lt2ShaderPrefix+="#define CSE_LT2_LIGHT_002 1\n";
         const char* main012=std::getenv("CSE_WARP_LT25_MAIN_012");
         if(main012&&std::strcmp(main012,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_MAIN_012 1\n";
+        const char* pcf013=std::getenv("CSE_WARP_LT25_PCF_013");
+        if(pcf013&&std::strcmp(pcf013,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_PCF_013 1\n";
         const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
@@ -2317,7 +2322,12 @@ private:
             const auto vertexAt=[&](size_t i)->const GpuVertex&{
                 return useStaticGeometry?prepared.vertices[prepared.indices[i]]:geometryVertices[i];
             };
-            lt2::geometry001::build(chunks_,drawIndexCount,3u*lt2::experimental004::triangleBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::triangleBatch(geoMode)),
+            size_t triangleBatch=lt2::experimental004::triangleBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::triangleBatch(geoMode));
+            const char* fine013=std::getenv("CSE_WARP_LT25_FINE_013");
+            // No primitive reorder. Cap extra catalogue size; never force a larger batch.
+            if(lumaTrace&&fine013&&std::strcmp(fine013,"1")==0&&drawIndexCount<=32u*3u*240000u)
+                triangleBatch=std::min(triangleBatch,size_t(32));
+            lt2::geometry001::build(chunks_,drawIndexCount,3u*triangleBatch,
                 [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;
