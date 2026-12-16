@@ -60,7 +60,10 @@ def main():
     sc.cycles.transmission_bounces=bounces;sc.cycles.transparent_max_bounces=bounces
     sc.cycles.volume_bounces=min(bounces,16);sc.cycles.sample_clamp_direct=0.;sc.cycles.sample_clamp_indirect=0.
     sc.render.resolution_x=n;sc.render.resolution_y=n;sc.render.resolution_percentage=100
-    sc.render.film_transparent=True;sc.render.image_settings.file_format='OPEN_EXR_MULTILAYER'
+    sc.render.film_transparent=True
+    fmt=sc.render.image_settings
+    if hasattr(fmt,'media_type'):fmt.media_type='MULTI_LAYER_IMAGE'
+    fmt.file_format='OPEN_EXR_MULTILAYER'
     sc.render.image_settings.color_depth='32';sc.render.image_settings.exr_codec='ZIP'
     sc.view_settings.view_transform='Standard'
     layer=bpy.context.view_layer
