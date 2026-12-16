@@ -9,9 +9,10 @@ cbuffer Config : register(b0) { uint W; uint H; uint TilesX; uint Count; };
 bool samplePage(Draw d,uint2 p,out uint c,out float z) {
  c=0;z=0;
  int2 q=int2(p)-int2(d.left,d.top);
- if(any(q<0)||any(q>=int(d.diameter)))return false;
- uint x=min(d.width-1,((2*uint(q.x)+1)*d.width)/(2*d.diameter));
- uint y=min(d.height-1,((2*uint(q.y)+1)*d.height)/(2*d.diameter));
+ if(any(q<0))return false;
+ uint x,y;
+ if(d.pad0==1){if(q.x>=int(d.width)||q.y>=int(d.height))return false;x=uint(q.x);y=uint(q.y);}
+ else {if(any(q>=int(d.diameter)))return false;x=min(d.width-1,((2*uint(q.x)+1)*d.width)/(2*d.diameter));y=min(d.height-1,((2*uint(q.y)+1)*d.height)/(2*d.diameter));}
  uint offset=4*(y*d.width+x);
  c=Pages.Load(d.colorOffset+offset);z=d.z+asfloat(Pages.Load(d.depthOffset+offset))*d.radius;
  return (c>>24)!=0;
