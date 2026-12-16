@@ -24,9 +24,9 @@ residual="""    // N is the exact scaled mantissa numerator, P is one wide produ
             // farther than half a divisor. The -2^32 case is not zero.
             bool small=negative?(hi==0xffffffffu&&lo!=0u):(hi==0u);
             uint mag=negative?0u-lo:lo;
-            uint half=mb>>1;
-            bool tooFar=!small||mag>half||
-                (mag==half&&(mb&1u)==0u&&(mantissa&1u)!=0u);
+            uint halfDiv=mb>>1;
+            bool tooFar=!small||mag>halfDiv||
+                (mag==halfDiv&&(mb&1u)==0u&&(mantissa&1u)!=0u);
             if(tooFar){mantissa=negative?mantissa-1u:mantissa+1u;continue;}
             return packQuotient(signBits,exponent,mantissa);
         }
