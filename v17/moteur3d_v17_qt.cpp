@@ -1090,6 +1090,10 @@ public:
             {"lt25_completed",lt2BenchPhase_==lt2BenchPhaseLimit()&&lt2BenchError_.isEmpty()},
             {"lt25_short_026",lt25Short026()},{"lt25_phase_ms",lt2BenchDurationMs()},
             {"zflow_residual_026",qEnvironmentVariable("CSE_WARP_ZFLOW_RESIDUAL_026")==QStringLiteral("1")},
+            {"zflow_specialize_027",qEnvironmentVariable("CSE_WARP_ZFLOW_SPECIALIZE_027")==QStringLiteral("1")},
+            {"zflow_shadow_027",qEnvironmentVariable("CSE_WARP_ZFLOW_RASTER_027")==QStringLiteral("1")},
+            {"product_version",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
+            {"dx11_revision",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"dx11_shader_revision",QStringLiteral(CSE_WARP_COMPONENT_DX11_SHADER)},{"escargot_revision",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)},
             {"lt25_main_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_MAIN_012")},
             {"lt25_block_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_BLOCK_LIGHT_012")},
             {"lt25_ranges_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_RANGES_012")},
@@ -3135,7 +3139,7 @@ private:
         escargotBox_->setEnabled(supportsEscargotBackend(backendBox_->currentIndex()));
         updateEscargotModeLabel(backendBox_->currentIndex());
         escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
-        auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 (V15)"));
+        auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 (V15 / module %1)").arg(QStringLiteral(CSE_WARP_COMPONENT_LT2)));
         lt2PreparationBox_=lt2Box;
         lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
         lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
@@ -4086,8 +4090,8 @@ private:
     }
     QString escargotModeName(int index) const{
         if(index==int(cse::v17render::Backend::Vulkan))
-            return QStringLiteral("Z Escargot 008C — SPIR-V Vulkan");
-        return cse::v17render::EscargotConfig::read().label();
+            return QStringLiteral("Z Escargot 008C — SPIR-V Vulkan (module %1)").arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT_SPIRV));
+        return cse::v17render::EscargotConfig::read().label()+QStringLiteral(" (module %1)").arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT));
     }
     void updateEscargotModeLabel(int index){
         if(!escargotBox_)return;
@@ -4294,6 +4298,10 @@ private:
         else if(index==5)name=QStringLiteral("Vulkan Raster");
         else if(index==6)name=QStringLiteral("LumaTrace");
         if(escargotSelected())name+=QStringLiteral(" — ")+escargotModeName(index);
+        if(index==int(cse::v17render::Backend::LumaTrace)||index==int(cse::v17render::Backend::D3D11Raster)){
+            name+=QStringLiteral(" [DX11 %1 / PS %2]").arg(QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11),QStringLiteral(CSE_WARP_COMPONENT_DX11_SHADER));
+            if(qEnvironmentVariable("CSE_WARP_ZFLOW_SPECIALIZE_027")==QStringLiteral("1"))name+=QStringLiteral(" [R027 demandé]");
+        }
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){
             requestedSize=canvas_?canvas_->size().boundedTo(QSize(1600,900)):QSize(1000,680);
