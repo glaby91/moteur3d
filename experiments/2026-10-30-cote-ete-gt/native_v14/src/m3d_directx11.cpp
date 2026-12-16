@@ -12,6 +12,7 @@
 #include "m3d_directx11_mesh.h"
 #include "m3d_lt2_visibility.h"
 #include "m3d_lt25_upload_memo.h"
+#include "m3d_lt25_depth_order.h"
 #include "m3d_lt2_geometry001.h"
 #include "m3d_lt2_experimental004.h"
 #include "m3d_dx11_r001.h"
@@ -954,6 +955,18 @@ public:
             lt25DepthReordered=lt25DepthReordered||(planStatic&&depthRunsStatic_.ordered)||(planBoxes&&depthRunsBoxes_.ordered);
             lt25DepthRuns+=uint32_t((planStatic?depthRunsStatic_.depth.size():0)+(planBoxes?depthRunsBoxes_.depth.size():0));
         }
+        // 014: reuse exact visible runs; only the depth-only pass may reorder.
+        const char* order014=std::getenv("CSE_WARP_LT25_DEPTH_ORDER_014");
+        const bool useRuns=lumaBvh&&!secondary&&depthPrepass&&cullEnabled&&!compact&&order014&&std::strcmp(order014,"1")==0;
+        auto& runs=depthRuns014_;
+        const bool runsReady=useRuns&&runs.build(chunks_,
+            [&](const DrawChunk& chunk){return chunkVisible(chunk,chunks_,dxChunkMask_);},
+            [&](const DrawChunk& chunk){
+                const auto& f=activeCam.f;const auto& e=activeCam.eye;
+                return double(f.x)*(double(f.x>=0?chunk.mn.x:chunk.mx.x)-e.x)
+                     +double(f.y)*(double(f.y>=0?chunk.mn.y:chunk.mx.y)-e.y)
+                     +double(f.z)*(double(f.z>=0?chunk.mn.z:chunk.mx.z)-e.z);
+            });
         if(depthPrepass){
             if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
@@ -967,6 +980,7 @@ public:
             // Static opaque walls, floors and other architectural meshes.
             if(vertexCount_){
                 if(compact){if(compactCount)context_->DrawIndexed(compactCount,0,0);reflectDepthTriangles+=compactCount/3;}
+                else if(runsReady){for(const auto& r:runs.depth){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(r.count,r.first,0);else context_->Draw(r.count,r.first);reflectDepthTriangles+=r.count/3;}}
                 else if(!cullEnabled){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);else context_->Draw(vertexCount_,0);reflectDepthTriangles+=(staticGeometryPreparationEnabled_?indexCount_:vertexCount_)/3;}
                 else if(planStatic){for(const auto& run:depthRunsStatic_.depth){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(run.count,run.first,0);else context_->Draw(run.count,run.first);reflectDepthTriangles+=run.count/3;}}
                 else{
@@ -1017,6 +1031,7 @@ public:
         }
         if(vertexCount_){
             if(compact){if(compactCount){context_->DrawIndexed(compactCount,0,0);++drawCalls;}submittedVertices+=compactCount;reflectColorTriangles+=compactCount/3;}
+            else if(runsReady){for(const auto& r:runs.color){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(r.count,r.first,0);else context_->Draw(r.count,r.first);++drawCalls;submittedVertices+=r.count;reflectColorTriangles+=r.count/3;}}
             else if(!cullEnabled){
                 if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);
                 else context_->Draw(vertexCount_,0);
@@ -2872,6 +2887,7 @@ private:
     ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
+    m3d::lt25::DepthRuns depthRuns014_;
     m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
     m3d::lt25::ConstantRanges<sizeof(FrameConstants)> frameRanges_;
     m3d::lt25::DepthRuns depthRunsStatic_,depthRunsBoxes_;
