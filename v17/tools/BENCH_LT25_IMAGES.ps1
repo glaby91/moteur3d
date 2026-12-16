@@ -10,6 +10,14 @@ if($standalone){$OutDirectory=Join-Path $root ('LT25-images-'+(Get-Date -Format 
 New-Item -ItemType Directory -Force $OutDirectory|Out-Null
 $out=(Resolve-Path $OutDirectory).Path
 $settings=@{CSE_WARP_LT25_PCF_013='0';CSE_WARP_LT25_NO_DEPTH_013='0';CSE_WARP_LT25_FINE_013='0';CSE_WARP_LT25_MAIN_012='0';CSE_WARP_LT25_BLOCK_LIGHT_012='0';CSE_WARP_LT25_RANGES_012='0';CSE_WARP_LT25_FAST_VISIBILITY_012='0';CSE_WARP_ZE2_VISIBILITY='1';CSE_WARP_ZE2_SHARED_LIGHT='1';CSE_WARP_ZE2_HITS='1';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_LT25_GLOBAL='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE=$null;CSE_WARP_LT25_UPLOAD_MEMO=$null;CSE_WARP_LT25_VISIBILITY_MEMO=$null;M3D_V16_FORCE_WARP='0'}
+# Match the 013 native geometry/depth settings so candidate 256 is not
+# compared with a reference in which the prepass was already disabled.
+if($Next013){
+ $settings['CSE_WARP_LT2_SHADER_002']='0'
+ $settings['CSE_WARP_LT2_GEOMETRY_001']='2'
+ $settings['CSE_WARP_LT2_EXPERIMENT_004']='7'
+ $settings['M3D_V17_LUMATRACE2']='1'
+}
 $old=@{};foreach($n in $settings.Keys){$old[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
 $results=@();$errors=@();$script:child=$null
 $individual=if($Next013){@(88,128,256,512)}else{@(8,16,32,64)}
