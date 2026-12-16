@@ -830,8 +830,13 @@ public:
             context_->OMSetDepthStencilState(depth_.Get(),0);
             // The specialization is selected only on the exact uploaded constants.
             ID3D11PixelShader* mainPixel=escDirect?objectPs_.Get():ps_.Get();
-            if(r027SpecialPs_&&dx11::r027::eligible(cb.peripheralControls,cb.hybridControls,cb.zPlaneIds,escDirect))
+            if(r027SpecialPs_&&dx11::r027::eligible(cb.peripheralControls,cb.hybridControls,cb.zPlaneIds,escDirect)){
                 mainPixel=r027SpecialPs_.Get();
+                static std::atomic<bool> reported{false};
+                if(!reported.exchange(true,std::memory_order_relaxed)){
+                    std::fprintf(stderr,"ZFLOW_R027_SPECIALIZED_SELECTED=1\n");std::fflush(stderr);
+                }
+            }
             context_->PSSetShader(mainPixel,nullptr,0);
             ID3D11Buffer* cbuff=constants_.Get();
             context_->VSSetConstantBuffers(0,1,&cbuff);
