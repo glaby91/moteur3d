@@ -8,14 +8,14 @@ from runtime import Session,Instance
 from npm import PageLibrary
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('library',type=Path);p.add_argument('out',type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('library',type=Path);p.add_argument('out',type=Path);p.add_argument('--npm-budget-mib',type=int,default=3072);a=p.parse_args()
     a.out.mkdir(parents=True,exist_ok=True);bank=a.out/'views';bank.mkdir(exist_ok=True)
     m=json.loads((a.library/'scene.json').read_text());objs=[Instance(**r) for r in m['instances']]
     start=time.perf_counter();source_bytes=0
     for src in sorted((a.library/'assets').glob('*.nru')):
         source_bytes+=src.stat().st_size;convert(src,bank/(src.stem+'.nrv'))
     conversion=time.perf_counter()-start;report={}
-    t=time.perf_counter();npm=PageLibrary(a.library/'assets');preload=time.perf_counter()-t
+    t=time.perf_counter();npm=PageLibrary(a.library/'assets',limit=a.npm_budget_mib<<20);preload=time.perf_counter()-t
     initial_loads=npm.loads
     for camera in ('v4_piscine','v4_place'):
         cam=m['cameras'][camera];args=((960,540),objs);kw=dict(eye=cam['position'],target=cam['target'],hfov=float(cam.get('fovDegrees',70)))
