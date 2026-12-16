@@ -297,7 +297,7 @@ class ProjectedOptics {
         lt25::BlockSlots<EscargotResidentBlock>::Work work;
         bool partial=false;
         if(sharedLight&&blockCacheEnabled()&&key.valid()){
-            if(!blockKey_.matches(key))invalidateBlockLight();
+            if(!blockKey_.matches(key)){profile.lt25LightKeyReset=true;invalidateBlockLight();}
             try{partial=blockSlots_.prepare(lightPlan_,blocks.size(),work);}catch(...){partial=false;}
         }
         if(!partial)invalidateBlockLight();
