@@ -18,7 +18,7 @@ $settings=[ordered]@{
  M3D_V16_FORCE_WARP='0'; M3D_BENCH_GPU_VENDOR=$null; M3D_V17_LEGACY_STARTUP='0'; CSE_WARP_VK_PROFILE_MODE='0'; CSE_WARP_START_NRU='0'; CSE_WARP_NRU_DX11='0'; QT_QPA_PLATFORM=$null
 }
 $old=@{};foreach($n in $settings.Keys){$old[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
-$script:rows=@();$script:errors=@();$script:shutdownWarnings=@();$script:child=$null;$script:commit=$null;$script:gpu=$null;$script:analyzer=$null
+$script:comparablePairs=0;$script:excludedPairs=0;$script:rows=@();$script:errors=@();$script:shutdownWarnings=@();$script:child=$null;$script:commit=$null;$script:gpu=$null;$script:analyzer=$null
 $profiles=@()
 $rounds=if($Quick){1}else{2}
 $sizes=if($Quick){@(720)}else{@(720,1080)}
@@ -78,7 +78,8 @@ function Stop-IntelCapture($p){
   $ac=$script:analyzer.ExitCode
   $dest=Join-Path $out ($p.id+'-eu');New-Item -ItemType Directory -Force $dest|Out-Null
   $log=Get-Content -LiteralPath (Join-Path $out ($p.id+'-eu.log')) -Raw
-  $ids=@([regex]::Matches($log,'(?im)^Session\s*:\s*.*[\\/]([a-f0-9]{32})\s*
+  $ids=@([regex]::Matches($log,'(?im)^Session\s*:\s*.*[\\/]([a-f0-9]{32})\s*$')|ForEach-Object{$_.Groups[1].Value})
+  $files=@(Get-ChildItem -LiteralPath $script:archiveDir -Filter 'zgpu-*.zip' -ErrorAction SilentlyContinue|Where-Object{$_.Name -notin $script:beforeArchives -and $_.BaseName.Split('-')[-1] -in $ids})
   foreach($file in $files){Copy-Item -LiteralPath $file.FullName $dest}
   if($ac -ne 0 -or !$files.Count){$script:errors+=($p.id+': Intel counters unavailable or incomplete, exit '+$ac)}
  }finally{$script:analyzer.Dispose();$script:analyzer=$null}
@@ -151,132 +152,12 @@ function Save-Results {
    $b=@($script:rows|Where-Object{$_.round -eq $row.round -and $_.height -eq $row.height -and $_.phase -eq $row.phase -and $_.segment -eq $row.segment -and $_.mask -eq 0 -and $_.status -eq 'ok'})
    if($b.Count -eq 1 -and $b[0].fps -gt 0){$ramOK=$null -ne $row.ram_percent -and $null -ne $b[0].ram_percent -and $row.ram_percent -ge 0 -and $b[0].ram_percent -ge 0 -and $row.ram_percent -lt 90 -and $b[0].ram_percent -lt 90 -and [math]::Abs($row.ram_percent-$b[0].ram_percent) -le 3;[pscustomobject]@{ram_comparable=$ramOK;ram_lt2=$b[0].ram_percent;ram_lt25=$row.ram_percent;round=$row.round;width=$row.width;height=$row.height;mask=$row.mask;zone=$row.zone;segment=$row.segment;fps_lt2=$b[0].fps;fps_lt25=$row.fps;gain_pct=[math]::Round(100*($row.fps/$b[0].fps-1),3);cpu_ms_lt2=$b[0].cpu_ms;cpu_ms_lt25=$row.cpu_ms;gpu_ms_lt2=$b[0].gpu_total_ms;gpu_ms_lt25=$row.gpu_total_ms;low_lt2=$b[0].fps_1pct_low;low_lt25=$row.fps_1pct_low}}
   })
+  $script:comparablePairs=@($pairs|Where-Object{$_.ram_comparable}).Count;$script:excludedPairs=$pairs.Count-$script:comparablePairs
   if($pairs.Count){$pairs|Export-Csv -LiteralPath (Join-Path $out 'paired_gains.csv') -NoTypeInformation -Encoding UTF8
    $pairs|Where-Object{$_.ram_comparable}|Group-Object height,mask,segment|ForEach-Object{[pscustomobject]@{group=$_.Name;pairs=$_.Count;p50_gain_pct=(Percentile $_.Group.gain_pct .5);min_gain_pct=($_.Group.gain_pct|Measure-Object -Minimum).Minimum;max_gain_pct=($_.Group.gain_pct|Measure-Object -Maximum).Maximum}}|Export-Csv -LiteralPath (Join-Path $out 'summary.csv') -NoTypeInformation -Encoding UTF8
   }
  }
- [pscustomobject]@{status=if($script:errors.Count -or @($script:rows|Where-Object{$_.status -ne 'ok'}).Count -or $script:rows.Count -ne $profiles.Count*16){'partial'}else{'complete'};commit=$script:commit;gpu=$script:gpu;profiles=$profiles;rows=$script:rows.Count;errors=$script:errors;shutdown_warnings=$script:shutdownWarnings;notes='Same binary, scene, quality. Separate static and motion pairs. Missing samples are not zero. GPU timing is not Intel EU occupancy. Historical cache hits are not new LT2.5 savings. Pairs with RAM >=90% or difference >3 percentage points excluded from summary, retained in paired_gains. Forced shutdown warnings retained.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $out 'manifest.json') -Encoding UTF8
-}
-try{
- if(!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $scene -PathType Leaf)){throw 'Extract the complete LT2.5 Windows package first'}
- if(Get-Process -Name 'moteur3d_v17' -ErrorAction SilentlyContinue){throw 'Close all WARP windows first'}
- $sceneRoot=Split-Path -Parent $scene
- $sceneManifest=Get-Content -LiteralPath $scene -Raw|ConvertFrom-Json
- if($sceneManifest.revision -ne 'V17.650'){throw 'Unexpected scene revision'}
- foreach($sector in $sceneManifest.sectors){
-  foreach($kind in @('geometry','instances','materials','pbr','lighting','cameras','environment')){
-   foreach($ref in $sector.$kind){
-    if([IO.Path]::IsPathRooted($ref) -or ($ref -split '[\\/]') -contains '..'){throw "Unsafe scene resource: $ref"}
-    if(!(Test-Path -LiteralPath (Join-Path $sceneRoot $ref) -PathType Leaf)){throw "Missing scene resource: $ref. Extract the complete package to a short local path (C:\WARP\LT25)."}
-   }
-  }
- }
- foreach($n in $settings.Keys){Set-Proc $n $settings[$n]}
- $identity=@{exe_sha256=(Get-FileHash $exe -Algorithm SHA256).Hash;scene_sha256=(Get-FileHash $scene -Algorithm SHA256).Hash}
- $identity|ConvertTo-Json|Set-Content (Join-Path $out 'identity.json') -Encoding UTF8
- if(Test-Path (Join-Path $root 'BUILD_INFO.json')){Copy-Item (Join-Path $root 'BUILD_INFO.json') $out}
- try{Get-CimInstance Win32_VideoController|Select-Object Name,DriverVersion,AdapterRAM,CurrentHorizontalResolution,CurrentVerticalResolution|ConvertTo-Json|Set-Content (Join-Path $out 'gpu.json') -Encoding UTF8;Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors|ConvertTo-Json|Set-Content (Join-Path $out 'cpu.json') -Encoding UTF8}catch{Write-Warning 'Hardware inventory incomplete'}
- $i=0
- foreach($p in $profiles){
-  $i++;Write-Host "[$i/$($profiles.Count)] $($p.id): 8 x 20 s. Do not interact with the engine."
-  try{Run-Profile $p}catch{$script:errors+=($p.id+': '+$_.ToString());Write-Warning $script:errors[-1]}
-  finally{if($script:child -and !$script:child.HasExited){Stop-Process -Id $script:child.Id -Force -ErrorAction SilentlyContinue};$script:child=$null;Stop-IntelCapture $p}
-  Save-Results
- }
- if(!$Quick){
-  if($Next){& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -Next -OutDirectory (Join-Path $out 'images')}
-  else{& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'BENCH_LT25_IMAGES.ps1') -OutDirectory (Join-Path $out 'images')}
-  if($LASTEXITCODE){$script:errors+=('Image parity: exit '+$LASTEXITCODE)}
- }
- if((Get-FileHash $exe -Algorithm SHA256).Hash -ne $identity.exe_sha256 -or (Get-FileHash $scene -Algorithm SHA256).Hash -ne $identity.scene_sha256){throw 'Files changed during campaign'}
-}catch{$script:errors+=$_.ToString();Write-Warning $_.ToString()}
-finally{
- foreach($n in $settings.Keys){Set-Proc $n $old[$n]}
- Save-Results
- Compress-Archive -Path (Join-Path $out '*') -DestinationPath "$out.zip" -CompressionLevel Optimal
- Write-Host "RESULT ZIP: $out.zip"
-}
-if($script:errors.Count -or @($script:rows|Where-Object{$_.status -ne 'ok'}).Count -or $script:rows.Count -ne $profiles.Count*16){exit 1}
-exit 0
-)|ForEach-Object{$_.Groups[1].Value})
-  $files=@(Get-ChildItem -LiteralPath $script:archiveDir -Filter 'zgpu-*.zip' -ErrorAction SilentlyContinue|Where-Object{$_.Name -notin $script:beforeArchives -and $_.BaseName.Split('-')[-1] -in $ids})
-  foreach($file in $files){Copy-Item -LiteralPath $file.FullName $dest}
-  if($ac -ne 0 -or !$files.Count){$script:errors+=($p.id+': Intel counters unavailable or incomplete, exit '+$ac)}
- }finally{$script:analyzer.Dispose();$script:analyzer=$null}
-}
-function Run-Profile($p){
- Set-Mode $p.mask
- Set-Proc CSE_WARP_LT2_PROFILE_WIDTH ([string]$p.width);Set-Proc CSE_WARP_LT2_PROFILE_HEIGHT ([string]$p.height)
- $json=Join-Path $out ($p.id+'.json');Set-Proc CSE_WARP_LT2_BENCH_OUTPUT $json
- $script:child=Start-Process -FilePath $exe -ArgumentList ('"'+$scene+'"') -WorkingDirectory $root -PassThru
- Start-IntelCapture $p
- # Retain the native process handle before waiting (Windows PowerShell 5.1).
-   $null=$script:child.Handle
-   $clock=[Diagnostics.Stopwatch]::StartNew()
-   $forced=$false
-   while(!$script:child.WaitForExit(500)){
-    if(Test-Path -LiteralPath $json -PathType Leaf){
-     # QSaveFile publishes atomically. Only a complete, error-free engine report
-     # qualifies for recovery from a shutdown hang.
-     $done=Get-Content -LiteralPath $json -Raw|ConvertFrom-Json
-     if($done.lt25_completed -eq $true -and !$done.error -and @($done.frames|Group-Object phase).Count -eq 8){
-      if(!$script:child.WaitForExit(20000)){
-       $script:child.Kill()
-       if(!$script:child.WaitForExit(10000)){throw 'Cannot stop completed engine process'}
-       $forced=$true;$script:shutdownWarnings+=($p.id+': completed report, forced shutdown after 20 s')
-      }
-      break
-     }
-    }
-    if($clock.ElapsedMilliseconds -gt 720000){throw 'Engine timeout before completed report'}
-   }
-   $code=$script:child.ExitCode
-   if($null -eq $code -and !$forced){throw 'Process exit code unavailable; inspect diagnostic logs'}
-   $script:child.Dispose();$script:child=$null
- if(!(Test-Path -LiteralPath $json)){throw "Engine failed ($code): no JSON report; check write permission and application startup"}
- $r=Get-Content -LiteralPath $json -Raw|ConvertFrom-Json
- if((!$forced -and $code -ne 0) -or $r.error){
-  $last=@($r.frames|Select-Object -Last 1)
-  $where=if($last.Count){"last phase=$($last[0].phase), elapsed=$($last[0].elapsed_ms) ms"}else{'no recorded frames'}
-  throw "Engine exit $code : $($r.error) ; $where ; report=$json"
- }
- if($r.error -or !$r.lt25_bench -or $r.phase_count -ne 8 -or $r.schema -ne 2 -or $r.async -ne 1 -or $r.shader002_mode -ne 0 -or $r.geometry001_mode -ne 2 -or $r.experimental004_mask -ne 7 -or $r.profile_width -ne $p.width -or $r.profile_height -ne $p.height -or $r.profile_msaa -ne 8){throw 'Wrong report configuration'}
- if($Next -and !$r.lt25_completed){throw 'Missing completed report marker'}
- if($Next -and ($r.lt25_main_012 -ne [int](($p.mask -band 8)-ne 0) -or $r.lt25_block_012 -ne [int](($p.mask -band 16)-ne 0) -or $r.lt25_ranges_012 -ne [int](($p.mask -band 32)-ne 0) -or $r.lt25_fast_visibility_012 -ne [int](($p.mask -band 64)-ne 0))){throw '012 flags mismatch'}
- if($p.mask -eq 7){if($r.lt25_global -ne 1){throw 'Global flag not active'}}else{if($r.lt25_global -ne 0 -or $r.lt25_visibility -ne [int](($p.mask -band 1)-ne 0) -or $r.lt25_light -ne [int](($p.mask -band 2)-ne 0) -or $r.lt25_upload -ne [int](($p.mask -band 4)-ne 0)){throw 'Individual flags mismatch'}}
- if(!$r.commit -or !$r.gpu -or $r.gpu -match 'Basic Render|WARP|software' -or $r.scene -ne 'V17.650'){throw 'Invalid GPU/scene/build'}
- if((Resolve-Path -LiteralPath $r.scene_path).Path -ne (Resolve-Path -LiteralPath $scene).Path){throw 'Unexpected scene path'}
- if(!$script:commit){$script:commit=$r.commit;$script:gpu=$r.gpu}
- if($r.commit -ne $script:commit -or $r.gpu -ne $script:gpu){throw 'Executable or GPU changed'}
- $new=@()
- for($i=0;$i -lt 8;$i++){
-  $frames=@($r.frames|Where-Object{$_.phase -eq $i})
-  if($frames.Count -lt 2){throw "Missing phase $i"}
-  foreach($f in $frames){
-   if($f.width -ne $p.width -or $f.height -ne $p.height -or $f.msaa_requested -ne 8 -or $f.msaa_actual -ne 8 -or $f.anisotropy_actual -ne 16 -or !$f.direct -or !$f.lt2_enabled -or !$f.lt2_prepare_enabled -or !$f.escargot_selected -or $f.readback_buffers -ne 0){throw "Native quality mismatch phase $i"}
-   if(!$f.PSObject.Properties['lt25_constant_upload_skips'] -or !$f.PSObject.Properties['ze2_light_dispatch_skipped']){throw 'LT2.5 telemetry missing'}
-   if(!$f.PSObject.Properties['lt25_visibility_memo_hit']){throw 'Geometry memo telemetry missing'}
-   if($p.mask -notin @(1,7) -and $f.lt25_visibility_memo_hit){throw 'Geometry memo OFF unexpectedly hit'}
-   if($p.mask -notin @(4,7) -and $f.lt25_constant_upload_skips -gt 0){throw 'Upload OFF unexpectedly skipped'}
-   if(($p.mask -band 18) -eq 0 -and $f.ze2_light_dispatch_skipped){throw 'Light OFF unexpectedly skipped'}
-   if($Next -and (!$f.PSObject.Properties['lt25_light_block_hits'] -or !$f.PSObject.Properties['lt25_range_active'] -or !$f.PSObject.Properties['lt25_fast_visibility'])){throw '012 telemetry missing'}
-  }
-  foreach($s in @('static','motion')){$new+=Measure-Segment $frames $p $i $s}
- }
- $script:rows+=$new
-}
-function Save-Results {
- if($script:rows.Count){
-  $script:rows|Export-Csv -LiteralPath (Join-Path $out 'phases.csv') -NoTypeInformation -Encoding UTF8
-  $pairs=@(foreach($row in $script:rows|Where-Object{$_.mask -ne 0 -and $_.status -eq 'ok'}){
-   $b=@($script:rows|Where-Object{$_.round -eq $row.round -and $_.height -eq $row.height -and $_.phase -eq $row.phase -and $_.segment -eq $row.segment -and $_.mask -eq 0 -and $_.status -eq 'ok'})
-   if($b.Count -eq 1 -and $b[0].fps -gt 0){$ramOK=$null -ne $row.ram_percent -and $null -ne $b[0].ram_percent -and $row.ram_percent -ge 0 -and $b[0].ram_percent -ge 0 -and $row.ram_percent -lt 90 -and $b[0].ram_percent -lt 90 -and [math]::Abs($row.ram_percent-$b[0].ram_percent) -le 3;[pscustomobject]@{ram_comparable=$ramOK;ram_lt2=$b[0].ram_percent;ram_lt25=$row.ram_percent;round=$row.round;width=$row.width;height=$row.height;mask=$row.mask;zone=$row.zone;segment=$row.segment;fps_lt2=$b[0].fps;fps_lt25=$row.fps;gain_pct=[math]::Round(100*($row.fps/$b[0].fps-1),3);cpu_ms_lt2=$b[0].cpu_ms;cpu_ms_lt25=$row.cpu_ms;gpu_ms_lt2=$b[0].gpu_total_ms;gpu_ms_lt25=$row.gpu_total_ms;low_lt2=$b[0].fps_1pct_low;low_lt25=$row.fps_1pct_low}}
-  })
-  if($pairs.Count){$pairs|Export-Csv -LiteralPath (Join-Path $out 'paired_gains.csv') -NoTypeInformation -Encoding UTF8
-   $pairs|Where-Object{$_.ram_comparable}|Group-Object height,mask,segment|ForEach-Object{[pscustomobject]@{group=$_.Name;pairs=$_.Count;p50_gain_pct=(Percentile $_.Group.gain_pct .5);min_gain_pct=($_.Group.gain_pct|Measure-Object -Minimum).Minimum;max_gain_pct=($_.Group.gain_pct|Measure-Object -Maximum).Maximum}}|Export-Csv -LiteralPath (Join-Path $out 'summary.csv') -NoTypeInformation -Encoding UTF8
-  }
- }
- [pscustomobject]@{status=if($script:errors.Count -or @($script:rows|Where-Object{$_.status -ne 'ok'}).Count -or $script:rows.Count -ne $profiles.Count*16){'partial'}else{'complete'};commit=$script:commit;gpu=$script:gpu;profiles=$profiles;rows=$script:rows.Count;errors=$script:errors;shutdown_warnings=$script:shutdownWarnings;notes='Same binary, scene, quality. Separate static and motion pairs. Missing samples are not zero. GPU timing is not Intel EU occupancy. Historical cache hits are not new LT2.5 savings. Pairs with RAM >=90% or difference >3 percentage points excluded from summary, retained in paired_gains. Forced shutdown warnings retained.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $out 'manifest.json') -Encoding UTF8
+ [pscustomobject]@{status=if($script:errors.Count -or @($script:rows|Where-Object{$_.status -ne 'ok'}).Count -or $script:rows.Count -ne $profiles.Count*16){'partial'}else{'complete'};commit=$script:commit;gpu=$script:gpu;profiles=$profiles;rows=$script:rows.Count;errors=$script:errors;shutdown_warnings=$script:shutdownWarnings;comparable_pairs=$script:comparablePairs;ram_excluded_pairs=$script:excludedPairs;notes='Same binary, scene, quality. Separate static and motion pairs. Missing samples are not zero. GPU timing is not Intel EU occupancy. Historical cache hits are not new LT2.5 savings. Pairs with RAM >=90% or difference >3 percentage points excluded from summary, retained in paired_gains. Forced shutdown warnings retained.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $out 'manifest.json') -Encoding UTF8
 }
 try{
  if(!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $scene -PathType Leaf)){throw 'Extract the complete LT2.5 Windows package first'}
