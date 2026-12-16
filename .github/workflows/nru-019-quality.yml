@@ -1,0 +1,58 @@
+name: NRU019 Quality acquisition
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-019-quality.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy pillow
+      - run: python v17/nru/spherical018/test_materials.py
+      - run: python v17/nru/spherical018/test_nearfield.py
+      - name: Fetch immutable scene
+        run: |
+          mkdir -p source650
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
+          python -m zipfile -e source650/V17-scene.zip source650
+      - run: python v17/nru/spherical018/bake_warp.py source650/benchmark-civic/scene.json quality-library --size 32 --texture-size 64 --elevations 3 --azimuths 8 --vector-layers --quality
+      - run: rm -rf source650
+      - run: python v17/nru/spherical018/render_warp.py quality-library quality/pool --camera v4_piscine
+      - run: python v17/nru/spherical018/render_warp.py quality-library quality/place --camera v4_place
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU018-WARP-real-render
+          run-id: 49870265773
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: previous
+      - name: Before and after contact sheets
+        run: |
+          python - <<'PY'
+          from PIL import Image,ImageDraw
+          for name in ('pool','place'):
+              a=Image.open('previous/'+name+'/nru018.png').convert('RGB')
+              b=Image.open('quality/'+name+'/nru018.png').convert('RGB')
+              im=Image.new('RGB',(a.width+b.width,max(a.height,b.height)+32))
+              im.paste(a,(0,32));im.paste(b,(a.width,32))
+              d=ImageDraw.Draw(im);d.text((12,10),'NRU019 perspective baseline',fill='white');d.text((a.width+12,10),'NRU019 UV + adaptive acquisition',fill='white')
+              im.save('quality/'+name+'-comparison.png')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NRU019-quality-renders
+          path: quality/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU019-quality-library
+          path: quality-library/
