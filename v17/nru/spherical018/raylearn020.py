@@ -68,7 +68,7 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--scene',type=Path);p.add_argument('--instance');p.add_argument('--catalogue',type=Path);p.add_argument('--asset');p.add_argument('--texture-root',type=Path);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--profile',choices=['smoke','ultimate','master'],default='master')
     p.add_argument('--device',choices=['CPU','GPU'],default='CPU');p.add_argument('--environment',type=Path)
-    p.add_argument('--max-views',type=int,default=0);p.add_argument('--size',type=int);p.add_argument('--samples',type=int)
+    p.add_argument('--view-range',help='half-open angular index range START:STOP');p.add_argument('--max-views',type=int,default=0);p.add_argument('--size',type=int);p.add_argument('--samples',type=int)
     args=p.parse_args(sys.argv[sys.argv.index('--')+1:]);out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
     if any(out.glob('*.exr')) or (out/'manifest.json').exists():raise FileExistsError('Refusing to overwrite immutable acquisition; choose a fresh output directory')
     if args.catalogue and not args.asset: p.error('--catalogue requires --asset')
@@ -159,9 +159,16 @@ def main():
             light.rotation_euler=(-light.location).to_track_quat('-Z','Y').to_euler()
     data=bpy.data.cameras.new('Angular capture');cam=bpy.data.objects.new('Angular capture',data);sc.collection.objects.link(cam);sc.camera=cam
     data.type='ORTHO';data.ortho_scale=2*radius;data.clip_start=max(radius*.001,1e-6);data.clip_end=8*radius
-    meta=dict(asset=args.asset,profile=args.profile,resolution=n,elevations=e,azimuths=a,samples=samples,max_bounces=bounces,radius=radius,center=center.tolist(),camera_distance=3*radius,device=args.device,blender=bpy.app.version_string,passes=enabled_passes,views=[],scope='isolated asset, studio or supplied HDRI; not scene-context reflections; linear EXR master; no runtime rays')
+    meta=dict(acquisition_revision='raylearn020-v2',asset=args.asset,profile=args.profile,resolution=n,elevations=e,azimuths=a,samples=samples,max_bounces=bounces,radius=radius,center=center.tolist(),camera_distance=3*radius,device=args.device,blender=bpy.app.version_string,passes=enabled_passes,views=[],scope='isolated asset, studio or supplied HDRI; not scene-context reflections; linear EXR master; no runtime rays')
+    if args.catalogue:
+        meta['asset_spec_sha256']=hashlib.sha256(json.dumps(dict(item=item,material=spec,pbr=desc),sort_keys=True,separators=(',',':')).encode()).hexdigest()
     start=time.perf_counter()
     angles=[(j,i) for j in range(e) for i in range(a)]
+    if args.view_range:
+        if args.max_views:raise ValueError('choose view-range or max-views')
+        first,last=map(int,args.view_range.split(':'))
+        if not 0<=first<last<=len(angles):raise ValueError('invalid view range')
+        angles=angles[first:last]
     if args.max_views:
         if args.max_views<0:raise ValueError('negative view limit')
         # Sample across elevations and azimuths, not just the first pole.
