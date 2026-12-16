@@ -7,6 +7,7 @@
 #include <devpkey.h>
 #include <metrics_discovery_api.h>
 #include "analysis.hpp"
+#include "weighted_metrics.hpp"
 #include "gpu_detection.hpp"
 #include "calibration_workload.hpp"
 #include "nvidia_nvml.hpp"
@@ -373,6 +374,24 @@ int run(const Opt& o){
  Handle parent;if(o.parent){parent.h=OpenProcess(SYNCHRONIZE,FALSE,o.parent);if(!parent.h)throw std::runtime_error("parent process unavailable");}
  const auto cpuStart=ownCpu100ns();auto start=Clock::now();auto ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();};
  auto stop=[&]{return InterlockedCompareExchange(&interrupted,0,0)!=0||(parent.h&&WaitForSingleObject(parent.h,0)==WAIT_OBJECT_0)||(!o.stop.empty()&&fs::exists(o.stop))||ms()>=int64_t(o.seconds)*1000;};
+ std::ofstream weighted(o.out/"weighted_metrics.csv");
+ if(!weighted)throw std::runtime_error("weighted metric output unavailable");
+ weighted<<"scope,window_id,group,set,metric,unit,slice,subslice,time_count,time_ns,time_weighted_mean,cycle_count,gpu_clocks,cycle_weighted_mean\n";
+ weighted<<std::setprecision(12);
+ std::vector<std::vector<zgpu::RatioWeights>> whole(sets.size());
+ for(size_t si=0;si<sets.size();++si)whole[si].resize(sets[si].metrics.size());
+ auto emitWeighted=[&](const char* scope,uint64_t window,const Set& s,const std::vector<zgpu::RatioWeights>& values){
+    for(size_t j=0;j<values.size();++j){
+        const auto& m=s.metrics[j];const auto& a=values[j];
+        if(!a.time.valid()&&!a.cycles.valid())continue;
+        weighted<<scope<<','<<window<<','<<zgpu::csv(s.groupName)<<','<<zgpu::csv(s.name)<<','<<zgpu::csv(m.name)<<','<<zgpu::csv(m.unit)<<','<<m.slice<<','<<m.ss<<','
+            <<a.time.count<<','<<a.time.weight<<',';
+        if(a.time.valid())weighted<<a.time.mean();
+        weighted<<','<<a.cycles.count<<','<<a.cycles.weight<<',';
+        if(a.cycles.valid())weighted<<a.cycles.mean();
+        weighted<<'\n';
+    }
+ };
  uint64_t id=0,decoded=0;unsigned usable=0;bool limit=false;std::vector<bool> rejected(sets.size());std::vector<unsigned> emptyWindows(sets.size());
  while(!stop()&&!limit){
   bool opened=false;
@@ -388,6 +407,15 @@ int run(const Opt& o){
    std::vector<uint8_t> raw(size_t(zgpu::maxReports)*s.stride);
    std::vector<md::TTypedValue_1_0> vals(size_t(zgpu::maxReports)*cols);
    std::vector<zgpu::Mean> stats(s.metrics.size());
+   std::vector<zgpu::RatioWeights> weightedWindow(s.metrics.size());
+   size_t timeIndex=s.metrics.size(),clockIndex=s.metrics.size();
+   std::vector<bool> ratio(s.metrics.size());
+   for(size_t j=0;j<s.metrics.size();++j){
+       const auto& m=s.metrics[j];
+       if(m.name=="GpuTime"&&m.unit=="ns")timeIndex=j;
+       if(m.name=="GpuCoreClocks"&&m.unit=="cycles")clockIndex=j;
+       ratio[j]=zgpu::percent(m.unit)||m.unit=="MHz";
+   }
    std::vector<std::string> metricNames,suffixes;metricNames.reserve(s.metrics.size());suffixes.reserve(s.metrics.size());
    for(const auto&m:s.metrics){metricNames.push_back(zgpu::csv(m.name)+",");suffixes.push_back(","+zgpu::csv(m.unit)+","+std::to_string(m.slice)+","+std::to_string(m.ss)+","+m.module+"\n");}
    const auto groupPrefix=","+std::to_string(id)+","+zgpu::csv(s.groupName)+","+zgpu::csv(s.name)+",";
@@ -415,8 +443,12 @@ int run(const Opt& o){
      if(!valid){events<<now<<','<<id<<",no_numeric_metrics,0,\n";continue;}
      ++decoded;++nDecoded;
      const auto prefix=std::to_string(now)+groupPrefix+std::to_string(decoded)+",";
+     const double ns=timeIndex<s.metrics.size()?value(vals[size_t(row)*cols+timeIndex]):0.;
+     const double clocks=clockIndex<s.metrics.size()?value(vals[size_t(row)*cols+clockIndex]):0.;
      for(size_t j=0;j<s.metrics.size();++j){const auto& v=vals[size_t(row)*cols+j];double x=value(v);if(!std::isfinite(x))continue;
-      stats[j].add(x);samples<<prefix<<metricNames[j];printValue(samples,v);samples<<suffixes[j];
+      stats[j].add(x);
+      if(ratio[j]){weightedWindow[j].add(x,ns,clocks);whole[si][j].add(x,ns,clocks);}
+      samples<<prefix<<metricNames[j];printValue(samples,v);samples<<suffixes[j];
      }
      if(!samples||samples.tellp()>=std::streamoff(48ull*1024*1024)){limit=true;events<<ms()<<','<<id<<",local_size_limit,0,\n";break;}
     }
@@ -437,10 +469,13 @@ int run(const Opt& o){
      std::cout<<"  "<<metric.module<<" | "<<metric.name<<" : "<<std::fixed<<std::setprecision(1)<<v<<" "<<metric.unit<<" ["<<zgpu::level(v,metric.unit)<<"; "<<zgpu::signal(metric.name)<<"]\n";
     }
    }
-   std::cout.flush();samples.flush();windows.flush();events.flush();if(!samples||!windows||!events)throw std::runtime_error("disk write failure");
+   emitWeighted("window",id,s,weightedWindow);weighted.flush();
+   std::cout.flush();samples.flush();windows.flush();events.flush();if(!samples||!windows||!events||!weighted)throw std::runtime_error("disk write failure");
   }
   if(!opened)break;
  }
+ for(size_t si=0;si<sets.size();++si)emitWeighted("session",0,sets[si],whole[si]);
+ weighted.flush();if(!weighted)throw std::runtime_error("weighted summary write failure");
  const auto cpuEnd=ownCpu100ns();meta<<"collector_cpu_ms,"<<(cpuEnd>=cpuStart?(cpuEnd-cpuStart)/10000.0:0)<<"\ncollector_elapsed_ms,"<<ms()<<"\n";
  meta<<"decoded_reports,"<<decoded<<"\nusable_windows,"<<usable<<"\nend_reason,"<<(limit?"size_limit":stop()?"stop_or_timeout":"all_streams_unavailable")<<"\n";
  meta.flush();return decoded?0:4;
