@@ -122,6 +122,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include "m3d_lt25_constant_ranges.h"
+#include "m3d_lt25_depth_order.h"
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
 #include "m3d_dx11_shader_cache.h"
@@ -755,6 +756,7 @@ public:
         UINT submittedVertices=0,submittedBoxInstances=0;
         uint64_t drawCalls=0,submittedEllipseTriangles=0,submittedEllipseInstances=0;
         uint64_t depthOnlyIndices=0;
+        uint32_t lt25DepthRuns=0;bool lt25DepthPlanUsed=false,lt25DepthReordered=false;
         uint64_t submittedFoliageTriangles=0,submittedFoliageInstances=0;
         Camera activeCam=cam;
         ZReflectPassStats reflectPasses[2]{};
@@ -935,6 +937,23 @@ public:
             if(compact&&compactCount)context_->IASetIndexBuffer(expIndexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
             expBatchUsed=expBatchUsed||compact;
         }
+        // 014: the same contiguous draw ranges are reused for color, in original
+        // order. Depth-only min reduction can visit those ranges near-first.
+        const char* order014=std::getenv("CSE_WARP_LT25_DEPTH_ORDER_014");
+        const bool plan014=lumaBvh&&!secondary&&depthPrepass&&cullEnabled&&!compact&&order014&&std::strcmp(order014,"1")==0;
+        auto nearDepth=[&](const DrawChunk& ch){
+            const auto& f=activeCam.f;const auto& e=activeCam.eye;
+            return (double(f.x>=0?ch.mn.x:ch.mx.x)-e.x)*f.x+
+                   (double(f.y>=0?ch.mn.y:ch.mx.y)-e.y)*f.y+
+                   (double(f.z>=0?ch.mn.z:ch.mx.z)-e.z)*f.z;
+        };
+        const bool planStatic=plan014&&depthRunsStatic_.build(chunks_,[&](const DrawChunk& ch){return chunkVisible(ch,chunks_,dxChunkMask_);},nearDepth);
+        const bool planBoxes=plan014&&depthRunsBoxes_.build(boxChunks_,[&](const DrawChunk& ch){return chunkVisible(ch,boxChunks_,dxBoxMask_);},nearDepth);
+        if(planStatic||planBoxes){
+            lt25DepthPlanUsed=true;
+            lt25DepthReordered=lt25DepthReordered||(planStatic&&depthRunsStatic_.ordered)||(planBoxes&&depthRunsBoxes_.ordered);
+            lt25DepthRuns+=uint32_t((planStatic?depthRunsStatic_.depth.size():0)+(planBoxes?depthRunsBoxes_.depth.size():0));
+        }
         if(depthPrepass){
             if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
@@ -949,6 +968,7 @@ public:
             if(vertexCount_){
                 if(compact){if(compactCount)context_->DrawIndexed(compactCount,0,0);reflectDepthTriangles+=compactCount/3;}
                 else if(!cullEnabled){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);else context_->Draw(vertexCount_,0);reflectDepthTriangles+=(staticGeometryPreparationEnabled_?indexCount_:vertexCount_)/3;}
+                else if(planStatic){for(const auto& run:depthRunsStatic_.depth){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(run.count,run.first,0);else context_->Draw(run.count,run.first);reflectDepthTriangles+=run.count/3;}}
                 else{
                     UINT start=0,count=0;
                     auto flush=[&]{if(count){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(count,start,0);else context_->Draw(count,start);reflectDepthTriangles+=count/3;count=0;}};
@@ -971,6 +991,7 @@ public:
                 context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
                 context_->VSSetShader(boxVs_.Get(),nullptr,0);
                 if(!cullEnabled){context_->DrawInstanced(36,boxInstanceCount_,0,0);reflectDepthTriangles+=uint64_t(boxInstanceCount_)*12;}
+                else if(planBoxes){for(const auto& run:depthRunsBoxes_.depth){context_->DrawInstanced(36,run.count,0,run.first);reflectDepthTriangles+=uint64_t(run.count)*12;}}
                 else{
                     UINT first=0,count=0;
                     auto flush=[&]{
@@ -1002,6 +1023,8 @@ public:
                 ++drawCalls;
                 submittedVertices=staticGeometryPreparationEnabled_?indexCount_:vertexCount_;
                 reflectColorTriangles+=submittedVertices/3;
+            }else if(planStatic){
+                for(const auto& run:depthRunsStatic_.color){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(run.count,run.first,0);else context_->Draw(run.count,run.first);++drawCalls;submittedVertices+=run.count;reflectColorTriangles+=run.count/3;}
             }else{
                 // Merge adjacent visible batches to avoid thousands of draw
                 // calls. A scene with every batch visible stays one Draw().
@@ -1041,6 +1064,7 @@ public:
             };
             if(!cullEnabled){
                 drawBoxes(0,boxInstanceCount_);
+            }else if(planBoxes){for(const auto& run:depthRunsBoxes_.color)drawBoxes(run.first,run.count);
             }else{
                 UINT first=0,count=0;
                 auto flush=[&]{drawBoxes(first,count);count=0;};
@@ -1366,6 +1390,7 @@ public:
                 nativeStats->lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
                 nativeStats->zMemorySplitVertices=splitGeometry_?vertexCount_:0u;nativeStats->zMemoryDepthOnlyIndices=depthOnlyIndices;
+                nativeStats->lt25DepthRuns=lt25DepthRuns;nativeStats->lt25DepthPlanUsed=lt25DepthPlanUsed;nativeStats->lt25DepthReordered=lt25DepthReordered;
                 nativeStats->geometrySourceVertices=sourceVertexCount_;nativeStats->geometryUniqueVertices=uniqueVertexCount_;
                 nativeStats->geometryIndexCount=indexCount_;nativeStats->geometryVertexBytes=geometryVertexBytes_;
                 nativeStats->geometryIndexBytes=geometryIndexBytes_;nativeStats->geometryPrepareMs=geometryPrepareMs_;
@@ -1446,6 +1471,7 @@ public:
         slot.submitted.lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;
         slot.submitted.zMemorySplitVertices=splitGeometry_?vertexCount_:0u;slot.submitted.zMemoryDepthOnlyIndices=depthOnlyIndices;
+        slot.submitted.lt25DepthRuns=lt25DepthRuns;slot.submitted.lt25DepthPlanUsed=lt25DepthPlanUsed;slot.submitted.lt25DepthReordered=lt25DepthReordered;
         slot.submitted.geometrySourceVertices=sourceVertexCount_;slot.submitted.geometryUniqueVertices=uniqueVertexCount_;
         slot.submitted.geometryIndexCount=indexCount_;slot.submitted.geometryVertexBytes=geometryVertexBytes_;
         slot.submitted.geometryIndexBytes=geometryIndexBytes_;slot.submitted.geometryPrepareMs=geometryPrepareMs_;
@@ -2848,6 +2874,7 @@ private:
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
     m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
     m3d::lt25::ConstantRanges<sizeof(FrameConstants)> frameRanges_;
+    m3d::lt25::DepthRuns depthRunsStatic_,depthRunsBoxes_;
     ComPtr<ID3D11DeviceContext1> partialConstantsContext_;
     uint64_t lt25RangeCalls_=0,lt25RangeBytes_=0,lt25RangeFullBytes_=0;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
