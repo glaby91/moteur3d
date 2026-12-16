@@ -70,6 +70,13 @@ def project_box(m,half,yaw,p,right,up,forward,f,w,h,near=.05,optimized=True,plan
             angle=m.select(normal);src=m.rgba[angle];nY,nX=src.shape[:2];radius=np.linalg.norm(half)
             ix=np.clip(((sx/radius+1)*nX/2).astype(int),0,nX-1)
             iy=np.clip(((1-sy/radius)*nY/2).astype(int),0,nY-1)
+            # The face rectangle is authoritative for architectural coverage.
+            # Clamp to acquired texel centers inside its footprint to avoid sampling
+            # background at shared block boundaries; do not extend outside the face.
+            xlo=int(np.ceil((1-ue/radius)*nX/2-.5));xhi=int(np.floor((1+ue/radius)*nX/2-.5))
+            ylo=int(np.ceil((1-ve/radius)*nY/2-.5));yhi=int(np.floor((1+ve/radius)*nY/2-.5))
+            if xlo<=xhi:ix=np.clip(ix,max(0,xlo),min(nX-1,xhi))
+            if ylo<=yhi:iy=np.clip(iy,max(0,ylo),min(nY-1,yhi))
             pix=src[iy,ix];valid &= pix[...,3]>0
             rgba[T:B,L:R][valid]=pix[valid];best[T:B,L:R][valid]=d[valid]
     return (rgba,best,bounds) if crop else (rgba,best)
