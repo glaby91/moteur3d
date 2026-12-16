@@ -914,8 +914,8 @@ public:
                     return visibleForPass(source[i]);
                 };
                 const auto* candidate=preparedVisibility?preparation->candidate:nullptr;
-                visibility(chunks_,expChunkMask_,expFlags,[&](size_t i){return ref(chunks_,candidate?&candidate->opaque:nullptr,i);},tight);
-                visibility(boxChunks_,expBoxMask_,expFlags,[&](size_t i){return ref(boxChunks_,candidate?&candidate->boxes:nullptr,i);},tight);
+                visibility(chunks_,expChunkMask_,expFlags,[&](size_t i){return ref(chunks_,candidate?&candidate->opaque:nullptr,i);},tight,lt25GroupBounds015()?&staticHierarchy_:nullptr);
+                visibility(boxChunks_,expBoxMask_,expFlags,[&](size_t i){return ref(boxChunks_,candidate?&candidate->boxes:nullptr,i);},tight,lt25GroupBounds015()?&boxHierarchy_:nullptr);
                 expCacheCamera_=activeCam;expCacheValid_=true;
             }
         }
@@ -2095,7 +2095,7 @@ private:
         boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
-        chunks_.clear();boxChunks_.clear();lt2Catalogue_.reset();
+        chunks_.clear();boxChunks_.clear();staticHierarchy_.clear();boxHierarchy_.clear();lt2Catalogue_.reset();
         expCacheValid_=false;expCompactValid_=false;expCompactCount_=0;expIndexBuffer_.Reset();expIndexCapacity_=0;std::vector<uint32_t>().swap(expSourceIndices_);std::vector<uint32_t>().swap(expCompactIndices_);
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
@@ -2270,6 +2270,7 @@ private:
             lt2::geometry001::build(boxChunks_,boxData.size(),lt2::experimental004::boxBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::boxBatch(geoMode)),
                 [&](size_t i){DrawChunk c;const auto& box=boxData[i];c.mn={box.lo[0],box.lo[1],box.lo[2]};c.mx={box.hi[0],box.hi[1],box.hi[2]};return c;});
         }
+        if(lumaTrace&&lt25GroupBounds015())lt2::experimental004::prepareHierarchy(boxChunks_,boxHierarchy_);
         if(!ellipses_.empty()){
             // Low / medium / high: 8×16, 16×32 and 32×64. Shared meshes are
             // authored once per scene; their UVs match legacy ellipsoids.
@@ -2358,6 +2359,7 @@ private:
                 triangleBatch=std::min(triangleBatch,size_t(32));
             lt2::geometry001::build(chunks_,drawIndexCount,3u*triangleBatch,
                 [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
+            if(lumaTrace&&lt25GroupBounds015())lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;
             const void* geometryData=geometryVertices.data();
@@ -2992,7 +2994,9 @@ private:
         std::memcpy(mapped.pData,expCompactIndices_.data(),size_t(count)*sizeof(uint32_t));
         context_->Unmap(expIndexBuffer_.Get(),0);return true;
     }
+    static bool lt25GroupBounds015() noexcept {const char* v=std::getenv("CSE_WARP_LT25_GROUP_BOUNDS_015");return v&&std::strcmp(v,"1")==0;}
     std::vector<DrawChunk> chunks_,boxChunks_;
+    std::vector<lt2::experimental004::HierarchyGroup<DrawChunk>> staticHierarchy_,boxHierarchy_;
     std::vector<uint8_t> expChunkMask_,expBoxMask_;
     std::vector<uint32_t> expSourceIndices_,expCompactIndices_;
     ComPtr<ID3D11Buffer> expIndexBuffer_;
