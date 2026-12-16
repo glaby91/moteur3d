@@ -26,6 +26,7 @@ jobs:
       - run: python v17/nru/spherical018/test_materials.py
       - run: python v17/nru/spherical018/test_layers.py
       - run: python v17/nru/spherical018/test_viewbank.py
+      - run: python v17/nru/spherical018/test_npm.py
       - name: Fetch immutable WARP V17.650
         run: |
           mkdir -p source650
