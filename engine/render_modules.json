@@ -191,15 +191,17 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": false,
       "sources": [
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h"
-      ]
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zflow_r027_specialize.h"
+      ],
+      "description": "DX11 shader with opt-in R027 guarded LumaTrace atlas specialization and independent experimental shadow header reuse."
     },
     {
       "id": "d3d11_sky_shader",
@@ -244,7 +246,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "024",
+      "revision": "025",
       "engines": [
         "v16",
         "v17"
@@ -265,7 +267,8 @@
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h"
-      ]
+      ],
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection."
     },
     {
       "id": "lumatrace_cpu",
@@ -430,12 +433,12 @@
     },
     {
       "id": "z_escargot",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget.",
+      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget. Includes default-off exact residual division experiment Z-FLOW 026.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
@@ -561,7 +564,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v17"
       ],
@@ -584,7 +587,7 @@
     },
     {
       "id": "native_benchmark",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v17"
       ],
@@ -613,7 +616,9 @@
         "tools/BENCH_LT2_SHADER_003.bat",
         "tools/BENCH_LT2_SHADER_003.ps1",
         "v17/tools/benchmark_v17.cpp",
-        "v17/tools/benchmark_v17_campaign.cpp"
+        "v17/tools/benchmark_v17_campaign.cpp",
+        "v17/tools/BENCH_LT25_028.ps1",
+        "v17/tools/BENCH_LT25_028_IMAGES.ps1"
       ]
     },
     {
@@ -685,13 +690,13 @@
     },
     {
       "id": "lt2_experimental",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "Production mask 7; fine, tight and hierarchical culling. Other bits remain laboratory options.",
+      "description": "Production mask 7; fine, tight and hierarchical culling. Other bits remain laboratory options. Includes default-off group bounds 015.",
       "dependencies": [
         "lt2_geometry"
       ],
