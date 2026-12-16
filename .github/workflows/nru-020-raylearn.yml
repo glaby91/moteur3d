@@ -51,6 +51,8 @@ jobs:
           curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
           echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
           python3 -m zipfile -e source650/V17-scene.zip source650
+      - name: Regression tests for partition and UV
+        run: python v17/nru/spherical018/test_partition020.py
       - name: Partition full scene
         run: python v17/nru/spherical018/scene_to_objects020.py source650/benchmark-civic/scene.json catalogue --max-size 4
       - name: Check catalogue conservation
