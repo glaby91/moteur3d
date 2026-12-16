@@ -8,7 +8,7 @@ import numpy as np
 from runtime import basis
 from asset import write_asset
 from spatial import blocks
-from materials import load_texture,sample,signature
+from materials import load_texture,sample,signature,sample_uv,box_uv,acquisition_resolution
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ray360'))
 from scene import triangles
 
@@ -24,7 +24,7 @@ def read_scene(path):
         tables[k]=table
     return doc['revision'],tables
 
-def bake(verts,color,n,e,a,texture=None,offset=None,radius=1.,period=1.,vector_layers=False):
+def bake(verts,color,n,e,a,texture=None,offset=None,radius=1.,period=1.,vector_layers=False,face_uv=None,parent_size=None,unique=False):
     rgba=np.zeros((e,a,n,n,4),np.uint8);depth=np.zeros((e,a,n,n),np.float32)
     normals=np.zeros((e,a,n,n,3),np.int8) if vector_layers else None
     for j in range(e):
@@ -56,7 +56,15 @@ def bake(verts,color,n,e,a,texture=None,offset=None,radius=1.,period=1.,vector_l
                         normals[j,i,lo[1]:hi[1],lo[0]:hi[0]][hit]=np.rint(nn*127).astype(np.int8)
                 if texture is not None and np.any(hit):
                     points=(tri[0]+b[hit,None]*(tri[1]-tri[0])+c[hit,None]*(tri[2]-tri[0]))*radius+offset
-                    rgba[j,i,lo[1]:hi[1],lo[0]:hi[0],:3][hit]=sample(texture,points,normal,period)
+                    if face_uv is not None:
+                        uv=face_uv[index];coords=uv[0]+b[hit,None]*(uv[1]-uv[0])+c[hit,None]*(uv[2]-uv[0])
+                        value=sample_uv(texture,coords)
+                    elif parent_size is not None:
+                        # The visible side determines outward orientation, not inconsistent source winding.
+                        outward=normal if normal@z<=0 else -normal
+                        value=sample_uv(texture,box_uv(points,outward,parent_size,unique),clamp=unique)
+                    else:value=sample(texture,points,normal,period)
+                    rgba[j,i,lo[1]:hi[1],lo[0]:hi[0],:3][hit]=value
             hit=np.isfinite(best)
             if texture is None:rgba[j,i][hit]=color
             else:rgba[j,i,:,:,3][hit]=color[3]
@@ -66,7 +74,7 @@ def bake(verts,color,n,e,a,texture=None,offset=None,radius=1.,period=1.,vector_l
 def main():
     p=argparse.ArgumentParser();p.add_argument('scene',type=Path);p.add_argument('output',type=Path)
     p.add_argument('--size',type=int,default=32);p.add_argument('--elevations',type=int,default=5);p.add_argument('--azimuths',type=int,default=8)
-    p.add_argument('--vector-layers',action='store_true');p.add_argument('--texture-size',type=int,default=48);p.add_argument('--block-size',type=float,default=2.);p.add_argument('--max-assets',type=int,default=0);p.add_argument('--camera',default='v4_piscine');a=p.parse_args()
+    p.add_argument('--quality',action='store_true');p.add_argument('--vector-layers',action='store_true');p.add_argument('--texture-size',type=int,default=48);p.add_argument('--block-size',type=float,default=2.);p.add_argument('--max-assets',type=int,default=0);p.add_argument('--camera',default='v4_piscine');a=p.parse_args()
     rev,t=read_scene(a.scene);out=a.output;out.mkdir(parents=True,exist_ok=True);lib=out/'assets';lib.mkdir(exist_ok=True)
     records=[];spatial=[];families={};geometry={};skipped={};start=time.perf_counter();expanded=[];split_parents=0;textures={};textured_instances=0;missing_textures=set()
     for original in t['instances'].values():
@@ -76,7 +84,7 @@ def main():
             split_parents+=1;yaw=math.radians(float(original.get('rotationY',0)));c,s=math.cos(yaw),math.sin(yaw)
             for offset,step in blocks(dims,a.block_size):
                 x,y,z=offset;pos=np.asarray(original.get('position',[0,0,0]))+np.array([c*x+s*z,y,-s*x+c*z])
-                expanded.append(dict(original,size=step.tolist(),position=pos.tolist(),nru_parent_offset=offset.tolist()))
+                expanded.append(dict(original,size=step.tolist(),position=pos.tolist(),nru_parent_offset=offset.tolist(),nru_parent_size=dims.tolist()))
         else:expanded.append(original)
     for obj in expanded:
         mesh=t['geometry'][obj['geometry']];kind=mesh['type']
@@ -108,12 +116,20 @@ def main():
         if desc.get('imageFile') and texture is None:missing_textures.add(str(texid))
         if texture is not None:textured_instances+=1
         texoffset=center+np.asarray(obj.get('nru_parent_offset',[0,0,0]))
-        period=1. # provisional metric repeat; authored UV import is future work
-        resolution=max(a.size,a.texture_size) if texture is not None else a.size
-        key=hashlib.sha256(normalized.tobytes()+bytes(color)+str((resolution,a.elevations,a.azimuths,a.vector_layers,'texture-v3')).encode()+signature(texture,texoffset,radius,period)).hexdigest()
+        period=1.
+        unique=str(obj.get('material','')) in ('cse_energetik_fresco','cse_personnage_facade') or str(mat.get('name','')) in ('cse_energetik_fresco','cse_personnage_facade')
+        parent_size=np.asarray(obj.get('nru_parent_size',dims),dtype='<f8') if kind=='box' and texture is not None else None
+        face_uv=None
+        if kind=='triangle_mesh' and texture is not None and mesh.get('uv'):
+            uv=np.asarray(mesh['uv'],dtype='<f8')
+            if uv.shape!=(len(mesh['vertices']),2) or not np.isfinite(uv).all():raise ValueError('invalid authored UV')
+            face_uv=np.ascontiguousarray(uv[np.asarray(mesh['faces'],dtype=int)])
+        resolution=acquisition_resolution(a.size,texture is not None,a.texture_size,dims,unique and texture is not None,len(normalized),a.quality)
+        mapping=(face_uv.tobytes() if face_uv is not None else b'')+(parent_size.tobytes()+np.asarray(texoffset,dtype='<f8').tobytes() if parent_size is not None else b'')
+        key=hashlib.sha256(normalized.tobytes()+bytes(color)+str((resolution,a.elevations,a.azimuths,a.vector_layers,'texture-v4',unique)).encode()+signature(texture,texoffset,radius,period)+mapping).hexdigest()
         if key not in families:
             if a.max_assets and len(families)>=a.max_assets:skipped['asset limit']=skipped.get('asset limit',0)+1;continue
-            families[key]=dict(triangles=normalized,color=color,texture=texture,offset=texoffset,radius=radius,period=period,resolution=resolution)
+            families[key]=dict(triangles=normalized,color=color,texture=texture,offset=texoffset,radius=radius,period=period,resolution=resolution,face_uv=face_uv,parent_size=parent_size,unique=unique)
         yaw=math.radians(float(obj.get('rotationY',0)));c,s=math.cos(yaw),math.sin(yaw)
         offset=np.array([c*center[0]+s*center[2],center[1],-s*center[0]+c*center[2]])
         records.append(dict(asset=key,center=(np.asarray(obj.get('position',[0,0,0]))+offset).tolist(),radius=radius,yaw=yaw,box_half=half.tolist() if kind=='box' else None))
@@ -122,10 +138,10 @@ def main():
     for i,(key,fam) in enumerate(families.items()):
         target=lib/(key+'.nru')
         if not target.exists():
-            data=bake(fam['triangles'],fam['color'],fam['resolution'],a.elevations,a.azimuths,fam['texture'],fam['offset'],fam['radius'],fam['period'],a.vector_layers)
+            data=bake(fam['triangles'],fam['color'],fam['resolution'],a.elevations,a.azimuths,fam['texture'],fam['offset'],fam['radius'],fam['period'],a.vector_layers,fam['face_uv'],fam['parent_size'],fam['unique'])
             write_asset(target,data[0],data[1],data[2] if a.vector_layers else None)
         if i%100==0:print('Baked',i+1,len(families),flush=True)
-    manifest=dict(revision=rev,instances=records,spatial=spatial,split_parents=split_parents,expanded_instances=len(expanded),cameras=t['cameras'],source_instances=len(t['instances']),unique_assets=len(families),skipped=skipped,acquisition_seconds=time.perf_counter()-start,vector_layers=a.vector_layers,textured_instances=textured_instances,missing_textures=sorted(missing_textures),scope='original texture images where available; parent-local dominant-axis mapping with provisional 1m repeat, not authored UV; unlit; first-hit transparency approximation')
+    manifest=dict(revision=rev,instances=records,spatial=spatial,split_parents=split_parents,expanded_instances=len(expanded),cameras=t['cameras'],source_instances=len(t['instances']),unique_assets=len(families),skipped=skipped,acquisition_seconds=time.perf_counter()-start,vector_layers=a.vector_layers,textured_instances=textured_instances,missing_textures=sorted(missing_textures),quality=a.quality,resolution_histogram={str(n):sum(f['resolution']==n for f in families.values()) for n in sorted({f['resolution'] for f in families.values()})},authored_uv_assets=sum(f['face_uv'] is not None for f in families.values()),box_uv_assets=sum(f['parent_size'] is not None for f in families.values()),unique_art_assets=sum(f['unique'] and f['texture'] is not None for f in families.values()),scope='authored mesh UV and WARP box UV for image textures; dominant-axis fallback for other shapes; unlit; first-hit transparency approximation')
     (out/'scene.json').write_text(json.dumps(manifest),encoding='utf-8')
     print({k:v for k,v in manifest.items() if k not in ('instances','cameras','spatial')},flush=True)
 if __name__=='__main__':main()
