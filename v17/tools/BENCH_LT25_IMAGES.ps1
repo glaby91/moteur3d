@@ -1,5 +1,6 @@
 #requires -Version 5.1
-param([string]$OutDirectory='', [switch]$Software,[switch]$Next,[int]$Mask=-1,[switch]$Isolate,[switch]$Next013)
+param([string]$OutDirectory='', [switch]$Software,[switch]$Next,[int]$Mask=-1,[switch]$Isolate,[switch]$Next013,[switch]$Next014)
+if($Next014){$Next013=$true}
 if($Next013){$Next=$true}
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
@@ -9,7 +10,7 @@ $standalone=[string]::IsNullOrWhiteSpace($OutDirectory)
 if($standalone){$OutDirectory=Join-Path $root ('LT25-images-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))}
 New-Item -ItemType Directory -Force $OutDirectory|Out-Null
 $out=(Resolve-Path $OutDirectory).Path
-$settings=@{CSE_WARP_LT25_PCF_013='0';CSE_WARP_LT25_NO_DEPTH_013='0';CSE_WARP_LT25_FINE_013='0';CSE_WARP_LT25_MAIN_012='0';CSE_WARP_LT25_BLOCK_LIGHT_012='0';CSE_WARP_LT25_RANGES_012='0';CSE_WARP_LT25_FAST_VISIBILITY_012='0';CSE_WARP_ZE2_VISIBILITY='1';CSE_WARP_ZE2_SHARED_LIGHT='1';CSE_WARP_ZE2_HITS='1';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_LT25_GLOBAL='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE=$null;CSE_WARP_LT25_UPLOAD_MEMO=$null;CSE_WARP_LT25_VISIBILITY_MEMO=$null;M3D_V16_FORCE_WARP='0'}
+$settings=@{CSE_WARP_LT25_DEPTH_ORDER_014='0';CSE_WARP_LT25_PCF_013='0';CSE_WARP_LT25_NO_DEPTH_013='0';CSE_WARP_LT25_FINE_013='0';CSE_WARP_LT25_MAIN_012='0';CSE_WARP_LT25_BLOCK_LIGHT_012='0';CSE_WARP_LT25_RANGES_012='0';CSE_WARP_LT25_FAST_VISIBILITY_012='0';CSE_WARP_ZE2_VISIBILITY='1';CSE_WARP_ZE2_SHARED_LIGHT='1';CSE_WARP_ZE2_HITS='1';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_LT25_GLOBAL='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE=$null;CSE_WARP_LT25_UPLOAD_MEMO=$null;CSE_WARP_LT25_VISIBILITY_MEMO=$null;M3D_V16_FORCE_WARP='0'}
 # Match the 013 native geometry/depth settings so candidate 256 is not
 # compared with a reference in which the prepass was already disabled.
 if($Next013){
@@ -20,12 +21,12 @@ if($Next013){
 }
 $old=@{};foreach($n in $settings.Keys){$old[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
 $results=@();$errors=@();$script:child=$null
-$individual=if($Next013){@(88,128,256,512)}else{@(8,16,32,64)}
-$all=if($Next013){984}else{120}
+$individual=if($Next014){@(88,216,600,1112,728)}elseif($Next013){@(88,128,256,512)}else{@(8,16,32,64)}
+$all=if($Next014){1752}elseif($Next013){984}else{120}
 $masks=if($Isolate){$individual+@($all)}elseif($Next){if($Mask -ge 0){@($Mask)}else{@($all)}}else{@(1)}
 if($Isolate -and (!$Software -or !$Next)){throw 'Isolation is a software CI diagnostic'}
 foreach($m in $masks){if($Next -and ($m -le 0 -or ($m -band $all) -ne $m)){throw 'Invalid LT25 mask'}}
-$flags=@('CSE_WARP_LT25_MAIN_012','CSE_WARP_LT25_BLOCK_LIGHT_012','CSE_WARP_LT25_RANGES_012','CSE_WARP_LT25_FAST_VISIBILITY_012','CSE_WARP_LT25_PCF_013','CSE_WARP_LT25_NO_DEPTH_013','CSE_WARP_LT25_FINE_013')
+$flags=@('CSE_WARP_LT25_MAIN_012','CSE_WARP_LT25_BLOCK_LIGHT_012','CSE_WARP_LT25_RANGES_012','CSE_WARP_LT25_FAST_VISIBILITY_012','CSE_WARP_LT25_PCF_013','CSE_WARP_LT25_NO_DEPTH_013','CSE_WARP_LT25_FINE_013','CSE_WARP_LT25_DEPTH_ORDER_014')
 $passed=@();$rejected=@();$recommended=0
 try{
  if(!(Test-Path $exe -PathType Leaf) -or !(Test-Path $scene -PathType Leaf)){throw 'Missing package application or scene'}
@@ -72,6 +73,7 @@ try{
  }
  foreach($m in $masks){if(Check-Mask $m){$passed+=$m}else{$rejected+=$m}}
  if($Isolate){
+  if($Next014 -and 88 -notin $passed){throw '014 reference profile 88 failed preview parity'}
   $combined=0;foreach($m in $passed){if($m -in $individual){$combined=$combined -bor $m}}
   if($combined -gt 0 -and $combined -notin $masks){if(Check-Mask $combined){$passed+=$combined}else{$rejected+=$combined}}
   if($all -in $passed -and $combined -eq $all){$recommended=$all}elseif($combined -in $passed){$recommended=$combined}else{foreach($m in $individual){if($m -in $passed){$recommended=$m;break}}}
@@ -83,7 +85,7 @@ finally{
  foreach($n in $settings.Keys){[Environment]::SetEnvironmentVariable($n,$old[$n],'Process')}
  if($results.Count){$results|Export-Csv "$out/image_parity.csv" -NoTypeInformation -Encoding UTF8}
  $diff=@($results|Where-Object{!$_.png_identical}).Count
- [pscustomobject]@{pairs=$results.Count;different_png=$diff;errors=$errors;preview_passed_masks=$passed;rejected_masks=$rejected;recommended_mask=$recommended;isolated=[bool]$Isolate;revision=if($Next013){'013'}elseif($Next){'012'}else{'011'};notes='Fixed-pose preview captures, not native swapchain capture. No async worker exercise. Identical PNG hashes prove identical files; differences require pixel/visual investigation.'}|ConvertTo-Json -Depth 4|Set-Content "$out/image_manifest.json" -Encoding UTF8
+ [pscustomobject]@{pairs=$results.Count;different_png=$diff;errors=$errors;preview_passed_masks=$passed;rejected_masks=$rejected;recommended_mask=$recommended;isolated=[bool]$Isolate;revision=if($Next014){'014'}elseif($Next013){'013'}elseif($Next){'012'}else{'011'};notes='Fixed-pose preview captures, not native swapchain capture. No async worker exercise. Identical PNG hashes prove identical files; differences require pixel/visual investigation.'}|ConvertTo-Json -Depth 4|Set-Content "$out/image_manifest.json" -Encoding UTF8
  if($standalone){Compress-Archive -Path "$out/*" -DestinationPath "$out.zip" -CompressionLevel Optimal;Write-Host "IMAGE ZIP: $out.zip"}
 }
 if($errors.Count -or !$recommended -or (!$Isolate -and ($results.Count -ne 48 -or $diff))){exit 1}
