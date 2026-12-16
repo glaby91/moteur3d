@@ -2,6 +2,8 @@
 #include <array>
 #include <algorithm>
 #include <cstdint>
+#include <cstddef>
+#include <utility>
 #include <vector>
 namespace m3d::escargot_gpu::lt25 {
 // Stable fixed-size slots, no hash-only acceptance. Per-frame pinning prevents
@@ -24,10 +26,15 @@ public:
         out.records.assign(plan.records.begin(),plan.records.begin()+draws);
         // First pin all exact matches, then allocate misses.
         std::vector<std::size_t> chosen(plan.groups,N);
+        auto key=[](uint32_t first,uint32_t count){return (uint64_t(first)<<6)|count;};
+        std::vector<std::pair<uint64_t,std::size_t>> index;index.reserve(N);
+        for(std::size_t j=0;j<N;++j)if(next[j].valid)index.emplace_back(key(next[j].first,next[j].count),j);
+        std::sort(index.begin(),index.end());
         for(std::size_t i=0;i<plan.groups;++i){
             auto block=plan.records[draws+i];uint32_t n=block.count&63u,old=block.count>>6;
             if(!n||n>32||!old||old>60000)return false;
-            for(std::size_t j=0;j<N;++j)if(next[j].valid&&next[j].first==block.first&&next[j].count==n){chosen[i]=j;pinned[j]=true;++out.hits;break;}
+            auto it=std::lower_bound(index.begin(),index.end(),std::make_pair(key(block.first,n),std::size_t(0)));
+            if(it!=index.end()&&it->first==key(block.first,n)){chosen[i]=it->second;pinned[it->second]=true;++out.hits;}
         }
         for(std::size_t i=0;i<plan.groups;++i){
             auto block=plan.records[draws+i];uint32_t n=block.count&63u,old=block.count>>6;
