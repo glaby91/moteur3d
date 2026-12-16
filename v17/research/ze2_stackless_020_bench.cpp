@@ -98,6 +98,7 @@ struct Device {
 int main(int argc,char** argv){
  try{
   bool warp=argc>1&&std::string(argv[1])=="--warp";
+  const std::string profile=argc==3&&std::string(argv[1])=="--profile"?argv[2]:"";
   U count=warp?259u:8195u;int repeats=warp?1:5;
   Device g(warp);Scene s;s.build(0,0,32);
   auto nb=g.buffer(U(s.nodes.size()),sizeof(Node),D3D11_BIND_SHADER_RESOURCE);
@@ -119,7 +120,8 @@ int main(int argc,char** argv){
   auto dis=g.query(D3D11_QUERY_TIMESTAMP_DISJOINT),start=g.query(D3D11_QUERY_TIMESTAMP),end=g.query(D3D11_QUERY_TIMESTAMP);
   struct Variant{U group,capacity,compact;ComPtr<ID3D11ComputeShader> shader;};
   std::vector<Variant> variants;
-  auto load=[&](U group,U capacity,U compact){auto name="g"+std::to_string(group)+"_c"+std::to_string(capacity)+"_r"+std::to_string(compact)+".hlsl";variants.push_back({group,capacity,compact,g.compile(std::filesystem::path("register-shaders")/name)});};
+  auto variantName=[](U group,U capacity,U compact){return "g"+std::to_string(group)+"_c"+std::to_string(capacity)+"_r"+std::to_string(compact);};
+  auto load=[&](U group,U capacity,U compact){auto name=variantName(group,capacity,compact);if(!profile.empty()&&name!=profile&&name!="g64_c128_r0")return;variants.push_back({group,capacity,compact,g.compile(std::filesystem::path("register-shaders")/(name+".hlsl"))});};
   {std::ofstream stats("DXBC_020_REFLECTION.csv");stats<<"variant,bytes,instructions,temp_registers,temp_arrays,static_flow,dynamic_flow,texture_load,float_instructions,int_instructions,uint_instructions\n";}
   load(64,128,0);
   for(U cap:{8u,36u,37u,38u,39u,40u})load(64,cap,0);
@@ -183,6 +185,23 @@ int main(int argc,char** argv){
    }
    auto checkRaw=[&](){U n=0;for(U i=0;i<active;++i){if(actual[i][1]==2u)++n;else if(actual[i]!=reference[i])throw std::runtime_error("non-overflow parity mismatch");}return n;};
    for(auto& v:variants){dispatch(v,false,false);checkRaw();dispatch(v,false,true);if(actual!=reference)throw std::runtime_error("warmup repair mismatch");}
+   if(!profile.empty()){
+    auto it=std::find_if(variants.begin(),variants.end(),[&](const Variant& v){return variantName(v.group,v.capacity,v.compact)==profile;});
+    if(it==variants.end())throw std::runtime_error("Unknown profile variant");
+    dispatch(*it,false,false);if(checkRaw())throw std::runtime_error("Profile requires zero overflow");
+    std::cout<<"PROFILE_BEGIN "<<profile<<" (coherent, 8195 rays/dispatch)"<<std::endl;
+    ID3D11ShaderResourceView* sr[]={nv.Get(),ov.Get(),tv.Get(),rv.Get()};
+    ID3D11UnorderedAccessView* views[2]={hv.Get(),it->compact==6?scratchView.Get():nullptr};
+    ID3D11Buffer* cc=cb.Get();
+    g.c->CSSetShader(it->shader.Get(),nullptr,0);g.c->CSSetShaderResources(0,4,sr);g.c->CSSetUnorderedAccessViews(0,2,views,nullptr);g.c->CSSetConstantBuffers(0,1,&cc);
+    auto event=g.query(D3D11_QUERY_EVENT);auto until=std::chrono::steady_clock::now()+std::chrono::seconds(15);uint64_t total=0;
+    do{
+     for(int k=0;k<16;++k){g.c->Dispatch((active+it->group-1)/it->group,1,1);++total;}
+     g.c->End(event.Get());BOOL done=FALSE;g.get(event.Get(),done);
+     if(!done)throw std::runtime_error("event not complete");
+    }while(std::chrono::steady_clock::now()<until);
+    std::cout<<"PROFILE_END "<<profile<<" dispatches="<<total<<std::endl;return 0;
+   }
    for(int rep=0;rep<repeats;++rep)for(size_t j=0;j<variants.size();++j){
     const auto& v=variants[rep%2?variants.size()-1-j:j];
     double ms=dispatch(v,true,false);U overflow=checkRaw();
