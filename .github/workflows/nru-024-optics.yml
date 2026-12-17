@@ -1,0 +1,50 @@
+name: NRU024 Mural and mirror diagnostics
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-024-optics.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy pillow
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 17045181754
+          path: library
+          github-token: ${{ github.token }}
+          run-id: 49883917043
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-catalogue
+          path: catalogue
+          github-token: ${{ github.token }}
+          run-id: 49910750467
+      - name: Fetch immutable scene
+        run: |
+          mkdir -p source650
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
+          python -m zipfile -e source650/V17-scene.zip source650
+          cp catalogue/placements.json source650/benchmark-civic/nru024-placements.json
+      - name: Regression tests
+        run: python v17/nru/spherical018/test_nearfield.py
+      - name: Compare original and corrected full scene
+        run: |
+          SCENE=$(find library -name scene.json -print -quit)
+          test -n "$SCENE"
+          python v17/nru/spherical018/mural_optics024.py "$(dirname "$SCENE")" source650/benchmark-civic/scene.json renders
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NRU024-mural-mirror-comparison
+          path: renders/
