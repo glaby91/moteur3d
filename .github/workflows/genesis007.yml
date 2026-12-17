@@ -1,0 +1,41 @@
+name: GENESIS 007 3D coverage HLSL
+on:
+  push:
+    branches: ['feature/genesis-007-hlsl-bench']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          cd v17/research/genesis007/
+          g++ -O3 -std=c++17 -Wall -Wextra bench.cpp -o bench
+          ./bench
+      - uses: actions/upload-artifact@v6
+        with:
+          name: GENESIS007-cpu
+          path: v17/research/genesis007/cases.csv
+  hlsl:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - shell: cmd
+        run: |
+          cd v17/research/genesis007/
+          cl /nologo /O2 /EHsc /std:c++17 bench.cpp /link d3d11.lib d3dcompiler.lib /out:bench.exe
+          if errorlevel 1 exit /b 1
+          bench.exe --warp
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: GENESIS007-HLSL-WARP
+          path: |
+            v17/research/genesis007/bench.exe
+            v17/research/genesis007/coverage.hlsl
+            v17/research/genesis007/cases.csv
+            v17/research/genesis007/gpu.csv
+            v17/research/genesis007/BENCH_GENESIS007.bat
