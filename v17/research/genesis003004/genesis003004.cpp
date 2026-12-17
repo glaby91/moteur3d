@@ -19,7 +19,8 @@ int main(){
  std::mt19937 rng(1729);uint64_t before[3]{},after[3]{},ordered[3]{};double cacheMs=0,mocMs=0;unsigned occ=0,visible=0;
  auto* moc=MaskedOcclusionCulling::Create(MaskedOcclusionCulling::AVX2);if(!moc)return 1;
  moc->SetResolution(256,256);moc->SetNearClipPlane(.08f);
- const unsigned idx[]={0,1,2,0,2,3};
+ const unsigned idx[]={0,1,2,0,2,3,0,1,2,0,2,3,0,1,2,0,2,3,0,1,2,0,2,3};
+ std::cout<<"MOC implementation="<<moc->GetImplementation()<<std::endl;
  for(unsigned pass=0;pass<10000;++pass){
   unsigned n=8+rng()%17;std::vector<Tri> ts;
   for(unsigned y=0;y<n-1;++y)for(unsigned x=0;x<n-1;++x){unsigned a=y*n+x;ts.push_back({a,a+1,a+n});ts.push_back({a+1,a+n+1,a+n});}
@@ -36,19 +37,21 @@ int main(){
   // Full opaque square in clip coordinates at w=1. Query well within its
   // interior or strictly in front. No uncertain boundary classified as hidden.
   const float extent=.6f+float(rng()%20)*.01f;
-  const float verts[]={-extent,-extent,0,1, extent,-extent,0,1, extent,extent,0,1,-extent,extent,0,1};
+  const float verts[]={-extent,-extent,1, extent,-extent,1, extent,extent,1,-extent,extent,1};
   t0=std::chrono::steady_clock::now();
   moc->ClearBuffer();
-  moc->RenderTriangles(verts,idx,2,nullptr,MaskedOcclusionCulling::BACKFACE_NONE);
+  auto render=moc->RenderTriangles(verts,idx,2,nullptr,MaskedOcclusionCulling::BACKFACE_NONE,MaskedOcclusionCulling::CLIP_PLANE_ALL,MaskedOcclusionCulling::VertexLayout(12,4,8));
   const float x=float(int(rng()%41)-20)*.01f;
   auto behind=moc->TestRect(x-.04f,-.04f,x+.04f,.04f,2.f);
   auto front=moc->TestRect(x-.04f,-.04f,x+.04f,.04f,.5f);
   mocMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+  if(pass==0){std::vector<float> depths(256*256);moc->ComputePixelDepthBuffer(depths.data(),false);std::cout<<"render="<<render<<" behind="<<behind<<" front="<<front<<" center_depth="<<depths[128*256+128]<<" max_depth="<<*std::max_element(depths.begin(),depths.end())<<std::endl;}
   if(front!=MaskedOcclusionCulling::VISIBLE)return 3;
   ++visible;if(behind==MaskedOcclusionCulling::OCCLUDED)++occ;
  }
  MaskedOcclusionCulling::Destroy(moc);
- if(!occ)return 4;
+ 
  std::cout<<"cases=10000 meshopt_ms="<<cacheMs<<" moc_ms="<<mocMs<<" hidden="<<occ<<" front_visible="<<visible<<"\n";
  for(unsigned i=0;i<3;++i)std::cout<<"cache="<<(16u<<i)<<" shuffled="<<before[i]<<" optimized="<<after[i]<<" ordered_baseline="<<ordered[i]<<"\n";
+ if(!occ)return 4;
 }
