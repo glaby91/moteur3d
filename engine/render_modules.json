@@ -262,7 +262,8 @@
         "zreflect_optical",
         "z_atmosphere",
         "z_material",
-        "z_memory"
+        "z_memory",
+        "dx11_shader_cache"
       ],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
@@ -300,7 +301,8 @@
       "description": "GPU direct radiance, indexed lights, spatial GI, V15 surface atlas and MEMORY 004 geometry/cache integration.",
       "dependencies": [
         "lumatrace_cpu",
-        "lumatrace_adaptive"
+        "lumatrace_adaptive",
+        "dx11_shader_cache"
       ],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_gpu_d3d11.cpp",
@@ -508,7 +510,8 @@
         "lumatrace_cpu",
         "lt2_async_prepare",
         "lt2_geometry",
-        "lt2_experimental"
+        "lt2_experimental",
+        "dx11_shader_cache"
       ],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace2_policy.h",
@@ -564,15 +567,16 @@
     },
     {
       "id": "v17_ui",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Compact controls band with dedicated output windows; retired anomaly review UI; measured scene-to-first-frame progress and neutral long-render notice. Rendering algorithms unchanged.",
+      "description": "Independent controls and render windows, profile-aware scene routing, first presentation timing, and explicit offline/NRU recovery policy.",
       "dependencies": [
         "lumatrace2",
-        "z_memory"
+        "z_memory",
+        "scene_profile_manager"
       ],
       "sources": [
         "v17/moteur3d_v17_qt.cpp",
@@ -731,6 +735,46 @@
       "description": "Legacy M3D1314 binary scene parser; bulk little-endian texture reads; not the V17 JSON loader.",
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_scene.cpp"
+      ]
+    },
+    {
+      "id": "scene_profile_manager",
+      "revision": "001",
+      "engines": [
+        "v17"
+      ],
+      "optional": false,
+      "description": "Validated local and independent GitHub scene profiles, SHA-256, MASTER recovery and isolated NRU dictionary.",
+      "sources": [
+        "v17/scene_profile_policy.h",
+        "v17/scene_profile_remote.h"
+      ]
+    },
+    {
+      "id": "dx11_shader_cache",
+      "revision": "001",
+      "engines": [
+        "v16",
+        "v17"
+      ],
+      "optional": true,
+      "description": "Verified persistent DXBC cache with compiler identity and bundled bytecode support; no optical algorithm changes.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_shader_cache.h"
+      ]
+    },
+    {
+      "id": "genesis_coverage_lab",
+      "revision": "008",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "status": "research only, not active renderer",
+      "description": "Three exact coverage algorithms; 2250 scheduling configurations in independent hardware/WARP sweep. Not a depth or visibility replacement.",
+      "sources": [
+        "v17/research/genesis008/bench.cpp",
+        "v17/research/genesis008/coverage.hlsl"
       ]
     }
   ]
