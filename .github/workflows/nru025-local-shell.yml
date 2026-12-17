@@ -9,7 +9,7 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -75,6 +75,14 @@ jobs:
           assert np.isfinite(val).all()
           print('six real HDR probes decoded; sample:',val)
           PY
+      - name: Acquire independent visible facets from original camera
+        run: |
+          blender -b --python-exit-code 1 --python v17/nru/spherical018/fixed_geode025.py -- acquire --scene "$SCENE" --out result/fixed-master --width 320 --height 192 --samples 4
+      - name: Recompose authored geode without Blender or WARP
+        run: |
+          python v17/nru/spherical018/fixed_geode025.py compose result/fixed-master result/geode-native
+          python v17/nru/spherical018/fixed_geode025.py compose result/fixed-master result/geode-4 --factor 4
+          python v17/nru/spherical018/fixed_geode025.py compose result/fixed-master result/geode-16 --factor 16
       - uses: actions/upload-artifact@v4
         if: always()
         with:
