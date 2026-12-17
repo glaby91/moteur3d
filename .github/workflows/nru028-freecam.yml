@@ -1,0 +1,103 @@
+name: NRU028 free camera from spherical masters
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru028-freecam.yml','v17/nru/spherical018/*028*']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow playwright OpenEXR
+      - run: python -m playwright install --with-deps chromium
+      - name: Check shader and camera controls independently
+        run: |
+          python -m py_compile v17/nru/spherical018/*028.py
+          python v17/nru/spherical018/test_freecam028.py --root fixture --out smoke --viewer v17/nru/spherical018/freecam028.html --synthetic
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru028-shader-smoke
+          path: smoke/
+  wait-for-bank:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Require all 20 real spherical acquisition shards
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json,subprocess,time
+          for _ in range(460):
+              data=json.loads(subprocess.check_output(['gh','api','repos/glaby91/moteur3d/actions/runs/50185727877/jobs?per_page=100']))
+              jobs=data['jobs']
+              prep=[j for j in jobs if j['name']=='prepare']
+              bank=[j for j in jobs if j['name'].startswith('bank (')]
+              if any(j['status']=='completed' and j['conclusion']!='success' for j in prep+bank):
+                  raise SystemExit('NRU027 spherical bank failed; refusing to substitute invented geometry')
+              n=sum(j['conclusion']=='success' for j in bank)
+              print('NRU027 spherical bank:',n,'/20',flush=True)
+              if n==20:break
+              time.sleep(30)
+          else:raise SystemExit('Source bank did not complete before timeout')
+          PY
+  real:
+    needs: [smoke,wait-for-bank]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR playwright
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50185727877
+          pattern: nru027-intrinsic-bank-*
+          path: bank
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          pattern: nru026-shard-*
+          path: lights
+      - name: Export real authored surface samples and lighting
+        run: |
+          python v17/nru/spherical018/export_freecam028.py --bank bank --plan plan/zorb-plan.json --lights lights --out viewer --viewer v17/nru/spherical018/freecam028.html --step 4 --probe-side 64
+          cat >viewer/START_WINDOWS.bat <<'BAT'
+          @echo off
+          cd /d "%~dp0"
+          start "" http://localhost:8765/index.html
+          py -m http.server 8765
+          BAT
+          printf '%s\n' 'Windows: START_WINDOWS.bat (Python 3 requis). Autres OS: python3 -m http.server 8765 puis http://localhost:8765. WebGL2 requis. Les points sont extraits des masters EXR et les reflets des sondes HDR. Pas de maillage source au rendu.' > viewer/README.txt
+      - name: Validate camera rotation and distance with six actual rendered PNGs
+        run: python v17/nru/spherical018/test_freecam028.py --root viewer --out views
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru028-real-views
+          path: views/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru028-free-camera-viewer
+          path: viewer/
+          compression-level: 1
