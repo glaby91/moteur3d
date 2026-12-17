@@ -138,6 +138,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include "m3d_zmemory_light_grid_d3d11.h"
 #include "m3d_zmemory_vertex.h"
 #include "m3d_zmemory_timing_d3d11.h"
+#include "m3d_genesis008_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -740,6 +741,19 @@ public:
         const lumatrace2::ScreenView lt2010View{cam.eye,cam.f,cam.r,cam.u,cam.tanHalf,cam.aspect,sun.y,w,h};
         // The plan snapshots the opt-in at scene configuration, not per frame/triangle.
         if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error,&lt2010View))return false;
+        const unsigned genesisMode=genesis008::envMode();
+        if(genesisMode&&nativeHwnd&&lumaBvh){
+            genesis008::Params p{};
+            p.eye[0]=cam.eye.x;p.eye[1]=cam.eye.y;p.eye[2]=cam.eye.z;
+            p.forward[0]=cam.f.x;p.forward[1]=cam.f.y;p.forward[2]=cam.f.z;
+            p.right[0]=cam.r.x;p.right[1]=cam.r.y;p.right[2]=cam.r.z;
+            p.up[0]=cam.u.x;p.up[1]=cam.u.y;p.up[2]=cam.u.z;
+            p.dims[0]=UINT(w);p.dims[1]=UINT(h);p.dims[2]=(indicesSrv_?indexCount_:vertexCount_)/3u;p.dims[3]=splitGeometry_?12u:36u;
+            p.config[0]=indicesSrv_?1u:0u;p.config[1]=genesisMode;p.config[3]=genesis008::envLanes();
+            p.projection[0]=cam.tanHalf;p.projection[1]=cam.aspect;p.projection[2]=cb.nearPlane;p.projection[3]=cb.farPlane;
+            zr.mark("genesis008_visibility");
+            if(!genesis008Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error))return false;
+        }
         const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
         const bool surfaceReady=lumaBvh&&lumaTraceCompute_.surfaceReady();
         if(lumaBvh)cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
@@ -2917,6 +2931,7 @@ private:
     uint64_t lt25RangeCalls_=0,lt25RangeBytes_=0,lt25RangeFullBytes_=0;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
+    genesis008::Visibility genesis008Visibility_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
     std::array<UINT,3> ellipseVertexCounts_{{0,0,0}};
     std::vector<GpuEllipseInstance> ellipses_;
