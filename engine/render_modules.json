@@ -567,12 +567,12 @@
     },
     {
       "id": "v17_ui",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Independent controls and render windows, profile-aware scene routing, first presentation timing, and explicit offline/NRU recovery policy.",
+      "description": "Independent controls and render windows, profile-aware scene routing, first presentation timing, and offline scene recovery; NRU012 visible but disabled in WARP.",
       "dependencies": [
         "lumatrace2",
         "z_memory",

@@ -3016,7 +3016,7 @@ private:
             QStringLiteral("DirectX 11 Raster"),
             QStringLiteral("Vulkan Raster"),
             QStringLiteral("LumaTrace"),
-            QStringLiteral("NoRender Ultimate 012 (CPU, expérimental)")
+            QStringLiteral("NoRender Ultimate 012 (indisponible)")
         });
         // The row indices are preserved for old settings and telemetry. New
         // requests carry the canonical backend name, independent of UI labels.
@@ -3025,6 +3025,9 @@ private:
             backendBox_->setItemData(int(descriptor.id),
                 QString::fromLatin1(key.data(),qsizetype(key.size())),Qt::UserRole);
         }
+        const int nruIndex=int(cse::v17render::Backend::NoRenderUltimate);
+        backendBox_->setItemData(nruIndex,0,Qt::UserRole-1);
+        backendBox_->setItemData(nruIndex,QStringLiteral("NRU012 retiré des essais WARP ; successeur en développement séparé."),Qt::ToolTipRole);
 #ifndef _WIN32
         backendBox_->setItemData(1,0,Qt::UserRole-1);
         backendBox_->setItemData(4,0,Qt::UserRole-1);
@@ -3045,7 +3048,6 @@ private:
         else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
         else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
         else if(sceneProfile==QStringLiteral("master"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
-        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
         if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
@@ -3061,7 +3063,8 @@ private:
             fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole),Qt::UserRole);
             fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole-1),
                                     Qt::UserRole-1);
-            fastBackend->setItemData(i,backendBox_->itemText(i),Qt::ToolTipRole);
+            fastBackend->setItemData(i,backendBox_->itemData(i,Qt::ToolTipRole).isValid()
+                ?backendBox_->itemData(i,Qt::ToolTipRole):QVariant(backendBox_->itemText(i)),Qt::ToolTipRole);
         }
         fastBackend->setCurrentIndex(backendBox_->currentIndex());
         backendToolbar->addWidget(fastBackend);
@@ -4052,7 +4055,6 @@ private:
             backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
 #endif
         }
-        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
         if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         sceneLoading_=false;
         selectBackendOutputWindow();
@@ -4681,6 +4683,9 @@ private:
         if(key.valid())lt2Preparation_.submit(key);
     }
     void requestRender(){
+        if(backendBox_&&backendBox_->currentIndex()==int(cse::v17render::Backend::NoRenderUltimate)){
+            statusBar()->showMessage(QStringLiteral("NRU012 indisponible dans cette version de WARP."));return;
+        }
         updateRendererStamp();
         if(profileResolving_||profileUnavailable_||sceneLoading_||!runtime_||runtime_->cameras.isEmpty())return;
         if(!profileRoot_.isEmpty()&&backendBox_&&requestedProfile_!=cse::scene_profiles::profileForBackend(backendBox_->currentIndex()))return;
@@ -5015,6 +5020,10 @@ int main(int argc,char** argv){
     const QIcon icon=loadApplicationIcon();
     if(!icon.isNull())app.setWindowIcon(icon);
 
+    if(qEnvironmentVariableIntValue("CSE_WARP_START_NRU")==1){
+        qWarning("NRU012 is disabled in the GENESIS 008 WARP application.");
+        qunsetenv("CSE_WARP_START_NRU");
+    }
     const LaunchOptions options=parseLaunchOptions(argc,argv);
     if(!options.launchError.isEmpty()){
         QMessageBox::critical(nullptr,QStringLiteral("Z Scene Compiler"),options.launchError);

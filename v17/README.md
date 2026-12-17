@@ -1,9 +1,10 @@
 # CSE WARP Beta X — V17
 
 ## GENESIS 008 / WARP V17.039 — état candidat
-- Interface 013, gestion des profils 001, cache DXBC 001, laboratoire GENESIS 008. [Index des modules](tools/MODULE_INDEX_GENESIS008.json).
-- Sous Windows, LumaTrace démarre par défaut. Chaque backend charge son profil dédié (DX11 Compute/Raster → dx11, Vulkan → vulkan, LT → lt, CPU → master). Les profils sont isolés dans `scene-profiles/<profil>/scene.json`; mise à jour des archives indépendantes depuis moteur3d-scene, SHA-256 vérifié, repli sur MASTER locale si aucun profil utilisable. NRU ne reçoit jamais MASTER en secours et nécessite son dictionnaire spécifique compatible.
+- Interface 014, gestion des profils 001, cache DXBC 001, laboratoire GENESIS 008. [Index des modules](tools/MODULE_INDEX_GENESIS008.json).
+- Sous Windows, LumaTrace démarre par défaut. Chaque backend charge son profil dédié (DX11 Compute/Raster → dx11, Vulkan → vulkan, LT → lt, CPU → master). Les profils sont isolés dans `scene-profiles/<profil>/scene.json`; mise à jour des archives indépendantes depuis moteur3d-scene, SHA-256 vérifié, repli sur MASTER locale si aucun profil utilisable. NRU012 reste visible mais grisé (non sélectionnable) ; aucun dictionnaire ni lanceur NRU012 dans le package WARP. NRU018 reste un développement séparé.
 - V17.651 publiée comme canal bêta indépendant : [validation native et publication](https://github.com/glaby91/moteur3d-scene/actions/runs/50106427862). MASTER conserve la géométrie V17.650; le profil LT ajoute 33 001 triangles (borne de comptage du générateur : 1 574 365 → 1 607 366). La qualité de lumière et les FPS restent à mesurer.
+- Distribution GENESIS : aucun profil ni scène de démonstration dans le ZIP moteur. Premier lancement connecté : téléchargement du profil demandé, puis réutilisation du cache local persistant. Sans profil ni MASTER locale et sans Internet : message explicite, pas de rendu. Les shaders précompilés restent livrés. Le ZIP de référence V17.650 est un artefact de benchmark séparé ; extraire `benchmark-civic` à côté du lanceur A/B ou fournir `-Scene` explicitement.
 - Cache DXBC : source complète, macros, options, compilateur et intégrité vérifiés. Les entrées invalides sont recompilées. Les pipelines Vulkan SPIR-V restent compilés à la construction. Le journal mesure le premier affichage effectif; pas de promesse de 15 s avant essai matériel.
 - Laboratoire GENESIS : 2250 combinaisons couverture/ordonnancement, validation CPU/GPU des comptes de pixels. Ce n'est pas encore un rasteriseur de profondeur ni une intégration aux chemins d'éclairage LT2.5/ZE2. Ne pas activer un candidat de couverture comme remplacement de visibilité sans validation native d'images.
 - A/B avant/après : `BENCH_GENESIS008_AB.bat` utilise deux exécutables distincts et la même scène V17.650, huit phases jour/nuit en positions statiques et mouvement. Le benchmark est séparé du changement de maillage V17.651.
@@ -19,8 +20,8 @@
 | `M3D_V17_DISABLE_SHADER_DISK_CACHE=1` | Désactive uniquement le cache disque |
 | `M3D_V17_SHADER_CACHE_DIR=<dossier>` | Répertoire de cache dédié pour essais/précompilation |
 | `CSE_WARP_ADVANCED_UI=1` | Réglages avancés visibles |
-| `CSE_WARP_START_NRU=1` | Mode historique NRU explicite, dictionnaire et empreintes requis |
-| `CSE_WARP_NRU_DIR=<dossier>` | Dictionnaire NRU explicite, compatible avec la scène donneuse |
+| `CSE_WARP_START_NRU=1` | Désactivé dans WARP GENESIS 008 ; démarrage normal à la place |
+| `CSE_WARP_NRU_DIR=<dossier>` | Historique NRU012, sans activation dans WARP GENESIS 008 |
 | `BENCH_GENESIS008_SWEEP.bat` | Balayage matériel des 2250 configurations |
 | `bench.exe --warp --sweep` | Couverture sur adaptateur logiciel WARP, pas FPS matériels |
 | `BENCH_GENESIS008_AB.bat -Reference <exe> -Candidate <exe> -Scene <scene.json> -Height 1080 -Rounds 2` | A/B natif, compteurs statiques et mouvement |

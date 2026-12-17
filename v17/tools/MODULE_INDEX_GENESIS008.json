@@ -37,7 +37,7 @@
     "lumatrace2": "018",
     "z_memory": "005",
     "z_gpu_analyzer": "005",
-    "v17_ui": "013",
+    "v17_ui": "014",
     "native_benchmark": "005",
     "z_scene_compiler": "001",
     "native_backend_modules": "002",
@@ -54,5 +54,6 @@
     "configurations": 2250,
     "productionRenderer": false
   },
+  "distribution": {"bundledScenes": false, "nru012": "disabled", "shaderBytecode": "bundled"},
   "status": "candidate pending full native validation"
 }

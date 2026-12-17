@@ -68,37 +68,13 @@ jobs:
           if ((Get-Content diagnostics/warm.log -Raw) -notmatch 'cache=disk-hit') { throw 'No persistent cache hit' }
           if ((Get-Content diagnostics/recover.log -Raw) -notmatch 'cache=miss') { throw 'No recovery after corruption' }
           Remove-Item Env:M3D_V17_SHADER_CACHE_DIR
-      - name: Download independently published V17.651 MASTER and LT profiles
-        run: |
-          $base='https://github.com/glaby91/moteur3d-scene/releases/download/scene-profiles-V17.651-LT002-14cdff15'
-          New-Item -ItemType Directory -Force profiles651 | Out-Null
-          curl.exe -fL --retry 3 "$base/SHA256SUMS.txt" -o profiles651/SHA256SUMS.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $hashes=Get-Content profiles651/SHA256SUMS.txt
-          foreach ($profile in @('master','lt')) {
-            $name="ZScene-$profile.zip"
-            curl.exe -fL --retry 3 "$base/$name" -o "profiles651/$name"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $line=@($hashes|Where-Object { $_ -match ("^[0-9a-f]{64}  "+[regex]::Escape($name)+"$") })
-            if ($line.Count -ne 1 -or (Get-FileHash "profiles651/$name").Hash.ToLowerInvariant() -ne $line[0].Substring(0,64)) { throw "Invalid profile digest $profile" }
-            Expand-Archive "profiles651/$name" -DestinationPath profiles651/scene-profiles -Force
-            $meta=Get-Content "profiles651/scene-profiles/$profile/Z_SCENE_PROFILE.json" -Raw|ConvertFrom-Json
-            if ($meta.profile -ne $profile -or $meta.sourceRevision -ne 'V17.651') { throw "Invalid profile $profile" }
-          }
-      - name: Fetch validated NRU012 V17.650 dictionary (separate format)
-        uses: actions/download-artifact@v5
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49288923293
-          name: NRU012-V17.650-dictionary
-          path: nru012
-      - name: Assemble offline package with V17.651 LT and MASTER
+      - name: Assemble scene-free engine package
         run: |
           $exe=Get-ChildItem build -Recurse -File -Filter moteur3d_v17.exe|Select-Object -First 1
           if (!$exe) { throw 'WARP executable missing' }
           $dist=Join-Path $PWD 'dist/CSE-WARP-GENESIS008-V17.039'
           New-Item -ItemType Directory -Force $dist|Out-Null
-          foreach ($item in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico','benchmark-civic','pavillon01','material-lab','pripyat-photo2scene-proof')) {
+          foreach ($item in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico')) {
             $src=Join-Path $exe.DirectoryName $item
             if (!(Test-Path -LiteralPath $src)) { throw "Missing $item" }
             Copy-Item -LiteralPath $src $dist -Recurse -Force
@@ -108,16 +84,6 @@ jobs:
             if (!$tool) { throw "Missing tool $name" }
             Copy-Item $tool.FullName $dist
           }
-          Copy-Item profiles651/scene-profiles "$dist/scene-profiles" -Recurse -Force
-          # NRU uses its own original scene donor and fingerprints, not V17.651 or MASTER fallback.
-          Copy-Item reference-scene/extracted/benchmark-civic "$dist/scene-profiles/nru" -Recurse -Force
-          Copy-Item nru012 "$dist/scene-profiles/nru/nru012" -Recurse -Force
-          foreach ($name in @('source012.json','scene.nru','texture011.map','image011.nri','color011.nrc')) {
-            if (!(Test-Path "$dist/scene-profiles/nru/nru012/$name" -PathType Leaf)) { throw "NRU dataset missing $name" }
-          }
-          foreach ($mode in @('flat','texture','color')) {
-            @('@echo off','cd /d "%~dp0"','set CSE_WARP_START_NRU=1',"set CSE_WARP_NRU_MODE=$mode",'start "" "%~dp0moteur3d_v17.exe" --scene-set "%~dp0scene-profiles"')|Set-Content "$dist/LANCER_NRU_$mode.bat" -Encoding ascii
-          }
           New-Item -ItemType Directory -Force "$dist/materials"|Out-Null
           Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
           Copy-Item v17/tools/BENCH_GENESIS008_AB.ps1,v17/tools/BENCH_GENESIS008_AB.bat,v17/tools/MODULE_INDEX_GENESIS008.json,v17/README.md $dist
@@ -126,7 +92,7 @@ jobs:
           windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:GITHUB_SHA|Set-Content "$dist/REVISION.txt"
-          @{product='17.039';sceneReference='V17.650';sceneChannel='V17.651';bundledProfiles=@('master','lt','nru-V17.650');git=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID}|ConvertTo-Json|Set-Content "$dist/BUILD_INFO.json"
+          @{product='17.039';sceneReference='V17.650';sceneChannel='V17.651';bundledProfiles=@();nru012='disabled';sceneDelivery='on-demand';git=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID}|ConvertTo-Json|Set-Content "$dist/BUILD_INFO.json"
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
       - name: Precompile actual raster and LumaTrace bytecode in package
         timeout-minutes: 20
@@ -139,7 +105,7 @@ jobs:
           $env:M3D_V16_FORCE_WARP='1'
           $env:M3D_V17_LT_STARTUP_PROFILE='1'
           $env:M3D_V17_SHADER_CACHE_DIR="$dist/shader-bytecode"
-          $fixture=(Resolve-Path "$dist/pavillon01/scene.json").Path
+          $fixture=(Resolve-Path "scenes/v16/pavillon01/scene.json").Path
           foreach ($mode in @('cold','warm')) {
             $png=Join-Path $PWD "diagnostics/render-$mode.png"
             $p=Start-Process "$dist/v17_raster_warp_smoke.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $png)) -Wait -PassThru -RedirectStandardError "diagnostics/raster-$mode.log" -RedirectStandardOutput "diagnostics/raster-$mode.stdout"
@@ -149,12 +115,29 @@ jobs:
           if ((Get-Content diagnostics/raster-warm.log -Raw) -notmatch 'cache=disk-hit') { throw 'Native renderer did not reuse bytecode' }
           if ((Get-FileHash diagnostics/render-cold.png).Hash -ne (Get-FileHash diagnostics/render-warm.png).Hash) { throw 'Cached shader changed image' }
           Remove-Item "$dist/v17_raster_warp_smoke.exe"
+      - name: Verify scene-free package and report size
+        run: |
+          $dist=(Resolve-Path dist/CSE-WARP-GENESIS008-V17.039).Path
+          foreach ($name in @('benchmark-civic','pavillon01','material-lab','pripyat-photo2scene-proof','scene-profiles','nru012')) {
+            if (Test-Path (Join-Path $dist $name)) { throw "Unexpected bundled scene: $name" }
+          }
+          if (!(Get-ChildItem "$dist/shader-bytecode" -Filter *.dxbcache)) { throw "Missing packaged shader bytecode" }
+          Get-ChildItem $dist -Force | ForEach-Object {
+            $bytes=if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum } else { $_.Length }
+            [pscustomobject]@{component=$_.Name;bytes=[long]$bytes}
+          } | Sort-Object bytes -Descending | Export-Csv diagnostics/package-sizes.csv -NoTypeInformation
       - uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-GENESIS008-V17.039-Windows-x64
           path: dist/
           if-no-files-found: error
-          compression-level: 1
+          compression-level: 6
+      - uses: actions/upload-artifact@v6
+        with:
+          name: GENESIS008-V17.650-AB-reference-scene
+          path: reference-scene/V17-scene.zip
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/upload-artifact@v6
         if: always()
         with:
