@@ -1,7 +1,7 @@
 #requires -Version 5.1
 param(
  [string]$Reference=(Join-Path $PSScriptRoot 'reference\moteur3d_v17.exe'),
- [string]$Candidate=(Join-Path $PSScriptRoot 'candidate\moteur3d_v17.exe'),
+ [string]$Candidate=(Join-Path $PSScriptRoot 'moteur3d_v17.exe'),
  [string]$Scene=(Join-Path $PSScriptRoot 'benchmark-civic\scene.json'),
  [ValidateRange(1,5)][int]$Rounds=2,
  [ValidateSet(720,1080)][int]$Height=1080
@@ -30,7 +30,8 @@ $settings=[ordered]@{
 
 $settings.CSE_WARP_LT25_SHORT_026='1'
 $settings.CSE_WARP_LT25_MAIN_012='1'
-$settings.CSE_WARP_LT25_RANGES_012='1'
+$settings.CSE_WARP_LT25_BLOCK_LIGHT_012='1'
+$settings.CSE_WARP_LT25_RANGES_012='0'
 $settings.CSE_WARP_LT25_FAST_VISIBILITY_012='1'
 $settings.CSE_WARP_LT2_PROFILE_HEIGHT=[string]$Height
 $settings.CSE_WARP_LT2_PROFILE_WIDTH=if($Height -eq 1080){'1920'}else{'1280'}
