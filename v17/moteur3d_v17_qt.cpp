@@ -2062,7 +2062,10 @@ private:
         sceneLoading_=true;
         cameraBox_->setEnabled(false);if(explorationButton_)explorationButton_->setEnabled(false);
         if(profile==QStringLiteral("nru")){
-            profileResolving_=false;profileUnavailable_=true;sceneLoading_=false;
+            profileResolving_=false;
+            const QString dedicated=cse::scene_profiles::nruScene(profileRoot_);
+            if(!dedicated.isEmpty()){openScene(dedicated);return;}
+            profileUnavailable_=true;sceneLoading_=false;
             const QString msg=QStringLiteral("NRU : aucune scène image compatible installée/publiée. MASTER interdite.");
             canvas_->setNativePresentation(false);canvas_->setImage({});canvas_->setPlaceholder(msg);
             statusBar()->showMessage(msg);if(sceneRevisionLabel_)sceneRevisionLabel_->setText(QStringLiteral("NRU indisponible"));
