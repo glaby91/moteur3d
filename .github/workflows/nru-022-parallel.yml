@@ -1,0 +1,144 @@
+name: NRU022 Parallel validation
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-022-parallel.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  world:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy pillow OpenEXR
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-master-luminaire
+          path: masters/luminaire
+          github-token: ${{ github.token }}
+          run-id: 49931937540
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-master-lift
+          path: masters/lift
+          github-token: ${{ github.token }}
+          run-id: 49931937540
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-master-zorb
+          path: masters/zorb
+          github-token: ${{ github.token }}
+          run-id: 49931937540
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-catalogue
+          path: catalogue
+          github-token: ${{ github.token }}
+          run-id: 49910750467
+      - run: python v17/nru/spherical018/scene_master022.py masters catalogue renders
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU022-world-diagnostic
+          path: renders/
+  optimization:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy pillow OpenEXR
+      - run: python v17/nru/spherical018/compose_tiled022.py
+  acquisition:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [zorb, luminaire, lift]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy OpenEXR pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-catalogue
+          path: catalogue
+          github-token: ${{ github.token }}
+          run-id: 49910750467
+      - name: Blender and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender python3-numpy
+          blender -b --python-use-system-env --python-exit-code 1 --python-expr "import bpy,numpy; print(bpy.app.version_string,numpy.__version__)"
+      - name: Fetch immutable scene textures
+        run: |
+          mkdir -p source650
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o source650/V17-scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  source650/V17-scene.zip' | sha256sum -c
+          python -m zipfile -e source650/V17-scene.zip source650
+      - name: Select real scene asset
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          python - <<'PY'
+          import json,os
+          p=json.load(open('catalogue/placements.json'))
+          a={x['id']:x for x in json.load(open('catalogue/assets.json'))}
+          prefix={'zorb':'v650_zorb_facet_000_0_out','luminaire':'v633_lamp_1_0_diffuser','lift':'v613_car_door_1_a'}[os.environ['GROUP']]
+          candidates=[x for x in p if x['parent']==prefix]
+          assert candidates,prefix
+          x=max(candidates,key=lambda x:sum(y*y for y in x['extent']))
+          print('SELECTED',x,a[x['asset']]['material'])
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('ASSET='+x['asset']+'\n')
+          PY
+      - name: Master acquisition at separated equatorial angles
+        run: |
+          for i in 520 536 552; do
+            blender -b --python-use-system-env --python-exit-code 1 --python v17/nru/spherical018/raylearn020.py -- --catalogue catalogue --texture-root source650/benchmark-civic --asset "$ASSET" --profile master --view-range "$i:$((i+1))" --out "master-pilot/$i"
+          done
+          python - <<'PY'
+          import json,pathlib,shutil
+          p=pathlib.Path('master-pilot')
+          ms=[json.loads((p/str(i)/'manifest.json').read_text()) for i in (520,536,552)]
+          m=ms[0].copy()
+          m['views']=[]
+          m['seconds']=sum(x['seconds'] for x in ms)
+          for i,x in zip((520,536,552),ms):
+              assert x['asset_spec_sha256']==m['asset_spec_sha256']
+              for v in x['views']:
+                  shutil.move(p/str(i)/v['file'],p/v['file'])
+                  m['views'].append(v)
+              shutil.rmtree(p/str(i))
+          (p/'manifest.json').write_text(json.dumps(m,indent=2))
+          PY
+      - name: Validate full quality optical data
+        run: |
+          python v17/nru/spherical018/verify_raylearn020.py master-pilot 3
+          PYTHONPATH=v17/nru/spherical018 python - <<'PY'
+          import json, pathlib
+          from pack_raylearn020 import read_view
+          from PIL import Image
+          p=pathlib.Path('master-pilot');m=json.loads((p/'manifest.json').read_text())
+          assert m['resolution']==1024 and m['samples']==4096 and m['max_bounces']==32
+          results=[]
+          for v in m['views']:
+              rgba,depth,lost=read_view(p/v['file'],m,v)
+              Image.fromarray(rgba).save(p/(v['file']+'.png'))
+              visible=int((rgba[...,3]>0).sum())
+              results.append(dict(file=v['file'],visible=visible,discarded=lost,bytes=v['bytes']))
+          print('MASTER_PILOT',json.dumps(results),m['seconds'])
+          (p/'pilot-report.json').write_text(json.dumps(dict(views=results,seconds=m['seconds']),indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NRU022-extra-master-${{ matrix.group }}
+          path: master-pilot/
