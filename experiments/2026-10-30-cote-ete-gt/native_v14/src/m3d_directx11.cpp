@@ -15,6 +15,7 @@
 #include "m3d_lt25_upload_memo.h"
 #include "m3d_lt25_depth_order.h"
 #include "m3d_lt2_geometry001.h"
+#include "m3d_genesis002.h"
 #include "m3d_lt2_experimental004.h"
 #include "m3d_dx11_r001.h"
 #include "m3d_dx11_emission.h"
@@ -928,8 +929,8 @@ public:
                     return visibleForPass(source[i]);
                 };
                 const auto* candidate=preparedVisibility?preparation->candidate:nullptr;
-                visibility(chunks_,expChunkMask_,expFlags,[&](size_t i){return ref(chunks_,candidate?&candidate->opaque:nullptr,i);},tight,lt25GroupBounds015()?&staticHierarchy_:nullptr);
-                visibility(boxChunks_,expBoxMask_,expFlags,[&](size_t i){return ref(boxChunks_,candidate?&candidate->boxes:nullptr,i);},tight,lt25GroupBounds015()?&boxHierarchy_:nullptr);
+                visibility(chunks_,expChunkMask_,expFlags,[&](size_t i){return ref(chunks_,candidate?&candidate->opaque:nullptr,i);},tight,(lt25GroupBounds015()||genesis002::enabled())?&staticHierarchy_:nullptr);
+                visibility(boxChunks_,expBoxMask_,expFlags,[&](size_t i){return ref(boxChunks_,candidate?&candidate->boxes:nullptr,i);},tight,(lt25GroupBounds015()||genesis002::enabled())?&boxHierarchy_:nullptr);
                 expCacheCamera_=activeCam;expCacheValid_=true;
             }
         }
@@ -2303,7 +2304,7 @@ private:
             lt2::geometry001::build(boxChunks_,boxData.size(),lt2::experimental004::boxBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::boxBatch(geoMode)),
                 [&](size_t i){DrawChunk c;const auto& box=boxData[i];c.mn={box.lo[0],box.lo[1],box.lo[2]};c.mx={box.hi[0],box.hi[1],box.hi[2]};return c;});
         }
-        if(lumaTrace&&lt25GroupBounds015())lt2::experimental004::prepareHierarchy(boxChunks_,boxHierarchy_);
+        if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()))lt2::experimental004::prepareHierarchy(boxChunks_,boxHierarchy_);
         if(!ellipses_.empty()){
             // Low / medium / high: 8×16, 16×32 and 32×64. Shared meshes are
             // authored once per scene; their UVs match legacy ellipsoids.
@@ -2390,9 +2391,10 @@ private:
             // No primitive reorder. Cap extra catalogue size; never force a larger batch.
             if(lumaTrace&&fine013&&std::strcmp(fine013,"1")==0&&drawIndexCount<=32u*3u*240000u)
                 triangleBatch=std::min(triangleBatch,size_t(32));
+            if(lumaTrace&&genesis002::enabled())triangleBatch=genesis002::batch(triangleBatch,drawIndexCount);
             lt2::geometry001::build(chunks_,drawIndexCount,3u*triangleBatch,
                 [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
-            if(lumaTrace&&lt25GroupBounds015())lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
+            if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()))lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;
             const void* geometryData=geometryVertices.data();
