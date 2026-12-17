@@ -26,11 +26,11 @@ jobs:
       - shell: cmd
         run: |
           cd v17/research/genesis007/
-          cl /nologo /O2 /EHsc /std:c++17 bench.cpp /link d3d11.lib d3dcompiler.lib /out:bench.exe
+          cl /nologo /O2 /EHsc /std:c++17 /DNOMINMAX bench.cpp /link d3d11.lib d3dcompiler.lib /out:bench.exe
           if errorlevel 1 exit /b 1
           bench.exe --warp
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: success()
         with:
           name: GENESIS007-HLSL-WARP
           path: |
