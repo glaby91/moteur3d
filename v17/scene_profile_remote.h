@@ -1,6 +1,7 @@
 #pragma once
 #include "scene_profile_policy.h"
 #include <QCryptographicHash>
+#include <QJsonArray>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
