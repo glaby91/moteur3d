@@ -2051,7 +2051,9 @@ private:
     void resolveBackendScene(int index){
         if(profileRoot_.isEmpty()||closingRequested_)return;
         const QString profile=cse::scene_profiles::profileForBackend(index);
-        if(profile==requestedProfile_&&!profileUnavailable_&&(sceneLoading_||runtime_))return;
+        if(profile==requestedProfile_&&!profileUnavailable_&&(sceneLoading_||runtime_)){
+            if(!sceneLoading_&&!profileResolving_)requestRender();return;
+        }
         requestedProfile_=profile;profileNotice_.clear();profileUnavailable_=false;
         const quint64 token=++profileRequest_;
         profileResolving_=true;
@@ -3901,9 +3903,10 @@ private:
                QFileInfo(pendingScene).absoluteFilePath()==QFileInfo(outcome.path).absoluteFilePath())
                 setProperty("v17.pendingSceneUpdatePath",QString());
             sceneLoading_=false;
+            if(!profileRoot_.isEmpty())profileUnavailable_=true;
             finishStartupProgress(QStringLiteral("scene_load_error"));
-            cameraBox_->setEnabled(bool(runtime_));
-            if(explorationButton_)explorationButton_->setEnabled(bool(runtime_));
+            cameraBox_->setEnabled(bool(runtime_)&&!profileUnavailable_);
+            if(explorationButton_)explorationButton_->setEnabled(bool(runtime_)&&!profileUnavailable_);
             canvas_->setPlaceholder(QStringLiteral("Chargement impossible : %1").arg(outcome.error));
             statusBar()->showMessage(QStringLiteral("Erreur de chargement : %1").arg(outcome.error));
             QMessageBox::warning(this,QStringLiteral("Chargement de la scène"),details);
@@ -4057,7 +4060,7 @@ private:
         }
         cameraBox_->setEnabled(true);
         if(explorationButton_)explorationButton_->setEnabled(true);
-        if(!profileNotice_.isEmpty())qWarning().noquote()<<profileNotice_;
+        if(!profileNotice_.isEmpty()){qWarning().noquote()<<profileNotice_;statusBar()->showMessage(profileNotice_,15000);}
         if(!extremeStress)requestRender();
         else statusBar()->showMessage(QStringLiteral(
             "Profil extrême : rendu manuel conseillé pour limiter la consommation mémoire."));
@@ -4669,6 +4672,7 @@ private:
     void requestRender(){
         updateRendererStamp();
         if(profileResolving_||profileUnavailable_||sceneLoading_||!runtime_||runtime_->cameras.isEmpty())return;
+        if(!profileRoot_.isEmpty()&&backendBox_&&requestedProfile_!=cse::scene_profiles::profileForBackend(backendBox_->currentIndex()))return;
         // Select the persistent top-level output HWND dedicated to this backend
         // before creating its DXGI/Vulkan surface.
         if(backendBox_){
