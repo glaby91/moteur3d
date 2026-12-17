@@ -1,0 +1,111 @@
+name: WARP x86-64 output audit 001
+on:
+  push:
+    branches: [research/warp-x86-64-audit-001]
+    paths: ['.github/workflows/warp-x86-64-audit.yml','tools/x86_audit/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, inline, ltcg]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Fetch identical scene fixture
+        run: |
+          New-Item -ItemType Directory -Force reference-scene,audit | Out-Null
+          curl.exe -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o reference-scene/V17-scene.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash reference-scene/V17-scene.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162') { throw 'Scene SHA256 mismatch' }
+          Expand-Archive reference-scene/V17-scene.zip -DestinationPath reference-scene/extracted
+      - name: Configure identical CPU source, different optimization
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          $scene=(Resolve-Path reference-scene/extracted/benchmark-civic).Path
+          $extra=@()
+          if($env:PROFILE -ne 'baseline'){
+            $extra+= '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob3 /DNDEBUG /Gy /Gw /fp:precise'
+          }
+          if($env:PROFILE -eq 'ltcg'){
+            $extra+= '-DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON'
+          }else{
+            $extra+= '-DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF'
+          }
+          # No global /arch:AVX2, /fp:fast or change to GPU shader flags.
+          cmake -S v17 -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA" @extra 2>&1 | Tee-Object audit/configure.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item build/CMakeCache.txt audit/
+          cl.exe /Bv 2>&1 | Out-File audit/compiler.txt
+          # /Bv without a source may report no input; the real build below is authoritative.
+          $global:LASTEXITCODE=0
+      - name: Compile all native production and test targets
+        run: |
+          $binlog=Join-Path $PWD 'audit/build.binlog'
+          cmake --build build --config Release --parallel 4 -- "/bl:$binlog" 2>&1 | Tee-Object audit/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Inspect final linked x64 PE machine code
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          $llvm=Join-Path $env:ProgramFiles 'LLVM/bin'
+          if(Test-Path "$llvm/llvm-objdump.exe"){$env:PATH="$llvm;$env:PATH"}
+          python tools/x86_audit/audit_pe.py --build build --out audit --profile $env:PROFILE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: CPU correctness checks, no GPU performance claims
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          ctest --test-dir build -C Release -R 'v17_(scene_profile_policy|cpu_optics_transport_math|static_geometry_prepare_attributes|zmemory_.*_checks|zreflect_spatial_60000|frame_pacing_statistical_regression|vulkan_incremental_dirty_policy|lt2_async_prepare|lt2_visibility_prepare|backend_lifecycle|backend_catalog|backend_policy|walk_stairs_collision)' --no-tests=error --output-on-failure --output-junit "$PWD/audit/ctest.xml" 2>&1 | Tee-Object audit/ctest.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: x86-audit-${{ matrix.profile }}
+          path: audit/
+          if-no-files-found: warn
+          compression-level: 6
+  compare:
+    if: always()
+    needs: compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: x86-audit-*
+          path: reports
+      - run: python tools/x86_audit/compare.py reports
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: WARP-x86-64-output-comparison
+          path: reports/comparison.*
