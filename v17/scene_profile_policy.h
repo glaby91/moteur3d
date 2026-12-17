@@ -53,9 +53,21 @@ inline QPair<int,int> revision(const QString& scene){
     if(!match.hasMatch())return {-1,-1};
     return {match.captured(1).toInt(),match.captured(2).toInt()};
 }
+inline QString nruScene(const QString& directory){
+    const QDir root(directory);const auto base=QFileInfo(root.filePath(QStringLiteral("nru"))).canonicalFilePath();
+    if(base.isEmpty())return {};
+    const auto scene=QFileInfo(QDir(base).filePath(QStringLiteral("scene.json"))).canonicalFilePath();
+    if(scene.isEmpty()||!scene.startsWith(base+QStringLiteral("/")))return {};
+    const QDir data(QDir(base).filePath(QStringLiteral("nru012")));
+    for(const auto& name:QStringList{QStringLiteral("source012.json"),QStringLiteral("scene.nru"),QStringLiteral("texture011.map"),QStringLiteral("image011.nri"),QStringLiteral("color011.nrc")})
+        if(!QFileInfo(data.filePath(name)).isFile())return {};
+    const QString revision=read(scene).value("revision").toString();
+    if(revision.isEmpty()||read(data.filePath(QStringLiteral("source012.json"))).value("revision").toString()!=revision)return {};
+    return scene; // NRU renderer verifies all source fingerprints before composition.
+}
 inline QString best(const QString& root,const QString& profile,const QString& common={}){
     // NRU is a separate image format: never pass it to the triangle loader.
-    if(profile==QStringLiteral("nru"))return {};
+    if(profile==QStringLiteral("nru"))return nruScene(root);
     QString result=validated(root,profile);
     const QDir cache(cacheRoot()+QStringLiteral("/")+profile);
     for(const auto& folder:cache.entryList(QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name)){
