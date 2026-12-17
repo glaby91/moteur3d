@@ -24,6 +24,9 @@ m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace2 V17_COMPONENT_LT2
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_memory V17_COMPONENT_ZMEMORY)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_gpu_analyzer V17_COMPONENT_ZGPU)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" v17_ui V17_COMPONENT_UI)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" scene_profile_manager V17_COMPONENT_SCENE_PROFILES)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" dx11_shader_cache V17_COMPONENT_SHADER_CACHE)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" genesis_coverage_lab V17_COMPONENT_GENESIS)
 if(V17_BUILD_NUMBER LESS 10)
     set(V17_BUILD_PADDED "00${V17_BUILD_NUMBER}")
 elseif(V17_BUILD_NUMBER LESS 100)
@@ -60,6 +63,7 @@ if(WIN32)
     add_executable(v17_shader_disk_cache_smoke tests/shader_disk_cache_smoke.cpp)
     target_include_directories(v17_shader_disk_cache_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
     target_link_libraries(v17_shader_disk_cache_smoke PRIVATE Qt6::Core d3dcompiler)
+    target_compile_definitions(v17_shader_disk_cache_smoke PRIVATE NOMINMAX)
 endif()
 # CPU dielectric transport math: exact Fresnel/Snell, TIR, lobe energy and absorption.
 add_executable(v17_cpu_optics_smoke
