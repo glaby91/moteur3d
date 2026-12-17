@@ -27,7 +27,7 @@ def acquire(a):
     cat=a.catalogue;assets={x["id"]:x for x in json.loads((cat/"assets.json").read_text())}
     plan=json.loads(a.plan.read_text());ids=sorted(x["asset"] for x in plan["masters"])
     if a.asset:ids=[k for k in ids if k==a.asset]
-    if a.pilot:ids=ids[:1]
+    if a.pilot:ids=sorted(ids,key=lambda k:(-float(np.linalg.norm(np.asarray(assets[k]["vertices"]),axis=-1).max()),k))[:1]
     if not 0<=a.shard<a.shards:raise ValueError("shard")
     ids=ids[a.shard::a.shards]
     if not ids:raise ValueError("empty shard")
@@ -63,7 +63,8 @@ def acquire(a):
         m=material(spec[item["material"]],pbr.get(spec[item["material"]].get("textureSet"),{}),a.texture_root.resolve())
         me.materials.append(m);nodes=m.node_tree.nodes;links=m.node_tree.links;bsdf=nodes.get("Principled BSDF")
         for name,socket,kind in [("NRUBase","Base Color","Color"),("NRURough","Roughness","Value"),("NRUMetal","Metallic","Value")]:
-            node=nodes.new("ShaderNodeOutputAOV");node.name=name;node.aov_name=name
+            node=nodes.new("ShaderNodeOutputAOV");node.name=name
+            if hasattr(node,"aov_name"):node.aov_name=name
             src=bsdf.inputs[socket]
             if src.is_linked:links.new(src.links[0].from_socket,node.inputs[kind])
             else:node.inputs[kind].default_value=src.default_value
@@ -115,7 +116,12 @@ def verify(root,expected=None):
             actual.add(item);p=path.parent/t["file"]
             if sha(p)!=t["sha256"]:raise ValueError("checksum")
             ch=channels(p);A=get(ch,["Combined"],"A");P=get(ch,["Position"],"XYZ");N=get(ch,["Normal"],"XYZ")
-            B=get(ch,["NRUBase"],"RGB");R=get(ch,["NRURough"],"V");M=get(ch,["NRUMetal"],"V")
+            B=get(ch,["NRUBase"],"RGB")
+            def scalar(name):
+                values=[v for k,v in ch.items() if name in k.split(".")]
+                if len(values)!=1:raise ValueError("ambiguous scalar AOV "+name)
+                return values[0]
+            R=scalar("NRURough");M=scalar("NRUMetal")
             if A.shape!=(t["height"],t["width"]) or P.shape!=A.shape+(3,) or N.shape!=P.shape or B.shape!=P.shape or R.shape!=A.shape or M.shape!=A.shape:raise ValueError("invalid tile shape")
             valid=A>.99
             if not all(np.isfinite(v[valid]).all() for v in (P,N,B,R,M)):raise ValueError("nonfinite intrinsic layer")
