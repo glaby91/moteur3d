@@ -20,6 +20,21 @@ jobs:
           repository: GameTechDev/MaskedOcclusionCulling
           ref: 1fd7974456cffa481a1a534328a1d02523d19ce8
           path: upstream/moc
+      - name: Adapt legacy Intel intrinsic names for modern GCC
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path("upstream/moc")
+          for p in root.glob("*"):
+              if p.suffix not in (".cpp", ".h", ".inl"):
+                  continue
+              s = p.read_text()
+              if p.name == "CompilerSpecific.inl":
+                  # Rename only GNU wrappers, not the Windows intrinsics.
+                  s = s.replace("void __cpuidex(", "void moc_legacy_cpuidex(").replace("long long _xgetbv(", "long long moc_legacy_xgetbv(")
+                  s = s.replace("#define FORCE_INLINE inline", "#define FORCE_INLINE inline\n#define __cpuidex moc_legacy_cpuidex\n#define _xgetbv moc_legacy_xgetbv")
+                  p.write_text(s)
+          PY
       - name: Compile real upstream libraries and benchmark
         run: |
           set -euo pipefail
