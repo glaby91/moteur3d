@@ -1,0 +1,157 @@
+name: NRU026 UHD geode and local HDR field
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths:
+      - 'v17/nru/spherical018/*026.py'
+      - '.github/workflows/nru026-uhd-shells.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR
+      - name: Validate mathematical kernel and syntax
+        run: |
+          python -m py_compile v17/nru/spherical018/*026.py
+          python v17/nru/spherical018/local_shell025.py test
+          python v17/nru/spherical018/compose_shell026.py --test
+      - name: Immutable scene source
+        run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip -d source
+          python - <<'PY'
+          import json,pathlib,os
+          candidates=[]
+          for p in pathlib.Path('source').rglob('*.json'):
+              try: d=json.loads(p.read_text(encoding='utf-8-sig'))
+              except (ValueError,UnicodeError): continue
+              if isinstance(d,dict) and 'revision' in d and isinstance(d.get('sectors'),list) and any(isinstance(s,dict) and s.get('instances') for s in d['sectors']): candidates.append(p)
+          assert len(candidates)==1,candidates
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('SCENE='+str(candidates[0].resolve())+'\n')
+          PY
+      - name: Plan all 620 physical facet masters and light shells
+        run: |
+          python v17/nru/spherical018/scene_to_objects020.py "$SCENE" catalogue --max-size 4
+          python v17/nru/spherical018/local_shell025.py plan catalogue plan/zorb-plan.json --resolution 16384
+          python - <<'PY'
+          import json
+          p=json.load(open('plan/zorb-plan.json'))
+          assert p['physical_facets']==p['placement_count']==len(p['shells'])==620
+          print('Complete 620-shell plan validated')
+          PY
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender python3-numpy
+      - name: Real acquisition smoke before parallel campaign
+        run: |
+          blender -b --python-exit-code 1 --python v17/nru/spherical018/acquire_shell026.py -- --scene "$SCENE" --plan plan/zorb-plan.json --out smoke/shells --limit 1 --size 32 --samples 4
+          blender -b --python-exit-code 1 --python v17/nru/spherical018/fixed_geode026.py -- acquire --scene "$SCENE" --out smoke/fixed --width 3840 --height 2160 --samples 4 --limit 1
+          PYTHONPATH=v17/nru/spherical018 python - <<'PY'
+          import json,pathlib,numpy as np
+          from compose_shell026 import channels,get,rgb_exr,calibrate
+          mat,err=calibrate(rgb_exr(pathlib.Path('smoke/shells/direction-calibration.exr')))
+          print('World direction calibration p99',err,mat)
+          m=json.load(open('smoke/fixed/manifest.json'))
+          e=m['patches'][0];ch=channels(pathlib.Path('smoke/fixed')/e['file'])
+          assert get(ch,['Position'],'XYZ').shape==(e['height'],e['width'],3)
+          assert get(ch,['Normal'],'XYZ').shape==(e['height'],e['width'],3)
+          assert get(ch,['Glossy Color','GlossCol'],'RGB').shape==(e['height'],e['width'],3)
+          assert get(ch,['Glossy Direct','GlossDir'],'RGB').shape==(e['height'],e['width'],3)
+          assert get(ch,['Glossy Indirect','GlossInd'],'RGB').shape==(e['height'],e['width'],3)
+          print('Real 4K crop, world position and separated specular passes verified')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru026-smoke
+          path: smoke/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru026-plan
+          path: plan/
+  acquire:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nru026-plan
+          path: plan
+      - name: Immutable scene source
+        run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip -d source
+          python - <<'PY'
+          import json,pathlib,os
+          candidates=[]
+          for p in pathlib.Path('source').rglob('*.json'):
+              try:d=json.loads(p.read_text(encoding='utf-8-sig'))
+              except (ValueError,UnicodeError):continue
+              if isinstance(d,dict) and 'revision' in d and isinstance(d.get('sectors'),list) and any(isinstance(s,dict) and s.get('instances') for s in d['sectors']):candidates.append(p)
+          assert len(candidates)==1,candidates
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('SCENE='+str(candidates[0].resolve())+'\n')
+          PY
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender python3-numpy
+      - name: Acquire local directional HDR shells, 256 x 128
+        run: |
+          blender -b --python-exit-code 1 --python v17/nru/spherical018/acquire_shell026.py -- --scene "$SCENE" --plan plan/zorb-plan.json --out part/shells --shard ${{ matrix.shard }} --shards 20 --size 128 --samples 16
+      - name: Acquire independent 4K multilayer facet crops
+        run: |
+          blender -b --python-exit-code 1 --python v17/nru/spherical018/fixed_geode026.py -- acquire --scene "$SCENE" --out part/fixed --width 3840 --height 2160 --samples 16 --shard ${{ matrix.shard }} --shards 20
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru026-shard-${{ matrix.shard }}
+          path: part/
+          compression-level: 0
+          if-no-files-found: error
+  compose:
+    needs: [plan, acquire]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR
+      - uses: actions/download-artifact@v4
+        with:
+          name: nru026-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nru026-shard-*
+          path: shards
+      - name: Compose native UHD and 1080p and compare with Cycles
+        run: |
+          for f in 1 4 8 16 64; do
+            python v17/nru/spherical018/compose_shell026.py --root shards --plan plan/zorb-plan.json --out result/factor-$f --factor $f
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru026-composed-geode
+          path: result/
+          compression-level: 0
