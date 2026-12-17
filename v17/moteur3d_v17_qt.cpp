@@ -158,6 +158,7 @@ struct SceneLoadOutcome {
     std::shared_ptr<const v16::SceneDatabase> database;
     std::shared_ptr<v16::Runtime> runtime;
     uint64_t generation=0;
+    qint64 parseMs=0, runtimeMs=0, opticalMs=0;
 };
 class ImageView final : public QWidget {
 public:
@@ -475,8 +476,10 @@ public:
         sceneLoadProgress_->setValue(0);
         sceneLoadProgress_->setMaximumWidth(255);
         sceneLoadProgress_->setTextVisible(true);
-        statusBar()->addWidget(sceneLoadLabel_,1);
-        statusBar()->addWidget(sceneLoadProgress_);
+        statusBar()->addPermanentWidget(sceneLoadLabel_,1);
+        statusBar()->addPermanentWidget(sceneLoadProgress_);
+        startupProgressTimer_.setInterval(250);
+        connect(&startupProgressTimer_,&QTimer::timeout,this,[this]{refreshStartupProgress();});
         sceneLoadLabel_->hide();
         sceneLoadProgress_->hide();
         connect(&loadWatcher_,&QFutureWatcher<SceneLoadOutcome>::finished,this,
@@ -571,6 +574,7 @@ public:
                         .arg(outcome.renderer,outcome.error));
                 }
                 updateRendererStamp();
+                finishStartupProgress(QStringLiteral("render_error"));
             }
             if(outcome.error.isEmpty()&&!outcome.nativeFallback&&
                outcome.directPresented!=nativeDirectSelected()){
@@ -587,6 +591,11 @@ public:
                 selectBackendOutputWindow();
             }
             if(outcome.error.isEmpty()&&(outcome.directPresented||!outcome.image.isNull())){
+                if(firstImagePending_){
+                    qInfo().noquote()<<"[WARP startup] backend="<<outcome.backendIndex
+                        <<"first_render_ms="<<outcome.milliseconds;
+                    finishStartupProgress(QStringLiteral("first_frame_ready"));
+                }
                 lastPresentedRenderer_=outcome.renderer;
                 zReflectHud_.clear();
                 if(outcome.backendIndex==6&&!outcome.renderer.contains(QStringLiteral("Z Escargot G F16"))){
@@ -2011,6 +2020,23 @@ private:
     QFutureWatcher<SceneLoadOutcome> loadWatcher_;
     QLabel* sceneLoadLabel_=nullptr;
     QProgressBar* sceneLoadProgress_=nullptr;
+    QElapsedTimer firstImageClock_;
+    QTimer startupProgressTimer_;
+    QString startupStage_;
+    bool firstImagePending_=false;
+    void refreshStartupProgress(){
+        if(!firstImagePending_||!firstImageClock_.isValid())return;
+        const QString elapsed=QString::number(firstImageClock_.elapsed()/1000.0,'f',1);
+        sceneLoadLabel_->setText(QStringLiteral("%1 — %2 s").arg(startupStage_,elapsed));
+    }
+    void finishStartupProgress(const QString& result){
+        if(!firstImagePending_)return;
+        qInfo().noquote()<<"[WARP startup]"<<result<<"total_scene_to_first_frame_ms="<<firstImageClock_.elapsed();
+        firstImagePending_=false;
+        startupProgressTimer_.stop();
+        sceneLoadLabel_->hide();
+        sceneLoadProgress_->hide();
+    }
     bool sceneLoading_=false;
     uint64_t sceneLoadGeneration_=0;
     QString queuedScenePath_;
@@ -3737,8 +3763,13 @@ private:
         queuedScenePath_=path;
         ++sceneLoadGeneration_;
         sceneLoading_=true;
+        firstImageClock_.start();
+        firstImagePending_=true;
+        startupStage_=QStringLiteral("Chargement");
+        sceneLoadProgress_->setRange(0,100);
         sceneLoadProgress_->setValue(0);
-        sceneLoadLabel_->setText(QStringLiteral("Chargement de la scène…"));
+        refreshStartupProgress();
+        startupProgressTimer_.start();
         sceneLoadLabel_->show();
         sceneLoadProgress_->show();
         lastImage_=QImage{};
@@ -3774,28 +3805,34 @@ private:
         const uint64_t token=sceneLoadGeneration_;
         const int resolution=textureResolution_;
         sceneLoadProgress_->setValue(5);
-        sceneLoadLabel_->setText(QStringLiteral("Lecture JSON et ressources…"));
+        startupStage_=QStringLiteral("Lecture JSON");
+        refreshStartupProgress();
         loadWatcher_.setFuture(QtConcurrent::run([this,path,token,resolution]{
             SceneLoadOutcome outcome;
             outcome.path=path;
             outcome.generation=token;
+            QElapsedTimer phaseClock;phaseClock.start();
             auto loaded=v16::loadScene(path);
+            outcome.parseMs=phaseClock.restart();
             if(!loaded){outcome.error=loaded.error;return outcome;}
             auto build=v16::buildRuntime(loaded.scene,resolution,
                 [this,token](int percent,const QString& description){
                     QMetaObject::invokeMethod(this,[this,token,percent,description]{
                         if(!sceneLoading_||token!=sceneLoadGeneration_)return;
                         sceneLoadProgress_->setValue(percent);
-                        sceneLoadLabel_->setText(description);
+                        startupStage_=description;
+                        refreshStartupProgress();
                         canvas_->setPlaceholder(
                             QStringLiteral("CSE WARP V17\nChargement de la scène…\n%1")
                                 .arg(description));
                     },Qt::QueuedConnection);
                 });
+            outcome.runtimeMs=phaseClock.restart();
             if(!build){outcome.error=build.error;return outcome;}
             outcome.runtime=std::make_shared<v16::Runtime>(std::move(build.runtime));
             outcome.database=std::make_shared<const v16::SceneDatabase>(std::move(loaded.scene));
             cse::v17render::prepareEscargotScene(*outcome.runtime);
+            outcome.opticalMs=phaseClock.elapsed();
             return outcome;
         }));
     }
@@ -3806,6 +3843,9 @@ private:
             if(!queuedScenePath_.isEmpty())beginSceneLoad();
             return; // obsolete load; never apply its resources to new scene
         }
+        qInfo().noquote()<<"[WARP startup] scene="<<outcome.path
+            <<"parse_ms="<<outcome.parseMs<<"runtime_ms="<<outcome.runtimeMs
+            <<"optical_prepare_ms="<<outcome.opticalMs;
         if(!outcome.error.isEmpty()||!outcome.runtime||!outcome.database){
             const QString details=QStringLiteral("%1\n%2")
                 .arg(QDir::toNativeSeparators(outcome.path),outcome.error);
@@ -3821,8 +3861,7 @@ private:
                QFileInfo(pendingScene).absoluteFilePath()==QFileInfo(outcome.path).absoluteFilePath())
                 setProperty("v17.pendingSceneUpdatePath",QString());
             sceneLoading_=false;
-            sceneLoadLabel_->hide();
-            sceneLoadProgress_->hide();
+            finishStartupProgress(QStringLiteral("scene_load_error"));
             cameraBox_->setEnabled(bool(runtime_));
             if(explorationButton_)explorationButton_->setEnabled(bool(runtime_));
             canvas_->setPlaceholder(QStringLiteral("Chargement impossible : %1").arg(outcome.error));
@@ -3965,8 +4004,12 @@ private:
         canvas_->setPlaceholder(extremeStress
             ?QStringLiteral("Scène extrême chargée. Cliquez sur Calculer l'image pour lancer le rendu.")
             :QStringLiteral("Scène chargée. Calcul de la première image…"));
-        sceneLoadLabel_->hide();
-        sceneLoadProgress_->hide();
+        if(extremeStress)finishStartupProgress(QStringLiteral("manual_render_required"));
+        else {
+            startupStage_=QStringLiteral("Première image / GPU");
+            sceneLoadProgress_->setRange(0,0); // unknown duration: never fake a percentage
+            refreshStartupProgress();
+        }
         cameraBox_->setEnabled(true);
         if(explorationButton_)explorationButton_->setEnabled(true);
         if(!extremeStress)requestRender();
@@ -4690,16 +4733,13 @@ private:
         const bool denoise=globalIllumination&&denoiseGi_->isChecked();
         const QString requestStamp=requestedRendererStamp();
         statusBar()->showMessage(QStringLiteral("Calcul de l'image…"));
-        // Explain an abnormal delay rather than displaying "Calcul..." forever.
-        // This watchdog does not claim to cancel a driver-blocked D3D call.
-        if(raster){
-            QTimer::singleShot(30000,this,[this,serial,token,vulkan]{
-                if(serial->load()==token && watcher_.isRunning() && !closingRequested_)
-                    statusBar()->showMessage(
-                        QStringLiteral("Rendu %1 actif depuis plus de 30 secondes. GPU ou pilote possiblement saturé ; aucun basculement CPU.")
-                        .arg(vulkan?QStringLiteral("Vulkan"):QStringLiteral("DirectX 11")));
-            });
-        }
+        // An elapsed-time notice is not evidence of a driver hang.
+        const QString waitingBackend=backendBox_->currentText();
+        QTimer::singleShot(30000,this,[this,serial,token,waitingBackend]{
+            if(serial->load()==token && watcher_.isRunning() && !closingRequested_)
+                statusBar()->showMessage(QStringLiteral(
+                    "%1 : calcul toujours en cours (plus de 30 s). Aucune erreur confirmée.").arg(waitingBackend));
+        });
         const auto shadowCache=cpuShadows_;
         cse::v17render::Request renderRequest;
         renderRequest.scene=snapshot;
