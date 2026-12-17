@@ -1,0 +1,22 @@
+#requires -Version 5.1
+param([ValidateSet(360,720,1080)][int]$Height=720,[ValidateSet(1,2,4,8)][int]$Samples=1,[ValidateRange(1,120)][int]$Frames=3,[ValidateRange(1,16)][int]$Cameras=4)
+$ErrorActionPreference='Stop'
+$root=$PSScriptRoot;$exe=Join-Path $root 'v17_genesis010_bench.exe';$scene=Join-Path $root 'benchmark-civic/scene.json'
+if(!(Test-Path $exe) -or !(Test-Path $scene)){throw 'Unzip complete GENESIS010 benchmark'}
+$out=Join-Path $root ('GENESIS010-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'));New-Item -ItemType Directory -Path $out|Out-Null
+$env:M3D_V16_FORCE_WARP='0'
+$env:CSE_WARP_GENESIS010_LANES='8'
+$env:M3D_V17_SHADER_CACHE_DIR=Join-Path $root 'shader-bytecode'
+foreach($mode in @('dx11','scanline','pineda','hybrid')){
+ $prefix=Join-Path $out $mode
+ $p=Start-Process $exe -WorkingDirectory $root -ArgumentList @(('"{0}"' -f $scene),('"{0}"' -f $prefix),$mode,"$Height","$Samples","$Frames","$Cameras") -Wait -PassThru -RedirectStandardError "$prefix.stderr" -RedirectStandardOutput "$prefix.stdout"
+ if($p.ExitCode){throw "$mode exited $($p.ExitCode); see $prefix.stderr"}
+}
+$rows=@(Get-ChildItem $out -Filter *.csv|ForEach-Object{Import-Csv $_.FullName})
+$rows|Export-Csv (Join-Path $out 'results.csv') -NoTypeInformation
+$rows|Group-Object mode|ForEach-Object{
+ $g=@($_.Group|Where-Object{$_.gpu_valid -eq '1'})
+ [pscustomobject]@{mode=$_.Name;frames=$_.Count;valid_gpu=$g.Count;gpu_ms=if($g.Count){($g|Measure-Object gpu_ms -Average).Average};wall_ms=($_.Group|Measure-Object wall_ms -Average).Average;draw_calls=($_.Group|Measure-Object draw_calls -Maximum).Maximum}
+}|Export-Csv (Join-Path $out 'summary.csv') -NoTypeInformation
+Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+Write-Host "Results: $out.zip"

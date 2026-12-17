@@ -1,0 +1,323 @@
+#pragma once
+// GENESIS010: independent opaque Compute visibility and LT2.5 composition.
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include "m3d_directx11_raster_shader.h"
+namespace m3d::genesis010 {
+using Microsoft::WRL::ComPtr;
+inline const char* visibilityHlsl=R"HLSL(
+ByteAddressBuffer positions : register(t0);
+Buffer<uint> indices : register(t1);
+RWBuffer<uint> depthKeys : register(u0);
+RWBuffer<uint> owners : register(u1);
+cbuffer Params : register(b0) {
+ float4 eye; float4 forward; float4 right; float4 up;
+ uint4 dims; // width,height,source triangle count,position stride
+ uint4 config; // indexed,mode,stageIndex,lanes per triangle
+ float4 projection; // tanHalf,aspect,near,far
+ uint4 options; // MSAA sample count
+};
+float3 viewPoint(uint source){
+ uint id=config.x!=0?indices[source]:source;
+ float3 q=asfloat(positions.Load3(id*dims.w))-eye.xyz;
+ return float3(dot(q,right.xyz),dot(q,up.xyz),dot(q,forward.xyz));
+}
+float sideZ(float3 p,float z,bool lower){return lower?p.z-z:z-p.z;}
+uint clipZ(float3 inputPoly[6],uint n,float z,bool lower,out float3 outputPoly[6]){
+ [unroll] for(uint j=0;j<6;++j)outputPoly[j]=0;
+ uint count=0;
+ [loop] for(uint i=0;i<n;++i){
+  float3 a=inputPoly[i],b=inputPoly[(i+1)%n];float da=sideZ(a,z,lower),db=sideZ(b,z,lower);
+  if(da>=0){outputPoly[count]=a;++count;}
+  if((da>=0)!=(db>=0)){outputPoly[count]=lerp(a,b,da/(da-db));++count;}
+ }
+ return count;
+}
+float3 screen(float3 p){
+ float inv=1.0/p.z;
+ return float3((.5+.5*p.x*inv/projection.x)*dims.x,
+  (.5-.5*p.y*inv*projection.y/projection.x)*dims.y,inv);
+}
+float3 edgeEq(float2 a,float2 b){return float3(a.y-b.y,b.x-a.x,a.x*b.y-a.y*b.x);}
+float eval(float3 e,float2 p){return (e.x*p.x+e.y*p.y)+e.z;}
+void constrain(float3 e,float y,inout int lo,inout int hi){
+ // Conservative span: expand estimate, then use the exact same edge test.
+ // Near-horizontal edges cannot reduce the span safely.
+ if(abs(e.x)<1e-5)return;
+ float v=-(e.y*y+e.z)/e.x-.5;
+ float guard=2.+1e-5*(abs(e.y*y)+abs(e.z))/abs(e.x);
+ if(e.x>0)lo=max(lo,int(clamp(floor(v-guard),-1.,float(dims.x))));
+ else hi=min(hi,int(clamp(ceil(v+guard),-1.,float(dims.x))));
+}
+float2 sampleOffset(uint s,uint n){
+ if(n==1u)return float2(0,0);
+ if(n==2u)return s==0u?float2(4,4)/16.:float2(-4,-4)/16.;
+ if(n==4u){const int2 p[4]={int2(-2,-6),int2(6,-2),int2(-6,2),int2(2,6)};return float2(p[s])/16.;}
+ const int2 p[8]={int2(1,-3),int2(-1,3),int2(5,1),int2(-3,-5),int2(-5,5),int2(-7,-1),int2(3,7),int2(7,-7)};
+ return float2(p[s])/16.;
+}
+bool insideEdge(float3 e,float w){return w>0.0||(w==0.0&&(e.x>0.0||(e.x==0.0&&e.y>0.0)));}
+void raster(float3 a,float3 b,float3 c,uint id,uint local){
+ float3 e0=edgeEq(b.xy,c.xy),e1=edgeEq(c.xy,a.xy),e2=edgeEq(a.xy,b.xy);
+ float area=eval(e0,a.xy);
+ if(!isfinite(area)||abs(area)<1e-7)return;
+ if(area<0){e0=-e0;e1=-e1;e2=-e2;area=-area;}
+ float2 mn=min(a.xy,min(b.xy,c.xy)),mx=max(a.xy,max(b.xy,c.xy));
+ uint samples=options.x;float margin=samples>1u?.9375:.5,low=1.-margin;
+ if(!all(isfinite(mn))||!all(isfinite(mx))||mx.x<low||mx.y<low||mn.x>dims.x-low||mn.y>dims.y-low)return;
+ int x0=int(clamp(ceil(mn.x-margin),0.,float(dims.x-1)));
+ int x1=int(clamp(floor(mx.x-low),0.,float(dims.x-1)));
+ int y0=int(clamp(ceil(mn.y-margin),0.,float(dims.y-1)));
+ int y1=int(clamp(floor(mx.y-low),0.,float(dims.y-1)));
+ bool useScan=config.y==1u||(config.y==3u&&(x1-x0+1)*(y1-y0+1)>64);
+ [loop] for(int y=y0+int(local);y<=y1;y+=int(config.w)){
+  int lo=x0,hi=x1;float sy=float(y)+.5;
+  // Work per sample line: the Scanline bounds must include actual sample Y/X.
+  [loop] for(uint sample=0;sample<samples;++sample){
+   float2 offset=sampleOffset(sample,samples);lo=x0;hi=x1;
+   if(useScan){
+    // Shift edge intercept for sample X; retain conservative margin.
+    float3 f0=e0,f1=e1,f2=e2;
+    f0.z+=e0.x*offset.x;f1.z+=e1.x*offset.x;f2.z+=e2.x*offset.x;
+    constrain(f0,sy+offset.y,lo,hi);constrain(f1,sy+offset.y,lo,hi);constrain(f2,sy+offset.y,lo,hi);
+   }
+   [loop] for(int x=lo;x<=hi;++x){
+    float2 pt=float2(float(x)+.5,sy)+offset;
+    float w0=eval(e0,pt),w1=eval(e1,pt),w2=eval(e2,pt);
+    if(!insideEdge(e0,w0)||!insideEdge(e1,w1)||!insideEdge(e2,w2))continue;
+    float inv=((w0*a.z+w1*b.z)+w2*c.z)/area;
+    if(!isfinite(inv)||inv<=0)continue;
+    uint key=asuint(inv),pix=(uint(y)*dims.x+uint(x))*samples+sample,previous;
+    if(config.z==0)InterlockedMax(depthKeys[pix],key,previous);
+    // LESS_EQUAL reference: later original triangle wins an exact depth tie.
+    else if(depthKeys[pix]==key)InterlockedMax(owners[pix],id+1,previous);
+   }
+  }
+ }
+}
+[numthreads(64,1,1)]
+void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+ uint lanes=config.w,local=lane%lanes;
+ uint id=(group.x+group.y*32768u)*(64u/lanes)+lane/lanes;
+ if(id>=dims.z)return;
+ float3 p[6],q[6],r[6];
+ [unroll] for(uint k=0;k<6;++k)p[k]=0;
+ p[0]=viewPoint(id*3);p[1]=viewPoint(id*3+1);p[2]=viewPoint(id*3+2);
+ if(!all(isfinite(p[0]))||!all(isfinite(p[1]))||!all(isfinite(p[2])))return;
+ uint n=clipZ(p,3,projection.z,true,q);if(n<3)return;
+ n=clipZ(q,n,projection.w,false,r);if(n<3)return;
+ float3 a=screen(r[0]);
+ [loop] for(uint k=1;k+1<n;++k)raster(a,screen(r[k]),screen(r[k+1]),id,local);
+}
+)HLSL";
+struct alignas(16) Params{
+ float eye[4]{},forward[4]{},right[4]{},up[4]{};
+ uint32_t dims[4]{},config[4]{};
+ float projection[4]{};
+ uint32_t options[4]{};
+};
+static_assert(sizeof(Params)==128,"GENESIS010 constant layout");
+inline unsigned envMode(){
+ const char* p=std::getenv("CSE_WARP_GENESIS010_MODE");
+ return p&&std::strcmp(p,"scanline")==0?1u:p&&std::strcmp(p,"pineda")==0?2u:p&&std::strcmp(p,"hybrid")==0?3u:0u;
+}
+inline unsigned envLanes(){
+ const char* p=std::getenv("CSE_WARP_GENESIS010_LANES");
+ if(p)for(unsigned n:{1u,2u,4u,8u,16u,32u,64u})if(std::to_string(n)==p)return n;
+ return 8;
+}
+class Visibility {
+ ComPtr<ID3D11Device> device_;
+ ComPtr<ID3D11ComputeShader> shader_;
+ ComPtr<ID3D11Buffer> constants_,depth_,owner_;
+ ComPtr<ID3D11UnorderedAccessView> depthUav_,ownerUav_;
+ ComPtr<ID3D11ShaderResourceView> depthSrv_,ownerSrv_;
+ uint32_t pixels_=0;
+ bool logged_=false;
+ bool ensure(ID3D11Device* d,uint32_t pixels,std::wstring& error){
+  if(device_.Get()!=d){*this=Visibility{};device_=d;}
+  if(!shader_){
+   ComPtr<ID3DBlob> code,diag;
+   HRESULT hr=D3DCompile(visibilityHlsl,std::strlen(visibilityHlsl),"GENESIS010",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&diag);
+   if(FAILED(hr)){if(diag)std::fprintf(stderr,"%s\n",(const char*)diag->GetBufferPointer());error=L"GENESIS010 shader compilation failed";return false;}
+   if(FAILED(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader_))){error=L"GENESIS010 shader creation failed";return false;}
+   D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Params);b.Usage=D3D11_USAGE_DEFAULT;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+   if(FAILED(d->CreateBuffer(&b,nullptr,&constants_))){shader_.Reset();error=L"GENESIS010 constants failed";return false;}
+  }
+  if(pixels_==pixels&&depthUav_&&ownerUav_&&depthSrv_&&ownerSrv_)return true;
+  pixels_=0;depthUav_.Reset();ownerUav_.Reset();depthSrv_.Reset();ownerSrv_.Reset();depth_.Reset();owner_.Reset();
+  D3D11_BUFFER_DESC b{};b.ByteWidth=pixels*4;b.Usage=D3D11_USAGE_DEFAULT;b.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_R32_UINT;u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=pixels;
+  if(FAILED(d->CreateBuffer(&b,nullptr,&depth_))||FAILED(d->CreateBuffer(&b,nullptr,&owner_))||
+    FAILED(d->CreateUnorderedAccessView(depth_.Get(),&u,&depthUav_))||FAILED(d->CreateUnorderedAccessView(owner_.Get(),&u,&ownerUav_))){error=L"GENESIS010 visibility buffer allocation failed";return false;}
+  D3D11_SHADER_RESOURCE_VIEW_DESC sv{};sv.Format=DXGI_FORMAT_R32_UINT;sv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;sv.Buffer.NumElements=pixels;
+  if(FAILED(d->CreateShaderResourceView(depth_.Get(),&sv,&depthSrv_))||FAILED(d->CreateShaderResourceView(owner_.Get(),&sv,&ownerSrv_))){error=L"GENESIS010 visibility SRV failed";return false;}
+  pixels_=pixels;return true;
+ }
+public:
+ ID3D11ShaderResourceView* depthView()const{return depthSrv_.Get();}
+ ID3D11ShaderResourceView* ownerView()const{return ownerSrv_.Get();}
+ bool read(ID3D11DeviceContext* c,std::vector<uint32_t>& depth,std::vector<uint32_t>& owner){
+  if(!pixels_||!device_||!depth_||!owner_)return false;
+  D3D11_BUFFER_DESC b{};b.ByteWidth=pixels_*4;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Buffer> stage;if(FAILED(device_->CreateBuffer(&b,nullptr,&stage)))return false;
+  auto get=[&](ID3D11Buffer* src,std::vector<uint32_t>& out){
+   out.resize(pixels_);c->CopyResource(stage.Get(),src);D3D11_MAPPED_SUBRESOURCE m{};
+   if(FAILED(c->Map(stage.Get(),0,D3D11_MAP_READ,0,&m)))return false;
+   std::memcpy(out.data(),m.pData,pixels_*4);c->Unmap(stage.Get(),0);return true;
+  };return get(depth_.Get(),depth)&&get(owner_.Get(),owner);
+ }
+ bool run(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,Params p,std::wstring& error,bool capture=false){
+  uint64_t pixels=uint64_t(p.dims[0])*p.dims[1]*p.options[0];
+  if(!d||!c||!vertices||!p.dims[0]||!p.dims[1]||pixels>32ull*1024*1024||(p.options[0]!=1&&p.options[0]!=2&&p.options[0]!=4&&p.options[0]!=8)||!p.dims[2]||p.dims[2]>4000000||
+    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>3||
+    !p.config[3]||p.config[3]>64||(p.config[3]&(p.config[3]-1))){error=L"GENESIS010 invalid geometry/viewport";return false;}
+  if(!ensure(d,uint32_t(pixels),error))return false;
+  UINT zero[4]{},empty[4]={0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
+  c->ClearUnorderedAccessViewUint(depthUav_.Get(),zero);c->ClearUnorderedAccessViewUint(ownerUav_.Get(),zero);
+  ID3D11ShaderResourceView* srv[]={vertices,indices};ID3D11UnorderedAccessView* uav[]={depthUav_.Get(),ownerUav_.Get()};auto cb=constants_.Get();
+  c->CSSetShader(shader_.Get(),nullptr,0);c->CSSetConstantBuffers(0,1,&cb);c->CSSetShaderResources(0,2,srv);
+  UINT per=64/p.config[3],groups=(p.dims[2]+per-1)/per;
+  for(UINT phase=0;phase<2;++phase){
+   p.config[2]=phase;c->UpdateSubresource(constants_.Get(),0,nullptr,&p,0,0);
+   c->CSSetUnorderedAccessViews(0,2,uav,nullptr);c->Dispatch((std::min)(groups,32768u),(groups+32767)/32768,1);
+   ID3D11UnorderedAccessView* none[2]{};c->CSSetUnorderedAccessViews(0,2,none,nullptr);
+  }
+  ID3D11ShaderResourceView* ns[2]{};c->CSSetShaderResources(0,2,ns);c->CSSetShader(nullptr,nullptr,0);
+  ID3D11Buffer* nc=nullptr;c->CSSetConstantBuffers(0,1,&nc);
+  if(capture&&!logged_){
+   std::vector<uint32_t> dep,ids;if(!read(c,dep,ids)){error=L"GENESIS010 capture failed";return false;}
+   uint64_t hash=14695981039346656037ull,visible=0,invalid=0;
+   for(size_t i=0;i<dep.size();++i){hash=(hash^dep[i])*1099511628211ull;hash=(hash^ids[i])*1099511628211ull;visible+=ids[i]!=0u;invalid+=(dep[i]!=0)!=(ids[i]!=0u);}
+   if(invalid){error=L"GENESIS010 depth/owner mismatch";return false;}
+   const char* path=std::getenv("CSE_WARP_GENESIS010_DUMP");
+   if(path&&*path){std::ofstream file(std::string(path)+".ppm",std::ios::binary);file<<"P6\n"<<p.dims[0]<<" "<<p.dims[1]<<"\n255\n";
+    for(uint32_t id:ids){uint32_t color=id*2654435761u;char rgb[3]={char(color>>16),char(color>>8),char(color)};if(id==0u)rgb[0]=rgb[1]=rgb[2]=0;file.write(rgb,3);}if(!file){error=L"GENESIS010 dump write failed";return false;}}
+   std::fprintf(stderr,"GENESIS010_ACTIVE mode=%u lanes=%u triangles=%u width=%u height=%u visible=%llu hash=%016llx\n",p.config[1],p.config[3],p.dims[2],p.dims[0],p.dims[1],(unsigned long long)visible,(unsigned long long)hash);std::fflush(stderr);logged_=true;
+  }
+  return true;
+ }
+};
+struct alignas(16) ComposeParams {uint32_t width,height,samples,vertices;uint32_t indexed,split,triangles,pad;};
+static_assert(sizeof(ComposeParams)==32,"GENESIS010 compose constants");
+inline std::string shadeSource(){
+ using namespace m3d::dx11::shaders::raster;
+ std::string s;
+ const char* mode=std::getenv("CSE_WARP_LT2_SHADER_002");
+ if(mode&&(std::strcmp(mode,"1")==0||std::strcmp(mode,"3")==0))s+="#define CSE_LT2_TEXTURE_002 1\n";
+ if(mode&&(std::strcmp(mode,"2")==0||std::strcmp(mode,"3")==0))s+="#define CSE_LT2_LIGHT_002 1\n";
+ const char* m=std::getenv("CSE_WARP_LT25_MAIN_012");if(m&&std::strcmp(m,"1")==0)s+="#define CSE_LT25_MAIN_012 1\n";
+ const char* g=std::getenv("CSE_WARP_LT25_PCF_013");if(g&&std::strcmp(g,"1")==0)s+="#define CSE_LT25_PCF_013 1\n";
+ s+=std::string(kShader)+kShadow005Continuation+kEscargotGpuShader+kShaderAfterEscargot+kShaderPart2;
+ // Same material, shadow, local-light, LT radiance and display functions.
+ // Compute has no implicit derivatives and no pixel-stage discard.
+ const auto start=s.find("float4 PSMain(VSOut i):SV_TARGET {");
+ const auto body=s.find("    float3 base=lt2RasterAlbedo",start);
+ const auto end=s.find("    color=lt2RasterDisplay(color);",body);
+ if(start==std::string::npos||body==std::string::npos||end==std::string::npos)return {};
+ s=s.substr(0,start)+"float4 GenesisShade(VSOut i,float2 artworkDdx,float2 artworkDdy,float3 dpdx,float3 dpdy){\n"+s.substr(body,end-body)+"    return float4(lt2RasterDisplay(color),1.0);\n}\n";
+ for(size_t p=0;(p=s.find("discard;",p))!=std::string::npos;)s.replace(p,8,"return;");
+ return s+R"GENESIS(
+Buffer<uint> genesisOwner : register(t41);
+Buffer<uint> genesisDepth : register(t42);
+ByteAddressBuffer genesisVertices : register(t43);
+Buffer<uint> genesisIndices : register(t44);
+RWTexture2D<float4> genesisOutput : register(u0);
+cbuffer GenesisCompose : register(b1){uint4 gc;uint4 gg;}
+struct GVertex{float3 world;float3 n;float2 uv;uint mat;uint primitive;uint receiver;};
+GVertex gv(uint id){
+ GVertex v=(GVertex)0;uint a=gg.y!=0u?gc.w*12u+id*20u:id*36u+12u;
+ v.world=asfloat(genesisVertices.Load3(id*(gg.y!=0u?12u:36u)));
+ uint bits=genesisVertices.Load(a);
+ v.n=normalize(float3(bits&1023u,(bits>>10u)&1023u,(bits>>20u)&1023u)*(2.0/1023.0)-1.0);
+ v.uv=asfloat(genesisVertices.Load2(a+4u));uint m=genesisVertices.Load(a+12u);
+ v.mat=gg.y!=0u?m&255u:m;v.primitive=genesisVertices.Load(a+16u);v.receiver=gg.y!=0u?m>>8u:genesisVertices.Load(a+20u);return v;
+}
+float3 ray(float2 p){float2 ndc=p/float2(gc.xy)*2.-1.;return forward+right*(ndc.x*tanHalf)-up*(ndc.y*tanHalf/aspect);}
+float3 pointAt(float2 p,float3 a,float3 n,float inv){
+ float3 d=ray(p);float den=dot(n,d);float t=abs(den)>1e-12?dot(n,a-eye)/den:1./max(inv,1e-10);
+ return eye+d*t;
+}
+float3 weights(float3 p,float3 a,float3 b,float3 c){
+ float3 e=b-a,f=c-a,q=p-a;float aa=dot(e,e),ab=dot(e,f),bb=dot(f,f),den=aa*bb-ab*ab;
+ if(abs(den)<1e-20)return float3(1,0,0);
+ float v=(bb*dot(q,e)-ab*dot(q,f))/den,w=(aa*dot(q,f)-ab*dot(q,e))/den;return float3(1-v-w,v,w);
+}
+float2 texAt(float3 w,GVertex a,GVertex b,GVertex c){return a.uv*w.x+b.uv*w.y+c.uv*w.z;}
+float3 shadeOwner(uint id,float inv,uint2 pixel){
+ uint base=(id-1u)*3u;
+ uint ia=gg.x!=0u?genesisIndices[base]:base,ib=gg.x!=0u?genesisIndices[base+1]:base+1,ic=gg.x!=0u?genesisIndices[base+2]:base+2;
+ if(max(ia,max(ib,ic))>=gc.w)return skyColor;
+ GVertex a=gv(ia),b=gv(ib),c=gv(ic);float3 plane=cross(b.world-a.world,c.world-a.world);
+ float2 p=float2(pixel)+.5;float3 world=pointAt(p,a.world,plane,inv);
+ float3 bary=weights(world,a.world,b.world,c.world);
+ // Match the normal pixel-stage 2x2 quad derivatives, including helper pixels.
+ float2 px=p,py=p;px.x=float(pixel.x&~1u)+.5;py.y=float(pixel.y&~1u)+.5;
+ float3 x0=pointAt(px,a.world,plane,inv),x1=pointAt(px+float2(1,0),a.world,plane,inv);
+ float3 y0=pointAt(py,a.world,plane,inv),y1=pointAt(py+float2(0,1),a.world,plane,inv);
+ float2 dx=texAt(weights(x1,a.world,b.world,c.world),a,b,c)-texAt(weights(x0,a.world,b.world,c.world),a,b,c);
+ float2 dy=texAt(weights(y1,a.world,b.world,c.world),a,b,c)-texAt(weights(y0,a.world,b.world,c.world),a,b,c);
+ VSIn raw=(VSIn)0;raw.p=world;raw.n=a.n*bary.x+b.n*bary.y+c.n*bary.z;raw.uv=texAt(bary,a,b,c);raw.mat=a.mat;raw.primitiveId=a.primitive;raw.receiverId=a.receiver;
+ VSOut i=VSMain(raw);i.p=float4(p,0,1);
+ return GenesisShade(i,dx,dy,x1-x0,y1-y0).rgb;
+}
+float3 toSrgb(float3 c){c=saturate(c);return lerp(12.92*c,1.055*pow(c,1./2.4)-.055,step(.0031308,c));}
+[numthreads(8,8,1)]
+void GenesisComposeMain(uint3 dispatch:SV_DispatchThreadID){
+ if(any(dispatch.xy>=gc.xy))return;
+ uint pos=(dispatch.y*gc.x+dispatch.x)*gc.z;float3 sum=0,lastColor=0;uint last=0xffffffffu;
+ [loop]for(uint s=0;s<gc.z;++s){
+  uint id=genesisOwner[pos+s];float3 col=skyColor;
+  if(id>0u&&id<=gg.z){
+   if(id==last)col=lastColor;
+   else {col=shadeOwner(id,asfloat(genesisDepth[pos+s]),dispatch.xy);last=id;lastColor=col;}
+  }
+  sum+=col;
+ }
+ genesisOutput[dispatch.xy]=float4(toSrgb(sum/float(gc.z)),1.0);
+}
+)GENESIS";
+}
+class Composer{
+ ComPtr<ID3D11Device> device_;
+ ComPtr<ID3D11ComputeShader> shader_;
+ ComPtr<ID3D11Buffer> cb_;
+ ComPtr<ID3D11Texture2D> texture_;
+ ComPtr<ID3D11UnorderedAccessView> uav_;
+ uint32_t w_=0,h_=0;
+public:
+ ID3D11Texture2D* texture()const{return texture_.Get();}
+ bool run(ID3D11Device* d,ID3D11DeviceContext* c,const ComposeParams& p,ID3D11Buffer* frame,ID3D11ShaderResourceView* const* resources,ID3D11SamplerState* const* samplers,std::wstring& error){
+  if(device_.Get()!=d){*this=Composer{};device_=d;}
+  if(!shader_){
+   const auto source=shadeSource();if(source.empty()){error=L"GENESIS010 shared shading source changed";return false;}
+   ComPtr<ID3DBlob> code,diag;
+   auto hr=D3DCompile(source.data(),source.size(),"GENESIS010Compose",nullptr,nullptr,"GenesisComposeMain","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&diag);
+   if(FAILED(hr)){if(diag)std::fprintf(stderr,"%s\n",(const char*)diag->GetBufferPointer());error=L"GENESIS010 lighting shader compilation failed";return false;}
+   if(FAILED(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader_))){error=L"GENESIS010 lighting shader creation failed";return false;}
+   D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(ComposeParams);b.Usage=D3D11_USAGE_DEFAULT;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+   if(FAILED(d->CreateBuffer(&b,nullptr,&cb_))){shader_.Reset();error=L"GENESIS010 compose constants failed";return false;}
+  }
+  if(w_!=p.width||h_!=p.height||!uav_){
+   texture_.Reset();uav_.Reset();D3D11_TEXTURE2D_DESC t{};t.Width=p.width;t.Height=p.height;t.MipLevels=1;t.ArraySize=1;t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.SampleDesc.Count=1;t.Usage=D3D11_USAGE_DEFAULT;t.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+   if(FAILED(d->CreateTexture2D(&t,nullptr,&texture_))||FAILED(d->CreateUnorderedAccessView(texture_.Get(),nullptr,&uav_))){error=L"GENESIS010 compute output allocation failed";return false;}
+   w_=p.width;h_=p.height;
+  }
+  c->UpdateSubresource(cb_.Get(),0,nullptr,&p,0,0);ID3D11Buffer* b[]={frame,cb_.Get()};auto u=uav_.Get();
+  c->CSSetShader(shader_.Get(),nullptr,0);c->CSSetConstantBuffers(0,2,b);c->CSSetShaderResources(0,45,resources);c->CSSetSamplers(0,2,samplers);c->CSSetUnorderedAccessViews(0,1,&u,nullptr);
+  c->Dispatch((p.width+7)/8,(p.height+7)/8,1);
+  ID3D11UnorderedAccessView* nu=nullptr;ID3D11ShaderResourceView* ns[45]{};ID3D11Buffer* nb[2]{};
+  c->CSSetUnorderedAccessViews(0,1,&nu,nullptr);c->CSSetShaderResources(0,45,ns);c->CSSetConstantBuffers(0,2,nb);c->CSSetShader(nullptr,nullptr,0);
+  return true;
+ }
+};
+} // namespace m3d::genesis010

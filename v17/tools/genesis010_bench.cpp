@@ -1,0 +1,49 @@
+// Real LT2.5 opaque frame benchmark: separate processes per mode, no native raster Draw in Compute modes.
+#include "m3d_engine.h"
+#include "src/m3d_scene_v16.h"
+#include "src/m3d_v16_bridge.h"
+#include <QCoreApplication>
+#include <QImage>
+#include <QString>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <algorithm>
+#include <cstdlib>
+#include <cstdint>
+#include <cstring>
+int main(int argc,char** argv){
+ QCoreApplication app(argc,argv);
+ if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|scanline|pineda|hybrid height msaa frames camera_count\n";return 2;}
+ const std::string mode=argv[3];const int h=std::atoi(argv[4]),msaa=std::atoi(argv[5]),frames=std::atoi(argv[6]),cameras=std::atoi(argv[7]),w=h*16/9;
+ if((mode!="dx11"&&mode!="scanline"&&mode!="pineda"&&mode!="hybrid")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
+ _putenv_s("CSE_WARP_GENESIS010_MODE",mode=="dx11"?"":mode.c_str());
+ _putenv_s("CSE_WARP_GENESIS010_REFERENCE",mode=="dx11"?"1":"0");
+ _putenv_s("M3D_V17_LUMATRACE2","1");_putenv_s("M3D_V17_LUMATRACE2_V15","1");_putenv_s("M3D_V17_ZATMOSPHERE","0");_putenv_s("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF","1");
+ _putenv_s("M3D_V17_STATIC_GEOMETRY_PREP","1");_putenv_s("CSE_WARP_ZMEMORY006_TEXTURES","1");_putenv_s("CSE_WARP_LT25_MAIN_012","1");_putenv_s("CSE_WARP_LT2_SHADER_002","1");
+ auto loaded=m3d::v16::loadScene(QString::fromLocal8Bit(argv[1]));if(!loaded){std::cerr<<loaded.error.toStdString();return 1;}
+ auto built=m3d::v16::buildRuntime(loaded.scene,512);if(!built||built.runtime.cameras.isEmpty()){std::cerr<<"Invalid scene";return 1;}
+ auto& rt=built.runtime;auto q=m3d::rasterQualitySettings();q.msaaSamples=uint32_t(msaa);q.anisotropy=16;q.dynamicLod=false;
+ std::wstring error;if(!m3d::setRasterQualitySettings(q,error)){std::wcerr<<error;return 1;}
+ m3d::setRasterHybridLightingEnabled(true);
+ const std::string prefix=argv[2];std::ofstream csv(prefix+".csv");if(!csv)return 1;
+ csv<<"mode,hour,camera,frame,width,height,msaa,draw_calls,gpu_valid,gpu_ms,cpu_submit_ms,wall_ms,hash,triangles,atlas_active\n";
+ for(float hour:{14.75f,23.f}){
+  m3d::updateLighting(12.f);m3d::updateLighting(hour);m3d::Stats ss{};auto shadow=m3d::buildShadow(rt.renderScene,ss);
+  for(int j=0;j<std::min<int>(cameras,int(rt.cameras.size()));++j){
+   auto cam=m3d::v16::makeCamera(rt.cameras[j],w,h);
+   for(int f=-1;f<frames;++f){
+    std::vector<uint32_t> pixels;m3d::Stats st{};auto t=std::chrono::steady_clock::now();
+    if(!m3d::renderLumaTracePreview(rt.renderScene,rt.lumaTraceBvh4,shadow,cam,w,h,pixels,st,error)){std::wcerr<<error;return 1;}
+    double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
+    if(pixels.size()!=size_t(w)*h||!st.gpu||st.rasterMsaaActual!=uint32_t(msaa)||!st.lumaTrace2Enabled||(mode!="dx11"&&st.gpuDrawCalls!=0)||(mode=="dx11"&&st.gpuDrawCalls==0)){std::cerr<<"Incorrect render path/quality";return 1;}
+    if(f<0)continue;
+    uint64_t hash=14695981039346656037ull;for(auto p:pixels)hash=(hash^p)*1099511628211ull;
+    csv<<mode<<','<<hour<<','<<j<<','<<f<<','<<w<<','<<h<<','<<st.rasterMsaaActual<<','<<st.gpuDrawCalls<<','<<st.gpuTimingValid<<','<<st.gpuTotalMs<<','<<st.cpuSubmitMs<<','<<wall<<','<<hash<<','<<st.tests<<','<<st.zMemoryAtlasActive<<'\n';csv.flush();
+    if(f==0){QImage image(w,h,QImage::Format_RGB32);for(int y=0;y<h;++y)for(int x=0;x<w;++x)image.setPixel(x,y,pixels[size_t(y)*w+x]|0xff000000u);
+     if(!image.save(QString::fromStdString(prefix+"-"+std::to_string(int(hour))+"-"+std::to_string(j)+".png")))return 1;}
+   }
+  }
+ }
+ return 0;
+}

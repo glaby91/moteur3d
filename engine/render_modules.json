@@ -767,17 +767,19 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "CPU coverage research; no hardware depth replacement",
-      "description": "Three exact coverage algorithms; 2250 scheduling configurations in independent hardware/WARP sweep. Not a depth or visibility replacement. Bounded 64-bit subpixel span and conservative block rejection reference.",
+      "description": "Experimental independent opaque compute visibility and composition; LT2.5 shared shading and radiance. No hardware Draw in candidate benchmark.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
-        "v17/research/genesis009/coverage.h"
+        "v17/research/genesis009/coverage.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis010_d3d11.h",
+        "v17/tools/genesis010_bench.cpp"
       ]
     }
   ]

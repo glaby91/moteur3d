@@ -963,3 +963,12 @@ set_tests_properties(v17_genesis009_working_set_parity PROPERTIES ENVIRONMENT "C
 
 add_test(NAME v17_genesis009_persistent_parity COMMAND v17_genesis009_visibility_check)
 set_tests_properties(v17_genesis009_persistent_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY007_PERSISTENT=1;CSE_WARP_ZMEMORY006_WORKING_SET=0")
+
+if(WIN32)
+    add_executable(v17_genesis010_bench tools/genesis010_bench.cpp)
+    target_include_directories(v17_genesis010_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_genesis010_bench PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
+    if(MSVC)
+        target_compile_options(v17_genesis010_bench PRIVATE /O2 /EHsc /utf-8)
+    endif()
+endif()

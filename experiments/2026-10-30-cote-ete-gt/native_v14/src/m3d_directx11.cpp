@@ -140,6 +140,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include "m3d_zmemory006.h"
 #include "m3d_zmemory_timing_d3d11.h"
 #include "m3d_genesis008_d3d11.h"
+#include "m3d_genesis010_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -471,8 +472,15 @@ public:
             ?std::getenv("M3D_V17_PERIPHERAL_MULTIREZ"):nullptr;
         const float atmosphereDensity=scene.underwaterEnvironment?0.f:atmosphere::density();
         const bool escEnabled=escargotInput&&(queryBvh||rasterEscargot);
+        const unsigned genesis010Mode=genesis010::envMode();
+        const bool genesis010Reference=m3d::zm006::enabled("CSE_WARP_GENESIS010_REFERENCE");
+        const bool genesis010Bench=genesis010Mode||genesis010Reference;
+        if(genesis010Bench&&(!lumaBvh||escEnabled||atmosphereDensity>0.f)){
+            error=L"GENESIS010 opaque benchmark requires LT2.5 with optics/atmosphere disabled";return false;
+        }
+        if(genesis010Mode&&genesis010Reference){error=L"GENESIS010 cannot use reference and compute together";return false;}
         // F16's stencil is defined in full-resolution pixel coordinates.
-        const bool multires=!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
+        const bool multires=!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
             &&w>=320&&h>=240;
         if(!pending_.empty() &&
@@ -531,7 +539,7 @@ public:
         char profileBaseOff[4]{};
         const DWORD profileBaseLength=GetEnvironmentVariableA("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF",profileBaseOff,DWORD(sizeof(profileBaseOff)));
         const bool allOpticsOff=profileBaseLength==1&&profileBaseOff[0]=='1';
-        if(lumaBvh&&!escEnabled&&!allOpticsOff)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
+        if(lumaBvh&&!escEnabled&&!allOpticsOff&&!genesis010Bench)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
         const bool escDirect=escEnabled&&escargotInput->build&&escargotInput->build->rasterDirect;
         const bool escProjected=escEnabled&&escargotInput->build&&escargotInput->build->rasterProjected;
         const bool escBuilt=escEnabled&&escargotInput->build&&!escDirect&&!escProjected;
@@ -743,7 +751,7 @@ public:
         // The plan snapshots the opt-in at scene configuration, not per frame/triangle.
         if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error,&lt2010View))return false;
         const unsigned genesisMode=genesis008::envMode();
-        if(genesisMode&&nativeHwnd&&lumaBvh){
+        if(genesisMode&&nativeHwnd&&lumaBvh&&!genesis010Bench){
             genesis008::Params p{};
             p.eye[0]=cam.eye.x;p.eye[1]=cam.eye.y;p.eye[2]=cam.eye.z;
             p.forward[0]=cam.f.x;p.forward[1]=cam.f.y;p.forward[2]=cam.f.z;
@@ -824,7 +832,7 @@ public:
             context_->PSSetShader(skyPs_.Get(),nullptr,0);
             ID3D11Buffer* skyCb=skyConstants_.Get();
             context_->PSSetConstantBuffers(1,1,&skyCb);
-            context_->Draw(3,0);
+            if(!genesis010Bench)context_->Draw(3,0);
             if(scissor){
                 const D3D11_RECT rect={LONG(std::floor(pw*.03f)),LONG(std::floor(ph*.02f)),
                     LONG(std::ceil(pw*.97f)),LONG(std::ceil(ph*.98f))};
@@ -1220,7 +1228,7 @@ public:
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         zr.mark(zrMirror?"mirror_tail":"main_transparent");
-        if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
+        if(!genesis010Bench&&!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
             const auto& transparentOrder=transparentSort_.sort(activeCam.f);
             // The same immutable geometry and exact sorted order produce the
             // same bytes. Avoid WRITE_DISCARD and CPU copy when unchanged.
@@ -1291,7 +1299,37 @@ public:
         cb.zPlaneIds[3]=0.f;activeCam=cam;
         cb.reflectionControls[0]=0.f;
         cb.zPlaneIds[2]=escProjected?-4.f:escDirect?-3.f:(escGpu?-2.f:(escEnabled?-1.f:float(zActive_.size())));
-        if(multires){
+        if(genesis010Mode){
+            if(!verticesSrv_||boxInstanceCount_||ellipseInstanceCount_||foliageInstanceCount_||sampleCount_!=quality.msaaSamples){
+                error=L"GENESIS010 incomplete opaque geometry or MSAA unavailable";return false;
+            }
+            context_->OMSetRenderTargets(0,nullptr,nullptr);
+            genesis010::Params p{};
+            auto put=[](float* dest,V v){dest[0]=v.x;dest[1]=v.y;dest[2]=v.z;};
+            put(p.eye,cam.eye);put(p.forward,cam.f);put(p.right,cam.r);put(p.up,cam.u);
+            p.dims[0]=UINT(w);p.dims[1]=UINT(h);p.dims[2]=(indicesSrv_?indexCount_:vertexCount_)/3u;p.dims[3]=splitGeometry_?12u:36u;
+            p.config[0]=indicesSrv_?1u:0u;p.config[1]=genesis010Mode;p.config[3]=genesis010::envLanes();
+            p.projection[0]=cam.tanHalf;p.projection[1]=cam.aspect;p.projection[2]=cb.nearPlane;p.projection[3]=cb.farPlane;p.options[0]=sampleCount_;
+            zr.mark("genesis010_visibility");
+            if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false))return false;
+            cb.reflectionControls[1]=1.f/float(w);cb.reflectionControls[2]=1.f/float(h);
+            if(!uploadFrameConstants(cb)){error=L"GENESIS010 frame upload failed";return false;}
+            ID3D11ShaderResourceView* srvs[45]{};
+            srvs[0]=albedo_.Get();srvs[1]=shadowSrv_.Get();srvs[2]=roughness_.Get();srvs[3]=normal_.Get();
+            srvs[4]=srvs[5]=hybrid?lumaTraceCompute_.probeSrv():nullptr;
+            srvs[6]=preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get();srvs[7]=lumaTraceCompute_.radianceSrv();
+            if(lt2Ready){srvs[30]=lumaTraceCompute_.extendedMapSrv();srvs[31]=lumaTraceCompute_.extendedRadianceSrv();srvs[32]=verticesSrv_.Get();srvs[33]=indicesSrv_.Get();srvs[34]=lumaTraceCompute_.extendedStateSrv();srvs[35]=lumaTraceCompute_.extendedSampleStateSrv();}
+            if(surfaceReady){srvs[36]=lumaTraceCompute_.surfaceMapSrv();srvs[37]=lumaTraceCompute_.surfaceChartsSrv();srvs[38]=lumaTraceCompute_.surfaceAtlasSrv();}
+            srvs[39]=cb.lt2IndexBounds[2]?zMemoryGrid_.view():nullptr;srvs[40]=shadowEdgeSrv_.Get();
+            srvs[41]=genesis010Visibility_.ownerView();srvs[42]=genesis010Visibility_.depthView();srvs[43]=verticesSrv_.Get();srvs[44]=indicesSrv_.Get();
+            ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
+            genesis010::ComposeParams cp{UINT(w),UINT(h),sampleCount_,vertexCount_,indicesSrv_?1u:0u,splitGeometry_?1u:0u,p.dims[2],0u};
+            zr.mark("genesis010_lighting");
+            if(!genesis010Composer_.run(device_.Get(),context_.Get(),cp,constants_.Get(),srvs,samplers,error))return false;
+            context_->CopyResource(sampleCount_>1?resolve_.Get():target_.Get(),genesis010Composer_.texture());
+            submittedVertices=p.dims[2]*3u;
+            static bool logged=false;if(!logged){std::fprintf(stderr,"GENESIS010_COMPUTE_ACTIVE mode=%u msaa=%u triangles=%u raster_draw_calls=0 omitted_transparent_triangles=%zu\n",genesis010Mode,sampleCount_,p.dims[2],transparent_.size());logged=true;}
+        }else if(multires){
             if(!drawScene(lowRtv_.Get(),lowDsv_.Get(),lowW_,lowH_,false,true) ||
                !drawScene(rtv_.Get(),dsv_.Get(),w,h,true,false))return false;
             zr.mark("multires_merge");
@@ -1339,7 +1377,7 @@ public:
                 if(slot.queryReady){context_->End(slot.afterDraw.Get());context_->End(slot.afterCopy.Get());context_->End(slot.disjoint.Get());}
                 return false;
             }
-            if(sampleCount_>1&&!multires&&!atmosphereOn)
+            if(!genesis010Mode&&sampleCount_>1&&!multires&&!atmosphereOn)
                 context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,
                                               DXGI_FORMAT_R8G8B8A8_UNORM);
             ID3D11Texture2D* gpuSource=multires?mergeTex_.Get():
@@ -1458,7 +1496,7 @@ public:
         // Keep the old two-copy path selectable for strict SHA-256 A/B.
         const char* legacyReadback=std::getenv("M3D_V17_LEGACY_DOUBLE_COPY");
         if(sampleCount_>1){
-            if(!atmosphereOn)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+            if(!genesis010Mode&&!atmosphereOn)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             context_->CopyResource(slot.staging.Get(),resolve_.Get());
         }else if(legacyReadback&&std::strcmp(legacyReadback,"1")==0){
             context_->CopyResource(resolve_.Get(),target_.Get());
@@ -2941,6 +2979,8 @@ private:
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
     genesis008::Visibility genesis008Visibility_;
+    genesis010::Visibility genesis010Visibility_;
+    genesis010::Composer genesis010Composer_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
     std::array<UINT,3> ellipseVertexCounts_{{0,0,0}};
     std::vector<GpuEllipseInstance> ellipses_;
