@@ -17,7 +17,7 @@ static size_t misses(const std::vector<unsigned>& a,size_t capacity){
 }
 int main(){
  std::mt19937 rng(1729);uint64_t before[3]{},after[3]{},ordered[3]{};double cacheMs=0,mocMs=0;unsigned occ=0,visible=0;
- auto* moc=MaskedOcclusionCulling::Create(MaskedOcclusionCulling::AVX2);if(!moc)return 1;
+ auto* moc=MaskedOcclusionCulling::Create(MaskedOcclusionCulling::SSE2);if(!moc)return 1;
  moc->SetResolution(256,256);moc->SetNearClipPlane(.08f);
  const unsigned idx[]={0,1,2,0,2,3,0,1,2,0,2,3,0,1,2,0,2,3,0,1,2,0,2,3};
  std::cout<<"MOC implementation="<<moc->GetImplementation()<<std::endl;
@@ -41,6 +41,8 @@ int main(){
   t0=std::chrono::steady_clock::now();
   moc->ClearBuffer();
   auto render=moc->RenderTriangles(verts,idx,2,nullptr,MaskedOcclusionCulling::BACKFACE_NONE,MaskedOcclusionCulling::CLIP_PLANE_ALL,MaskedOcclusionCulling::VertexLayout(12,4,8));
+  const unsigned reversed[]={0,2,1,0,3,2};
+  moc->RenderTriangles(verts,reversed,2,nullptr,MaskedOcclusionCulling::BACKFACE_NONE,MaskedOcclusionCulling::CLIP_PLANE_ALL,MaskedOcclusionCulling::VertexLayout(12,4,8));
   const float x=float(int(rng()%41)-20)*.01f;
   auto behind=moc->TestRect(x-.04f,-.04f,x+.04f,.04f,2.f);
   auto front=moc->TestRect(x-.04f,-.04f,x+.04f,.04f,.5f);
