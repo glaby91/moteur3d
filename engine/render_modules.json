@@ -564,12 +564,12 @@
     },
     {
       "id": "v17_ui",
-      "revision": "011",
+      "revision": "012",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Preserved master UI and presentation cadence, LT2 V15 default, actual mode in render status.",
+      "description": "Compact controls band with dedicated output windows; retired anomaly review UI; measured scene-to-first-frame progress and neutral long-render notice. Rendering algorithms unchanged.",
       "dependencies": [
         "lumatrace2",
         "z_memory"
