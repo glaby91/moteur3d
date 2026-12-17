@@ -1,5 +1,10 @@
 # CSE WARP Beta X — V17
 
+## Genesis 008 — interface 012 : démarrage mesuré
+
+Le bandeau de commandes est séparé du rendu. Le chargement montre les étapes de construction de scène, puis une barre indéterminée et le temps écoulé jusqu'au premier résultat du moteur. Les messages après 30 secondes signalent un calcul en cours et non un blocage confirmé. Le journal `[WARP startup]` indique `parse_ms`, `runtime_ms`, `optical_prepare_ms`, `first_render_ms` et `total_scene_to_first_frame_ms` (ce dernier démarre à l'ouverture de la scène et exclut la recherche réseau préalable). `M3D_V17_LT_STARTUP_PROFILE=1` active les mesures DX11/LumaTrace par shader et phase d'initialisation ; `M3D_V17_DISABLE_SHADER_BYTECODE_CACHE=1` désactive le cache mémoire pour diagnostic uniquement. Objectif sur machine réelle : première image locale en 15 s ou moins, à mesurer. Précompilation DXBC et téléchargement automatique des profils restent à intégrer. Aucun changement de la scène de référence du benchmark V17.650.
+
+
 ## LT2.5.028 — branche expérimentale V17.038
 
 [Registre des travaux LumaTrace](../docs/research/LUMATRACE_WORK_INDEX.md) · [Protocole du benchmark unique](../docs/research/LT25_028.md) · [Index des modules](tools/MODULE_INDEX_028.json) · [CI Windows](https://github.com/glaby91/moteur3d/actions/runs/49934132910).
