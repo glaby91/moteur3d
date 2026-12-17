@@ -4,7 +4,12 @@ run-name: ZE2 RADIAL 002 V17.650 Windows x64 — ${{ github.run_number }}
 on:
   push:
     branches: ['feature/ze2-radial-002']
-    paths: ['.github/workflows/ze2-radial-002.yml']
+    paths:
+      - '.github/workflows/ze2-radial-002.yml'
+      - 'v17/escargot/**'
+      - 'v17/tests/ze2_radial002_test.cpp'
+      - 'v17/tools/LANCER_ZE2_RADIAL002.bat'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_escargot_projected_d3d11.h'
   workflow_dispatch:
 permissions:
   contents: read
