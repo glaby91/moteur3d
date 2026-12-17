@@ -2553,6 +2553,7 @@ private:
         zMemoryTextureBytes_=mipTexels*(uint64_t(matCount)*4u+uint64_t(normalCount)*4u+roughCount);
         zMemoryTextureBaselineBytes_=mipTexels*uint64_t(matCount)*9u;
         zMemoryNormalLayers_=normalCount;zMemoryRoughnessLayers_=roughCount;zMemoryTexturesCompact_=compactTextures;zMemory006Dedup_=dedupTextures;
+        if(dedupTextures)std::fprintf(stderr,"[Z MEMORY 006] exact texture dedup: normal layers=%u roughness layers=%u bytes=%llu\n",normalCount,roughCount,static_cast<unsigned long long>(zMemoryTextureBytes_));
         std::vector<std::vector<uint32_t>> mipRgba(size_t(matCount)*mipLevels);
         std::vector<std::vector<uint32_t>> mipNormal(size_t(normalCount)*mipLevels);
         std::vector<std::vector<uint8_t>> mipRoughness(size_t(roughCount)*mipLevels);

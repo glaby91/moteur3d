@@ -127,3 +127,5 @@ LumaTrace BVH4, Ultra 8x MSAA, anisotropie 16x, LOD 200%, LOD adaptatif désacti
 
 ## GENESIS 009 / V17.040 (candidate)
 Z MEMORY 006: opt-in real CPU screen-local LT visibility preparation and exact normal/roughness authored mip deduplication. Use LANCER_GENESIS009.bat. Set CSE_WARP_ZMEMORY006_COPY=1 to compare arena copying against default no-copy scheduling. The whole-scene BVH/texture cross-module working set remains a research task; current live adapter covers visibility records only. The coverage009 64-bit CPU reference is not a GPU raster/depth replacement. MSVC Inline profile is opt-in; LTCG excluded due to audit failure. No performance guarantee. Normal launch preserves 008 behavior.
+
+The standalone benchmark bundle includes the validated V17.039 reference and V17.650 scene. BENCH_GENESIS009_AB.bat measures 6 modes (008 reference, 009 baseline, visibility, textures, combined, combined+copy) with 2 reversed-order rounds; the 720p launcher is optional. Actual CPU visibility activation and texture allocation are logged. No image parity or FPS claim until the real hardware test.

@@ -6,6 +6,8 @@
 #include <utility>
 #include <functional>
 #include <array>
+#include <atomic>
+#include <cstdio>
 #include <cmath>
 #include "m3d_zmemory006.h"
 #include "../../../../v17/research/zmemory006/working_set.h"
@@ -39,7 +41,7 @@ struct PreparedFrame {
     std::shared_ptr<const Catalogue> catalogue;
     std::vector<uint8_t> opaque,boxes;
     std::shared_ptr<const OpticalResult> optical;
-    bool lt25MemoHit=false,lt25FastVisibility=false;
+    bool lt25MemoHit=false,lt25FastVisibility=false,zMemory006WorkingSet=false;
 };
 inline PreparedFrame prepare(const Camera& camera,std::shared_ptr<const Catalogue> catalogue){
     PreparedFrame frame;frame.camera=camera;frame.catalogue=std::move(catalogue);
@@ -136,6 +138,9 @@ public:
                     }
                     return 0;
                 },stats);
+                frame.zMemory006WorkingSet=true;
+                static std::atomic<bool> reported{false};
+                if(!reported.exchange(true))std::fprintf(stderr,"[Z MEMORY 006] CPU visibility working set active: jobs=%zu groups=%zu packed=%d copied=%zu fallback=%zu\n",jobs.size(),stats.groups,int(config.pack),stats.copiedBytes,stats.fallback);
                 frame.lt25FastVisibility=true;return frame;
             }
             auto fill=[&](const auto& spheres,auto& mask){

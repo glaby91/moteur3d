@@ -58,6 +58,7 @@ int main(){
         c.tanHalf=.45f+float(i%9)*.13f;c.aspect=1.f+float(i%4)*.3f;
         const auto ref=prepare(c,catalogue);const auto candidate=moving.prepare(c,catalogue);
         assert(ref.opaque==candidate.opaque&&ref.boxes==candidate.boxes);
+        if(m3d::zm006::enabled("CSE_WARP_ZMEMORY006_WORKING_SET"))assert(candidate.zMemory006WorkingSet);
     }
     Exchange exchange;
     std::atomic<bool> done{false};

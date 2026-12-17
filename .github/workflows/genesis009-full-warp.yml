@@ -86,7 +86,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force "$dist/materials"|Out-Null
           Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
-          Copy-Item v17/tools/BENCH_GENESIS008_AB.ps1,v17/tools/BENCH_GENESIS008_AB.bat,v17/tools/MODULE_INDEX_GENESIS009.json,v17/README.md $dist
+          Copy-Item v17/tools/BENCH_GENESIS009_AB.ps1,v17/tools/BENCH_GENESIS009_AB.bat,v17/tools/MODULE_INDEX_GENESIS009.json,v17/README.md $dist
           @('@echo off','cd /d "%~dp0"','set CSE_WARP_ZMEMORY006_WORKING_SET=1','set CSE_WARP_ZMEMORY006_TEXTURES=1','start "" "%~dp0moteur3d_v17.exe"')|Set-Content "$dist/LANCER_GENESIS009.bat" -Encoding ascii
           windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -145,6 +145,57 @@ jobs:
           name: GENESIS009-startup-diagnostics
           path: diagnostics/
           if-no-files-found: warn
+  benchmark-bundle:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CSE-WARP-GENESIS009-V17.040-Windows-x64
+          path: inputs/candidate
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50114993860
+          name: CSE-WARP-GENESIS008-V17.039-Windows-x64
+          path: inputs/reference
+      - uses: actions/download-artifact@v4
+        with:
+          name: GENESIS009-V17.650-AB-reference-scene
+          path: inputs/scene
+      - name: Assemble verified standalone six-mode benchmark
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $candidate=@(Get-ChildItem inputs/candidate -Recurse -File -Filter moteur3d_v17.exe)
+          $reference=@(Get-ChildItem inputs/reference -Recurse -File -Filter moteur3d_v17.exe)
+          if($candidate.Count -ne 1 -or $reference.Count -ne 1){throw 'Ambiguous engine'}
+          $root=Join-Path $PWD 'dist-bench/CSE-WARP-GENESIS009-BENCH'
+          New-Item -ItemType Directory -Force $root,"$root/reference"|Out-Null
+          Get-ChildItem $candidate[0].DirectoryName -Force|Copy-Item -Destination $root -Recurse -Force
+          Get-ChildItem $reference[0].DirectoryName -Force|Copy-Item -Destination "$root/reference" -Recurse -Force
+          $archive=Get-ChildItem inputs/scene -Recurse -File -Filter V17-scene.zip|Select-Object -First 1
+          if(!$archive -or (Get-FileHash $archive.FullName).Hash.ToLowerInvariant() -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162'){throw 'Scene hash mismatch'}
+          Expand-Archive $archive.FullName -DestinationPath inputs/scene-extracted
+          Copy-Item inputs/scene-extracted/benchmark-civic $root -Recurse
+          foreach($dir in @($root,"$root/reference")){
+            foreach($item in @('moteur3d_v17.exe','moteur3d_v16_core.dll','Qt6Core.dll','platforms/qwindows.dll','shaders','shader-bytecode')){
+              if(!(Test-Path (Join-Path $dir $item))){throw "Missing $dir/$item"}
+            }
+          }
+          if((Get-Content "$root/BUILD_INFO.json" -Raw|ConvertFrom-Json).product -ne '17.040' -or (Get-Content "$root/reference/BUILD_INFO.json" -Raw|ConvertFrom-Json).product -ne '17.039'){throw 'Wrong build versions'}
+          if((Get-Content "$root/benchmark-civic/scene.json" -Raw|ConvertFrom-Json).revision -ne 'V17.650'){throw 'Wrong scene'}
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile("$root/BENCH_GENESIS009_AB.ps1",[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){throw ($errors|Out-String)}
+          @('@echo off','cd /d "%~dp0"','call "%~dp0BENCH_GENESIS009_AB.bat" -Height 720')|Set-Content "$root/BENCH_GENESIS009_AB_720P.bat" -Encoding ascii
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-GENESIS009-BENCH-COMPLET-Windows-x64
+          path: dist-bench/
+          if-no-files-found: error
+          compression-level: 4
   coverage-sweep:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
