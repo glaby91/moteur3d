@@ -113,9 +113,20 @@ function Run-Profile($p){
  Set-Proc CSE_WARP_LT2_PROFILE_WIDTH ([string]$p.width);Set-Proc CSE_WARP_LT2_PROFILE_HEIGHT ([string]$p.height)
  $json=Join-Path $out ($p.id+'.json');Set-Proc CSE_WARP_LT2_BENCH_OUTPUT $json
  $stderr=Join-Path $out ($p.id+'-engine.err');$stdout=Join-Path $out ($p.id+'-engine.log')
- $script:child=Start-Process -FilePath $exe -ArgumentList ('"'+$scene+'"') -WorkingDirectory $root -PassThru -RedirectStandardError $stderr -RedirectStandardOutput $stdout
- # Retain the native process handle before waiting (Windows PowerShell 5.1).
-   $null=$script:child.Handle
+ # Use .NET Process directly; Start-Process -PassThru can lose ExitCode on PS 5.1.
+ $info=New-Object System.Diagnostics.ProcessStartInfo
+ $info.FileName=$exe
+ $info.Arguments=('"'+$scene+'"')
+ $info.WorkingDirectory=$root
+ $info.UseShellExecute=$false
+ $info.RedirectStandardOutput=$true
+ $info.RedirectStandardError=$true
+ $script:child=[System.Diagnostics.Process]::Start($info)
+ $stdoutFile=[IO.File]::Open($stdout,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ $stderrFile=[IO.File]::Open($stderr,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ $stdoutTask=$script:child.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
+ $stderrTask=$script:child.StandardError.BaseStream.CopyToAsync($stderrFile)
+ try {
    $clock=[Diagnostics.Stopwatch]::StartNew()
    $forced=$false
    while(!$script:child.WaitForExit(100)){
@@ -138,8 +149,10 @@ function Run-Profile($p){
     if($clock.ElapsedMilliseconds -gt 720000){throw 'Engine timeout before completed report'}
    }
    $code=$script:child.ExitCode
-   if($null -eq $code -and !$forced){throw 'Process exit code unavailable; inspect diagnostic logs'}
-   $script:child.Dispose();$script:child=$null
+   } finally {
+     if(!$script:child.HasExited){$script:child.Kill();$script:child.WaitForExit()}
+     try { $stdoutTask.GetAwaiter().GetResult(); $stderrTask.GetAwaiter().GetResult() } finally { $stdoutFile.Dispose();$stderrFile.Dispose();$script:child.Dispose();$script:child=$null }
+   }
  if(!(Test-Path -LiteralPath $json)){throw "Engine failed ($code): no JSON report; check write permission and application startup"}
  $r=Get-Content -LiteralPath $json -Raw|ConvertFrom-Json
  if((!$forced -and $code -ne 0) -or $r.error){

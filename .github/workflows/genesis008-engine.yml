@@ -78,18 +78,20 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { $errors | Format-List; throw "PowerShell parse error: $file" }
           }
-      - name: Check Windows PowerShell process exit codes
+      - name: Check native process exit codes
         shell: powershell
         run: |
           foreach ($expected in @(0,19)) {
-            $log = Join-Path $env:RUNNER_TEMP "lt25-process-$expected.log"
-            $err = Join-Path $env:RUNNER_TEMP "lt25-process-$expected.err"
-            $p = Start-Process -FilePath "$env:ComSpec" -ArgumentList "/d /c exit $expected" -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
-            $null = $p.Handle
-            if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Process test timeout' }
-            $actual = $p.ExitCode
-            $p.Dispose()
-            if ($null -eq $actual -or $actual -ne $expected) { throw "Process test: expected $expected, got $actual" }
+            $info=New-Object System.Diagnostics.ProcessStartInfo
+            $info.FileName=$env:ComSpec
+            $info.Arguments="/d /c exit $expected"
+            $info.UseShellExecute=$false
+            $p=[System.Diagnostics.Process]::Start($info)
+            try {
+              if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Process test timeout' }
+              $actual=$p.ExitCode
+              if ($actual -ne $expected) { throw "Process test: expected $expected, got $actual" }
+            } finally { $p.Dispose() }
           }
       - uses: actions/setup-python@v5
         with:
