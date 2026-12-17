@@ -79,8 +79,9 @@ def acquire(a):
         # remain visible to non-camera rays, including glossy reflection rays.
         obj.visible_camera=True
         sc.render.use_border=True;sc.render.use_crop_to_border=True
-        sc.render.border_min_x=x0/a.width;sc.render.border_max_x=x1/a.width
-        sc.render.border_min_y=y0/a.height;sc.render.border_max_y=y1/a.height
+        # Bias normalized float bounds by a fraction of a pixel to avoid truncation drift.
+        sc.render.border_min_x=(x0+.25)/a.width if x0 else 0.;sc.render.border_max_x=min(1.,(x1+.25)/a.width)
+        sc.render.border_min_y=(y0+.25)/a.height if y0 else 0.;sc.render.border_max_y=min(1.,(y1+.25)/a.height)
         name=f"facet-{idx:05d}.exr";sc.render.filepath=str((a.out/name).resolve());sc.cycles.seed=2500
         try:bpy.ops.render.render(write_still=True)
         finally:obj.visible_camera=False
