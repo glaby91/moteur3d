@@ -191,7 +191,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v16",
         "v17"
@@ -246,7 +246,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "025",
+      "revision": "026",
       "engines": [
         "v16",
         "v17"
@@ -530,12 +530,12 @@
     },
     {
       "id": "z_memory",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Shared light grid, compact textures, exact position stream, split vertex layout, depth-only fetch and timestamp telemetry. Experimental CPU screen-local visibility working sets and exact normal/roughness mip deduplication (opt-in).",
+      "description": "Shared light grid, compact textures, exact position stream, split vertex layout, depth-only fetch and timestamp telemetry. Experimental CPU screen-local visibility working sets and exact normal/roughness mip deduplication (opt-in). Persistent Morton-ordered CPU visibility layout, bounded exact empty-light-grid rejection (opt-in).",
       "dependencies": [],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_light_grid.h",

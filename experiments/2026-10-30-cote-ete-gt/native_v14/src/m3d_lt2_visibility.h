@@ -60,25 +60,88 @@ class MovingVisibility {
     struct Sphere {V center;float radius;};
     std::weak_ptr<const Catalogue> owner_;
     std::vector<Sphere> opaque_,boxes_;
+    // Immutable spatial order, rebuilt only on catalogue generation change.
+    struct SpatialRecord {Sphere sphere;uint32_t taggedIndex;};
+    std::vector<SpatialRecord> spatial_;
+    bool spatialMode_=false;
+    static uint32_t spread(uint32_t x) noexcept {
+        x&=1023u;x=(x|(x<<16))&0x030000ffu;x=(x|(x<<8))&0x0300f00fu;
+        x=(x|(x<<4))&0x030c30c3u;x=(x|(x<<2))&0x09249249u;return x;
+    }
+    void buildSpatial(const Catalogue& cat){
+        const size_t count=cat.opaque.size()+cat.boxes.size();
+        spatial_.reserve(count);
+        auto add=[&](const auto& chunks,uint32_t tag){
+            for(uint32_t i=0;i<chunks.size();++i){
+                const auto& c=chunks[i];
+                spatial_.push_back({{(c.mn+c.mx)*.5f,length(c.mx-c.mn)*.5f+.01f},i|tag});
+            }
+        };
+        add(cat.opaque,0);add(cat.boxes,0x80000000u);
+        if(spatial_.empty())return;
+        double lo[3]={1.e300,1.e300,1.e300},hi[3]={-1.e300,-1.e300,-1.e300};
+        for(const auto& r:spatial_){
+            const double a[3]={r.sphere.center.x,r.sphere.center.y,r.sphere.center.z};
+            for(unsigned k=0;k<3;++k)if(std::isfinite(a[k])){lo[k]=std::min(lo[k],a[k]);hi[k]=std::max(hi[k],a[k]);}
+        }
+        struct Key {uint32_t code,index;};
+        std::vector<Key> keys;keys.reserve(count);
+        for(uint32_t i=0;i<count;++i){
+            const auto& c=spatial_[i].sphere.center;const double a[3]={c.x,c.y,c.z};
+            uint32_t q[3]{};
+            for(unsigned k=0;k<3;++k)if(std::isfinite(a[k])&&hi[k]>lo[k])
+                q[k]=uint32_t(std::clamp((a[k]-lo[k])/(hi[k]-lo[k]),0.,1.)*1023.);
+            keys.push_back({spread(q[0])|(spread(q[1])<<1)|(spread(q[2])<<2),i});
+        }
+        std::sort(keys.begin(),keys.end(),[](const Key& a,const Key& b){return a.code==b.code?a.index<b.index:a.code<b.code;});
+        std::vector<SpatialRecord> ordered;ordered.reserve(count);
+        for(auto k:keys)ordered.push_back(spatial_[k.index]);
+        spatial_.swap(ordered);
+    }
     static constexpr std::size_t maxBytes=4u*1024u*1024u;
-    void reset(){owner_.reset();std::vector<Sphere>().swap(opaque_);std::vector<Sphere>().swap(boxes_);}
+    void reset(){owner_.reset();std::vector<Sphere>().swap(opaque_);std::vector<Sphere>().swap(boxes_);std::vector<SpatialRecord>().swap(spatial_);spatialMode_=false;}
 public:
     PreparedFrame prepare(const Camera& camera,const std::shared_ptr<const Catalogue>& cat){
-        if(!cat||cat->opaque.size()>maxBytes/sizeof(Sphere)||cat->boxes.size()>maxBytes/sizeof(Sphere)-cat->opaque.size()){
+        const bool persistent=m3d::zm006::enabled("CSE_WARP_ZMEMORY007_PERSISTENT");
+        const size_t stride=persistent?sizeof(SpatialRecord):sizeof(Sphere);
+        if(!cat||cat->opaque.size()>maxBytes/stride||cat->boxes.size()>maxBytes/stride-cat->opaque.size()){
             reset();return m3d::lt2::prepare(camera,cat);
         }
         try{
-            if(owner_.lock()!=cat){
+            if(owner_.lock()!=cat||spatialMode_!=persistent){
                 reset();
                 auto build=[](const auto& chunks,auto& dst){
                     dst.reserve(chunks.size());
                     for(const auto& c:chunks)dst.push_back({(c.mn+c.mx)*.5f,length(c.mx-c.mn)*.5f+.01f});
                 };
-                build(cat->opaque,opaque_);build(cat->boxes,boxes_);owner_=cat;
+                if(persistent){buildSpatial(*cat);spatialMode_=true;
+                    std::fprintf(stderr,"[Z MEMORY 007] persistent layout built: records=%zu bytes=%zu\n",spatial_.size(),spatial_.size()*sizeof(SpatialRecord));
+                }else{build(cat->opaque,opaque_);build(cat->boxes,boxes_);}
+                owner_=cat;
             }
             PreparedFrame frame;frame.camera=camera;frame.catalogue=cat;
             const float h=std::max(.001f,camera.tanHalf),v=h/std::max(.001f,camera.aspect);
             const float hs=std::sqrt(1.f+h*h),vs=std::sqrt(1.f+v*v);
+            if(persistent){
+                frame.opaque.resize(cat->opaque.size());frame.boxes.resize(cat->boxes.size());
+                // Stream immutable records in 128 KiB working sets. Each mask
+                // retains its original index; never reorder render primitives.
+                constexpr size_t recordsPerBlock=(128u*1024u)/sizeof(SpatialRecord);
+                for(size_t start=0;start<spatial_.size();start+=recordsPerBlock){
+                    const size_t end=std::min(spatial_.size(),start+recordsPerBlock);
+                    for(size_t i=start;i<end;++i){
+                        const auto& r=spatial_[i];const auto& s=r.sphere;const V q=s.center-camera.eye;
+                        const float z=dot(q,camera.f);bool visible=false;
+                        if(!(z+s.radius<.08f||z-s.radius>10000.f)){
+                            const float x=dot(q,camera.r),y=dot(q,camera.u);
+                            visible=!(std::abs(x)>z*h+s.radius*hs||std::abs(y)>z*v+s.radius*vs);
+                        }
+                        auto& mask=(r.taggedIndex&0x80000000u)?frame.boxes:frame.opaque;
+                        mask[r.taggedIndex&0x7fffffffu]=uint8_t(visible);
+                    }
+                }
+                frame.lt25FastVisibility=true;frame.zMemory006WorkingSet=true;return frame;
+            }
             // Experimental screen-local CPU path. Pack records from opaque
             // and box catalogues together; publish masks in original order.
             // No culling from the tile assignment: behind-camera/non-finite

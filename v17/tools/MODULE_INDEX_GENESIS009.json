@@ -1,5 +1,5 @@
 {
-  "product": "17.040",
+  "product": "17.041",
   "scene": "V17.651",
   "referenceScene": "V17.650",
   "modules": {
@@ -17,11 +17,11 @@
     "vulkan_readback": "001",
     "vulkan_resources": "003",
     "d3d11_compute": "004",
-    "d3d11_raster_shader": "013",
+    "d3d11_raster_shader": "014",
     "d3d11_sky_shader": "001",
     "d3d11_peripheral_composite": "001",
     "d3d11_mesh": "004",
-    "d3d11_raster": "025",
+    "d3d11_raster": "026",
     "lumatrace_cpu": "004",
     "lumatrace_gpu_compute": "014",
     "dxr_backend": "001",
@@ -35,7 +35,7 @@
     "z_escargot_debug": "003",
     "z_telemetry": "008",
     "lumatrace2": "018",
-    "z_memory": "006",
+    "z_memory": "007",
     "z_gpu_analyzer": "005",
     "v17_ui": "014",
     "native_benchmark": "005",
@@ -59,5 +59,5 @@
     "nru012": "disabled",
     "shaderBytecode": "bundled"
   },
-  "status": "candidate, optional working-set and texture deduplication"
+  "status": "Z MEMORY 007 candidate, persistent CPU visibility + GPU light-grid A/B"
 }

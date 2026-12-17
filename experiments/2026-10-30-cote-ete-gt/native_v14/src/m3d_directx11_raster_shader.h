@@ -132,7 +132,9 @@ bool zMemoryLightRange(float3 p,out uint first,out uint count){
  float3 inv=asfloat(uint3(zMemoryLightGrid[3],zMemoryLightGrid[4],zMemoryLightGrid[5]));
  float3 q=floor(p*inv);if(!all(isfinite(q))||any(abs(q)>8000016.0))return false;
  int3 c=int3(q)-asint(uint3(zMemoryLightGrid[0],zMemoryLightGrid[1],zMemoryLightGrid[2]));
- if(any(c<0)||any(c>=16))return false;
+ // Grid construction encloses all positive-radius light spheres with
+ // conservative padding. Outside a validated grid there are no contributors.
+ if(any(c<0)||any(c>=16)){if(lt2IndexBounds.z==2u){count=0;return true;}return false;}
  uint cell=uint(c.x+16*(c.y+16*c.z));uint a=zMemoryLightGrid[6u+cell],b=zMemoryLightGrid[7u+cell];
  uint total=zMemoryLightGrid[4102u];
  if(b<a||b>total||total>1048576u||b-a>=lightCount*3u/4u||payload+(b+3u)/4u>lt2IndexBounds.w)return false;

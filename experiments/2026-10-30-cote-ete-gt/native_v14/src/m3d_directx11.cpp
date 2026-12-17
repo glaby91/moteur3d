@@ -649,7 +649,7 @@ public:
         });
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
         if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
-            cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
+            cb.lt2IndexBounds[2]=m3d::zm006::enabled("CSE_WARP_ZMEMORY007_EMPTY_GRID")?2u:1u;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
         HRESULT hr=S_OK;
         auto uploadFrameConstants=[&](const FrameConstants& value){

@@ -52,14 +52,21 @@ int main(){
         assert(!usable(nullptr,catalogue,c,frame.opaque.size(),frame.boxes.size()));
     }
     MovingVisibility moving;
-    for(int i=0;i<32;++i){
+    for(int i=0;i<500;++i){
         Camera c{};c.eye={p(rng),p(rng),p(rng)};
         c.f=norm(V{u(rng),u(rng),u(rng)});c.r=norm(cross(c.f,V{0,1,0}));c.u=norm(cross(c.r,c.f));
         c.tanHalf=.45f+float(i%9)*.13f;c.aspect=1.f+float(i%4)*.3f;
         const auto ref=prepare(c,catalogue);const auto candidate=moving.prepare(c,catalogue);
         assert(ref.opaque==candidate.opaque&&ref.boxes==candidate.boxes);
-        if(m3d::zm006::enabled("CSE_WARP_ZMEMORY006_WORKING_SET"))assert(candidate.zMemory006WorkingSet);
+        if(m3d::zm006::enabled("CSE_WARP_ZMEMORY006_WORKING_SET")||m3d::zm006::enabled("CSE_WARP_ZMEMORY007_PERSISTENT"))assert(candidate.zMemory006WorkingSet);
     }
+    // Same-size replacement must rebuild the persistent layout; no stale masks.
+    auto replacement=std::make_shared<Catalogue>(*catalogue);
+    for(auto& c:replacement->opaque){c.mn.x+=500.f;c.mx.x+=500.f;}
+    Camera replacementCamera{};replacementCamera.f={0,0,1};replacementCamera.r={1,0,0};replacementCamera.u={0,1,0};replacementCamera.tanHalf=1.f;replacementCamera.aspect=1.77f;
+    const auto replacementRef=prepare(replacementCamera,replacement);
+    const auto replacementNew=moving.prepare(replacementCamera,replacement);
+    assert(replacementNew.opaque==replacementRef.opaque&&replacementNew.boxes==replacementRef.boxes);
     Exchange exchange;
     std::atomic<bool> done{false};
     std::thread producer([&]{

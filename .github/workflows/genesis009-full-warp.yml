@@ -1,14 +1,14 @@
-name: GENESIS 009 - full WARP V17.040
+name: GENESIS 009 - full WARP V17.041
 on:
   push:
-    branches: [feature/genesis-009]
+    branches: [feature/genesis-009-zmemory007]
     paths: ['.github/workflows/genesis009-full-warp.yml','v17/CMakeLists.txt','v17/research/**','v17/tools/BENCH_GENESIS009*','experiments/2026-10-30-cote-ete-gt/native_v14/src/**','engine/render_modules.json']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: genesis009-full-warp
+  group: genesis009-zmemory007
   cancel-in-progress: false
 jobs:
   package:
@@ -54,7 +54,7 @@ jobs:
       - name: Test profile policy and cross-process DXBC cache including corruption
         run: |
           $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
-          ctest --test-dir build -C Release -R 'v17_scene_profile_policy|v17_cpu_optics_transport_math|v17_frame_pacing_statistical_regression|v17_vulkan_incremental_dirty_policy|v17_genesis009_.*|v17_zmemory006_500' --output-on-failure
+          ctest --test-dir build -C Release -R 'v17_scene_profile_policy|v17_cpu_optics_transport_math|v17_frame_pacing_statistical_regression|v17_vulkan_incremental_dirty_policy|v17_genesis009_.*|v17_zmemory006_500|v17_zmemory_light_grid_checks' --output-on-failure
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $exe=Get-ChildItem build -Recurse -Filter v17_shader_disk_cache_smoke.exe|Select-Object -First 1
           if (!$exe) { throw 'Shader cache smoke missing' }
@@ -72,7 +72,7 @@ jobs:
         run: |
           $exe=Get-ChildItem build -Recurse -File -Filter moteur3d_v17.exe|Select-Object -First 1
           if (!$exe) { throw 'WARP executable missing' }
-          $dist=Join-Path $PWD 'dist/CSE-WARP-GENESIS009-V17.040'
+          $dist=Join-Path $PWD 'dist/CSE-WARP-GENESIS009-ZMEM007-V17.041'
           New-Item -ItemType Directory -Force $dist|Out-Null
           foreach ($item in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico')) {
             $src=Join-Path $exe.DirectoryName $item
@@ -87,18 +87,18 @@ jobs:
           New-Item -ItemType Directory -Force "$dist/materials"|Out-Null
           Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
           Copy-Item v17/tools/BENCH_GENESIS009_AB.ps1,v17/tools/BENCH_GENESIS009_AB.bat,v17/tools/MODULE_INDEX_GENESIS009.json,v17/README.md $dist
-          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ZMEMORY006_WORKING_SET=1','set CSE_WARP_ZMEMORY006_TEXTURES=1','start "" "%~dp0moteur3d_v17.exe"')|Set-Content "$dist/LANCER_GENESIS009.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ZMEMORY006_WORKING_SET=0','set CSE_WARP_ZMEMORY007_PERSISTENT=1','set CSE_WARP_ZMEMORY006_TEXTURES=1','start "" "%~dp0moteur3d_v17.exe"')|Set-Content "$dist/LANCER_GENESIS009.bat" -Encoding ascii
           windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:GITHUB_SHA|Set-Content "$dist/REVISION.txt"
-          @{product='17.040';sceneReference='V17.650';sceneChannel='V17.651';bundledProfiles=@();nru012='disabled';sceneDelivery='on-demand';git=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID}|ConvertTo-Json|Set-Content "$dist/BUILD_INFO.json"
+          @{product='17.041';sceneReference='V17.650';sceneChannel='V17.651';bundledProfiles=@();nru012='disabled';sceneDelivery='on-demand';git=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID}|ConvertTo-Json|Set-Content "$dist/BUILD_INFO.json"
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
       - name: Precompile actual raster and LumaTrace bytecode in package
         timeout-minutes: 20
         run: |
-          $dist=(Resolve-Path dist/CSE-WARP-GENESIS009-V17.040).Path
+          $dist=(Resolve-Path dist/CSE-WARP-GENESIS009-ZMEM007-V17.041).Path
           $smoke=Get-ChildItem build -Recurse -Filter v17_raster_warp_smoke.exe|Select-Object -First 1
           if (!$smoke) { throw 'Native raster smoke missing' }
           Copy-Item $smoke.FullName "$dist/v17_raster_warp_smoke.exe"
@@ -118,7 +118,7 @@ jobs:
           Remove-Item "$dist/v17_raster_warp_smoke.exe"
       - name: Verify scene-free package and report size
         run: |
-          $dist=(Resolve-Path dist/CSE-WARP-GENESIS009-V17.040).Path
+          $dist=(Resolve-Path dist/CSE-WARP-GENESIS009-ZMEM007-V17.041).Path
           foreach ($name in @('benchmark-civic','pavillon01','material-lab','pripyat-photo2scene-proof','scene-profiles','nru012')) {
             if (Test-Path (Join-Path $dist $name)) { throw "Unexpected bundled scene: $name" }
           }
@@ -129,7 +129,7 @@ jobs:
           } | Sort-Object bytes -Descending | Export-Csv diagnostics/package-sizes.csv -NoTypeInformation
       - uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-GENESIS009-V17.040-Windows-x64
+          name: CSE-WARP-GENESIS009-ZMEM007-V17.041-Windows-x64
           path: dist/
           if-no-files-found: error
           compression-level: 6
@@ -152,26 +152,26 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: CSE-WARP-GENESIS009-V17.040-Windows-x64
+          name: CSE-WARP-GENESIS009-ZMEM007-V17.041-Windows-x64
           path: inputs/candidate
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50114993860
-          name: CSE-WARP-GENESIS008-V17.039-Windows-x64
+          run-id: 50162910420
+          name: CSE-WARP-GENESIS009-V17.040-Windows-x64
           path: inputs/reference
       - uses: actions/download-artifact@v4
         with:
           name: GENESIS009-V17.650-AB-reference-scene
           path: inputs/scene
-      - name: Assemble verified standalone six-mode benchmark
+      - name: Assemble verified standalone five-mode benchmark
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $candidate=@(Get-ChildItem inputs/candidate -Recurse -File -Filter moteur3d_v17.exe)
           $reference=@(Get-ChildItem inputs/reference -Recurse -File -Filter moteur3d_v17.exe)
           if($candidate.Count -ne 1 -or $reference.Count -ne 1){throw 'Ambiguous engine'}
-          $root=Join-Path $PWD 'dist-bench/CSE-WARP-GENESIS009-BENCH'
+          $root=Join-Path $PWD 'dist-bench/CSE-WARP-GENESIS009-ZMEM007-BENCH'
           New-Item -ItemType Directory -Force $root,"$root/reference"|Out-Null
           Get-ChildItem $candidate[0].DirectoryName -Force|Copy-Item -Destination $root -Recurse -Force
           Get-ChildItem $reference[0].DirectoryName -Force|Copy-Item -Destination "$root/reference" -Recurse -Force
@@ -184,7 +184,7 @@ jobs:
               if(!(Test-Path (Join-Path $dir $item))){throw "Missing $dir/$item"}
             }
           }
-          if((Get-Content "$root/BUILD_INFO.json" -Raw|ConvertFrom-Json).product -ne '17.040' -or (Get-Content "$root/reference/BUILD_INFO.json" -Raw|ConvertFrom-Json).product -ne '17.039'){throw 'Wrong build versions'}
+          if((Get-Content "$root/BUILD_INFO.json" -Raw|ConvertFrom-Json).product -ne '17.041' -or (Get-Content "$root/reference/BUILD_INFO.json" -Raw|ConvertFrom-Json).product -ne '17.040'){throw 'Wrong build versions'}
           if((Get-Content "$root/benchmark-civic/scene.json" -Raw|ConvertFrom-Json).revision -ne 'V17.650'){throw 'Wrong scene'}
           $tokens=$null;$errors=$null
           [System.Management.Automation.Language.Parser]::ParseFile("$root/BENCH_GENESIS009_AB.ps1",[ref]$tokens,[ref]$errors)|Out-Null
@@ -192,7 +192,7 @@ jobs:
           @('@echo off','cd /d "%~dp0"','call "%~dp0BENCH_GENESIS009_AB.bat" -Height 720')|Set-Content "$root/BENCH_GENESIS009_AB_720P.bat" -Encoding ascii
       - uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-GENESIS009-BENCH-COMPLET-Windows-x64
+          name: CSE-WARP-GENESIS009-ZMEM007-BENCH-COMPLET-Windows-x64
           path: dist-bench/
           if-no-files-found: error
           compression-level: 4
