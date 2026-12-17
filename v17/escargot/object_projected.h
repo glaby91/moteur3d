@@ -4,6 +4,7 @@
 #include "atlas010.h"
 #include "ze2_visibility.h"
 #include "ze2_temporal.h"
+#include "ze2_radial002.h"
 #include <cstdlib>
 #include <cstring>
 #include "src/m3d_lt2_visibility.h"
@@ -152,6 +153,8 @@ class Session {
     std::map<size_t,LockedSources> locked_;
     bool temporal_=false;
     bool stability001_=false;
+    bool radial002_=false;
+    std::map<size_t,unsigned> radialLevels_;
     bool atomicSources_=false;
     uint32_t ze2MaxBudget_=400000;
     bool ze2AutoBudget_=true;
@@ -563,8 +566,7 @@ class Session {
         lastAtomicPanelField_=panelField&&atomicSources_;
         // A pool in a primary layer must not toggle the entire field back
         // to the old 75/25 split. Reserve at least 23232 for other primaries.
-        constexpr uint32_t panelLimit=1536;
-        static_assert(panelLimit*64u<=triangleBudget,"panel budget");
+        const uint32_t panelLimit=radial002_&&stableDirect?std::min(1536u,triangleBudget*3u/4u/uint32_t(std::max(size_t(1),admitted.size()))):1536u;
         std::array<uint32_t,maxReceivers> primaryLimits{};
         if(panelField&&!atomicSources_){
             uint32_t other=0;
@@ -987,7 +989,7 @@ class Session {
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
             r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?(compactAtlas_?35u:50u):opticalPercent(a.opticalRoughness);
             if(atomicSources_&&panelField&&mirrorPanel(admitted[k])&&k<maxReceivers)r.resolutionPercent=75u;
-            if(atomicSources_&&extra&&k>=maxReceivers)r.resolutionPercent=atlasTiles_[k-maxReceivers].percent;
+            if((atomicSources_||radial002_)&&extra&&k>=maxReceivers)r.resolutionPercent=atlasTiles_[k-maxReceivers].percent;
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
             r.x=std::max(0,a.bounds.x-1);r.y=std::max(0,a.bounds.y-1);
@@ -1024,6 +1026,8 @@ public:
         temporal_=ze2_&&(!temporal||std::strcmp(temporal,"0")!=0);
         const char* stable=std::getenv("CSE_WARP_ZE2_STABILITY_001");
         stability001_=ze2_&&stable&&std::strcmp(stable,"1")==0;
+        const char* radial=std::getenv("CSE_WARP_ZE2_RADIAL_002");
+        radial002_=stability001_&&radial&&std::strcmp(radial,"1")==0;
         const char* atomic=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
         atomicSources_=ze2_&&atomic&&std::strcmp(atomic,"1")==0;
         if(atomicSources_){
@@ -1155,6 +1159,7 @@ public:
                 anchors_.clear();
                 compactAtlas_=false;
                 locked_.clear();
+                radialLevels_.clear();
             }
         }
         if(adaptive_&&!spiral&&!stableDirect){
@@ -1242,19 +1247,21 @@ public:
         atlasTiles_.clear();
         // Dense atomic mode admits up to 128 distinct visible receivers;
         // the actual count is bounded by the existing atlas and candidates.
-        const size_t receiverLimit=dense?(atomicSources_?128u:64u):atlas010::maxReceivers;
-        atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75),atomicSources_&&dense);
+        const bool radial=radial002_&&stableDirect&&dense;
+        const size_t receiverLimit=dense?((atomicSources_||radial)?128u:64u):atlas010::maxReceivers;
+        atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75),(atomicSources_||radial)&&dense);
         for(const auto& a:candidates){
             if(used[a.candidate.object])continue;
             if(admitted.size()>=maxReceivers){
                 atlas010::Tile tile;
                 const auto& b=a.candidate.bounds;
                 if(!atlas_||admitted.size()>=receiverLimit){++m.deferred;continue;}
-                const unsigned preferred=atomicSources_&&dense?(uint64_t(b.w)*b.h>=4000?75u:50u):(compactAtlas_?35u:50u);
+                unsigned preferred=atomicSources_&&dense?(uint64_t(b.w)*b.h>=4000?75u:50u):(compactAtlas_?35u:50u);
+                if(radial){const auto it=radialLevels_.find(a.index);preferred=ze2::radial002::level(b.x,b.y,b.w,b.h,w,h,it==radialLevels_.end()?0u:it->second);radialLevels_[a.index]=preferred;}
                 auto place=[&](unsigned percent){return pack.add(std::max(0,b.x-1),std::max(0,b.y-1),
                       std::min(w,b.x+b.w+1)-std::max(0,b.x-1),
                       std::min(h,b.y+b.h+1)-std::max(0,b.y-1),w,h,percent,tile);};
-                if(!place(preferred)&&!(atomicSources_&&dense&&((preferred>50&&place(50))||place(35)))){
+                if(!place(preferred)&&!(atomicSources_&&dense&&((preferred>50&&place(50))||place(35)))&&!(radial&&((preferred>50&&place(50))||(preferred>35&&place(35))||(preferred>25&&place(25))))){
                     ++m.deferred;continue;
                 }
                 atlasTiles_.push_back(tile);
