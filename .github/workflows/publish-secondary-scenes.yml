@@ -1,0 +1,81 @@
+name: Publish secondary scenes from master
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/publish-secondary-scenes.yml'
+      - 'scenes/v16/material-lab/**'
+      - 'scenes/v16/pavillon01/**'
+      - 'scenes/v16/pripyat/**'
+      - 'scenes/v16/pripyat-photo2scene-proof/**'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-secondary-scenes-master
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate manifests and package scenes independently
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          root = pathlib.Path('scenes/v16')
+          out = pathlib.Path('scene-dist')
+          out.mkdir()
+          catalog = []
+          names = ['pavillon01', 'material-lab', 'pripyat', 'pripyat-photo2scene-proof']
+          for name in names:
+              folder = root / name
+              scene = json.loads((folder / 'scene.json').read_text(encoding='utf-8'))
+              assert scene['format'] == 'm3d-scene-v16' and scene['sectors'], name
+              for sector in scene['sectors']:
+                  for key in ('geometry', 'instances', 'materials', 'pbr', 'lighting', 'cameras', 'environment'):
+                      for ref in sector.get(key, []):
+                          path = (folder / ref).resolve()
+                          assert path.is_relative_to(folder.resolve()) and path.is_file(), (name, ref)
+                          if path.suffix.lower() == '.json':
+                              json.loads(path.read_text(encoding='utf-8'))
+              archive = out / (name + '.zip')
+              with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+                  for path in sorted(folder.rglob('*')):
+                      if path.is_file():
+                          assert not path.is_symlink(), path
+                          z.write(path, pathlib.Path(name) / path.relative_to(folder))
+              with zipfile.ZipFile(archive) as z:
+                  assert z.testzip() is None and name + '/scene.json' in z.namelist()
+              catalog.append(dict(id=name, name=scene['name'], archive=archive.name,
+                                  sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                                  bytes=archive.stat().st_size, source='master', commit=os.environ['GITHUB_SHA'],
+                                  validation='manifest and archive integrity only'))
+          (out / 'SCENE_CATALOG.json').write_text(json.dumps(catalog, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WARP-secondary-scenes-master
+          path: scene-dist/
+          if-no-files-found: error
+      - name: Publish versioned secondary-scene release without changing the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="secondary-scenes-${GITHUB_SHA}"
+          cat > /tmp/scene-notes.md <<'EOF'
+          Four independent native scene archives from master. Extract each directory and open its scene.json in CSE WARP. Manifest references and ZIP integrity checked; GPU rendering and visual compatibility are not certified. Photo2Scene is a partial unvalidated proof; Pripyat modular is a historical scene.
+          
+          External scenes remain independently versioned:
+          - [Main Z-ORB V17.650](https://github.com/glaby91/moteur3d-scene/releases/tag/scene-z-orb-V17.650)
+          - [Bistro Interior / Exterior 003 R3](https://github.com/glaby91/bistro52/releases/tag/bistro-003-r3)
+          - [HYDRA development branch](https://github.com/glaby91/moteur3d-scene/tree/feature/hydra-01-master) (not promoted or validated here).
+          EOF
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" scene-dist/* --clobber
+          else
+            gh release create "$tag" scene-dist/* --target "$GITHUB_SHA" --title "CSE WARP — secondary scenes master ${GITHUB_SHA:0:8}" --notes-file /tmp/scene-notes.md --prerelease --latest=false
+          fi
