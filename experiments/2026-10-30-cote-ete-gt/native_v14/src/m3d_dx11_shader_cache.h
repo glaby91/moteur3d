@@ -11,6 +11,10 @@
 #include <map>
 #include <string>
 #include <utility>
+// Qt keyword macros must not leak into native LT2 structures (notably slots).
+#pragma push_macro("slots")
+#pragma push_macro("signals")
+#pragma push_macro("emit")
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -19,6 +23,9 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QtEndian>
+#pragma pop_macro("emit")
+#pragma pop_macro("signals")
+#pragma pop_macro("slots")
 namespace m3d::dx11 {
 inline bool startupProfile() noexcept {
     const char* s=std::getenv("M3D_V17_LT_STARTUP_PROFILE");
