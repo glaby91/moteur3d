@@ -332,6 +332,7 @@ public:
     }
     ~EscargotFrameProfile(){if(open_)c_->End(disjoint_.Get());}
 };
+#include "m3d_zraster_profile001.h"
 class DirectX11Preview {
     using Clock=std::chrono::steady_clock;
     struct ReadbackSlot {
@@ -719,6 +720,7 @@ public:
         const bool nativeTimingEnabled=nativeHwnd&&lumaBvh&&!profileEnabled&&(!timingOpt||std::strcmp(timingOpt,"0")!=0);
         zmemory::NativeTiming::Scope nativeTiming(zMemoryTiming_,device_.Get(),context_.Get(),nativeTimingEnabled,solarHour,cam.eye,w,h);
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
+        ZRasterProfile001 zr(device_.Get(),context_.Get(),w,h,nativeHwnd!=nullptr);zr.mark("lt_compute");
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
         const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
         const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
@@ -765,6 +767,8 @@ public:
         size_t reflectSlot=0;
         auto drawScene=[&](ID3D11RenderTargetView* rt,ID3D11DepthStencilView* ds,
                            int pw,int ph,bool scissor,bool skipCore)->bool{
+            const bool zrMirror=cb.zPlaneIds[3]>.5f;
+            zr.mark(zrMirror?"mirror_sky_setup":"main_sky_setup");
             if(multires){
                 cb.peripheralControls[0]=skipCore?1.f:(scissor?2.f:0.f);
                 cb.peripheralControls[1]=1.f/float(pw);
@@ -965,6 +969,7 @@ public:
             lt25DepthReordered=lt25DepthReordered||(planStatic&&depthRunsStatic_.ordered)||(planBoxes&&depthRunsBoxes_.ordered);
             lt25DepthRuns+=uint32_t((planStatic?depthRunsStatic_.depth.size():0)+(planBoxes?depthRunsBoxes_.depth.size():0));
         }
+        zr.mark(zrMirror?"mirror_depth":"main_depth");
         if(depthPrepass){
             if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
@@ -1026,6 +1031,7 @@ public:
             context_->PSSetShader(mainPixel,nullptr,0);
             bindMainGeometry();
         }
+        zr.mark(zrMirror?"mirror_opaque":"main_opaque");
         if(vertexCount_){
             if(compact){if(compactCount){context_->DrawIndexed(compactCount,0,0);++drawCalls;}submittedVertices+=compactCount;reflectColorTriangles+=compactCount/3;}
             else if(!cullEnabled){
@@ -1197,6 +1203,7 @@ public:
             context_->VSSetShader(vs_.Get(),nullptr,0);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
+        zr.mark(zrMirror?"mirror_tail":"main_transparent");
         if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
             const auto& transparentOrder=transparentSort_.sort(activeCam.f);
             // The same immutable geometry and exact sorted order produce the
@@ -1227,6 +1234,7 @@ public:
             }
             return true;
         };
+        zr.mark("optics");
         // Secondary passes only render opaque geometry. No recursive reflections.
         ID3D11ShaderResourceView* noOptics[3]={nullptr,nullptr,nullptr};
         context_->PSSetShaderResources(8,3,noOptics);
@@ -1254,6 +1262,7 @@ public:
                 if(timing){context_->End(timing->end.Get());context_->End(timing->disjoint.Get());timing->pending=true;++reflectionTimingEpoch_;}
                 return false;
             }
+            zr.mark("mirror_tail_setup");
             context_->OMSetRenderTargets(0,nullptr,nullptr);
             cb.zPlaneIds[i]=float(id+1u);
             auto put4=[](float* dest,V v,float w){dest[0]=v.x;dest[1]=v.y;dest[2]=v.z;dest[3]=w;};
@@ -1269,6 +1278,7 @@ public:
         if(multires){
             if(!drawScene(lowRtv_.Get(),lowDsv_.Get(),lowW_,lowH_,false,true) ||
                !drawScene(rtv_.Get(),dsv_.Get(),w,h,true,false))return false;
+            zr.mark("multires_merge");
             if(sampleCount_>1)
                 context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             context_->OMSetRenderTargets(1,mergeRtv_.GetAddressOf(),nullptr);
@@ -1290,6 +1300,7 @@ public:
             ID3D11ShaderResourceView* empty[]={nullptr,nullptr};
             context_->PSSetShaderResources(0,2,empty);
         }else if(!drawScene(rtv_.Get(),dsv_.Get(),w,h,false,false))return false;
+        zr.mark("atmosphere");
         // Apply atmosphere to primary camera only.
         const bool atmosphereOn=atmosphereDensity>0.f;
         if(atmosphereOn){
@@ -1300,7 +1311,7 @@ public:
                 sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,shadowDepthScale_,error))return false;
             ++drawCalls;
         }
-        nativeTiming.mark(3);frameProfile.mark(3);
+        nativeTiming.mark(3);frameProfile.mark(3);zr.mark("resolve_copy");
         // Native DXGI presentation: all transfers remain on the GPU. The
         // offscreen raster and MSAA targets are reused; no CPU staging,
         // Map, swizzle, QImage or Qt painter is touched on this path.
@@ -1325,7 +1336,7 @@ public:
             }
             context_->CopyResource(backBuffer.Get(),gpuSource);
             backBuffer.Reset(); // flip-model swapchain must not retain the backbuffer
-            nativeTiming.finish();frameProfile.finish(escProfile);
+            zr.finish();nativeTiming.finish();frameProfile.finish(escProfile);
             if(slot.queryReady){
                 context_->End(slot.afterDraw.Get());
                 context_->End(slot.afterCopy.Get());
@@ -1444,7 +1455,7 @@ public:
             context_->End(slot.afterCopy.Get());
             context_->End(slot.disjoint.Get());
         }
-        frameProfile.finish(escProfile);
+        zr.finish();frameProfile.finish(escProfile);
         slot.submitted={};slot.submitted.escProfile=escProfile;
         slot.submitted.zMemoryTextureBytes=zMemoryTextureBytes_;slot.submitted.zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
                 slot.submitted.zMemoryNormalLayers=zMemoryNormalLayers_;slot.submitted.zMemoryRoughnessLayers=zMemoryRoughnessLayers_;slot.submitted.zMemoryTexturesCompact=zMemoryTexturesCompact_;
