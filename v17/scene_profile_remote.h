@@ -98,6 +98,7 @@ public:
     explicit Remote(QObject* parent):QObject(parent){}
     void resolve(const QString& profile,const QString& local,Done done){
         auto j=std::make_shared<Job>();j->profile=profile;j->done=std::move(done);
+        if(qEnvironmentVariableIntValue("CSE_WARP_SCENE_OFFLINE")==1){finish(j,local,QStringLiteral("Mode hors ligne : profil local"));return;}
         if(profile==QStringLiteral("nru")){finish(j,{},QStringLiteral("Format NRU distinct, aucune archive NRU publiée"));return;}
         auto* reply=network_.get(request(QStringLiteral("https://api.github.com/repos/glaby91/moteur3d-scene/releases?per_page=100"),3000));
         QTimer::singleShot(3500,reply,[reply]{if(reply->isRunning())reply->abort();});
