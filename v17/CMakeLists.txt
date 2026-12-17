@@ -946,7 +946,17 @@ if(CSE_WARP_X86_INLINE AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_GENERA
     endforeach()
 endif()
 
-add_test(NAME v17_genesis009_working_set_parity COMMAND "$<TARGET_FILE:v17_lt2_visibility_prepare_test>")
-add_test(NAME v17_genesis009_working_set_nocopy_parity COMMAND "$<TARGET_FILE:v17_lt2_visibility_prepare_test>")
+# Standalone production QA, independent of optional backend module configuration.
+find_package(Threads REQUIRED)
+add_executable(v17_genesis009_visibility_check tools/lt2_visibility_prepare_test.cpp)
+target_include_directories(v17_genesis009_visibility_check PRIVATE
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14"
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src")
+target_link_libraries(v17_genesis009_visibility_check PRIVATE Threads::Threads)
+if(MSVC)
+    target_compile_options(v17_genesis009_visibility_check PRIVATE /O2 /EHsc /utf-8)
+endif()
+add_test(NAME v17_genesis009_working_set_parity COMMAND v17_genesis009_visibility_check)
+add_test(NAME v17_genesis009_working_set_nocopy_parity COMMAND v17_genesis009_visibility_check)
 set_tests_properties(v17_genesis009_working_set_nocopy_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY006_WORKING_SET=1;CSE_WARP_ZMEMORY006_COPY=0")
 set_tests_properties(v17_genesis009_working_set_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY006_WORKING_SET=1;CSE_WARP_ZMEMORY006_COPY=1")
