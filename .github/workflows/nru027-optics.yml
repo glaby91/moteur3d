@@ -1,0 +1,66 @@
+name: NRU027 optical refinement from immutable NRU026
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru027-optics.yml','v17/nru/spherical018/compose_shell027.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR
+      - run: python v17/nru/spherical018/compose_shell027.py --test
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          pattern: nru026-shard-*
+          path: shards
+      - name: Evaluate five local reflection strategies without rendering any rays
+        run: |
+          for mode in baseline nearest sharp two hemisphere; do
+            python v17/nru/spherical018/compose_shell027.py --root shards --plan plan/zorb-plan.json --out result/$mode --factor 4 --mode $mode
+          done
+      - name: Rank linear HDR errors and export real visual comparison
+        run: |
+          python - <<'PY'
+          import json,pathlib
+          from PIL import Image,ImageDraw
+          root=pathlib.Path('result');rows=[json.loads(p.read_text()) for p in root.glob('*/report.json')]
+          assert len(rows)==5
+          rows.sort(key=lambda r:r['mean_abs_linear_error'])
+          (root/'ranking.json').write_text(json.dumps(rows,indent=2))
+          print('NRU027 ranking',json.dumps(rows))
+          names=['reference']+[r['mode'] for r in rows]
+          im=Image.new('RGB',(1920,780),(25,25,25));d=ImageDraw.Draw(im)
+          for i,n in enumerate(names):
+              p=root/'baseline/geode-cycles-patches.png' if n=='reference' else root/n/'geode-nru-shells.png'
+              a=Image.open(p).convert('RGB');a.thumbnail((630,350))
+              x=(i%3)*640;y=(i//3)*390
+              im.paste(a,(x,y+30));d.text((x+10,y+8),n,fill='white')
+          im.save(root/'comparison.png')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru027-optics-comparison
+          path: |
+            result/*/geode-nru-shells.png
+            result/baseline/geode-cycles-patches.png
+            result/*/report.json
+            result/ranking.json
+            result/comparison.png
