@@ -12,8 +12,18 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <cmath>
+#include <iomanip>
 int main(int argc,char** argv){
  QCoreApplication app(argc,argv);
+ if(argc==4&&std::strcmp(argv[1],"--compare")==0){
+  QImage a(QString::fromLocal8Bit(argv[2])),b(QString::fromLocal8Bit(argv[3]));
+  if(a.isNull()||b.isNull()||a.size()!=b.size())return 1;
+  a=a.convertToFormat(QImage::Format_RGB32);b=b.convertToFormat(QImage::Format_RGB32);
+  uint64_t changed=0,absSum=0,sqSum=0;unsigned maxErr=0;uint64_t n=uint64_t(a.width())*a.height();
+  for(int y=0;y<a.height();++y){auto pa=reinterpret_cast<const QRgb*>(a.constScanLine(y));auto pb=reinterpret_cast<const QRgb*>(b.constScanLine(y));for(int x=0;x<a.width();++x){changed+=pa[x]!=pb[x];for(int c:{0,8,16}){unsigned e=unsigned(std::abs(int((pa[x]>>c)&255)-int((pb[x]>>c)&255)));absSum+=e;sqSum+=e*e;maxErr=std::max(maxErr,e);}}}
+  double mse=double(sqSum)/(3.*n);std::cout<<std::setprecision(10)<<n<<','<<100.*changed/n<<','<<double(absSum)/(3.*n)<<','<<maxErr<<','<<(mse?10.*std::log10(255.*255./mse):999.)<<'\n';return 0;
+ }
  if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|scanline|pineda|hybrid height msaa frames camera_count\n";return 2;}
  const std::string mode=argv[3];const int h=std::atoi(argv[4]),msaa=std::atoi(argv[5]),frames=std::atoi(argv[6]),cameras=std::atoi(argv[7]),w=h*16/9;
  if((mode!="dx11"&&mode!="scanline"&&mode!="pineda"&&mode!="hybrid")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
@@ -27,7 +37,7 @@ int main(int argc,char** argv){
  std::wstring error;if(!m3d::setRasterQualitySettings(q,error)){std::wcerr<<error;return 1;}
  m3d::setRasterHybridLightingEnabled(true);
  const std::string prefix=argv[2];std::ofstream csv(prefix+".csv");if(!csv)return 1;
- csv<<"mode,hour,camera,frame,width,height,msaa,draw_calls,gpu_valid,gpu_ms,cpu_submit_ms,wall_ms,hash,triangles,atlas_active\n";
+ csv<<"mode,hour,camera,frame,width,height,msaa,draw_calls,gpu_valid,gpu_ms,stage_valid,lt_prepare_gpu_ms,visibility_gpu_ms,lighting_gpu_ms,cpu_submit_ms,wall_ms,hash,triangles,atlas_active\n";
  for(float hour:{14.75f,23.f}){
   m3d::updateLighting(12.f);m3d::updateLighting(hour);m3d::Stats ss{};auto shadow=m3d::buildShadow(rt.renderScene,ss);
   for(int j=0;j<std::min<int>(cameras,int(rt.cameras.size()));++j){
@@ -38,8 +48,9 @@ int main(int argc,char** argv){
     double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
     if(pixels.size()!=size_t(w)*h||!st.gpu||st.rasterMsaaActual!=uint32_t(msaa)||!st.lumaTrace2Enabled||(mode!="dx11"&&st.gpuDrawCalls!=0)||(mode=="dx11"&&st.gpuDrawCalls==0)){std::cerr<<"Incorrect render path/quality";return 1;}
     if(f<0)continue;
+    if(std::all_of(pixels.begin(),pixels.end(),[&](uint32_t p){return p==pixels.front();})){std::cerr<<"Blank image";return 1;}
     uint64_t hash=14695981039346656037ull;for(auto p:pixels)hash=(hash^p)*1099511628211ull;
-    csv<<mode<<','<<hour<<','<<j<<','<<f<<','<<w<<','<<h<<','<<st.rasterMsaaActual<<','<<st.gpuDrawCalls<<','<<st.gpuTimingValid<<','<<st.gpuTotalMs<<','<<st.cpuSubmitMs<<','<<wall<<','<<hash<<','<<st.tests<<','<<st.zMemoryAtlasActive<<'\n';csv.flush();
+    csv<<mode<<','<<hour<<','<<j<<','<<f<<','<<w<<','<<h<<','<<st.rasterMsaaActual<<','<<st.gpuDrawCalls<<','<<st.gpuTimingValid<<','<<st.gpuTotalMs<<','<<st.genesis010StageTimingValid<<','<<st.genesis010LtPrepareMs<<','<<st.genesis010VisibilityMs<<','<<st.genesis010LightingMs<<','<<st.cpuSubmitMs<<','<<wall<<','<<hash<<','<<st.tests<<','<<st.zMemoryAtlasActive<<'\n';csv.flush();
     if(f==0){QImage image(w,h,QImage::Format_RGB32);for(int y=0;y<h;++y)for(int x=0;x<w;++x)image.setPixel(x,y,pixels[size_t(y)*w+x]|0xff000000u);
      if(!image.save(QString::fromStdString(prefix+"-"+std::to_string(int(hour))+"-"+std::to_string(j)+".png")))return 1;}
    }

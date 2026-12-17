@@ -341,7 +341,8 @@ class DirectX11Preview {
     using Clock=std::chrono::steady_clock;
     struct ReadbackSlot {
         ComPtr<ID3D11Texture2D> staging;
-        ComPtr<ID3D11Query> disjoint,start,afterDraw,afterCopy;
+        ComPtr<ID3D11Query> disjoint,start,afterDraw,afterCopy,genesisStart,genesisVisible,genesisShaded;
+        bool genesisTiming=false;
         bool queryReady=false;
         int width=0,height=0;
         Clock::time_point cpuStarted{},copyQueued{};
@@ -585,7 +586,7 @@ public:
         if(queryBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
-        slot.cpuStarted=started;
+        slot.cpuStarted=started;slot.genesisTiming=false;
         FrameConstants cb{};
         cb.eye[0]=cam.eye.x;cb.eye[1]=cam.eye.y;cb.eye[2]=cam.eye.z;cb.tanHalf=cam.tanHalf;
         cb.forward[0]=cam.f.x;cb.forward[1]=cam.f.y;cb.forward[2]=cam.f.z;cb.aspect=cam.aspect;
@@ -1311,7 +1312,10 @@ public:
             p.config[0]=indicesSrv_?1u:0u;p.config[1]=genesis010Mode;p.config[3]=genesis010::envLanes();
             p.projection[0]=cam.tanHalf;p.projection[1]=cam.aspect;p.projection[2]=cb.nearPlane;p.projection[3]=cb.farPlane;p.options[0]=sampleCount_;
             zr.mark("genesis010_visibility");
+            slot.genesisTiming=!nativeHwnd&&slot.queryReady&&slot.genesisStart&&slot.genesisVisible&&slot.genesisShaded;
+            if(slot.genesisTiming)context_->End(slot.genesisStart.Get());
             if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false))return false;
+            if(slot.genesisTiming)context_->End(slot.genesisVisible.Get());
             cb.reflectionControls[1]=1.f/float(w);cb.reflectionControls[2]=1.f/float(h);
             if(!uploadFrameConstants(cb)){error=L"GENESIS010 frame upload failed";return false;}
             ID3D11ShaderResourceView* srvs[45]{};
@@ -1326,6 +1330,7 @@ public:
             genesis010::ComposeParams cp{UINT(w),UINT(h),sampleCount_,vertexCount_,indicesSrv_?1u:0u,splitGeometry_?1u:0u,p.dims[2],0u};
             zr.mark("genesis010_lighting");
             if(!genesis010Composer_.run(device_.Get(),context_.Get(),cp,constants_.Get(),srvs,samplers,error))return false;
+            if(slot.genesisTiming)context_->End(slot.genesisShaded.Get());
             context_->CopyResource(sampleCount_>1?resolve_.Get():target_.Get(),genesis010Composer_.texture());
             submittedVertices=p.dims[2]*3u;
             static bool logged=false;if(!logged){std::fprintf(stderr,"GENESIS010_COMPUTE_ACTIVE mode=%u msaa=%u triangles=%u raster_draw_calls=0 omitted_transparent_triangles=%zu\n",genesis010Mode,sampleCount_,p.dims[2],transparent_.size());logged=true;}
@@ -1475,7 +1480,7 @@ public:
                 nativeStats->gpuEllipseInstances=submittedEllipseInstances;
                 nativeStats->gpuFoliageInstances=submittedFoliageInstances;
                 nativeStats->tests=submittedVertices/3+uint64_t(submittedBoxInstances)*12+
-                    submittedEllipseTriangles+submittedFoliageTriangles+transparent_.size();
+                    submittedEllipseTriangles+submittedFoliageTriangles+(genesis010Bench?0:transparent_.size());
                 nativeStats->ms=std::chrono::duration<double,std::milli>(
                     Clock::now()-started).count();
                 nativeStats->cpuSubmitMs=nativeStats->ms;
@@ -1556,7 +1561,7 @@ public:
         slot.submitted.gpuEllipseInstances=submittedEllipseInstances;
         slot.submitted.gpuFoliageInstances=submittedFoliageInstances;
         slot.submitted.tests=submittedVertices/3+uint64_t(submittedBoxInstances)*12
-            +submittedEllipseTriangles+submittedFoliageTriangles+transparent_.size();
+            +submittedEllipseTriangles+submittedFoliageTriangles+(genesis010Bench?0:transparent_.size());
         slot.copyQueued=Clock::now();
         slot.submitted.cpuSubmitMs=std::chrono::duration<double,std::milli>(
             slot.copyQueued-started).count();
@@ -1640,6 +1645,11 @@ public:
                 stats.gpuTransferMs=double(copy-draw)*ticksToMs;
                 stats.gpuTotalMs=double(copy-begin)*ticksToMs;
                 stats.gpuTimingValid=true;
+                if(slot.genesisTiming){UINT64 g0=0,g1=0,g2=0;
+                    if(context_->GetData(slot.genesisStart.Get(),&g0,sizeof(g0),0)==S_OK&&context_->GetData(slot.genesisVisible.Get(),&g1,sizeof(g1),0)==S_OK&&context_->GetData(slot.genesisShaded.Get(),&g2,sizeof(g2),0)==S_OK&&begin<=g0&&g0<=g1&&g1<=g2&&g2<=draw){
+                        stats.genesis010StageTimingValid=true;stats.genesis010LtPrepareMs=double(g0-begin)*ticksToMs;stats.genesis010VisibilityMs=double(g1-g0)*ticksToMs;stats.genesis010LightingMs=double(g2-g1)*ticksToMs;
+                    }
+                }
             }
         }
         pending_.pop_front();
@@ -2959,6 +2969,7 @@ private:
                 SUCCEEDED(device_->CreateQuery(&qd,&slot.afterDraw)) &&
                 SUCCEEDED(device_->CreateQuery(&qd,&slot.afterCopy));
             slot.queryReady=disjointOk&&timestampsOk;
+            if(slot.queryReady){device_->CreateQuery(&qd,&slot.genesisStart);device_->CreateQuery(&qd,&slot.genesisVisible);device_->CreateQuery(&qd,&slot.genesisShaded);}
         }
         readbackDepth_=depth;
         return true;

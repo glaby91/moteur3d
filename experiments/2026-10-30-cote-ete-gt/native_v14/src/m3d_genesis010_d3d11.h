@@ -82,8 +82,8 @@ void raster(float3 a,float3 b,float3 c,uint id,uint local){
  [loop] for(int y=y0+int(local);y<=y1;y+=int(config.w)){
   int lo=x0,hi=x1;float sy=float(y)+.5;
   // Work per sample line: the Scanline bounds must include actual sample Y/X.
-  [loop] for(uint sample=0;sample<samples;++sample){
-   float2 offset=sampleOffset(sample,samples);lo=x0;hi=x1;
+  [loop] for(uint sampleIdx=0;sampleIdx<samples;++sampleIdx){
+   float2 offset=sampleOffset(sampleIdx,samples);lo=x0;hi=x1;
    if(useScan){
     // Shift edge intercept for sample X; retain conservative margin.
     float3 f0=e0,f1=e1,f2=e2;
@@ -96,7 +96,7 @@ void raster(float3 a,float3 b,float3 c,uint id,uint local){
     if(!insideEdge(e0,w0)||!insideEdge(e1,w1)||!insideEdge(e2,w2))continue;
     float inv=((w0*a.z+w1*b.z)+w2*c.z)/area;
     if(!isfinite(inv)||inv<=0)continue;
-    uint key=asuint(inv),pix=(uint(y)*dims.x+uint(x))*samples+sample,previous;
+    uint key=asuint(inv),pix=(uint(y)*dims.x+uint(x))*samples+sampleIdx,previous;
     if(config.z==0)InterlockedMax(depthKeys[pix],key,previous);
     // LESS_EQUAL reference: later original triangle wins an exact depth tie.
     else if(depthKeys[pix]==key)InterlockedMax(owners[pix],id+1,previous);
@@ -212,6 +212,11 @@ static_assert(sizeof(ComposeParams)==32,"GENESIS010 compose constants");
 inline std::string shadeSource(){
  using namespace m3d::dx11::shaders::raster;
  std::string s;
+ const char* disableShaderOpt=std::getenv("M3D_V17_DISABLE_SHADER_OPT");
+ const char* disableLightCull=std::getenv("M3D_V17_DISABLE_LIGHT_AABB_CULL");
+ const char* lightCullEnv=std::getenv("M3D_V17_EXPERIMENT_LIGHT_AABB_CULL");
+ if(!disableShaderOpt||std::strcmp(disableShaderOpt,"1")!=0)s+="#define M3D_V17_OPTIMIZE_PIXELS 1\n";
+ if((!disableLightCull||std::strcmp(disableLightCull,"1")!=0)&&(!lightCullEnv||std::strcmp(lightCullEnv,"0")!=0))s+="#define M3D_V17_LIGHT_AABB_CULL 1\n";
  const char* mode=std::getenv("CSE_WARP_LT2_SHADER_002");
  if(mode&&(std::strcmp(mode,"1")==0||std::strcmp(mode,"3")==0))s+="#define CSE_LT2_TEXTURE_002 1\n";
  if(mode&&(std::strcmp(mode,"2")==0||std::strcmp(mode,"3")==0))s+="#define CSE_LT2_LIGHT_002 1\n";

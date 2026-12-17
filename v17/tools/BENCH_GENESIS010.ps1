@@ -18,5 +18,16 @@ $rows|Group-Object mode|ForEach-Object{
  $g=@($_.Group|Where-Object{$_.gpu_valid -eq '1'})
  [pscustomobject]@{mode=$_.Name;frames=$_.Count;valid_gpu=$g.Count;gpu_ms=if($g.Count){($g|Measure-Object gpu_ms -Average).Average};wall_ms=($_.Group|Measure-Object wall_ms -Average).Average;draw_calls=($_.Group|Measure-Object draw_calls -Maximum).Maximum}
 }|Export-Csv (Join-Path $out 'summary.csv') -NoTypeInformation
+$comparisons=foreach($base in Get-ChildItem $out -Filter 'dx11-*.png'){
+ foreach($mode in @('scanline','pineda','hybrid')){
+  $other=Join-Path $out ($base.Name -replace '^dx11-',"$mode-")
+  if(!(Test-Path $other)){throw "Missing comparison image $other"}
+  $line=& $exe --compare $base.FullName $other
+  if($LASTEXITCODE){throw 'Image comparison failed'}
+  $v=("$line").Split(',')
+  [pscustomobject]@{mode=$mode;image=$base.Name;pixels=$v[0];changed_percent=$v[1];mean_abs_error=$v[2];max_error=$v[3];psnr_db=$v[4]}
+ }
+}
+$comparisons|Export-Csv (Join-Path $out 'image-parity.csv') -NoTypeInformation
 Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
 Write-Host "Results: $out.zip"

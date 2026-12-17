@@ -128,6 +128,7 @@ jobs:
           $env:M3D_V16_FORCE_WARP='1'
           $env:M3D_V17_SHADER_CACHE_DIR="$dist/shader-bytecode"
           $fixture=(Resolve-Path "scenes/v16/pavillon01/scene.json").Path
+          'mode,msaa,hour,pixels,changed_percent,mean_abs_error,max_error,psnr_db'|Set-Content diagnostics/g010-image-parity.csv
           foreach($msaa in @(1,8)){
             foreach($mode in @('dx11','scanline','pineda','hybrid')){
               $prefix=Join-Path $PWD "diagnostics/g010-$msaa-$mode"
@@ -141,6 +142,9 @@ jobs:
               $base=(Get-FileHash "diagnostics/g010-$msaa-pineda-$hour-0.png").Hash
               foreach($mode in @('scanline','hybrid')){
                 if((Get-FileHash "diagnostics/g010-$msaa-$mode-$hour-0.png").Hash -ne $base){throw "GENESIS010 coverage mode image mismatch $msaa $mode $hour"}
+                $line=& "$dist/v17_genesis010_bench.exe" --compare "diagnostics/g010-$msaa-dx11-$hour-0.png" "diagnostics/g010-$msaa-$mode-$hour-0.png"
+                if($LASTEXITCODE){throw "Image comparison failed"}
+                "$mode,$msaa,$hour,$line"|Add-Content diagnostics/g010-image-parity.csv
               }
             }
           }
