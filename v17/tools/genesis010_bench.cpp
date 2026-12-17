@@ -24,9 +24,9 @@ int main(int argc,char** argv){
   for(int y=0;y<a.height();++y){auto pa=reinterpret_cast<const QRgb*>(a.constScanLine(y));auto pb=reinterpret_cast<const QRgb*>(b.constScanLine(y));for(int x=0;x<a.width();++x){changed+=pa[x]!=pb[x];for(int c:{0,8,16}){unsigned e=unsigned(std::abs(int((pa[x]>>c)&255)-int((pb[x]>>c)&255)));absSum+=e;sqSum+=e*e;maxErr=std::max(maxErr,e);}}}
   double mse=double(sqSum)/(3.*n);std::cout<<std::setprecision(10)<<n<<','<<100.*changed/n<<','<<double(absSum)/(3.*n)<<','<<maxErr<<','<<(mse?10.*std::log10(255.*255./mse):999.)<<'\n';return 0;
  }
- if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|scanline|pineda|hybrid|compact|tile height msaa frames camera_count\n";return 2;}
+ if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|scanline|pineda|hybrid|compact|tile|fast height msaa frames camera_count\n";return 2;}
  const std::string mode=argv[3];const int h=std::atoi(argv[4]),msaa=std::atoi(argv[5]),frames=std::atoi(argv[6]),cameras=std::atoi(argv[7]),w=h*16/9;
- if((mode!="dx11"&&mode!="scanline"&&mode!="pineda"&&mode!="hybrid"&&mode!="compact"&&mode!="tile")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
+ if((mode!="dx11"&&mode!="scanline"&&mode!="pineda"&&mode!="hybrid"&&mode!="compact"&&mode!="tile"&&mode!="fast")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
  _putenv_s("CSE_WARP_GENESIS010_MODE",mode=="dx11"?"":mode.c_str());
  _putenv_s("CSE_WARP_GENESIS010_REFERENCE",mode=="dx11"?"1":"0");
  _putenv_s("M3D_V17_LUMATRACE2","1");_putenv_s("M3D_V17_LUMATRACE2_V15","1");_putenv_s("M3D_V17_ZATMOSPHERE","0");_putenv_s("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF","1");
@@ -43,11 +43,13 @@ int main(int argc,char** argv){
   for(int j=0;j<std::min<int>(cameras,int(rt.cameras.size()));++j){
    auto cam=m3d::v16::makeCamera(rt.cameras[j],w,h);
    for(int f=-1;f<frames;++f){
+    auto pose=cam;
+    if(const char* motion=std::getenv("CSE_WARP_GENESIS011_MOTION");motion&&std::strcmp(motion,"1")==0&&f>=0){pose.eye=cam.eye+cam.r*(.035f*float(f+1))+cam.f*(.02f*float(f+1));}
     std::vector<uint32_t> pixels;m3d::Stats st{};auto t=std::chrono::steady_clock::now();
-    if(!m3d::renderLumaTracePreview(rt.renderScene,rt.lumaTraceBvh4,shadow,cam,w,h,pixels,st,error)){std::wcerr<<error;return 1;}
+    if(!m3d::renderLumaTracePreview(rt.renderScene,rt.lumaTraceBvh4,shadow,pose,w,h,pixels,st,error)){std::wcerr<<error;return 1;}
     double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
     if(pixels.size()!=size_t(w)*h||!st.gpu||st.rasterMsaaActual!=uint32_t(msaa)||!st.lumaTrace2Enabled||(mode!="dx11"&&st.gpuDrawCalls!=0)||(mode=="dx11"&&st.gpuDrawCalls==0)){std::cerr<<"Incorrect render path/quality";return 1;}
-    if((mode=="compact"||mode=="tile")&&!st.genesis011StatusValid){std::cerr<<"Missing GENESIS011 status";return 1;}
+    if((mode=="compact"||mode=="tile"||mode=="fast")&&!st.genesis011StatusValid){std::cerr<<"Missing GENESIS011 status";return 1;}
     if(f<0)continue;
     if(std::all_of(pixels.begin(),pixels.end(),[&](uint32_t p){return p==pixels.front();})){std::cerr<<"Blank image";return 1;}
     uint64_t hash=14695981039346656037ull;for(auto p:pixels)hash=(hash^p)*1099511628211ull;

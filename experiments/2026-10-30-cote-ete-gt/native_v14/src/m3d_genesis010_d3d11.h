@@ -128,7 +128,7 @@ struct alignas(16) Params{
 static_assert(sizeof(Params)==128,"GENESIS010 constant layout");
 inline unsigned envMode(){
  const char* p=std::getenv("CSE_WARP_GENESIS010_MODE");
- return p&&std::strcmp(p,"scanline")==0?1u:p&&std::strcmp(p,"pineda")==0?2u:p&&std::strcmp(p,"hybrid")==0?3u:p&&std::strcmp(p,"compact")==0?4u:p&&std::strcmp(p,"tile")==0?5u:0u;
+ return p&&std::strcmp(p,"scanline")==0?1u:p&&std::strcmp(p,"pineda")==0?2u:p&&std::strcmp(p,"hybrid")==0?3u:p&&std::strcmp(p,"compact")==0?4u:p&&std::strcmp(p,"tile")==0?5u:p&&std::strcmp(p,"fast")==0?6u:0u;
 }
 inline unsigned envLanes(){
  const char* p=std::getenv("CSE_WARP_GENESIS010_LANES");
@@ -188,6 +188,23 @@ void Build(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  uint n=clipZ(p,3,projection.z,true,q);if(n<3)return;
  n=clipZ(q,n,projection.w,false,r);if(n<3)return;
  float3 first=screen(r[0]);[loop]for(uint k=1;k+1<n;++k)emit(first,screen(r[k]),screen(r[k+1]),id);
+}
+// No intermediate projected buffer: a low-overhead alternative for microtriangles.
+[numthreads(64,1,1)]
+void Fast(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+ uint g=group.x+group.y*32768u;if(g>=extra.x)return;
+ uint2 block=workBlocks[g];if(lane>=block.y)return;
+ uint id=block.x+lane;if(id>=dims.z)return;
+ float3 a=viewPoint(id*3),b=viewPoint(id*3+1),c=viewPoint(id*3+2);
+ if(!all(isfinite(a))||!all(isfinite(b))||!all(isfinite(c)))return;
+ float mn=min(a.z,min(b.z,c.z)),mx=max(a.z,max(b.z,c.z));
+ if(mx<projection.z||mn>projection.w)return;
+ if(mn>=projection.z&&mx<=projection.w){raster(screen(a),screen(b),screen(c),id,0u);return;}
+ float3 p[6],q[6],r[6];[unroll]for(uint i=0;i<6;++i)p[i]=0;
+ p[0]=a;p[1]=b;p[2]=c;
+ uint n=clipZ(p,3,projection.z,true,q);if(n<3)return;
+ n=clipZ(q,n,projection.w,false,r);if(n<3)return;
+ float3 first=screen(r[0]);[loop]for(uint k=1;k+1<n;++k)raster(first,screen(r[k]),screen(r[k+1]),id,0u);
 }
 void writeDispatch(uint addr,uint groups){
  args.Store3(addr,uint3(min(groups,32768u),max(1u,(groups+32767u)/32768u),1u));
@@ -256,7 +273,7 @@ void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
 )G011";
 class Optimized {
  ComPtr<ID3D11Device> device_;
- ComPtr<ID3D11ComputeShader> build_,finish_,compact_,tile_;
+ ComPtr<ID3D11ComputeShader> build_,finish_,compact_,tile_,fast_;
  ComPtr<ID3D11Buffer> extra_,blocks_,records_,counts_,lists_,status_,args_;
  ComPtr<ID3D11ShaderResourceView> blockView_;
  ComPtr<ID3D11UnorderedAccessView> recordUav_,countUav_,listUav_,statusUav_,argsUav_;
@@ -270,15 +287,15 @@ class Optimized {
  }
  bool ensure(ID3D11Device* d,uint32_t blocks,uint32_t records,uint32_t tiles,uint32_t lists,std::wstring& error){
   if(device_.Get()!=d){*this=Optimized{};device_=d;}
-  if(!build_||!finish_||!compact_||!tile_||!extra_||!statusUav_||!argsUav_){
-   build_.Reset();finish_.Reset();compact_.Reset();tile_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
+  if(!build_||!finish_||!compact_||!tile_||!fast_||!extra_||!statusUav_||!argsUav_){
+   build_.Reset();finish_.Reset();compact_.Reset();tile_.Reset();fast_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
    std::string source=std::string(visibilityHlsl)+optimizedHlsl;
    auto compile=[&](const char* entry,ComPtr<ID3D11ComputeShader>& shader){
     ComPtr<ID3DBlob> code,diag;HRESULT hr=D3DCompile(source.data(),source.size(),"GENESIS011",nullptr,nullptr,entry,"cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&diag);
     if(FAILED(hr)){if(diag)std::fprintf(stderr,"%s\n",(const char*)diag->GetBufferPointer());return false;}
     return SUCCEEDED(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader));
    };
-   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("Tile",tile_)){error=L"GENESIS011 shader creation failed";return false;}
+   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("Tile",tile_)||!compile("Fast",fast_)){error=L"GENESIS011 shader creation failed";return false;}
    D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Extra);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
    if(FAILED(d->CreateBuffer(&cb,nullptr,&extra_))||!makeUav(d,4,4,false,status_,statusUav_)){error=L"GENESIS011 status allocation failed";return false;}
    D3D11_BUFFER_DESC ad{};ad.ByteWidth=36;ad.Usage=D3D11_USAGE_DEFAULT;ad.BindFlags=D3D11_BIND_UNORDERED_ACCESS;ad.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS|D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -303,7 +320,7 @@ public:
   const std::vector<WorkBlock>& blocks,std::wstring& error){
   const uint32_t mode=p.config[1];const uint32_t tx=(p.dims[0]+15)/16,ty=(p.dims[1]+15)/16,tiles=tx*ty;
   // Persistent bounded pools; never reserve a record for every scene triangle.
-  uint32_t records=(std::max)(1u,(std::min)(p.dims[2]*2u,1048576u));
+  uint32_t records=mode==6u?1u:(std::max)(1u,(std::min)(p.dims[2]*2u,1048576u));
   uint32_t cap=mode==5u?(std::max)(1u,(std::min)(4096u,8388608u/tiles)):1u;
   // Explicit tiny-pool regression injection; never used by the normal bench.
   if(p.options[2])cap=(std::min)(cap,p.options[2]);
@@ -321,6 +338,15 @@ public:
   auto bind=[&](ID3D11ComputeShader* shader,bool argWrite){c->CSSetShader(shader,nullptr,0);c->CSSetUnorderedAccessViews(0,argWrite?7u:6u,views,nullptr);};
   auto unbind=[&](){c->CSSetUnorderedAccessViews(0,7,none,nullptr);};
   c->CSSetConstantBuffers(0,2,cbs);c->CSSetShaderResources(0,3,srvs);
+  if(mode==6u){
+   if(e.groups)for(UINT phase=0;phase<2;++phase){
+    p.config[2]=phase;c->UpdateSubresource(cb,0,nullptr,&p,0,0);
+    c->CSSetShader(fast_.Get(),nullptr,0);c->CSSetUnorderedAccessViews(0,2,views,nullptr);
+    c->Dispatch((std::min)(e.groups,32768u),(e.groups+32767u)/32768u,1);unbind();
+   }
+   ID3D11ShaderResourceView* ns[3]{};ID3D11Buffer* nc[2]{};c->CSSetShaderResources(0,3,ns);c->CSSetConstantBuffers(0,2,nc);c->CSSetShader(nullptr,nullptr,0);
+   return true;
+  }
   if(e.groups){bind(build_.Get(),false);c->Dispatch((std::min)(e.groups,32768u),(e.groups+32767u)/32768u,1);unbind();}
   bind(finish_.Get(),true);c->Dispatch(1,1,1);unbind();
   if(mode==5u){bind(tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
@@ -382,7 +408,7 @@ public:
  bool run(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,Params p,std::wstring& error,bool capture=false,const std::vector<WorkBlock>* blocks=nullptr){
   uint64_t pixels=uint64_t(p.dims[0])*p.dims[1]*p.options[0];
   if(!d||!c||!vertices||!p.dims[0]||!p.dims[1]||pixels>32ull*1024*1024||(p.options[0]!=1&&p.options[0]!=2&&p.options[0]!=4&&p.options[0]!=8)||!p.dims[2]||p.dims[2]>4000000||
-    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>5||(p.config[1]>=4&&!blocks)||
+    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>6||(p.config[1]>=4&&!blocks)||
     !p.config[3]||p.config[3]>64||(p.config[3]&(p.config[3]-1))){error=L"GENESIS010 invalid geometry/viewport";return false;}
   if(!ensure(d,uint32_t(pixels),error))return false;
   UINT zero[4]{},empty[4]={0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};

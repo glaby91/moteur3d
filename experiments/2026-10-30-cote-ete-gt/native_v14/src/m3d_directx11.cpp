@@ -1328,10 +1328,17 @@ public:
                     workTriangles+=n;for(uint32_t k=0;k<n;k+=64u)genesis011Work_.push_back({first+k,(std::min)(64u,n-k)});
                 };
                 uint32_t next=0;bool valid=true;
-                for(const auto& ch:chunks_){
-                    if(ch.first%3u||ch.count%3u||ch.first/3u!=next||ch.count/3u>p.dims[2]-next){valid=false;break;}
-                    if(dxFrustum.visible(ch.mn,ch.mx))append(ch.first/3u,ch.count/3u);
-                    next+=ch.count/3u;
+                constexpr size_t group=lt2::experimental004::hierarchyGroupSize;
+                const bool hierarchical=staticHierarchy_.size()==(chunks_.size()+group-1)/group;
+                for(size_t start=0;start<chunks_.size()&&valid;start+=group){
+                    const size_t end=(std::min)(chunks_.size(),start+group);
+                    bool visibleGroup=true;
+                    if(hierarchical){const auto& g=staticHierarchy_[start/group];visibleGroup=!g.valid||dxFrustum.visible(g.bounds.mn,g.bounds.mx);}
+                    for(size_t i=start;i<end;++i){const auto& ch=chunks_[i];
+                        if(ch.first%3u||ch.count%3u||ch.first/3u!=next||ch.count/3u>p.dims[2]-next){valid=false;break;}
+                        if(visibleGroup&&dxFrustum.visible(ch.mn,ch.mx))append(ch.first/3u,ch.count/3u);
+                        next+=ch.count/3u;
+                    }
                 }
                 if(!valid||next!=p.dims[2]){genesis011Work_.clear();workTriangles=0;append(0,p.dims[2]);}
                 work=&genesis011Work_;
@@ -2489,7 +2496,7 @@ private:
             if(lumaTrace&&genesis002::enabled())triangleBatch=genesis002::batch(triangleBatch,drawIndexCount);
             lt2::geometry001::build(chunks_,drawIndexCount,3u*triangleBatch,
                 [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
-            if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()))lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
+            if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()||genesis010::envMode()>=4))lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;
             const void* geometryData=geometryVertices.data();
