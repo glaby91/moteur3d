@@ -7,6 +7,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 from mathutils import Matrix,Vector
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from raylearn020 import material
 from scene_to_objects020 import read,mesh_data
 
