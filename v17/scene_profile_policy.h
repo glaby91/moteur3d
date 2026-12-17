@@ -12,7 +12,7 @@
 #include <utility>
 namespace cse::scene_profiles {
 inline QString profileForBackend(int index) {
-    switch(index){case 4:return QStringLiteral("dx11");case 5:return QStringLiteral("vulkan");
+    switch(index){case 1:case 4:return QStringLiteral("dx11");case 5:return QStringLiteral("vulkan");
     case 6:return QStringLiteral("lt");case 7:return QStringLiteral("nru");default:return QStringLiteral("master");}
 }
 inline QJsonObject read(const QString& path) {
@@ -62,7 +62,8 @@ inline QString best(const QString& root,const QString& profile,const QString& co
         auto p=validated(cache.filePath(folder),profile);
         if(!p.isEmpty()&&(result.isEmpty()||revision(p)>revision(result)))result=p;
     }
-    if(profile==QStringLiteral("master")&&QFileInfo(common).isFile()&&
+    if(profile==QStringLiteral("master")&&QFileInfo(common).isFile()&&revision(common).first>=0&&
+       QDir::fromNativeSeparators(common).endsWith(QStringLiteral("/benchmark-civic/scene.json"),Qt::CaseInsensitive)&&
        (result.isEmpty()||revision(common)>revision(result)))result=common;
     return result;
 }
