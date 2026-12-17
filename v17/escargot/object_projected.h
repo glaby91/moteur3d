@@ -151,6 +151,7 @@ class Session {
     using PoseLocks=std::map<size_t,LockedSources>;
     std::map<size_t,LockedSources> locked_;
     bool temporal_=false;
+    bool stability001_=false;
     bool atomicSources_=false;
     uint32_t ze2MaxBudget_=400000;
     bool ze2AutoBudget_=true;
@@ -556,7 +557,8 @@ class Session {
             const auto n=rt_.objects[int(a.object)-1].triangleCount;
             return n>=1&&n<=2&&!waterMaterial(mat)&&transmission(mat)<.10f&&mat.metallic>=.8f;
         };
-        const bool panelField=ze2_&&trace_&&admitted.size()>maxReceivers&&
+        const bool stableDirect=stability001_&&!trace_&&!atomicSources_;
+        const bool panelField=ze2_&&(trace_||stableDirect)&&admitted.size()>maxReceivers&&
             std::count_if(admitted.begin(),admitted.end(),mirrorPanel)>=8;
         lastAtomicPanelField_=panelField&&atomicSources_;
         // A pool in a primary layer must not toggle the entire field back
@@ -611,7 +613,7 @@ class Session {
         std::vector<std::map<uint32_t,uint32_t>> discovered(admitted.size());
         std::vector<unsigned char> held(admitted.size());
         std::vector<const Anchor*> selectedAnchors(admitted.size());
-        if(!panelField)anchors_.clear();
+        if(!panelField||stableDirect)anchors_.clear();
         else if(temporal_){
             for(auto it=anchors_.begin();it!=anchors_.end();){
                 if(!locked_.count(it->first))it=anchors_.erase(it);
@@ -958,7 +960,7 @@ class Session {
                 std::sort(source.second.begin(),source.second.end());
                 next.emplace(source.first,std::move(source.second));
             }
-            if(temporal_&&panelField&&!atomicSlot(k)&&!held[k]&&!next.empty()&&mirrorPanel(admitted[k])){
+            if(temporal_&&panelField&&!stableDirect&&!atomicSlot(k)&&!held[k]&&!next.empty()&&mirrorPanel(admitted[k])){
                 auto& history=anchors_[admitted[k].index];
                 if(history.size()>=8)history.pop_front();
                 history.push_back({c.eye,c.f,c.u,a.bounds,{}});
@@ -1020,6 +1022,8 @@ public:
         if(!objectMap(rt,owners_))return;
         const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
         temporal_=ze2_&&(!temporal||std::strcmp(temporal,"0")!=0);
+        const char* stable=std::getenv("CSE_WARP_ZE2_STABILITY_001");
+        stability001_=ze2_&&stable&&std::strcmp(stable,"1")==0;
         const char* atomic=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
         atomicSources_=ze2_&&atomic&&std::strcmp(atomic,"1")==0;
         if(atomicSources_){
@@ -1143,7 +1147,8 @@ public:
         const bool spiral=ze2_&&bool(trace_);
         // Sliding history must follow the actual previous frame, even when
         // returning to a pose visited before a camera movement.
-        if(temporal_&&spiral&&cacheValid_){
+        const bool stableDirect=stability001_&&!spiral&&!atomicSources_;
+        if(temporal_&&(spiral||stableDirect)&&cacheValid_){
             const V oldEye{key_[0],key_[1],key_[2]},oldFront{key_[3],key_[4],key_[5]};
             if(!std::equal(key.begin()+12,key.end(),key_.begin()+12)||
                length(c.eye-oldEye)>1.f||dot(c.f,oldFront)<.94f){
@@ -1152,7 +1157,7 @@ public:
                 locked_.clear();
             }
         }
-        if(adaptive_&&!spiral){
+        if(adaptive_&&!spiral&&!stableDirect){
             // Replay the incoming lock state that produced this exact view. On first
             // visit, snapshot the current state before candidate and receiver ranking.
             const auto poseLocks=poseLockCache_.find(key);
@@ -1173,7 +1178,7 @@ public:
         std::vector<unsigned char> frontMirror;
         unsigned mirrorPixels=0;
         if(dense){
-            if(spiral)frontMirror.resize(patches_.size());
+            if(spiral||stableDirect)frontMirror.resize(patches_.size());
             const int scale=spiral?3:1;
             ze2::Visibility mask(160*scale,90*scale);
             std::vector<bool> simple(candidates.size());
@@ -1184,16 +1189,17 @@ public:
             const auto hits=mask.counts(candidates.size());
             for(size_t i=0;i<candidates.size();++i){
                 auto& p=candidates[i];
-                if(spiral&&simple[i]&&hits[i]){
+                if((spiral||stableDirect)&&simple[i]&&hits[i]){
                     const auto& mat=rt_.renderScene.mat[p.candidate.material];
                     if(mat.metallic>=.8f){
                         frontMirror[p.index]=1;
                         mirrorPixels+=hits[i];
                     }
                 }
-                const bool prior=locked_.count(p.index)!=0;
+                const auto lock=locked_.find(p.index);
+                const bool prior=lock!=locked_.end()&&(!stableDirect||!lock->second.empty());
                 const double area=double(p.candidate.bounds.w)*p.candidate.bounds.h;
-                if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/(14400.*scale*scale),prior,spiral?2.:1.35)/std::sqrt(area);
+                if(simple[i])p.candidate.priority*=ze2::priority(area,hits[i],double(w)*h/(14400.*scale*scale),prior,(spiral||stableDirect)?2.:1.35)/std::sqrt(area);
                 else if(prior)p.candidate.priority*=1.35;
             }
         }
@@ -1206,6 +1212,7 @@ public:
                 if(aLocked!=bLocked)return aLocked;
             }
             if(a.candidate.priority!=b.candidate.priority)return a.candidate.priority>b.candidate.priority;
+            if(stableDirect&&a.area==b.area)return a.index<b.index;
             return a.area>b.area;});
         // Large glass bounds must not evict an entire group of visible
         // small mirrors. Protect water and the four primary objects first.
