@@ -361,6 +361,7 @@ class V17Window final : public QMainWindow {
 public:
     explicit V17Window(QString scenePath,int textureResolution=2048,QString fallbackPath={},QString profileRoot={})
         :textureResolution_(textureResolution),profileRoot_(std::move(profileRoot)),commonScenePath_(fallbackPath){
+        applicationStartupClock_.start();
         setWindowTitle(QStringLiteral("CSE WARP Beta X — V%1 Exploration")
             .arg(CSE_WARP_PRODUCT_VERSION));
         resize(440,760);
@@ -595,7 +596,7 @@ public:
                 if(firstImagePending_){
                     qInfo().noquote()<<"[WARP startup] backend="<<outcome.backendIndex
                         <<"first_render_ms="<<outcome.milliseconds;
-                    finishStartupProgress(QStringLiteral("first_frame_ready"));
+                    // The actual presentation callback completes startup timing.
                 }
                 lastPresentedRenderer_=outcome.renderer;
                 zReflectHud_.clear();
@@ -2023,7 +2024,8 @@ private:
     QFutureWatcher<SceneLoadOutcome> loadWatcher_;
     QLabel* sceneLoadLabel_=nullptr;
     QProgressBar* sceneLoadProgress_=nullptr;
-    QElapsedTimer firstImageClock_;
+    QElapsedTimer firstImageClock_,applicationStartupClock_;
+    bool firstApplicationFrame_=true;
     QTimer startupProgressTimer_;
     QString startupStage_;
     bool firstImagePending_=false;
@@ -2065,7 +2067,7 @@ private:
             profileResolving_=false;
             const QString dedicated=cse::scene_profiles::nruScene(profileRoot_);
             if(!dedicated.isEmpty()){openScene(dedicated);return;}
-            profileUnavailable_=true;sceneLoading_=false;
+            profileUnavailable_=true;sceneLoading_=false;finishStartupProgress(QStringLiteral("nru_unavailable"));
             const QString msg=QStringLiteral("NRU : aucune scène image compatible installée/publiée. MASTER interdite.");
             canvas_->setNativePresentation(false);canvas_->setImage({});canvas_->setPlaceholder(msg);
             statusBar()->showMessage(msg);if(sceneRevisionLabel_)sceneRevisionLabel_->setText(QStringLiteral("NRU indisponible"));
@@ -2075,6 +2077,8 @@ private:
         const QString local=cse::scene_profiles::best(profileRoot_,profile,commonScenePath_);
         if(!profileRemote_)profileRemote_=new cse::scene_profiles::Remote(this);
         statusBar()->showMessage(QStringLiteral("Scène %1 : vérification de la publication…").arg(profile));
+        firstImageClock_.start();firstImagePending_=true;startupStage_=QStringLiteral("Vérification / téléchargement du profil");
+        sceneLoadProgress_->setRange(0,0);refreshStartupProgress();startupProgressTimer_.start();sceneLoadProgress_->show();sceneLoadLabel_->show();
         profileRemote_->resolve(profile,local,[this,token,profile,master](QString selected,QString note){
             if(token!=profileRequest_||closingRequested_||profileRoot_.isEmpty())return;
             profileResolving_=false;
@@ -2082,7 +2086,7 @@ private:
                 selected=master;profileNotice_=QStringLiteral("%1 indisponible — MASTER locale de secours").arg(profile.toUpper());
             }else if(!note.isEmpty())profileNotice_=note;
             if(selected.isEmpty()){
-                profileUnavailable_=true;sceneLoading_=false;
+                profileUnavailable_=true;sceneLoading_=false;finishStartupProgress(QStringLiteral("profile_unavailable"));
                 const QString msg=QStringLiteral("Aucune scène %1 ni MASTER compatible : %2").arg(profile,note);
                 canvas_->setNativePresentation(false);canvas_->setImage({});canvas_->setPlaceholder(msg);
                 statusBar()->showMessage(msg);if(sceneRevisionLabel_)sceneRevisionLabel_->setText(QStringLiteral("Scène indisponible"));
@@ -4552,6 +4556,10 @@ private:
         });
     }
     void recordImagePresented(){
+        if(firstImagePending_&&!sceneLoading_&&!profileResolving_&&!profileUnavailable_){
+            if(firstApplicationFrame_){qInfo().noquote()<<"[WARP startup] application_to_first_present_ms="<<applicationStartupClock_.elapsed();firstApplicationFrame_=false;}
+            finishStartupProgress(QStringLiteral("first_frame_presented"));
+        }
         cse::telemetry::session().presented();
         if(!pacingClock_.isValid())pacingClock_.start();
         const qint64 ms=pacingClock_.elapsed();
