@@ -67,6 +67,10 @@ def project_box(m,half,yaw,p,right,up,forward,f,w,h,near=.05,optimized=True,plan
             sy=np.divide(b,k,out=np.zeros_like(b),where=valid)
             valid &= (d>=near)&(abs(sx)<=ue)&(abs(sy)<=ve)&(d<best[T:B,L:R])
             # Cardinal acquisition view uses the same local basis; map is radius normalized.
+            if hasattr(m,'sample_face'):
+                pix=m.sample_face(normal,sx,sy);valid &= pix[...,3]>0
+                rgba[T:B,L:R][valid]=pix[valid];best[T:B,L:R][valid]=d[valid]
+                continue
             angle=m.select(normal);src=m.rgba[angle];nY,nX=src.shape[:2];radius=np.linalg.norm(half)
             ix=np.clip(((sx/radius+1)*nX/2).astype(int),0,nX-1)
             iy=np.clip(((1-sy/radius)*nY/2).astype(int),0,nY-1)
