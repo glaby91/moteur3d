@@ -1,0 +1,36 @@
+name: GENESIS 003-004 upstream algorithm research
+on:
+  push:
+    branches: ['feature/z-raster-genesis-003-004']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: zeux/meshoptimizer
+          ref: 67a14bf4845963b35b67f857234ab3baf62260d9
+          path: upstream/meshoptimizer
+      - uses: actions/checkout@v5
+        with:
+          repository: GameTechDev/MaskedOcclusionCulling
+          ref: 1fd7974456cffa481a1a534328a1d02523d19ce8
+          path: upstream/moc
+      - name: Compile real upstream libraries and benchmark
+        run: |
+          set -euo pipefail
+          cmake -S v17/research/genesis003004 -B build-genesis -DCMAKE_BUILD_TYPE=Release -DMESHOPT_DIR="$PWD/upstream/meshoptimizer" -DMOC_DIR="$PWD/upstream/moc"
+          cmake --build build-genesis --parallel 2
+          mkdir -p results
+          ./build-genesis/genesis003004 | tee results/benchmark.txt
+          cp upstream/meshoptimizer/LICENSE.md results/meshoptimizer-license.txt
+          find upstream/moc -maxdepth 1 -iname 'license*' -exec cp {} results/ \;
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: GENESIS003004-results
+          path: results/

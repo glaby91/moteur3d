@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(Genesis003004 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_subdirectory(${MESHOPT_DIR} meshopt)
+add_subdirectory(${MOC_DIR} moc)
+add_executable(genesis003004 genesis003004.cpp)
+target_link_libraries(genesis003004 PRIVATE meshoptimizer MaskedOcclusionCulling)
