@@ -1,0 +1,53 @@
+name: NRU023 ZORB full scene
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-023-zorb.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  hybrid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy pillow OpenEXR
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-catalogue
+          path: catalogue
+          github-token: ${{ github.token }}
+          run-id: 49910750467
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 17045181754
+          path: library
+          github-token: ${{ github.token }}
+          run-id: 49883917043
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-master-zorb
+          path: masters/base
+          github-token: ${{ github.token }}
+          run-id: 49931937540
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU022-extra-master-zorb
+          path: masters/extra
+          github-token: ${{ github.token }}
+          run-id: 49995446694
+      - name: Render before and after at same camera
+        run: |
+          SCENE=$(find library -name scene.json -print -quit)
+          test -n "$SCENE"
+          python v17/nru/spherical018/zorb_hybrid023.py "$(dirname "$SCENE")" catalogue masters renders
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NRU023-zorb-full-scene
+          path: renders/
