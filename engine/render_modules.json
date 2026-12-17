@@ -767,19 +767,20 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "CPU coverage research; no hardware depth replacement",
-      "description": "Experimental independent opaque compute visibility and composition; LT2.5 shared shading and radiance. No hardware Draw in candidate benchmark.",
+      "description": "Independent opaque Compute LT2.5 visibility; opt-in conservative source chunks, compact projection, tile-local depth/owner reductions with bounded fallback. Original GENESIS010 retained.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
         "v17/research/genesis009/coverage.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis010_d3d11.h",
-        "v17/tools/genesis010_bench.cpp"
+        "v17/tools/genesis010_bench.cpp",
+        "v17/research/genesis011/check.cpp"
       ]
     }
   ]

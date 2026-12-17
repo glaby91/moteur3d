@@ -343,6 +343,9 @@ class DirectX11Preview {
         ComPtr<ID3D11Texture2D> staging;
         ComPtr<ID3D11Query> disjoint,start,afterDraw,afterCopy,genesisStart,genesisVisible,genesisShaded;
         bool genesisTiming=false;
+        ComPtr<ID3D11Buffer> genesisStatus;
+        bool genesisStatusValid=false;
+        uint32_t genesisWorkTriangles=0;
         bool queryReady=false;
         int width=0,height=0;
         Clock::time_point cpuStarted{},copyQueued{};
@@ -586,7 +589,7 @@ public:
         if(queryBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
-        slot.cpuStarted=started;slot.genesisTiming=false;
+        slot.cpuStarted=started;slot.genesisTiming=false;slot.genesisStatusValid=false;slot.genesisWorkTriangles=0;
         FrameConstants cb{};
         cb.eye[0]=cam.eye.x;cb.eye[1]=cam.eye.y;cb.eye[2]=cam.eye.z;cb.tanHalf=cam.tanHalf;
         cb.forward[0]=cam.f.x;cb.forward[1]=cam.f.y;cb.forward[2]=cam.f.z;cb.aspect=cam.aspect;
@@ -1314,7 +1317,32 @@ public:
             zr.mark("genesis010_visibility");
             slot.genesisTiming=!nativeHwnd&&slot.queryReady&&slot.genesisStart&&slot.genesisVisible&&slot.genesisShaded;
             if(slot.genesisTiming)context_->End(slot.genesisStart.Get());
-            if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false))return false;
+            const std::vector<genesis010::WorkBlock>* work=nullptr;
+            uint32_t workTriangles=p.dims[2];
+            if(genesis010Mode>=4){
+                genesis011Work_.clear();workTriangles=0;
+                // The immutable chunk catalogue already has conservative bounds.
+                // Keep original primitive IDs and contiguous source order. No
+                // vertex/texture relocation or geometry copies on camera motion.
+                auto append=[&](uint32_t first,uint32_t n){
+                    workTriangles+=n;for(uint32_t k=0;k<n;k+=64u)genesis011Work_.push_back({first+k,(std::min)(64u,n-k)});
+                };
+                uint32_t next=0;bool valid=true;
+                for(const auto& ch:chunks_){
+                    if(ch.first%3u||ch.count%3u||ch.first/3u!=next||ch.count/3u>p.dims[2]-next){valid=false;break;}
+                    if(dxFrustum.visible(ch.mn,ch.mx))append(ch.first/3u,ch.count/3u);
+                    next+=ch.count/3u;
+                }
+                if(!valid||next!=p.dims[2]){genesis011Work_.clear();workTriangles=0;append(0,p.dims[2]);}
+                work=&genesis011Work_;
+            }
+            if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false,work))return false;
+            slot.genesisWorkTriangles=workTriangles;
+            if(genesis010Mode>=4&&!nativeHwnd){
+                if(!slot.genesisStatus){D3D11_BUFFER_DESC b{};b.ByteWidth=16;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                    if(FAILED(device_->CreateBuffer(&b,nullptr,&slot.genesisStatus))){error=L"GENESIS011 diagnostics allocation failed";return false;}}
+                context_->CopyResource(slot.genesisStatus.Get(),genesis010Visibility_.statusBuffer());slot.genesisStatusValid=true;
+            }
             if(slot.genesisTiming)context_->End(slot.genesisVisible.Get());
             cb.reflectionControls[1]=1.f/float(w);cb.reflectionControls[2]=1.f/float(h);
             if(!uploadFrameConstants(cb)){error=L"GENESIS010 frame upload failed";return false;}
@@ -1332,7 +1360,7 @@ public:
             if(!genesis010Composer_.run(device_.Get(),context_.Get(),cp,constants_.Get(),srvs,samplers,error))return false;
             if(slot.genesisTiming)context_->End(slot.genesisShaded.Get());
             context_->CopyResource(sampleCount_>1?resolve_.Get():target_.Get(),genesis010Composer_.texture());
-            submittedVertices=p.dims[2]*3u;
+            submittedVertices=workTriangles*3u;
             static bool logged=false;if(!logged){std::fprintf(stderr,"GENESIS010_COMPUTE_ACTIVE mode=%u msaa=%u triangles=%u raster_draw_calls=0 omitted_transparent_triangles=%zu\n",genesis010Mode,sampleCount_,p.dims[2],transparent_.size());logged=true;}
         }else if(multires){
             if(!drawScene(lowRtv_.Get(),lowDsv_.Get(),lowW_,lowH_,false,true) ||
@@ -1627,7 +1655,10 @@ public:
         }
         context_->Unmap(slot.staging.Get(),0);
         const auto finished=Clock::now();
-        stats=slot.submitted;
+        stats=slot.submitted;stats.genesis011WorkTriangles=slot.genesisWorkTriangles;
+        if(slot.genesisStatusValid){D3D11_MAPPED_SUBRESOURCE g{};
+            if(SUCCEEDED(context_->Map(slot.genesisStatus.Get(),0,D3D11_MAP_READ,0,&g))){genesis010::Report r{};std::memcpy(&r,g.pData,sizeof(r));context_->Unmap(slot.genesisStatus.Get(),0);stats.genesis011Projected=r.projected;stats.genesis011RecordOverflow=r.recordOverflow;stats.genesis011TileOverflow=r.tileOverflow;stats.genesis011StatusValid=true;}
+        }
         stats.ms=std::chrono::duration<double,std::milli>(finished-slot.cpuStarted).count();
         stats.postMs=std::chrono::duration<double,std::milli>(finished-slot.copyQueued).count();
         stats.cpuMapWaitMs=std::chrono::duration<double,std::milli>(mapDone-mapStarted).count();
@@ -2991,6 +3022,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
     genesis008::Visibility genesis008Visibility_;
     genesis010::Visibility genesis010Visibility_;
+    std::vector<genesis010::WorkBlock> genesis011Work_;
     genesis010::Composer genesis010Composer_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
     std::array<UINT,3> ellipseVertexCounts_{{0,0,0}};

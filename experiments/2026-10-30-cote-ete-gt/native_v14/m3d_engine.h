@@ -124,6 +124,7 @@ struct ZReflectPassStats {
 struct EscargotProfile {double mapMs=0,allocationMs=0,uploadMs=0,opticalSubmitMs=0,computeGpuMs=0,opticalGpuMs=0,mainGpuMs=0,copyGpuMs=0,gpuTotalMs=0,waitMs=0;uint64_t uploadBytes=0,layerPixels=0,scissorPixels=0,residentGeometryBytes=0,residentSubmittedVertices=0;uint32_t draws=0,ze2LitTriangles=0,ze2SavedTriangles=0,ze2LightGroups=0,lt25LightBlockHits=0,lt25LightBlockMisses=0;bool gpuValid=false,completed=false,cacheHit=false,ze2LightDispatchSkipped=false,lt25LightKeyReset=false;};
 struct ZMemoryGpuTiming {bool valid=false;uint64_t frame=0,age=0;float hour=0,eye[3]{};int width=0,height=0;double computeMs=0,opticalMs=0,mainMs=0,copyMs=0,totalMs=0,depthPrepassMs=0;bool depthPrepassValid=false,pipelineValid=false;uint64_t iaVertices=0,iaPrimitives=0,vsInvocations=0,clipInvocations=0,clipPrimitives=0,psInvocations=0;};
 struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{};
+    bool genesis011StatusValid=false;uint32_t genesis011WorkTriangles=0,genesis011Projected=0,genesis011RecordOverflow=0,genesis011TileOverflow=0;
     bool genesis010StageTimingValid=false;double genesis010LtPrepareMs=0,genesis010VisibilityMs=0,genesis010LightingMs=0;
     uint64_t zMemoryTextureBytes=0,zMemoryTextureBaselineBytes=0,zMemoryGridBytes=0,zMemorySharedRayBytes=0;
     uint32_t zMemoryNormalLayers=0,zMemoryRoughnessLayers=0,zMemoryAtlasActive=0,zMemorySplitVertices=0;
