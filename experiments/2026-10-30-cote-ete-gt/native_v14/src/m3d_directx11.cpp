@@ -137,6 +137,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include "m3d_escargot_pack_d3d11.h"
 #include "m3d_zmemory_light_grid_d3d11.h"
 #include "m3d_zmemory_vertex.h"
+#include "m3d_zmemory006.h"
 #include "m3d_zmemory_timing_d3d11.h"
 #include "m3d_genesis008_d3d11.h"
 #include <cstddef>
@@ -2096,6 +2097,7 @@ private:
         const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(!splitOpt||std::strcmp(splitOpt,"0")!=0);
         const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
         const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
+        const bool dedupTextures=compactTextures&&m3d::zm006::enabled("CSE_WARP_ZMEMORY006_TEXTURES");
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
            (vertices_||boxInstances_||ellipseInstances_) &&
            boxInstancingEnabled_==useBoxInstancing &&
@@ -2103,7 +2105,7 @@ private:
            foliageInstancingEnabled_==useFoliageInstancing &&
            requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
            splitRequested_==wantSplit &&
-           zMemoryTexturesCompact_==compactTextures &&
+           zMemoryTexturesCompact_==compactTextures && zMemory006Dedup_==dedupTextures &&
            lumaTraceGeometryEnabled_==lumaTrace &&
            escargotReceiverGeometryEnabled_==rasterOptics &&
            sceneIdentity_==scene.gpuCacheIdentity &&
@@ -2121,7 +2123,7 @@ private:
         const char* disableReuse=std::getenv("M3D_V17_DISABLE_TEXTURE_REUSE");
         const auto reuse=scene_resource_policy::textureReuse(sameScene,albedo_&&normal_&&roughness_,
             disableReuse&&std::strcmp(disableReuse,"1")==0,zMemoryTexturesCompact_,compactTextures);
-        const bool reuseColor=reuse.color,reuseAllTextures=reuse.all;
+        const bool reuseColor=reuse.color,reuseAllTextures=reuse.all&&zMemory006Dedup_==dedupTextures;
         m3d::dx11::StartupTimer rebuildTiming("scene_rebuild");
         if(m3d::dx11::startupProfile())std::fprintf(stderr,"[WARP startup] textures color=%s all=%s\n",reuseColor?"reuse":"rebuild",reuseAllTextures?"reuse":"rebuild");
         // Invalidate before any destructive operation: failed rebuild cannot
@@ -2531,10 +2533,16 @@ private:
         normalLayers_.fill(0);roughnessLayers_.fill(-1);
         const bool defaultRough=compactTextures&&std::any_of(scene.mat.begin(),scene.mat.end(),[](const auto& m){return m.roughnessMip.empty();});
         UINT normalCount=compactTextures?0u:matCount,roughCount=compactTextures?(defaultRough?1u:0u):matCount;
+        std::vector<uint32_t> normalRep(matCount),roughRep(matCount);
+        for(UINT m=0;m<matCount;++m)normalRep[m]=roughRep[m]=m;
+        if(dedupTextures){
+            normalRep=m3d::zm006::representatives(scene.mat,[](const auto& m)->const auto&{return m.normalMip;});
+            roughRep=m3d::zm006::representatives(scene.mat,[](const auto& m)->const auto&{return m.roughnessMip;});
+        }
         for(UINT m=0;m<matCount;++m){
             if(compactTextures){
-                if(!scene.mat[m].normalMip.empty())normalLayers_[m]=int32_t(++normalCount);
-                if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=int32_t(++roughCount);
+                if(!scene.mat[m].normalMip.empty())normalLayers_[m]=normalRep[m]==m?int32_t(++normalCount):normalLayers_[normalRep[m]];
+                if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=roughRep[m]==m?int32_t(++roughCount):roughnessLayers_[roughRep[m]];
             }else{
                 normalLayers_[m]=scene.mat[m].normalMip.empty()?0:int32_t(m+1u);
                 roughnessLayers_[m]=scene.mat[m].roughnessMip.empty()?-int32_t(m+1u):int32_t(m+1u);
@@ -2544,7 +2552,7 @@ private:
         uint64_t mipTexels=0;for(UINT level=0;level<mipLevels;++level){const uint64_t side=std::max(1u,texSize>>level);mipTexels+=side*side;}
         zMemoryTextureBytes_=mipTexels*(uint64_t(matCount)*4u+uint64_t(normalCount)*4u+roughCount);
         zMemoryTextureBaselineBytes_=mipTexels*uint64_t(matCount)*9u;
-        zMemoryNormalLayers_=normalCount;zMemoryRoughnessLayers_=roughCount;zMemoryTexturesCompact_=compactTextures;
+        zMemoryNormalLayers_=normalCount;zMemoryRoughnessLayers_=roughCount;zMemoryTexturesCompact_=compactTextures;zMemory006Dedup_=dedupTextures;
         std::vector<std::vector<uint32_t>> mipRgba(size_t(matCount)*mipLevels);
         std::vector<std::vector<uint32_t>> mipNormal(size_t(normalCount)*mipLevels);
         std::vector<std::vector<uint8_t>> mipRoughness(size_t(roughCount)*mipLevels);
@@ -2560,8 +2568,8 @@ private:
             const int32_t nl=normalLayers_[m],rl=roughnessLayers_[m];
             const size_t normalIndex=!compactTextures?subIndex:(nl>0?size_t(nl-1)*mipLevels+level:0u);
             const size_t roughIndex=!compactTextures?subIndex:(rl>0?size_t(rl-1)*mipLevels+level:0u);
-            auto* normal=(!compactTextures||nl>0)?&mipNormal[normalIndex]:nullptr;
-            auto* rough=(!compactTextures||rl>0)?&mipRoughness[roughIndex]:nullptr;
+            auto* normal=(!compactTextures||nl>0)&&normalRep[m]==m?&mipNormal[normalIndex]:nullptr;
+            auto* rough=(!compactTextures||rl>0)&&roughRep[m]==m?&mipRoughness[roughIndex]:nullptr;
             if(normal)normal->resize(size_t(targetSize)*targetSize,0xffff8080u);
             if(rough)rough->resize(size_t(targetSize)*targetSize,184);
             const Material& material=scene.mat[m];
@@ -2582,7 +2590,7 @@ private:
                 }
             }else std::fill(color.begin(),color.end(),0xff808080u);
             }
-            if(!material.normalMip.empty()){
+            if(normal&&!material.normalMip.empty()){
                 const Level& l=material.normalMip[std::min<size_t>(level,material.normalMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
@@ -2590,7 +2598,7 @@ private:
                     (*normal)[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
                 }
             }
-            if(!material.roughnessMip.empty()){
+            if(rough&&!material.roughnessMip.empty()){
                 const Level& l=material.roughnessMip[std::min<size_t>(level,material.roughnessMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
@@ -2961,6 +2969,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> escPacketSrv_;
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
+    bool zMemory006Dedup_=false;
     std::array<int32_t,256> normalLayers_{},roughnessLayers_{};
     std::array<uint16_t,256> lt2ConstantRoughness_{};
     uint64_t zMemoryTextureBytes_=0,zMemoryTextureBaselineBytes_=0;

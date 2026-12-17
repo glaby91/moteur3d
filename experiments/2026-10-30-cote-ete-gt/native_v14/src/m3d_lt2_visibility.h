@@ -5,6 +5,10 @@
 #include <vector>
 #include <utility>
 #include <functional>
+#include <array>
+#include <cmath>
+#include "m3d_zmemory006.h"
+#include "../../../../v17/research/zmemory006/working_set.h"
 
 namespace m3d::lt2 {
 struct ChunkBounds { V mn{},mx{}; };
@@ -73,6 +77,67 @@ public:
             PreparedFrame frame;frame.camera=camera;frame.catalogue=cat;
             const float h=std::max(.001f,camera.tanHalf),v=h/std::max(.001f,camera.aspect);
             const float hs=std::sqrt(1.f+h*h),vs=std::sqrt(1.f+v*v);
+            // Experimental screen-local CPU path. Pack records from opaque
+            // and box catalogues together; publish masks in original order.
+            // No culling from the tile assignment: behind-camera/non-finite
+            // projections use a catch-all bin, and every record is evaluated.
+            if(m3d::zm006::enabled("CSE_WARP_ZMEMORY006_WORKING_SET")){
+                struct Record {Sphere sphere;uint32_t index;uint32_t box;};
+                constexpr unsigned cols=16,rows=9;
+                std::array<std::vector<Record>,cols*rows+1> bins;
+                auto add=[&](const auto& src,uint32_t box){
+                    for(uint32_t i=0;i<src.size();++i){
+                        const auto& sphere=src[i];const V q=sphere.center-camera.eye;
+                        const float z=dot(q,camera.f);
+                        unsigned cell=cols*rows;
+                        if(z>.08f){
+                            const float x=dot(q,camera.r)/(z*h),y=dot(q,camera.u)/(z*v);
+                            if(std::isfinite(x)&&std::isfinite(y)){
+                                const unsigned a=std::min(cols-1,unsigned((std::clamp(x,-1.f,1.f)+1.f)*.5f*cols));
+                                const unsigned b=std::min(rows-1,unsigned((std::clamp(y,-1.f,1.f)+1.f)*.5f*rows));
+                                cell=a+b*cols;
+                            }
+                        }
+                        bins[cell].push_back({sphere,i,box});
+                    }
+                };
+                add(opaque_,0);add(boxes_,1);
+                frame.opaque.resize(opaque_.size());frame.boxes.resize(boxes_.size());
+                namespace ws=warp::zm006;
+                std::vector<ws::Resource> resources;std::vector<ws::Job> jobs;
+                for(unsigned cell=0;cell<bins.size();++cell){
+                    const auto& bin=bins[cell];
+                    // Limit each job to 128 records; no job spans an unbounded allocation.
+                    for(size_t start=0;start<bin.size();start+=128){
+                        const auto count=std::min<size_t>(128,bin.size()-start);
+                        const auto id=uint32_t(resources.size());
+                        resources.push_back({ws::Kind::bvh,reinterpret_cast<const uint8_t*>(bin.data()+start),count*sizeof(Record),false});
+                        const int x=int(cell%cols)*120,y=int(cell/cols)*120;
+                        jobs.push_back({{x,y,x+120,y+120},{id},{}});
+                    }
+                }
+                ws::Config config;config.budget=128*1024;config.scratch=4096;
+                // The caller can compare locality-only scheduling against a
+                // packed arena; do not assume copying every frame is beneficial.
+                config.pack=m3d::zm006::enabled("CSE_WARP_ZMEMORY006_COPY");
+                ws::Stats stats;
+                ws::run(resources,jobs,config,[&](uint32_t,const auto& views,const auto&,auto&)->uint64_t{
+                    const auto& view=views.front();
+                    for(size_t off=0;off<view.bytes;off+=sizeof(Record)){
+                        Record record;std::memcpy(&record,view.data+off,sizeof(record));
+                        const auto& s=record.sphere;const V q=s.center-camera.eye;
+                        const float z=dot(q,camera.f);
+                        bool visible=false;
+                        if(!(z+s.radius<.08f||z-s.radius>10000.f)){
+                            const float x=dot(q,camera.r),y=dot(q,camera.u);
+                            visible=!(std::abs(x)>z*h+s.radius*hs||std::abs(y)>z*v+s.radius*vs);
+                        }
+                        (record.box?frame.boxes:frame.opaque)[record.index]=uint8_t(visible);
+                    }
+                    return 0;
+                },stats);
+                frame.lt25FastVisibility=true;return frame;
+            }
             auto fill=[&](const auto& spheres,auto& mask){
                 mask.resize(spheres.size());
                 for(std::size_t i=0;i<spheres.size();++i){

@@ -124,3 +124,6 @@ Grain lumineux additif très discret pour DirectX 11, LumaTrace et Vulkan, sans 
 ## V17.031 — profil de démarrage
 
 LumaTrace BVH4, Ultra 8x MSAA, anisotropie 16x, LOD 200%, LOD adaptatif désactivé, exposition 0,85. Pose piscine exacte ajoutée en mémoire pour V17.634 ; pas de changement du dépôt scène. Voir le [README principal](../README.md#v17031--profil-de-démarrage-et-philosophie-warp) pour les options et l'état L03–L05. Les noyaux LumaTrace restent 010/003 ; DX11 raster 018, shader 009, Vulkan 010 et Z Material 001.
+
+## GENESIS 009 / V17.040 (candidate)
+Z MEMORY 006: opt-in real CPU screen-local LT visibility preparation and exact normal/roughness authored mip deduplication. Use LANCER_GENESIS009.bat. Set CSE_WARP_ZMEMORY006_COPY=1 to compare arena copying against default no-copy scheduling. The whole-scene BVH/texture cross-module working set remains a research task; current live adapter covers visibility records only. The coverage009 64-bit CPU reference is not a GPU raster/depth replacement. MSVC Inline profile is opt-in; LTCG excluded due to audit failure. No performance guarantee. Normal launch preserves 008 behavior.

@@ -530,12 +530,12 @@
     },
     {
       "id": "z_memory",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Shared light grid, compact textures, exact position stream, split vertex layout, depth-only fetch and timestamp telemetry.",
+      "description": "Shared light grid, compact textures, exact position stream, split vertex layout, depth-only fetch and timestamp telemetry. Experimental CPU screen-local visibility working sets and exact normal/roughness mip deduplication (opt-in).",
       "dependencies": [],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_light_grid.h",
@@ -543,7 +543,9 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_ray_geometry_d3d11.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_ray_pack.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_timing_d3d11.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_vertex.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_vertex.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory006.h",
+        "v17/research/zmemory006/working_set.h"
       ]
     },
     {
@@ -765,16 +767,17 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "status": "research only, not active renderer",
-      "description": "Three exact coverage algorithms; 2250 scheduling configurations in independent hardware/WARP sweep. Not a depth or visibility replacement.",
+      "status": "CPU coverage research; no hardware depth replacement",
+      "description": "Three exact coverage algorithms; 2250 scheduling configurations in independent hardware/WARP sweep. Not a depth or visibility replacement. Bounded 64-bit subpixel span and conservative block rejection reference.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
-        "v17/research/genesis008/coverage.hlsl"
+        "v17/research/genesis008/coverage.hlsl",
+        "v17/research/genesis009/coverage.h"
       ]
     }
   ]

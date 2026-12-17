@@ -51,6 +51,14 @@ int main(){
         assert(!usable(&frame,catalogue,c,frame.opaque.size()+1,frame.boxes.size()));
         assert(!usable(nullptr,catalogue,c,frame.opaque.size(),frame.boxes.size()));
     }
+    MovingVisibility moving;
+    for(int i=0;i<32;++i){
+        Camera c{};c.eye={p(rng),p(rng),p(rng)};
+        c.f=norm(V{u(rng),u(rng),u(rng)});c.r=norm(cross(c.f,V{0,1,0}));c.u=norm(cross(c.r,c.f));
+        c.tanHalf=.45f+float(i%9)*.13f;c.aspect=1.f+float(i%4)*.3f;
+        const auto ref=prepare(c,catalogue);const auto candidate=moving.prepare(c,catalogue);
+        assert(ref.opaque==candidate.opaque&&ref.boxes==candidate.boxes);
+    }
     Exchange exchange;
     std::atomic<bool> done{false};
     std::thread producer([&]{
