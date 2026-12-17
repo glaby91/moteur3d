@@ -1,0 +1,41 @@
+name: NRU021 Master composition
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru-021-master-compose.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy pillow OpenEXR
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-master-luminaire
+          path: masters/luminaire
+          github-token: ${{ github.token }}
+          run-id: 49931937540
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-master-lift
+          path: masters/lift
+          github-token: ${{ github.token }}
+          run-id: 49931937540
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU020-master-zorb
+          path: masters/zorb
+          github-token: ${{ github.token }}
+          run-id: 49931937540
+      - run: python v17/nru/spherical018/compose_master021.py masters renders
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU021-master-composition
+          path: renders/
