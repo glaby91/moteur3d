@@ -2,7 +2,7 @@ name: GENESIS 009 - full WARP V17.040
 on:
   push:
     branches: [feature/genesis-009]
-    paths: ['.github/workflows/genesis009-full-warp.yml']
+    paths: ['.github/workflows/genesis009-full-warp.yml','v17/CMakeLists.txt','v17/research/**','v17/tools/BENCH_GENESIS009*','experiments/2026-10-30-cote-ete-gt/native_v14/src/**','engine/render_modules.json']
   workflow_dispatch:
 permissions:
   contents: read

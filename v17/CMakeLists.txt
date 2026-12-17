@@ -946,5 +946,7 @@ if(CSE_WARP_X86_INLINE AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_GENERA
     endforeach()
 endif()
 
-add_test(NAME v17_genesis009_working_set_parity COMMAND v17_lt2_visibility_prepare_test)
+add_test(NAME v17_genesis009_working_set_parity COMMAND "$<TARGET_FILE:v17_lt2_visibility_prepare_test>")
+add_test(NAME v17_genesis009_working_set_nocopy_parity COMMAND "$<TARGET_FILE:v17_lt2_visibility_prepare_test>")
+set_tests_properties(v17_genesis009_working_set_nocopy_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY006_WORKING_SET=1;CSE_WARP_ZMEMORY006_COPY=0")
 set_tests_properties(v17_genesis009_working_set_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY006_WORKING_SET=1;CSE_WARP_ZMEMORY006_COPY=1")
