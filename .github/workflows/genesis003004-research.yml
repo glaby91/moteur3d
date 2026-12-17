@@ -7,7 +7,11 @@ permissions:
   contents: read
 jobs:
   research:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
@@ -21,6 +25,8 @@ jobs:
           ref: 1fd7974456cffa481a1a534328a1d02523d19ce8
           path: upstream/moc
       - name: Adapt legacy Intel intrinsic names for modern GCC
+        shell: bash
+        if: runner.os == 'Linux'
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -40,17 +46,33 @@ jobs:
           s = s.replace('COMPILE_FLAGS "-msse4.1"', 'COMPILE_FLAGS "-march=x86-64 -mno-avx -mno-avx2 -msse4.1"')
           p.write_text(s)
           PY
-      - name: Compile real upstream libraries and benchmark
+      - name: Compile real upstream libraries
+        shell: bash
         run: |
           set -euo pipefail
           cmake -S v17/research/genesis003004 -B build-genesis -DCMAKE_BUILD_TYPE=Release -DMESHOPT_DIR="$PWD/upstream/meshoptimizer" -DMOC_DIR="$PWD/upstream/moc"
-          cmake --build build-genesis --parallel 2
+          cmake --build build-genesis --config Release --parallel 2
           mkdir -p results
-          ./build-genesis/genesis003004 | tee results/benchmark.txt
+          if [[ "$RUNNER_OS" == Windows ]]; then echo "GENESIS_EXE=build-genesis/Release/genesis003004.exe" >> "$GITHUB_ENV"; else echo "GENESIS_EXE=build-genesis/genesis003004" >> "$GITHUB_ENV"; fi
           cp upstream/meshoptimizer/LICENSE.md results/meshoptimizer-license.txt
           find upstream/moc -maxdepth 1 -iname 'license*' -exec cp {} results/ \;
+      - name: GENESIS003 independent cache benchmark
+        shell: bash
+        run: |
+          set -o pipefail
+          "$GENESIS_EXE" cache | tee results/cache.txt
+      - name: GENESIS004 independent SIMD benchmarks
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -o pipefail
+          rc=0
+          for mode in sse2 sse41 avx2; do
+            "$GENESIS_EXE" "$mode" | tee "results/$mode.txt" || rc=1
+          done
+          exit "$rc"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: GENESIS003004-results
+          name: GENESIS003004-results-${{ matrix.os }}
           path: results/
