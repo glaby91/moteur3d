@@ -1,0 +1,2 @@
+# GENESIS 008
+First increment: 21 GPU coverage configurations (3 algorithms x 7 lane allocations), 5 timed repetitions, same CPU reference and 3D workload as 007. All threads reach group barriers, including partial final groups. Coverage counts only; depth/visibility output and actual engine integration remain pending. No changes to LT or ZE2. Hardware executable uses default D3D11 adapter, CI WARP software. Compare lanes=64 with other lane counts in gpu.csv. No FPS claim.
