@@ -3,7 +3,7 @@
 struct Tri { int4 a; int4 b; int4 c; int4 box; };
 StructuredBuffer<Tri> triangles : register(t0);
 RWStructuredBuffer<uint> counts : register(u0);
-cbuffer Params : register(b0) { uint count; uint mode; uint lanes; uint pad1; };
+cbuffer Params : register(b0) { uint count; uint mode; uint lanes; uint dispatchPitch; };
 int edge(int4 e,int x,int y){return e.x*x+e.y*y+e.z;}
 bool covered(Tri t,int x,int y){return edge(t.a,x,y)>=0&&edge(t.b,x,y)>=0&&edge(t.c,x,y)>=0;}
 int floorDiv(int n,int d){int q=n/d;return q-((n%d)<0?1:0);}
@@ -14,10 +14,13 @@ void clipEdge(int4 e,int y,inout int lo,inout int hi){
  else if(e.x<0)hi=min(hi,floorDiv(k,-e.x));
  else if(k<0)hi=lo-1;
 }
-groupshared uint partial[64];
-[numthreads(64,1,1)]
+#ifndef GENESIS_GROUP_SIZE
+#define GENESIS_GROUP_SIZE 64
+#endif
+groupshared uint partial[GENESIS_GROUP_SIZE];
+[numthreads(GENESIS_GROUP_SIZE,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
- uint local=lane%lanes; uint id=(group.x+group.y*32768u)*(64u/lanes)+lane/lanes;
+ uint local=lane%lanes; uint id=(group.x+group.y*dispatchPitch)*(GENESIS_GROUP_SIZE/lanes)+lane/lanes;
  Tri t=(Tri)0; if(id<count)t=triangles[id]; else t.box=int4(0,0,-1,-1); uint sum=0;
  int width=max(0,t.box.z-t.box.x+1),height=max(0,t.box.w-t.box.y+1);
  if(mode==0){ // independent Pineda pixel tests
