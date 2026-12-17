@@ -34,6 +34,11 @@ jobs:
                   s = s.replace("void __cpuidex(", "void moc_legacy_cpuidex(").replace("long long _xgetbv(", "long long moc_legacy_xgetbv(")
                   s = s.replace("#define FORCE_INLINE inline", "#define FORCE_INLINE inline\n#define __cpuidex moc_legacy_cpuidex\n#define _xgetbv moc_legacy_xgetbv")
                   p.write_text(s)
+          p = root / "CMakeLists.txt"
+          s = p.read_text()
+          # Explicitly disable AVX on the baseline CPU dispatch unit.
+          s = s.replace('COMPILE_FLAGS "-msse4.1"', 'COMPILE_FLAGS "-march=x86-64 -mno-avx -mno-avx2 -msse4.1"')
+          p.write_text(s)
           PY
       - name: Compile real upstream libraries and benchmark
         run: |
