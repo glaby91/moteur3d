@@ -1,5 +1,5 @@
 name: GENESIS 002 — conservative geometry
-# Native fix: distinguish geometry budget work from block-light dispatch work.
+# GENESIS 002B: identical optical settings for reference and candidate launchers.
 run-name: GENESIS 002 V17.650 Windows x64 — ${{ github.run_number }}
 on:
   push:
