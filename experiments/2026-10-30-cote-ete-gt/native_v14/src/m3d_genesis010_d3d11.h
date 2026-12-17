@@ -258,7 +258,8 @@ void tileRaster(Projected p,uint2 origin,bool ownerPhase){
 void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  uint tile=group.y*extra.y+group.x,n=tileCounts[tile],samples=options.x;
  uint2 origin=group.xy*16u;
- if(n==0u)return; // output buffers were cleared
+ // Every thread must reach all group barriers, even for an empty tile.
+ // A zero count naturally skips both raster loops; no divergent early return.
  for(uint i=lane;i<256u*samples;i+=64u){tileDepth[i]=0;tileOwner[i]=0;}
  GroupMemoryBarrierWithGroupSync();
  for(uint j=lane;j<n;j+=64u)tileRaster(projected[tileLists[tile*options.z+j]],origin,false);

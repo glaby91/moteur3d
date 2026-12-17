@@ -11,7 +11,32 @@ concurrency:
   group: genesis011-tiled-lt25
   cancel-in-progress: true
 jobs:
+  gpu-preflight:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile standalone GPU parity checker
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir diagnostics
+          cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DNOMINMAX /I"experiments/2026-10-30-cote-ete-gt/native_v14/src" v17\research\genesis011\check.cpp /Fe:diagnostics\g011-check.exe /link d3d11.lib d3dcompiler.lib
+          if errorlevel 1 exit /b 1
+      - name: GPU depth and owner parity on 2386 deterministic cases
+        shell: pwsh
+        run: |
+          & ./diagnostics/g011-check.exe 2386 2>&1 | Tee-Object diagnostics/g011-2386.log
+          if($LASTEXITCODE){throw "GENESIS011 exact GPU parity failed: $LASTEXITCODE"}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: GENESIS011-gpu-preflight
+          path: diagnostics/g011-2386.log
+          if-no-files-found: warn
   package:
+    needs: gpu-preflight
     runs-on: windows-2022
     timeout-minutes: 90
     defaults:
@@ -116,13 +141,6 @@ jobs:
           if ((Get-Content diagnostics/raster-warm.log -Raw) -notmatch 'cache=disk-hit') { throw 'Native renderer did not reuse bytecode' }
           if ((Get-FileHash diagnostics/render-cold.png).Hash -ne (Get-FileHash diagnostics/render-warm.png).Hash) { throw 'Cached shader changed image' }
           Remove-Item "$dist/v17_raster_warp_smoke.exe"
-      - name: GPU depth and owner parity on 2386 deterministic cases
-        timeout-minutes: 30
-        run: |
-          $exe=Get-ChildItem build -Recurse -Filter v17_genesis011_check.exe|Select-Object -First 1
-          if(!$exe){throw 'GENESIS011 check missing'}
-          & $exe.FullName 2386 2>&1|Tee-Object diagnostics/g011-2386.log
-          if($LASTEXITCODE){throw 'GENESIS011 exact GPU parity failed'}
       - name: Validate independent opaque Compute against DX11 on WARP
         timeout-minutes: 30
         run: |
