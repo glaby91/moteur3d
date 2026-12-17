@@ -361,8 +361,8 @@ public:
         :textureResolution_(textureResolution){
         setWindowTitle(QStringLiteral("CSE WARP Beta X — V%1 Exploration")
             .arg(CSE_WARP_PRODUCT_VERSION));
-        resize(1510,900);
-        setMinimumSize(1100,670);
+        resize(440,760);
+        setMinimumSize(360,480);
         // Every backend gets its own independent top-level HWND. Direct DX11
         // and Vulkan present into their own ImageView HWND; CPU/compute/QImage
         // modes paint into the matching window through the same view class.
@@ -394,10 +394,10 @@ public:
             "QLabel { color: #dff7ff; background: rgba(9,15,22,220); "
             "border-radius: 6px; padding: 7px; font: bold 9pt \"Consolas\"; }"));
         nativeRendererOverlay_->raise();
-        auto* controlsPlaceholder=new QLabel(
-            QStringLiteral("Chaque backend possède sa fenêtre de rendu dédiée. "
-                           "Sélectionnez un moteur puis actualisez la scène."),this);
-        controlsPlaceholder->setAlignment(Qt::AlignCenter);
+        // Controls are a compact side band; all pixels are presented in a separate window.
+        auto* controlsPlaceholder=new QWidget(this);
+        controlsPlaceholder->setFixedWidth(0);
+        controlsPlaceholder->setMinimumHeight(0);
         setCentralWidget(controlsPlaceholder);
         frameTimer_.setInterval(16);
         connect(&frameTimer_, &QTimer::timeout, this, [this]{ frameTick(); });
@@ -424,6 +424,11 @@ public:
             directDisplayBox_->setChecked(false);
         }
         selectBackendOutputWindow();
+        QTimer::singleShot(0,this,[this]{
+            if(qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT") ||
+               QCoreApplication::arguments().join(' ').contains(QStringLiteral("--smoke-")))return;
+            arrangeDefaultWindows();
+        });
         // A stationary camera must always display the native full-resolution
         // raster, regardless of the experimental launcher environment.
         peripheralExperimentEnabled_=
@@ -2640,12 +2645,6 @@ private:
     }
     void createMenusAndToolbar(){
         auto* file=menuBar()->addMenu(QStringLiteral("Fichier"));
-        auto* captureAction=file->addAction(QStringLiteral("Capturer une anomalie (PNG + caméra JSON)…"));
-        captureAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
-        connect(captureAction,&QAction::triggered,this,[this]{captureAnomaly();});
-        auto* restoreAction=file->addAction(QStringLiteral("Restaurer une caméra d'anomalie…"));
-        restoreAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
-        connect(restoreAction,&QAction::triggered,this,[this]{restoreAnomalyCamera();});
         auto* copyPoseAction=file->addAction(QStringLiteral("Copier la position caméra (JSON)"));
         copyPoseAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+C")));
         connect(copyPoseAction,&QAction::triggered,this,[this]{copyLiveCamera();});
@@ -2743,58 +2742,8 @@ private:
         auto* diagnosticsAction=displayMenu->addAction(
             QStringLiteral("Tableau de bord moteur plein écran  ·  maintenir <"));
         connect(diagnosticsAction,&QAction::triggered,this,[this]{toggleDiagnosticsDashboard();});
-        // V17.443 - one-click regression review at the EXACT user-reported
-        // viewpoints, independent of the six artistic camera presets.
-        auto* anomaliesMenu=menuBar()->addMenu(QStringLiteral("Anomalies"));
-        for(int i=0;i<int(cse::anomalies::records.size());++i){
-            const auto& a=cse::anomalies::records[size_t(i)];
-            const QString name=QStringLiteral("%1 - %2%3")
-                .arg(QString::fromLatin1(a.id),
-                     QString::fromUtf8(a.title),
-                     a.cameraKnown?QString():QStringLiteral(" (position a definir)"));
-            auto* act=anomaliesMenu->addAction(name);
-            connect(act,&QAction::triggered,this,[this,i]{selectAnomaly(i);});
-        }
-        anomaliesMenu->addSeparator();
-        auto* prevAnomaly=anomaliesMenu->addAction(QStringLiteral("Anomalie precedente"));
-        prevAnomaly->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+Left")));
-        connect(prevAnomaly,&QAction::triggered,this,[this]{
-            selectAnomaly(currentAnomaly_<0?0:std::max(0,currentAnomaly_-1));
-        });
-        auto* nextAnomaly=anomaliesMenu->addAction(QStringLiteral("Anomalie suivante"));
-        nextAnomaly->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+Right")));
-        connect(nextAnomaly,&QAction::triggered,this,[this]{
-            selectAnomaly(currentAnomaly_<0?0:std::min(int(cse::anomalies::records.size())-1,currentAnomaly_+1));
-        });
-        auto* restoreAnomaly=anomaliesMenu->addAction(QStringLiteral("Retour a la position initiale"));
-        connect(restoreAnomaly,&QAction::triggered,this,[this]{returnBeforeAnomaly();});
-        auto* reviewDock=new QDockWidget(QStringLiteral("Validation des anomalies"),this);
-        anomalyReviewDock_=reviewDock;
-        auto* reviewWidget=new QWidget(reviewDock);
-        auto* reviewLayout=new QVBoxLayout(reviewWidget);
-        anomalyPanelLabel_=new QLabel(QStringLiteral(
-            "Choisissez ANO-005 a ANO-014 depuis le menu Anomalies."),reviewWidget);
-        anomalyPanelLabel_->setWordWrap(true);
-        reviewLayout->addWidget(anomalyPanelLabel_);
-        auto* reviewButtons=new QHBoxLayout;
-        for(const auto& verdict:QVector<QPair<QString,QString>>{
-            {QStringLiteral("Conforme"),QStringLiteral("conforme")},
-            {QStringLiteral("Presente"),QStringLiteral("toujours_presente")},
-            {QStringLiteral("A revoir"),QStringLiteral("a_revoir")}}){
-            auto* button=new QPushButton(verdict.first,reviewWidget);
-            connect(button,&QPushButton::clicked,this,[this,verdict]{
-                saveAnomalyVerdict(verdict.second);
-            });
-            reviewButtons->addWidget(button);
-        }
-        reviewLayout->addLayout(reviewButtons);
-        reviewDock->setWidget(reviewWidget);
-        addDockWidget(Qt::BottomDockWidgetArea,reviewDock);
-        reviewDock->setVisible(false);
-        connect(anomaliesMenu,&QMenu::aboutToShow,reviewDock,[reviewDock]{
-            reviewDock->show();
-        });
-
+        // Historical anomaly camera records remain available to regression tests.
+        // The obsolete review menu and dock are no longer exposed to users.
         auto* toolsMenu=menuBar()->addMenu(QStringLiteral("Outils"));
         auto* pacingAction=toolsMenu->addAction(QStringLiteral("Exporter benchmark fluidité (CSV + JSON)"));
         connect(pacingAction,&QAction::triggered,this,[this]{exportPacing();});
@@ -2867,7 +2816,7 @@ private:
                 "Build GitHub Actions : %13\\nScène : %14\\n"
                 "Composants : PBR-%15, CPU-%16, DX11-%17, Vulkan-%18\\n"
                 "LumaTrace CPU/BVH4-%19 ; GPU-%20 ; Z Escargot-%21 ; Z Telemetry-%22\n"
-                "HUD caméra / rapports d'anomalies PNG+JSON / restauration : disponibles")
+                "HUD caméra / export PNG et position caméra JSON : disponibles")
                 .arg(CSE_WARP_PRODUCT_VERSION)
                 .arg(revision).arg(compileDate).arg(QSysInfo::prettyProductName())
                 .arg(gpu).arg(backend).arg(QString::fromLatin1(qVersion()))
@@ -3015,7 +2964,10 @@ private:
         if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
-        auto* fastBackend=new QComboBox(camerasToolbar_);
+        addToolBarBreak(Qt::TopToolBarArea);
+        auto* backendToolbar=addToolBar(QStringLiteral("Moteur"));
+        backendToolbar->setMovable(false);
+        auto* fastBackend=new QComboBox(backendToolbar);
         fastBackend->setObjectName(QStringLiteral("v17QuickRenderer"));
         fastBackend->setMinimumWidth(220);
         fastBackend->setMaximumWidth(330);
@@ -3027,10 +2979,8 @@ private:
             fastBackend->setItemData(i,backendBox_->itemText(i),Qt::ToolTipRole);
         }
         fastBackend->setCurrentIndex(backendBox_->currentIndex());
-        camerasToolbar_->addSeparator();
-        camerasToolbar_->addWidget(new QLabel(QStringLiteral("Moteur : "),camerasToolbar_));
-        camerasToolbar_->addWidget(fastBackend);
-        auto* quickRender=camerasToolbar_->addAction(QStringLiteral("Actualiser"));
+        backendToolbar->addWidget(fastBackend);
+        auto* quickRender=backendToolbar->addAction(QStringLiteral("Actualiser"));
         connect(quickRender,&QAction::triggered,this,[this]{requestRender();});
         connect(fastBackend,qOverload<int>(&QComboBox::currentIndexChanged),
                 backendBox_,&QComboBox::setCurrentIndex);
@@ -3339,7 +3289,7 @@ private:
         vertical->addWidget(walkingModeBox_);
         explorationHelp_=new QLabel(QStringLiteral(
             "ZQSD / flèches : marcher · souris libre : orienter la caméra · clic droit : zoom ×3\\n"
-            "F11 : plein écran · < bref : Pip-Boy · < maintenu : interface plein écran · Échap : arrêter · E : échelle · Ctrl+Maj+A : anomalie PNG+JSON."));
+            "F11 : plein écran · < bref : Pip-Boy · < maintenu : interface plein écran · Échap : arrêter · E : échelle."));
         explorationHelp_->setWordWrap(true);
         vertical->addWidget(explorationHelp_);
         connect(explorationButton_,&QPushButton::clicked,this,[this]{toggleExploration();});
@@ -4152,6 +4102,26 @@ private:
             captureMouseLook();
         });
     }
+    void arrangeDefaultWindows(){
+        if(!canvas_||exploring_||closingRequested_)return;
+        QScreen* screen=QGuiApplication::screenAt(frameGeometry().center());
+        if(!screen)screen=QGuiApplication::primaryScreen();
+        if(!screen)return;
+        const QRect area=screen->availableGeometry();
+        if(area.width()<850||area.height()<480)return;
+        const int band=std::clamp(area.width()/3,410,500);
+        // Account for title bars and frame borders; do not overlap the two HWNDs.
+        auto place=[](QWidget* widget,const QRect& bounds){
+            const QMargins margins=widget->windowHandle()?widget->windowHandle()->frameMargins():QMargins{};
+            widget->setGeometry(bounds.marginsRemoved(margins));
+        };
+        if(renderControlsDock_){renderControlsDock_->show();renderControlsDock_->raise();}
+        place(this,QRect(area.right()-band+1,area.top(),band,area.height()));
+        canvas_->show();
+        place(canvas_,QRect(area.left(),area.top(),area.width()-band,area.height()));
+        canvas_->raise();
+        raise();
+    }
     void arrangeExplorationWindows(){
         if(explorationWindowLayoutActive_||!canvas_)return;
         QScreen* screen=QGuiApplication::screenAt(frameGeometry().center());
@@ -4211,7 +4181,7 @@ private:
         if(!explorationWindowLayoutActive_)return;
         explorationWindowLayoutActive_=false;
         setMinimumSize(explorationSavedMinimumSize_);
-        if(centralWidget())centralWidget()->show();
+        if(centralWidget())centralWidget()->show(); // zero-width controls placeholder
         if(menuBar())menuBar()->setVisible(explorationSavedMenuVisible_);
         if(sceneExplorerDock_)sceneExplorerDock_->setVisible(explorationSavedSceneDockVisible_);
         if(renderControlsDock_)renderControlsDock_->setVisible(explorationSavedControlsDockVisible_);
@@ -4421,8 +4391,7 @@ private:
                 if(isVisible()){
                     // Preserve the established left render pane when the
                     // user changes backend during an active exploration.
-                    if(exploring_&&explorationWindowLayoutActive_&&
-                       !explorationRenderGeometry.isEmpty())
+                    if(backendChanged&&!explorationRenderGeometry.isEmpty())
                         view->setGeometry(explorationRenderGeometry);
                     if(view->isMinimized())view->showNormal();
                     else view->show();
