@@ -1,0 +1,82 @@
+name: NRU025 local HDR shells
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths:
+      - 'v17/nru/spherical018/*025.py'
+      - '.github/workflows/nru025-local-shell.yml'
+  workflow_dispatch:
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR
+      - name: Independent HDR and compositor tests
+        run: python v17/nru/spherical018/local_shell025.py test
+      - name: Download immutable authored ZORB scene
+        run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip" | sha256sum -c -
+          unzip -q scene.zip -d source
+          python - <<'PY'
+          import json,pathlib,os
+          candidates=[]
+          for p in pathlib.Path('source').rglob('*.json'):
+              try: d=json.loads(p.read_text(encoding='utf-8-sig'))
+              except (ValueError,UnicodeError): continue
+              if isinstance(d,dict) and 'revision' in d and isinstance(d.get('sectors'),list):
+                  if any(isinstance(s,dict) and s.get('instances') for s in d['sectors']):
+                      candidates.append(p)
+          if len(candidates)!=1: raise ValueError(f'expected one scene manifest: {candidates}')
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write('SCENE='+str(candidates[0].resolve())+'\n')
+          PY
+      - name: Physical catalogue and complete geode shell plan
+        run: |
+          python v17/nru/spherical018/scene_to_objects020.py "$SCENE" catalogue --max-size 4
+          python v17/nru/spherical018/local_shell025.py plan catalogue result/zorb-plan.json --resolution 16384
+          python - <<'PY'
+          import json
+          d=json.load(open('result/zorb-plan.json'))
+          assert d['physical_facets']>1
+          assert len(d['shells'])==d['placement_count']
+          assert all(0<s['radius_m']<=4 for s in d['shells'])
+          print('Real facets',d['physical_facets'],'local shells',d['placement_count'])
+          PY
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender python3-numpy
+          blender -b --python-expr 'import numpy; print(numpy.__version__)'
+      - name: Acquire one real local shell (smoke only)
+        run: |
+          blender -b --python-exit-code 1 --python v17/nru/spherical018/acquire_shell025.py -- --scene "$SCENE" --plan result/zorb-plan.json --out result/shells --limit 1 --size 32 --samples 4
+      - name: Verify six HDR probe files
+        run: |
+          python - <<'PY'
+          import pathlib,json,numpy as np,OpenEXR
+          from sys import path
+          path.insert(0,'v17/nru/spherical018')
+          from local_shell025 import LightShell
+          m=next(pathlib.Path('result/shells').rglob('manifest.json'))
+          d=json.loads(m.read_text());images=[]
+          for name in d['files']:
+              with OpenEXR.File(str(m.parent/name),separate_channels=True) as f:
+                  channels=f.channels()
+                  im=np.stack([channels[c].pixels for c in 'RGB'],axis=-1)
+              assert im.shape==(32,64,3) and np.isfinite(im).all()
+              images.append(im[:,::-1].copy() if d['flip_x'] else im)
+          s=d['shell'];shell=LightShell(s['center'],s['radius_m'],images,s['yaw'])
+          val=shell.read(np.array([s['center']]),np.array([[0.,1.,0.]]))
+          assert np.isfinite(val).all()
+          print('six real HDR probes decoded; sample:',val)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru025-geode-local-shell-pilot
+          path: result/
