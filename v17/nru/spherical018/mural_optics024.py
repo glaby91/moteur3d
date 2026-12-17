@@ -89,14 +89,21 @@ def main():
         extra[key]=Faces(tex,half,round(255*(1-np.clip(float(mat.get('transmission',0) or 0),0,1))))
         added.append(Instance(key,pos.tolist(),float(np.linalg.norm(half)),yaw,half.tolist()));remove.update(hits)
         mural_report.append(dict(id=obj['id'],pieces=len(hits),size=dims.tolist(),texture_shape=list(tex.shape)))
-    assert added,'no authored mural matched safely'
+    print('MURAL_MATCHES',json.dumps(mural_report),flush=True)
+    if not added: print('MURAL: no exact legacy mapping; retaining original surfaces',flush=True)
     # Identify mirror asset keys from exact catalogue placements rather than changing all materials.
     cat=json.loads((a.scene.parent/'nru024-placements.json').read_text())
+    assets_path=a.scene.parent/'nru024-material-map.json'
+    # Inspect source materials and positions before any substitution.
+    candidates=[dict(id=o['id'],material=o.get('material'),geometry=t['geometry'][o['geometry']]['type'],position=o.get('position'),size=o.get('size')) for o in t['instances'].values() if any(k in str(o.get('material','')).lower() for k in ('fresco','fresque','personnage','mural'))]
+    (a.out/'mural-candidates.json').write_text(json.dumps(candidates,indent=2))
+    print('MURAL_CANDIDATES',json.dumps(candidates),flush=True)
+    index={}
+    for o in objs:index.setdefault(tuple(round(v,6) for v in o.center),[]).append(o)
     for q in cat:
         if not q['parent'].startswith('v650_zorb_facet_'):continue
-        for o in objs:
-            if np.allclose(o.center,q['center'],rtol=0,atol=1e-6) and abs(o.yaw-q['yaw'])<1e-6:
-                neutral.add(o.asset)
+        for o in index.get(tuple(round(v,6) for v in q['center']),[]):
+            if abs(o.yaw-q['yaw'])<1e-6:neutral.add(o.asset)
     assert neutral,'no matched mirror keys'
     modified=[o for i,o in enumerate(objs) if i not in remove]+added
     points=np.array([q['center'] for q in cat if q['parent'].startswith('v650_zorb_facet_')]);center=(points.min(axis=0)+points.max(axis=0))/2
@@ -111,5 +118,8 @@ def main():
         gray,_=Session(Maps(lib,extra,neutral)).render((1920,1080),modified,**kw)
         for tag,im in [('before',before),('mural',after),('neutral-test',gray)]:im.save(a.out/f'{name}-{tag}.png')
         report.append(dict(camera=name,mural_changed=int(np.count_nonzero(np.any(np.asarray(before)!=np.asarray(after),axis=2))),neutral_changed=int(np.count_nonzero(np.any(np.asarray(after)!=np.asarray(gray),axis=2)))))
-    (a.out/'report.json').write_text(json.dumps(dict(murals=mural_report,mirror_material=mirror_report[:1],neutral_keys=len(neutral),frames=report,scope='neutral mirror diagnostic only, not physically correct reflections'),indent=2))
+    result=dict(murals=mural_report,mirror_material=mirror_report[:1],neutral_keys=len(neutral),frames=report,scope='neutral mirror diagnostic only, not physically correct reflections')
+    (a.out/'report.json').write_text(json.dumps(result,indent=2));print('NRU024',json.dumps(result),flush=True)
+    assert any(f['mural_changed']>0 for f in report),'mural not visibly repaired'
+    assert any(f['neutral_changed']>0 for f in report),'mirror test no visible change'
 if __name__=='__main__':main()
