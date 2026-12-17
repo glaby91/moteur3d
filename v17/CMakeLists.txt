@@ -23,6 +23,7 @@ m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_telemetry V17_COMPONENT_TE
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace2 V17_COMPONENT_LT2)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_memory V17_COMPONENT_ZMEMORY)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_gpu_analyzer V17_COMPONENT_ZGPU)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" v17_ui V17_COMPONENT_UI)
 if(V17_BUILD_NUMBER LESS 10)
     set(V17_BUILD_PADDED "00${V17_BUILD_NUMBER}")
 elseif(V17_BUILD_NUMBER LESS 100)
