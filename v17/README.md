@@ -1,8 +1,36 @@
 # CSE WARP Beta X — V17
 
+## GENESIS 008 / WARP V17.039 — état candidat
+- Interface 013, gestion des profils 001, cache DXBC 001, laboratoire GENESIS 008. [Index des modules](tools/MODULE_INDEX_GENESIS008.json).
+- Sous Windows, LumaTrace démarre par défaut. Chaque backend charge son profil dédié (DX11 Compute/Raster → dx11, Vulkan → vulkan, LT → lt, CPU → master). Les profils sont isolés dans `scene-profiles/<profil>/scene.json`; mise à jour des archives indépendantes depuis moteur3d-scene, SHA-256 vérifié, repli sur MASTER locale si aucun profil utilisable. NRU ne reçoit jamais MASTER en secours et nécessite son dictionnaire spécifique compatible.
+- V17.651 publiée comme canal bêta indépendant : [validation native et publication](https://github.com/glaby91/moteur3d-scene/actions/runs/50106427862). MASTER conserve la géométrie V17.650; le profil LT ajoute 33 001 triangles (borne de comptage du générateur : 1 574 365 → 1 607 366). La qualité de lumière et les FPS restent à mesurer.
+- Cache DXBC : source complète, macros, options, compilateur et intégrité vérifiés. Les entrées invalides sont recompilées. Les pipelines Vulkan SPIR-V restent compilés à la construction. Le journal mesure le premier affichage effectif; pas de promesse de 15 s avant essai matériel.
+- Laboratoire GENESIS : 2250 combinaisons couverture/ordonnancement, validation CPU/GPU des comptes de pixels. Ce n'est pas encore un rasteriseur de profondeur ni une intégration aux chemins d'éclairage LT2.5/ZE2. Ne pas activer un candidat de couverture comme remplacement de visibilité sans validation native d'images.
+- A/B avant/après : `BENCH_GENESIS008_AB.bat` utilise deux exécutables distincts et la même scène V17.650, huit phases jour/nuit en positions statiques et mouvement. Le benchmark est séparé du changement de maillage V17.651.
+
+| Commande / variable | Fonction |
+|---|---|
+| `moteur3d_v17.exe` | Lancement automatique par backend |
+| `--scene-set <dossier> --profile auto\|master\|dx11\|vulkan\|lt` | Sélection du jeu de profils, puis changement de backend autorisé |
+| `moteur3d_v17.exe <scene.json>` | Scène explicite (benchmark/édition), sans routage automatique |
+| `CSE_WARP_SCENE_OFFLINE=1` | Désactive la recherche réseau; profil local puis MASTER |
+| `M3D_V17_LT_STARTUP_PROFILE=1` | Trace shader et phases de démarrage |
+| `M3D_V17_DISABLE_SHADER_BYTECODE_CACHE=1` | Désactive caches mémoire et disque |
+| `M3D_V17_DISABLE_SHADER_DISK_CACHE=1` | Désactive uniquement le cache disque |
+| `M3D_V17_SHADER_CACHE_DIR=<dossier>` | Répertoire de cache dédié pour essais/précompilation |
+| `CSE_WARP_ADVANCED_UI=1` | Réglages avancés visibles |
+| `CSE_WARP_START_NRU=1` | Mode historique NRU explicite, dictionnaire et empreintes requis |
+| `CSE_WARP_NRU_DIR=<dossier>` | Dictionnaire NRU explicite, compatible avec la scène donneuse |
+| `BENCH_GENESIS008_SWEEP.bat` | Balayage matériel des 2250 configurations |
+| `bench.exe --warp --sweep` | Couverture sur adaptateur logiciel WARP, pas FPS matériels |
+| `BENCH_GENESIS008_AB.bat -Reference <exe> -Candidate <exe> -Scene <scene.json> -Height 1080 -Rounds 2` | A/B natif, compteurs statiques et mouvement |
+ 
+Les options historiques détaillées ci-dessous restent documentées avec leurs révisions d'origine. Le benchmark LT2.5.028 conserve sa référence V17.038 : ne pas confondre avec GENESIS V17.039. [Compilation et validation](https://github.com/glaby91/moteur3d/actions/runs/50107735137).
+
+
 ## Genesis 008 — interface 012 : démarrage mesuré
 
-Le bandeau de commandes est séparé du rendu. Le chargement montre les étapes de construction de scène, puis une barre indéterminée et le temps écoulé jusqu'au premier résultat du moteur. Les messages après 30 secondes signalent un calcul en cours et non un blocage confirmé. Le journal `[WARP startup]` indique `parse_ms`, `runtime_ms`, `optical_prepare_ms`, `first_render_ms` et `total_scene_to_first_frame_ms` (ce dernier démarre à l'ouverture de la scène et exclut la recherche réseau préalable). `M3D_V17_LT_STARTUP_PROFILE=1` active les mesures DX11/LumaTrace par shader et phase d'initialisation ; `M3D_V17_DISABLE_SHADER_BYTECODE_CACHE=1` désactive le cache mémoire pour diagnostic uniquement. Objectif sur machine réelle : première image locale en 15 s ou moins, à mesurer. Précompilation DXBC et téléchargement automatique des profils restent à intégrer. Aucun changement de la scène de référence du benchmark V17.650.
+Le bandeau de commandes est séparé du rendu. Le chargement montre les étapes de construction de scène, puis une barre indéterminée et le temps écoulé jusqu'au premier résultat du moteur. Les messages après 30 secondes signalent un calcul en cours et non un blocage confirmé. Le journal `[WARP startup]` indique `parse_ms`, `runtime_ms`, `optical_prepare_ms`, `first_render_ms` et `total_scene_to_first_frame_ms` (ce dernier démarre à l'ouverture de la scène et exclut la recherche réseau préalable). `M3D_V17_LT_STARTUP_PROFILE=1` active les mesures DX11/LumaTrace par shader et phase d'initialisation ; `M3D_V17_DISABLE_SHADER_BYTECODE_CACHE=1` désactive le cache mémoire pour diagnostic uniquement. Objectif sur machine réelle : première image locale en 15 s ou moins, à mesurer. Historique UI012 : ces chantiers ont été repris par UI013 ci-dessus. Aucun changement de la scène de référence du benchmark V17.650.
 
 
 ## LT2.5.028 — branche expérimentale V17.038
@@ -83,7 +111,7 @@ En mode « Marcher au sol », maintenir **Ctrl** permet de s’accroupir. La hau
 
 La radio tente d’abord le flux Internet de la station, avec délai et repli automatique vers le WAV local si la playlist, le réseau ou la lecture échoue. Le paquet Windows contient le WAV de secours et l’implantation des quatre haut-parleurs ; la compilation échoue si l’un des deux fichiers manque.
 
-## Chargement et mise à jour de la scène
+## Chargement et mise à jour de la scène (historique du mode classique, avant UI013)
 
 La scène civique est maintenue séparément dans `moteur3d-scene`, puis empaquetée avec le moteur à la compilation. Au démarrage, CSE WARP cherche d’abord une scène déjà installée dans les données utilisateur, puis `benchmark-civic/scene.json` dans le paquet. Il charge immédiatement la scène locale trouvée ; la vérification GitHub ne retarde pas ce chargement.
 
