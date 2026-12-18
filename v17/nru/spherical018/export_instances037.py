@@ -43,7 +43,13 @@ def export(catalogue,bank,out,step,viewer):
     if step not in (1,2,4,8,16):raise ValueError("unsupported sampling factor")
     masters={m["master"]:m for m in json.loads((catalogue/"masters.json").read_text())}
     groups=defaultdict(list)
-    for i in json.loads((catalogue/"instances.json").read_text()):groups[i["master"]].append(i)
+    instances=json.loads((catalogue/"instances.json").read_text())
+    prefab_path=catalogue/"prefabs"
+    prefab_expansion=prefab_path.is_dir()
+    if prefab_expansion:
+        from prefabs037 import instantiate_prefabs
+        instances=instantiate_prefabs(prefab_path,instances)
+    for i in instances:groups[i["master"]].append(i)
     paths=sorted(bank.rglob("manifest.json"));available={}
     for path in paths:
         m=json.loads(path.read_text());ident=m["asset"]
@@ -81,7 +87,7 @@ def export(catalogue,bank,out,step,viewer):
     manifest=dict(schema="NRU037-instance-packet-v1",batches=batches,masters=len(batches),instances=instance_count,
         unique_points=point_count,expanded_equivalent_points=expanded,sample_step=step,point_stride_floats=12,instance_stride_floats=22,
         master_bytes=point_bytes,instance_bytes=transform_bytes,world_origin=origin.tolist(),radius_m=radius,max_bound_excess_m=max_bound_excess,
-        missing_masters=len(masters)-len(batches),scope="intrinsic material pilot, independent lighting pending, no source triangles at playback")
+        missing_masters=len(masters)-len(batches),prefab_expansion=prefab_expansion,scope="intrinsic material pilot, independent lighting pending, no source triangles at playback")
     (out/"manifest.json").write_text(json.dumps(manifest,indent=2))
     (out/"instance-index.json").write_text(json.dumps(index,separators=(",",":")))
     shutil.copyfile(viewer,out/"index.html")
