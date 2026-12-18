@@ -23,3 +23,11 @@ GitHub Actions artifacts expire. A separate draft-release archive workflow prese
 - NRU033: exact intrinsic alpha bitmasks, derived from existing master EXR channels, to constrain growing surfel footprints, reversible switch. Run 50289937289.
 - NRU034: separate local depth/radiance capture, radial-depth correction candidate and permanent archive. Runs 50290108358 and 50290256387.
 - NRU035: physical texel-pitch target 2 mm. No screen-based grouping: 48 existing 512-face masters reusable, 54 planned 1024-face masters, 518 planned 2048-face masters. Representative 12-master native pilot first, not the entire high-resolution bank. Run 50290446643.
+
+## Completed since the above checkpoint
+
+NRU034: 620 local shells, 3720 HDR+depth probes, 25,115,495 finite-depth samples in the packed atlas; candidate MAE 17.4191 versus 17.5185 on 3 independent views (marginal improvement). Acquisition, validation and draft archive successful. [Viewer](https://github.com/glaby91/moteur3d/actions/runs/50290256387/artifacts/17226080065).
+
+NRU035: 12 native higher-resolution physical masters and the physical plan validated and archived. No claim of full bank acquisition.
+
+NRU036: [exact scene coverage](SCENE_COVERAGE_NRU036.md), using the original catalogue and geode plan, including all 6576 instance IDs and the 78 missing ZORB accessory placements. The direct compositeur covers 620 facettes only; 5956 authored instances remain missing.
