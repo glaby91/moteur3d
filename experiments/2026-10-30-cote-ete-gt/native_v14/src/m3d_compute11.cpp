@@ -572,11 +572,13 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  for(int y=0;y<h;y+=readStep){
   const uint8_t* row=static_cast<const uint8_t*>(mapped.pData)+size_t(y)*mapped.RowPitch;
   for(int x=0;x<w;x+=readStep){
-   const uint8_t* p=row+size_t(x)*4;
+   // GPC-R009: one unaligned-safe packed load; Windows D3D11 is little endian.
+   uint32_t rgba;
+   std::memcpy(&rgba,row+size_t(x)*4,sizeof(rgba));
    pixels[size_t(y)*w+x]=0xff000000u|
-                           (uint32_t(p[0])<<16)|
-                           (uint32_t(p[1])<<8)|
-                            uint32_t(p[2]);
+                           ((rgba&0x000000ffu)<<16)|
+                           (rgba&0x0000ff00u)|
+                           ((rgba&0x00ff0000u)>>16);
   }
  }
  c.ctx->Unmap(c.staging.Get(),0);
