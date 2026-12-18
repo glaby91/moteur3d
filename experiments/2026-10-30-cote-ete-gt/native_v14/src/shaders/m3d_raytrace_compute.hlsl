@@ -1,3 +1,7 @@
+#ifndef CSE_GPC_GROUP_X
+#define CSE_GPC_GROUP_X 8
+#define CSE_GPC_GROUP_Y 8
+#endif
 // Moteur3D V16 - Windows D3D11 Compute shader, Shader Model 5.0.
 // Same scene, projection and PBR mip chains as the CPU renderer.
 // Color-managed primary lighting: CPU-GI GGX/Schlick + linear irradiance + ACES/sRGB.
@@ -422,7 +426,7 @@ float3 reusableBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
 
 // This pass runs at 1/2 resolution in each axis, tracing 1/4 as many
 // expensive secondary GI samples. G-buffer filtering is deferred to CSMain.
-[numthreads(8,8,1)]
+[numthreads(CSE_GPC_GROUP_X,CSE_GPC_GROUP_Y,1)]
 void CSIndirect(uint3 tid:SV_DispatchThreadID) {
     if(tid.x>=indirectWidth||tid.y>=indirectHeight)return;
     float2 xy=float2(tid.xy)*2.f+1.f;
@@ -527,7 +531,7 @@ float4 tracePrimary(Ray ray,uint2 pixelCoord) {
     accumulated+=throughput*background(ray);
     return float4(accumulated,1);
 }
-[numthreads(8,8,1)]
+[numthreads(CSE_GPC_GROUP_X,CSE_GPC_GROUP_Y,1)]
 void CSMain(uint3 tid:SV_DispatchThreadID) {
     // True quarter-size GPU dispatch: one invocation per sampled primary
     // pixel, NOT a full-resolution dispatch with 75% inactive lanes.
