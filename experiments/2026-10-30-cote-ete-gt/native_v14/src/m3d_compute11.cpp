@@ -519,6 +519,8 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  ID3D11UnorderedAccessView* nullUavs[3]={};
  c.ctx->CSSetSamplers(0,1,samplers);
  c.ctx->CSSetConstantBuffers(0,1,cbuff);
+ // GPC-R008: both kernels consume the same immutable frame parameters.
+ c.ctx->UpdateSubresource(c.constant.Get(),0,nullptr,&params,0,0);
 
  if(params.adaptiveGI){
   // Cached GI is ONLY reused for an identical scene, camera, sunlight,
@@ -526,7 +528,6 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
   const bool recompute=!c.indirectValid||
       std::memcmp(&params,&c.cachedIndirectParams,sizeof(Params))!=0;
   if(recompute){
-   c.ctx->UpdateSubresource(c.constant.Get(),0,nullptr,&params,0,0);
    c.ctx->CSSetShader(c.indirectShader.Get(),nullptr,0);
    c.ctx->CSSetShaderResources(0,8,sceneSrvs);
    ID3D11UnorderedAccessView* giViews[3]={
@@ -536,13 +537,11 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
                    (params.indirectHeight+groupY-1u)/groupY,1u);
    // D3D11 forbids the same texture bound as UAV and SRV concurrently.
    c.ctx->CSSetUnorderedAccessViews(0,3,nullUavs,nullptr);
-   c.ctx->CSSetShaderResources(0,8,nullSrvs);
    c.cachedIndirectParams=params;c.indirectValid=true;
   }
   sceneSrvs[6]=c.indirectLightSrv.Get();
   sceneSrvs[7]=c.indirectGeoSrv.Get();
  }
- c.ctx->UpdateSubresource(c.constant.Get(),0,nullptr,&params,0,0);
  c.ctx->CSSetShader(c.shader.Get(),nullptr,0);
  c.ctx->CSSetShaderResources(0,8,sceneSrvs);
  ID3D11UnorderedAccessView* mainViews[3]={c.uav.Get(),nullptr,nullptr};
