@@ -73,7 +73,7 @@ int main(int argc,char** argv){
   auto sorted=reordered;std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return a.first<b.first;});
   if(sorted.size()!=work.size()||!std::equal(sorted.begin(),sorted.end(),work.begin(),[](auto a,auto b){return a.first==b.first&&a.count==b.count;}))return 15;
   unsigned preparedCount=0;bool preparedValid=false;
-  for(unsigned mode:{3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u,16u,17u,18u,19u,20u,21u,22u,23u}){
+  for(unsigned mode:{3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u,16u,17u,18u,19u,20u,21u,22u,23u,24u,25u,26u,27u}){
    p.config[1]=mode;p.config[3]=mode>=7u?1u<<((test/4u)%7u):8u;p.options[2]=(test%29u==0)?1u:0u;p.options[3]=(test%31u==0)?1u:0u;
    auto& candidate=directMode(mode)?direct:opt;const auto& catalogue=spatialWindow(mode)?reordered:work;
    if(!candidate.run(d.Get(),c.Get(),view.Get(),indexView.Get(),p,err,false,&catalogue)||!candidate.read(c.Get(),dep,ids)){std::wcerr<<err;return 6;}
@@ -93,7 +93,7 @@ int main(int argc,char** argv){
   if((test+1)%200u==0)std::cout<<"checked "<<test+1<<"/"<<cases<<"\n";
  }
  if(cases>=2386u&&(!fallbackCases||!tileFallbackCases||!tileCases||!adaptiveFallback||!adaptiveSmall||!adaptiveLarge||!bandCases||!bandOverflows)){std::cerr<<"Missing exercised fallback or tile path";return 13;}
- std::cout<<"GENESIS015 "<<cases<<" cases, "<<21u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", adaptive overflow "<<adaptiveFallback<<", adaptive small "<<adaptiveSmall<<", adaptive large "<<adaptiveLarge<<", split bands "<<bandCases<<", band overflow "<<bandOverflows<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
+ std::cout<<"GENESIS016 "<<cases<<" cases, "<<25u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", adaptive overflow "<<adaptiveFallback<<", adaptive small "<<adaptiveSmall<<", adaptive large "<<adaptiveLarge<<", split bands "<<bandCases<<", band overflow "<<bandOverflows<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
  return 0;
 }
 
