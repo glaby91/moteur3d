@@ -1,0 +1,85 @@
+name: NRU034 parallax reconstruction
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru034-compare.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          python - <<'PY'
+          import json,subprocess,time
+          for _ in range(270):
+              r=json.loads(subprocess.check_output(['gh','api','repos/glaby91/moteur3d/actions/runs/50290108358']))
+              if r['status']=='completed':
+                  if r['conclusion']!='success':raise SystemExit('depth acquisition failed')
+                  break
+              time.sleep(30)
+          else:raise SystemExit('depth acquisition timeout')
+          PY
+  compare:
+    needs: wait
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR playwright
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50270887237
+          name: nru030-free-camera-viewer
+          path: viewer
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50290108358
+          name: nru034-depth-atlas
+          path: viewer/depth
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50271516889
+          pattern: nru032-heldout-*
+          path: heldout
+      - name: Compare parallax candidate with independent Cycles images
+        run: python v17/nru/spherical018/compare_holdout032.py --root viewer --masters heldout --out comparison --candidate v17/nru/spherical018/freecam034.html
+      - name: Package reversible candidate
+        run: |
+          cp viewer/candidate.html viewer/index.html
+          rm viewer/candidate.html
+          printf '\nNRU034: experimental depth-aware local HDR reprojection. Parallax checkbox is reversible. No authored geometry at playback.\n' >> viewer/README.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru034-independent-comparison
+          path: comparison/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru034-free-camera-viewer
+          path: viewer/
+          compression-level: 1
+  preserve:
+    needs: wait
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python v17/nru/spherical018/archive_masters029.py --run 50290108358 --prefix nru034-depth-shard- --prefix nru034-depth-atlas --expected 21
