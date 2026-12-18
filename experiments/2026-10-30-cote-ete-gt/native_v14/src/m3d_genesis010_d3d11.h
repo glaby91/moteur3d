@@ -558,10 +558,12 @@ void replay(Prepared p,uint local){
  float area=p.area;uint id=p.id,samples=options.x;
  int x0=p.box.x,y0=p.box.y,x1=p.box.z,y1=p.box.w;
  bool useScan=p.scan!=0u;
+ bool depthPass=config.z==0u;
  // GEN017: reject empty lane ranges before sample replay (ZGPU006 candidate).
  if(x0>x1 || y0+int(local)>y1)return;
  [loop] for(int y=y0+int(local);y<=y1;y+=int(config.w)){
   int lo=x0,hi=x1;float sy=float(y)+.5;
+  uint rowBase=uint(y)*dims.x*samples;
   // Work per sample line: the Scanline bounds must include actual sample Y/X.
   [loop] for(uint sampleIdx=0;sampleIdx<samples;++sampleIdx){
    float2 offset=sampleOffset(sampleIdx,samples);lo=x0;hi=x1;
@@ -577,8 +579,8 @@ void replay(Prepared p,uint local){
     if(!insideEdge(e0,w0)||!insideEdge(e1,w1)||!insideEdge(e2,w2))continue;
     float inv=((w0*p.z.x+w1*p.z.y)+w2*p.z.z)/area;
     if(!isfinite(inv)||inv<=0)continue;
-    uint key=asuint(inv),pix=(uint(y)*dims.x+uint(x))*samples+sampleIdx,previous;
-    if(config.z==0)InterlockedMax(depthKeys[pix],key,previous);
+    uint key=asuint(inv),pix=rowBase+uint(x)*samples+sampleIdx,previous;
+    if(depthPass)InterlockedMax(depthKeys[pix],key,previous);
     // LESS_EQUAL reference: later original triangle wins an exact depth tie.
     else if(depthKeys[pix]==key)InterlockedMax(owners[pix],id+1,previous);
    }
