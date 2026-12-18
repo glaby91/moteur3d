@@ -1,0 +1,35 @@
+name: NRU036 scene coverage audit
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru036-scene-coverage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49910750467
+          name: NRU020-catalogue
+          path: catalogue
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - name: Verify authored instance and physical placement identities
+        run: |
+          python v17/nru/spherical018/scene_coverage036.py --catalogue catalogue --plan plan/zorb-plan.json --out coverage
+          diff -r v17/nru/spherical018/coverage036 coverage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru036-scene-coverage
+          path: coverage/
