@@ -1,0 +1,51 @@
+name: Z HLSL BENCH 001 - instruction costs
+on:
+  push:
+    branches: [feature/z-hlsl-bench-001]
+    paths: ['tools/z_hlsl_bench/**','.github/workflows/z-hlsl-bench-001.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure and build standalone bench
+        shell: pwsh
+        run: |
+          cmake -S tools/z_hlsl_bench -B build-hlsl -G "Visual Studio 17 2022" -A x64
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cmake --build build-hlsl --config Release --parallel 4
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Execute every shader on software WARP
+        shell: pwsh
+        run: |
+          & ./build-hlsl/Release/Z_HLSL_BENCH.exe --warp --smoke --out smoke
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $rows=@(Import-Csv smoke/trials.csv)
+          $cost=@(Import-Csv smoke/cost.csv)
+          if($cost.Count -lt 40 -or $rows.Count -ne ($cost.Count*4)){throw 'Incomplete instruction campaign'}
+          if(@($rows|Where-Object{$_.valid_chunks -ne $_.expected_chunks}).Count){throw 'Invalid GPU timestamp'}
+          if(@($cost|Where-Object{$_.deterministic_sample_hash -eq 'NO'}).Count){throw 'Output instability'}
+          Write-Host "Validated $($cost.Count) shader kernels, $($rows.Count) timing trials; software only."
+      - name: Package physical GPU benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Z-HLSL-BENCH-001|Out-Null
+          Copy-Item build-hlsl/Release/Z_HLSL_BENCH.exe,tools/z_hlsl_bench/BENCH_Z_HLSL_001.bat,tools/z_hlsl_bench/BENCH_Z_HLSL_001.ps1,tools/z_hlsl_bench/README.md dist/Z-HLSL-BENCH-001
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path dist/Z-HLSL-BENCH-001/BENCH_Z_HLSL_001.ps1),[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){throw ($errors|Out-String)}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Z-HLSL-BENCH-001-Windows-x64
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Z-HLSL-001-software-smoke
+          path: smoke/
+          if-no-files-found: warn
