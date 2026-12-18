@@ -1,0 +1,82 @@
+name: NRU032 independent free-camera validation
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru032-heldout.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        view: [0,1,2]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y blender python3-numpy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          unzip -q scene.zip -d source
+      - name: Acquire independent 4K native Cycles reference not in viewer
+        run: blender -b --python-exit-code 1 --python v17/nru/spherical018/acquire_holdout032.py -- --scene source/benchmark-civic/scene.json --plan plan/zorb-plan.json --out master --view ${{ matrix.view }} --width 4096 --height 4096 --samples 32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru032-heldout-${{ matrix.view }}
+          path: master/
+          compression-level: 1
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          python - <<'PY'
+          import json,subprocess,time
+          for _ in range(330):
+              r=json.loads(subprocess.check_output(['gh','api','repos/glaby91/moteur3d/actions/runs/50269849055']))
+              if r['status']=='completed':
+                  if r['conclusion']!='success':raise SystemExit('NRU029 reconstruction failed')
+                  break
+              time.sleep(30)
+          else:raise SystemExit('NRU029 did not complete')
+          PY
+  compare:
+    needs: [capture,wait]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR playwright
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50269849055
+          name: nru029-free-camera-viewer
+          path: viewer
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nru032-heldout-*
+          path: heldout
+      - run: python v17/nru/spherical018/compare_holdout032.py --root viewer --masters heldout --out comparison --candidate v17/nru/spherical018/freecam032_candidate.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru032-independent-free-camera-comparison
+          path: comparison/
