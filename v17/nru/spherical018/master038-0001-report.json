@@ -1,0 +1,34 @@
+{
+  "schema": "NRU038-single-master-v1",
+  "rank": 1,
+  "total_pending_queue": 6981,
+  "asset": "6550bf8a77f0e9e3623d3d994d15051cb07695d981a713cd43f213467abe8793",
+  "material": "asset_mat_grass2_0",
+  "instances": 1356,
+  "max_instance_radius_m": 0.471058602309539,
+  "profile": {
+    "face_side": 2048,
+    "tile_side": 1024,
+    "samples": 32,
+    "atlas_extent": [
+      8192,
+      6144
+    ],
+    "pitch_m": 0.0004600181663179092,
+    "expected_tiles": 24
+  },
+  "archive_key": "0001-6550bf8a77f0e9e3623d3d994d15051cb07695d981a713cd43f213467abe8793-f2048-t1024-s32",
+  "release_tag": "nru038-intrinsic-bank-001",
+  "resume_run_id": "",
+  "asset_source_sha256": "e1a2f677d5cbce8a017afb92e3f2933a0f463a1aa75735808aa738bcbbd6596a",
+  "verified": true,
+  "validation_opaque_samples": 981648,
+  "tiles": 24,
+  "native_hdr_bytes": 50480389,
+  "elapsed_acquisition_s": 20.522173015000135,
+  "fingerprint": "aba7061f1c8ea4c58e526236f177bde2e1279a973335d4299b6e4a33cfe2ca6e",
+  "source_scene_sha256": "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162",
+  "execution": "local Blender 4.3.2; verified with OpenEXR",
+  "archive_sha256": "ef53b7402da5e81b855046d01600a0aafbffa28a84d8ecf3ff54bdcf03b78440",
+  "archive_bytes": 50506246
+}
