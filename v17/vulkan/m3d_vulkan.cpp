@@ -875,14 +875,26 @@ class VulkanRaster final {
                 vkCmdBlitImage(cmd_,tex.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                tex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&b,VK_FILTER_LINEAR);
             }
-            for(uint32_t i=0;i<tex.mips;i++){
-                const bool final=i+1==tex.mips;
-                moveLevel(i,final?VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    final?VK_ACCESS_TRANSFER_WRITE_BIT:VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            // VLK candidate: batch final mip transitions; preserve both old layouts.
+            VkImageMemoryBarrier ready[2]{};
+            for(auto& b:ready){
+                b.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                b.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+                b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+                b.image=tex.image;
+                b.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+                b.subresourceRange.layerCount=tex.layers;
             }
+            ready[0].oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            ready[0].srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready[0].subresourceRange.levelCount=tex.mips-1;
+            ready[1].oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            ready[1].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready[1].subresourceRange.baseMipLevel=tex.mips-1;
+            ready[1].subresourceRange.levelCount=1;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,2,ready);
         }else{
             barrier(tex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,
