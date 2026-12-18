@@ -148,7 +148,10 @@ def acquire(a):
         bpy.data.objects.remove(obj,do_unlink=True);bpy.data.meshes.remove(me);bpy.data.materials.remove(m)
         print("NRU038 acquired",idx+1,len(ids),ident,len(records),"tiles",flush=True)
 
-from master_sphere027 import verify
+def verify(root,expected=None):
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from master_sphere027 import verify as verify027
+    return verify027(root,expected)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();sub=p.add_subparsers(dest="cmd",required=True)
