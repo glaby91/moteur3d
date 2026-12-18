@@ -196,7 +196,8 @@ void main() {
      t-=n*dot(n,t);
      float t2=dot(t,t);
      if(t2>1e-30){
-       t*=inversesqrt(t2);vec3 b=normalize(cross(n,t))*(dot(cross(n,t),rawB)<0.0?-1.0:1.0);
+       t*=inversesqrt(t2);vec3 bitangentAxis=cross(n,t);
+       vec3 b=normalize(bitangentAxis)*(dot(bitangentAxis,rawB)<0.0?-1.0:1.0);
        vec3 detail=normalize(nm.xyz*2.0-1.0);detail.xy*=1.25;
        n=normalize(mat3(t,b,n)*detail);
      }
