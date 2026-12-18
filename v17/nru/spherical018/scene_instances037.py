@@ -15,7 +15,7 @@ ROTATIONS=[np.array([[1,0,0],[0,1,0],[0,0,1]],float),np.array([[0,0,1],[0,1,0],[
 def object_id(parent):
     # Explicit known authored assemblies only. Never merge unrelated objects spatially.
     if parent.startswith("v650_zorb_"):return "assembly:v650_zorb"
-    for pattern in (r"^(v600_garden_tree_\d+)_(?:bark|foliage)$",r"^(plaza_luminaire_\d+)_(?:bezel|globe|led_\d+)$",r"^(v601_indoor_plant_\d+)_.+$"):
+    for pattern in (r"^(v600_garden_tree_\d+)_(?:bark|foliage)$",r"^(plaza_luminaire_\d+)_(?:bezel|globe|led_\d+)$",r"^(v601_indoor_plant_\d+)_.+$",r"^(rev_(?:flower|groundcover|bedgrass)\d+)_\d+$",r"^(v640_(?:butte_plant|fleur_dense)_\d+)_\d+$",r"^(rev_fosse_\d+)_rev_fosse_.+$",r"^(v\d+_(?:ceiling|entry_luminaire|lift_luminaire)_\d+)_(?:diffuser|housing)$"):
         m=re.match(pattern,parent)
         if m:return "assembly:"+m.group(1)
     return "parent:"+parent
@@ -133,22 +133,39 @@ def build(catalogue,plan,out):
         oid=object_id(p["parent"]);iid=p["parent"]+":"+":".join(map(str,p["cell"]))
         row=dict(instance=iid,object=oid,parent=p["parent"],cell=p["cell"],source_asset=ident,master=mid,
             transform_3x3=T.tolist(),translation_m=origin.tolist(),normal_3x3=N.tolist(),sphere_center_m=p["center"],sphere_radius_m=radius,light_shell_id=iid)
-        output.append(row);logical[oid].append(iid)
+        output.append(row);logical[oid].append(row)
         m=masters[mid];m["instances"]+=1;m["max_instance_radius_m"]=max(m["max_instance_radius_m"],radius)
     if old_seen!=set(specs) or not pinned<=set(masters):raise ValueError("lost referenced or archived master")
     if len(output)!=len(placements):raise ValueError("lost physical placement")
     per_parent=len({p["parent"] for p in placements})
+    objects=[]
+    for oid,children in sorted(logical.items()):
+        centers=np.asarray([r["sphere_center_m"] for r in children])
+        radii=np.asarray([r["sphere_radius_m"] for r in children])
+        bounds_lo=np.min(centers-radii[:,None],axis=0);bounds_hi=np.max(centers+radii[:,None],axis=0)
+        anchor=(bounds_lo+bounds_hi)*.5
+        # Coarse object sphere is for visibility/selection ONLY, never a lighting shell.
+        radius=float(np.max(np.linalg.norm(centers-anchor,axis=1)+radii))
+        objects.append(dict(object=oid,parents=sorted({r["parent"] for r in children}),
+            instances=[r["instance"] for r in children],center_m=anchor.tolist(),bounds_radius_m=radius,
+            physical_spheres=len(children),unique_masters=len({r["master"] for r in children})))
     # Two distinct structures: reusable sphere master and authored logical object.
     report=dict(schema="NRU037-instance-catalogue-v1",source_instances=per_parent,logical_objects=len(logical),physical_sphere_instances=len(output),
         original_unique_masters=len(specs),reusable_masters=len(masters),saved_acquisitions=len(specs)-len(masters),existing_masters_preserved=len(pinned),
         new_masters_to_acquire=len(masters)-len(pinned),max_vertex_error_m=max_error,max_uv_error=max_uv,rejected_collision_groups=rejected,
         reused_master_count=sum(m["instances"]>1 for m in masters.values()),max_instances_one_master=max(m["instances"] for m in masters.values()),
+        multi_sphere_objects=sum(o["physical_spheres"]>1 for o in objects),max_light_sphere_radius_m=max(r["sphere_radius_m"] for r in output),
         scope="catalogue only; exact geometry/UV transform validation, no render or GPU speed claim")
     out.mkdir(parents=True,exist_ok=False)
     (out/"report.json").write_text(json.dumps(report,indent=2))
     (out/"masters.json").write_text(json.dumps(list(masters.values()),separators=(",",":")))
     (out/"instances.json").write_text(json.dumps(output,separators=(",",":")))
-    (out/"objects.json").write_text(json.dumps([dict(object=k,instances=v) for k,v in sorted(logical.items())],separators=(",",":")))
+    (out/"objects.json").write_text(json.dumps(objects,separators=(",",":")))
+    # Same acquisition interface as NRU027; archived masters excluded from fresh work.
+    queue=[dict(asset=m["master"],instances=m["instances"],radius_m=m["radius_m"],max_instance_radius_m=m["max_instance_radius_m"])
+           for m in masters.values() if not m["existing_intrinsic_master"]]
+    queue.sort(key=lambda m:(-m["instances"],m["asset"]))
+    (out/"acquisition-plan.json").write_text(json.dumps(dict(schema="NRU037-intrinsic-queue-v1",masters=queue),separators=(",",":")))
     print("NRU037",json.dumps(report),flush=True)
 
 if __name__=="__main__":
