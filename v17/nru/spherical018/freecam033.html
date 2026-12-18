@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>NRU033 — ZORB caméra libre</title>
+<style>body{margin:0;background:#111820;color:#eee;font:14px system-ui;overflow:hidden}canvas{width:100vw;height:100vh;display:block;touch-action:none}#hud{position:absolute;top:14px;left:14px;background:#111d;padding:14px;border:1px solid #536475;border-radius:8px;max-width:380px}button,select{background:#263443;color:white;border:1px solid #627587;padding:7px;margin:4px}#status{white-space:pre-wrap}#hint{opacity:.8;font-size:12px}</style></head>
+<body><canvas id="view"></canvas><div id="hud"><b>NRU 033 · ZORB</b><div id="status">Chargement des cartes sphériques…</div><div><button id="reset">Réinitialiser</button><button id="orbit">Orbite auto</button><select id="mode"><option value="3" selected>Radiance angulaire + HDR</option><option value="0">HDR local (028)</option><option value="4">Radiance seule (diagnostic)</option><option value="1">Matière</option><option value="2">Normales</option></select><select id="lod"><option value="16" selected>1/16 (qualité)</option><option value="64">1/64</option><option value="256">1/256</option><option value="1024">1/1024</option><option value="auto">Automatique</option></select><label><input id="mask" type="checkbox" checked> Contours masters</label></div><div id="hint">Glisser : regarder autour · molette : distance · clic droit : pan · ZQSD / WASD : déplacement · A/E ou R/F : altitude. Aucun maillage source.</div></div>
+<script>
+(async()=>{
+const canvas=document.querySelector('#view'),status=document.querySelector('#status'),gl=canvas.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true});
+if(!gl)throw Error('WebGL2 indisponible');
+const read=async n=>{let r=await fetch(n);if(!r.ok)throw Error(n+' HTTP '+r.status);return r.arrayBuffer()};
+const manifest=await fetch('manifest.json').then(r=>r.json());
+if(manifest.schema!=='NRU028-webgl-point-v1')throw Error('format');
+const angularManifest=await fetch('angular/manifest.json').then(r=>{if(!r.ok)throw Error('Radiance manquante');return r.json()});
+if(angularManifest.schema!=='NRU029-radiance-v1'||angularManifest.views.length<4)throw Error('Format radiance invalide');
+const maskManifest=await fetch('coverage/manifest.json').then(r=>r.json());
+if(maskManifest.schema!=='NRU033-alpha-mask-v1'||maskManifest.facets!==manifest.facets)throw Error('Masques de couverture invalides');
+const coverage=await read('coverage/coverage.bin');
+if(coverage.byteLength!==maskManifest.bytes)throw Error('Masques tronqués');
+const lodManifest=await fetch('lod/lod.json').then(r=>r.json());
+if(lodManifest.schema!=='NRU030-physical-lod-v1'||lodManifest.levels.length!==4)throw Error('LOD non disponible');
+let [points,light,shells]=await Promise.all(['points.bin','light.bin','shells.bin'].map(read));
+if(points.byteLength!==manifest.points*52||light.byteLength!==manifest.atlas_width*manifest.atlas_height*8||shells.byteLength!==manifest.shells*32)throw Error('Taille de données invalide');
+const vs=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 p;layout(location=1) in vec3 n;layout(location=2) in vec3 base;
+layout(location=3) in vec4 params;
+uniform vec3 eye,right,up,forward;uniform vec2 proj,viewport;uniform vec2 depthAB;
+uniform float maxPoint;
+out vec3 vP,vN,vBase;out vec2 vMat;out float vRadius,vZ,vSize;flat out int vShell;
+void main(){
+ vec3 d=p-eye;float z=dot(d,forward);
+ vP=p;vN=n;vBase=base;vMat=params.xy;vRadius=params.z;vShell=int(params.w+.5);vZ=z;
+ if(z<=.025||dot(n,-d)<=0.001){gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;vSize=1.;return;}
+ gl_Position=vec4(dot(d,right)*proj.x,dot(d,up)*proj.y,depthAB.x*z+depthAB.y,z);
+ vSize=clamp(vRadius*proj.y*viewport.y/z,1.,maxPoint);gl_PointSize=vSize;
+}`;
+const fs=`#version 300 es
+precision highp float;precision highp int;precision highp sampler2D;
+in vec3 vP,vN,vBase;in vec2 vMat;in float vRadius,vZ,vSize;flat in int vShell;
+uniform vec3 eye,right,up,forward;uniform vec2 proj,viewport,depthAB;
+uniform sampler2D hdr,meta;uniform highp usampler2D coverageMask;uniform int maskEnabled,maskSide,maskColumns,maskRowBytes;uniform highp sampler2DArray angular;uniform vec3 aEye[4],aForward[4],aRight[4],aUp[4];uniform int aCount,aSide;uniform ivec2 tileSize;uniform int columns,mode;out vec4 color;
+const float PI=3.141592653589793;
+vec3 texelProbe(int id,vec3 d){
+ vec2 uv=vec2(atan(d.x,d.z)/(2.*PI)+.5,.5-asin(clamp(d.y,-1.,1.))/PI);
+ vec2 p=uv*vec2(tileSize)-.5;ivec2 lo=ivec2(floor(p));vec2 f=fract(p);
+ int x0=(lo.x%tileSize.x+tileSize.x)%tileSize.x,x1=(x0+1)%tileSize.x;
+ int y0=clamp(lo.y,0,tileSize.y-1),y1=clamp(lo.y+1,0,tileSize.y-1);
+ ivec2 o=ivec2(id%columns,id/columns)*tileSize;
+ return mix(mix(texelFetch(hdr,o+ivec2(x0,y0),0).rgb,texelFetch(hdr,o+ivec2(x1,y0),0).rgb,f.x),
+ mix(texelFetch(hdr,o+ivec2(x0,y1),0).rgb,texelFetch(hdr,o+ivec2(x1,y1),0).rgb,f.x),f.y);
+}
+vec3 axis(int i){if(i==0)return vec3(1,0,0);if(i==1)return vec3(0,1,0);if(i==2)return vec3(0,0,1);if(i==3)return vec3(-1,0,0);if(i==4)return vec3(0,-1,0);return vec3(0,0,-1);}
+vec3 localLight(vec3 p,vec3 d,vec3 n){
+ vec4 shell=texelFetch(meta,ivec2(vShell,0),0);vec2 cs=texelFetch(meta,ivec2(vShell,1),0).xy;
+ vec3 rel=p-shell.xyz;float b=dot(rel,d),r=shell.w;
+ vec3 q=p+d*max(0.,-b+sqrt(max(0.,b*b+r*r-dot(rel,rel))));
+ vec3 sum=vec3(0);float wsum=0.;vec3 backup=vec3(0);float bsum=0.;
+ for(int i=0;i<6;i++){
+  vec3 a=axis(i);a=vec3(cs.x*a.x+cs.y*a.z,a.y,-cs.y*a.x+cs.x*a.z);
+  vec3 anchor=shell.xyz+r*a,delta=anchor-p;
+  float dist=length(anchor-q)/r;
+  float angle=max(0.,dot(delta,d)/max(length(delta),.00001));
+  float w=1./pow(max(dist/(.35+.65*angle),.01),4.);
+  vec3 l=texelProbe(vShell*6+i,d);backup+=l*w;bsum+=w;
+  if(dot(delta,n)>=-r*.015){sum+=l*w;wsum+=w;}
+ }
+ return wsum>0.?sum/wsum:backup/max(bsum,.000001);
+}
+bool intrinsicCoverage(vec3 p,vec3 n){
+ if(maskEnabled==0)return true;
+ vec4 shell=texelFetch(meta,ivec2(vShell,0),0);vec2 cs=texelFetch(meta,ivec2(vShell,1),0).xy;
+ vec3 q=p-shell.xyz;
+ q=vec3(cs.x*q.x-cs.y*q.z,q.y,cs.y*q.x+cs.x*q.z);
+ vec3 ln=vec3(cs.x*n.x-cs.y*n.z,n.y,cs.y*n.x+cs.x*n.z);
+ vec3 a=abs(ln);int ax=a.x>=a.y&&a.x>=a.z?0:(a.y>=a.z?1:2);
+ float signn=ln[ax]>=0.?1.:-1.;
+ vec3 d=vec3(0);d[ax]=signn;
+ vec3 forward=-d;vec3 tmp=abs(forward.y)>.999?vec3(0,0,1):vec3(0,1,0);
+ vec3 x=normalize(cross(tmp,forward)),right=-x,up=cross(forward,x);
+ vec2 uv=.5+vec2(dot(q,right),-dot(q,up))/(2.*shell.w);
+ if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))return false;
+ ivec2 pixel=ivec2(uv*float(maskSide));
+ int idx=vShell*6+ax*2+(signn<0.?1:0);
+ ivec2 loc=ivec2((idx%maskColumns)*maskRowBytes+pixel.x/8,(idx/maskColumns)*maskSide+pixel.y);
+ uint b=texelFetch(coverageMask,loc,0).r;
+ return (b & (1u<<uint(pixel.x%8)))!=0u;
+}
+vec4 angularLight(vec3 p,vec3 n,vec3 V){
+ vec3 accum=vec3(0);float wsum=0.,best=-1.;
+ for(int i=0;i<4;i++){
+  if(i>=aCount)break;
+  vec3 d=p-aEye[i];float z=dot(d,aForward[i]);
+  if(z<=.025)continue;
+  vec3 av=normalize(-d);float a=dot(V,av);
+  if(a<.68||dot(n,av)<=0.)continue;
+  vec2 uv=.5+vec2(dot(d,aRight[i]),-dot(d,aUp[i]))*(.8660254038/z);
+  if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))continue;
+  vec2 pixel=uv*float(aSide)-.5;ivec2 lo=ivec2(floor(pixel));vec2 f=fract(pixel);
+  float tolerance=max(.045,z*.003+vRadius);vec3 c=vec3(0);float cw=0.;
+  for(int j=0;j<4;j++){
+   ivec2 off=ivec2(j%2,j/2);ivec2 xy=lo+off;
+   if(any(lessThan(xy,ivec2(0)))||any(greaterThanEqual(xy,ivec2(aSide))))continue;
+   vec4 tex=texelFetch(angular,ivec3(xy,i),0);
+   if(tex.a<=0.||abs(tex.a-z)>tolerance)continue;
+   float w=(off.x==0?1.-f.x:f.x)*(off.y==0?1.-f.y:f.y);
+   c+=tex.rgb*w;cw+=w;
+  }
+  if(cw<.001)continue;
+  float w=exp(60.*(a-1.))*max(cw,.1);
+  accum+=c/cw*w;wsum+=w;best=max(best,a);
+ }
+ if(wsum<1.e-8)return vec4(0);
+ return vec4(accum/wsum,smoothstep(.86,.997,best));
+}
+void main(){
+ vec2 uv=gl_PointCoord*2.-1.;uv.y=-uv.y;
+ if(dot(uv,uv)>1.)discard;
+ vec3 n=normalize(vN);
+ float pixelWorld=vZ/(proj.y*viewport.y)*2.;
+ vec3 tangent=(right*uv.x+up*uv.y)*vSize*.5*pixelWorld;
+ float den=dot(n,forward);if(abs(den)<.025)discard;
+ float dz=-dot(n,tangent)/den;
+ vec3 off=tangent+forward*dz;if(length(off)>vRadius*1.03)discard;
+ float z=vZ+dz;if(z<=.025)discard;
+ gl_FragDepth=clamp((depthAB.x+depthAB.y/z)*.5+.5,0.,1.);
+ vec3 p=vP+off,V=normalize(eye-p);if(dot(n,V)<=0.||!intrinsicCoverage(p,n))discard;
+ vec3 outc;
+ if(mode==2){color=vec4(n*.5+.5,1.);return;}
+ if(mode==1){outc=vBase;}
+ else {
+  vec4 baked=vec4(0);
+  if(mode==3||mode==4)baked=angularLight(p,n,V);
+  if(mode==4||baked.a>.999){outc=baked.rgb;}
+  else {
+  vec3 R=reflect(-V,n);float rough=clamp(vMat.x,0.,1.),metal=clamp(vMat.y,0.,1.);
+  vec3 F0=mix(vec3(.04),vBase,metal);
+  vec3 F=F0+(vec3(1.)-F0)*pow(1.-max(dot(n,V),0.),5.);
+  vec3 spec=localLight(p,normalize(mix(R,n,rough*rough*.25)),n)*F;
+  vec3 diff=localLight(p,n,n)*vBase*(1.-metal)*(vec3(1.)-F)*.7;
+  outc=mix(spec+diff,baked.rgb,baked.a);
+  }
+ }
+ outc=max(outc,vec3(0));outc=outc/(1.+outc);
+ outc=mix(12.92*outc,1.055*pow(outc,vec3(1./2.4))-.055,step(vec3(.0031308),outc));
+ color=vec4(clamp(outc,0.,1.),1.);
+}`;
+function shader(type,source){let s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
+let program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,vs));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+let vao=gl.createVertexArray();gl.bindVertexArray(vao);let buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,points,gl.STATIC_DRAW);points=null;let pointCount=manifest.points,currentFactor=16,lodPending=null,lodError=null;
+for(let [i,n,offset] of [[0,3,0],[1,3,12],[2,3,24],[3,4,36]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,52,offset)}
+function texture(unit,internal,w,h,type,buf){
+ if(Math.max(w,h)>gl.getParameter(gl.MAX_TEXTURE_SIZE))throw Error('Atlas trop grand pour le GPU');
+ gl.activeTexture(gl.TEXTURE0+unit);let t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+ gl.texImage2D(gl.TEXTURE_2D,0,internal,w,h,0,gl.RGBA,type,buf);
+ if(gl.getError()!==gl.NO_ERROR)throw Error('Erreur texture HDR');return t
+}
+const lightTexture=texture(0,gl.RGBA16F,manifest.atlas_width,manifest.atlas_height,gl.HALF_FLOAT,new Uint16Array(light));
+const metaTexture=texture(1,gl.RGBA32F,manifest.shells,2,gl.FLOAT,new Float32Array(shells));
+const u=n=>gl.getUniformLocation(program,n);
+gl.activeTexture(gl.TEXTURE3);
+const coverageTexture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,coverageTexture);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.R8UI,maskManifest.width,maskManifest.height,0,gl.RED_INTEGER,gl.UNSIGNED_BYTE,new Uint8Array(coverage));
+gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+if(gl.getError()!==gl.NO_ERROR)throw Error('Allocation masques');
+gl.uniform1i(u('coverageMask'),3);gl.uniform1i(u('maskSide'),maskManifest.side);gl.uniform1i(u('maskColumns'),maskManifest.columns);gl.uniform1i(u('maskRowBytes'),maskManifest.rowbytes);
+const aSide=angularManifest.side;
+if(aSide>gl.getParameter(gl.MAX_TEXTURE_SIZE)||gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)<4)throw Error('Texture angulaire non supportée');
+const arrayTex=gl.createTexture();gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D_ARRAY,arrayTex);
+gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+gl.texStorage3D(gl.TEXTURE_2D_ARRAY,1,gl.RGBA16F,aSide,aSide,4);
+if(gl.getError()!==gl.NO_ERROR)throw Error('Allocation de la radiance angulaire');
+gl.uniform1i(u('angular'),2);gl.uniform1i(u('aSide'),aSide);gl.uniform1i(u('aCount'),0);
+let active=[],pending=null,wanted=[],loadingError=null;const cache=new Map();
+async function loadLayer(v){
+ if(cache.has(v.view)){const b=cache.get(v.view);cache.delete(v.view);cache.set(v.view,b);return b;}
+ const b=await read('angular/'+v.file);if(b.byteLength!==aSide*aSide*8)throw Error('Couche HDR tronquée '+v.view);
+ cache.set(v.view,b);while(cache.size>8)cache.delete(cache.keys().next().value);return b;
+}
+function requestLayers(cam){
+ const dir=unit(cam.eye);
+ const ranked=angularManifest.views.map(v=>({v,score:dot(dir,unit(v.eye))})).sort((a,b)=>b.score-a.score).slice(0,4).map(x=>x.v);
+ wanted=ranked.map(v=>v.view);
+ const key=wanted.slice().sort((a,b)=>a-b).join(',');
+ if(active.slice().sort((a,b)=>a-b).join(',')===key)return Promise.resolve();
+ if(pending)return pending;
+ pending=(async()=>{
+   try{
+    const buffers=await Promise.all(ranked.map(loadLayer));
+    gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D_ARRAY,arrayTex);
+    for(let i=0;i<ranked.length;i++)gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,i,aSide,aSide,1,gl.RGBA,gl.HALF_FLOAT,new Uint16Array(buffers[i]));
+    for(let [name,key] of [['aEye','eye'],['aForward','forward'],['aRight','right'],['aUp','up']])gl.uniform3fv(u(name+'[0]'),ranked.flatMap(v=>v[key]));
+    gl.uniform1i(u('aCount'),ranked.length);active=ranked.map(v=>v.view);
+    if(gl.getError()!==gl.NO_ERROR)throw Error('Transfert radiance GPU');
+    loadingError=null;dirty=true;
+   }catch(e){loadingError=e.message;document.querySelector('#status').textContent='Radiance : '+e.message;console.error(e);throw e;}
+   finally{pending=null;}
+ })();
+ return pending;
+}
+async function settleLayers(){
+ for(let i=0;i<8;i++){await requestLayers(camera());if(active.slice().sort((a,b)=>a-b).join(',')===wanted.slice().sort((a,b)=>a-b).join(','))return;}
+ throw Error('Chargement angulaire instable');
+}
+gl.uniform1i(u('hdr'),0);gl.uniform1i(u('meta'),1);gl.uniform2i(u('tileSize'),manifest.probe_width,manifest.probe_height);gl.uniform1i(u('columns'),manifest.atlas_columns);
+gl.uniform1f(u('maxPoint'),Math.min(128,gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]));gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);
+let radius=manifest.radius,dist=radius*2.4,yaw=0,pitch=.12,target=[0,0,0],auto=false,keys=new Set(),drag=null,last=0,dirty=true;
+const add=(a,b,k=1)=>a.map((x,i)=>x+k*b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),unit=a=>a.map(x=>x/Math.hypot(...a)),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+function camera(){let dir=[Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)],eye=add(target,dir,dist),forward=dir.map(x=>-x),right=unit(cross(forward,[0,1,0])),up=cross(right,forward);return {eye,forward,right,up}}
+function updateStatus(){status.textContent=manifest.facets+' facettes · '+pointCount.toLocaleString('fr-FR')+' points (1/'+currentFactor+')\n'+manifest.probes+' sondes HDR · '+angularManifest.views.length+' vues radiance';}
+function requestedLod(cam,h){
+ const selection=document.querySelector('#lod').value;
+ if(selection!=='auto')return lodManifest.levels.find(l=>l.factor===+selection);
+ // Project physical splat radius using conservative near side of the geode.
+ const near=Math.max(radius*.08,Math.hypot(...cam.eye)-radius);
+ const suitable=lodManifest.levels.filter(l=>l.radius_q95*Math.sqrt(3)*h/near<=3.5);
+ return suitable.at(-1)||lodManifest.levels[0];
+}
+function requestLod(cam,h){
+ const level=requestedLod(cam,h);
+ if(level.factor===currentFactor)return Promise.resolve();
+ if(lodPending)return lodPending;
+ lodPending=(async()=>{
+   try{
+    const b=await read(level.base?level.file:'lod/'+level.file);
+    if(b.byteLength!==level.count*52)throw Error('LOD tronqué');
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,b,gl.STATIC_DRAW);
+    if(gl.getError()!==gl.NO_ERROR)throw Error('LOD GPU upload');
+    pointCount=level.count;currentFactor=level.factor;dirty=true;updateStatus();lodError=null;
+   }catch(e){lodError=e.message;status.textContent=lodError;throw e;}finally{lodPending=null;}
+ })();return lodPending;
+}
+async function settleLod(){for(let i=0;i<8;i++){let c=camera(),h=canvas.height||canvas.clientHeight;await requestLod(c,h);if(currentFactor===requestedLod(c,h).factor)return;}throw Error('LOD instable');}
+function render(){
+ dirty=false;
+ let w=Math.max(1,Math.round(canvas.clientWidth*Math.min(devicePixelRatio,1.5))),h=Math.max(1,Math.round(canvas.clientHeight*Math.min(devicePixelRatio,1.5)));
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+ gl.viewport(0,0,w,h);gl.clearColor(.055,.075,.105,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ let cam=camera();if(!loadingError)requestLayers(cam).catch(()=>{});if(!lodError)requestLod(cam,h).catch(()=>{});let fy=1/Math.tan(Math.PI/6),near=.025,far=radius*100;
+ for(let k of ['eye','forward','right','up'])gl.uniform3fv(u(k),cam[k]);
+ gl.uniform2f(u('proj'),fy*h/w,fy);gl.uniform2f(u('viewport'),w,h);gl.uniform2f(u('depthAB'),(far+near)/(far-near),-2*far*near/(far-near));
+ gl.uniform1i(u('mode'),+document.querySelector('#mode').value);gl.uniform1i(u('maskEnabled'),document.querySelector('#mask').checked?1:0);
+ gl.drawArrays(gl.POINTS,0,pointCount);
+}
+function tick(t){let dt=Math.min(.05,(t-last)/1000||0);last=t;let cam=camera(),speed=radius*dt*(keys.has('shift')?2:.55);
+ if(auto)yaw+=dt*.25;
+ if(keys.has('w')||keys.has('z'))target=add(target,cam.forward,speed);
+ if(keys.has('s'))target=add(target,cam.forward,-speed);
+ if(keys.has('a')||keys.has('q'))target=add(target,cam.right,-speed);
+ if(keys.has('d'))target=add(target,cam.right,speed);
+ if(keys.has('e')||keys.has('r'))target=add(target,[0,1,0],speed);
+ if(keys.has('f'))target=add(target,[0,1,0],-speed);
+ if(dirty||auto||keys.size||canvas.width!==Math.round(canvas.clientWidth*Math.min(devicePixelRatio,1.5))||canvas.height!==Math.round(canvas.clientHeight*Math.min(devicePixelRatio,1.5)))render();requestAnimationFrame(tick)}
+canvas.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,pan:e.button===2||e.shiftKey};canvas.setPointerCapture(e.pointerId)};
+canvas.onpointermove=e=>{if(!drag)return;dirty=true;let dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.pan){let c=camera(),s=dist/Math.max(1,canvas.clientHeight);target=add(add(target,c.right,-dx*s),c.up,dy*s)}else{yaw-=dx*.006;pitch=Math.max(-1.54,Math.min(1.54,pitch+dy*.006))}};
+canvas.onpointerup=canvas.onpointercancel=()=>drag=null;canvas.oncontextmenu=e=>e.preventDefault();
+canvas.addEventListener('wheel',e=>{e.preventDefault();dirty=true;dist=Math.max(radius*.12,Math.min(radius*15,dist*Math.exp(e.deltaY*.001)))},{passive:false});
+window.onkeydown=e=>keys.add(e.key.toLowerCase());window.onkeyup=e=>keys.delete(e.key.toLowerCase());window.onblur=()=>keys.clear();
+document.querySelector('#reset').onclick=()=>{yaw=0;pitch=.12;dist=radius*2.4;target=[0,0,0];auto=false;dirty=true};
+document.querySelector('#orbit').onclick=()=>{auto=!auto;dirty=true};
+document.querySelector('#mode').onchange=()=>{dirty=true};document.querySelector('#mask').onchange=()=>{dirty=true};document.querySelector('#lod').onchange=()=>{lodError=null;dirty=true};
+await settleLayers();
+window.NRU={ready:true,manifest,angularManifest,setCamera:async(a,b,d)=>{yaw=a;pitch=b;dist=radius*d;target=[0,0,0];auto=false;await settleLayers();await settleLod();render();gl.finish()},setLod:async(f)=>{document.querySelector('#lod').value=String(f);await settleLod();render();gl.finish();return pointCount},render,gl,activeLayers:()=>active.slice(),getLod:()=>({factor:currentFactor,points:pointCount})};
+updateStatus();
+render();requestAnimationFrame(tick);
+})().catch(e=>{document.querySelector('#status').textContent='Erreur : '+e.message;console.error(e);window.NRU={ready:false,error:e.message}});
+</script></body></html>
