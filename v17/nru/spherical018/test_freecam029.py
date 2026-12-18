@@ -39,10 +39,10 @@ def compare(path,ref):
     if mask.sum()<100:raise ValueError("empty reference")
     return float(np.mean(np.abs(rgb[mask]-ref[...,:3][mask].astype(np.int16))))
 
-def check(root,refs,out,synthetic_mode):
+def check(root,refs,out,synthetic_mode,pilot=False):
     out.mkdir(parents=True,exist_ok=False)
     m=json.loads((root/"manifest.json").read_text());a=json.loads((root/"angular/manifest.json").read_text())
-    if not synthetic_mode and (m["facets"]!=620 or m["probes"]!=3720 or len(a["views"])!=26):raise ValueError("not complete authored data")
+    if not synthetic_mode and (m["facets"]!=620 or m["probes"]!=3720 or len(a["views"])!=(4 if pilot else 26)):raise ValueError("not complete authored data")
     server=ThreadingHTTPServer(("127.0.0.1",0),functools.partial(SimpleHTTPRequestHandler,directory=str(root.resolve())))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
@@ -56,8 +56,8 @@ def check(root,refs,out,synthetic_mode):
             if not page.evaluate("window.NRU.ready"):raise RuntimeError(page.evaluate("window.NRU.error"))
             page.evaluate("document.querySelector('#hud').style.display='none'")
             report=[]
-            for idx in ([0,1] if synthetic_mode else [0,3,6,12,18]):
-                v=a["views"][idx];pose=[v["yaw"],v["pitch"],v["distance"]]
+            for index in ([0,1] if synthetic_mode or pilot else [0,3,6,12,18]):
+                v=a["views"][index];idx=v["view"];pose=[v["yaw"],v["pitch"],v["distance"]]
                 page.evaluate("v=>window.NRU.setCamera(...v)",pose)
                 row={"anchor":idx,"pose":pose,"loaded":page.evaluate("window.NRU.activeLayers()")}
                 if idx not in row["loaded"]:raise RuntimeError("nearest capture not loaded")
@@ -76,13 +76,13 @@ def check(root,refs,out,synthetic_mode):
                 if page.evaluate("window.NRU.gl.getError()"):raise RuntimeError("GL error")
             if errors:raise RuntimeError(str(errors))
             browser.close()
-        (out/"report.json").write_text(json.dumps(dict(synthetic=synthetic_mode,anchors=report,mean_shell_mae=float(np.mean([r["shell_mae"] for r in report])),mean_hybrid_mae=float(np.mean([r["hybrid_mae"] for r in report])),scope="anchor RGB error against reduced reference, not validation of arbitrary intermediate reflections"),indent=2))
+        (out/"report.json").write_text(json.dumps(dict(synthetic=synthetic_mode,pilot=pilot,anchors=report,mean_shell_mae=float(np.mean([r["shell_mae"] for r in report])),mean_hybrid_mae=float(np.mean([r["hybrid_mae"] for r in report])),scope="anchor RGB error against reduced reference, not validation of arbitrary intermediate reflections"),indent=2))
         if synthetic_mode and not report[0]["hybrid_mae"]<report[0]["shell_mae"]:raise ValueError("synthetic projection did not improve anchor")
     finally:server.shutdown()
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for name in ("root","refs","out"):p.add_argument("--"+name,type=Path,required=True)
-    p.add_argument("--viewer",type=Path);p.add_argument("--synthetic",action="store_true");a=p.parse_args()
+    p.add_argument("--viewer",type=Path);p.add_argument("--synthetic",action="store_true");p.add_argument("--pilot",action="store_true");a=p.parse_args()
     if a.synthetic:synthetic(a.root,a.refs,a.viewer)
-    check(a.root,a.refs,a.out,a.synthetic)
+    check(a.root,a.refs,a.out,a.synthetic,a.pilot)
