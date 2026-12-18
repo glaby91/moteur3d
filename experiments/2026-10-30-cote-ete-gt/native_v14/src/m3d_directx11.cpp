@@ -984,7 +984,11 @@ public:
         // 014: the same contiguous draw ranges are reused for color, in original
         // order. Depth-only min reduction can visit those ranges near-first.
         const char* order014=std::getenv("CSE_WARP_LT25_DEPTH_ORDER_014");
-        const bool plan014=lumaBvh&&!secondary&&depthPrepass&&cullEnabled&&!compact&&order014&&std::strcmp(order014,"1")==0;
+        // DX11-R002: opt-in shared draw ranges for native raster depth/color.
+        const char* rasterRuns002=std::getenv("CSE_WARP_DX11_SHARED_RUNS_002");
+        const bool sharedRuns002=!lumaBvh&&rasterRuns002&&std::strcmp(rasterRuns002,"1")==0;
+        const bool plan014=!secondary&&depthPrepass&&cullEnabled&&!compact&&
+            ((lumaBvh&&order014&&std::strcmp(order014,"1")==0)||sharedRuns002);
         auto nearDepth=[&](const DrawChunk& ch){
             const auto& f=activeCam.f;const auto& e=activeCam.eye;
             return (double(f.x>=0?ch.mn.x:ch.mx.x)-e.x)*f.x+
