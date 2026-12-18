@@ -45,6 +45,17 @@ jobs:
               else:
                   assert actual[k]==v,(k,actual[k],v)
           PY
+      - name: Validate reusable physical object assemblies
+        run: |
+          python v17/nru/spherical018/prefabs037.py --catalogue instances --out instances/prefabs
+          python - <<'PY'
+          import json
+          a=json.load(open('instances/prefabs/report.json'));b=json.load(open('v17/nru/spherical018/prefabs037-report.json'))
+          for k,v in b.items():
+              if k=='max_reconstruction_error':assert a[k]<2e-6
+              elif k=='tree_reuses':assert len(a[k])==len(v)
+              else:assert a[k]==v,(k,a[k],v)
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: NRU037-object-instance-catalogue
