@@ -1,6 +1,19 @@
 #pragma once
+#include <cstdlib>
+#include <cstring>
+#include <string>
 namespace m3d::lumatrace_detail {
 inline constexpr char kComputeShader[] = R"HLSL(
+// Exact integer coordinate mapping. For arbitrary divisors, compute quotient
+// once and use subtraction; for powers of two, use shift/mask.
+uint2 ltDivRem(uint x,uint d){
+#ifdef GENESIS013_COST_PROFILE
+ if((d&(d-1u))==0u)return uint2(x>>uint(firstbithigh(d)),x&(d-1u));
+ uint q=x/d;return uint2(q,x-q*d);
+#else
+ return uint2(x/d,x%d);
+#endif
+}
 struct Vertex { float3 p; uint normalPacked; float2 uv; uint material; uint primitiveId; };
 struct Node { float3 lo; uint c0; float3 hi; uint c1; uint c2,c3,first,count,children,pad; };
 float snorm10(uint bits){return (float)(bits&1023u)*(2.0/1023.0)-1.0;}
@@ -152,7 +165,14 @@ float3 surfaceEnergy(float3 p,float3 n,uint l){
  uint slot=offset+tid.x;
  SurfaceChart c=SurfaceCharts[j.info.y];float2 uv;
  if(n==1)uv=clamp(surfaceUV(c,Lights[j.info.x].xyz),j.crop.xy,j.crop.zw);
- else uv=lerp(j.crop.xy,j.crop.zw,(float2(tid.x%n,tid.x/n)+.5)/float(n));
+ else {
+#ifdef GENESIS013_COST_PROFILE
+  uint2 qr=ltDivRem(tid.x,n);
+  uv=lerp(j.crop.xy,j.crop.zw,(float2(qr.y,qr.x)+.5)/float(n));
+#else
+  uv=lerp(j.crop.xy,j.crop.zw,(float2(tid.x%n,tid.x/n)+.5)/float(n));
+#endif
+ }
  float3 p=surfacePoint(c,uv),dv=Lights[j.info.x].xyz-p;float d=length(dv);
  float visible=0;
  if(d>=1.e-4&&dot(c.normal.xyz,dv)>0)
@@ -228,7 +248,13 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
 }
 [numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){
  uint id=tid.x;uint nx=ProbeDims.x,ny=ProbeDims.y,nz=ProbeDims.z;if(id>=nx*ny*nz)return;
- uint3 cell=uint3(id%nx,(id/nx)%ny,id/(nx*ny));float3 uv=(float3(cell)+.5)/float3(nx,ny,nz);
+ #ifdef GENESIS013_COST_PROFILE
+ uint2 qx=ltDivRem(id,nx),qy=ltDivRem(qx.x,ny);
+ uint3 cell=uint3(qx.y,qy.y,qy.x);
+#else
+ uint3 cell=uint3(id%nx,(id/nx)%ny,id/(nx*ny));
+#endif
+ float3 uv=(float3(cell)+.5)/float3(nx,ny,nz);
  const bool refine=ProbeDims.w!=0;
  float4 coarse=0;
  if(refine){coarse=CoarseProbeTexture.Load(int4(cell,0));if(coarse.a<=0.0){ProbeOutput[cell]=0;return;}}
@@ -265,4 +291,12 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
  }
 }
 )HLSL";
+inline const std::string& computeShaderSource(){
+ static const std::string original(kComputeShader);
+ static const std::string optimized=std::string("#define GENESIS013_COST_PROFILE 1\n")+kComputeShader;
+ const char* p=std::getenv("CSE_WARP_GENESIS013_OPT");
+ return p&&std::strcmp(p,"0")==0?original:optimized;
 }
+
+}
+
