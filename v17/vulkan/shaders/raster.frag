@@ -274,7 +274,7 @@ void main() {
    if(zmMetal>0.0)environmentEnergy=dot(irradiance,vec3(.2126,.7152,.0722));
  }
  if(zmMetal>0.0){
-   vec3 v=normalize(f.eye.xyz-world);
+   vec3 v=V;
    float r=rough;
    float reflectedY=2.0*clamp(dot(n,v),0.0,1.0)*n.y-v.y;
    float directional=1.0+0.55*(1.0-r*r)*clamp(reflectedY,-1.0,1.0);
@@ -292,7 +292,7 @@ void main() {
    color=positive*(compressed/max(lum,.000001));
  }
  if(poolWater){
-   vec3 v=normalize(f.eye.xyz-world);
+   vec3 v=V;
    float incidence=1.0-clamp(dot(n,v),0.0,1.0);
    float fresnelWater=.02+.98*pow(incidence,5.0);
    float stripe=pow(clamp(.5+.5*sin(world.x*1.4+world.z*.37),0.0,1.0),14.0);
