@@ -209,6 +209,9 @@ struct Gpu {
   std::string source="#define GROUP "+std::to_string(c.group)+"\n"+pre;
   if(k.family!="shared")source+="if(tid.x>=count) return;\n";
   source+=geometry(k)?geomPre:aluPre;
+  // Dot recurrence otherwise grows ~3^256 and overflows. Keep the weights
+  // near a sum of one, without inserting arithmetic inside the timed loop.
+  if(k.name=="dot3")source+="k*=0.3333333333;\n";
   if(k.ops)source+="[loop] for(uint j=0;j<iters;++j){"+k.body+"}\n";
   source+=k.integer?"if(tid.x<count)output[raw]=u^v;}\n":"if(tid.x<count)output[raw]=asuint(x+k);}\n";
   std::ofstream(c.out/"dxbc"/(k.name+".hlsl"))<<source;
