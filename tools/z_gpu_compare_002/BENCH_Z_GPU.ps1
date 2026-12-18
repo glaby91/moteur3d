@@ -1,5 +1,5 @@
 #requires -Version 5.1
-param([int]$Frames=3,[int]$Rounds=2,[int[]]$Sizes=@(1,4,16),[int]$Visible=25,[int[]]$Counts=@(500000,2000000,4000000),[int[]]$Lanes=@(1,2,4,8,16,32,64),[switch]$Sweep,[switch]$NoVulkan,[switch]$NoPerf,[int[]]$PerfCounters=@(),[switch]$KeepRaw)
+param([int]$Frames=3,[int]$Rounds=2,[int[]]$Sizes=@(1,4,16),[int]$Visible=25,[int[]]$Counts=@(500000,2000000,4000000),[int[]]$Lanes=@(1,2,4,8,16,32,64),[switch]$Sweep,[switch]$NoVulkan,[switch]$NoPerf,[int[]]$PerfCounters=@(),[switch]$KeepRaw,[switch]$Software)
 $ErrorActionPreference='Stop'
 if($Frames -lt 1 -or $Frames -gt 60 -or $Rounds -lt 1 -or $Rounds -gt 4 -or $Visible -lt 1 -or $Visible -gt 100){throw 'Invalid benchmark parameters'}
 if($Sweep){$Counts=@(15..40|ForEach-Object{$_*100000})}
@@ -13,6 +13,7 @@ Get-CimInstance Win32_VideoController|Select-Object Name,PNPDeviceID,DriverVersi
 function Job($api,$mode,$lane,$barrier){[pscustomobject]@{api=$api;mode=$mode;lane=$lane;barrier=$barrier;key="$api-$mode-L$lane-$barrier"}}
 function Run-Job($job,$prefix,$n,$size,$frames,$counter=-1){
  $arguments=@('--mode',$job.mode,'--count',"$n",'--size',"$size",'--visible',"$Visible",'--lanes',"$($job.lane)",'--frames',"$frames",'--out',('"{0}"' -f $prefix))
+ if($Software){$arguments+='--software'}
  if($job.barrier -eq 'targeted'){$arguments+='--targeted'}
  if($counter -ge 0){$arguments+=@('--perf-counter',"$counter")}
  $p=Start-Process (Join-Path $root "zgpu_$($job.api).exe") -WorkingDirectory $root -ArgumentList $arguments -Wait -PassThru -RedirectStandardError "$prefix.stderr" -RedirectStandardOutput "$prefix.stdout"
@@ -77,7 +78,7 @@ try{
   }}
  }
  if(!$NoVulkan -and !$NoPerf){
-  $inventory=Join-Path $dir 'vulkan';$p=Start-Process (Join-Path $root 'zgpu_vk.exe') -WorkingDirectory $root -ArgumentList @('--list-perf','--out',('"{0}"' -f $inventory)) -Wait -PassThru -RedirectStandardError "$inventory.stderr" -RedirectStandardOutput "$inventory.stdout"
+  $inventory=Join-Path $dir 'vulkan';$inventoryArgs=@('--list-perf','--out',('"{0}"' -f $inventory));if($Software){$inventoryArgs+='--software'};$p=Start-Process (Join-Path $root 'zgpu_vk.exe') -WorkingDirectory $root -ArgumentList $inventoryArgs -Wait -PassThru -RedirectStandardError "$inventory.stderr" -RedirectStandardOutput "$inventory.stdout"
   if($p.ExitCode -eq 0 -and (Test-Path "$inventory.perf-counters.csv")){
    $inv=@(Import-Csv "$inventory.perf-counters.csv")
    if(!$PerfCounters.Count){
