@@ -824,7 +824,10 @@ class VulkanRaster final {
         }else{
             vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),"wait GPU");
             const auto completed=Clock::now();
-            vkcheck(vkResetFences(device_,1,&fence_),"reset fence");
+            // VLK-R008: async-slot mode already resets before every submission.
+            // Avoid resetting the same fence twice on synchronous uploads.
+            if(!(asyncFrames_ && frameSlotsReady_))
+                vkcheck(vkResetFences(device_,1,&fence_),"reset fence");
             if(submissionMs)*submissionMs=ms(start,issued);
             if(waitMs)*waitMs=ms(issued,completed);
         }
