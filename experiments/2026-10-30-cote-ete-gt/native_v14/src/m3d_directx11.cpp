@@ -1321,11 +1321,13 @@ public:
             uint32_t workTriangles=p.dims[2];
             if(genesis010Mode>=4){
                 genesis011Work_.clear();workTriangles=0;
+                const unsigned spatialWindow=genesis010::spatialWindow(genesis010Mode);
+                std::vector<uint32_t> spatialKeys;
                 // The immutable chunk catalogue already has conservative bounds.
                 // Keep original primitive IDs and contiguous source order. No
                 // vertex/texture relocation or geometry copies on camera motion.
-                auto append=[&](uint32_t first,uint32_t n){
-                    workTriangles+=n;for(uint32_t k=0;k<n;k+=64u)genesis011Work_.push_back({first+k,(std::min)(64u,n-k)});
+                auto append=[&](uint32_t first,uint32_t n,uint32_t key=0){
+                    workTriangles+=n;for(uint32_t k=0;k<n;k+=64u){genesis011Work_.push_back({first+k,(std::min)(64u,n-k)});if(spatialWindow)spatialKeys.push_back(key);}
                 };
                 uint32_t next=0;bool valid=true;
                 constexpr size_t group=lt2::experimental004::hierarchyGroupSize;
@@ -1336,11 +1338,16 @@ public:
                     if(hierarchical){const auto& g=staticHierarchy_[start/group];visibleGroup=!g.valid||dxFrustum.visible(g.bounds.mn,g.bounds.mx);}
                     for(size_t i=start;i<end;++i){const auto& ch=chunks_[i];
                         if(ch.first%3u||ch.count%3u||ch.first/3u!=next||ch.count/3u>p.dims[2]-next){valid=false;break;}
-                        if(visibleGroup&&dxFrustum.visible(ch.mn,ch.mx))append(ch.first/3u,ch.count/3u);
+                        if(visibleGroup&&dxFrustum.visible(ch.mn,ch.mx)){
+                            uint32_t key=0;if(spatialWindow){const V delta=(ch.mn+ch.mx)*.5f-cam.eye;
+                                key=genesis010::spatialKey(dot(delta,cam.r),dot(delta,cam.u),dot(delta,cam.f),cam.tanHalf,cam.aspect);}
+                            append(ch.first/3u,ch.count/3u,key);
+                        }
                         next+=ch.count/3u;
                     }
                 }
-                if(!valid||next!=p.dims[2]){genesis011Work_.clear();workTriangles=0;append(0,p.dims[2]);}
+                if(!valid||next!=p.dims[2]){genesis011Work_.clear();spatialKeys.clear();workTriangles=0;append(0,p.dims[2]);}
+                if(spatialWindow)genesis010::sortLocalized(genesis011Work_,spatialKeys,spatialWindow);
                 work=&genesis011Work_;
             }
             if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false,work))return false;
@@ -2219,6 +2226,7 @@ private:
         // atlases and textures. No Flush or GPU wait: queued work retains its
         // own resources until the driver can release them safely.
         unbindSceneResources();
+        genesis010Visibility_.invalidateGeometry();
         vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();
         if(!reuseColor)albedo_.Reset();
         splitGeometry_=false;splitRequested_=wantSplit;geometryVertexBytes_=geometryIndexBytes_=0;
