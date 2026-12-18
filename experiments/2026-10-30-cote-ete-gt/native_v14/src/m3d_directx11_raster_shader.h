@@ -654,12 +654,9 @@ void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artw
             if(tangent2>1e-30){
                 float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
             tangent *= rsqrt(tangent2);
-            #if defined(CSE_LT25_MAIN_012)
+            // DX11 raster: reuse the same tangent basis cross product in all profiles.
             float3 bitangentAxis=cross(normal,tangent);
             float3 bitangent = normalize(bitangentAxis) * (dot(bitangentAxis, rawBitangent) < 0.0 ? -1.0 : 1.0);
-            #else
-            float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
-            #endif
             // V17.600: a modest tangent-space gain restores visible material relief
             // without tessellation or changing silhouette geometry.
             normal = normalize(tangent * (detailNormal.x * 1.25) + bitangent * (detailNormal.y * 1.25) + normal * detailNormal.z);
@@ -777,6 +774,7 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
     uint lightFirst,lightCandidates;
     bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
     uint cachedWord=0xffffffffu,packedIds=0u;
+    const float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
     [loop] for (uint j = 0; j < lightCandidates; ++j) {
         uint l=j;
         if(indexed){
@@ -826,7 +824,6 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
                 #endif
                 if(localSpecEligible){
                     float3 reflectedPoint=reflect(-toLight,normal);
-                    float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
                         *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
                         *edge*edge*lightColorIntensity[l].a*.27*beam;
