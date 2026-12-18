@@ -172,7 +172,7 @@ inline unsigned envMode(){
  p&&std::strcmp(p,"compactprepared")==0?20u:p&&std::strcmp(p,"compactprepareddirect")==0?21u:
  p&&std::strcmp(p,"compactband")==0?22u:p&&std::strcmp(p,"compactbanddirect")==0?23u:
  p&&std::strcmp(p,"compactadapt2")==0?24u:p&&std::strcmp(p,"compactadapt2direct")==0?25u:
- p&&std::strcmp(p,"compactadapt4")==0?26u:p&&std::strcmp(p,"compactadapt4direct")==0?27u:0u;
+ p&&std::strcmp(p,"compactadapt4")==0?26u:p&&std::strcmp(p,"compactadapt4direct")==0?27u:p&&std::strcmp(p,"tilehybrid")==0?28u:0u;
 }
 inline unsigned envLanes(){
  const char* p=std::getenv("CSE_WARP_GENESIS010_LANES");
@@ -235,7 +235,7 @@ void emit(float3 a,float3 b,float3 c,uint id){
  uint pos;InterlockedAdd(status[0],1u,pos);
  if(pos>=options.w){InterlockedOr(status[1],1u);return;}
  Projected v;v.a=a;v.b=b;v.c=c;v.id=id;projected[pos]=v;
- if(options.y!=2u&&options.y!=3u)return;
+ if(options.y!=2u&&options.y!=3u&&options.y!=8u)return;
  uint2 lo=uint2(box.xy)/16u,hi=uint2(box.zw)/16u;
  [loop] for(uint y=lo.y;y<=hi.y;++y)[loop]for(uint x=lo.x;x<=hi.x;++x){
   uint tile=y*extra.y+x,slot;
@@ -407,8 +407,8 @@ void writeDispatch(uint addr,uint groups){
 [numthreads(1,1,1)]
 void Finish(uint3 tid:SV_DispatchThreadID){
  bool fallback=status[1]!=0u;
- bool tiled=(options.y==2u&&status[2]==0u||options.y==3u)&&!fallback;
- bool repair=options.y==3u&&status[2]!=0u;
+ bool tiled=(options.y==2u&&status[2]==0u||options.y==3u||options.y==8u)&&!fallback;
+ bool repair=(options.y==3u||options.y==8u)&&status[2]!=0u;
  uint n=min(status[0],options.w),per=pow2Quotient(64u,config.w);
  writeDispatch(0u,!fallback&&(!tiled||repair)?(n+per-1u)/per:0u);
  writeDispatch(12u,fallback?extra.w:0u);
@@ -477,12 +477,11 @@ void tileRaster(Projected p,uint2 origin,bool ownerPhase){
   }
  }
 }
-[numthreads(64,1,1)]
-void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+void tileShared(uint3 group,uint lane){
  uint tile=group.y*extra.y+group.x,n=tileCounts[tile],samples=options.x;
  uint2 origin=group.xy*16u;
  // Overflowing tiles leave zero for a separate, exact repair dispatch.
- if(options.y==3u&&n>options.z)n=0u;
+ if((options.y==3u||options.y==8u)&&n>options.z)n=0u;
  // Every thread must reach all group barriers, even for an empty tile.
  // A zero count naturally skips both raster loops; no divergent early return.
  for(uint i=lane;i<256u*samples;i+=64u){tileDepth[i]=0;tileOwner[i]=0;}
@@ -496,6 +495,8 @@ void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
   if(all(xy<dims.xy)){uint dest=(xy.y*dims.x+xy.x)*samples+pow2Remainder(i,samples);depthKeys[dest]=tileDepth[i];owners[dest]=tileOwner[i];}
  }
 }
+[numthreads(64,1,1)]
+void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){tileShared(group,lane);}
 // Pixel/sample ownership: read the same tile bin in a coherent order.
 // Each sample has exactly one writer, eliminating raster atomics and barriers.
 // Dense tiles may be slower; explicit benchmark candidate, not auto-selected.
@@ -503,6 +504,7 @@ void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
 void TileOwned(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  uint tile=group.y*extra.y+group.x,n=tileCounts[tile],samples=options.x;
  uint2 origin=group.xy*16u;
+ if(options.y==8u && n>8u && n<=options.z){tileShared(group,lane);return;}
  if(n>options.z)n=0u; // existing exact repair pass handles overflowing tiles
  for(uint i=lane;i<256u*samples;i+=64u){
   uint pix=pow2Quotient(i,samples),sampleIdx=pow2Remainder(i,samples);
@@ -695,7 +697,7 @@ public:
   const uint32_t mode=p.config[1];const uint32_t tx=(p.dims[0]+15)/16,ty=(p.dims[1]+15)/16,tiles=tx*ty;
   // Persistent bounded pools; never reserve a record for every scene triangle.
   uint32_t records=(mode==6u||mode==7u)?1u:(std::max)(1u,(std::min)(p.dims[2]*2u,1048576u));
-  const bool tiled=mode==5u||mode==9u||mode==11u,adaptive=adaptiveMode(mode),prepared=preparedMode(mode);
+  const bool tiled=mode==5u||mode==9u||mode==11u||mode==28u,adaptive=adaptiveMode(mode),prepared=preparedMode(mode);
   uint32_t cap=tiled?(std::max)(1u,(std::min)(4096u,8388608u/tiles)):1u;
   // Explicit tiny-pool regression injection; never used by the normal bench.
   if(p.options[2])cap=(std::min)(cap,p.options[2]);
@@ -705,7 +707,7 @@ public:
   const unsigned fallbackLanes=p.config[3];const unsigned per=64/fallbackLanes;
   Extra e{uint32_t(blocks.size()),tx,ty,(p.dims[2]+per-1)/per};
   const unsigned lanes=(mode>=7u)?fallbackLanes:1u;
-  p.options[1]=bandMode(mode)?5u:adaptive8Mode(mode)?4u:adaptiveSmallLanes(mode)==2u?6u:adaptiveSmallLanes(mode)==4u?7u:(mode==9u||mode==11u)?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
+  p.options[1]=bandMode(mode)?5u:adaptive8Mode(mode)?4u:adaptiveSmallLanes(mode)==2u?6u:adaptiveSmallLanes(mode)==4u?7u:mode==28u?8u:(mode==9u||mode==11u)?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
   c->UpdateSubresource(extra_.Get(),0,nullptr,&e,0,0);c->UpdateSubresource(cb,0,nullptr,&p,0,0);
   UINT zero[4]{};c->ClearUnorderedAccessViewUint(statusUav_.Get(),zero);c->ClearUnorderedAccessViewUint(countUav_.Get(),zero);
   ID3D11Buffer* cbs[]={cb,extra_.Get()};ID3D11ShaderResourceView* srvs[]={vertices,indices,blockView_.Get()};
@@ -729,7 +731,7 @@ public:
   if(profile)profile->mark(c,1);
   bind(adaptive?adaptiveFinish_.Get():finish_.Get(),true);c->Dispatch(1,1,1);unbind();
   if(profile)profile->mark(c,2);
-  if(tiled){bind(mode==11u?tileOwned_.Get():tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
+  if(tiled){bind((mode==11u||mode==28u)?tileOwned_.Get():tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
   for(UINT phase=0;phase<2;++phase){
    p.config[2]=phase;
    if(adaptive){
@@ -740,7 +742,7 @@ public:
     bind(compactLarge_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();
    }else{
     p.config[3]=lanes;c->UpdateSubresource(cb,0,nullptr,&p,0,0);
-    bind(prepared?preparedReplay_.Get():(mode==9u||mode==11u)?repair_.Get():compact_.Get(),false);c->DispatchIndirect(args_.Get(),0);unbind();
+    bind(prepared?preparedReplay_.Get():(mode==9u||mode==11u||mode==28u)?repair_.Get():compact_.Get(),false);c->DispatchIndirect(args_.Get(),0);unbind();
    }
    if(profile)profile->mark(c,3u+phase);
   }
