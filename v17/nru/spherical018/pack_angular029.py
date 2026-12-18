@@ -12,14 +12,14 @@ def srgb(rgb):
     rgb=np.maximum(rgb,0);rgb=rgb/(1+rgb)
     return np.rint(np.clip(np.where(rgb<=.0031308,12.92*rgb,1.055*rgb**(1/2.4)-.055),0,1)*255).astype(np.uint8)
 
-def pack(root,base,output,refs,step):
+def pack(root,base,output,refs,step,pilot=False):
     if step not in (2,4,8):raise ValueError("supported pixel strides 2/4/8")
     if output.exists():raise FileExistsError(output)
     shutil.copytree(base,output)
     layers=output/"angular";layers.mkdir();refs.mkdir(parents=True,exist_ok=False)
     m=json.loads((base/"manifest.json").read_text());center=np.asarray(m["center_world"]);views=[]
     paths=sorted(root.glob("*/manifest.json"))
-    if len(paths)!=26:raise ValueError("incomplete angular master bank "+str(len(paths)))
+    if len(paths)!=(4 if pilot else 26):raise ValueError("incomplete angular master bank "+str(len(paths)))
     seen=set()
     for path in paths:
         v=json.loads(path.read_text());i=v["view"]
@@ -40,9 +40,9 @@ def pack(root,base,output,refs,step):
         Image.fromarray(png).save(refs/f"reference-{i:02d}.png")
         views.append(dict(view=i,file=name,yaw=v["yaw"],pitch=v["pitch"],distance=v["distance"],eye=v["eye"],forward=v["forward"],right=v["right"],up=v["up"],coverage=float(valid.mean())))
         print("NRU029 layer",i,"valid",int(valid.sum()),flush=True)
-    if seen!=set(range(26)):raise ValueError("missing angular capture")
-    (layers/"manifest.json").write_text(json.dumps(dict(schema="NRU029-radiance-v1",side=4096//step,master_side=4096,sample_factor=step*step,views=sorted(views,key=lambda v:v["view"]),format="RGBA16F; radiance RGB, camera depth A"),indent=2))
+    if seen!=(set((0,4,7,9)) if pilot else set(range(26))):raise ValueError("missing angular capture")
+    (layers/"manifest.json").write_text(json.dumps(dict(schema="NRU029-radiance-v1",side=4096//step,master_side=4096,sample_factor=step*step,views=sorted(views,key=lambda v:v["view"]),pilot=pilot,format="RGBA16F; radiance RGB, camera depth A"),indent=2))
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for name in ("root","base","output","refs"):p.add_argument("--"+name,type=Path,required=True)
-    p.add_argument("--step",type=int,default=4);a=p.parse_args();pack(a.root,a.base,a.output,a.refs,a.step)
+    p.add_argument("--step",type=int,default=4);p.add_argument("--pilot",action="store_true");a=p.parse_args();pack(a.root,a.base,a.output,a.refs,a.step,a.pilot)
