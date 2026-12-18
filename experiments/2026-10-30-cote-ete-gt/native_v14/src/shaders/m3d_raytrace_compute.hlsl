@@ -87,11 +87,11 @@ float3 background(Ray ray) {
     float aureole=pow(alignment,64.f)*.065f*saturate(sunStrength/2.8f);
     return srgbToLinear(saturate(sky+sunColor*aureole));
 }
-bool intersectBounds(Ray ray,float3 bmin,float3 bmax,float limit) {
-    float nearT=max(nearPlane,.0001f),farT=limit;
+bool intersectBounds(Ray ray,bool3 parallel,float rayNear,float3 bmin,float3 bmax,float limit) {
+    float nearT=rayNear,farT=limit;
     [unroll] for(uint axis=0;axis<3;++axis) {
         float origin=ray.origin[axis],direction=ray.direction[axis];
-        if(abs(direction)<1e-8f) {
+        if(parallel[axis]) {
             if(origin<bmin[axis]||origin>bmax[axis])return false;
         } else {
             float a=(bmin[axis]-origin)/direction;
@@ -125,6 +125,9 @@ bool intersectTriangle(Ray ray,GpuTriangle tri,out float t,out float2 uv) {
 uint traceClosest(Ray ray,float limit,bool shadowOnly,uint skipPrimitive,out HitInfo hit) {
     hit.t=limit;hit.bary=float2(0,0);hit.primitive=0;
     if(nodeCount==0||rootIndex>=nodeCount)return 0;
+    // GPC-R002: ray invariants shared by every visited BVH node.
+    const bool3 parallel=abs(ray.direction)<1e-8f;
+    const float rayNear=max(nearPlane,.0001f);
     uint stack[64],sp=1;
     stack[0]=rootIndex;
     bool found=false;
@@ -134,7 +137,7 @@ uint traceClosest(Ray ray,float limit,bool shadowOnly,uint skipPrimitive,out Hit
         uint index=stack[--sp];
         if(index>=nodeCount)return 2;
         GpuBvhNode node=Nodes[index];
-        if(!intersectBounds(ray,node.boundsMin,node.boundsMax,hit.t))continue;
+        if(!intersectBounds(ray,parallel,rayNear,node.boundsMin,node.boundsMax,hit.t))continue;
         if(node.count>0) {
             [loop] for(uint i=0;i<node.count;++i) {
                 if(node.first+i>=triangleCount)return 2;
