@@ -232,7 +232,8 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
     // GPC-R005: lazily prepare the same geometric normal for all shadow rays.
     float3 geom=float3(0,0,0);
     bool geomReady=false;
-    if(dot(n,L)>.0001f) {
+    // GPC-R006: zero solar radiance cannot contribute a shadowed BRDF term.
+    if(sunStrength!=0.f&&dot(n,L)>.0001f) {
         geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
         if(dot(geom,ray.direction)>0.f)geom=-geom;
         geomReady=true;
