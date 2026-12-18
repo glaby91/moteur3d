@@ -763,8 +763,9 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
     // visit local lights only for surfaces that can show a specular reflection.
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
-    #if defined(CSE_LT25_MAIN_012)
+    // DX11-R007: no local lights means no local contribution in any profile.
     [branch] if(lightCount==0u)return color;
+    #if defined(CSE_LT25_MAIN_012)
     [branch]
     #endif
     if(peripheralControls.w<.5 || localSpecEligible) {
@@ -808,20 +809,12 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
                 // No diffuse/specular contribution when intensity or cone weight is zero.
                 [branch] if(peripheralControls.w>.5 && (beam==0.0 || lightColorIntensity[l].a==0.0))continue;
 #endif
-                #if defined(CSE_LT25_MAIN_012)
-                // Diffuse local irradiance is unused in LT; do not calculate it in that path.
+                // DX11-R007: evaluate diffuse only when consumed, in every profile.
                 [branch] if(peripheralControls.w<.5){
                     float lambert=saturate(dot(normal,toLight));
                     float3 localIrradiance=lightColorIntensity[l].rgb*(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
                 }
-                #else
-                float lambert = saturate(dot(normal, toLight));
-                float3 localIrradiance=lightColorIntensity[l].rgb
-                    *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
-                if(peripheralControls.w<.5)
-                    color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
-                #endif
                 if(localSpecEligible){
                     float3 reflectedPoint=reflect(-toLight,normal);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
