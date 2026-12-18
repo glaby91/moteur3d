@@ -1,0 +1,64 @@
+name: NRU030 physical adaptive point sampling
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru030-lod.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require actual NRU029 end-to-end reconstruction
+        run: |
+          python - <<'PY'
+          import json,subprocess,time
+          for _ in range(330):
+              r=json.loads(subprocess.check_output(['gh','api','repos/glaby91/moteur3d/actions/runs/50269849055']))
+              if r['status']=='completed':
+                  if r['conclusion']!='success':raise SystemExit('NRU029 reconstruction failed')
+                  break
+              time.sleep(30)
+          else:raise SystemExit('NRU029 did not complete')
+          PY
+  physical-lod:
+    needs: wait
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow playwright
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50269849055
+          name: nru029-free-camera-viewer
+          path: viewer
+      - name: Generate physical levels from the unchanged real point bank
+        run: |
+          python v17/nru/spherical018/point_lod030.py --root viewer --out viewer/lod
+          cp v17/nru/spherical018/freecam030.html viewer/index.html
+          printf '\nNRU030: manual nominal 1/16, 1/64, 1/256, 1/1024 and automatic conservative projected-footprint selection. 1/16 is default. No new sample positions or colors.\n' >> viewer/README.txt
+      - name: Compare all physical point LODs in three real camera poses
+        run: python v17/nru/spherical018/test_lod030.py --root viewer --out tests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru030-lod-comparison
+          path: |
+            tests/
+            viewer/lod/lod.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru030-free-camera-viewer
+          path: viewer/
+          compression-level: 1
