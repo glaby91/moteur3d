@@ -266,6 +266,8 @@ class VulkanRaster final {
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     std::vector<vkmesh::TransparentTriangle> glass_;
     surface_continuity::TransparentSort glassSort_;
+    std::vector<uint32_t> glassUploaded006_;
+    uint64_t glassRevision006_=0,glassUploadedRevision006_=~uint64_t(0);
     std::vector<Chunk> chunks_,boxChunks_,foliageChunks_;
     std::vector<DrawRange> visibleMesh_,visibleBoxes_,visibleFoliage_;
     Buffer packedBoxes002_{};
@@ -332,6 +334,8 @@ class VulkanRaster final {
         VkFramebuffer framebuffer=VK_NULL_HANDLE;
         Texture color{},msColor{},depth{};
         Buffer readback{},transparent{},uniform{},parity{},packedBoxes002{};
+        std::vector<uint32_t> glassUploaded006;
+        uint64_t glassUploadedRevision006=~uint64_t(0);
         uint32_t width=0,height=0;
         bool pending=false,descriptorReady=false;
     };
@@ -351,6 +355,7 @@ class VulkanRaster final {
         swap(framebuffer_,slot.framebuffer);
         swap(color_,slot.color);swap(msColor_,slot.msColor);swap(depth_,slot.depth);
         swap(readback_,slot.readback);swap(transparent_,slot.transparent);swap(packedBoxes002_,slot.packedBoxes002);
+        swap(glassUploaded006_,slot.glassUploaded006);swap(glassUploadedRevision006_,slot.glassUploadedRevision006);
         swap(uniform_,slot.uniform);swap(parity_,slot.parity);
         swap(width_,slot.width);swap(height_,slot.height);
         swap(activePending_,slot.pending);
@@ -2239,7 +2244,7 @@ class VulkanRaster final {
         free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(boxTemplate_);free(boxInstances_);
         free(foliageTemplate_);free(foliageInstances_);
         fastBoxCache_=false;boxCpuCache_.clear();
-        glass_.clear();glassReceiverIds_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
+        ++glassRevision006_;glassUploaded006_.clear();glass_.clear();glassReceiverIds_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
@@ -2779,16 +2784,24 @@ public:
                 // command buffers are simultaneously in flight.
                 if(!transparent_.mapped ||
                    transparent_.size<size_t(transparentCount_)*sizeof(Vertex)){
-                    free(transparent_);
+                    free(transparent_);glassUploaded006_.clear();
                     transparent_=buffer(size_t(transparentCount_)*sizeof(Vertex),
                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
                 }
                 // CPU depth-sort transparent triangles every frame, then draw with depth-test but no depth-write.
                 const auto& glassOrder_=glassSort_.sort(cam.f);
-                auto* dest=static_cast<Vertex*>(transparent_.mapped);
-                for(size_t i=0;i<glassOrder_.size();i++)
-                    memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));
-                flush(transparent_);
+                // VLK-R006: reuse exact sorted vertex bytes in this retired frame slot.
+                const bool same006=glassUploadedRevision006_==glassRevision006_&&
+                    glassUploaded006_.size()==glassOrder_.size()&&
+                    std::equal(glassUploaded006_.begin(),glassUploaded006_.end(),glassOrder_.begin());
+                if(!same006){
+                    auto* dest=static_cast<Vertex*>(transparent_.mapped);
+                    for(size_t i=0;i<glassOrder_.size();i++)
+                        memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));
+                    flush(transparent_);
+                    glassUploaded006_.assign(glassOrder_.begin(),glassOrder_.end());
+                    glassUploadedRevision006_=glassRevision006_;
+                }
                 VkDeviceSize off=0;VkBuffer vb=transparent_.handle;
                 if(escargotActive){
                     const size_t idBytes=size_t(transparentCount_)*sizeof(uint32_t);
