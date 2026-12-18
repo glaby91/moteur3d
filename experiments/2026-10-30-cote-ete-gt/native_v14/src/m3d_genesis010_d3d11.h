@@ -357,7 +357,23 @@ void BuildGroup(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  }
  GroupMemoryBarrierWithGroupSync();
  for(uint j=lane;j<n;j+=64u){
-  uint dest=pendingBase+j;if(dest<options.w)projected[dest]=pendingRecords[j];
+  uint dest=pendingBase+j;
+  if(dest<options.w){
+   Projected v=pendingRecords[j];projected[dest]=v;
+   // TileHybrid shares group-local projection compaction with BuildGroup.
+   // Preserve the contiguous record layout used by overflow repair.
+   if(options.y==8u){
+    int4 box;if(bounds(v.a,v.b,v.c,box)){
+     uint2 lo=uint2(box.xy)/16u,hi=uint2(box.zw)/16u;
+     [loop]for(uint y=lo.y;y<=hi.y;++y)[loop]for(uint x=lo.x;x<=hi.x;++x){
+      uint tile=y*extra.y+x,slot;
+      InterlockedAdd(tileCounts[tile],1u,slot);
+      if(slot<options.z)tileLists[tile*options.z+slot]=dest;
+      else InterlockedOr(status[2],1u);
+     }
+    }
+   }
+  }
  }
 }
 // GENESIS012: original raster, conservative work catalogue,
@@ -727,7 +743,7 @@ public:
    return true;
   }
   if(profile)profile->mark(c,0);
-  if(e.groups){bind(prepared?preparedBuild_.Get():adaptive?adaptiveBuild_.Get():mode==10u?group_.Get():build_.Get(),false);c->Dispatch((std::min)(e.groups,32768u),(e.groups+32767u)/32768u,1);unbind();}
+  if(e.groups){bind(prepared?preparedBuild_.Get():adaptive?adaptiveBuild_.Get():(mode==10u||mode==28u)?group_.Get():build_.Get(),false);c->Dispatch((std::min)(e.groups,32768u),(e.groups+32767u)/32768u,1);unbind();}
   if(profile)profile->mark(c,1);
   bind(adaptive?adaptiveFinish_.Get():finish_.Get(),true);c->Dispatch(1,1,1);unbind();
   if(profile)profile->mark(c,2);
