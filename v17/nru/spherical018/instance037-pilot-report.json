@@ -1,0 +1,39 @@
+{
+  "schema": "NRU037-instance-packet-v1",
+  "batches": [
+    {
+      "master": "2230ee1a90fa7d19b5eef8bcff0bf6a40166b2dba6896661f12ce23911e68739",
+      "point_start": 0,
+      "points": 3872,
+      "instance_start": 0,
+      "instances": 756,
+      "source_face_side": 512
+    },
+    {
+      "master": "6550bf8a77f0e9e3623d3d994d15051cb07695d981a713cd43f213467abe8793",
+      "point_start": 3872,
+      "points": 659,
+      "instance_start": 756,
+      "instances": 1356,
+      "source_face_side": 512
+    }
+  ],
+  "masters": 2,
+  "instances": 2112,
+  "unique_points": 4531,
+  "expanded_equivalent_points": 3820836,
+  "sample_step": 8,
+  "point_stride_floats": 12,
+  "instance_stride_floats": 22,
+  "master_bytes": 217488,
+  "instance_bytes": 185856,
+  "world_origin": [
+    0.0,
+    0.6517471009918552,
+    67.525
+  ],
+  "radius_m": 85.64697984947182,
+  "max_bound_excess_m": 0.0,
+  "missing_masters": 7599,
+  "scope": "intrinsic material pilot, independent lighting pending, no source triangles at playback"
+}
