@@ -1,10 +1,17 @@
 # CSE WARP — moteur 3D V17
 
-## NoRender Ultimate — NRU018 à NRU020 (RayLearn)
+## NoRender Ultimate — NRU018 à NRU036 (RayLearn et compositeur sphérique)
 
 [**Dossier NRU complet : sources, architecture, mesures, rendus et téléchargements**](v17/nru/spherical018/README.md) · [Roadmap](v17/nru/spherical018/ROADMAP-NRU.md) · [Dernière acquisition Master](https://github.com/glaby91/moteur3d/actions/runs/49931937540).
 
 NRU018 : composition angulaire et NPM Hybrid, parité CPU/DX11 logiciel. NRU019 : scène texturée, perspective et UV. NRU020 : partitionnement, acquisition Cycles HDR 44 canaux, validation EXR et conversion NPM expérimentale. Le Master 1024² est validé sur des observations isolées ; le remplacement de toute la bibliothèque et l'intégration interactive WARP restent à réaliser. Aucune promotion vers master ni validation des performances GPU physique.
+
+### État actuel (NRU029–036)
+
+- [Compositeur géode, masters HDR, caméra libre et LOD](v17/nru/spherical018/README_NRU029.md) : NRU029–035 exécutés avec succès. Masters conservés en release brouillon; pilote natif 16K et 12 masters physiques supplémentaires.
+- [Visualiseur NRU034](https://github.com/glaby91/moteur3d/actions/runs/50290256387/artifacts/17226080065) (Python 3 + WebGL2; correction de parallaxe expérimentale).
+- **[Audit exact NRU036 de la scène](v17/nru/spherical018/SCENE_COVERAGE_NRU036.md)** : 620 facettes affichables sur 6576 instances WARP; 5956 instances manquantes, dont 19 éléments annexes de ZORB. 9843 masters distincts restent à acquérir pour le compositeur actuel. Le décor peut apparaître dans les réflexions sans être directement affiché.
+- Le compositeur est indépendant de WARP; pas de fusion dans la branche officielle, de validation HD620 physique ni de certification de qualité globale.
 
 ## NoRender Ultimate • NRU 017 Vector
 
