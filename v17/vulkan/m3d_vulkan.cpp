@@ -2686,7 +2686,7 @@ public:
             // retain their exact passes, and sky runs under transparent glass.
             // Transparent triangles are drawn once after the opaque color pass.
             auto drawOpaque=[&](bool depthOnly){
-                if(vertexCount_){
+                if(vertexCount_&&!visibleMesh_.empty()){
                 const bool opticalColorPass=escargotActive&&!depthOnly;
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,opticalColorPass?escargotRasterPipeline_:(depthOnly?depthOpaque_:opaquePipeline_));
                 VkDeviceSize off=0;VkBuffer vb=vertices_.handle;
@@ -2707,7 +2707,7 @@ public:
                 };
                 for(const auto& range:visibleMesh_)draw(range.first,range.count);
             }
-            if(boxCount_){
+            if(boxCount_&&!visibleBoxes_.empty()){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);
                 VkBuffer boxVBs[2]={boxTemplate_.handle,boxInstances_.handle};
                 VkDeviceSize boxOffsets[2]{0,0};
@@ -2715,7 +2715,7 @@ public:
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,36,count,0,first);++drawCalls;};
                 for(const auto& range:visibleBoxes_)draw(range.first,range.count);
             }
-            if(foliageCount_){
+            if(foliageCount_&&!visibleFoliage_.empty()){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthFoliage_:foliagePipeline_);
                 VkBuffer buffers[2]={foliageTemplate_.handle,foliageInstances_.handle};
                 VkDeviceSize offsets[2]{0,0};
