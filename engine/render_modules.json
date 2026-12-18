@@ -767,13 +767,13 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "experimental compute visibility; no production backend replacement",
-      "description": "GENESIS014: bounded source-local Morton scheduling, immutable direct XYZ cache, small/large adaptive replay; separate exact A/B modes; HD620 physical validation pending.",
+      "description": "GENESIS015: autonomous compute, exact prepared edge replay and row bands, eight-lane adaptive queue and per-stage GPU timings; HD620 validation pending.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
