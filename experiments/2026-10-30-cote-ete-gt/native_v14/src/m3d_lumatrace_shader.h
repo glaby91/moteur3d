@@ -235,9 +235,10 @@ float3 surfaceAtHit(uint id,float3 p){
 StructuredBuffer<uint2> ExtendedWork : register(t8);
 RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
 [numthreads(64,1,1)] void CSShadeSelectedPoints(uint3 tid:SV_DispatchThreadID){
+ if(tid.x>=GeometryLayout.z)return;
  uint workCount,workStride,radCount,radStride;
  ExtendedWork.GetDimensions(workCount,workStride);ExtendedRadiance.GetDimensions(radCount,radStride);
- if(tid.x>=GeometryLayout.z||tid.x>=workCount)return;
+ if(tid.x>=workCount)return;
  uint2 item=ExtendedWork[tid.x];uint id=item.x>>2u,corner=item.x&3u;
  if(id>=Counts.x||corner>=3u||item.y>=radCount)return;
  if(GeometryLayout.y!=0u){uint group=id>>8,word=group>>5;
