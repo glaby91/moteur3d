@@ -558,6 +558,8 @@ void replay(Prepared p,uint local){
  float area=p.area;uint id=p.id,samples=options.x;
  int x0=p.box.x,y0=p.box.y,x1=p.box.z,y1=p.box.w;
  bool useScan=p.scan!=0u;
+ // GEN017: reject empty lane ranges before sample replay (ZGPU006 candidate).
+ if(x0>x1 || y0+int(local)>y1)return;
  [loop] for(int y=y0+int(local);y<=y1;y+=int(config.w)){
   int lo=x0,hi=x1;float sy=float(y)+.5;
   // Work per sample line: the Scanline bounds must include actual sample Y/X.
