@@ -1,0 +1,63 @@
+name: NRU033 intrinsic facet coverage
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru033-coverage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow OpenEXR playwright
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50270887237
+          name: nru030-free-camera-viewer
+          path: viewer
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50185727877
+          pattern: nru027-intrinsic-bank-*
+          path: bank
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50271516889
+          pattern: nru032-heldout-*
+          path: heldout
+      - name: Extract exact masks without new acquisition
+        run: python v17/nru/spherical018/pack_coverage033.py --bank bank --plan plan/zorb-plan.json --out viewer/coverage
+      - name: Compare original and clipped surface footprints at independent camera poses
+        run: python v17/nru/spherical018/compare_holdout032.py --root viewer --masters heldout --out comparison --candidate v17/nru/spherical018/freecam033.html
+      - name: Build candidate viewer with reversible coverage switch
+        run: |
+          cp viewer/candidate.html viewer/index.html
+          rm viewer/candidate.html
+          printf '\nNRU033: native intrinsic facette coverage bitmask, reversible checkbox. Independent validation attached separately.\n' >> viewer/README.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru033-coverage-comparison
+          path: comparison/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru033-free-camera-viewer
+          path: viewer/
+          compression-level: 1
