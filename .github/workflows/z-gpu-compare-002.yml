@@ -81,6 +81,21 @@ jobs:
           $tokens=$null;$errors=$null
           [System.Management.Automation.Language.Parser]::ParseFile("$PWD/package/BENCH_Z_GPU.ps1",[ref]$tokens,[ref]$errors)|Out-Null
           if($errors.Count){$errors|Format-List;throw 'PowerShell syntax'}
+      - name: Compact ZIP end-to-end smoke
+        shell: pwsh
+        run: |
+          & ./package/BENCH_Z_GPU.ps1 -Software -NoVulkan -NoPerf -Counts 10000 -Sizes 4 -Lanes 1,16 -Frames 1 -Rounds 1
+          $result=Get-ChildItem package -Filter ZGPU002-*.zip | Select-Object -First 1
+          if(!$result){throw 'No benchmark ZIP'}
+          Expand-Archive $result.FullName -DestinationPath zip-check
+          if(Get-ChildItem zip-check -Recurse -Filter '*.owner.bin'){throw 'Raw maps leaked into ZIP'}
+          $status=@(Import-Csv zip-check/status.csv)
+          if($status.Count -ne 7 -or @($status|Where-Object{$_.valid -ne 'True'}).Count){throw 'Invalid benchmark status'}
+          $validation=@(Import-Csv zip-check/validation.csv)
+          if(@($validation|Where-Object{$_.expected_exact -eq 'True' -and $_.exact -ne 'True'}).Count){throw 'Validation failed'}
+          if(!(Test-Path zip-check/summary.csv)){throw 'Missing summary'}
+          Remove-Item $result.FullName -Force
+          Get-ChildItem package -Directory -Filter ZGPU002-* | Remove-Item -Recurse -Force
       - uses: actions/upload-artifact@v6
         with:
           name: ZGPU002-DX11-Vulkan-Windows-x64
