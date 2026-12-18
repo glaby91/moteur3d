@@ -1037,7 +1037,11 @@ public:
         if(depthPrepass){
             if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
-            const bool leanDepth=lumaBvh&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
+            // DX11-R005: reuse the position-only vertex shader for native raster.
+            // Primary depth has no pixel shader; reflection clipping still needs full outputs.
+            const char* rasterDepth005=std::getenv("CSE_WARP_DX11_LEAN_DEPTH_005");
+            const bool nativeLean005=!lumaBvh&&rasterDepth005&&std::strcmp(rasterDepth005,"1")==0;
+            const bool leanDepth=(lumaBvh||nativeLean005)&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
             if(leanDepth){
                 UINT depthStride=split?12u:stride;context_->IASetInputLayout(depthLayout_.Get());
                 context_->IASetVertexBuffers(0,1,&vb,&depthStride,&offset);context_->VSSetShader(depthVs_.Get(),nullptr,0);
