@@ -245,6 +245,9 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
         float3 delta=light.position-p;
         float d2=dot(delta,delta),r2=light.radius*light.radius;
         if(d2<1.e-5f||d2>=r2)continue;
+        // GPC-R003: reject lights behind the surface before normalization.
+        // Keep the original positive normalized-dot threshold below.
+        if(dot(n,delta)<=0.f)continue;
         float distance=sqrt(d2),edge=1.f-distance/light.radius;
         float3 lightDir=delta/distance;
         float beam=light.cone.w<0.0?1.0:saturate((dot(light.cone.xyz,-lightDir)-light.cone.w)*4.0);
