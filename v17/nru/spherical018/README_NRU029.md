@@ -13,3 +13,13 @@
 ## Master persistence
 
 GitHub Actions artifacts expire. A separate draft-release archive workflow preserves the successful master artifacts without regenerating or publishing a production release. The archive is divided into individual ZIP assets, each with a checksum manifest. It preserves original master data, not just runtime derivatives.
+
+## Verified subsequent versions (18 December 2026)
+
+- NRU029 full bank: all 26 native 4K angular captures successful. Five anchor views compared with Cycles; RGB MAE around 3.5–3.9 (0–255). Viewer artifact: run 50269849055 / 17216338015.
+- NRU030: 3,902,059 (nominal 1/16), 1,024,267 (1/64), 279,797 (1/256), 80,892 (1/1024) retained real points. At 1/64, three camera tests have silhouette IoU 98.54%, 99.58%, 98.65%. These are image checks, not FPS or HD620 validation. Viewer artifact: run 50270887237 / 17217630737.
+- NRU031: one native 16,384 x 16,384 angular HDR master, 16 validated 4096-core tiles with halo. 4K derivative extracted by point selection 1/16. Original tiles and checksums preserved in unpublished archive. This is one directional radiance master; not the entire angular bank at 16K.
+- NRU032: three genuinely held-out views. NRU029 baseline mean RGB MAE 17.5185; wider angular-confidence candidate 18.4067. Reject the candidate globally. Arbitrary-angle specular fidelity remains the outstanding problem.
+- NRU033: exact intrinsic alpha bitmasks, derived from existing master EXR channels, to constrain growing surfel footprints, reversible switch. Run 50289937289.
+- NRU034: separate local depth/radiance capture, radial-depth correction candidate and permanent archive. Runs 50290108358 and 50290256387.
+- NRU035: physical texel-pitch target 2 mm. No screen-based grouping: 48 existing 512-face masters reusable, 54 planned 1024-face masters, 518 planned 2048-face masters. Representative 12-master native pilot first, not the entire high-resolution bank. Run 50290446643.
