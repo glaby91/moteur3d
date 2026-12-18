@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: z-hlsl-bench-001
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-2022

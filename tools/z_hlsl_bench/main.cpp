@@ -66,11 +66,11 @@ std::vector<Case> cases(){
  add("compare_select","compare_select","geometry","x=float4(x.x>k.x?x.x:k.y,x.y>k.y?x.y:k.z,x.z>k.z?x.z:k.w,x.w>k.w?x.w:k.x);",4);
  add("branch_uniform","branch","uniform","[branch] if(((i/GROUP)&1u)==0u){x=x+k;}else{x=x*k;}",4);
  add("branch_divergent","branch","divergent","[branch] if((i&1u)==0u){x=x+k;}else{x=x*k;}",4);
- add("load_seq","memory","sequential","uint p=(i+j)%total;float3 r=asfloat(vertices.Load3(indexBuffer[p*3u]*36u));x+=float4(r,r.x)*0.001;",1,16);
- add("load_scatter","memory","scattered","uint p=(i*1664525u+j*1013904223u)%total;float3 r=asfloat(vertices.Load3(indexBuffer[p*3u]*36u));x+=float4(r,r.x)*0.001;",1,16);
- add("load_attrs","memory","full_vertex","uint p=(i+j)%total;uint addr=indexBuffer[p*3u]*36u;float3 r=asfloat(vertices.Load3(addr+12u));float3 s=asfloat(vertices.Load3(addr+24u));x+=float4(r+s,r.x+s.x)*0.001;",1,28);
- add("texture_point","texture","point","uint p=i+j*7919u;uint layer=(p/(side*side))%layers;uint2 q=uint2(p%side,(p/side)%side);x+=atlas.Load(int4(q,layer,0))*0.001;",1,4);
- add("texture_linear","texture","linear","uint p=i+j*7919u;uint layer=(p/(side*side))%layers;float2 q=(float2(p%side,(p/side)%side)+0.37)/float(side);x+=atlas.SampleLevel(linearSampler,float3(q,float(layer)),0)*0.001;",1);
+ add("load_seq","memory","sequential","uint p=(i+j)%total;float3 r=asfloat(vertices.Load3(indexBuffer[p*3u]*12u));x+=float4(r,r.x)*0.001;",1,16);
+ add("load_scatter","memory","scattered","uint p=(i*1664525u+j*1013904223u)%total;float3 r=asfloat(vertices.Load3(indexBuffer[p*3u]*12u));x+=float4(r,r.x)*0.001;",1,16);
+ add("load_attrs","memory","full_vertex","uint p=(i+j)%total;uint addr=indexBuffer[p*3u]*12u;float3 r=asfloat(attributesA.Load3(addr));float3 s=asfloat(attributesB.Load3(addr));x+=float4(r+s,r.x+s.x)*0.001;",1,28);
+ add("texture_point","texture","point","uint p=i+j*7919u;uint layer=(i/4096u+j)%layers;uint2 q=uint2(p%side,(p/side)%side);x+=atlas.Load(int4(q,layer,0))*0.001;",1,4);
+ add("texture_linear","texture","linear","uint p=i+j*7919u;uint layer=(i/4096u+j)%layers;float2 q=(float2(p%side,(p/side)%side)+0.37)/float(side);x+=atlas.SampleLevel(linearSampler,float3(q,float(layer)),0)*0.001;",1);
  add("slm_neighbor","shared","barrier","sharedData[lane]=asuint(x.x);GroupMemoryBarrierWithGroupSync();x.x+=asfloat(sharedData[(lane+1u)%GROUP])*0.001;GroupMemoryBarrierWithGroupSync();",1);
  add("atomic_unique","atomic","unique","uint old;InterlockedAdd(atomics[i],1u,old);u.x+=old;",1,0,true,true);
  add("atomic_8","atomic","8_to_1","uint old;InterlockedAdd(atomics[i/8u],1u,old);u.x+=old;",1,0,true,true);
@@ -85,6 +85,8 @@ const char* pre=R"HLSL(
 ByteAddressBuffer vertices:register(t0);
 Buffer<uint> indexBuffer:register(t1);
 Texture2DArray<float4> atlas:register(t2);
+ByteAddressBuffer attributesA:register(t3);
+ByteAddressBuffer attributesB:register(t4);
 RWStructuredBuffer<uint4> output:register(u0);
 RWBuffer<uint> atomics:register(u1);
 SamplerState linearSampler:register(s0);
@@ -94,9 +96,9 @@ groupshared uint sharedData[GROUP];
 void main(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex){
  uint raw=base+tid.x;uint i=min(raw,total-1u);
  uint j0=i*3u;
- float3 a=asfloat(vertices.Load3(indexBuffer[j0]*36u));
- float3 b=asfloat(vertices.Load3(indexBuffer[j0+1u]*36u));
- float3 c=asfloat(vertices.Load3(indexBuffer[j0+2u]*36u));
+ float3 a=asfloat(vertices.Load3(indexBuffer[j0]*12u));
+ float3 b=asfloat(vertices.Load3(indexBuffer[j0+1u]*12u));
+ float3 c=asfloat(vertices.Load3(indexBuffer[j0+2u]*12u));
  precise float4 x=float4(a.x+b.y+c.z,a.y+b.z+c.x,a.z+b.x+c.y,a.x+b.x+c.x)*0.2+0.15;
  precise float4 k=float4(a.z,b.x,c.y,b.z)*0.08+0.94;
  uint4 u=asuint(x),v=asuint(k)|1u;
@@ -105,8 +107,8 @@ struct Trial{double gpu=0,wall=0;uint64_t hash=0;U valid=0;};
 struct Row{Case c;U iterations,rep;Trial t;};
 struct Gpu {
  ComPtr<ID3D11Device>d;ComPtr<ID3D11DeviceContext>ctx;
- ComPtr<ID3D11Buffer>vertex,index,out,atom,cb,stage;
- ComPtr<ID3D11ShaderResourceView>vs,is,ts;
+ ComPtr<ID3D11Buffer>vertex,attrA,attrB,index,out,atom,cb,stage;
+ ComPtr<ID3D11ShaderResourceView>vs,as,bs,is,ts;
  ComPtr<ID3D11UnorderedAccessView>ou,au;
  ComPtr<ID3D11SamplerState>sampler;
  ComPtr<ID3D11Query>qb,qe,qd;
@@ -136,10 +138,12 @@ struct Gpu {
  }
  void resources(){
   const U n=c.triangles;
-  {std::vector<float> data(size_t(n)*27u);for(auto& x:data)x=val();
-   buffer(n*108u,D3D11_BIND_SHADER_RESOURCE,D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS,0,data.data(),vertex);}
-  D3D11_SHADER_RESOURCE_VIEW_DESC s{};s.Format=DXGI_FORMAT_R32_TYPELESS;s.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;s.BufferEx.NumElements=n*27u;s.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
-  ck(d->CreateShaderResourceView(vertex.Get(),&s,&vs),"vertex raw SRV");
+  // Separate 72 MB streams avoid a 216 MB single-buffer allocation on
+  // integrated GPUs with low per-resource limits. Total geometry is unchanged.
+  D3D11_SHADER_RESOURCE_VIEW_DESC s{};s.Format=DXGI_FORMAT_R32_TYPELESS;s.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;s.BufferEx.NumElements=n*9u;s.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
+  {std::vector<float> data(size_t(n)*9u);
+   auto stream=[&](ComPtr<ID3D11Buffer>& b,ComPtr<ID3D11ShaderResourceView>& view){for(auto& x:data)x=val();buffer(n*36u,D3D11_BIND_SHADER_RESOURCE,D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS,0,data.data(),b);ck(d->CreateShaderResourceView(b.Get(),&s,&view),"geometry raw SRV");};
+   stream(vertex,vs);stream(attrA,as);stream(attrB,bs);}
   {std::vector<U> data(size_t(n)*3u);for(U i=0;i<n*3u;++i)data[i]=i;
    buffer(n*12u,D3D11_BIND_SHADER_RESOURCE,0,0,data.data(),index);}
   s={};s.Format=DXGI_FORMAT_R32_UINT;s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;s.Buffer.NumElements=n*3u;
@@ -166,7 +170,7 @@ struct Gpu {
   ComPtr<ID3DBlob> code,diag;
   HRESULT hr=D3DCompile(source.data(),source.size(),k.name.c_str(),nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&diag);
   if(diag)std::ofstream(c.out/"dxbc"/(k.name+".log")).write((const char*)diag->GetBufferPointer(),diag->GetBufferSize());
-  if(FAILED(hr))throw std::runtime_error("HLSL compile failed: "+k.name);
+  if(FAILED(hr)){if(diag)std::cerr.write((const char*)diag->GetBufferPointer(),diag->GetBufferSize());throw std::runtime_error("HLSL compile failed: "+k.name);}
   std::ofstream(c.out/"dxbc"/(k.name+".dxbc"),std::ios::binary).write((const char*)code->GetBufferPointer(),code->GetBufferSize());
   ComPtr<ID3DBlob> dis;ck(D3DDisassemble(code->GetBufferPointer(),code->GetBufferSize(),0,nullptr,&dis),"disassemble");
   std::ofstream(c.out/"dxbc"/(k.name+".asm")).write((const char*)dis->GetBufferPointer(),dis->GetBufferSize());
@@ -179,9 +183,9 @@ struct Gpu {
  }
  Trial run(const Case& k,ID3D11ComputeShader* sh,U iters){
   Trial r;auto wall=Clock::now();
-  ID3D11ShaderResourceView* sr[]={vs.Get(),is.Get(),ts.Get()};
+  ID3D11ShaderResourceView* sr[]={vs.Get(),is.Get(),ts.Get(),as.Get(),bs.Get()};
   ID3D11UnorderedAccessView* ua[]={ou.Get(),au.Get()};auto b=cb.Get();auto sm=sampler.Get();
-  ctx->CSSetShader(sh,nullptr,0);ctx->CSSetShaderResources(0,3,sr);ctx->CSSetUnorderedAccessViews(0,2,ua,nullptr);ctx->CSSetConstantBuffers(0,1,&b);ctx->CSSetSamplers(0,1,&sm);
+  ctx->CSSetShader(sh,nullptr,0);ctx->CSSetShaderResources(0,5,sr);ctx->CSSetUnorderedAccessViews(0,2,ua,nullptr);ctx->CSSetConstantBuffers(0,1,&b);ctx->CSSetSamplers(0,1,&sm);
   if(k.atomic){U zero[4]{};ctx->ClearUnorderedAccessViewUint(au.Get(),zero);}
   // Queries cover each bounded dispatch, not host upload/wait between chunks.
   for(U base=0;base<c.triangles;base+=c.chunk){
@@ -194,8 +198,8 @@ struct Gpu {
    wait(qd.Get(),f);wait(qb.Get(),a);wait(qe.Get(),z);
    if(!f.Disjoint&&f.Frequency&&z>a){r.gpu+=1000.*double(z-a)/double(f.Frequency);++r.valid;}
   }
-  ID3D11UnorderedAccessView* nu[2]{};ID3D11ShaderResourceView* ns[3]{};
-  ctx->CSSetUnorderedAccessViews(0,2,nu,nullptr);ctx->CSSetShaderResources(0,3,ns);ctx->CSSetShader(nullptr,nullptr,0);
+  ID3D11UnorderedAccessView* nu[2]{};ID3D11ShaderResourceView* ns[5]{};
+  ctx->CSSetUnorderedAccessViews(0,2,nu,nullptr);ctx->CSSetShaderResources(0,5,ns);ctx->CSSetShader(nullptr,nullptr,0);
   // Sparse deterministic readback, not in GPU time. Atomics with competing
   // writers may legitimately have a different per-thread return order.
   uint64_t hash=14695981039346656037ull;
