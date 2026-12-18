@@ -21,3 +21,6 @@ Un dossier par backend, fiches Markdown par essai, CSV synthétiques et index hi
 
 ## Historique à reconstruire
 Les anciens résultats doivent être importés depuis leurs archives originales et vérifiés avant publication. Ce document fixe la politique; il ne constitue pas encore un inventaire exhaustif des essais passés.
+
+## Domaine d'application obligatoire
+Pour chaque optimisation, identifier les backends et versions, fonctions et symboles de code, passes du pipeline, ressources ciblées (EU, mémoire, cache, CPU, synchronisation), dépendances et préconditions. Documenter les architectures GPU/CPU, API et pilotes effectivement testés, les plages de résolution, densité, taille de triangles, charge et seuils de rentabilité. Distinguer les domaines validés, rejetés, non testés et seulement supposés transférables. Classer la technique comme générique, spécifique ou adaptative; préciser les incompatibilités, effets secondaires, conditions d'activation et solution de repli. Référencer les mesures qui justifient chaque affirmation. Ne jamais extrapoler automatiquement un gain d'un backend ou matériel à un autre.
