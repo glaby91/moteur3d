@@ -1,0 +1,44 @@
+name: NRU029 early real visual comparison
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru029-real-pilot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy Pillow playwright OpenEXR
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50187056071
+          name: nru028-free-camera-viewer
+          path: base
+      - name: Fetch four already completed original captures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 0 4 7 9; do
+            gh run download 50269703851 --repo glaby91/moteur3d --name "nru029-radiance-master-$i" --dir "masters/view-$i"
+          done
+      - run: |
+          python v17/nru/spherical018/pack_angular029.py --root masters --base base --output viewer --refs references --step 4 --pilot
+          cp v17/nru/spherical018/freecam029.html viewer/index.html
+          python v17/nru/spherical018/test_freecam029.py --root viewer --refs references --out views --pilot
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru029-four-real-anchor-preview
+          path: |
+            views/
+            references/
