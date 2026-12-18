@@ -1,0 +1,79 @@
+name: NRU035 physical master resolution pilot
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru035-physical-master.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - id: matrix
+        run: |
+          python v17/nru/spherical018/physical_plan035.py --plan plan/zorb-plan.json --out physical --pitch .002 --pilot-per-tier 6
+          echo "matrix=$(cat physical/pilot-matrix.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru035-physical-plan
+          path: physical/
+  capture:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y blender python3-numpy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50185727877
+          name: nru027-intrinsic-catalogue
+          path: prepared
+      - run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          unzip -q scene.zip -d source
+          test -f source/benchmark-civic/scene.json
+          test -f prepared/zorb-plan.json
+      - name: Native physical master, only for selected higher-resolution asset
+        run: blender -b --python-exit-code 1 --python v17/nru/spherical018/master_sphere027.py -- acquire --catalogue prepared --plan prepared/zorb-plan.json --texture-root source/benchmark-civic --out master --asset "${{ matrix.asset }}" --face ${{ matrix.face }} --tile 1024 --samples 32
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy OpenEXR
+      - run: python v17/nru/spherical018/master_sphere027.py verify master --expected 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru035-master-${{ matrix.asset }}
+          path: master/
+          compression-level: 1
+          retention-days: 90
+  preserve:
+    needs: capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python v17/nru/spherical018/archive_masters029.py --run "${{ github.run_id }}" --prefix nru035-master- --prefix nru035-physical-plan --expected 13
