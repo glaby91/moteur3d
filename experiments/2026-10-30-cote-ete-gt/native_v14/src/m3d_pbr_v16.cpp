@@ -76,6 +76,8 @@ bool generateProceduralPbr(Material& material,const QString& recipe,int resoluti
     const float baseR=id=="concrete"?.75f:id=="oak"?.47f:id=="grass"?.22f:id=="glass"?.62f:id=="water"?.10f:.62f;
     const float baseG=id=="concrete"?.74f:id=="oak"?.28f:id=="grass"?.34f:id=="glass"?.77f:id=="water"?.32f:.63f;
     const float baseB=id=="concrete"?.70f:id=="oak"?.13f:id=="grass"?.16f:id=="glass"?.85f:id=="water"?.42f:.65f;
+    const float bump=(id=="oak"?.13f:id=="concrete"?.11f:id=="grass"?.22f:0.f);
+    const float baseRough=id=="glass"?.06f:id=="water"?.04f:id=="metal"?.3f:id=="concrete"?.83f:id=="grass"?.95f:.58f;
     for(int y=0;y<resolution;++y)for(int x=0;x<resolution;++x){
         const float ny=noise(x,y,17),waves=std::sin(float(x)*.046f+std::sin(float(y)*.013f)*1.2f);
         const float grain=id=="oak"?.13f*waves+.08f*(ny-.5f):
@@ -86,11 +88,9 @@ bool generateProceduralPbr(Material& material,const QString& recipe,int resoluti
         const auto b=clampByte((baseB+grain*.5f)*255.f);
         const size_t index=size_t(y)*resolution+x;
         color.p[index]=(uint32_t(r)<<16)|(uint32_t(g)<<8)|b;
-        const float bump=(id=="oak"?.13f:id=="concrete"?.11f:id=="grass"?.22f:0.f);
         const V n=norm({bump*(noise(x+1,y,17)-noise(x-1,y,17)),
                         bump*(noise(x,y+1,17)-noise(x,y-1,17)),1.f});
         normals.p[index]=encodeNormal(n);
-        const float baseRough=id=="glass"?.06f:id=="water"?.04f:id=="metal"?.3f:id=="concrete"?.83f:id=="grass"?.95f:.58f;
         rough.p[index]=pack565(clampf(baseRough+.08f*(ny-.5f),0.f,1.f),
                                clampf(baseRough+.08f*(ny-.5f),0.f,1.f),
                                clampf(baseRough+.08f*(ny-.5f),0.f,1.f));
