@@ -1002,6 +1002,37 @@ public:
             lt25DepthReordered=lt25DepthReordered||(planStatic&&depthRunsStatic_.ordered)||(planBoxes&&depthRunsBoxes_.ordered);
             lt25DepthRuns+=uint32_t((planStatic?depthRunsStatic_.depth.size():0)+(planBoxes?depthRunsBoxes_.depth.size():0));
         }
+        // DX11-R003: opt-in GPU-side copy of visible instance ranges.
+        // Preserve original order and reuse the packed buffer for both passes.
+        UINT packedBoxes003=0;bool usePackedBoxes003=false;
+        const char* pack003=std::getenv("CSE_WARP_DX11_PACK_BOXES_003");
+        if(!lumaBvh&&!secondary&&cullEnabled&&boxInstanceCount_&&pack003&&std::strcmp(pack003,"1")==0){
+            std::vector<std::pair<UINT,UINT>> runs;
+            for(const auto& ch:boxChunks_){
+                if(!chunkVisible(ch,boxChunks_,dxBoxMask_)||!ch.count)continue;
+                if(!runs.empty()&&runs.back().first+runs.back().second==ch.first)runs.back().second+=ch.count;
+                else runs.emplace_back(ch.first,ch.count);
+                packedBoxes003+=ch.count;
+            }
+            // Avoid copying when a single draw already suffices.
+            if(runs.size()>=4&&packedBoxes003<boxInstanceCount_){
+                if(!boxCompact003_){
+                    D3D11_BUFFER_DESC desc{};boxInstances_->GetDesc(&desc);
+                    desc.Usage=D3D11_USAGE_DEFAULT;desc.CPUAccessFlags=0;
+                    device_->CreateBuffer(&desc,nullptr,&boxCompact003_);
+                }
+                if(boxCompact003_){
+                    UINT dest=0;
+                    for(const auto& run:runs){
+                        const UINT bytes=UINT(sizeof(GpuBoxInstance));
+                        D3D11_BOX region{run.first*bytes,0,0,(run.first+run.second)*bytes,1,1};
+                        context_->CopySubresourceRegion(boxCompact003_.Get(),0,dest*bytes,0,0,boxInstances_.Get(),0,&region);
+                        dest+=run.second;
+                    }
+                    usePackedBoxes003=true;
+                }
+            }
+        }
         zr.mark(zrMirror?"mirror_depth":"main_depth");
         if(depthPrepass){
             if(!secondary)nativeTiming.depthBegin();
@@ -1033,13 +1064,14 @@ public:
             if(leanDepth)depthOnlyIndices+=reflectDepthTriangles*3u;
             // Instanced opaque boxes: buildings/large occluders.
             if(boxInstanceCount_){
-                ID3D11Buffer* buffers[]={boxVertices_.Get(),boxInstances_.Get()};
+                ID3D11Buffer* buffers[]={boxVertices_.Get(),usePackedBoxes003?boxCompact003_.Get():boxInstances_.Get()};
                 UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuBoxInstance))};
                 UINT offsets[]={0,0};
                 context_->IASetInputLayout(boxLayout_.Get());
                 context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
                 context_->VSSetShader(boxVs_.Get(),nullptr,0);
-                if(!cullEnabled){context_->DrawInstanced(36,boxInstanceCount_,0,0);reflectDepthTriangles+=uint64_t(boxInstanceCount_)*12;}
+                if(usePackedBoxes003){context_->DrawInstanced(36,packedBoxes003,0,0);reflectDepthTriangles+=uint64_t(packedBoxes003)*12;}
+                else if(!cullEnabled){context_->DrawInstanced(36,boxInstanceCount_,0,0);reflectDepthTriangles+=uint64_t(boxInstanceCount_)*12;}
                 else if(planBoxes){for(const auto& run:depthRunsBoxes_.depth){context_->DrawInstanced(36,run.count,0,run.first);reflectDepthTriangles+=uint64_t(run.count)*12;}}
                 else{
                     UINT first=0,count=0;
@@ -1099,7 +1131,7 @@ public:
         
         if(compact&&compactCount)context_->IASetIndexBuffer(indexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
         if(boxInstanceCount_){
-            ID3D11Buffer* buffers[]={boxVertices_.Get(),boxInstances_.Get()};
+            ID3D11Buffer* buffers[]={boxVertices_.Get(),usePackedBoxes003?boxCompact003_.Get():boxInstances_.Get()};
             UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuBoxInstance))};
             UINT offsets[]={0,0};
             context_->IASetInputLayout(boxLayout_.Get());
@@ -1112,7 +1144,8 @@ public:
                 submittedBoxInstances+=count;
                 reflectColorTriangles+=uint64_t(count)*12;
             };
-            if(!cullEnabled){
+            if(usePackedBoxes003){drawBoxes(0,packedBoxes003);}
+            else if(!cullEnabled){
                 drawBoxes(0,boxInstanceCount_);
             }else if(planBoxes){for(const auto& run:depthRunsBoxes_.color)drawBoxes(run.first,run.count);
             }else{
@@ -2250,7 +2283,7 @@ private:
         probeNextSrv_.Reset();probeNextTexture_.Reset();
         hasBakedGi_=false;bakedGi_=gibake::Table{};
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
-        boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
+        boxVertices_.Reset();boxInstances_.Reset();boxCompact003_.Reset();boxInstanceCount_=0;
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();staticHierarchy_.clear();boxHierarchy_.clear();lt2Catalogue_.reset();
@@ -3167,6 +3200,7 @@ private:
         context_->Unmap(expIndexBuffer_.Get(),0);return true;
     }
     static bool lt25GroupBounds015() noexcept {const char* v=std::getenv("CSE_WARP_LT25_GROUP_BOUNDS_015");return v&&std::strcmp(v,"1")==0;}
+    ComPtr<ID3D11Buffer> boxCompact003_;
     std::vector<DrawChunk> chunks_,boxChunks_;
     std::vector<lt2::experimental004::HierarchyGroup<DrawChunk>> staticHierarchy_,boxHierarchy_;
     std::vector<uint8_t> expChunkMask_,expBoxMask_;
