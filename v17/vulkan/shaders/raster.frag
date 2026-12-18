@@ -248,6 +248,9 @@ void main() {
  }
  bool localSpecEligible=poolWater||f.materialProps[m].z<.65||rough<.14||(metal>.08&&rough<.50);
  int lightCount=clamp(int(p.controls.w),0,256);
+ // VLK-R007: material-dependent specular constants are invariant across lights.
+ float pointPower=(authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0);
+ float pointStrength=(authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035);
  for(int i=0;i<lightCount;i++){
    vec3 delta=p.lightPos[i].xyz-world;
    float radius=p.lightPos[i].w;
@@ -263,7 +266,7 @@ void main() {
    vec3 localIrradiance=p.lightRgb[i].rgb*energy*max(0.0,dot(n,toLight));
    color+=(balanced?base*localIrradiance:localIrradiance)*zmDiffuse;
    if(localSpecEligible&&energy!=0.0){
-      float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),((authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0)))*((authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035))*energy;
+      float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),pointPower)*pointStrength*energy;
       color+=tint*p.lightRgb[i].rgb*pointSpec*specFactor;
    }
  }
