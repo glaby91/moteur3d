@@ -1,0 +1,129 @@
+name: Z-GPU Compare 004 - DX11 Vulkan standalone
+on:
+  push:
+    branches: [feature/z-gpu-compare-004]
+    paths: ['tools/z_gpu_compare_004/**','.github/workflows/z-gpu-compare-004.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libvulkan-dev glslang-tools mesa-vulkan-drivers
+      - run: cmake -S tools/z_gpu_compare_004 -B build-zgpu -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-zgpu
+      - name: Software Vulkan smoke
+        run: |
+          cd build-zgpu/bin
+          for m in depth raster raster-filter raster-instanced raster-filter-instanced compute; do ./zgpu_vk --software --mode "$m" --count 10003 --size 4 --visible 25 --frames 2 --warmup 1 --out "vk-$m"; done
+          for lane in 1 4 16; do
+            ./zgpu_vk --software --mode compact --count 10003 --size 4 --visible 25 --lanes "$lane" --targeted --frames 2 --warmup 1 --out "vk-compact-$lane"
+            cmp vk-compute.owner.bin "vk-compact-$lane.owner.bin"
+            test "$(cat vk-compact-$lane.compacted.txt)" = 2503
+            ./zgpu_vk --software --mode compact-group --count 10003 --size 4 --visible 25 --lanes "$lane" --targeted --frames 2 --warmup 1 --out "vk-group-$lane"
+            cmp vk-compute.owner.bin "vk-group-$lane.owner.bin"
+            test "$(cat vk-group-$lane.compacted.txt)" = 2503
+          done
+          cmp vk-raster.owner.bin vk-raster-filter.owner.bin
+          cmp vk-raster.owner.bin vk-raster-instanced.owner.bin
+          cmp vk-raster.owner.bin vk-raster-filter-instanced.owner.bin
+          for visible in 1 100; do
+            ./zgpu_vk --software --mode compact --count 10003 --size 4 --visible "$visible" --lanes 4 --frames 2 --warmup 1 --out "vk-sparse-$visible"
+            ./zgpu_vk --software --mode compact-group --count 10003 --size 4 --visible "$visible" --lanes 4 --frames 2 --warmup 1 --out "vk-groupdensity-$visible"
+            cmp "vk-sparse-$visible.owner.bin" "vk-groupdensity-$visible.owner.bin"
+          done
+          ./zgpu_vk --software --list-perf --out inventory
+          python - <<'PY'
+          import csv, pathlib
+          for f in pathlib.Path('.').glob('vk-*.csv'):
+              a=list(csv.DictReader(f.open())); assert len(a)==2 and all(r['valid']=='1' for r in a),f
+          PY
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZGPU004-Vulkan-Linux-software-diagnostics
+          path: build-zgpu/bin/vk-*.csv
+  windows-package:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Vulkan headers, loader and HLSL SPIR-V compiler
+        shell: pwsh
+        run: |
+          vcpkg install vulkan-loader:x64-windows "glslang[tools]:x64-windows"
+          if($LASTEXITCODE){throw 'vcpkg failed'}
+          $base=Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows'
+          $tool=Get-ChildItem "$base/tools/glslang" -Filter 'glslang*.exe'|Select-Object -First 1
+          if(!$tool){throw 'Missing glslang'}
+          "GLSLANG_PATH=$($tool.FullName)"|Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Compile
+        shell: pwsh
+        run: |
+          cmake -S tools/z_gpu_compare_004 -B build-zgpu -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" "-DGLSLANG=$env:GLSLANG_PATH"
+          if($LASTEXITCODE){throw 'configure failed'}
+          cmake --build build-zgpu --config Release
+          if($LASTEXITCODE){throw 'build failed'}
+      - name: WARP software smoke
+        shell: pwsh
+        run: |
+          Push-Location build-zgpu/bin/Release
+          foreach($mode in @('depth','raster','raster-filter','raster-instanced','raster-filter-instanced','compute')){
+            .\zgpu_dx11.exe --software --mode $mode --count 10003 --size 4 --visible 25 --frames 2 --warmup 1 --out "dx-$mode"
+            if($LASTEXITCODE){throw "DX11 $mode failed"}
+            $r=@(Import-Csv "dx-$mode.csv");if($r.Count -ne 2 -or @($r|Where-Object{$_.valid -ne '1'}).Count){throw "Invalid timestamps $mode"}
+          }
+          foreach($lane in @(1,4,16)){
+            .\zgpu_dx11.exe --software --mode compact --count 10003 --size 4 --visible 25 --lanes $lane --frames 2 --warmup 1 --out "dx-compact-$lane"
+            if($LASTEXITCODE){throw "DX11 compact lane $lane failed"}
+            if((Get-FileHash "dx-compact-$lane.owner.bin").Hash -ne (Get-FileHash "dx-compute.owner.bin").Hash){throw "Compact mismatch $lane"}
+            if((Get-Content "dx-compact-$lane.compacted.txt") -ne '2503'){throw "Incorrect count"}
+            .\zgpu_dx11.exe --software --mode compact-group --count 10003 --size 4 --visible 25 --lanes $lane --frames 2 --warmup 1 --out "dx-group-$lane"
+            if($LASTEXITCODE){throw "DX11 group $lane failed"}
+            if((Get-FileHash "dx-group-$lane.owner.bin").Hash -ne (Get-FileHash "dx-compute.owner.bin").Hash){throw "Group mismatch $lane"}
+            if((Get-Content "dx-group-$lane.compacted.txt") -ne '2503'){throw "Incorrect group count"}
+          }
+          foreach($mode in @('raster-filter','raster-instanced','raster-filter-instanced')){
+            if((Get-FileHash "dx-$mode.owner.bin").Hash -ne (Get-FileHash "dx-raster.owner.bin").Hash){throw "Raster mismatch $mode"}
+          }
+          foreach($visible in @(1,100)){
+            foreach($mode in @('compact','compact-group')){
+              .\zgpu_dx11.exe --software --mode $mode --count 10003 --size 4 --visible $visible --lanes 4 --frames 2 --warmup 1 --out "dx-$mode-density-$visible"
+              if($LASTEXITCODE){throw "DX11 density $visible $mode failed"}
+            }
+            if((Get-FileHash "dx-compact-density-$visible.owner.bin").Hash -ne (Get-FileHash "dx-compact-group-density-$visible.owner.bin").Hash){throw "Density mismatch $visible"}
+          }
+          Pop-Location
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item build-zgpu/bin/Release/zgpu_*.exe,build-zgpu/bin/Release/*.spv,build-zgpu/bin/Release/bench.hlsl,tools/z_gpu_compare_004/BENCH_Z_GPU*,tools/z_gpu_compare_004/README.md package
+          Get-ChildItem build-zgpu/bin/Release -Filter '*.dll'|Copy-Item -Destination package
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/package/BENCH_Z_GPU.ps1",[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){$errors|Format-List;throw 'PowerShell syntax'}
+      - name: Compact ZIP end-to-end smoke
+        shell: pwsh
+        run: |
+          & ./package/BENCH_Z_GPU.ps1 -Software -NoVulkan -NoPerf -Counts 10000 -Sizes 4 -Lanes 1,16 -Frames 1 -Rounds 1
+          $result=Get-ChildItem package -Filter ZGPU004-*.zip | Select-Object -First 1
+          if(!$result){throw 'No benchmark ZIP'}
+          Expand-Archive $result.FullName -DestinationPath zip-check
+          if(Get-ChildItem zip-check -Recurse -Filter '*.owner.bin'){throw 'Raw maps leaked into ZIP'}
+          $status=@(Import-Csv zip-check/status.csv)
+          if($status.Count -ne 11 -or @($status|Where-Object{$_.valid -ne 'True'}).Count){throw 'Invalid benchmark status'}
+          $validation=@(Import-Csv zip-check/validation.csv)
+          if(@($validation|Where-Object{$_.expected_exact -eq 'True' -and $_.exact -ne 'True'}).Count){throw 'Validation failed'}
+          if(!(Test-Path zip-check/summary.csv)){throw 'Missing summary'}
+          Remove-Item $result.FullName -Force
+          Get-ChildItem package -Directory -Filter ZGPU004-* | Remove-Item -Recurse -Force
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZGPU004-DX11-Vulkan-Windows-x64
+          path: package/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZGPU004-DX11-WARP-diagnostics
+          path: build-zgpu/bin/Release/dx-*.csv
