@@ -1086,15 +1086,16 @@ public:
                     }
                     flush();
                 }
-                context_->IASetInputLayout(layout_.Get());
-                context_->VSSetShader(vs_.Get(),nullptr,0);
-                context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+                // Main geometry is restored once below by bindMainGeometry().
+                // No draw occurs between here and that restoration.
             }
             if(!secondary)nativeTiming.depthEnd();
             // Restore the selected color shader, including Object004, after Z-prepass.
             context_->OMSetRenderTargets(1,&rt,ds);
             context_->PSSetShader(mainPixel,nullptr,0);
-            bindMainGeometry();
+            // Without lean depth or box draws, the original IA/VS bindings
+            // have not changed during the depth pass.
+            if(leanDepth||boxInstanceCount_)bindMainGeometry();
         }
         zr.mark(zrMirror?"mirror_opaque":"main_opaque");
         if(vertexCount_){
