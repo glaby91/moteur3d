@@ -439,8 +439,7 @@ void CSIndirect(uint3 tid:SV_DispatchThreadID) {
                            tri.n1*hit.bary.x+tri.n2*hit.bary.y);
         float2 tex=textureCoordinates(tri,hit.bary);
         float mip=estimateMip(tri,hit.t);
-        float3 albedo=srgbToLinear(PbrMaps.SampleLevel(
-                RepeatTrilinear,float3(tex,tri.material*3),mip).rgb);
+        // GPC-R001: incoming radiance is material-independent; no albedo fetch.
         float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
                                     float3(tex,tri.material*3+1),mip).xyz*2.f-1.f;
         if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
