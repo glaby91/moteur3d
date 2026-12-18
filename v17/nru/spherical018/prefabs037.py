@@ -29,6 +29,31 @@ def canonical(children):
         if best is None or sig<best[0]:best=(sig,origin,yaw,local[ids],ids)
     return best
 
+def instantiate_prefabs(root,source_instances):
+    """Expand only compact pose records from object templates, never master samples."""
+    templates={t["prefab"]:t for t in json.loads((root/"prefabs.json").read_text())}
+    objects=json.loads((root/"object-placements.json").read_text())
+    source={i["instance"]:i for i in source_instances};output=[];seen=set()
+    for o in objects:
+        if "prefab" not in o:
+            row=source[o["instance"]]
+            if row["master"]!=o["master"]:raise ValueError("singleton master mismatch")
+            output.append(row);seen.add(row["instance"]);continue
+        R=yaw_matrix(o["yaw"]);origin=np.asarray(o["origin_m"]);children=templates[o["prefab"]]["children"]
+        if len(children)!=len(o["instance_ids"]):raise ValueError("prefab child identity count")
+        for c,iid in zip(children,o["instance_ids"]):
+            s=source[iid]
+            if c["master"]!=s["master"] or iid in seen:raise ValueError("prefab duplicate or wrong master")
+            row=dict(s,transform_3x3=(R@np.asarray(c["transform_3x3"])).tolist(),
+                translation_m=(R@np.asarray(c["translation_local_m"])+origin).tolist(),
+                normal_3x3=(R@np.asarray(c["normal_3x3"])).tolist(),
+                sphere_center_m=(R@np.asarray(c["center_local_m"])+origin).tolist(),sphere_radius_m=c["radius_m"])
+            for k in ("transform_3x3","translation_m","normal_3x3","sphere_center_m","sphere_radius_m"):
+                if not np.allclose(row[k],s[k],rtol=0,atol=2e-6):raise ValueError("prefab runtime mismatch "+iid)
+            output.append(row);seen.add(iid)
+    if len(output)!=len(source) or seen!=set(source):raise ValueError("prefab runtime omitted placements")
+    return output
+
 def build(root,out):
     instances=json.loads((root/"instances.json").read_text())
     objects=json.loads((root/"objects.json").read_text())
