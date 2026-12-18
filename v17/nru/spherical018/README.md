@@ -1,5 +1,11 @@
-# NoRender Ultimate — NRU018–020
-Experimental branch `feature/nru018-spherical`, checkpoint 17 December 2026. No merge to master. The offline source is WARP scene V17.650; [immutable scene archive](https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip), SHA256 `2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162`.
+# NoRender Ultimate — NRU018–036
+Experimental branch `feature/nru018-spherical`, checkpoint 18 December 2026. No merge to master. The offline source is WARP scene V17.650; [immutable scene archive](https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip), SHA256 `2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162`.
+
+## Current spherical compositor (NRU025–036)
+
+[Current implementation and verified results](README_NRU029.md) · [Exact scene coverage NRU036](SCENE_COVERAGE_NRU036.md) · [Full inventory CSV](coverage036/scene-coverage.csv).
+
+The new free-camera WebGL2 compositor reconstructs ZORB from 620 acquired facet masters without loading source triangles. Of the 6576 authored scene instances, 5956 are missing from direct display, including 19 components of ZORB itself. Contextual HDR reflections are not direct display coverage. NRU033 (intrinsic mask) and NRU034 (local depth correction) are distinct viewer variants. NRU035 higher-definition physical-master pilot (12 assets) completed and preserved.
 
 ## Architecture and source index
 - Historical NRU012–017: [vector017](../vector017/README.md).
