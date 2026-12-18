@@ -608,10 +608,11 @@ void replay(Prepared p,uint local){
     if(!insideEdge(e0,w0)||!insideEdge(e1,w1)||!insideEdge(e2,w2))continue;
     float inv=((w0*p.z.x+w1*p.z.y)+w2*p.z.z)/area;
     if(!isfinite(inv)||inv<=0)continue;
-    uint key=asuint(inv),pix=rowBase+uint(x)*samples+sampleIdx,previous;
-    if(depthPass)InterlockedMax(depthKeys[pix],key,previous);
-    // LESS_EQUAL reference: later original triangle wins an exact depth tie.
-    else if(depthKeys[pix]==key)InterlockedMax(owners[pix],id+1,previous);
+    uint key=asuint(inv),pix=rowBase+uint(x)*samples+sampleIdx;
+    if(depthPass)InterlockedMax(depthKeys[pix],key);
+    // Depth is immutable in the owner dispatch. No atomic is needed for
+    // a nonmatching depth; keep the exact original triangle tie rule.
+    else if(depthKeys[pix]==key)InterlockedMax(owners[pix],id+1);
    }
   }
  }
