@@ -292,13 +292,13 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "GPU direct radiance, indexed lights, spatial GI, V15 surface atlas and MEMORY 004 geometry/cache integration.",
+      "description": "GPU direct radiance, indexed lights, spatial GI, V15 surface atlas and MEMORY 004 geometry/cache integration; GENESIS013 exact grid division/remapping with A/B switch.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive",
@@ -767,13 +767,13 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "experimental compute visibility; no production backend replacement",
-      "description": "Hardware-first ablation: original raster on culled work with configurable lanes, parallel compact replay, group-local compaction, isolated overflow tile repair; original GENESIS010 unchanged.",
+      "description": "HLSL cost-profile A/B: exact shift/mask indexing, clipping bypass, conservative reciprocal spans and experimental pixel-owned tile gather; physical hardware timings pending.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
@@ -785,3 +785,4 @@
     }
   ]
 }
+
