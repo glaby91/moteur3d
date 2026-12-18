@@ -261,22 +261,26 @@ void Build(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  float3 first=screen(r[0]);[loop]for(uint k=1;k+1<n;++k)emit(first,screen(r[k]),screen(r[k+1]),id);
 }
 // GENESIS014: coherent front/back queues in the existing bounded record pool.
+// GEN017: reserve global queue space once per group, not per triangle.
+groupshared Projected adaptiveRecords[256];
+groupshared uint adaptiveCount,adaptiveSmallCount,adaptiveLargeCount;
+groupshared uint adaptiveSmallBase,adaptiveLargeBase,adaptiveAccepted;
+groupshared uint adaptiveClassSlot[256];
 void emitAdaptive(float3 a,float3 b,float3 c,uint id){
  int4 box;if(!bounds(a,b,c,box))return;
- uint total;InterlockedAdd(status[0],1u,total);
- if(total>=options.w){InterlockedOr(status[1],1u);return;}
+ uint total;InterlockedAdd(adaptiveCount,1u,total);
+ if(total>=256u){InterlockedOr(status[1],1u);return;}
  uint width=uint(box.z-box.x+1),height=uint(box.w-box.y+1);
  // Single lane for tiny footprints; larger triangles retain the selected
  // lanes per triangle. All exact coverage and depth arithmetic is unchanged.
  bool small=options.y==6u?(height<=2u||width*height<=16u):
             options.y==7u?(height<=4u||width*height<=32u):
             options.y==4u?(height<=8u||width*height<=64u):(height<=2u||width*height<=16u);
- uint slot;InterlockedAdd(tileCounts[small?0u:1u],1u,slot);
+ uint slot;if(small)InterlockedAdd(adaptiveSmallCount,1u,slot);else InterlockedAdd(adaptiveLargeCount,1u,slot);
  Projected v;v.a=a;v.b=b;v.c=c;v.id=id;
- projected[small?slot:options.w-1u-slot]=v;
+ adaptiveRecords[total]=v;adaptiveClassSlot[total]=slot|(small?0u:0x80000000u);
 }
-[numthreads(64,1,1)]
-void BuildAdaptive(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+void buildAdaptiveLocal(uint3 group,uint lane){
  uint g=group.x+group.y*32768u;if(g>=extra.x)return;
  uint2 block=workBlocks[g];if(lane>=block.y)return;
  uint id=block.x+lane;if(id>=dims.z)return;
@@ -290,6 +294,31 @@ void BuildAdaptive(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  uint n=clipZ(p,3,projection.z,true,q);if(n<3)return;
  n=clipZ(q,n,projection.w,false,r);if(n<3)return;
  float3 first=screen(r[0]);[loop]for(uint k=1;k+1<n;++k)emitAdaptive(first,screen(r[k]),screen(r[k+1]),id);
+}
+[numthreads(64,1,1)]
+void BuildAdaptive(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+ if(lane==0u){adaptiveCount=0u;adaptiveSmallCount=0u;adaptiveLargeCount=0u;adaptiveAccepted=0u;}
+ GroupMemoryBarrierWithGroupSync();
+ buildAdaptiveLocal(group,lane);
+ GroupMemoryBarrierWithGroupSync();
+ uint n=min(adaptiveCount,256u);
+ if(lane==0u && n>0u){
+  uint base;InterlockedAdd(status[0],n,base);
+  if(adaptiveCount>256u || base>options.w || n>options.w-base)InterlockedOr(status[1],1u);
+  else{
+   if(adaptiveSmallCount>0u)InterlockedAdd(tileCounts[0],adaptiveSmallCount,adaptiveSmallBase);
+   if(adaptiveLargeCount>0u)InterlockedAdd(tileCounts[1],adaptiveLargeCount,adaptiveLargeBase);
+   adaptiveAccepted=1u;
+  }
+ }
+ GroupMemoryBarrierWithGroupSync();
+ if(adaptiveAccepted!=0u){
+  for(uint j=lane;j<n;j+=64u){
+   uint tag=adaptiveClassSlot[j],slot=tag&0x7fffffffu;
+   uint dest=(tag&0x80000000u)!=0u?options.w-1u-adaptiveLargeBase-slot:adaptiveSmallBase+slot;
+   projected[dest]=adaptiveRecords[j];
+  }
+ }
 }
 // GENESIS012: group-local compaction; at most one global reservation per group.
 groupshared Projected pendingRecords[256];
