@@ -25,7 +25,7 @@ int main(int argc,char** argv){
   }
  }
  std::mt19937 rng(1102386);auto unit=[&](){return float(rng()>>8)*(1.f/16777216.f);};
- Visibility ref,opt,direct;std::wstring err;std::vector<uint32_t> rd,ri,dep,ids;unsigned fallbackCases=0,tileCases=0,tileFallbackCases=0,adaptiveFallback=0,adaptiveSmall=0,adaptiveLarge=0;
+ Visibility ref,opt,direct;std::wstring err;std::vector<uint32_t> rd,ri,dep,ids;unsigned fallbackCases=0,tileCases=0,tileFallbackCases=0,adaptiveFallback=0,adaptiveSmall=0,adaptiveLarge=0,bandCases=0,bandOverflows=0;
  auto start=std::chrono::steady_clock::now();
  for(unsigned test=0;test<cases;++test){
   // Reproducible varying depth, overlap, degenerate, offscreen, clipping,
@@ -56,7 +56,7 @@ int main(int argc,char** argv){
    D3D11_SHADER_RESOURCE_VIEW_DESC iv{};iv.Format=DXGI_FORMAT_R32_UINT;iv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;iv.Buffer.NumElements=UINT(indices.size());if(FAILED(d->CreateShaderResourceView(ib.Get(),&iv,&indexView)))return 10;}
   Params p{};float yaw=(unit()-.5f)*.7f;p.forward[0]=std::sin(yaw);p.forward[2]=std::cos(yaw);p.right[0]=p.forward[2];p.right[2]=-p.forward[0];p.up[1]=1;
   p.eye[0]=(unit()-.5f)*.1f;p.eye[1]=(unit()-.5f)*.1f;
-  p.dims[0]=15u+test%21u;p.dims[1]=13u+(test/3u)%17u;p.dims[2]=n;p.dims[3]=stride;p.config[0]=indexed?1u:0u;p.config[1]=3;p.config[3]=8;
+  p.dims[0]=15u+test%21u;p.dims[1]=(test%19u==0)?97u:13u+(test/3u)%17u;p.dims[2]=n;p.dims[3]=stride;p.config[0]=indexed?1u:0u;p.config[1]=3;p.config[3]=8;
   p.projection[0]=.6f+unit()*.8f;p.projection[1]=float(p.dims[0])/p.dims[1];p.projection[2]=.08f;p.projection[3]=10.f;p.options[0]=1u<<(test%4u);
   _putenv_s("CSE_WARP_GENESIS013_OPT","0");
   if(!ref.run(d.Get(),c.Get(),view.Get(),indexView.Get(),p,err)||!ref.read(c.Get(),rd,ri)){std::wcerr<<err;return 5;}
@@ -72,8 +72,9 @@ int main(int argc,char** argv){
   sortLocalized(reordered,keys,1u+test%7u);
   auto sorted=reordered;std::sort(sorted.begin(),sorted.end(),[](auto a,auto b){return a.first<b.first;});
   if(sorted.size()!=work.size()||!std::equal(sorted.begin(),sorted.end(),work.begin(),[](auto a,auto b){return a.first==b.first&&a.count==b.count;}))return 15;
-  for(unsigned mode:{3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u,16u,17u}){
-   p.config[1]=mode;p.config[3]=mode>=7u?1u<<((test/4u)%6u):8u;p.options[2]=(test%29u==0)?1u:0u;p.options[3]=(test%31u==0)?1u:0u;
+  unsigned preparedCount=0;bool preparedValid=false;
+  for(unsigned mode:{3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u,16u,17u,18u,19u,20u,21u,22u,23u}){
+   p.config[1]=mode;p.config[3]=mode>=7u?1u<<((test/4u)%7u):8u;p.options[2]=(test%29u==0)?1u:0u;p.options[3]=(test%31u==0)?1u:0u;
    auto& candidate=directMode(mode)?direct:opt;const auto& catalogue=spatialWindow(mode)?reordered:work;
    if(!candidate.run(d.Get(),c.Get(),view.Get(),indexView.Get(),p,err,false,&catalogue)||!candidate.read(c.Get(),dep,ids)){std::wcerr<<err;return 6;}
    if(rd!=dep||ri!=ids){size_t k=0;while(k<rd.size()&&rd[k]==dep[k]&&ri[k]==ids[k])++k;std::cerr<<"Mismatch case="<<test<<" mode="<<mode<<" sample="<<k<<" ref="<<rd[k]<<"/"<<ri[k]<<" got="<<dep[k]<<"/"<<ids[k]<<"\n";return 7;}
@@ -84,13 +85,15 @@ int main(int argc,char** argv){
    c->CopyResource(staging.Get(),candidate.statusBuffer());D3D11_MAPPED_SUBRESOURCE sm{};
    if(FAILED(c->Map(staging.Get(),0,D3D11_MAP_READ,0,&sm)))return 12;
    Report report{};std::memcpy(&report,sm.pData,sizeof(report));c->Unmap(staging.Get(),0);
+   if(mode==20u){preparedCount=report.projected;preparedValid=!report.recordOverflow;}
+   if(bandMode(mode)){if(report.recordOverflow)++bandOverflows;else if(preparedValid&&report.projected>preparedCount)++bandCases;}
    if(adaptiveMode(mode)){if(report.recordOverflow)++adaptiveFallback;else{adaptiveSmall+=report.binEntries>0;adaptiveLarge+=report.projected>report.binEntries;}}
    if(mode==5u||mode==9u||mode==11u){if(report.recordOverflow)++fallbackCases;else if(report.tileOverflow)++tileFallbackCases;else ++tileCases;}
   }
   if((test+1)%200u==0)std::cout<<"checked "<<test+1<<"/"<<cases<<"\n";
  }
- if(cases>=2386u&&(!fallbackCases||!tileFallbackCases||!tileCases||!adaptiveFallback||!adaptiveSmall||!adaptiveLarge)){std::cerr<<"Missing exercised fallback or tile path";return 13;}
- std::cout<<"GENESIS014 "<<cases<<" cases, "<<15u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", adaptive overflow "<<adaptiveFallback<<", adaptive small "<<adaptiveSmall<<", adaptive large "<<adaptiveLarge<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
+ if(cases>=2386u&&(!fallbackCases||!tileFallbackCases||!tileCases||!adaptiveFallback||!adaptiveSmall||!adaptiveLarge||!bandCases||!bandOverflows)){std::cerr<<"Missing exercised fallback or tile path";return 13;}
+ std::cout<<"GENESIS015 "<<cases<<" cases, "<<21u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", adaptive overflow "<<adaptiveFallback<<", adaptive small "<<adaptiveSmall<<", adaptive large "<<adaptiveLarge<<", split bands "<<bandCases<<", band overflow "<<bandOverflows<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
  return 0;
 }
 
