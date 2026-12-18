@@ -1,0 +1,52 @@
+name: NRU master preservation (draft)
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru029-preserve-masters.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: nru-master-archive-v1
+  cancel-in-progress: false
+jobs:
+  archive-base:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create unpublished master archive
+        run: |
+          if ! gh release view nru-master-bank-027-029-v1 --repo glaby91/moteur3d >/dev/null 2>&1; then
+            gh release create nru-master-bank-027-029-v1 --repo glaby91/moteur3d --target "$GITHUB_SHA" --draft --title "NRU master bank 027–029 (archive)" --notes "Unpublished archive of immutable acquisition artifacts. Original EXR channels and source plans; separate native 16K pilot. Not a production release."
+          fi
+          test "$(gh release view nru-master-bank-027-029-v1 --repo glaby91/moteur3d --json isDraft --jq .isDraft)" = true
+      - name: Preserve 620 intrinsic masters and 16K pilot
+        run: python v17/nru/spherical018/archive_masters029.py --run 50185727877 --prefix nru027-intrinsic-bank- --prefix nru027-master16k-native-pilot --prefix nru027-intrinsic-catalogue --expected 22
+      - name: Preserve local HDR shells, original fixed patches, and plan
+        run: python v17/nru/spherical018/archive_masters029.py --run 50176138729 --prefix nru026-shard- --prefix nru026-plan --expected 21
+  archive-angular:
+    needs: archive-base
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for all 26 native angular HDR masters
+        run: |
+          python - <<'PY'
+          import json,subprocess,time
+          for _ in range(220):
+              jobs=json.loads(subprocess.check_output(['gh','api','repos/glaby91/moteur3d/actions/runs/50269703851/jobs?per_page=100']))['jobs']
+              jobs=[j for j in jobs if j['name'].startswith('capture (')]
+              if any(j['status']=='completed' and j['conclusion']!='success' for j in jobs):raise SystemExit('acquisition failed')
+              if sum(j['conclusion']=='success' for j in jobs)==26:break
+              time.sleep(30)
+          else:raise SystemExit('acquisition timed out')
+          PY
+      - name: Preserve 26 new 4K native angular masters
+        run: python v17/nru/spherical018/archive_masters029.py --run 50269703851 --prefix nru029-radiance-master- --expected 26
