@@ -229,9 +229,13 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
                    base,metallic);
     float3 L=normalize(sunDirection);
     float visibilityFactor=1.f;
+    // GPC-R005: lazily prepare the same geometric normal for all shadow rays.
+    float3 geom=float3(0,0,0);
+    bool geomReady=false;
     if(dot(n,L)>.0001f) {
-        float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
+        geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
         if(dot(geom,ray.direction)>0.f)geom=-geom;
+        geomReady=true;
         Ray shadow;shadow.origin=p+geom*.035f+L*.025f;shadow.direction=L;
         HitInfo blocker;
         uint state=traceClosest(shadow,1000.f,true,hit.primitive,blocker);
@@ -256,8 +260,11 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
         float3 lightDir=delta/distance;
         float beam=light.cone.w<0.0?1.0:saturate((dot(light.cone.xyz,-lightDir)-light.cone.w)*4.0);
         if(beam<=0.0||dot(n,lightDir)<=.0001f)continue;
-        float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
-        if(dot(geom,ray.direction)>0.f)geom=-geom;
+        if(!geomReady){
+            geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
+            if(dot(geom,ray.direction)>0.f)geom=-geom;
+            geomReady=true;
+        }
         Ray pointShadow;pointShadow.origin=p+geom*.035f+lightDir*.025f;
         pointShadow.direction=lightDir;
         HitInfo pointBlocker;
