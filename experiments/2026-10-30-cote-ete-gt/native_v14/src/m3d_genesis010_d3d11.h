@@ -14,6 +14,9 @@
 #include "m3d_directx11_raster_shader.h"
 namespace m3d::genesis010 {
 using Microsoft::WRL::ComPtr;
+// Set before device/shader creation; 0 restores the previous GENESIS012 path.
+inline bool costProfileEnabled(){const char* p=std::getenv("CSE_WARP_GENESIS013_OPT");return !p||std::strcmp(p,"0")!=0;}
+inline std::string costProfilePrefix(){return costProfileEnabled()?"#define GENESIS013_COST_PROFILE 1\n":"";}
 inline const char* visibilityHlsl=R"HLSL(
 ByteAddressBuffer positions : register(t0);
 Buffer<uint> indices : register(t1);
@@ -31,12 +34,32 @@ float3 viewPoint(uint source){
  float3 q=asfloat(positions.Load3(id*dims.w))-eye.xyz;
  return float3(dot(q,right.xyz),dot(q,up.xyz),dot(q,forward.xyz));
 }
+// Host guarantees that lanes and samples are positive powers of two.
+uint pow2Quotient(uint x,uint d){
+#ifdef GENESIS013_COST_PROFILE
+ return x>>uint(firstbithigh(d));
+#else
+ return x/d;
+#endif
+}
+uint pow2Remainder(uint x,uint d){
+#ifdef GENESIS013_COST_PROFILE
+ return x&(d-1u);
+#else
+ return x%d;
+#endif
+}
 float sideZ(float3 p,float z,bool lower){return lower?p.z-z:z-p.z;}
 uint clipZ(float3 inputPoly[6],uint n,float z,bool lower,out float3 outputPoly[6]){
  [unroll] for(uint j=0;j<6;++j)outputPoly[j]=0;
  uint count=0;
  [loop] for(uint i=0;i<n;++i){
-  float3 a=inputPoly[i],b=inputPoly[(i+1)%n];float da=sideZ(a,z,lower),db=sideZ(b,z,lower);
+  #ifdef GENESIS013_COST_PROFILE
+  uint next=i+1u; if(next==n)next=0u;
+#else
+  uint next=(i+1u)%n;
+#endif
+  float3 a=inputPoly[i],b=inputPoly[next];float da=sideZ(a,z,lower),db=sideZ(b,z,lower);
   if(da>=0){outputPoly[count]=a;++count;}
   if((da>=0)!=(db>=0)){outputPoly[count]=lerp(a,b,da/(da-db));++count;}
  }
@@ -53,8 +76,16 @@ void constrain(float3 e,float y,inout int lo,inout int hi){
  // Conservative span: expand estimate, then use the exact same edge test.
  // Near-horizontal edges cannot reduce the span safely.
  if(abs(e.x)<1e-5)return;
+ #ifdef GENESIS013_COST_PROFILE
+ // Approximate reciprocal only for a conservative bound, NEVER for the depth key.
+ // Extra guard and no narrowing for extreme/nonfinite values.
+ float invE=rcp(e.x),v=-(e.y*y+e.z)*invE-.5;
+ float guard=2.+2e-5*(abs(e.y*y)+abs(e.z))*abs(invE);
+ if(!isfinite(v)||!isfinite(guard)||abs(v)>1e6||guard>1e6)return;
+#else
  float v=-(e.y*y+e.z)/e.x-.5;
  float guard=2.+1e-5*(abs(e.y*y)+abs(e.z))/abs(e.x);
+#endif
  if(e.x>0)lo=max(lo,int(clamp(floor(v-guard),-1.,float(dims.x))));
  else hi=min(hi,int(clamp(ceil(v+guard),-1.,float(dims.x))));
 }
@@ -106,13 +137,18 @@ void raster(float3 a,float3 b,float3 c,uint id,uint local){
 }
 [numthreads(64,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
- uint lanes=config.w,local=lane%lanes;
- uint id=(group.x+group.y*32768u)*(64u/lanes)+lane/lanes;
+ uint lanes=config.w,local=pow2Remainder(lane,lanes);
+ uint id=(group.x+group.y*32768u)*(pow2Quotient(64u,lanes))+pow2Quotient(lane,lanes);
  if(id>=dims.z)return;
  float3 p[6],q[6],r[6];
  [unroll] for(uint k=0;k<6;++k)p[k]=0;
  p[0]=viewPoint(id*3);p[1]=viewPoint(id*3+1);p[2]=viewPoint(id*3+2);
  if(!all(isfinite(p[0]))||!all(isfinite(p[1]))||!all(isfinite(p[2])))return;
+ #ifdef GENESIS013_COST_PROFILE
+ float mn=min(p[0].z,min(p[1].z,p[2].z)),mx=max(p[0].z,max(p[1].z,p[2].z));
+ if(mx<projection.z||mn>projection.w)return;
+ if(mn>=projection.z&&mx<=projection.w){raster(screen(p[0]),screen(p[1]),screen(p[2]),id,local);return;}
+#endif
  uint n=clipZ(p,3,projection.z,true,q);if(n<3)return;
  n=clipZ(q,n,projection.w,false,r);if(n<3)return;
  float3 a=screen(r[0]);
@@ -128,7 +164,7 @@ struct alignas(16) Params{
 static_assert(sizeof(Params)==128,"GENESIS010 constant layout");
 inline unsigned envMode(){
  const char* p=std::getenv("CSE_WARP_GENESIS010_MODE");
- return p&&std::strcmp(p,"scanline")==0?1u:p&&std::strcmp(p,"pineda")==0?2u:p&&std::strcmp(p,"hybrid")==0?3u:p&&std::strcmp(p,"compact")==0?4u:p&&std::strcmp(p,"tile")==0?5u:p&&std::strcmp(p,"fast")==0?6u:p&&std::strcmp(p,"culled")==0?7u:p&&std::strcmp(p,"compactp")==0?8u:p&&std::strcmp(p,"tilelocal")==0?9u:p&&std::strcmp(p,"group")==0?10u:0u;
+ return p&&std::strcmp(p,"scanline")==0?1u:p&&std::strcmp(p,"pineda")==0?2u:p&&std::strcmp(p,"hybrid")==0?3u:p&&std::strcmp(p,"compact")==0?4u:p&&std::strcmp(p,"tile")==0?5u:p&&std::strcmp(p,"fast")==0?6u:p&&std::strcmp(p,"culled")==0?7u:p&&std::strcmp(p,"compactp")==0?8u:p&&std::strcmp(p,"tilelocal")==0?9u:p&&std::strcmp(p,"group")==0?10u:p&&std::strcmp(p,"tileowned")==0?11u:0u;
 }
 inline unsigned envLanes(){
  const char* p=std::getenv("CSE_WARP_GENESIS010_LANES");
@@ -234,12 +270,17 @@ void BuildGroup(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
 [numthreads(64,1,1)]
 void Culled(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  uint lanes=config.w,globalGroup=group.x+group.y*32768u;
- uint g=globalGroup/lanes;if(g>=extra.x)return;
- uint2 block=workBlocks[g];uint offset=(globalGroup%lanes)*(64u/lanes)+lane/lanes;
+ uint g=pow2Quotient(globalGroup,lanes);if(g>=extra.x)return;
+ uint2 block=workBlocks[g];uint offset=(pow2Remainder(globalGroup,lanes))*(pow2Quotient(64u,lanes))+pow2Quotient(lane,lanes);
  if(offset>=block.y)return;
- uint id=block.x+offset,local=lane%lanes;if(id>=dims.z)return;
+ uint id=block.x+offset,local=pow2Remainder(lane,lanes);if(id>=dims.z)return;
  float3 a=viewPoint(id*3),b=viewPoint(id*3+1),c=viewPoint(id*3+2);
  if(!all(isfinite(a))||!all(isfinite(b))||!all(isfinite(c)))return;
+ #ifdef GENESIS013_COST_PROFILE
+ float mn=min(a.z,min(b.z,c.z)),mx=max(a.z,max(b.z,c.z));
+ if(mx<projection.z||mn>projection.w)return;
+ if(mn>=projection.z&&mx<=projection.w){raster(screen(a),screen(b),screen(c),id,local);return;}
+#endif
  uint n;
  // Same clipping arithmetic as the original shader, avoiding changed coverage.
  float3 p[6],q[6],r[6];[unroll]for(uint i=0;i<6;++i)p[i]=0;
@@ -273,15 +314,15 @@ void Finish(uint3 tid:SV_DispatchThreadID){
  bool fallback=status[1]!=0u;
  bool tiled=(options.y==2u&&status[2]==0u||options.y==3u)&&!fallback;
  bool repair=options.y==3u&&status[2]!=0u;
- uint n=min(status[0],options.w),per=64u/config.w;
+ uint n=min(status[0],options.w),per=pow2Quotient(64u,config.w);
  writeDispatch(0u,!fallback&&(!tiled||repair)?(n+per-1u)/per:0u);
  writeDispatch(12u,fallback?extra.w:0u);
  args.Store3(24u,tiled?uint3(extra.y,extra.z,1u):uint3(0,1,1));
 }
 [numthreads(64,1,1)]
 void Compact(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
- uint lanes=config.w,local=lane%lanes;
- uint id=(group.x+group.y*32768u)*(64u/lanes)+lane/lanes;
+ uint lanes=config.w,local=pow2Remainder(lane,lanes);
+ uint id=(group.x+group.y*32768u)*(pow2Quotient(64u,lanes))+pow2Quotient(lane,lanes);
  if(id>=min(status[0],options.w))return;
  Projected p=projected[id];raster(p.a,p.b,p.c,p.id,local);
 }
@@ -330,14 +371,45 @@ void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  for(uint j=lane;j<n;j+=64u)tileRaster(projected[tileLists[tile*options.z+j]],origin,true);
  GroupMemoryBarrierWithGroupSync();
  for(uint i=lane;i<256u*samples;i+=64u){
-  uint pix=i/samples;uint2 xy=origin+uint2(pix%16u,pix/16u);
-  if(all(xy<dims.xy)){uint dest=(xy.y*dims.x+xy.x)*samples+i%samples;depthKeys[dest]=tileDepth[i];owners[dest]=tileOwner[i];}
+  uint pix=pow2Quotient(i,samples);uint2 xy=origin+uint2(pix%16u,pix/16u);
+  if(all(xy<dims.xy)){uint dest=(xy.y*dims.x+xy.x)*samples+pow2Remainder(i,samples);depthKeys[dest]=tileDepth[i];owners[dest]=tileOwner[i];}
+ }
+}
+// Pixel/sample ownership: read the same tile bin in a coherent order.
+// Each sample has exactly one writer, eliminating raster atomics and barriers.
+// Dense tiles may be slower; explicit benchmark candidate, not auto-selected.
+[numthreads(64,1,1)]
+void TileOwned(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+ uint tile=group.y*extra.y+group.x,n=tileCounts[tile],samples=options.x;
+ uint2 origin=group.xy*16u;
+ if(n>options.z)n=0u; // existing exact repair pass handles overflowing tiles
+ for(uint i=lane;i<256u*samples;i+=64u){
+  uint pix=pow2Quotient(i,samples),sampleIdx=pow2Remainder(i,samples);
+  uint2 xy=origin+uint2(pix&15u,pix>>4u);
+  if(any(xy>=dims.xy))continue;
+  float2 pt=float2(float(xy.x)+.5,float(xy.y)+.5)+sampleOffset(sampleIdx,samples);
+  uint best=0u,owner=0u;
+  [loop]for(uint j=0;j<n;++j){
+   Projected p=projected[tileLists[tile*options.z+j]];
+   float3 a=p.a,b=p.b,c=p.c,e0=edgeEq(b.xy,c.xy),e1=edgeEq(c.xy,a.xy),e2=edgeEq(a.xy,b.xy);
+   float area=eval(e0,a.xy);if(!isfinite(area)||abs(area)<1e-7)continue;
+   if(area<0){e0=-e0;e1=-e1;e2=-e2;area=-area;}
+   int4 box;if(!bounds(a,b,c,box)||any(int2(xy)<box.xy)||any(int2(xy)>box.zw))continue;
+   float w0=eval(e0,pt),w1=eval(e1,pt),w2=eval(e2,pt);
+   if(!insideEdge(e0,w0)||!insideEdge(e1,w1)||!insideEdge(e2,w2))continue;
+   float inv=((w0*a.z+w1*b.z)+w2*c.z)/area;
+   if(!isfinite(inv)||inv<=0)continue;
+   uint key=asuint(inv),id=p.id+1u;
+   if(key>best){best=key;owner=id;}else if(key==best)owner=max(owner,id);
+  }
+  uint dest=(xy.y*dims.x+xy.x)*samples+sampleIdx;
+  depthKeys[dest]=best;owners[dest]=owner;
  }
 }
 )G011";
 class Optimized {
  ComPtr<ID3D11Device> device_;
- ComPtr<ID3D11ComputeShader> build_,finish_,compact_,tile_,fast_,culled_,group_,repair_;
+ ComPtr<ID3D11ComputeShader> build_,finish_,compact_,tile_,tileOwned_,fast_,culled_,group_,repair_;
  ComPtr<ID3D11Buffer> extra_,blocks_,records_,counts_,lists_,status_,args_;
  ComPtr<ID3D11ShaderResourceView> blockView_;
  ComPtr<ID3D11UnorderedAccessView> recordUav_,countUav_,listUav_,statusUav_,argsUav_;
@@ -351,9 +423,9 @@ class Optimized {
  }
  bool ensure(ID3D11Device* d,uint32_t blocks,uint32_t records,uint32_t tiles,uint32_t lists,std::wstring& error){
   if(device_.Get()!=d){*this=Optimized{};device_=d;}
-  if(!build_||!finish_||!compact_||!tile_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
-   build_.Reset();finish_.Reset();compact_.Reset();tile_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
-   std::string source=std::string(visibilityHlsl)+optimizedHlsl;
+  if(!build_||!finish_||!compact_||!tile_||!tileOwned_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
+   build_.Reset();finish_.Reset();compact_.Reset();tile_.Reset();tileOwned_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
+   std::string source=costProfilePrefix()+visibilityHlsl+optimizedHlsl;
    std::string repairSource=source;
    const std::string decl="RWBuffer<uint> owners : register(u1);";
    const auto at=repairSource.find(decl);
@@ -372,7 +444,7 @@ class Optimized {
     if(FAILED(hr)){if(diag)std::fprintf(stderr,"%s\n",(const char*)diag->GetBufferPointer());return false;}
     return SUCCEEDED(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader));
    };
-   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("Tile",tile_)||!compile("Fast",fast_)||!compile("Culled",culled_)||!compile("BuildGroup",group_)||!compile("Compact",repair_,true)){error=L"GENESIS011 shader creation failed";return false;}
+   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("Tile",tile_)||!compile("TileOwned",tileOwned_)||!compile("Fast",fast_)||!compile("Culled",culled_)||!compile("BuildGroup",group_)||!compile("Compact",repair_,true)){error=L"GENESIS011 shader creation failed";return false;}
    D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Extra);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
    if(FAILED(d->CreateBuffer(&cb,nullptr,&extra_))||!makeUav(d,4,4,false,status_,statusUav_)){error=L"GENESIS011 status allocation failed";return false;}
    D3D11_BUFFER_DESC ad{};ad.ByteWidth=36;ad.Usage=D3D11_USAGE_DEFAULT;ad.BindFlags=D3D11_BIND_UNORDERED_ACCESS;ad.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS|D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -398,7 +470,7 @@ public:
   const uint32_t mode=p.config[1];const uint32_t tx=(p.dims[0]+15)/16,ty=(p.dims[1]+15)/16,tiles=tx*ty;
   // Persistent bounded pools; never reserve a record for every scene triangle.
   uint32_t records=(mode==6u||mode==7u)?1u:(std::max)(1u,(std::min)(p.dims[2]*2u,1048576u));
-  const bool tiled=mode==5u||mode==9u;
+  const bool tiled=mode==5u||mode==9u||mode==11u;
   uint32_t cap=tiled?(std::max)(1u,(std::min)(4096u,8388608u/tiles)):1u;
   // Explicit tiny-pool regression injection; never used by the normal bench.
   if(p.options[2])cap=(std::min)(cap,p.options[2]);
@@ -408,7 +480,7 @@ public:
   const unsigned fallbackLanes=p.config[3];const unsigned per=64/fallbackLanes;
   Extra e{uint32_t(blocks.size()),tx,ty,(p.dims[2]+per-1)/per};
   const unsigned lanes=(mode>=7u)?fallbackLanes:1u;
-  p.options[1]=mode==9u?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
+  p.options[1]=(mode==9u||mode==11u)?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
   c->UpdateSubresource(extra_.Get(),0,nullptr,&e,0,0);c->UpdateSubresource(cb,0,nullptr,&p,0,0);
   UINT zero[4]{};c->ClearUnorderedAccessViewUint(statusUav_.Get(),zero);c->ClearUnorderedAccessViewUint(countUav_.Get(),zero);
   ID3D11Buffer* cbs[]={cb,extra_.Get()};ID3D11ShaderResourceView* srvs[]={vertices,indices,blockView_.Get()};
@@ -429,9 +501,9 @@ public:
   }
   if(e.groups){bind(mode==10u?group_.Get():build_.Get(),false);c->Dispatch((std::min)(e.groups,32768u),(e.groups+32767u)/32768u,1);unbind();}
   bind(finish_.Get(),true);c->Dispatch(1,1,1);unbind();
-  if(tiled){bind(tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
+  if(tiled){bind(mode==11u?tileOwned_.Get():tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
   for(UINT phase=0;phase<2;++phase){
-   p.config[2]=phase;p.config[3]=lanes;c->UpdateSubresource(cb,0,nullptr,&p,0,0);bind(mode==9u?repair_.Get():compact_.Get(),false);c->DispatchIndirect(args_.Get(),0);unbind();
+   p.config[2]=phase;p.config[3]=lanes;c->UpdateSubresource(cb,0,nullptr,&p,0,0);bind((mode==9u||mode==11u)?repair_.Get():compact_.Get(),false);c->DispatchIndirect(args_.Get(),0);unbind();
   }
   for(UINT phase=0;phase<2;++phase){
    p.config[2]=phase;p.config[3]=fallbackLanes;c->UpdateSubresource(cb,0,nullptr,&p,0,0);
@@ -455,7 +527,8 @@ class Visibility {
   if(device_.Get()!=d){*this=Visibility{};device_=d;}
   if(!shader_){
    ComPtr<ID3DBlob> code,diag;
-   HRESULT hr=D3DCompile(visibilityHlsl,std::strlen(visibilityHlsl),"GENESIS010",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&diag);
+   const auto source=costProfilePrefix()+visibilityHlsl;
+   HRESULT hr=D3DCompile(source.data(),source.size(),"GENESIS013",nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&diag);
    if(FAILED(hr)){if(diag)std::fprintf(stderr,"%s\n",(const char*)diag->GetBufferPointer());error=L"GENESIS010 shader compilation failed";return false;}
    if(FAILED(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader_))){error=L"GENESIS010 shader creation failed";return false;}
    D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Params);b.Usage=D3D11_USAGE_DEFAULT;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
@@ -488,7 +561,7 @@ public:
  bool run(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,Params p,std::wstring& error,bool capture=false,const std::vector<WorkBlock>* blocks=nullptr){
   uint64_t pixels=uint64_t(p.dims[0])*p.dims[1]*p.options[0];
   if(!d||!c||!vertices||!p.dims[0]||!p.dims[1]||pixels>32ull*1024*1024||(p.options[0]!=1&&p.options[0]!=2&&p.options[0]!=4&&p.options[0]!=8)||!p.dims[2]||p.dims[2]>4000000||
-    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>10||(p.config[1]>=4&&!blocks)||
+    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>11||(p.config[1]>=4&&!blocks)||
     !p.config[3]||p.config[3]>64||(p.config[3]&(p.config[3]-1))){error=L"GENESIS010 invalid geometry/viewport";return false;}
   if(!ensure(d,uint32_t(pixels),error))return false;
   UINT zero[4]{},empty[4]={0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
@@ -636,3 +709,4 @@ public:
  }
 };
 } // namespace m3d::genesis010
+
