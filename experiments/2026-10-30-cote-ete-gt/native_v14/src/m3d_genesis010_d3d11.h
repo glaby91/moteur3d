@@ -170,7 +170,9 @@ inline unsigned envMode(){
  p&&std::strcmp(p,"compactspatial")==0?15u:p&&std::strcmp(p,"compactspatialwide")==0?16u:p&&std::strcmp(p,"compactall")==0?17u:
  p&&std::strcmp(p,"compactadapt8")==0?18u:p&&std::strcmp(p,"compactadapt8direct")==0?19u:
  p&&std::strcmp(p,"compactprepared")==0?20u:p&&std::strcmp(p,"compactprepareddirect")==0?21u:
- p&&std::strcmp(p,"compactband")==0?22u:p&&std::strcmp(p,"compactbanddirect")==0?23u:0u;
+ p&&std::strcmp(p,"compactband")==0?22u:p&&std::strcmp(p,"compactbanddirect")==0?23u:
+ p&&std::strcmp(p,"compactadapt2")==0?24u:p&&std::strcmp(p,"compactadapt2direct")==0?25u:
+ p&&std::strcmp(p,"compactadapt4")==0?26u:p&&std::strcmp(p,"compactadapt4direct")==0?27u:0u;
 }
 inline unsigned envLanes(){
  const char* p=std::getenv("CSE_WARP_GENESIS010_LANES");
@@ -179,9 +181,11 @@ inline unsigned envLanes(){
 }
 
 struct WorkBlock {uint32_t first,count;};
-inline bool directMode(unsigned mode){return mode==12u||mode==14u||mode==17u||mode==19u||mode==21u||mode==23u;}
-inline bool adaptiveMode(unsigned mode){return mode==13u||mode==14u||mode==17u||mode==18u||mode==19u;}
+inline bool directMode(unsigned mode){return mode==12u||mode==14u||mode==17u||mode==19u||mode==21u||mode==23u||mode==25u||mode==27u;}
+inline bool adaptiveMode(unsigned mode){return mode==13u||mode==14u||mode==17u||mode==18u||mode==19u||(mode>=24u&&mode<=27u);}
 inline bool adaptive8Mode(unsigned mode){return mode==18u||mode==19u;}
+// Separate tiny-record queue: clamp to requested maximum lanes, preserve large queue.
+inline unsigned adaptiveSmallLanes(unsigned mode){return adaptive8Mode(mode)?8u:(mode==24u||mode==25u)?2u:(mode==26u||mode==27u)?4u:1u;}
 inline bool preparedMode(unsigned mode){return mode>=20u&&mode<=23u;}
 inline bool bandMode(unsigned mode){return mode==22u||mode==23u;}
 inline unsigned spatialWindow(unsigned mode){return mode==16u?4096u:mode==15u||mode==17u?1024u:0u;}
@@ -264,7 +268,9 @@ void emitAdaptive(float3 a,float3 b,float3 c,uint id){
  uint width=uint(box.z-box.x+1),height=uint(box.w-box.y+1);
  // Single lane for tiny footprints; larger triangles retain the selected
  // lanes per triangle. All exact coverage and depth arithmetic is unchanged.
- bool small=options.y==4u?(height<=8u||width*height<=64u):(height<=2u||width*height<=16u);
+ bool small=options.y==6u?(height<=2u||width*height<=16u):
+            options.y==7u?(height<=4u||width*height<=32u):
+            options.y==4u?(height<=8u||width*height<=64u):(height<=2u||width*height<=16u);
  uint slot;InterlockedAdd(tileCounts[small?0u:1u],1u,slot);
  Projected v;v.a=a;v.b=b;v.c=c;v.id=id;
  projected[small?slot:options.w-1u-slot]=v;
@@ -383,7 +389,8 @@ void Finish(uint3 tid:SV_DispatchThreadID){
 void FinishAdaptive(uint3 tid:SV_DispatchThreadID){
  bool fallback=status[1]!=0u;
  uint ns=tileCounts[0],nl=tileCounts[1],per=64u/config.w;
- uint smallPer=options.y==4u?64u/min(8u,config.w):64u;
+ uint smallLanes=options.y==4u?8u:options.y==6u?2u:options.y==7u?4u:1u;
+ uint smallPer=64u/min(smallLanes,config.w);
  writeDispatch(0u,fallback?0u:(ns+smallPer-1u)/smallPer);
  writeDispatch(12u,fallback?extra.w:0u);
  writeDispatch(24u,fallback?0u:(nl+per-1u)/per);
@@ -662,7 +669,7 @@ public:
   const unsigned fallbackLanes=p.config[3];const unsigned per=64/fallbackLanes;
   Extra e{uint32_t(blocks.size()),tx,ty,(p.dims[2]+per-1)/per};
   const unsigned lanes=(mode>=7u)?fallbackLanes:1u;
-  p.options[1]=bandMode(mode)?5u:adaptive8Mode(mode)?4u:(mode==9u||mode==11u)?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
+  p.options[1]=bandMode(mode)?5u:adaptive8Mode(mode)?4u:adaptiveSmallLanes(mode)==2u?6u:adaptiveSmallLanes(mode)==4u?7u:(mode==9u||mode==11u)?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
   c->UpdateSubresource(extra_.Get(),0,nullptr,&e,0,0);c->UpdateSubresource(cb,0,nullptr,&p,0,0);
   UINT zero[4]{};c->ClearUnorderedAccessViewUint(statusUav_.Get(),zero);c->ClearUnorderedAccessViewUint(countUav_.Get(),zero);
   ID3D11Buffer* cbs[]={cb,extra_.Get()};ID3D11ShaderResourceView* srvs[]={vertices,indices,blockView_.Get()};
@@ -691,7 +698,7 @@ public:
    p.config[2]=phase;
    if(adaptive){
     // Both queues must complete the depth pass before either owner pass.
-    p.config[3]=adaptive8Mode(mode)?(std::min)(8u,lanes):1u;c->UpdateSubresource(cb,0,nullptr,&p,0,0);
+    p.config[3]=(std::min)(adaptiveSmallLanes(mode),lanes);c->UpdateSubresource(cb,0,nullptr,&p,0,0);
     bind(compactSmall_.Get(),false);c->DispatchIndirect(args_.Get(),0);unbind();
     p.config[3]=lanes;c->UpdateSubresource(cb,0,nullptr,&p,0,0);
     bind(compactLarge_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();
@@ -820,7 +827,7 @@ public:
  bool run(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,Params p,std::wstring& error,bool capture=false,const std::vector<WorkBlock>* blocks=nullptr,const ProfileMarkers* profile=nullptr){
   uint64_t pixels=uint64_t(p.dims[0])*p.dims[1]*p.options[0];
   if(!d||!c||!vertices||!p.dims[0]||!p.dims[1]||pixels>32ull*1024*1024||(p.options[0]!=1&&p.options[0]!=2&&p.options[0]!=4&&p.options[0]!=8)||!p.dims[2]||p.dims[2]>4000000||
-    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>23||(p.config[1]>=4&&!blocks)||
+    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>27||(p.config[1]>=4&&!blocks)||
     !p.config[3]||p.config[3]>64||(p.config[3]&(p.config[3]-1))){error=L"GENESIS010 invalid geometry/viewport";return false;}
   if(!ensure(d,uint32_t(pixels),error))return false;
   if(directMode(p.config[1])){
