@@ -512,10 +512,12 @@ void TileOwned(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
   uint best=0u,owner=0u;
   [loop]for(uint j=0;j<n;++j){
    Projected p=projected[tileLists[tile*options.z+j]];
-   float3 a=p.a,b=p.b,c=p.c,e0=edgeEq(b.xy,c.xy),e1=edgeEq(c.xy,a.xy),e2=edgeEq(a.xy,b.xy);
+   float3 a=p.a,b=p.b,c=p.c;
+   // Pixel-owned path: reject unrelated triangle bounds before edge setup.
+   int4 box;if(!bounds(a,b,c,box)||any(int2(xy)<box.xy)||any(int2(xy)>box.zw))continue;
+   float3 e0=edgeEq(b.xy,c.xy),e1=edgeEq(c.xy,a.xy),e2=edgeEq(a.xy,b.xy);
    float area=eval(e0,a.xy);if(!isfinite(area)||abs(area)<1e-7)continue;
    if(area<0){e0=-e0;e1=-e1;e2=-e2;area=-area;}
-   int4 box;if(!bounds(a,b,c,box)||any(int2(xy)<box.xy)||any(int2(xy)>box.zw))continue;
    float w0=eval(e0,pt),w1=eval(e1,pt),w2=eval(e2,pt);
    if(!insideEdge(e0,w0)||!insideEdge(e1,w1)||!insideEdge(e2,w2))continue;
    float inv=((w0*a.z+w1*b.z)+w2*c.z)/area;
