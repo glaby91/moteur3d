@@ -24,11 +24,13 @@ int main(int argc,char** argv){
   for(int y=0;y<a.height();++y){auto pa=reinterpret_cast<const QRgb*>(a.constScanLine(y));auto pb=reinterpret_cast<const QRgb*>(b.constScanLine(y));for(int x=0;x<a.width();++x){changed+=pa[x]!=pb[x];for(int c:{0,8,16}){unsigned e=unsigned(std::abs(int((pa[x]>>c)&255)-int((pb[x]>>c)&255)));absSum+=e;sqSum+=e*e;maxErr=std::max(maxErr,e);}}}
   double mse=double(sqSum)/(3.*n);std::cout<<std::setprecision(10)<<n<<','<<100.*changed/n<<','<<double(absSum)/(3.*n)<<','<<maxErr<<','<<(mse?10.*std::log10(255.*255./mse):999.)<<'\n';return 0;
  }
- if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|hybrid|culled-N|compactp-N|tilelocal-N|group-N height msaa frames camera_count\n";return 2;}
- const std::string mode=argv[3];std::string kernel=mode;unsigned lanes=0;
- const auto sep=mode.find('-');if(sep!=std::string::npos){kernel=mode.substr(0,sep);lanes=unsigned(std::atoi(mode.c_str()+sep+1));if(!lanes||lanes>64||(lanes&(lanes-1)))return 2;_putenv_s("CSE_WARP_GENESIS010_LANES",std::to_string(lanes).c_str());}
+ if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|hybrid|culled-N|compactp-N|tilelocal-N|tileowned-N|group-N (prefix opt- enables GENESIS013) height msaa frames camera_count\n";return 2;}
+ const std::string mode=argv[3];const bool optimized=mode.rfind("opt-",0)==0;
+ std::string kernel=optimized?mode.substr(4):mode;unsigned lanes=0;
+ _putenv_s("CSE_WARP_GENESIS013_OPT",optimized?"1":"0");
+ const auto sep=kernel.find('-');if(sep!=std::string::npos){lanes=unsigned(std::atoi(kernel.c_str()+sep+1));kernel=kernel.substr(0,sep);if(!lanes||lanes>64||(lanes&(lanes-1)))return 2;_putenv_s("CSE_WARP_GENESIS010_LANES",std::to_string(lanes).c_str());}
  const int h=std::atoi(argv[4]),msaa=std::atoi(argv[5]),frames=std::atoi(argv[6]),cameras=std::atoi(argv[7]),w=h*16/9;
- if((kernel!="dx11"&&kernel!="scanline"&&kernel!="pineda"&&kernel!="hybrid"&&kernel!="compact"&&kernel!="tile"&&kernel!="fast"&&kernel!="culled"&&kernel!="compactp"&&kernel!="tilelocal"&&kernel!="group")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
+ if((kernel!="dx11"&&kernel!="scanline"&&kernel!="pineda"&&kernel!="hybrid"&&kernel!="compact"&&kernel!="tile"&&kernel!="fast"&&kernel!="culled"&&kernel!="compactp"&&kernel!="tilelocal"&&kernel!="tileowned"&&kernel!="group")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
  _putenv_s("CSE_WARP_GENESIS010_MODE",kernel=="dx11"?"":kernel.c_str());
  _putenv_s("CSE_WARP_GENESIS010_REFERENCE",kernel=="dx11"?"1":"0");
  _putenv_s("M3D_V17_LUMATRACE2","1");_putenv_s("M3D_V17_LUMATRACE2_V15","1");_putenv_s("M3D_V17_ZATMOSPHERE","0");_putenv_s("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF","1");
@@ -51,7 +53,7 @@ int main(int argc,char** argv){
     if(!m3d::renderLumaTracePreview(rt.renderScene,rt.lumaTraceBvh4,shadow,pose,w,h,pixels,st,error)){std::wcerr<<error;return 1;}
     double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
     if(pixels.size()!=size_t(w)*h||!st.gpu||st.rasterMsaaActual!=uint32_t(msaa)||!st.lumaTrace2Enabled||(kernel!="dx11"&&st.gpuDrawCalls!=0)||(kernel=="dx11"&&st.gpuDrawCalls==0)){std::cerr<<"Incorrect render path/quality";return 1;}
-    if((kernel=="compact"||kernel=="tile"||kernel=="fast"||kernel=="culled"||kernel=="compactp"||kernel=="tilelocal"||kernel=="group")&&!st.genesis011StatusValid){std::cerr<<"Missing GENESIS011 status";return 1;}
+    if((kernel=="compact"||kernel=="tile"||kernel=="fast"||kernel=="culled"||kernel=="compactp"||kernel=="tilelocal"||kernel=="tileowned"||kernel=="group")&&!st.genesis011StatusValid){std::cerr<<"Missing GENESIS011 status";return 1;}
     if(f<0)continue;
     if(std::all_of(pixels.begin(),pixels.end(),[&](uint32_t p){return p==pixels.front();})){std::cerr<<"Blank image";return 1;}
     uint64_t hash=14695981039346656037ull;for(auto p:pixels)hash=(hash^p)*1099511628211ull;
@@ -63,3 +65,4 @@ int main(int argc,char** argv){
  }
  return 0;
 }
+
