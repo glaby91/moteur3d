@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <d3d11shader.h>
 #include <wrl/client.h>
 #include <filesystem>
 #include <chrono>
@@ -303,6 +304,17 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
      error+=L")";
     }
     return false;
+   }
+   // GPC-R010: verify compiled group dimensions against host dispatch.
+   ComPtr<ID3D11ShaderReflection> reflection;
+   if(FAILED(D3DReflect(bytecode->GetBufferPointer(),bytecode->GetBufferSize(),
+                       IID_ID3D11ShaderReflection,reinterpret_cast<void**>(reflection.GetAddressOf())))){
+    error=L"Reflection HLSL impossible";return false;
+   }
+   UINT actualX=0,actualY=0,actualZ=0;
+   reflection->GetThreadGroupSize(&actualX,&actualY,&actualZ);
+   if(actualX!=groupX||actualY!=groupY||actualZ!=1u){
+    error=L"Dimensions du groupe HLSL incompatibles avec le dispatch";return false;
    }
    if(FAILED(c.device->CreateComputeShader(bytecode->GetBufferPointer(),
                                            bytecode->GetBufferSize(),nullptr,&result))){
