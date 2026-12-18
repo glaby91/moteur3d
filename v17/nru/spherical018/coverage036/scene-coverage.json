@@ -1,0 +1,174 @@
+{
+  "schema": "NRU036-display-coverage-v1",
+  "source_release": "scene-z-orb-V17.650",
+  "scope": "direct display using NRU027/028 geode bank, inherited by NRU029\u2013034; contextual lighting and earlier prototypes excluded",
+  "source_instances": 6576,
+  "source_placements": 19244,
+  "source_unique_assets": 10463,
+  "displayed_instances": 620,
+  "partial_instances": 0,
+  "missing_instances": 5956,
+  "displayed_placements": 620,
+  "missing_placements": 18624,
+  "displayed_unique_assets": 620,
+  "missing_unique_assets": 9843,
+  "zorb_annex_missing_instances": 19,
+  "zorb_annex_missing_placements": 78,
+  "zorb_annex_new_unique_assets": 67,
+  "zorb_annex": [
+    {
+      "parent": "v650_zorb_entry_landing",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_floor",
+      "status": "missing",
+      "placements": 9,
+      "displayed_placements": 0,
+      "missing_placements": 9,
+      "unique_assets": 9
+    },
+    {
+      "parent": "v650_zorb_frame",
+      "status": "missing",
+      "placements": 44,
+      "displayed_placements": 0,
+      "missing_placements": 44,
+      "unique_assets": 44
+    },
+    {
+      "parent": "v650_zorb_light_01",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_02",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_03",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_04",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_05",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_06",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_07",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_08",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_09",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_10",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_11",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_light_12",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_plinth",
+      "status": "missing",
+      "placements": 9,
+      "displayed_placements": 0,
+      "missing_placements": 9,
+      "unique_assets": 9
+    },
+    {
+      "parent": "v650_zorb_step_1",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_step_2",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    },
+    {
+      "parent": "v650_zorb_step_3",
+      "status": "missing",
+      "placements": 1,
+      "displayed_placements": 0,
+      "missing_placements": 1,
+      "unique_assets": 1
+    }
+  ],
+  "other_scene_missing_instances": 5937,
+  "unsupported_partition_types": {}
+}
