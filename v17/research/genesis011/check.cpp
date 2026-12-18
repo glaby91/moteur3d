@@ -53,8 +53,8 @@ int main(int argc,char** argv){
    Point lo{verts[i*9u],verts[i*9u+1],verts[i*9u+2]},hi=lo;
    for(unsigned j=i*3u;j<(i+k)*3u;++j){float x=verts[j*3u],y=verts[j*3u+1],z=verts[j*3u+2];lo.x=(std::min)(lo.x,x);lo.y=(std::min)(lo.y,y);lo.z=(std::min)(lo.z,z);hi.x=(std::max)(hi.x,x);hi.y=(std::max)(hi.y,y);hi.z=(std::max)(hi.z,z);}
    if(frustum.visible(lo,hi))work.push_back({i,k});i+=k;}
-  for(unsigned mode:{4u,5u,6u}){
-   p.config[1]=mode;p.options[2]=(test%29u==0)?1u:0u;p.options[3]=(test%31u==0)?1u:0u;
+  for(unsigned mode:{4u,5u,6u,7u,8u,9u,10u}){
+   p.config[1]=mode;p.config[3]=mode>=7u?1u<<((test/4u)%6u):8u;p.options[2]=(test%29u==0)?1u:0u;p.options[3]=(test%31u==0)?1u:0u;
    if(!opt.run(d.Get(),c.Get(),view.Get(),indexView.Get(),p,err,false,&work)||!opt.read(c.Get(),dep,ids)){std::wcerr<<err;return 6;}
    if(rd!=dep||ri!=ids){size_t k=0;while(k<rd.size()&&rd[k]==dep[k]&&ri[k]==ids[k])++k;std::cerr<<"Mismatch case="<<test<<" mode="<<mode<<" sample="<<k<<" ref="<<rd[k]<<"/"<<ri[k]<<" got="<<dep[k]<<"/"<<ids[k]<<"\n";return 7;}
    // Observe actual GPU overflow flags (not merely the requested injection).
@@ -63,11 +63,11 @@ int main(int argc,char** argv){
    c->CopyResource(staging.Get(),opt.statusBuffer());D3D11_MAPPED_SUBRESOURCE sm{};
    if(FAILED(c->Map(staging.Get(),0,D3D11_MAP_READ,0,&sm)))return 12;
    Report report{};std::memcpy(&report,sm.pData,sizeof(report));c->Unmap(staging.Get(),0);
-   if(mode==5u){if(report.recordOverflow)++fallbackCases;else if(report.tileOverflow)++tileFallbackCases;else ++tileCases;}
+   if(mode==5u||mode==9u){if(report.recordOverflow)++fallbackCases;else if(report.tileOverflow)++tileFallbackCases;else ++tileCases;}
   }
   if((test+1)%200u==0)std::cout<<"checked "<<test+1<<"/"<<cases<<"\n";
  }
  if(cases>=2386u&&(!fallbackCases||!tileFallbackCases||!tileCases)){std::cerr<<"Missing exercised fallback or tile path";return 13;}
- std::cout<<"GENESIS011 "<<cases<<" cases, "<<3u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
+ std::cout<<"GENESIS012 "<<cases<<" cases, "<<7u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
  return 0;
 }

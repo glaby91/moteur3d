@@ -767,13 +767,13 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "011",
+      "revision": "012",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "status": "CPU coverage research; no hardware depth replacement",
-      "description": "Independent opaque Compute LT2.5 visibility; opt-in conservative source chunks, compact projection, tile-local depth/owner reductions with bounded fallback. Original GENESIS010 retained.",
+      "status": "experimental compute visibility; no production backend replacement",
+      "description": "Hardware-first ablation: original raster on culled work with configurable lanes, parallel compact replay, group-local compaction, isolated overflow tile repair; original GENESIS010 unchanged.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",

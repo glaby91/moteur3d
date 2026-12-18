@@ -24,11 +24,13 @@ int main(int argc,char** argv){
   for(int y=0;y<a.height();++y){auto pa=reinterpret_cast<const QRgb*>(a.constScanLine(y));auto pb=reinterpret_cast<const QRgb*>(b.constScanLine(y));for(int x=0;x<a.width();++x){changed+=pa[x]!=pb[x];for(int c:{0,8,16}){unsigned e=unsigned(std::abs(int((pa[x]>>c)&255)-int((pb[x]>>c)&255)));absSum+=e;sqSum+=e*e;maxErr=std::max(maxErr,e);}}}
   double mse=double(sqSum)/(3.*n);std::cout<<std::setprecision(10)<<n<<','<<100.*changed/n<<','<<double(absSum)/(3.*n)<<','<<maxErr<<','<<(mse?10.*std::log10(255.*255./mse):999.)<<'\n';return 0;
  }
- if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|scanline|pineda|hybrid|compact|tile|fast height msaa frames camera_count\n";return 2;}
- const std::string mode=argv[3];const int h=std::atoi(argv[4]),msaa=std::atoi(argv[5]),frames=std::atoi(argv[6]),cameras=std::atoi(argv[7]),w=h*16/9;
- if((mode!="dx11"&&mode!="scanline"&&mode!="pineda"&&mode!="hybrid"&&mode!="compact"&&mode!="tile"&&mode!="fast")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
- _putenv_s("CSE_WARP_GENESIS010_MODE",mode=="dx11"?"":mode.c_str());
- _putenv_s("CSE_WARP_GENESIS010_REFERENCE",mode=="dx11"?"1":"0");
+ if(argc!=8){std::cerr<<"usage: v17_genesis010_bench scene.json output_prefix dx11|hybrid|culled-N|compactp-N|tilelocal-N|group-N height msaa frames camera_count\n";return 2;}
+ const std::string mode=argv[3];std::string kernel=mode;unsigned lanes=0;
+ const auto sep=mode.find('-');if(sep!=std::string::npos){kernel=mode.substr(0,sep);lanes=unsigned(std::atoi(mode.c_str()+sep+1));if(!lanes||lanes>64||(lanes&(lanes-1)))return 2;_putenv_s("CSE_WARP_GENESIS010_LANES",std::to_string(lanes).c_str());}
+ const int h=std::atoi(argv[4]),msaa=std::atoi(argv[5]),frames=std::atoi(argv[6]),cameras=std::atoi(argv[7]),w=h*16/9;
+ if((kernel!="dx11"&&kernel!="scanline"&&kernel!="pineda"&&kernel!="hybrid"&&kernel!="compact"&&kernel!="tile"&&kernel!="fast"&&kernel!="culled"&&kernel!="compactp"&&kernel!="tilelocal"&&kernel!="group")||h<72||h>1080||(msaa!=1&&msaa!=2&&msaa!=4&&msaa!=8)||frames<1||frames>120||cameras<1||cameras>16)return 2;
+ _putenv_s("CSE_WARP_GENESIS010_MODE",kernel=="dx11"?"":kernel.c_str());
+ _putenv_s("CSE_WARP_GENESIS010_REFERENCE",kernel=="dx11"?"1":"0");
  _putenv_s("M3D_V17_LUMATRACE2","1");_putenv_s("M3D_V17_LUMATRACE2_V15","1");_putenv_s("M3D_V17_ZATMOSPHERE","0");_putenv_s("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF","1");
  _putenv_s("M3D_V17_STATIC_GEOMETRY_PREP","1");_putenv_s("CSE_WARP_ZMEMORY006_TEXTURES","1");_putenv_s("CSE_WARP_LT25_MAIN_012","1");_putenv_s("CSE_WARP_LT2_SHADER_002","1");
  auto loaded=m3d::v16::loadScene(QString::fromLocal8Bit(argv[1]));if(!loaded){std::cerr<<loaded.error.toStdString();return 1;}
@@ -48,8 +50,8 @@ int main(int argc,char** argv){
     std::vector<uint32_t> pixels;m3d::Stats st{};auto t=std::chrono::steady_clock::now();
     if(!m3d::renderLumaTracePreview(rt.renderScene,rt.lumaTraceBvh4,shadow,pose,w,h,pixels,st,error)){std::wcerr<<error;return 1;}
     double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
-    if(pixels.size()!=size_t(w)*h||!st.gpu||st.rasterMsaaActual!=uint32_t(msaa)||!st.lumaTrace2Enabled||(mode!="dx11"&&st.gpuDrawCalls!=0)||(mode=="dx11"&&st.gpuDrawCalls==0)){std::cerr<<"Incorrect render path/quality";return 1;}
-    if((mode=="compact"||mode=="tile"||mode=="fast")&&!st.genesis011StatusValid){std::cerr<<"Missing GENESIS011 status";return 1;}
+    if(pixels.size()!=size_t(w)*h||!st.gpu||st.rasterMsaaActual!=uint32_t(msaa)||!st.lumaTrace2Enabled||(kernel!="dx11"&&st.gpuDrawCalls!=0)||(kernel=="dx11"&&st.gpuDrawCalls==0)){std::cerr<<"Incorrect render path/quality";return 1;}
+    if((kernel=="compact"||kernel=="tile"||kernel=="fast"||kernel=="culled"||kernel=="compactp"||kernel=="tilelocal"||kernel=="group")&&!st.genesis011StatusValid){std::cerr<<"Missing GENESIS011 status";return 1;}
     if(f<0)continue;
     if(std::all_of(pixels.begin(),pixels.end(),[&](uint32_t p){return p==pixels.front();})){std::cerr<<"Blank image";return 1;}
     uint64_t hash=14695981039346656037ull;for(auto p:pixels)hash=(hash^p)*1099511628211ull;
