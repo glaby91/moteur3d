@@ -2709,6 +2709,9 @@ public:
             // No new visual approximation: opaque color and transparencies
             // retain their exact passes, and sky runs under transparent glass.
             // Transparent triangles are drawn once after the opaque color pass.
+            // VLK-R003: index binding survives pipeline and vertex-buffer changes.
+            // Track only this render pass, never across command buffers.
+            bool opaqueIndexBound003=false;
             auto drawOpaque=[&](bool depthOnly){
                 if(vertexCount_&&!visibleMesh_.empty()){
                 const bool opticalColorPass=escargotActive&&!depthOnly;
@@ -2722,7 +2725,10 @@ public:
                     vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotPipelineLayout_,0,2,sets,0,nullptr);
                 }else{
                     vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
-                    if(staticGeometryPrepared_)vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
+                    if(staticGeometryPrepared_&&!opaqueIndexBound003){
+                        vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
+                        opaqueIndexBound003=true;
+                    }
                 }
                 const auto draw=[&](uint32_t first,uint32_t count){
                     if(staticGeometryPrepared_)vkCmdDrawIndexed(cmd_,count,1,first,0,0);
