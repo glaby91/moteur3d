@@ -767,13 +767,13 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "015",
+      "revision": "016",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "experimental compute visibility; no production backend replacement",
-      "description": "GENESIS015: autonomous compute, exact prepared edge replay and row bands, eight-lane adaptive queue and per-stage GPU timings; HD620 validation pending.",
+      "description": "GENESIS016: adaptive 2/4-lane small-record queues, retained large-triangle parallelism and bounded exact fallbacks; row-band reference from GENESIS015; HD620 A/B pending.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
