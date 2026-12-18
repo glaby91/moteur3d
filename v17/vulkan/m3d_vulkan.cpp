@@ -268,6 +268,8 @@ class VulkanRaster final {
     surface_continuity::TransparentSort glassSort_;
     std::vector<Chunk> chunks_,boxChunks_,foliageChunks_;
     std::vector<DrawRange> visibleMesh_,visibleBoxes_,visibleFoliage_;
+    Buffer packedBoxes002_{};
+    std::vector<vkmesh::BoxInstance> packedSource002_;
     bool mergeVisibleDraws_=false;
     std::vector<uint32_t> stagingColors_;
     std::array<int32_t,kMaxMaterials> protectedLayer_{};
@@ -329,7 +331,7 @@ class VulkanRaster final {
         VkDescriptorSet descriptor=VK_NULL_HANDLE;
         VkFramebuffer framebuffer=VK_NULL_HANDLE;
         Texture color{},msColor{},depth{};
-        Buffer readback{},transparent{},uniform{},parity{};
+        Buffer readback{},transparent{},uniform{},parity{},packedBoxes002{};
         uint32_t width=0,height=0;
         bool pending=false,descriptorReady=false;
     };
@@ -348,7 +350,7 @@ class VulkanRaster final {
         swap(imageAcquired_,slot.acquired);swap(descriptor_,slot.descriptor);
         swap(framebuffer_,slot.framebuffer);
         swap(color_,slot.color);swap(msColor_,slot.msColor);swap(depth_,slot.depth);
-        swap(readback_,slot.readback);swap(transparent_,slot.transparent);
+        swap(readback_,slot.readback);swap(transparent_,slot.transparent);swap(packedBoxes002_,slot.packedBoxes002);
         swap(uniform_,slot.uniform);swap(parity_,slot.parity);
         swap(width_,slot.width);swap(height_,slot.height);
         swap(activePending_,slot.pending);
@@ -2277,6 +2279,7 @@ class VulkanRaster final {
                 boxInstances_=uploadVertices(boxData.data(),boxData.size()*sizeof(vkmesh::BoxInstance));
             }
             boxCount_=uint32_t(boxData.size());
+            packedSource002_=boxData;
             constexpr size_t boxBatch=128;
             for(size_t first=0;first<boxData.size();first+=boxBatch){
                 const size_t end=std::min(first+boxBatch,boxData.size());
@@ -2503,7 +2506,7 @@ public:
             if(slot.framebuffer)vkDestroyFramebuffer(device_,slot.framebuffer,nullptr);
             if(slot.acquired)vkDestroySemaphore(device_,slot.acquired,nullptr);
             if(slot.acquiredFence)vkDestroyFence(device_,slot.acquiredFence,nullptr);
-            free(slot.readback);free(slot.uniform);free(slot.parity);free(slot.transparent);
+            free(slot.readback);free(slot.uniform);free(slot.parity);free(slot.transparent);free(slot.packedBoxes002);
             free(slot.color);free(slot.msColor);free(slot.depth);
             if(slot.queries)vkDestroyQueryPool(device_,slot.queries,nullptr);
             if(slot.fence)vkDestroyFence(device_,slot.fence,nullptr);
@@ -2518,7 +2521,7 @@ public:
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
         for(size_t i=0;i<4;i++){if(escargotFramebuffer_[i])vkDestroyFramebuffer(device_,escargotFramebuffer_[i],nullptr);free(escargotColor_[i]);free(escargotDepth_[i]);}
-        free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(transparentReceiver_);free(escargotSource_);free(escargotBlocks_);free(escargotReceiverMap_);free(escargotReceiverData_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
+        free(packedBoxes002_);free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(transparentReceiver_);free(escargotSource_);free(escargotBlocks_);free(escargotReceiverMap_);free(escargotReceiverData_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
         free(gi0_);free(gi1_);
@@ -2666,6 +2669,27 @@ public:
                 collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_);
                 collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_);
             }
+            // VLK-R002: per-frame-slot packed visible box stream.
+            uint32_t packedCount002=0;
+            const char* pack002=std::getenv("CSE_WARP_VLK_PACK_BOXES_002");
+            const auto& source002=fastBoxCache_?boxCpuCache_:packedSource002_;
+            if(pack002&&std::strcmp(pack002,"1")==0&&!escargotActive&&
+               visibleBoxes_.size()>=4&&source002.size()==boxCount_){
+                size_t count=0;for(const auto& range:visibleBoxes_)count+=range.count;
+                if(count>0&&count<boxCount_){
+                    const size_t bytes=count*sizeof(vkmesh::BoxInstance);
+                    if(!packedBoxes002_.mapped||packedBoxes002_.size<bytes){
+                        free(packedBoxes002_);
+                        packedBoxes002_=buffer(bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                    }
+                    auto* dest=static_cast<vkmesh::BoxInstance*>(packedBoxes002_.mapped);
+                    for(const auto& range:visibleBoxes_){
+                        std::memcpy(dest,source002.data()+range.first,range.count*sizeof(vkmesh::BoxInstance));
+                        dest+=range.count;
+                    }
+                    flush(packedBoxes002_);packedCount002=uint32_t(count);
+                }
+            }
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
@@ -2709,11 +2733,11 @@ public:
             }
             if(boxCount_&&!visibleBoxes_.empty()){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);
-                VkBuffer boxVBs[2]={boxTemplate_.handle,boxInstances_.handle};
+                VkBuffer boxVBs[2]={boxTemplate_.handle,packedCount002?packedBoxes002_.handle:boxInstances_.handle};
                 VkDeviceSize boxOffsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,boxVBs,boxOffsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,36,count,0,first);++drawCalls;};
-                for(const auto& range:visibleBoxes_)draw(range.first,range.count);
+                if(packedCount002)draw(0,packedCount002);else for(const auto& range:visibleBoxes_)draw(range.first,range.count);
             }
             if(foliageCount_&&!visibleFoliage_.empty()){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthFoliage_:foliagePipeline_);
