@@ -1,0 +1,3 @@
+# VLK-R003
+Candidate https://github.com/glaby91/moteur3d/commit/853ec93bc8cb8837746f2a4a109376f1b1aaaccb ; baseline 14dc88d4f42cfea8604316feb87deb0c2d7acdf4.
+Main Vulkan opaque render pass: track index binding locally, reuse same index buffer across depth and color; pipeline and vertex buffer binds do not change index binding. One redundant command removed when both nonoptical indexed passes draw. No descriptor or synchronization changes; no cross-command-buffer state. Existing optical indexed path unchanged. Validate indexed/nonindexed, depth on/off, optical on/off, validation layers and CPU recording timing. Uncompiled, unmeasured, candidate default.
