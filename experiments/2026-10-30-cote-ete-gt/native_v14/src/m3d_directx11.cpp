@@ -1191,36 +1191,39 @@ public:
             }
             // One small streaming allocation/update for all visible
             // ellipsoids, not a per-object Draw() or a CPU rebuild.
-            D3D11_MAPPED_SUBRESOURCE ellipseMap{};
-            hr=context_->Map(ellipseInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&ellipseMap);
-            if(FAILED(hr)){error=L"Mise à jour des LOD ellipsoïdes impossible.";return false;}
-            GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(ellipseMap.pData);
-            for(const auto& bucket:level){
-                if(bucket.empty())continue;
-                std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
-                dest+=bucket.size();
+            // DX11-R006: no streaming upload or state changes for an empty visible set.
+            if(!level[0].empty()||!level[1].empty()||!level[2].empty()){
+                D3D11_MAPPED_SUBRESOURCE ellipseMap{};
+                hr=context_->Map(ellipseInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&ellipseMap);
+                if(FAILED(hr)){error=L"Mise à jour des LOD ellipsoïdes impossible.";return false;}
+                GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(ellipseMap.pData);
+                for(const auto& bucket:level){
+                    if(bucket.empty())continue;
+                    std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
+                    dest+=bucket.size();
+                }
+                context_->Unmap(ellipseInstances_.Get(),0);
+                context_->IASetInputLayout(ellipseLayout_.Get());
+                context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
+                UINT first=0;
+                for(size_t lod=0;lod<level.size();++lod){
+                    const UINT count=UINT(level[lod].size());
+                    if(!count)continue;
+                    ID3D11Buffer* buffers[]={ellipseVertices_[lod].Get(),ellipseInstances_.Get()};
+                    UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
+                    UINT offsets[]={0,0};
+                    context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+                    context_->DrawInstanced(ellipseVertexCounts_[lod],count,0,first);
+                    ++drawCalls;
+                    submittedEllipseInstances+=count;
+                    submittedEllipseTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
+                    reflectColorTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
+                    first+=count;
+                }
+                context_->IASetInputLayout(layout_.Get());
+                context_->VSSetShader(vs_.Get(),nullptr,0);
+                context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             }
-            context_->Unmap(ellipseInstances_.Get(),0);
-            context_->IASetInputLayout(ellipseLayout_.Get());
-            context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
-            UINT first=0;
-            for(size_t lod=0;lod<level.size();++lod){
-                const UINT count=UINT(level[lod].size());
-                if(!count)continue;
-                ID3D11Buffer* buffers[]={ellipseVertices_[lod].Get(),ellipseInstances_.Get()};
-                UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
-                UINT offsets[]={0,0};
-                context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
-                context_->DrawInstanced(ellipseVertexCounts_[lod],count,0,first);
-                ++drawCalls;
-                submittedEllipseInstances+=count;
-                submittedEllipseTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
-                reflectColorTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
-                first+=count;
-            }
-            context_->IASetInputLayout(layout_.Get());
-            context_->VSSetShader(vs_.Get(),nullptr,0);
-            context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         
         
@@ -1243,36 +1246,39 @@ public:
                     :(projectedRadius>=12.f*lodScale?1:0);
                 buckets[lod].push_back(plant);
             }
-            D3D11_MAPPED_SUBRESOURCE foliageMap{};
-            hr=context_->Map(foliageInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&foliageMap);
-            if(FAILED(hr)){error=L"Mise à jour des LOD du feuillage impossible.";return false;}
-            GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(foliageMap.pData);
-            for(const auto& bucket:buckets){
-                if(bucket.empty())continue;
-                std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
-                dest+=bucket.size();
+            // DX11-R006: no streaming upload or state changes for an empty visible set.
+            if(!buckets[0].empty()||!buckets[1].empty()||!buckets[2].empty()){
+                D3D11_MAPPED_SUBRESOURCE foliageMap{};
+                hr=context_->Map(foliageInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&foliageMap);
+                if(FAILED(hr)){error=L"Mise à jour des LOD du feuillage impossible.";return false;}
+                GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(foliageMap.pData);
+                for(const auto& bucket:buckets){
+                    if(bucket.empty())continue;
+                    std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
+                    dest+=bucket.size();
+                }
+                context_->Unmap(foliageInstances_.Get(),0);
+                context_->IASetInputLayout(ellipseLayout_.Get());
+                context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
+                UINT first=0;
+                for(size_t lod=0;lod<buckets.size();++lod){
+                    const UINT count=UINT(buckets[lod].size());
+                    if(!count)continue;
+                    ID3D11Buffer* buffers[]={foliageVertices_[lod].Get(),foliageInstances_.Get()};
+                    UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
+                    UINT offsets[]={0,0};
+                    context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+                    context_->DrawInstanced(foliageVertexCounts_[lod],count,0,first);
+                    ++drawCalls;
+                    submittedFoliageTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
+                    reflectColorTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
+                    submittedFoliageInstances+=count;
+                    first+=count;
+                }
+                context_->IASetInputLayout(layout_.Get());
+                context_->VSSetShader(vs_.Get(),nullptr,0);
+                context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             }
-            context_->Unmap(foliageInstances_.Get(),0);
-            context_->IASetInputLayout(ellipseLayout_.Get());
-            context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
-            UINT first=0;
-            for(size_t lod=0;lod<buckets.size();++lod){
-                const UINT count=UINT(buckets[lod].size());
-                if(!count)continue;
-                ID3D11Buffer* buffers[]={foliageVertices_[lod].Get(),foliageInstances_.Get()};
-                UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
-                UINT offsets[]={0,0};
-                context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
-                context_->DrawInstanced(foliageVertexCounts_[lod],count,0,first);
-                ++drawCalls;
-                submittedFoliageTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
-                reflectColorTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
-                submittedFoliageInstances+=count;
-                first+=count;
-            }
-            context_->IASetInputLayout(layout_.Get());
-            context_->VSSetShader(vs_.Get(),nullptr,0);
-            context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         zr.mark(zrMirror?"mirror_tail":"main_transparent");
         if(!genesis010Bench&&!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
