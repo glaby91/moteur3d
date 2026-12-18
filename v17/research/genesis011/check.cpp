@@ -3,6 +3,7 @@
 #endif
 #include "m3d_genesis010_d3d11.h"
 #include "m3d_dx11_r001.h"
+#include "m3d_lumatrace_shader.h"
 #include <iostream>
 #include <random>
 #include <chrono>
@@ -13,6 +14,16 @@ int main(int argc,char** argv){
  if(!cases||cases>10000)return 2;
  ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL fl;
  if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&fl,&c)))return 1;
+ // Compile both LT profiles for all real entry points, not just synthetic shaders.
+ for(const char* variant:{"0","1"}){
+  _putenv_s("CSE_WARP_GENESIS013_OPT",variant);
+  const auto& src=m3d::lumatrace_detail::computeShaderSource();
+  for(const char* entry:{"CSShadeTriangles","CSBuildProbeVolume","CSBuildSurfaceVisibility","CSBuildSurfaceAtlas","CSShadeSelectedPoints"}){
+   ComPtr<ID3DBlob> code,diag;
+   const HRESULT hr=D3DCompile(src.data(),src.size(),"GENESIS013-LT",nullptr,nullptr,entry,"cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diag);
+   if(FAILED(hr)){std::cerr<<"LT shader "<<entry<<" variant "<<variant<<" failed: "<<(diag?(const char*)diag->GetBufferPointer():"")<<"\n";return 14;}
+  }
+ }
  std::mt19937 rng(1102386);auto unit=[&](){return float(rng()>>8)*(1.f/16777216.f);};
  Visibility ref,opt;std::wstring err;std::vector<uint32_t> rd,ri,dep,ids;unsigned fallbackCases=0,tileCases=0,tileFallbackCases=0;
  auto start=std::chrono::steady_clock::now();
@@ -45,6 +56,7 @@ int main(int argc,char** argv){
   p.eye[0]=(unit()-.5f)*.1f;p.eye[1]=(unit()-.5f)*.1f;
   p.dims[0]=15u+test%21u;p.dims[1]=13u+(test/3u)%17u;p.dims[2]=n;p.dims[3]=stride;p.config[0]=indexed?1u:0u;p.config[1]=3;p.config[3]=8;
   p.projection[0]=.6f+unit()*.8f;p.projection[1]=float(p.dims[0])/p.dims[1];p.projection[2]=.08f;p.projection[3]=10.f;p.options[0]=1u<<(test%4u);
+  _putenv_s("CSE_WARP_GENESIS013_OPT","0");
   if(!ref.run(d.Get(),c.Get(),view.Get(),indexView.Get(),p,err)||!ref.read(c.Get(),rd,ri)){std::wcerr<<err;return 5;}
   struct Point{float x,y,z;};struct Camera{Point eye,f,r,u;float tanHalf,aspect;};
   Camera cam{{p.eye[0],p.eye[1],p.eye[2]},{p.forward[0],p.forward[1],p.forward[2]},{p.right[0],p.right[1],p.right[2]},{p.up[0],p.up[1],p.up[2]},p.projection[0],p.projection[1]};
@@ -53,21 +65,24 @@ int main(int argc,char** argv){
    Point lo{verts[i*9u],verts[i*9u+1],verts[i*9u+2]},hi=lo;
    for(unsigned j=i*3u;j<(i+k)*3u;++j){float x=verts[j*3u],y=verts[j*3u+1],z=verts[j*3u+2];lo.x=(std::min)(lo.x,x);lo.y=(std::min)(lo.y,y);lo.z=(std::min)(lo.z,z);hi.x=(std::max)(hi.x,x);hi.y=(std::max)(hi.y,y);hi.z=(std::max)(hi.z,z);}
    if(frustum.visible(lo,hi))work.push_back({i,k});i+=k;}
-  for(unsigned mode:{4u,5u,6u,7u,8u,9u,10u}){
+  _putenv_s("CSE_WARP_GENESIS013_OPT","1");
+  for(unsigned mode:{3u,4u,5u,6u,7u,8u,9u,10u,11u}){
    p.config[1]=mode;p.config[3]=mode>=7u?1u<<((test/4u)%6u):8u;p.options[2]=(test%29u==0)?1u:0u;p.options[3]=(test%31u==0)?1u:0u;
    if(!opt.run(d.Get(),c.Get(),view.Get(),indexView.Get(),p,err,false,&work)||!opt.read(c.Get(),dep,ids)){std::wcerr<<err;return 6;}
    if(rd!=dep||ri!=ids){size_t k=0;while(k<rd.size()&&rd[k]==dep[k]&&ri[k]==ids[k])++k;std::cerr<<"Mismatch case="<<test<<" mode="<<mode<<" sample="<<k<<" ref="<<rd[k]<<"/"<<ri[k]<<" got="<<dep[k]<<"/"<<ids[k]<<"\n";return 7;}
+   if(mode<4u)continue;
    // Observe actual GPU overflow flags (not merely the requested injection).
    D3D11_BUFFER_DESC sd{};sd.ByteWidth=16;sd.Usage=D3D11_USAGE_STAGING;sd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;ComPtr<ID3D11Buffer> staging;
    if(FAILED(d->CreateBuffer(&sd,nullptr,&staging)))return 11;
    c->CopyResource(staging.Get(),opt.statusBuffer());D3D11_MAPPED_SUBRESOURCE sm{};
    if(FAILED(c->Map(staging.Get(),0,D3D11_MAP_READ,0,&sm)))return 12;
    Report report{};std::memcpy(&report,sm.pData,sizeof(report));c->Unmap(staging.Get(),0);
-   if(mode==5u||mode==9u){if(report.recordOverflow)++fallbackCases;else if(report.tileOverflow)++tileFallbackCases;else ++tileCases;}
+   if(mode==5u||mode==9u||mode==11u){if(report.recordOverflow)++fallbackCases;else if(report.tileOverflow)++tileFallbackCases;else ++tileCases;}
   }
   if((test+1)%200u==0)std::cout<<"checked "<<test+1<<"/"<<cases<<"\n";
  }
  if(cases>=2386u&&(!fallbackCases||!tileFallbackCases||!tileCases)){std::cerr<<"Missing exercised fallback or tile path";return 13;}
- std::cout<<"GENESIS012 "<<cases<<" cases, "<<7u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
+ std::cout<<"GENESIS013 "<<cases<<" cases, "<<9u*cases<<" candidate depth/owner comparisons, forced record cap "<<fallbackCases<<", actual tile overflow "<<tileFallbackCases<<", actual tile path "<<tileCases<<", seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<"\n";
  return 0;
 }
+
