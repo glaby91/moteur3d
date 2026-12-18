@@ -18,3 +18,6 @@
 
 ## Local verification
 Real authored terrazzo source fragment, 64px native test faces (not a production master). Simulated interruption with nine recorded tiles, one corrupted. Eight healthy tiles retained with unchanged modification timestamps, the damaged tile plus fifteen missing tiles rendered, all 24 final tile SHA256 hashes validated. Re-running a complete master reuses the manifest and original tiles. Actual production master #1 is tracked separately by the linked CI run.
+
+## Master 0001 — completed locally
+Actual Blender 4.3.2 capture from checksum-verified WARP source archive: 24/24 tiles, 981,648 opaque position samples, 50,480,389 native HDR bytes, 20.522 s acquisition. All EXR channels and tile SHA256 hashes passed. The original 50,506,246-byte ZIP is saved in Rodolphe’s private file library (SHA256 ef53b7402da5e81b855046d01600a0aafbffa28a84d8ecf3ff54bdcf03b78440). [Acquisition report](master038-0001-report.json). The queued GitHub acquisition/archive is independent and not yet marked successful; no next master has been requested.
