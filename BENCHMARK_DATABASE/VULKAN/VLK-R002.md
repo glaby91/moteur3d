@@ -1,0 +1,3 @@
+# VLK-R002
+Candidate https://github.com/glaby91/moteur3d/commit/14dc88d4f42cfea8604316feb87deb0c2d7acdf4 ; baseline 3d4795116a985632847e4eb1768ae8ae6394f193.
+Opt-in CSE_WARP_VLK_PACK_BOXES_002=1. CPU packs visible box ranges in original order into host-visible vertex buffer owned by frame slot; flush before submission; reuse in depth/color. Uses current mutable box cache or retained static CPU copy. >=4 ranges and partial visibility; optical mode excluded. Extra CPU memory retained even when disabled; extra copy/flush and allocation cost, threshold heuristic. Validate frame-slot retirement, allocation failure, instance index semantics, mutable/rebuilt scene, image parity and CPU/GPU timings. Uncompiled, unmeasured; no gain claimed.
