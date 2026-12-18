@@ -1,5 +1,9 @@
-# NoRender Ultimate — NRU018–036
+# NoRender Ultimate — NRU018–037
 Experimental branch `feature/nru018-spherical`, checkpoint 18 December 2026. No merge to master. The offline source is WARP scene V17.650; [immutable scene archive](https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip), SHA256 `2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162`.
+
+## Reusable spherical objects (NRU037)
+
+[Instance catalogue and complete reusable assemblies](README_NRU037.md): 5,265 logical objects, 19,244 physical sphere placements, 7,601 reusable masters (2,862 fewer acquisitions). 644 unique multi-sphere prefabs cover 918 assembly placements. All 620 archived geode masters retained. Real catalogue validated locally; the two-master instanced pilot is tracked by CI. Full scene illumination is not yet complete.
 
 ## Current spherical compositor (NRU025–036)
 
