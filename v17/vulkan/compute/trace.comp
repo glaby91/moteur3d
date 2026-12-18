@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
+layout(local_size_x_id=0,local_size_y=1,local_size_z=1) in; // host specialization: 32, 64 or 128
 struct Node { vec3 lo; uint left; vec3 hi; uint right; uint first,count,pad0,pad1; };
 struct Triangle { vec3 p0; uint material; vec3 p1; uint pad0; vec3 p2; uint pad1; };
 struct Ray { vec3 origin; float limit; vec3 direction; uint skipPrimitive; };
