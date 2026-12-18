@@ -559,12 +559,11 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  // RGBA8 typed UAV is supported by D3D11 feature level 11:
  // it cuts output/staging bandwidth by 4x versus RGBA32F without an extra
  // float-to-byte conversion pass on the CPU.
- for(int y=0;y<h;++y){
+ const int readStep=params.primaryQuarter?2:1;
+ // Quarter mode reads only written texels; full mode has no per-pixel branch.
+ for(int y=0;y<h;y+=readStep){
   const uint8_t* row=static_cast<const uint8_t*>(mapped.pData)+size_t(y)*mapped.RowPitch;
-  for(int x=0;x<w;++x){
-   // Quarter dispatch leaves three texels per 2x2 quad unwritten.
-   // Ignore their stale GPU memory; CPU reconstruction fills them.
-   if(params.primaryQuarter && ((x&1)!=0||(y&1)!=0))continue;
+  for(int x=0;x<w;x+=readStep){
    const uint8_t* p=row+size_t(x)*4;
    pixels[size_t(y)*w+x]=0xff000000u|
                            (uint32_t(p[0])<<16)|
