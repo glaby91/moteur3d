@@ -1,0 +1,65 @@
+name: Z HLSL BENCH 002 - controlled hardware laboratory
+on:
+  push:
+    branches: [feature/z-hlsl-bench-002]
+    paths: ['tools/z_hlsl_bench_002/**','.github/workflows/z-hlsl-bench-002.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: z-hlsl-bench-002
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure and build standalone bench
+        shell: pwsh
+        run: |
+          cmake -S tools/z_hlsl_bench_002 -B build-hlsl -G "Visual Studio 17 2022" -A x64
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cmake --build build-hlsl --config Release --parallel 4
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Validate every shader and group on WARP software
+        shell: pwsh
+        run: |
+          foreach($g in @(32,64,128,256)){
+            & ./build-hlsl/Release/Z_HLSL_BENCH_002.exe --warp --smoke --group $g --out "smoke/group-$g"
+            if($LASTEXITCODE){exit $LASTEXITCODE}
+            $rows=@(Import-Csv "smoke/group-$g/trials.csv")
+            $cost=@(Import-Csv "smoke/group-$g/cost.csv")
+            if($cost.Count -ne 65 -or $rows.Count -ne ($cost.Count*10)){throw 'Incomplete instruction campaign'}
+            if(@($rows|Where-Object{$_.valid_chunks -ne $_.expected_chunks}).Count){throw 'Invalid GPU timestamp'}
+            if(@($cost|Where-Object{$_.deterministic_sample_hash -eq 'NO' -or $_.quality -ne 'software_only'}).Count){throw 'Invalid output or software result mislabelled'}
+            foreach($kernel in @('address_seq','address_scatter','load_seq','load_scatter','load_direct','load_attrs','texture_load','texture_point','texture_linear')){
+              $asm=Get-Content "smoke/group-$g/dxbc/$kernel.asm" -Raw
+              if($asm -match '(?m)^\s*udiv\s'){throw "Hidden division in $kernel"}
+            }
+            foreach($case in ($rows|Group-Object case)){
+              foreach($rep in ($case.Group|Group-Object rep)){
+                if($rep.Count -ne 5 -or @($rep.Group|Where-Object{$_.role -eq 'test'}).Count -ne 3){throw "Incomplete bracket $($case.Name)"}
+              }
+            }
+            Write-Host "Validated $($cost.Count) shader kernels, $($rows.Count) timing trials at group $g; software only."
+          }
+      - name: Package physical GPU benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Z-HLSL-BENCH-002|Out-Null
+          Copy-Item build-hlsl/Release/Z_HLSL_BENCH_002.exe,tools/z_hlsl_bench_002/BENCH_Z_HLSL_002.bat,tools/z_hlsl_bench_002/BENCH_Z_HLSL_002.ps1,tools/z_hlsl_bench_002/README.md dist/Z-HLSL-BENCH-002
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path dist/Z-HLSL-BENCH-002/BENCH_Z_HLSL_002.ps1),[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){throw ($errors|Out-String)}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Z-HLSL-BENCH-002-Windows-x64
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Z-HLSL-002-software-smoke
+          path: smoke/
+          if-no-files-found: warn
