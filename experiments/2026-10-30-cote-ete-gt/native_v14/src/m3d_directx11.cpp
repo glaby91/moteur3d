@@ -342,7 +342,8 @@ class DirectX11Preview {
     struct ReadbackSlot {
         ComPtr<ID3D11Texture2D> staging;
         ComPtr<ID3D11Query> disjoint,start,afterDraw,afterCopy,genesisStart,genesisVisible,genesisShaded;
-        bool genesisTiming=false;
+        bool genesisTiming=false,genesisDetailTiming=false;
+        std::array<ComPtr<ID3D11Query>,5> genesisDetail;
         ComPtr<ID3D11Buffer> genesisStatus;
         bool genesisStatusValid=false;
         uint32_t genesisWorkTriangles=0;
@@ -589,7 +590,7 @@ public:
         if(queryBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
-        slot.cpuStarted=started;slot.genesisTiming=false;slot.genesisStatusValid=false;slot.genesisWorkTriangles=0;
+        slot.cpuStarted=started;slot.genesisTiming=false;slot.genesisDetailTiming=false;slot.genesisStatusValid=false;slot.genesisWorkTriangles=0;
         FrameConstants cb{};
         cb.eye[0]=cam.eye.x;cb.eye[1]=cam.eye.y;cb.eye[2]=cam.eye.z;cb.tanHalf=cam.tanHalf;
         cb.forward[0]=cam.f.x;cb.forward[1]=cam.f.y;cb.forward[2]=cam.f.z;cb.aspect=cam.aspect;
@@ -1350,7 +1351,11 @@ public:
                 if(spatialWindow)genesis010::sortLocalized(genesis011Work_,spatialKeys,spatialWindow);
                 work=&genesis011Work_;
             }
-            if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false,work))return false;
+            genesis010::ProfileMarkers markers{};
+            const char* detail=std::getenv("CSE_WARP_GENESIS015_PROFILE");
+            slot.genesisDetailTiming=slot.genesisTiming&&genesis010Mode>=4&&genesis010Mode!=6&&genesis010Mode!=7&&detail&&std::strcmp(detail,"1")==0;
+            if(slot.genesisDetailTiming)for(size_t i=0;i<5;++i){markers.q[i]=slot.genesisDetail[i].Get();if(!markers.q[i])slot.genesisDetailTiming=false;}
+            if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false,work,slot.genesisDetailTiming?&markers:nullptr))return false;
             slot.genesisWorkTriangles=workTriangles;
             if(genesis010Mode>=4&&!nativeHwnd){
                 if(!slot.genesisStatus){D3D11_BUFFER_DESC b{};b.ByteWidth=16;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -1693,6 +1698,11 @@ public:
                 if(slot.genesisTiming){UINT64 g0=0,g1=0,g2=0;
                     if(context_->GetData(slot.genesisStart.Get(),&g0,sizeof(g0),0)==S_OK&&context_->GetData(slot.genesisVisible.Get(),&g1,sizeof(g1),0)==S_OK&&context_->GetData(slot.genesisShaded.Get(),&g2,sizeof(g2),0)==S_OK&&begin<=g0&&g0<=g1&&g1<=g2&&g2<=draw){
                         stats.genesis010StageTimingValid=true;stats.genesis010LtPrepareMs=double(g0-begin)*ticksToMs;stats.genesis010VisibilityMs=double(g1-g0)*ticksToMs;stats.genesis010LightingMs=double(g2-g1)*ticksToMs;
+                        if(slot.genesisDetailTiming){
+                            UINT64 t[5]{};bool ok=true;
+                            for(size_t i=0;i<5;++i)if(context_->GetData(slot.genesisDetail[i].Get(),&t[i],sizeof(t[i]),0)!=S_OK||t[i]<(i?t[i-1]:g0)||t[i]>g1){ok=false;break;}
+                            if(ok)std::fprintf(stderr,"GENESIS015_PHASE_MS,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",double(t[0]-g0)*ticksToMs,double(t[1]-t[0])*ticksToMs,double(t[2]-t[1])*ticksToMs,double(t[3]-t[2])*ticksToMs,double(t[4]-t[3])*ticksToMs,double(g1-t[4])*ticksToMs);
+                        }
                     }
                 }
             }
@@ -3015,7 +3025,7 @@ private:
                 SUCCEEDED(device_->CreateQuery(&qd,&slot.afterDraw)) &&
                 SUCCEEDED(device_->CreateQuery(&qd,&slot.afterCopy));
             slot.queryReady=disjointOk&&timestampsOk;
-            if(slot.queryReady){device_->CreateQuery(&qd,&slot.genesisStart);device_->CreateQuery(&qd,&slot.genesisVisible);device_->CreateQuery(&qd,&slot.genesisShaded);}
+            if(slot.queryReady){device_->CreateQuery(&qd,&slot.genesisStart);device_->CreateQuery(&qd,&slot.genesisVisible);device_->CreateQuery(&qd,&slot.genesisShaded);for(auto& t:slot.genesisDetail)device_->CreateQuery(&qd,&t);}
         }
         readbackDepth_=depth;
         return true;
@@ -3300,3 +3310,4 @@ bool enqueueDirectX11Preview(const Scene&,const ShadowMap&,const Camera&,int,int
 bool receiveDirectX11Preview(std::vector<uint32_t>&,Stats&,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}
 }
 #endif
+
