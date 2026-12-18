@@ -1,0 +1,53 @@
+{
+  "single_sphere_objects": 4347,
+  "multi_sphere_objects": 918,
+  "unique_multi_sphere_prefabs": 644,
+  "reused_multi_sphere_prefabs": 83,
+  "reused_multi_sphere_placements": 274,
+  "original_child_slots": 14897,
+  "unique_prefab_child_slots": 10920,
+  "saved_child_slots": 3977,
+  "max_reconstruction_error": 2.842170943040401e-14,
+  "tree_reuses": [
+    {
+      "prefab": "1f9d1b033598a374592890217099354e223de2615caaa1d8d646901b7674e5a5:0",
+      "objects": [
+        "assembly:v600_garden_tree_00",
+        "assembly:v600_garden_tree_01"
+      ],
+      "spheres": 71
+    },
+    {
+      "prefab": "6ef77e0432494103ac5231b3fab9d1b0e66d9dab93551c0ca7e7475a672459f7:0",
+      "objects": [
+        "assembly:v600_garden_tree_02",
+        "assembly:v600_garden_tree_03"
+      ],
+      "spheres": 78
+    },
+    {
+      "prefab": "92cb46c81a18410f1501c7edba32a1d1d1e0dc5dbb6619c84ceffc1421f4b0a7:0",
+      "objects": [
+        "assembly:v600_garden_tree_04",
+        "assembly:v600_garden_tree_05"
+      ],
+      "spheres": 117
+    },
+    {
+      "prefab": "9457cf9b8e6dfab03f2caf84d76afd588895a76ad0e90c02f8bf4a1361984be7:0",
+      "objects": [
+        "assembly:v600_garden_tree_06",
+        "assembly:v600_garden_tree_07"
+      ],
+      "spheres": 36
+    },
+    {
+      "prefab": "18ca679249195c2ea18b97d04105240a7f33cfd1e48b8525dea8fb89b8df8902:0",
+      "objects": [
+        "assembly:v600_garden_tree_09",
+        "assembly:v600_garden_tree_10"
+      ],
+      "spheres": 32
+    }
+  ]
+}
