@@ -1,0 +1,74 @@
+name: Z HLSL BENCH 003 - triangle scaling and capacity
+on:
+  push:
+    branches: [feature/z-hlsl-bench-003]
+    paths: ['tools/z_hlsl_bench_003/**','.github/workflows/z-hlsl-bench-003.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: z-hlsl-bench-003
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S tools/z_hlsl_bench_003 -B build-hlsl -G "Visual Studio 17 2022" -A x64
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cmake --build build-hlsl --config Release --parallel 4
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Validate paged shaders at every group size
+        shell: pwsh
+        run: |
+          foreach($g in @(32,64,128,256)){
+            & ./build-hlsl/Release/Z_HLSL_BENCH_003.exe --warp --smoke --triangles 8000000 --group $g --out "smoke/micro-g$g"
+            if($LASTEXITCODE){exit $LASTEXITCODE}
+            $rows=@(Import-Csv "smoke/micro-g$g/trials.csv")
+            $cost=@(Import-Csv "smoke/micro-g$g/cost.csv")
+            if($cost.Count -ne 65 -or $rows.Count -ne 650){throw 'Incomplete micro campaign'}
+            if(@($rows|Where-Object{$_.valid_chunks -ne $_.expected_chunks}).Count){throw 'Invalid GPU timestamp'}
+            if(@($cost|Where-Object{$_.deterministic_sample_hash -eq 'NO' -or $_.quality -ne 'software_only'}).Count){throw 'Invalid output or software result mislabelled'}
+            Write-Host "Validated 65 shaders at G$g, six pages per stream."
+          }
+      - name: Package benchmark and check launcher syntax
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Z-HLSL-BENCH-003|Out-Null
+          Copy-Item build-hlsl/Release/Z_HLSL_BENCH_003.exe,tools/z_hlsl_bench_003/BENCH_Z_HLSL_003.bat,tools/z_hlsl_bench_003/BENCH_Z_HLSL_003_MICRO.bat,tools/z_hlsl_bench_003/BENCH_Z_HLSL_003.ps1,tools/z_hlsl_bench_003/README.md dist/Z-HLSL-BENCH-003
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path dist/Z-HLSL-BENCH-003/BENCH_Z_HLSL_003.ps1),[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){throw ($errors|Out-String)}
+      - name: Execute scaled 2M 4M 8M sweep and aggregation on WARP
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse dist/Z-HLSL-BENCH-003 smoke/launcher
+          & ./smoke/launcher/BENCH_Z_HLSL_003.ps1 -Smoke
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $dir=Get-ChildItem smoke/launcher -Directory|Where-Object {$_.Name -like 'Z-HLSL-003-Sweep-*'}|Select-Object -First 1
+          $points=@(Import-Csv (Join-Path $dir.FullName 'points-status.csv'))
+          $combined=@(Import-Csv (Join-Path $dir.FullName 'sweep-combined.csv'))
+          $knees=@(Import-Csv (Join-Path $dir.FullName 'rupture-candidates.csv'))
+          if($points.Count -ne 6 -or $combined.Count -ne 9 -or $knees.Count -ne 3){throw 'Incomplete global aggregation'}
+          if(@($points|Where-Object{$_.ok -ne 'True'}).Count -or @($combined|Where-Object{$_.quality -ne 'software_only'}).Count){throw 'Bad global result'}
+          foreach($n in @(2000000,4000000,8000000)){
+            $manifest=Get-Content (Join-Path $dir.FullName "up-n$n-g64/manifest.txt") -Raw
+            $pages=switch($n){2000000{2} 4000000{3} 8000000{6}}
+            if($manifest -notmatch "geometry_pages_per_stream=$pages"){throw 'Page count mismatch'}
+          }
+          Write-Host 'Validated paired 2M/4M/8M scaled global sweeps and software-only labels.'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Z-HLSL-BENCH-003-Windows-x64
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Z-HLSL-003-software-smoke
+          path: smoke/
+          if-no-files-found: warn
