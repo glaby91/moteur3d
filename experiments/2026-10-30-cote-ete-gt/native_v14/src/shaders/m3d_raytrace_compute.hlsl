@@ -319,12 +319,13 @@ float3 secondaryRadiance(Ray ray,uint maxBounces,uint seed) {
             if(transmission<=.05f) {
                 result+=throughput*lit;
                 if(bounce+1u>=maxBounces)return result;
+                // GPC-R007: terminate exhausted paths before building their next normal.
+                throughput*=base*(1.f-saturate(material.metallic));
+                if(max(throughput.x,max(throughput.y,throughput.z))<.02f)return result;
                 float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
                 if(dot(geom,ray.direction)>0.f)geom=-geom;
                 float3 transportNormal=normalize(geom*.85f+n*.15f);
                 if(dot(transportNormal,ray.direction)>0.f)transportNormal=-transportNormal;
-                throughput*=base*(1.f-saturate(material.metallic));
-                if(max(throughput.x,max(throughput.y,throughput.z))<.02f)return result;
                 float3 axis=abs(transportNormal.y)<.9f?float3(0.f,1.f,0.f):float3(1.f,0.f,0.f);
                 float3 tangent=normalize(cross(axis,transportNormal));
                 float3 bitangent=normalize(cross(transportNormal,tangent));
