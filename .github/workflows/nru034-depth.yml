@@ -1,0 +1,66 @@
+name: NRU034 depth-aware local HDR masters
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru034-depth.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y blender python3-numpy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          unzip -q scene.zip -d source
+      - name: Acquire actual contextual radiance and native first-hit depth
+        run: blender -b --python-exit-code 1 --python v17/nru/spherical018/acquire_depth034.py -- --scene source/benchmark-civic/scene.json --plan plan/zorb-plan.json --out part/shells --shard ${{ matrix.shard }} --shards 20 --size 128 --samples 16
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru034-depth-shard-${{ matrix.shard }}
+          path: part/
+          compression-level: 1
+          retention-days: 90
+  pack:
+    needs: capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy OpenEXR
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nru034-depth-shard-*
+          path: masters
+      - run: python v17/nru/spherical018/pack_depth034.py --root masters --plan plan/zorb-plan.json --out depth --side 64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru034-depth-atlas
+          path: depth/
+          compression-level: 1
