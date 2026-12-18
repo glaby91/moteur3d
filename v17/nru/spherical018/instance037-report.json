@@ -1,0 +1,19 @@
+{
+  "schema": "NRU037-instance-catalogue-v1",
+  "source_instances": 6576,
+  "logical_objects": 5265,
+  "physical_sphere_instances": 19244,
+  "original_unique_masters": 10463,
+  "reusable_masters": 7601,
+  "saved_acquisitions": 2862,
+  "existing_masters_preserved": 620,
+  "new_masters_to_acquire": 6981,
+  "max_vertex_error_m": 2.0950156149122004e-14,
+  "max_uv_error": 6.439293542825908e-14,
+  "rejected_collision_groups": 0,
+  "reused_master_count": 2010,
+  "max_instances_one_master": 1356,
+  "multi_sphere_objects": 918,
+  "max_light_sphere_radius_m": 3.3058891128188725,
+  "scope": "catalogue only; exact geometry/UV transform validation, no render or GPU speed claim"
+}
