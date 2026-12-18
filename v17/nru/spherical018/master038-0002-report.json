@@ -1,0 +1,35 @@
+{
+  "schema": "NRU038-single-master-v1",
+  "rank": 2,
+  "total_pending_queue": 6981,
+  "asset": "2230ee1a90fa7d19b5eef8bcff0bf6a40166b2dba6896661f12ce23911e68739",
+  "material": "prp_terrazzo_floor",
+  "instances": 756,
+  "max_instance_radius_m": 2.6328364101288178,
+  "profile": {
+    "face_side": 4096,
+    "tile_side": 1024,
+    "samples": 32,
+    "atlas_extent": [
+      16384,
+      12288
+    ],
+    "pitch_m": 0.0012855646533832118,
+    "expected_tiles": 96
+  },
+  "archive_key": "0002-2230ee1a90fa7d19b5eef8bcff0bf6a40166b2dba6896661f12ce23911e68739-f4096-t1024-s32",
+  "release_tag": "nru038-intrinsic-bank-001",
+  "resume_run_id": "",
+  "asset_source_sha256": "2ae16adcf988435f9169f3fa14f7b3046af4b7727c98ffb80dfa3aaf772c7e43",
+  "verified": true,
+  "validation_opaque_samples": 16742622,
+  "tiles": 96,
+  "native_hdr_bytes": 273764487,
+  "elapsed_acquisition_s": 119.62019706799992,
+  "fingerprint": "417079d96eea7ba1232cfe6a85944cabae9ea75553d46120cbee84d0f5fefd81",
+  "source_scene_sha256": "2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162",
+  "execution": "local Blender 4.3.2; verified with OpenEXR",
+  "material_limitation": "Source PBR has a procedural recipe but no image files; current Blender material importer preserves base color/roughness/metallic, not the procedural microtexture.",
+  "archive_sha256": "50354eb4e1bd13ab6a1edc657dd4c1491533b9ae993c901cd16a1120465ccf0c",
+  "archive_bytes": 273858905
+}
