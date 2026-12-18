@@ -1,0 +1,30 @@
+name: SPV Compute C010
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'v17/vulkan/compute/**'
+      - '.github/workflows/spv-compute-c010.yml'
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y glslang-tools spirv-tools libvulkan-dev
+      - name: Compile and validate shader
+        working-directory: v17/vulkan/compute
+        run: |
+          glslangValidator -V --target-env vulkan1.1 -I. trace.comp -o trace.spv
+          spirv-val --target-env vulkan1.1 trace.spv
+          spirv-dis trace.spv -o trace.spvasm
+      - name: Compile host interfaces
+        working-directory: v17/vulkan/compute
+        run: |
+          printf '#include "dispatch.h"\n#include "gi_cache.h"\n#include "genesis_visibility.h"\nint main(){return 0;}\n' > /tmp/spv_check.cpp
+          c++ -std=c++17 -I. -fsyntax-only /tmp/spv_check.cpp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spv-compute-c010
+          path: |
+            v17/vulkan/compute/trace.spv
+            v17/vulkan/compute/trace.spvasm
