@@ -202,6 +202,7 @@ struct ComputeCache {
  bool trackedScene=false;
  bool sceneReady=false;
  bool shaderTimeSet=false;
+ UINT groupX=8,groupY=8;
  std::filesystem::file_time_type shaderTime{};
  UINT w=0,h=0,nodeCount=0,triangleCount=0,materialCount=0,lightCount=0;
  UINT indirectWidth=0,indirectHeight=0;
@@ -277,12 +278,20 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  std::error_code fsError;
  const auto modified=std::filesystem::last_write_time(shaderPath,fsError);
  if(fsError){error=L"Shader HLSL absent : "+shaderPath.wstring();return false;}
- if(c.shader.Get()==nullptr||c.indirectShader.Get()==nullptr||
+ UINT groupX=8,groupY=8;
+ const char* shape=std::getenv("CSE_WARP_GPC_GROUP_004");
+ if(shape&&std::strcmp(shape,"16x4")==0){groupX=16;groupY=4;}
+ else if(shape&&std::strcmp(shape,"32x2")==0){groupX=32;groupY=2;}
+ else if(shape&&std::strcmp(shape,"8x4")==0){groupX=8;groupY=4;}
+ else if(shape&&std::strcmp(shape,"16x8")==0){groupX=16;groupY=8;}
+ const std::string gx=std::to_string(groupX),gy=std::to_string(groupY);
+ const D3D_SHADER_MACRO macros[]={{"CSE_GPC_GROUP_X",gx.c_str()},{"CSE_GPC_GROUP_Y",gy.c_str()},{nullptr,nullptr}};
+ if(c.groupX!=groupX||c.groupY!=groupY||c.shader.Get()==nullptr||c.indirectShader.Get()==nullptr||
     !c.shaderTimeSet||c.shaderTime!=modified){
   // Compile both kernels from the same HLSL file as one atomic replacement.
   auto compile=[&](const char* entry,ComPtr<ID3D11ComputeShader>& result)->bool {
    ComPtr<ID3DBlob> bytecode,diagnostics;
-   const HRESULT hr=D3DCompileFromFile(shaderPath.c_str(),nullptr,
+   const HRESULT hr=D3DCompileFromFile(shaderPath.c_str(),macros,
           D3D_COMPILE_STANDARD_FILE_INCLUDE,entry,"cs_5_0",
           D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bytecode,&diagnostics);
    if(FAILED(hr)){
@@ -304,7 +313,7 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
   ComPtr<ID3D11ComputeShader> primary,indirect;
   if(!compile("CSMain",primary)||!compile("CSIndirect",indirect))return false;
   c.shader=primary;c.indirectShader=indirect;c.shaderTime=modified;
-  c.shaderTimeSet=true;c.indirectValid=false;
+  c.shaderTimeSet=true;c.indirectValid=false;c.groupX=groupX;c.groupY=groupY;
  }
  // V16 runtime scenes have unique identity + explicit modification revision:
  // no full scan of their 2048-pixel PBR mip chains on every camera movement.
@@ -523,8 +532,8 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
    ID3D11UnorderedAccessView* giViews[3]={
         nullptr,c.indirectLightUav.Get(),c.indirectGeoUav.Get()};
    c.ctx->CSSetUnorderedAccessViews(0,3,giViews,nullptr);
-   c.ctx->Dispatch((params.indirectWidth+7u)/8u,
-                   (params.indirectHeight+7u)/8u,1u);
+   c.ctx->Dispatch((params.indirectWidth+groupX-1u)/groupX,
+                   (params.indirectHeight+groupY-1u)/groupY,1u);
    // D3D11 forbids the same texture bound as UAV and SRV concurrently.
    c.ctx->CSSetUnorderedAccessViews(0,3,nullUavs,nullptr);
    c.ctx->CSSetShaderResources(0,8,nullSrvs);
@@ -543,7 +552,7 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  // during the nearest-donor reconstruction after readback.
  const UINT rayWidth=params.primaryQuarter?UINT((w+1)/2):UINT(w);
  const UINT rayHeight=params.primaryQuarter?UINT((h+1)/2):UINT(h);
- c.ctx->Dispatch((rayWidth+7u)/8u,(rayHeight+7u)/8u,1u);
+ c.ctx->Dispatch((rayWidth+groupX-1u)/groupX,(rayHeight+groupY-1u)/groupY,1u);
  c.ctx->CSSetUnorderedAccessViews(0,3,nullUavs,nullptr);
  c.ctx->CSSetShaderResources(0,8,nullSrvs);
  ID3D11SamplerState* noSampler=nullptr;
