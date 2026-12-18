@@ -1,0 +1,93 @@
+name: NRU031 native 16K angular master pilot
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru031-native16k.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require actual NRU029 reconstruction before expensive native capture
+        run: |
+          python - <<'PY'
+          import json,subprocess,time
+          for _ in range(330):
+              r=json.loads(subprocess.check_output(['gh','api','repos/glaby91/moteur3d/actions/runs/50269849055']))
+              if r['status']=='completed':
+                  if r['conclusion']!='success':raise SystemExit('NRU029 reconstruction failed')
+                  break
+              time.sleep(30)
+          else:raise SystemExit('NRU029 did not complete')
+          PY
+  tile:
+    needs: wait
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        tile: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y blender python3-numpy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          unzip -q scene.zip -d source
+          test -f source/benchmark-civic/scene.json
+      - name: Render native 16K camera tile with overlap guard
+        run: blender -b --python-exit-code 1 --python v17/nru/spherical018/acquire_tiles031.py -- --scene source/benchmark-civic/scene.json --plan plan/zorb-plan.json --out master --view 0 --width 16384 --height 16384 --tile 4096 --tile-index ${{ matrix.tile }} --halo 32 --samples 32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru031-native-tile-${{ matrix.tile }}
+          path: master/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 90
+  validate:
+    needs: tile
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy OpenEXR Pillow
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nru031-native-tile-*
+          path: masters
+      - name: Validate 16 native tile cores and extract 4K derivative at one pixel per 16
+        run: python v17/nru/spherical018/pack_tiles031.py --root masters --out derived --step 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nru031-native-index
+          path: derived/
+  preserve:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python v17/nru/spherical018/archive_masters029.py --run "${{ github.run_id }}" --prefix nru031-native-tile- --prefix nru031-native-index --expected 17
