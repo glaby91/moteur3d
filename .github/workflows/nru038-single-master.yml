@@ -1,0 +1,137 @@
+name: NRU038 acquire one master
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['v17/nru/spherical018/master038-request.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: nru038-single-master
+  cancel-in-progress: false
+jobs:
+  master:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NRU: v17/nru/spherical018
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy OpenEXR
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49910750467
+          name: NRU020-catalogue
+          path: catalogue
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50301108226
+          name: NRU037-object-instance-catalogue
+          path: instances
+      - name: Prepare exactly one authored master
+        id: prepare
+        run: |
+          python "$NRU/master_queue038.py" --queue instances/acquisition-plan.json --catalogue catalogue --request "$NRU/master038-request.json" --out pilot
+          python - <<'PY'
+          import json,os
+          j=json.load(open('pilot/job.json'));p=j['profile']
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              for k,v in dict(key=j['archive_key'],tag=j['release_tag'],resume=j['resume_run_id'],face=p['face_side'],tile=p['tile_side'],samples=p['samples']).items(): print(f'{k}={v}',file=f)
+          PY
+      - name: Check durable master bank before rendering
+        id: existing
+        env:
+          TAG: ${{ steps.prepare.outputs.tag }}
+          KEY: ${{ steps.prepare.outputs.key }}
+        run: |
+          mkdir -p bank
+          if gh release view "$TAG" --json assets --jq '.assets[].name' > /tmp/nru038-assets 2>/dev/null && grep -Fxq "$KEY.zip" /tmp/nru038-assets; then
+            gh release download "$TAG" --pattern "$KEY.zip" --dir .
+            unzip -q "$KEY.zip" -d bank
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.existing.outputs.found == 'false' && steps.prepare.outputs.resume != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.prepare.outputs.resume }}
+          name: nru038-checkpoint-${{ steps.prepare.outputs.key }}
+          path: bank
+      - name: Install offline Blender teacher
+        if: steps.existing.outputs.found == 'false'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y blender python3-numpy
+      - name: Fetch unchanged WARP source textures
+        if: steps.existing.outputs.found == 'false'
+        run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip' | sha256sum -c
+          unzip -q scene.zip -d source
+      - name: Acquire only requested master; checkpoint every native tile
+        if: steps.existing.outputs.found == 'false'
+        env:
+          FACE: ${{ steps.prepare.outputs.face }}
+          TILE: ${{ steps.prepare.outputs.tile }}
+          SAMPLES: ${{ steps.prepare.outputs.samples }}
+        run: |
+          blender -b --python-exit-code 1 --python "$NRU/master_sphere038.py" -- acquire --catalogue pilot --plan pilot/plan.json --texture-root source/benchmark-civic --out bank --face "$FACE" --tile "$TILE" --samples "$SAMPLES"
+      - name: Verify native HDR layers and exact master identity
+        run: |
+          python "$NRU/master_sphere038.py" verify bank --expected 1
+          mkdir -p report
+          python - <<'PY'
+          import json,pathlib
+          j=json.load(open('pilot/job.json'));p=j['profile']
+          m=json.load(open('bank/'+j['asset']+'/manifest.json'))
+          assert m['asset']==j['asset'] and m['source_asset_sha256']==j['asset_source_sha256'] and m['complete']
+          assert m['face_side']==p['face_side'] and m['tile_side']==p['tile_side'] and m['samples']==p['samples']
+          assert len(m['views'])==p['expected_tiles']
+          r=dict(j,verified=True,tiles=len(m['views']),native_hdr_bytes=sum(v['bytes'] for v in m['views']),elapsed_acquisition_s=m['seconds'],fingerprint=m['fingerprint'])
+          pathlib.Path('report/report.json').write_text(json.dumps(r,indent=2))
+          print(json.dumps(r,indent=2))
+          PY
+      - name: Preserve original immutable HDR master in draft bank
+        if: steps.existing.outputs.found == 'false'
+        env:
+          TAG: ${{ steps.prepare.outputs.tag }}
+          KEY: ${{ steps.prepare.outputs.key }}
+        run: |
+          python - <<'PY'
+          import pathlib,zipfile,os
+          root=pathlib.Path('bank');dest=pathlib.Path(os.environ['KEY']+'.zip')
+          with zipfile.ZipFile(dest,'w',compression=zipfile.ZIP_STORED,allowZip64=True) as z:
+              for p in sorted(root.rglob('*')):
+                  if p.is_file():z.write(p,p.relative_to(root))
+          assert dest.stat().st_size < 1900000000, 'archive exceeds safe single-asset size; keep checkpoint and split before publishing'
+          PY
+          sha256sum "$KEY.zip" > "report/archive.sha256"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "NRU038 intrinsic master bank (private draft) $TAG" --notes "Native multilayer EXR masters. One immutable asset per requested master. Not a published WARP release."
+          fi
+          gh release upload "$TAG" "$KEY.zip"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.prepare.outcome == 'success'
+        with:
+          name: nru038-checkpoint-${{ steps.prepare.outputs.key }}
+          path: bank/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nru038-single-master-report
+          path: |
+            report/
+            pilot/job.json
+          if-no-files-found: warn
