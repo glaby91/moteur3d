@@ -1,0 +1,146 @@
+name: NRU037 reusable sphere instances
+on:
+  push:
+    branches: [feature/nru018-spherical]
+    paths: ['.github/workflows/nru037-instances.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  catalogue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49910750467
+          name: NRU020-catalogue
+          path: catalogue
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50176138729
+          name: nru026-plan
+          path: plan
+      - name: Validate full scene and immutable geode
+        run: |
+          python v17/nru/spherical018/test_instances037.py
+          python v17/nru/spherical018/scene_instances037.py --catalogue catalogue --plan plan/zorb-plan.json --out instances
+          python - <<'PY'
+          import json,math
+          actual=json.load(open('instances/report.json'))
+          expected=json.load(open('v17/nru/spherical018/instance037-report.json'))
+          for k,v in expected.items():
+              if k in ('max_vertex_error_m','max_uv_error'):
+                  assert actual[k]<2e-8,(k,actual[k])
+              elif isinstance(v,float):
+                  assert math.isclose(actual[k],v,abs_tol=1e-8),(k,actual[k],v)
+              else:
+                  assert actual[k]==v,(k,actual[k],v)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU037-object-instance-catalogue
+          path: instances/
+          retention-days: 90
+      - name: Prepare real reusable tile and vegetation pilot
+        run: |
+          mkdir -p pilot
+          python - <<'PY'
+          import json,shutil
+          ids=[m['asset'] for m in json.load(open('instances/acquisition-plan.json'))['masters'][:2]]
+          assets=[a for a in json.load(open('catalogue/assets.json')) if a['id'] in ids]
+          assert len(assets)==2
+          json.dump(assets,open('pilot/assets.json','w'))
+          json.dump({'masters':[{'asset':i} for i in ids]},open('pilot/plan.json','w'))
+          for f in ('materials.json','pbr.json'):shutil.copyfile('catalogue/'+f,'pilot/'+f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU037-pilot-source
+          path: pilot/
+  compose:
+    needs: catalogue
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy OpenEXR pillow playwright
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y blender python3-numpy
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU037-pilot-source
+          path: pilot
+      - uses: actions/download-artifact@v4
+        with:
+          name: NRU037-object-instance-catalogue
+          path: instances
+      - run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          echo '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162  scene.zip' | sha256sum -c
+          unzip -q scene.zip -d source
+      - name: Acquire two actual Blender HDR masters once
+        run: |
+          blender -b --python-exit-code 1 --python v17/nru/spherical018/master_sphere027.py -- acquire --catalogue pilot --plan pilot/plan.json --texture-root source/benchmark-civic --out bank --face 512 --tile 512 --samples 8
+          python v17/nru/spherical018/master_sphere027.py verify bank --expected 2
+      - name: Compose actual instances from HDR only
+        run: |
+          python v17/nru/spherical018/export_instances037.py --catalogue instances --bank bank --viewer v17/nru/spherical018/viewer_instances037.html --out viewer --step 8
+          python - <<'PY'
+          import json
+          m=json.load(open('viewer/manifest.json'))
+          assert m['masters']==2 and m['instances']==2112
+          assert m['max_bound_excess_m']<=2e-5
+          assert m['master_bytes']==m['unique_points']*48
+          assert m['instance_bytes']==2112*88
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU037-reusable-master-pilot
+          path: |
+            viewer/
+            bank/
+          compression-level: 1
+          retention-days: 90
+      - name: Check WebGL instanced composition in two camera views
+        run: |
+          playwright install --with-deps chromium
+          python -m http.server 8765 --directory viewer > /tmp/nru-http.log 2>&1 &
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          from PIL import Image
+          import numpy as np
+          with sync_playwright() as p:
+              browser=p.chromium.launch(args=['--use-angle=swiftshader','--enable-unsafe-swiftshader','--no-sandbox'])
+              page=browser.new_page(viewport={'width':1024,'height':768})
+              page.goto('http://127.0.0.1:8765')
+              page.wait_for_function('window.NRU037 !== undefined',timeout=120000)
+              state=page.evaluate('window.NRU037')
+              print(state)
+              assert state['ready'] and state['error']==0 and state['drawCalls']==2 and state['instances']==2112
+              page.screenshot(path='viewer/view-a.png')
+              page.mouse.move(650,420);page.mouse.down();page.mouse.move(790,480,steps=1);page.mouse.up()
+              page.screenshot(path='viewer/view-b.png')
+              browser.close()
+          a=np.asarray(Image.open('viewer/view-a.png'))[200:,:,:3]
+          b=np.asarray(Image.open('viewer/view-b.png'))[200:,:,:3]
+          assert np.std(a)>5 and np.mean(np.abs(a.astype(float)-b))>.1
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NRU037-instance-viewer-verified
+          path: viewer/
+          compression-level: 1
+          retention-days: 90
