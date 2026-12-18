@@ -27,6 +27,11 @@ jobs:
           run-id: 50176138729
           name: nru026-plan
           path: plan
+      - name: Retrieve exact original ZORB scene release
+        run: |
+          curl -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o scene.zip
+          unzip -q scene.zip -d source
+          test -f source/benchmark-civic/scene.json
       - name: Acquire native 4K angular HDR layer from authored scene
         run: blender -b --python-exit-code 1 --python v17/nru/spherical018/acquire_angular029.py -- --scene source/benchmark-civic/scene.json --plan plan/zorb-plan.json --out master --view ${{ matrix.view }} --width 4096 --height 4096 --samples 32
       - uses: actions/upload-artifact@v4
