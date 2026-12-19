@@ -1,30 +1,38 @@
-name: SPV Compute C010
+name: SPV Compute C011-C018 (manual)
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'v17/vulkan/compute/**'
-      - '.github/workflows/spv-compute-c010.yml'
 jobs:
   compile:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y glslang-tools spirv-tools libvulkan-dev
-      - name: Compile and validate shader
-        working-directory: v17/vulkan/compute
+      - run: sudo apt-get update && sudo apt-get install -y glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers
+      - name: Compile GLSL and shared PBR HLSL to SPIR-V
+        shell: bash
         run: |
-          glslangValidator -V --target-env vulkan1.1 -I. trace.comp -o trace.spv
-          spirv-val --target-env vulkan1.1 trace.spv
-          spirv-dis trace.spv -o trace.spvasm
-      - name: Compile host interfaces
-        working-directory: v17/vulkan/compute
+          set -euxo pipefail
+          mkdir -p spv
+          src=experiments/2026-10-30-cote-ete-gt/native_v14
+          glslangValidator -V --target-env vulkan1.1 -Iv17/vulkan/compute v17/vulkan/compute/trace.comp -o spv/compute-trace.spv
+          for pair in main:CSMain gi:CSIndirect visibility:CSVisibility; do
+            pass=${pair%:*}; entry=${pair#*:}
+            glslangValidator -D -V --target-env vulkan1.1 --hlsl-offsets -DCSE_VULKAN_COMPUTE=1 -S comp -e "$entry" "$src/src/shaders/m3d_raytrace_compute.hlsl" -o "spv/compute-$pass.spv"
+          done
+          for shader in spv/*.spv; do
+            spirv-val --target-env vulkan1.1 "$shader"
+            spirv-dis "$shader" -o "${shader%.spv}.spvasm"
+          done
+          printf '#include "dispatch.h"\n#include "gi_cache.h"\n#include "genesis_visibility.h"\nint main(){return 0;}\n' >/tmp/spv_check.cpp
+          c++ -std=c++17 -Iv17/vulkan/compute -fsyntax-only /tmp/spv_check.cpp
+          c++ -std=c++17 -O2 -I"$src" v17/vulkan/compute/render_spirv.cpp v17/vulkan/compute/smoke.cpp -lvulkan -pthread -o spv/smoke
+      - name: Optional software Vulkan correctness test (not a hardware performance benchmark)
+        env:
+          CSE_WARP_SPV_ALLOW_CPU: "1"
         run: |
-          printf '#include "dispatch.h"\n#include "gi_cache.h"\n#include "genesis_visibility.h"\nint main(){return 0;}\n' > /tmp/spv_check.cpp
-          c++ -std=c++17 -I. -fsyntax-only /tmp/spv_check.cpp
+          set -o pipefail
+          spv/smoke spv | tee spv/smoke.csv
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: spv-compute-c010
-          path: |
-            v17/vulkan/compute/trace.spv
-            v17/vulkan/compute/trace.spvasm
+          name: spv-compute-c018
+          path: spv/

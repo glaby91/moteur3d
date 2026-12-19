@@ -176,6 +176,9 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     unsigned threads=1; bool avx2=false,gpu=false;
     // Number of actual primary BVH queries before pixel reconstruction.
     uint64_t primarySamples=0;
+    // Native Vulkan Compute timings (GPU timestamps, not CPU wall clock).
+    bool spvComputeActive=false,spvComputeTimingValid=false,spvGiReused=false,spvVisibilityReused=false;
+    double spvVisibilityMs=0,spvGiMs=0,spvMainMs=0,spvReadbackMs=0;
     bool dxR001Enabled=false;
     uint32_t dxLightReferenceCount=0,dxLightSubmittedCount=0; };
 struct Light { V p; float radius,intensity; V color; bool exterior=false; V emissionDirection{}; float coneCos=-1.f; };
@@ -466,3 +469,4 @@ std::vector<uint32_t> antialiasEdges4Avx2(const std::vector<uint32_t>& src,int w
 std::vector<uint32_t> bloomGlow(const std::vector<uint32_t>& src,int w,int h,unsigned threads,float strength=0.22f);
 std::vector<uint32_t> denoiseBilateral(const std::vector<uint32_t>& src,int w,int h,unsigned threads);
 }
+

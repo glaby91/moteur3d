@@ -3008,9 +3008,13 @@ private:
         directDisplayBox_->setChecked(false);
         directDisplayBox_->setEnabled(false);
 #endif
+        bool spvCompute=false;
+#ifdef CSE_WARP_SPV_COMPUTE
+        spvCompute=qEnvironmentVariable("CSE_WARP_COMPUTE_SPIRV")==QStringLiteral("1");
+#endif
         backendBox_->addItems({
             QStringLiteral("CPU Ray Tracing PBR + GI"),
-            QStringLiteral("DirectX 11 Compute"),
+            spvCompute?QStringLiteral("Vulkan Compute SPIR-V"):QStringLiteral("DirectX 11 Compute"),
             QStringLiteral("CPU GI — profil historique 2 rebonds"),
             QStringLiteral("CPU GI — profil historique 4 rebonds"),
             QStringLiteral("DirectX 11 Raster"),
@@ -3029,7 +3033,7 @@ private:
         backendBox_->setItemData(nruIndex,0,Qt::UserRole-1);
         backendBox_->setItemData(nruIndex,QStringLiteral("NRU012 retiré des essais WARP ; successeur en développement séparé."),Qt::ToolTipRole);
 #ifndef _WIN32
-        backendBox_->setItemData(1,0,Qt::UserRole-1);
+        if(!spvCompute)backendBox_->setItemData(1,0,Qt::UserRole-1);
         backendBox_->setItemData(4,0,Qt::UserRole-1);
         backendBox_->setItemData(6,0,Qt::UserRole-1);
 #endif
@@ -3049,6 +3053,7 @@ private:
         else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
         else if(sceneProfile==QStringLiteral("master"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
         if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
+        if(spvCompute)backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Compute));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
         addToolBarBreak(Qt::TopToolBarArea);
@@ -3210,7 +3215,7 @@ private:
         form->addRow(QStringLiteral("Résolution"),qualityBox_);
         form->addRow(QStringLiteral("Échantillons CPU PBR + GI"),giSamples_);
         form->addRow(QStringLiteral("Nombre de rebonds CPU"),giBounces_);
-        form->addRow(QStringLiteral("Profil GI D3D11 Compute"),computeGiProfileBox_);
+        form->addRow(QStringLiteral("Profil GI Compute"),computeGiProfileBox_);
         form->addRow(QStringLiteral("Heure solaire"),sunHour_);
         form->addRow(cloudAnimationBox_);
         form->addRow(dayNightCycleBox_);

@@ -428,6 +428,43 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endforeach()
             add_custom_target(v17_z_escargot_spirv_shaders
                 DEPENDS ${V17_ESCARGOT_SPIRV})
+            # SPV-C011+: shared HLSL PBR kernels, compiled to Vulkan 1.1 SPIR-V.
+            # The opt-in UI switch deliberately preserves the legacy Compute backend ID.
+            option(CSE_WARP_SPV_COMPUTE "Build experimental native Vulkan Compute" ON)
+            if(CSE_WARP_SPV_COMPUTE AND NOT CSE_WARP_NATIVE_BACKENDS)
+                set(spv_hlsl "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl")
+                foreach(pass IN ITEMS main gi visibility)
+                    if(pass STREQUAL "main")
+                        set(entry CSMain)
+                    elseif(pass STREQUAL "gi")
+                        set(entry CSIndirect)
+                    else()
+                        set(entry CSVisibility)
+                    endif()
+                    set(out "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/compute-${pass}.spv")
+                    add_custom_command(OUTPUT "${out}"
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                        COMMAND "${V17_GLSLANG_VALIDATOR}" -D -V --target-env vulkan1.1
+                            --hlsl-offsets -DCSE_VULKAN_COMPUTE=1 -S comp -e "${entry}"
+                            "${spv_hlsl}" -o "${out}"
+                        DEPENDS "${spv_hlsl}" VERBATIM)
+                    list(APPEND V17_VULKAN_SPIRV "${out}")
+                endforeach()
+                # Standalone compact ray query kept alongside the shared PBR renderer.
+                set(trace_out "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/compute-trace.spv")
+                add_custom_command(OUTPUT "${trace_out}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}" -V --target-env vulkan1.1
+                        "-I${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/trace.comp" -o "${trace_out}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/trace.comp"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/intersections.glsl"
+                    VERBATIM)
+                list(APPEND V17_VULKAN_SPIRV "${trace_out}")
+                target_sources(moteur3d_v17 PRIVATE vulkan/compute/render_spirv.cpp)
+                target_link_libraries(moteur3d_v17 PRIVATE Vulkan::Vulkan)
+                target_compile_definitions(moteur3d_v17 PRIVATE CSE_WARP_SPV_COMPUTE=1)
+            endif()
             add_custom_target(v17_vulkan_spirv DEPENDS ${V17_VULKAN_SPIRV})
             add_dependencies(moteur3d_v17 v17_vulkan_spirv)
             add_custom_command(TARGET moteur3d_v17 POST_BUILD
@@ -981,3 +1018,4 @@ if(WIN32)
         target_compile_options(v17_genesis011_check PRIVATE /O2 /EHsc /utf-8 /DNOMINMAX)
     endif()
 endif()
+

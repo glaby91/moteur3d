@@ -1,4 +1,7 @@
 #include "moteur3d_v17_render.h"
+#ifdef CSE_WARP_SPV_COMPUTE
+#include "vulkan/compute/render_spirv.h"
+#endif
 #include "backends/owned_pixel_image.h"
 #include "escargot/snail_vision.h"
 #include "weather/solar_cycle.h"
@@ -148,7 +151,12 @@ void switchResources(int backend){
     const auto next=resourceFamily(backend);
     const auto release=releaseOnSwitch(previous,next);
     if(release.dx)m3d::releaseDirectX11ResourcesForCurrentThread();
-    if(release.compute)m3d::releaseCompute11SceneResources();
+    if(release.compute){
+        m3d::releaseCompute11SceneResources();
+#ifdef CSE_WARP_SPV_COMPUTE
+        m3d::vkcompute::releaseSpirv();
+#endif
+    }
     if(release.vulkan){
         m3d::releaseVulkanDirectForCurrentThread();
         m3d::releaseVulkanPreviewForCurrentThread();
@@ -265,6 +273,14 @@ void collectRasterPresentation(const Request& request,BackendResult& backend,
 }
 
 void reportGpuFailure(const BackendResult& backend,Result& result,const RenderWork& work){
+#ifdef CSE_WARP_SPV_COMPUTE
+    if(!work.raster&&qEnvironmentVariable("CSE_WARP_COMPUTE_SPIRV")==QStringLiteral("1")){
+        result.error=QStringLiteral("Échec du rendu Vulkan Compute SPIR-V : %1. Aucun basculement automatique.")
+            .arg(QString::fromStdWString(backend.reason));
+        result.renderer=QStringLiteral("V17 Vulkan Compute SPIR-V — erreur");
+        return;
+    }
+#endif
     result.error=QStringLiteral(
         "Échec du rendu GPU %1 : %2. Aucun basculement automatique vers le CPU.")
         .arg(work.lumaTrace?QStringLiteral("LumaTrace BVH4"):
@@ -461,3 +477,4 @@ Result execute(const Request& request){
     return result;
 }
 } // namespace cse::v17render
+
