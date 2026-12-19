@@ -211,7 +211,9 @@ inline void sortLocalized(std::vector<WorkBlock>& blocks,const std::vector<uint3
 struct alignas(16) Extra {uint32_t groups,tilesX,tilesY,fallbackGroups;};
 static_assert(sizeof(WorkBlock)==8&&sizeof(Extra)==16,"GENESIS011 layout");
 struct Report {uint32_t projected=0,recordOverflow=0,tileOverflow=0,binEntries=0;};
-inline const char* optimizedHlsl=R"G011(
+// Keep each raw string below MSVC's 16 KiB literal limit (C2026).
+// Concatenate at runtime: exact shader bytes, including newlines, are unchanged.
+inline const char* optimizedHlslPart1=R"G011(
 struct Projected {float3 a;float3 b;float3 c;uint id;};
 StructuredBuffer<uint2> workBlocks : register(t2);
 RWStructuredBuffer<Projected> projected : register(u2);
@@ -385,7 +387,8 @@ void Culled(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  uint2 block=workBlocks[g];uint offset=(pow2Remainder(globalGroup,lanes))*(pow2Quotient(64u,lanes))+pow2Quotient(lane,lanes);
  if(offset>=block.y)return;
  uint id=block.x+offset,local=pow2Remainder(lane,lanes);if(id>=dims.z)return;
- float3 a=viewPoint(id*3),b=viewPoint(id*3+1),c=viewPoint(id*3+2);
+)G011";
+inline const char* optimizedHlslPart2=R"G011( float3 a=viewPoint(id*3),b=viewPoint(id*3+1),c=viewPoint(id*3+2);
  if(!all(isfinite(a))||!all(isfinite(b))||!all(isfinite(c)))return;
  #ifdef GENESIS013_COST_PROFILE
  float mn=min(a.z,min(b.z,c.z)),mx=max(a.z,max(b.z,c.z));
@@ -667,7 +670,7 @@ class Optimized {
   if(device_.Get()!=d){*this=Optimized{};device_=d;}
   if(!build_||!finish_||!compact_||!preparedBuild_||!preparedReplay_||!adaptiveBuild_||!adaptiveFinish_||!compactSmall_||!compactLarge_||!tile_||!tileOwned_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
    build_.Reset();finish_.Reset();compact_.Reset();preparedBuild_.Reset();preparedReplay_.Reset();adaptiveBuild_.Reset();adaptiveFinish_.Reset();compactSmall_.Reset();compactLarge_.Reset();tile_.Reset();tileOwned_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
-   std::string source=costProfilePrefix()+visibilityHlsl+optimizedHlsl;
+   std::string source=costProfilePrefix()+visibilityHlsl+optimizedHlslPart1+optimizedHlslPart2;
    const std::string preparedSource=costProfilePrefix()+visibilityHlsl+preparedHlsl;
    std::string repairSource=source;
    const std::string decl="RWBuffer<uint> owners : register(u1);";
