@@ -1113,7 +1113,7 @@ public:
             {"zflow_specialize_027",qEnvironmentVariable("CSE_WARP_ZFLOW_SPECIALIZE_027")==QStringLiteral("1")},
             {"zflow_shadow_027",qEnvironmentVariable("CSE_WARP_ZFLOW_RASTER_027")==QStringLiteral("1")},
             {"product_version",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
-            {"dx11_revision",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"dx11_shader_revision",QStringLiteral(CSE_WARP_COMPONENT_DX11_SHADER)},{"escargot_revision",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)},
+            {"compute_hlsl_revision",QStringLiteral(CSE_WARP_COMPONENT_D3D11_COMPUTE)},{"compute_spirv_revision",QStringLiteral(CSE_WARP_COMPONENT_VULKAN_COMPUTE)},{"dx11_revision",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"dx11_shader_revision",QStringLiteral(CSE_WARP_COMPONENT_DX11_SHADER)},{"escargot_revision",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)},
             {"lt25_main_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_MAIN_012")},
             {"lt25_block_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_BLOCK_LIGHT_012")},
             {"lt25_ranges_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_RANGES_012")},

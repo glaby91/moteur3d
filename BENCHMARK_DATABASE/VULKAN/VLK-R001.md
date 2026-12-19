@@ -1,0 +1,3 @@
+# VLK-R001
+Candidate https://github.com/glaby91/moteur3d/commit/3d4795116a985632847e4eb1768ae8ae6394f193 ; baseline daab4b8fb832718034dc4a6a14ae7e0ae14194bf.
+Scope main Vulkan opaque depth/color recording. Skip pipeline and vertex/index/descriptor binds when mesh, box or foliage visible range list is empty. No draw removed. Existing visibility and range merging unchanged. Optical descriptor compatibility and indexed optical path require validation; no change to synchronization. Candidate default. Test empty/nonempty categories, optical on/off, validation layers, exact image parity and CPU recording timing. Uncompiled, unmeasured; no FPS gain claimed.

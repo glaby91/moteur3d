@@ -99,6 +99,21 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("escargot_resident_geometry_bytes",double(t.escProfile.residentGeometryBytes));
     d.insert("escargot_draws",double(t.escProfile.draws));
     d.insert("escargot_cache_hit",t.escProfile.cacheHit);d.insert("escargot_completed",t.escProfile.completed);
+    d.insert("spv_compute_active",t.spvComputeActive);
+    if(t.spvComputeActive){
+        d.insert("spv_compute_timing_valid",t.spvComputeTimingValid);
+        d.insert("spv_software_device",t.spvSoftwareDevice);
+        d.insert("spv_adaptive_gi",t.spvAdaptiveGI);
+        d.insert("spv_visibility_enabled",t.spvVisibilityEnabled);
+        d.insert("spv_gi_reused",t.spvGiReused);
+        d.insert("spv_visibility_reused",t.spvVisibilityReused);
+        d.insert("spv_readback_cpu_ms",t.spvReadbackMs);
+        if(t.spvComputeTimingValid){
+            d.insert("spv_visibility_gpu_ms",t.spvVisibilityMs);
+            d.insert("spv_gi_gpu_ms",t.spvGiMs);
+            d.insert("spv_main_gpu_ms",t.spvMainMs);
+        }
+    }
     if(t.gpuTimingValid){d.insert("gpu_draw_ms",t.gpuDrawMs);d.insert("gpu_transfer_ms",t.gpuTransferMs);d.insert("gpu_total_ms",t.gpuTotalMs);}
     if(t.escProfile.gpuValid){d.insert("escargot_gpu_total_ms",t.escProfile.gpuTotalMs);d.insert("escargot_gpu_compute_ms",t.escProfile.computeGpuMs);d.insert("escargot_gpu_main_ms",t.escProfile.mainGpuMs);d.insert("escargot_gpu_copy_ms",t.escProfile.copyGpuMs);}
     

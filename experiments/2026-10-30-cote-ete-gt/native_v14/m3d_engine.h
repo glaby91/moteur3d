@@ -178,6 +178,7 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     uint64_t primarySamples=0;
     // Native Vulkan Compute timings (GPU timestamps, not CPU wall clock).
     bool spvComputeActive=false,spvComputeTimingValid=false,spvGiReused=false,spvVisibilityReused=false;
+    bool spvSoftwareDevice=false,spvAdaptiveGI=false,spvVisibilityEnabled=false;
     double spvVisibilityMs=0,spvGiMs=0,spvMainMs=0,spvReadbackMs=0;
     bool dxR001Enabled=false;
     uint32_t dxLightReferenceCount=0,dxLightSubmittedCount=0; };

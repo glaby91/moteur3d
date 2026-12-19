@@ -43,8 +43,8 @@ int main(int argc,char** argv){
  mode("M3D_PRIMARY_RAYS_25","1");
  if(!run(scene,cam,argv[1],quarter,d,1)||d.primarySamples!=54)return 7;
  for(int y=0;y<11;++y)for(int x=0;x<17;++x)if(quarter[y*17+x]!=quarter[(y&~1)*17+(x&~1)])return 8;
- std::cout<<"mode,wall_ms,gpu_total_ms,timing_valid,primary_samples,gi_reused,visibility_reused\n";
- auto line=[](const char* n,const Stats& s){std::cout<<n<<','<<s.ms<<','<<s.gpuTotalMs<<','<<s.spvComputeTimingValid<<','<<s.primarySamples<<','<<s.spvGiReused<<','<<s.spvVisibilityReused<<'\n';};
+ std::cout<<"mode,wall_ms,gpu_total_ms,timing_valid,software_device,primary_samples,gi_reused,visibility_reused\n";
+ auto line=[](const char* n,const Stats& s){std::cout<<n<<','<<s.ms<<','<<s.gpuTotalMs<<','<<s.spvComputeTimingValid<<','<<s.spvSoftwareDevice<<','<<s.primarySamples<<','<<s.spvGiReused<<','<<s.spvVisibilityReused<<'\n';};
  line("baseline",a);line("visibility",b);line("reused",c);line("moved_camera",e);line("quarter",d);
  vkcompute::releaseSpirv();return 0;
 }

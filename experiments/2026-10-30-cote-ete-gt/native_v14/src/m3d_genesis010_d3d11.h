@@ -353,7 +353,7 @@ void BuildGroup(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
  uint n=min(pendingCount,256u);
  if(lane==0u&&n>0u){
   InterlockedAdd(status[0],n,pendingBase);
-  if(pendingBase+n>options.w)InterlockedOr(status[1],1u);
+  if(pendingBase>options.w || n>options.w-pendingBase)InterlockedOr(status[1],1u);
  }
  GroupMemoryBarrierWithGroupSync();
  for(uint j=lane;j<n;j+=64u){
@@ -881,7 +881,7 @@ public:
  bool run(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,Params p,std::wstring& error,bool capture=false,const std::vector<WorkBlock>* blocks=nullptr,const ProfileMarkers* profile=nullptr){
   uint64_t pixels=uint64_t(p.dims[0])*p.dims[1]*p.options[0];
   if(!d||!c||!vertices||!p.dims[0]||!p.dims[1]||pixels>32ull*1024*1024||(p.options[0]!=1&&p.options[0]!=2&&p.options[0]!=4&&p.options[0]!=8)||!p.dims[2]||p.dims[2]>4000000||
-    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>27||(p.config[1]>=4&&!blocks)||
+    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>28||(p.config[1]>=4&&!blocks)||
     !p.config[3]||p.config[3]>64||(p.config[3]&(p.config[3]-1))){error=L"GENESIS010 invalid geometry/viewport";return false;}
   if(!ensure(d,uint32_t(pixels),error))return false;
   if(directMode(p.config[1])){

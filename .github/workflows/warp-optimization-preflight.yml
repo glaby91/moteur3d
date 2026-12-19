@@ -1,0 +1,160 @@
+name: WARP GENESIS017 - complete optimization preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/genesis-017-zgpu-integration]
+permissions:
+  contents: read
+concurrency:
+  group: warp-genesis017-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  spirv-compute:
+    uses: ./.github/workflows/spv-compute-c010.yml
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 135
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Configure and build complete desktop engine, shaders and tests
+        run: |
+          New-Item -ItemType Directory -Force diagnostics | Out-Null
+          cmake -S v17 -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DV17_REQUIRE_SCENE=OFF -DV17_BUNDLE_SCENE=OFF -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_SPV_COMPUTE=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA" 2>&1 | Tee-Object diagnostics/configure.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 4 2>&1 | Tee-Object diagnostics/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: CPU policies, HLSL group reflection and native raster smoke
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          ctest --test-dir build -C Release -R 'v16_hlsl_compute_shader|v17_scene_profile_policy|v17_cpu_optics_transport_math|v17_primary_quarter_exact_budget|v17_vulkan_incremental_dirty_policy|v17_genesis009_.*|v17_zmemory006_500|v17_zmemory_light_grid_checks|v17_d3d11_raster_warp' --no-tests=error --output-on-failure 2>&1 | Tee-Object diagnostics/ctest.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Coverage depth and owner parity, all 26 GPU modes
+        run: |
+          $check=Get-ChildItem build -Recurse -Filter v17_genesis011_check.exe | Select-Object -First 1
+          if (!$check) { throw 'Coverage checker missing' }
+          & $check.FullName 2386 2>&1 | Tee-Object diagnostics/genesis-2386.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Real-scene PBR, mip cache, group shapes and primary budgets
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          $check=Get-ChildItem build -Recurse -Filter v17_pbr_compute_smoke.exe | Select-Object -First 1
+          if (!$check) { throw 'PBR check missing' }
+          $scene=(Resolve-Path scenes/v16/pavillon01/scene.json).Path
+          & $check.FullName $scene 2>&1 | Tee-Object diagnostics/pbr-compute.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: DX11 optional changes and GENESIS tilehybrid day/night parity
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          $bench=Get-ChildItem build -Recurse -Filter v17_genesis010_bench.exe | Select-Object -First 1
+          if (!$bench) { throw 'GENESIS bench missing' }
+          $scene=(Resolve-Path scenes/v16/pavillon01/scene.json).Path
+          $diag=(Resolve-Path diagnostics).Path
+          function Run-Mode($name,$mode,$msaa){
+            & $bench.FullName $scene (Join-Path $diag $name) $mode 144 "$msaa" 1 1
+            if ($LASTEXITCODE) { throw "$name failed: $LASTEXITCODE" }
+          }
+          function Compare-Mode($a,$b){
+            foreach($hour in @(14,23)){
+              $ah=(Get-FileHash "$diag/$a-$hour-0.png").Hash
+              $bh=(Get-FileHash "$diag/$b-$hour-0.png").Hash
+              if($ah -ne $bh){throw "Image parity failed: $a / $b at $hour"}
+            }
+          }
+          foreach($msaa in @(1,8)){
+            Run-Mode "pineda-$msaa" pineda $msaa
+            Run-Mode "tilehybrid-$msaa" opt-tilehybrid-8 $msaa
+            Compare-Mode "pineda-$msaa" "tilehybrid-$msaa"
+            Run-Mode "dx11-$msaa" dx11 $msaa
+            foreach($flag in @('CSE_WARP_DX11_SHARED_RUNS_002','CSE_WARP_DX11_PACK_BOXES_003','CSE_WARP_DX11_LEAN_DEPTH_005')){
+              Set-Item "Env:$flag" '1'
+              Run-Mode "$flag-$msaa" dx11 $msaa
+              Remove-Item "Env:$flag"
+              Compare-Mode "dx11-$msaa" "$flag-$msaa"
+            }
+          }
+          'Software WARP results are correctness evidence only, not physical GPU performance.' | Set-Content diagnostics/target.txt
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: WARP-GENESIS017-Windows-preflight
+          path: |
+            diagnostics/*.log
+            diagnostics/*.csv
+            diagnostics/*.tsv
+            diagnostics/target.txt
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libvulkan-dev glslang-tools spirv-tools vulkan-tools mesa-vulkan-drivers libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xinput0 libpulse0 pulseaudio pulseaudio-utils xvfb xauth libssl3t64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtmultimedia
+          cache: true
+      - name: Build native V17 Vulkan renderer and shared compute core
+        run: |
+          set -o pipefail
+          mkdir -p diagnostics
+          cmake -S v17 -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_SPV_COMPUTE=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF -DV17_REQUIRE_SCENE=OFF -DV17_BUNDLE_SCENE=OFF -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee diagnostics/configure.log
+          cmake --build build --parallel 4 --target moteur3d_v17 v17_scene_editor moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke 2>&1 | tee diagnostics/build.log
+      - name: Validate Vulkan shader binaries and raster smoke on lavapipe
+        env:
+          QT_QPA_PLATFORM: offscreen
+          CSE_WARP_VK_ALLOW_SOFTWARE_TEST: '1'
+        run: |
+          set -euo pipefail
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
+          test -n "$VK_ICD_FILENAMES"
+          for shader in build/vulkan/*.spv; do
+            spirv-val --target-env vulkan1.3 "$shader"
+          done
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^v17_vulkan_' 2>&1 | tee diagnostics/ctest.log
+          (
+            cd build
+            ./v17_vulkan_gpu_smoke "$PWD/../diagnostics/vulkan-baseline.png"
+            CSE_WARP_VLK_PACK_BOXES_002=1 CSE_WARP_VLK_REUSE_DEPTH_005=1 ./v17_vulkan_gpu_smoke "$PWD/../diagnostics/vulkan-options.png"
+          ) 2>&1 | tee diagnostics/vulkan.log
+          cmp diagnostics/vulkan-baseline.png diagnostics/vulkan-options.png
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: WARP-GENESIS017-Linux-preflight
+          path: diagnostics/*.log
+          if-no-files-found: warn

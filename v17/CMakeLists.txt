@@ -15,6 +15,8 @@ m3d_render_module_revision("${V17_MODULE_MANIFEST}" cpu_lighting V17_COMPONENT_C
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" d3d11_raster V17_COMPONENT_DIRECTX11)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" d3d11_raster_shader V17_COMPONENT_DX11_SHADER)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" vulkan_raster V17_COMPONENT_VULKAN)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" vulkan_compute V17_COMPONENT_VULKAN_COMPUTE)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" d3d11_compute V17_COMPONENT_D3D11_COMPUTE)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_cpu V17_COMPONENT_LUMATRACE)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_gpu_compute V17_COMPONENT_LUMATRACE_GPU)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_escargot V17_COMPONENT_ESCARGOT)
@@ -461,8 +463,10 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
                             "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/intersections.glsl"
                     VERBATIM)
                 list(APPEND V17_VULKAN_SPIRV "${trace_out}")
-                target_sources(moteur3d_v17 PRIVATE vulkan/compute/render_spirv.cpp)
-                target_link_libraries(moteur3d_v17 PRIVATE Vulkan::Vulkan)
+                # Renderer consumes core-owned lighting globals. Build in the shared
+                # core (Windows data exports otherwise need explicit dllimport).
+                # Core already owns the Vulkan loader and its Windows delay-load.
+                target_sources(moteur3d_v16_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/render_spirv.cpp")
                 target_compile_definitions(moteur3d_v17 PRIVATE CSE_WARP_SPV_COMPUTE=1)
             endif()
             add_custom_target(v17_vulkan_spirv DEPENDS ${V17_VULKAN_SPIRV})

@@ -47,4 +47,13 @@ available, not fictitious EU stalls. The standalone smoke emits a small CSV.
 Actual integration into the existing Genesys raster coverage producer, GPU counters,
 and performance/visual comparisons on HD620 remain future validation work.
 
-Manual workflow: SPV Compute C011-C018 (manual). No push-triggered compile.
+The C018 build is linked into the shared core, which owns renderer globals and
+the optional Windows Vulkan loader. Its full renderer remains opt-in.
+The preflight also compiles GLSL lighting/transport helpers independently;
+these are not substituted for the shared HLSL production lighting.
+The standalone smoke emits the software-device flag; telemetry reports
+per-pass timings only when Vulkan timestamp queries are valid.
+
+Manual workflow: SPV Compute C011-C018 (manual). Consolidated desktop
+preflight: WARP GENESIS017 - complete optimization preflight, on the feature
+branch only. The audit commit uses skip CI so compilation remains pending.

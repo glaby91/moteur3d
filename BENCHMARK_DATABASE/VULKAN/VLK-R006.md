@@ -1,0 +1,3 @@
+# VLK-R006
+Candidate https://github.com/glaby91/moteur3d/commit/e70108f04267d57c6c0151096cdf0cbb49611339 ; baseline 0d06c0515ec3b009fa667ed69ce2f2fd13ba77de.
+Per-frame-slot cache of exact transparent triangle order and scene rebuild revision. Skip vertex memcpy and flush when order and revision match. Invalidate on allocation/rebuild; optical receiver upload unchanged. CPU order comparison and storage cost; verify all geometry mutation paths, slot retirement, camera rotation, optical mode, resize and image parity. Candidate default, uncompiled and unmeasured. No measured FPS or bandwidth gain.

@@ -308,7 +308,7 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
    // GPC-R010: verify compiled group dimensions against host dispatch.
    ComPtr<ID3D11ShaderReflection> reflection;
    if(FAILED(D3DReflect(bytecode->GetBufferPointer(),bytecode->GetBufferSize(),
-                       IID_ID3D11ShaderReflection,reinterpret_cast<void**>(reflection.GetAddressOf())))){
+                       __uuidof(ID3D11ShaderReflection),reinterpret_cast<void**>(reflection.GetAddressOf())))){
     error=L"Reflection HLSL impossible";return false;
    }
    UINT actualX=0,actualY=0,actualZ=0;

@@ -2247,6 +2247,7 @@ class VulkanRaster final {
         free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(boxTemplate_);free(boxInstances_);
         free(foliageTemplate_);free(foliageInstances_);
         fastBoxCache_=false;boxCpuCache_.clear();
+        packedSource002_.clear();
         ++glassRevision006_;glassUploaded006_.clear();glass_.clear();glassReceiverIds_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
         std::vector<vkmesh::BoxInstance> boxData;
@@ -2302,7 +2303,10 @@ class VulkanRaster final {
                 boxInstances_=uploadVertices(boxData.data(),boxData.size()*sizeof(vkmesh::BoxInstance));
             }
             boxCount_=uint32_t(boxData.size());
-            packedSource002_=boxData;
+            // Do not retain duplicate geometry in the default path. The packing
+            // option is selected when the scene is built; otherwise use original draws.
+            const char* retain002=std::getenv("CSE_WARP_VLK_PACK_BOXES_002");
+            if(!fastBoxCache_&&retain002&&std::strcmp(retain002,"1")==0)packedSource002_=boxData;
             constexpr size_t boxBatch=128;
             for(size_t first=0;first<boxData.size();first+=boxBatch){
                 const size_t end=std::min(first+boxBatch,boxData.size());
@@ -2703,14 +2707,21 @@ public:
                     const size_t bytes=count*sizeof(vkmesh::BoxInstance);
                     if(!packedBoxes002_.mapped||packedBoxes002_.size<bytes){
                         free(packedBoxes002_);
-                        packedBoxes002_=buffer(bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                        try{
+                            packedBoxes002_=buffer(bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                        }catch(const std::runtime_error&){
+                            // Optional optimization: ordinary range draws remain valid.
+                            packedBoxes002_={};
+                        }
                     }
-                    auto* dest=static_cast<vkmesh::BoxInstance*>(packedBoxes002_.mapped);
-                    for(const auto& range:visibleBoxes_){
-                        std::memcpy(dest,source002.data()+range.first,range.count*sizeof(vkmesh::BoxInstance));
-                        dest+=range.count;
+                    if(packedBoxes002_.mapped&&packedBoxes002_.size>=bytes){
+                        auto* dest=static_cast<vkmesh::BoxInstance*>(packedBoxes002_.mapped);
+                        for(const auto& range:visibleBoxes_){
+                            std::memcpy(dest,source002.data()+range.first,range.count*sizeof(vkmesh::BoxInstance));
+                            dest+=range.count;
+                        }
+                        flush(packedBoxes002_);packedCount002=uint32_t(count);
                     }
-                    flush(packedBoxes002_);packedCount002=uint32_t(count);
                 }
             }
             begin();
@@ -2748,10 +2759,12 @@ public:
                     vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotPipelineLayout_,0,2,sets,0,nullptr);
                 }else{
                     vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
-                    if(staticGeometryPrepared_&&!opaqueIndexBound003){
-                        vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
-                        opaqueIndexBound003=true;
-                    }
+                }
+                // VLK-R003: both optical and standard indexed draws need an index
+                // binding even when the depth prepass is disabled.
+                if(staticGeometryPrepared_&&!opaqueIndexBound003){
+                    vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
+                    opaqueIndexBound003=true;
                 }
                 const auto draw=[&](uint32_t first,uint32_t count){
                     if(staticGeometryPrepared_)vkCmdDrawIndexed(cmd_,count,1,first,0,0);

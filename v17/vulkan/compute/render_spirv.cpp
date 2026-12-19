@@ -215,7 +215,21 @@ class Gpu {
   atlas.reset();atlas.d=device;
   VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};image.imageType=VK_IMAGE_TYPE_2D;image.format=VK_FORMAT_R8G8B8A8_UNORM;image.extent={atlasSize,atlasSize,1};image.mipLevels=atlasLevels;image.arrayLayers=layers;image.samples=VK_SAMPLE_COUNT_1_BIT;image.tiling=VK_IMAGE_TILING_OPTIMAL;image.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;image.sharingMode=VK_SHARING_MODE_EXCLUSIVE;image.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
   check(vkCreateImage(device,&image,nullptr,&atlas.image),"PBR texture array");
-  VkMemoryRequirements req{};vkGetImageMemoryRequirements(device,atlas.image,&req);VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=req.size;ma.memoryTypeIndex=memoryType(req.memoryTypeBits,0,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  VkMemoryRequirements req{};vkGetImageMemoryRequirements(device,atlas.image,&req);VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ma.allocationSize=req.size;
+#ifdef __APPLE__
+  // Match the existing MoltenVK optimal-image policy: avoid host-visible
+  // image backing, which can crash the macOS paravirtual Metal driver.
+  uint32_t privateBits=0;
+  for(uint32_t i=0;i<memory.memoryTypeCount;++i){
+   const auto flags=memory.memoryTypes[i].propertyFlags;
+   if((flags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)&&
+      !(flags&(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT|VK_MEMORY_PROPERTY_PROTECTED_BIT)))privateBits|=1u<<i;
+  }
+  ma.memoryTypeIndex=memoryType(req.memoryTypeBits&privateBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
+  VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};dedicated.image=atlas.image;ma.pNext=&dedicated;
+#else
+  ma.memoryTypeIndex=memoryType(req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
+#endif
   check(vkAllocateMemory(device,&ma,nullptr,&atlas.mem),"PBR memory");check(vkBindImageMemory(device,atlas.image,atlas.mem,0),"PBR image memory");
   // One layer at a time: bound CPU staging memory even on HD620.
   VkDeviceSize layerBytes=0;for(uint32_t m=0;m<atlasLevels;++m){uint32_t n=atlasSize>>m;layerBytes+=VkDeviceSize(n)*n*4;}
@@ -330,7 +344,7 @@ class Gpu {
   const auto* data=static_cast<const uint32_t*>(buffers[10].mapped);
   if(f.primaryQuarter){for(int y=0;y<h;y+=2)for(int x=0;x<w;x+=2)pixels[size_t(y)*w+x]=data[size_t(y)*w+x];reconstructQuarterPixels(pixels,w,h);}
   else std::memcpy(pixels.data(),data,size_t(n)*4);
-  stats.cpuPixelConvertMs=elapsed(readStart);stats.spvReadbackMs=stats.cpuPixelConvertMs;stats.spvComputeActive=true;stats.spvGiReused=f.adaptiveGI&&!doGI;stats.spvVisibilityReused=f.visibility&&!doVis;stats.primarySamples=uint64_t(rw)*rh;stats.gpu=true;stats.ms=elapsed(start);
+  stats.cpuPixelConvertMs=elapsed(readStart);stats.spvReadbackMs=stats.cpuPixelConvertMs;stats.spvComputeActive=true;stats.spvSoftwareDevice=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU;stats.spvAdaptiveGI=f.adaptiveGI!=0;stats.spvVisibilityEnabled=f.visibility!=0;stats.spvGiReused=f.adaptiveGI&&!doGI;stats.spvVisibilityReused=f.visibility&&!doVis;stats.primarySamples=uint64_t(rw)*rh;stats.gpu=true;stats.ms=elapsed(start);
  }
 };
 thread_local std::unique_ptr<Gpu> cache;

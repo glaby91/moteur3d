@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "scene_runtime",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v16",
         "v17"
@@ -178,7 +178,7 @@
     },
     {
       "id": "d3d11_compute",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
@@ -187,11 +187,12 @@
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_compute11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl"
-      ]
+      ],
+      "description": "GPC-R001–R010: shared optimized HLSL, validated dispatch geometry on compilation, cache/readback changes; hardware parity pending."
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v16",
         "v17"
@@ -246,7 +247,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "026",
+      "revision": "027",
       "engines": [
         "v16",
         "v17"
@@ -292,7 +293,7 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "015",
+      "revision": "016",
       "engines": [
         "v16",
         "v17"
@@ -324,7 +325,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "015",
+      "revision": "016",
       "engines": [
         "v16",
         "v17"
@@ -344,7 +345,8 @@
         "v17/vulkan/m3d_vulkan.cpp",
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
-      ]
+      ],
+      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending."
     },
     {
       "id": "lumatrace_adaptive",
@@ -484,7 +486,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v17"
       ],
@@ -550,7 +552,7 @@
     },
     {
       "id": "z_gpu_analyzer",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v17"
       ],
@@ -564,12 +566,14 @@
         "tools/z_gpu_analyzer/calibration_workload.hpp",
         "tools/z_gpu_analyzer/gpu_detection.hpp",
         "tools/z_gpu_analyzer/main.cpp",
-        "tools/z_gpu_analyzer/nvidia_nvml.hpp"
+        "tools/z_gpu_analyzer/nvidia_nvml.hpp",
+        "tools/z_gpu_analyzer/weighted_metrics.hpp",
+        "tools/z_gpu_analyzer/weighted_metrics_test.cpp"
       ]
     },
     {
       "id": "v17_ui",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v17"
       ],
@@ -767,13 +771,13 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "experimental compute visibility; no production backend replacement",
-      "description": "GENESIS016: adaptive 2/4-lane small-record queues, retained large-triangle parallelism and bounded exact fallbacks; row-band reference from GENESIS015; HD620 A/B pending.",
+      "description": "GENESIS017: prepared replay hoists, group-local adaptive compaction, TileHybrid mode 28 and overflow-regression coverage; HD620 parity/timing pending.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
@@ -782,7 +786,34 @@
         "v17/tools/genesis010_bench.cpp",
         "v17/research/genesis011/check.cpp"
       ]
+    },
+    {
+      "id": "vulkan_compute",
+      "revision": "018",
+      "engines": [
+        "v17"
+      ],
+      "optional": true,
+      "description": "Native Vulkan compute experimental path. Shared PBR HLSL is owned by d3d11_compute; standalone GLSL trace and helpers retained. C001–C018, audit corrections; physical GPU tests pending.",
+      "sources": [
+        "v17/vulkan/compute/render_spirv.cpp",
+        "v17/vulkan/compute/render_spirv.h",
+        "v17/vulkan/compute/compute_contract.h",
+        "v17/vulkan/compute/dispatch.h",
+        "v17/vulkan/compute/trace.comp",
+        "v17/vulkan/compute/intersections.glsl",
+        "v17/vulkan/compute/lighting.glsl",
+        "v17/vulkan/compute/transport.glsl",
+        "v17/vulkan/compute/gi_cache.h",
+        "v17/vulkan/compute/genesis_visibility.h",
+        "v17/vulkan/compute/smoke.cpp",
+        "v17/vulkan/compute/helpers.comp",
+        "v17/vulkan/compute/contract_smoke.cpp"
+      ],
+      "dependencies": [
+        "d3d11_compute",
+        "scene_runtime"
+      ]
     }
   ]
 }
-
