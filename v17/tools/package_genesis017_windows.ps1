@@ -105,7 +105,8 @@ if($Phase -eq 'Assemble'){
     Copy-Required "tools/z_gpu_analyzer/$item" "$dist/z_gpu_analyzer"
   }
   Copy-Item 'tools/z_gpu_analyzer/vendor/LICENSE.md' "$dist/z_gpu_analyzer/INTEL_LICENSE.md"
-  foreach($exe in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v17_benchui.exe','v17_vulkan_khronos_bench.exe')){
+  # Khronos benchmark is native Win32, not a Qt executable. It remains in the package.
+  foreach($exe in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v17_benchui.exe')){
     windeployqt --release --no-translations --dir "$dist" "$dist/$exe"
     if($LASTEXITCODE){throw "Qt deployment failed: $exe"}
   }
