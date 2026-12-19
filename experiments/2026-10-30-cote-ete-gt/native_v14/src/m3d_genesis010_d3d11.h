@@ -496,34 +496,32 @@ void tileRaster(Projected p,uint2 origin,bool ownerPhase){
   }
  }
 }
-void tileShared(uint3 group,uint lane){
+void tileShared(uint3 group,uint lane,bool useShared){
  uint tile=group.y*extra.y+group.x,n=tileCounts[tile],samples=options.x;
  uint2 origin=group.xy*16u;
  // Overflowing tiles leave zero for a separate, exact repair dispatch.
- if((options.y==3u||options.y==8u)&&n>options.z)n=0u;
- // Every thread must reach all group barriers, even for an empty tile.
- // A zero count naturally skips both raster loops; no divergent early return.
- for(uint i=lane;i<256u*samples;i+=64u){tileDepth[i]=0;tileOwner[i]=0;}
+ if(!useShared||((options.y==3u||options.y==8u)&&n>options.z))n=0u;
+ // FXC requires each synchronization to be unconditional, including hybrid
+ // sparse tiles. Only the work is masked; every lane reaches each barrier.
+ if(useShared)for(uint i=lane;i<256u*samples;i+=64u){tileDepth[i]=0;tileOwner[i]=0;}
  GroupMemoryBarrierWithGroupSync();
  for(uint j=lane;j<n;j+=64u)tileRaster(projected[tileLists[tile*options.z+j]],origin,false);
  GroupMemoryBarrierWithGroupSync();
  for(uint j=lane;j<n;j+=64u)tileRaster(projected[tileLists[tile*options.z+j]],origin,true);
  GroupMemoryBarrierWithGroupSync();
- for(uint i=lane;i<256u*samples;i+=64u){
+ if(useShared)for(uint i=lane;i<256u*samples;i+=64u){
   uint pix=pow2Quotient(i,samples);uint2 xy=origin+uint2(pix%16u,pix/16u);
   if(all(xy<dims.xy)){uint dest=(xy.y*dims.x+xy.x)*samples+pow2Remainder(i,samples);depthKeys[dest]=tileDepth[i];owners[dest]=tileOwner[i];}
  }
 }
 [numthreads(64,1,1)]
-void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){tileShared(group,lane);}
+void Tile(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){tileShared(group,lane,true);}
 // Pixel/sample ownership: read the same tile bin in a coherent order.
 // Each sample has exactly one writer, eliminating raster atomics and barriers.
 // Dense tiles may be slower; explicit benchmark candidate, not auto-selected.
-[numthreads(64,1,1)]
-void TileOwned(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+void tileOwned(uint3 group,uint lane){
  uint tile=group.y*extra.y+group.x,n=tileCounts[tile],samples=options.x;
  uint2 origin=group.xy*16u;
- if(options.y==8u && n>8u && n<=options.z){tileShared(group,lane);return;}
  if(n>options.z)n=0u; // existing exact repair pass handles overflowing tiles
  for(uint i=lane;i<256u*samples;i+=64u){
   uint pix=pow2Quotient(i,samples),sampleIdx=pow2Remainder(i,samples);
@@ -549,6 +547,18 @@ void TileOwned(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
   uint dest=(xy.y*dims.x+xy.x)*samples+sampleIdx;
   depthKeys[dest]=best;owners[dest]=owner;
  }
+}
+[numthreads(64,1,1)]
+void TileOwned(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){tileOwned(group,lane);}
+// Dedicated hybrid entry keeps the original pixel-owned path barrier-free.
+// A single dispatch, three unconditional barriers per group; sparse tiles do
+// not initialize/read shared memory. Overflow tiles still route to repair.
+[numthreads(64,1,1)]
+void TileHybrid(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+ uint n=tileCounts[group.y*extra.y+group.x];
+ bool dense=n>8u&&n<=options.z;
+ tileShared(group,lane,dense);
+ if(!dense)tileOwned(group,lane);
 }
 )G011";
 // GENESIS015: setup computed once, reused in depth and owner replay.
@@ -654,7 +664,7 @@ struct ProfileMarkers{
 };
 class Optimized {
  ComPtr<ID3D11Device> device_;
- ComPtr<ID3D11ComputeShader> build_,finish_,compact_,preparedBuild_,preparedReplay_,adaptiveBuild_,adaptiveFinish_,compactSmall_,compactLarge_,tile_,tileOwned_,fast_,culled_,group_,repair_;
+ ComPtr<ID3D11ComputeShader> build_,finish_,compact_,preparedBuild_,preparedReplay_,adaptiveBuild_,adaptiveFinish_,compactSmall_,compactLarge_,tile_,tileOwned_,tileHybrid_,fast_,culled_,group_,repair_;
  ComPtr<ID3D11Buffer> extra_,blocks_,records_,counts_,lists_,status_,args_;
  ComPtr<ID3D11ShaderResourceView> blockView_;
  ComPtr<ID3D11UnorderedAccessView> recordUav_,countUav_,listUav_,statusUav_,argsUav_;
@@ -668,8 +678,8 @@ class Optimized {
  }
  bool ensure(ID3D11Device* d,uint32_t blocks,uint32_t records,uint32_t stride,uint32_t tiles,uint32_t lists,std::wstring& error){
   if(device_.Get()!=d){*this=Optimized{};device_=d;}
-  if(!build_||!finish_||!compact_||!preparedBuild_||!preparedReplay_||!adaptiveBuild_||!adaptiveFinish_||!compactSmall_||!compactLarge_||!tile_||!tileOwned_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
-   build_.Reset();finish_.Reset();compact_.Reset();preparedBuild_.Reset();preparedReplay_.Reset();adaptiveBuild_.Reset();adaptiveFinish_.Reset();compactSmall_.Reset();compactLarge_.Reset();tile_.Reset();tileOwned_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
+  if(!build_||!finish_||!compact_||!preparedBuild_||!preparedReplay_||!adaptiveBuild_||!adaptiveFinish_||!compactSmall_||!compactLarge_||!tile_||!tileOwned_||!tileHybrid_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
+   build_.Reset();finish_.Reset();compact_.Reset();preparedBuild_.Reset();preparedReplay_.Reset();adaptiveBuild_.Reset();adaptiveFinish_.Reset();compactSmall_.Reset();compactLarge_.Reset();tile_.Reset();tileOwned_.Reset();tileHybrid_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
    std::string source=costProfilePrefix()+visibilityHlsl+optimizedHlslPart1+optimizedHlslPart2;
    const std::string preparedSource=costProfilePrefix()+visibilityHlsl+preparedHlsl;
    std::string repairSource=source;
@@ -690,7 +700,7 @@ class Optimized {
     if(FAILED(hr)){if(diag)std::fprintf(stderr,"%s\n",(const char*)diag->GetBufferPointer());return false;}
     return SUCCEEDED(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader));
    };
-   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("BuildPrepared",preparedBuild_)||!compile("ReplayPrepared",preparedReplay_)||!compile("BuildAdaptive",adaptiveBuild_)||!compile("FinishAdaptive",adaptiveFinish_)||!compile("CompactSmall",compactSmall_)||!compile("CompactLarge",compactLarge_)||!compile("Tile",tile_)||!compile("TileOwned",tileOwned_)||!compile("Fast",fast_)||!compile("Culled",culled_)||!compile("BuildGroup",group_)||!compile("Compact",repair_,true)){error=L"GENESIS011 shader creation failed";return false;}
+   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("BuildPrepared",preparedBuild_)||!compile("ReplayPrepared",preparedReplay_)||!compile("BuildAdaptive",adaptiveBuild_)||!compile("FinishAdaptive",adaptiveFinish_)||!compile("CompactSmall",compactSmall_)||!compile("CompactLarge",compactLarge_)||!compile("Tile",tile_)||!compile("TileOwned",tileOwned_)||!compile("TileHybrid",tileHybrid_)||!compile("Fast",fast_)||!compile("Culled",culled_)||!compile("BuildGroup",group_)||!compile("Compact",repair_,true)){error=L"GENESIS011 shader creation failed";return false;}
    D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Extra);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
    if(FAILED(d->CreateBuffer(&cb,nullptr,&extra_))||!makeUav(d,4,4,false,status_,statusUav_)){error=L"GENESIS011 status allocation failed";return false;}
    D3D11_BUFFER_DESC ad{};ad.ByteWidth=36;ad.Usage=D3D11_USAGE_DEFAULT;ad.BindFlags=D3D11_BIND_UNORDERED_ACCESS;ad.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS|D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -750,7 +760,7 @@ public:
   if(profile)profile->mark(c,1);
   bind(adaptive?adaptiveFinish_.Get():finish_.Get(),true);c->Dispatch(1,1,1);unbind();
   if(profile)profile->mark(c,2);
-  if(tiled){bind((mode==11u||mode==28u)?tileOwned_.Get():tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
+  if(tiled){bind(mode==28u?tileHybrid_.Get():mode==11u?tileOwned_.Get():tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
   for(UINT phase=0;phase<2;++phase){
    p.config[2]=phase;
    if(adaptive){
