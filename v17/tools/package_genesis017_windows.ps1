@@ -99,7 +99,7 @@ if($Phase -eq 'Assemble'){
   Copy-Item 'v17/vulkan/compute/README.md' "$dist/docs/SPIRV_COMPUTE.md"
   Copy-Required 'BENCHMARK_DATABASE/OPTIMISATIONS/OPT-AUDIT-001.md' "$dist/docs"
   foreach($item in @('BENCH_GENESIS017.bat','BENCH_GENESIS017.ps1','route30.ps1','LANCER_PARCOURS_30S.bat',
-     'BENCH_GENESIS016.bat','BENCH_GENESIS016.ps1','LANCER_BENCHMARK_AUTO.bat','BENCH_LT25_028.ps1','BENCH_LT25_028_IMAGES.ps1','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','LANCER_WARP_ZE2.bat','BENCH_RASTER_HISTORY.ps1')){
+     'BENCH_GENESIS016.bat','BENCH_GENESIS016.ps1','LANCER_BENCHMARK_AUTO.bat','BENCH_LT25_028.ps1','BENCH_LT25_028_IMAGES.ps1','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','BENCH_REFLETS.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','LANCER_WARP_ZE2.bat','BENCH_RASTER_HISTORY.ps1')){
     Copy-Required "v17/tools/$item" $dist
   }
   Copy-Required 'build-zgpu/Release/ZGpuAnalyzer.exe' "$dist/z_gpu_analyzer"
@@ -143,7 +143,7 @@ if($Phase -eq 'Assemble'){
      'vulkan/compute-main.spv','vulkan/compute-gi.spv','vulkan/compute-visibility.spv','vulkan/compute-trace.spv',
      'vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv',
      'vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv',
-     'v17_lt2_campaign.exe','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','z_gpu_analyzer/ZGpuAnalyzer.exe','benchmark-civic/scene.json','scene-profiles/Z_SCENE_SET.json')
+     'v17_lt2_campaign.exe','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','BENCH_REFLETS.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','z_gpu_analyzer/ZGpuAnalyzer.exe','benchmark-civic/scene.json','scene-profiles/Z_SCENE_SET.json')
   foreach($item in $required){if(!(Test-Path -LiteralPath "$dist/$item" -PathType Leaf)){throw "Deployment incomplete: $item"}}
   $env:GITHUB_SHA|Set-Content "$dist/REVISION.txt" -Encoding ascii
   @{product=$version;architecture='Windows x64';sourceCommit=$env:GITHUB_SHA;benchmarkRevision='003';
@@ -157,7 +157,9 @@ if($Phase -eq 'Assemble'){
     'LANCER_WARP_008C.bat : selection explicite du mode historique 008C (comparaison).',
     'Vulkan : ZE2 SPIR-V non porte ; 008C desactive par defaut, activable explicitement par F8.',
     'BENCH_WARP_10MIN.bat -Probe Raster : diagnostic lumieres/ombres/normales, grille A/B, Vulkan 1/2 frames, parite PNG.',
-    'BENCH_WARP_10MIN.bat -Probe Escargot : six vues jour/nuit, images optiques et compteurs.',
+    'BENCH_REFLETS.bat : 6 vues jour/nuit, 12 configurations. Mesure native en mouvement puis PNG fixes hors chronometrage.',
+    'LT2.5, LT2 et DX11 : OFF / ZE2 / 008C. Vulkan : OFF / 008C. LT1 : OFF. MSAA 1x par defaut.',
+    'Transmettre RAPPORT_REFLETS.zip. Les PNG restent sur le PC. Les resultats concernent la reference commune V17.650.',
     'BENCH_RASTER_HISTORY.ps1 : deux packages compatibles, une scene identique, campagnes A/B.',
     'LANCER_REFERENCE_650.bat : scene Z-ORB V17.650 commune pour les comparaisons.',
     'LANCER_SPIRV_COMPUTE.bat : Vulkan Compute C018 sur la scene de reference.',
@@ -200,11 +202,19 @@ if($Phase -eq 'Smoke'){
     # Validate both entry points and the genuinely deployed benchmark executable.
     $cap=& "$dist/v17_lt2_campaign.exe" --warp-bench-capabilities
     if($LASTEXITCODE -or "$cap" -notmatch 'WARP BENCH003 dx11 vulkan lt1 lt2 lt25'){throw 'Missing BENCH003 executable capability'}
-    foreach($launcher in @('BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat')){
+    if("$cap" -notmatch 'reflets-r016'){throw 'Missing R016 benchmark capability'}
+    foreach($launcher in @('BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_REFLETS.bat')){
       $plan=& "$dist/$launcher" -PlanOnly
       if($LASTEXITCODE){throw "Benchmark launcher plan failed: $launcher"}
       $parsed=($plan -join "`n")|ConvertFrom-Json
-      $expected=if($launcher -eq 'BENCH_WARP_10MIN.bat'){7}else{13}
+      $expected=if($launcher -eq 'BENCH_WARP_10MIN.bat'){7}elseif($launcher -eq 'BENCH_REFLETS.bat'){12}else{13}
+      if($launcher -eq 'BENCH_REFLETS.bat'){
+        $names=@($parsed.cases|ForEach-Object {$_.Name})
+        if($parsed.camera_count -ne 6 -or $parsed.probe -ne 'Escargot' -or $parsed.samples -ne 1){throw 'Wrong optical parameters'}
+        foreach($config in @('DX11-OFF','DX11-ZE2','DX11-008C','LT2-OFF','LT2-ZE2','LT2-008C','LT25-OFF','LT25-ZE2','LT25-008C','Vulkan-OFF','Vulkan-008C','LT1-OFF')){
+          if($names -notcontains $config){throw "Missing optics case $config"}
+        }
+      }
       if($parsed.protocol -ne 'WARP-BENCH003' -or @($parsed.cases).Count -ne $expected){throw "Wrong benchmark plan: $launcher"}
       $plan|Set-Content "$diagnostics/$launcher.plan.json"
     }

@@ -91,15 +91,26 @@ if($Probe -ne 'None'){
   $cases+=New-Case 'Vulkan' 'Vulkan-two-frames' 'vulkan' 'native' 'full-quality-two-frames' @{CSE_WARP_VK_FRAMES_IN_FLIGHT='2'} 1
  }
  if($Probe -eq 'Escargot'){
-  # Offscreen images are deliberately separate from native timing.
+  # One fresh process per variant. Native timing first, then separate PNG captures.
   $Views=6;$SecondsPerPose=3
-  $ze2=@{CSE_WARP_ESCARGOT_MODE='ZE2';CSE_WARP_ESCARGOT_ATLAS_010='1';CSE_WARP_ZE2_VISIBILITY='1';CSE_WARP_ZE2_HITS='1';CSE_WARP_ZE2_SHARED_LIGHT='1';CSE_WARP_ZE2_ATOMIC_SOURCES='1';CSE_WARP_ZE2_MAX_TRIANGLES='120000'}
-  $cases+=New-Case 'DX11' 'DX11-optics-off' 'dx11' 'image' 'optical-off' @{} 1 420
-  $cases+=New-Case 'DX11' 'DX11-ZE2' 'dx11-escargot' 'image' 'ZE2' $ze2 1 420
-  $cases+=New-Case 'Vulkan' 'Vulkan-optics-off' 'vulkan' 'image' 'optical-off' @{} 1 420
-  $cases+=New-Case 'Vulkan' 'Vulkan-008C' 'vulkan-escargot' 'image' '008C' @{} 1 420
-  $cases+=New-Case 'LT2' 'LT2-008C' 'lt2-escargot' 'image' '008C' @{} 1 420
-  $cases+=New-Case 'LT2' 'LT2-ZE2' 'lt2-escargot' 'image' 'ZE2' $ze2 1 420
+  foreach($group in @('LT25','LT2','DX11','Vulkan','LT1')){
+   $kind=$group.ToLowerInvariant()
+   $variants=if($group -eq 'LT1'){@('OFF')}elseif($group -eq 'Vulkan'){@('OFF','008C')}else{@('OFF','ZE2','008C')}
+   foreach($variant in $variants){
+    $flags=@{}
+    if($group -eq 'LT25'){
+     foreach($key in @('GLOBAL','VISIBILITY_MEMO','SHARED_LIGHT_CACHE','UPLOAD_MEMO','OPT_SURFACE_REUSE')){$flags["CSE_WARP_LT25_$key"]='1'}
+    }
+    if($variant -eq 'ZE2'){
+     $flags['CSE_WARP_ESCARGOT_MODE']='ZE2'
+     $flags['CSE_WARP_ESCARGOT_ATLAS_010']='1'
+     foreach($key in @('VISIBILITY','HITS','SHARED_LIGHT','ATOMIC_SOURCES')){$flags["CSE_WARP_ZE2_$key"]='1'}
+    }
+    if($variant -eq '008C'){$flags['CSE_WARP_ESCARGOT_MODE']='008C'}
+    $renderer=if($variant -eq 'OFF'){$kind}else{"$kind-escargot"}
+    $cases+=New-Case $group "$group-$variant" $renderer 'native' $variant $flags $Samples 420
+   }
+  }
  }
  $budgetSeconds=[int](($cases|Measure-Object MaxSeconds -Sum).Sum)
 }
@@ -125,10 +136,11 @@ $common=@{
  CSE_WARP_LT25_VISIBILITY_MEMO='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE='0';CSE_WARP_LT25_UPLOAD_MEMO='0';
  M3D_V17_ZREFLECT='0';M3D_V17_ZATMOSPHERE='0';CSE_WARP_ESCARGOT_PROFILE_BASE_OFF='1'
  CSE_WARP_RASTER_DIAG='full';CSE_WARP_DX_R030_LIGHT_GRID='0';CSE_WARP_VLK_R009_LIGHT_GRID='0';CSE_WARP_VK_FRAMES_IN_FLIGHT='1';CSE_WARP_VK_KHRONOS_CSV=''
- CSE_WARP_ESCARGOT_MODE='008C';CSE_WARP_ESCARGOT_ATLAS_010='0';CSE_WARP_ZE2_VISIBILITY='0';CSE_WARP_ZE2_HITS='0';CSE_WARP_ZE2_SHARED_LIGHT='0';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_MAX_TRIANGLES='120000'
+ CSE_WARP_ESCARGOT_MODE='';CSE_WARP_ESCARGOT_ATLAS_010='0';CSE_WARP_ZE2_VISIBILITY='0';CSE_WARP_ZE2_HITS='0';CSE_WARP_ZE2_SHARED_LIGHT='0';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_MAX_TRIANGLES='120000'
 }
 $saved=@{};foreach($k in $common.Keys){$saved[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
 $results=New-Object 'System.Collections.Generic.List[object]'
+$reflectionRows=New-Object 'System.Collections.Generic.List[object]'
 $index=0
 $active=$null
 function Directory-Bytes([string]$path){
@@ -158,7 +170,8 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
   $exe=$native
   $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $dir),'--warp-bench-case',$entry.Renderer,'--bench-height',"$Height",'--bench-views',"$Views",'--bench-seconds',"$SecondsPerPose",'--bench-msaa',"$caseSamples",'--bench-sample-ms',"$sampleMs")
   if($entry.Kind -eq 'native'){$arguments+='--native';if($Mode -eq 'Short'){$arguments+='--bench-moving-only'}}
-  if($Probe -eq 'Raster' -and $entry.Group -eq 'Vulkan'){
+  if($Probe -eq 'Escargot'){$arguments+='--bench-reflections'}
+  if($Probe -in @('Raster','Escargot') -and $entry.Group -eq 'Vulkan'){
    $env:CSE_WARP_VK_KHRONOS_CSV=Join-Path $dir 'vulkan-cpu-stages.csv'
   }
  }else{
@@ -189,7 +202,7 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
    $measures=@($records|Where-Object {$_.type -eq 'benchmark_case'})
    $valid=$measures.Count
    if($valid){
-    $measures|Select-Object configuration,camera,hour,phase,frames,mean_wall_ms,p50_wall_ms,p95_wall_ms,p99_wall_ms,max_wall_ms,p50_render_ms,p95_render_ms,throughput_fps,observed_fps,timed_elapsed_ms,stalls_ge_100ms,warmup_wall_ms,warmup_max_ms,p50_present_ms,p95_present_ms,p50_cpu_before_present_ms,native_gpu_samples,p50_native_gpu_ms,p95_native_gpu_ms,p50_gpu_main_ms,p50_gpu_copy_ms,p50_gpu_compute_ms,max_gpu_sample_age|Export-Csv (Join-Path $dir 'timings.csv') -NoTypeInformation
+    $measures|Select-Object configuration,camera,hour,phase,frames,mean_wall_ms,p50_wall_ms,p95_wall_ms,p99_wall_ms,max_wall_ms,p50_render_ms,p95_render_ms,throughput_fps,observed_fps,timed_elapsed_ms,stalls_ge_100ms,warmup_wall_ms,warmup_max_ms,p50_present_ms,p95_present_ms,p50_cpu_before_present_ms,native_gpu_samples,p50_native_gpu_ms,p95_native_gpu_ms,p50_gpu_main_ms,p50_gpu_copy_ms,p50_gpu_compute_ms,max_gpu_sample_age,worst_frame_index,max_present_ms,max_gpu_compute_ms,optical_mode,optical_module,max_escargot_receivers,max_escargot_deferred,max_optical_triangles,p50_optical_plan_ms,p50_gpu_optical_ms|Export-Csv (Join-Path $dir 'timings.csv') -NoTypeInformation
    }
    $records|Where-Object {$_.type -in @('startup_stage','shadow_stage')}|Select-Object type,stage,detail,code,hour,elapsed_ms,shared_configurations|Export-Csv (Join-Path $dir 'startup-stages.csv') -NoTypeInformation
    $framePath=Join-Path $dir 'frames.jsonl'
@@ -206,6 +219,33 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
    if($state -eq 'ok' -and $Probe -eq 'Raster' -and $entry.Variant -in @('full-quality-grid','parity-candidate')){
     $log=Get-Content (Join-Path $dir 'frames.jsonl') -Raw
     if($log -notmatch '"zmemory_grid_enabled"\s*:\s*true'){$state='grid_path_not_observed'}
+   }
+   if($state -eq 'ok' -and $Probe -eq 'Escargot'){
+    $captures=@($records|Where-Object {$_.type -eq 'reflection_capture'})
+    if($captures.Count -ne $expected){$state='images_missing'}
+    if(@($measures|Where-Object { !$_.native -or $_.phase -ne 'moving' -or $_.optical_mode -ne $entry.Variant -or $_.msaa_actual -ne $caseSamples }).Count){$state='unexpected_render_mode'}
+    if($entry.Variant -ne 'OFF' -and @($measures|Where-Object {$_.max_escargot_receivers -gt 0}).Count -eq 0){$state='no_optical_receivers'}
+    foreach($m in $measures){
+     $capture=@($captures|Where-Object {$_.camera -eq $m.camera -and $_.hour -eq $m.hour})
+     if($capture.Count -ne 1 -or !$capture[0].capture){$state='missing_pose';continue}
+     $file=Join-Path $dir $capture[0].capture
+     if(!(Test-Path -LiteralPath $file -PathType Leaf)){$state='images_missing';continue}
+     $reference=Join-Path (Join-Path $groupPath ('001-'+$entry.Group+'-OFF')) $capture[0].capture
+     $same=$null
+     if($entry.Variant -ne 'OFF' -and (Test-Path -LiteralPath $reference -PathType Leaf)){
+      $same=(Get-FileHash -LiteralPath $file).Hash -eq (Get-FileHash -LiteralPath $reference).Hash
+     }
+     $reflectionRows.Add([pscustomobject]@{
+      backend=$entry.Group;mode=$m.optical_mode;module=$m.optical_module;camera=$m.camera;hour=$m.hour;msaa=$m.msaa_actual
+      native_fps=$m.observed_fps;p50_ms=$m.p50_wall_ms;p95_ms=$m.p95_wall_ms;max_ms=$m.max_wall_ms;worst_frame=$m.worst_frame_index
+      stalls_100ms=$m.stalls_ge_100ms;present_peak_ms=$m.max_present_ms;gpu_peak_compute_ms=$m.max_gpu_compute_ms
+      gpu_samples=$m.native_gpu_samples;gpu_p50_ms=$m.p50_native_gpu_ms;gpu_main_ms=$m.p50_gpu_main_ms
+      gpu_optical_ms=$m.p50_gpu_optical_ms;cpu_plan_ms=$m.p50_optical_plan_ms;max_receivers=$m.max_escargot_receivers
+      max_deferred=$m.max_escargot_deferred;max_triangles=$m.max_optical_triangles;still_receivers=$capture[0].receivers
+      same_png_as_off=$same;capture=(Join-Path $relative $capture[0].capture)
+     })
+    }
+    $reflectionRows|Export-Csv (Join-Path $out 'reflets.csv') -NoTypeInformation -Encoding UTF8
    }
    if($state -eq 'ok' -and $entry.Kind -eq 'image'){
     $pngs=@(Get-ChildItem -LiteralPath $dir -Filter '*.png' -File)
@@ -308,6 +348,14 @@ try{
  if($script:active -and !$script:active.HasExited){$script:active.Kill();$script:active.WaitForExit()}
  foreach($k in $saved.Keys){[Environment]::SetEnvironmentVariable($k,$saved[$k],'Process')}
  $env:QT_QPA_PLATFORM=$oldQpa
+}
+if($Probe -eq 'Escargot'){
+ $files=@(Get-ChildItem -LiteralPath $out -File|Where-Object {$_.Extension -in @('.json','.txt','.csv')})
+ if($files.Count){
+  $report=Join-Path $out 'RAPPORT_REFLETS.zip'
+  Compress-Archive -LiteralPath $files.FullName -DestinationPath $report
+  Write-Host "Rapport a partager (sans les PNG) : $report"
+ }
 }
 $results|Format-Table -AutoSize|Out-Host
 Write-Host "Results (local only): $out"

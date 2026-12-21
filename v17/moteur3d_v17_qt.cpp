@@ -740,7 +740,7 @@ public:
                 backendBox_->itemText(5).contains(QStringLiteral("Vulkan")) &&
                 (backendBox_->model()->flags(backendBox_->model()->index(5,0)) &
                     Qt::ItemIsEnabled) &&
-                quick && quick->count()==8 &&
+                quick && quick->count()==backendBox_->count() &&
                 quick->itemText(5).contains(QStringLiteral("Vulkan")) &&
                 canvas_==backendWindows_[4] && canvas_->testAttribute(Qt::WA_NativeWindow);
             backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));

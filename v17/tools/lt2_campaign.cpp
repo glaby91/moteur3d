@@ -23,7 +23,7 @@
 using namespace cse::v17render;
 namespace {
 struct Case { bool lt2,escargot; int backend=6; bool screen=false; bool surface=false; };
-QString caseName(Case c){if(c.surface)return QStringLiteral("LT2_V15");if(c.backend==4)return c.escargot?QStringLiteral("DX11_Escargot_on"):QStringLiteral("DX11");if(c.backend==5)return c.escargot?QStringLiteral("Vulkan_Escargot_on"):QStringLiteral("Vulkan");if(c.screen)return QStringLiteral("LT2010_Escargot_off");return QStringLiteral("LT%1_Escargot_%2").arg(c.lt2?2:1).arg(c.escargot?QStringLiteral("on"):QStringLiteral("off"));}
+QString caseName(Case c){if(c.surface)return c.escargot?QStringLiteral("LT25_Escargot_on"):QStringLiteral("LT2_V15");if(c.backend==4)return c.escargot?QStringLiteral("DX11_Escargot_on"):QStringLiteral("DX11");if(c.backend==5)return c.escargot?QStringLiteral("Vulkan_Escargot_on"):QStringLiteral("Vulkan");if(c.screen)return QStringLiteral("LT2010_Escargot_off");return QStringLiteral("LT%1_Escargot_%2").arg(c.lt2?2:1).arg(c.escargot?QStringLiteral("on"):QStringLiteral("off"));}
 QString adapterLabel(){
     IDXGIFactory1* f=nullptr; IDXGIAdapter1* a=nullptr; QString name;
     if(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))){
@@ -84,7 +84,10 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     req.backend=c.backend;req.escargot=c.escargot;
     qInfo().noquote()<<caseName(c)<<origin.id<<req.renderHour<<phase;
     std::vector<double> times,reported,presentTimes,beforePresentTimes,gpuTimes,gpuMainTimes,gpuCopyTimes,gpuComputeTimes,gpuAges,warmupTimes;
-    uint32_t maxReceivers=0,maxDeferred=0;
+    uint32_t maxReceivers=0,maxDeferred=0,maxOpticalTriangles=0;
+    std::vector<double> opticalTimes,planTimes;
+    double maxComputeMs=0.,maxPresentMs=0.,maxFrameMs=0.;
+    int worstFrame=-1;
     unsigned pending=0,stalls=0;uint64_t submitted=0;
     Result result;
     const auto info=caseInfo(c,origin.id,req.renderHour,phase,req.directPresent);
@@ -135,11 +138,19 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
         const auto& stats=result.telemetryStats;
         maxReceivers=std::max(maxReceivers,result.escargotTelemetry.receivers);
         maxDeferred=std::max(maxDeferred,result.escargotTelemetry.deferred);
+        maxOpticalTriangles=std::max(maxOpticalTriangles,result.escargotTelemetry.submittedTriangles);
+        if(c.escargot&&result.escargotTelemetry.available)planTimes.push_back(result.escargotTelemetry.totalMs);
+        if(result.telemetryWallMs>maxFrameMs){maxFrameMs=result.telemetryWallMs;worstFrame=i;}
+        if(req.directPresent&&c.backend!=5)maxPresentMs=std::max(maxPresentMs,stats.lt2PresentMs);
         if(result.telemetryWallMs>=100.0)++stalls;
         // DXGI durations are CPU-side; GPU timestamps retain their own age and hour.
         if(req.directPresent&&c.backend!=5){presentTimes.push_back(stats.lt2PresentMs);beforePresentTimes.push_back(stats.lt2CpuBeforePresentMs);}
         const auto& gpu=stats.zMemoryGpuTiming;
-        if(gpu.valid&&gpu.hour==req.renderHour&&gpu.width==req.width&&gpu.height==req.height){
+        if(c.backend==5&&stats.gpuTimingValid){
+            gpuTimes.push_back(stats.gpuTotalMs);gpuMainTimes.push_back(stats.gpuDrawMs);gpuCopyTimes.push_back(stats.gpuTransferMs);
+        }else if(c.backend!=5&&gpu.valid&&gpu.hour==req.renderHour&&gpu.width==req.width&&gpu.height==req.height){
+            maxComputeMs=std::max(maxComputeMs,gpu.computeMs);
+            if(c.escargot)opticalTimes.push_back(gpu.opticalMs);
             gpuTimes.push_back(gpu.totalMs);gpuMainTimes.push_back(gpu.mainMs);gpuCopyTimes.push_back(gpu.copyMs);gpuComputeTimes.push_back(gpu.computeMs);gpuAges.push_back(double(gpu.age));
         }
         times.push_back(result.telemetryWallMs);reported.push_back(result.milliseconds);
@@ -151,6 +162,17 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     double sum=0;for(double t:times)sum+=t;
     QJsonObject summary=last;summary.insert("type","benchmark_case");summary.insert("frames",count);
     summary.insert("max_escargot_receivers",int(maxReceivers));summary.insert("max_escargot_deferred",int(maxDeferred));
+    summary.insert("worst_frame_index",worstFrame);
+    if(!presentTimes.empty())summary.insert("max_present_ms",maxPresentMs);
+    if(!gpuComputeTimes.empty())summary.insert("max_gpu_compute_ms",maxComputeMs);
+    if(!opticalTimes.empty())summary.insert("p50_gpu_optical_ms",percentile(opticalTimes,.5));
+    if(!planTimes.empty())summary.insert("p50_optical_plan_ms",percentile(planTimes,.5));
+    summary.insert("max_optical_triangles",int(maxOpticalTriangles));
+    const QString opticalMode=!c.escargot?QStringLiteral("OFF"):
+        result.renderer.contains(QStringLiteral("ZE2"))?QStringLiteral("ZE2"):
+        result.renderer.contains(QStringLiteral("008C"))?QStringLiteral("008C"):QStringLiteral("other");
+    summary.insert("optical_mode",opticalMode);
+    if(c.escargot)summary.insert("optical_module",c.backend==5?QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT_SPIRV):QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT));
     summary.insert("warmup_frames",warmup);summary.insert("mean_wall_ms",sum/count);
     if(durationMs>0){summary.insert("timed_target_ms",durationMs);summary.insert("timed_elapsed_ms",double(measured.elapsed()));}
     summary.insert("p50_wall_ms",percentile(times,.5));summary.insert("p95_wall_ms",percentile(times,.95));
@@ -160,7 +182,7 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     if(!warmupTimes.empty()){double warmupSum=0;for(double t:warmupTimes)warmupSum+=t;summary.insert("warmup_wall_ms",warmupSum);summary.insert("warmup_max_ms",percentile(warmupTimes,1.));}
     if(!presentTimes.empty()){summary.insert("p50_present_ms",percentile(presentTimes,.5));summary.insert("p95_present_ms",percentile(presentTimes,.95));summary.insert("p50_cpu_before_present_ms",percentile(beforePresentTimes,.5));}
     summary.insert("native_gpu_samples",int(gpuTimes.size()));
-    if(!gpuTimes.empty()){summary.insert("p50_native_gpu_ms",percentile(gpuTimes,.5));summary.insert("p95_native_gpu_ms",percentile(gpuTimes,.95));summary.insert("p50_gpu_main_ms",percentile(gpuMainTimes,.5));summary.insert("p50_gpu_copy_ms",percentile(gpuCopyTimes,.5));summary.insert("p50_gpu_compute_ms",percentile(gpuComputeTimes,.5));summary.insert("max_gpu_sample_age",percentile(gpuAges,1.));}
+    if(!gpuTimes.empty()){summary.insert("p50_native_gpu_ms",percentile(gpuTimes,.5));summary.insert("p95_native_gpu_ms",percentile(gpuTimes,.95));summary.insert("p50_gpu_main_ms",percentile(gpuMainTimes,.5));summary.insert("p50_gpu_copy_ms",percentile(gpuCopyTimes,.5));if(!gpuComputeTimes.empty())summary.insert("p50_gpu_compute_ms",percentile(gpuComputeTimes,.5));if(!gpuAges.empty())summary.insert("max_gpu_sample_age",percentile(gpuAges,1.));}
     summary.insert("throughput_fps",sum>0?1000.*count/sum:0.);if(durationMs>0)summary.insert("observed_fps",1000.*count/std::max<qint64>(1,measured.elapsed()));summary.insert("pending_frames",int(pending));
     summary.insert("total_submitted",double(submitted));
     if(!result.image.isNull()){
@@ -190,7 +212,7 @@ int main(int argc,char** argv){
     }
     if(args.size()==2&&args[1]==QStringLiteral("--crossgpu-capabilities")){std::puts("CROSSGPU QUICK 001");return 0;}
     if(args.size()==2&&args[1]==QStringLiteral("--lt15-capabilities")){std::puts("LT2 V15 A/B protocol 1");return 0;}
-    if(args.size()==2&&args[1]==QStringLiteral("--warp-bench-capabilities")){std::puts("WARP BENCH003 dx11 vulkan lt1 lt2 lt25 shared");return 0;}
+    if(args.size()==2&&args[1]==QStringLiteral("--warp-bench-capabilities")){std::puts("WARP BENCH003 dx11 vulkan lt1 lt2 lt25 shared reflets-r016");return 0;}
     if(args.size()==2&&args[1]==QStringLiteral("--zscene-capabilities")){std::puts("ZSCENE PHOTO 001");return 0;}
     if(args.size()<3){qCritical()<<"Usage: v17_lt2_campaign scene.json output [--smoke] [--native] [--upload] [--photo-six|--photo-all]";return 2;}
     const bool smoke=args.contains("--smoke"),native=args.contains("--native"),send=args.contains("--upload");
@@ -204,6 +226,8 @@ int main(int argc,char** argv){
     auto intArg=[&](const QString& name,int def,int lo,int hi){int at=args.indexOf(name);if(at<0)return def;bool ok=false;int v=at+1<args.size()?args[at+1].toInt(&ok):0;return ok&&v>=lo&&v<=hi?v:-1;};
     const int benchHeight=intArg("--bench-height",720,180,2160),benchViews=intArg("--bench-views",1,1,6),benchSeconds=intArg("--bench-seconds",5,1,60),benchMsaa=intArg("--bench-msaa",1,1,8),benchSample=intArg("--bench-sample-ms",500,100,10000);
     const bool benchMovingOnly=args.contains("--bench-moving-only");
+    const bool reflections=args.contains("--bench-reflections");
+    if(reflections&&(!warpBench||!native||smoke||!benchMovingOnly||benchViews!=6||sharedNative))return 2;
     if(warpBench&&(quick||benchHeight<0||benchViews<0||benchSeconds<0||benchSample<0||(benchMsaa!=1&&benchMsaa!=2&&benchMsaa!=4&&benchMsaa!=8)))return 2;
     const bool startupCheck=args.contains(QStringLiteral("--startup-check"));
     if(startupCheck&&(!quick||!native||smoke))return 2;
@@ -218,6 +242,7 @@ int main(int argc,char** argv){
         else if(warpBench&&mode010=="dx11-escargot")selected010={false,true,4,false};
         else if(warpBench&&mode010=="vulkan-escargot")selected010={false,true,5,false};
         else if(warpBench&&mode010=="lt2-escargot")selected010={true,true,6,false};
+        else if(warpBench&&mode010=="lt25-escargot")selected010={true,true,6,false,true};
         else if(mode010=="lt1")selected010={false,false,6,false};
         else if(warpBench&&mode010=="lt2")selected010={true,false,6,false};
         else if(warpBench&&mode010=="lt25")selected010={true,false,6,false,true};
@@ -330,7 +355,15 @@ int main(int argc,char** argv){
     if(startupCheck)return stage("startup_ready");
     stage("render_begin");
     QStringList ids=smoke?QStringList{"v7_pool_fresco"}:QStringList{"v7_pool_fresco","v4_face","v7_curtain_wall_detail","v8_stair_first_landing"};
-    if(warpBench){
+    if(reflections){
+        // Use the six authored poses on the same V17.650 reference for all profiles.
+        ids=QStringList{"v4_face","v7_pool_fresco","v650_zorb_facade","v650_zorb_interieur","v650_zorb_ouest","v4_place"};
+        for(const auto& id:ids){
+            const auto& cameras=req.scene->cameras;
+            if(std::none_of(cameras.begin(),cameras.end(),[&](const auto& cam){return cam.id==id;}))
+                return stage("missing_reflection_camera",id,11);
+        }
+    }else if(warpBench){
         ids.clear();
         // Same authored camera order across every backend; no synthetic scene changes.
         for(const auto& camera:req.scene->cameras){
@@ -442,6 +475,31 @@ int main(int argc,char** argv){
             }
         }
         m3d::releaseVulkanDirectForCurrentThread();m3d::releaseVulkanPreviewForCurrentThread();m3d::releaseDirectX11NativeForCurrentThread();
+    }
+    if(reflections){
+        // Only after *all* native measurements, render stills from the original
+        // camera poses. Readback and PNG encoding never enter the FPS sample.
+        m3d::releaseVulkanDirectForCurrentThread();
+        m3d::releaseDirectX11ResourcesForCurrentThread();
+        req.directPresent=false;req.nativeHandle=0;
+        for(float hour:hours){
+            req.renderHour=hour;req.shadowHour=hour;m3d::updateLighting(hour);
+            m3d::Stats st{};const auto shadow=m3d::buildShadow(req.scene->renderScene,st);
+            for(const auto& id:ids){
+                const auto& cameras=req.scene->cameras;
+                const auto it=std::find_if(cameras.begin(),cameras.end(),[&](const auto& x){return x.id==id;});
+                if(it==cameras.end())return 11;
+                Result still;
+                for(int pass=0;pass<3;++pass){
+                    if(!pump()||!renderOne(req,shadow,selected010,*it,still,benchMsaa))return stage("capture_render_failed",id,15);
+                }
+                const QString file=QStringLiteral("%1_%2_static.png").arg(id).arg(hour);
+                if(still.image.isNull()||!still.image.save(out.filePath(file)))return stage("capture_write_failed",file,16);
+                if(!append(summaries,QJsonObject{{"type","reflection_capture"},{"camera",id},{"hour",double(hour)},
+                    {"capture",file},{"native",false},{"receivers",int(still.escargotTelemetry.receivers)},
+                    {"triangles",int(still.escargotTelemetry.submittedTriangles)},{"renderer",still.renderer}}))return 13;
+            }
+        }
     }
     QJsonObject end{{"type","benchmark_end"},{"completed_cases",completed},{"failed_cases",failed},{"expected_cases",expected},{"scene",revision}};
     if(!append(summaries,end))return 13;
