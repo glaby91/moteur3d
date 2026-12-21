@@ -58,6 +58,13 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScenePackaging.cmake")
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network Multimedia)
 
 enable_testing()
+
+# V17 PhysicsCore: reusable constrained-body motor model and deterministic skylight regression.
+add_library(v17_physics_core STATIC physics/physics_core.cpp)
+target_include_directories(v17_physics_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/physics")
+add_executable(v17_physics_core_smoke tests/physics_core_smoke.cpp)
+target_link_libraries(v17_physics_core_smoke PRIVATE v17_physics_core)
+add_test(NAME v17_physics_core_verriere COMMAND v17_physics_core_smoke)
 add_executable(v17_scene_profile_smoke tests/scene_profile_smoke.cpp)
 target_link_libraries(v17_scene_profile_smoke PRIVATE Qt6::Core)
 add_test(NAME v17_scene_profile_policy COMMAND v17_scene_profile_smoke)
@@ -226,6 +233,7 @@ else()
         target_sources(moteur3d_v17 PRIVATE radio_audio.cpp)
     endif()
 endif()
+target_link_libraries(moteur3d_v17 PRIVATE v17_physics_core)
 target_include_directories(moteur3d_v17 PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
