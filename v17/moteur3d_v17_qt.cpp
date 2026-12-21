@@ -406,7 +406,7 @@ public:
         frameTimer_.setInterval(16);
         connect(&frameTimer_, &QTimer::timeout, this, [this]{ frameTick(); });
         physicsTimer_.setInterval(16);
-        connect(&physicsTimer_,&QTimer::timeout,this,[this]{advanceVerierePhysics();});
+        connect(&physicsTimer_,&QTimer::timeout,this,[this]{advanceVerrierePhysics();});
         // The D3D11 preview owns a thread_local device and texture cache.
         // A single persistent QtConcurrent worker keeps GPU resources on
         // the SAME thread across all subsequent renders and camera changes.
@@ -1688,14 +1688,14 @@ private:
         node.mn=lo;node.mx=hi;
         return std::isfinite(lo.x)&&std::isfinite(lo.y)&&std::isfinite(lo.z)&&std::isfinite(hi.x)&&std::isfinite(hi.y)&&std::isfinite(hi.z);
     }
-    void bindVerierePhysics(){
+    void bindVerrierePhysics(){
         physicsTimer_.stop();physicsReady_=false;physicsObjectId_.clear();physicsAppliedOffset_=0.f;physicsTarget_=0.f;
         if(!runtime_)return;
         const v16::ObjectInfo* object=nullptr;
         for(const auto& candidate:runtime_->objects)
             if(candidate.id.compare(QStringLiteral("verriere.01"),Qt::CaseInsensitive)==0){object=&candidate;break;}
         if(!object)for(const auto& candidate:runtime_->objects)
-            if(candidate.id.contains(QStringLiteral("verriere"),Qt::CaseInsensitive)){object=&candidate;break;}
+            if((candidate.id.contains(QStringLiteral("verriere"),Qt::CaseInsensitive)||candidate.id.contains(QStringLiteral("verrière"),Qt::CaseInsensitive)||candidate.id.contains(QStringLiteral("skylight"),Qt::CaseInsensitive))){object=&candidate;break;}
         if(!object||object->firstTriangle<0||object->triangleCount<=0||
            object->firstTriangle+object->triangleCount>int(runtime_->renderScene.obj.size())){
             statusBar()->showMessage(QStringLiteral("Verrière physique indisponible : objet verriere.01 absent de cette scène."),7000);
@@ -1711,7 +1711,7 @@ private:
         physicsReady_=true;
         statusBar()->showMessage(QStringLiteral("Verrière physique prête — O pour ouvrir ou fermer."),5000);
     }
-    void toggleVeriere(){
+    void toggleVerriere(){
         if(!physicsReady_){
             statusBar()->showMessage(QStringLiteral("Verrière indisponible : chargez une scène contenant verriere.01."),5000);return;
         }
@@ -1722,7 +1722,7 @@ private:
         physicsClock_.restart();physicsTimer_.start();
         statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Ouverture de la verrière…"):QStringLiteral("Fermeture de la verrière…"),3000);
     }
-    void advanceVerierePhysics(){
+    void advanceVerrierePhysics(){
         if(!physicsReady_||!runtime_){physicsTimer_.stop();return;}
         const float dt=std::clamp(float(physicsClock_.restart())/1000.f,0.f,.05f);
         physicsWorld_.step(dt);
@@ -2033,7 +2033,7 @@ protected:
     }
     void keyPressEvent(QKeyEvent* e) override{
         if(e->key()==Qt::Key_O&&e->modifiers()==Qt::NoModifier){
-            if(!e->isAutoRepeat())toggleVeriere();
+            if(!e->isAutoRepeat())toggleVerriere();
             e->accept();return;
         }
         if(e->key()==Qt::Key_F1&&e->modifiers()==Qt::NoModifier){
@@ -4062,7 +4062,7 @@ private:
         renderSerial_->fetch_add(1);
         pending_=false;
         runtime_=replacement;
-        bindVerierePhysics();
+        bindVerrierePhysics();
         sceneDatabase_=outcome.database;
         lastImage_=QImage{};
         canvas_->setImage(QImage{});  // Do not keep displaying an old scene.
