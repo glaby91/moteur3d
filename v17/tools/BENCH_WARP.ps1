@@ -102,16 +102,20 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
  }
  Write-Host "[$Mode / $round] $($entry.Name) - remaining $([math]::Round($remaining)) s"
  $watch=[Diagnostics.Stopwatch]::StartNew()
- $state='error';$code=$null;$valid=0
+ $state='error';$code=$null;$valid=0;$failure=''
  try{
   $script:active=Start-Process -FilePath $exe -WorkingDirectory $root -ArgumentList $arguments -PassThru -RedirectStandardOutput (Join-Path $dir 'stdout.log') -RedirectStandardError (Join-Path $dir 'stderr.log')
+  # Retain the native process handle before polling (Windows PowerShell 5.1).
+  $null=$script:active.Handle
   do{
    if($script:active.WaitForExit(250)){break}
    if([datetime]::UtcNow -ge $deadline){$state='timeout';$script:active.Kill();break}
    if((Directory-Bytes $groupPath) -ge 95000000){$state='data_cap';$script:active.Kill();break}
   }while($true)
   $script:active.WaitForExit()
+  $script:active.Refresh()
   $code=$script:active.ExitCode
+  if($null -eq $code){Write-Warning "Exit code unavailable for $($entry.Name)";if($state -eq 'error'){$state='exit_code_unavailable'}}
   if($entry.Kind -eq 'native'){
    $jsonPath=Join-Path $dir 'summary.jsonl'
    $records=@()
@@ -142,8 +146,9 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
     if($state -eq 'error' -and $code -eq 0 -and $valid -eq 2*$frames*$Views){$state='ok'}
    }
   }
- }catch{Write-Warning "$($entry.Name): $_";if($script:active -and !$script:active.HasExited){$script:active.Kill();$script:active.WaitForExit()}}
+ }catch{$failure=$_.ToString();Write-Warning "$($entry.Name): $_";if($script:active -and !$script:active.HasExited){$script:active.Kill();$script:active.WaitForExit()}}
  finally{if($script:active){$script:active.Dispose();$script:active=$null};$watch.Stop()}
+ if($failure){$failure|Set-Content (Join-Path $dir 'controller-error.log') -Encoding UTF8}
  Add-Status $entry $round $state $code $watch.Elapsed.TotalSeconds $relative $valid
  return ($state -eq 'ok')
 }
