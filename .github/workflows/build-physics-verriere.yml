@@ -1,0 +1,45 @@
+name: WARP PhysicsCore — build verriere
+run-name: WARP PhysicsCore — ${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branche ou commit WARP à compiler"
+        required: true
+        default: "feature/physics-core-verriere"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  physics-core:
+    name: PhysicsCore smoke test
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout WARP
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -S v17 -B build-physics `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCSE_WARP_EXTERNAL_BACKENDS=OFF `
+            -DCSE_WARP_NATIVE_BACKENDS=OFF
+
+      - name: Build PhysicsCore test
+        shell: pwsh
+        run: |
+          cmake --build build-physics --config Release `
+            --target v17_physics_core_smoke --parallel 2
+
+      - name: Run PhysicsCore verriere test
+        shell: pwsh
+        run: |
+          ctest --test-dir build-physics -C Release `
+            -R v17_physics_core_verriere --output-on-failure
