@@ -26,7 +26,7 @@ bool World::enableMotor(const std::string& id, bool enabled) {
     auto* s = findSlider(id);
     if (!s) return false;
     s->motor = enabled ? MotorState::Enabled : MotorState::Disabled;
-    emit({EventType::MotorChanged, s->bodyId, enabled ? 1.0f : 0.0f});
+    dispatch({EventType::MotorChanged, s->bodyId, enabled ? 1.0f : 0.0f});
     return true;
 }
 
@@ -68,21 +68,21 @@ void World::step(float dt) {
         if (s.motor == MotorState::Enabled && requestedForce < s.resistance
             && std::abs(movement) > 0) {
             s.motor = MotorState::Blocked;
-            emit({EventType::Blocked, s.bodyId, requestedForce});
+            dispatch({EventType::Blocked, s.bodyId, requestedForce});
             continue;
         }
 
         if (s.motor != MotorState::Enabled) continue;
         s.offset += movement;
         b->transform.position = b->transform.position + s.axis * movement;
-        emit({EventType::TransformChanged, s.bodyId, s.offset});
+        dispatch({EventType::TransformChanged, s.bodyId, s.offset});
 
         const bool atMin = s.offset <= s.minOffset && s.target <= s.minOffset;
         const bool atMax = s.offset >= s.maxOffset && s.target >= s.maxOffset;
         if (atMin || atMax) {
             s.offset = atMin ? s.minOffset : s.maxOffset;
             s.motor = MotorState::AtLimit;
-            emit({EventType::LimitReached, s.bodyId, s.offset});
+            dispatch({EventType::LimitReached, s.bodyId, s.offset});
         }
     }
 }
@@ -103,6 +103,6 @@ const SliderConstraint* World::slider(const std::string& id) const {
     for (const auto& s : sliders_) if (s.id == id) return &s;
     return nullptr;
 }
-void World::emit(Event event) const { if (sink_) sink_(std::move(event)); }
+void World::dispatch(Event event) const { if (sink_) sink_(std::move(event)); }
 
 } // namespace warp::physics

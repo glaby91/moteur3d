@@ -69,7 +69,7 @@ public:
     const std::vector<SliderConstraint>& sliders() const { return sliders_; }
 
 private:
-    void emit(Event event) const;
+    void dispatch(Event event) const;
     Body* findBody(const std::string& id);
     SliderConstraint* findSlider(const std::string& id);
 
