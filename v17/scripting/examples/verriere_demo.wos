@@ -13,10 +13,15 @@ Button bouton.verriere {
     action = toggle;
 }
 
-on Button bouton.verriere.press() {
-    if (verriere.01.state == closed) {
+// Touche O : ouverture / fermeture
+on Input.key_pressed(O) {
+    emit action("verriere.toggle");
+}
+
+on action("verriere.toggle") {
+    if (verriere.01.state == closed || verriere.01.state == blocked) {
         verriere.01.open();
-    } else {
+    } else if (verriere.01.state == open) {
         verriere.01.close();
     }
 }
@@ -40,5 +45,10 @@ on Physics verriere.01.blocked {
 
 on Physics verriere.01.limit_reached(open) {
     verriere.01.state = open;
+    physics.motor.disable(verriere.01);
+}
+
+on Physics verriere.01.limit_reached(closed) {
+    verriere.01.state = closed;
     physics.motor.disable(verriere.01);
 }
