@@ -333,8 +333,8 @@ int main(int argc,char** argv){
         totalAdded+=added.size();totalRemoved+=removed.size();
         totalLockedLost+=sweepMetrics.lockedLost;totalBudgetCutoffs+=sweepMetrics.budgetCutoffs;
         const auto rendered= cse::v17render::renderLumaTrace(req,view,shadow);
-        if(!rendered.ok||rendered.stats.zReflectActive||!rendered.renderer.contains(QStringLiteral("module 016"))||rendered.pixels.size()!=A.pixels.size()){
-            qCritical()<<"Pool sweep ZE2 module 016 render failed"<<step<<rendered.ok<<rendered.renderer<<rendered.stats.zReflectActive<<QString::fromStdWString(rendered.reason);
+        if(!rendered.ok||rendered.stats.zReflectActive||!rendered.renderer.contains(QStringLiteral("ZE2"))||rendered.pixels.size()!=A.pixels.size()){
+            qCritical()<<"Pool sweep ZE2 render failed"<<step<<rendered.ok<<rendered.renderer<<rendered.stats.zReflectActive<<QString::fromStdWString(rendered.reason);
             return 52;
         }
         uint64_t changedPixels=0,absoluteDelta=0;
