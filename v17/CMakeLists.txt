@@ -55,7 +55,8 @@ enable_testing()
 add_executable(v17_cpu_optics_smoke
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/tests/test_cpu_optics.cpp")
 target_include_directories(v17_cpu_optics_smoke PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14"
+    "${CMAKE_CURRENT_SOURCE_DIR}/physics")
 add_test(NAME v17_cpu_optics_transport_math COMMAND v17_cpu_optics_smoke)
 # CSE WARP Physics / Weather: deterministic fair-weather cirrus smoke test.
 add_executable(v17_weather_clouds_smoke "tests/weather_clouds_smoke.cpp")
@@ -188,6 +189,7 @@ if(WIN32)
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_qt.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/radio_audio.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/physics/physics_core.cpp"
         "${CMAKE_CURRENT_BINARY_DIR}/v17_app.rc")
     add_dependencies(moteur3d_v17 v17_icon_generator)
     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/v17_app.rc"
@@ -196,6 +198,7 @@ else()
     qt_add_executable(moteur3d_v17
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_qt.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/physics/physics_core.cpp"
         )
     if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(moteur3d_v17 PRIVATE radio_audio_linux.cpp)
