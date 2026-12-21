@@ -22,6 +22,7 @@
 #include "escargot/snail_vision.h"
 #include "src/m3d_scene_v16.h"
 #include "src/m3d_v16_bridge.h"
+#include "physics/physics_core.h"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -404,6 +405,8 @@ public:
         setCentralWidget(controlsPlaceholder);
         frameTimer_.setInterval(16);
         connect(&frameTimer_, &QTimer::timeout, this, [this]{ frameTick(); });
+        physicsTimer_.setInterval(16);
+        connect(&physicsTimer_,&QTimer::timeout,this,[this]{advanceVerierePhysics();});
         // The D3D11 preview owns a thread_local device and texture cache.
         // A single persistent QtConcurrent worker keeps GPU resources on
         // the SAME thread across all subsequent renders and camera changes.
@@ -1138,6 +1141,7 @@ public:
         QCoreApplication::exit(ok&&lt2BenchError_.isEmpty()?0:71);
     }
     ~V17Window() override {
+        physicsTimer_.stop();
         audioTimer_.stop();
         stopRadio();
         lt2Preparation_.shutdown();
@@ -1259,6 +1263,13 @@ private:
     bool explorationSavedRenderFullScreen_=false;
     bool explorationWindowLayoutActive_=false;
     QTimer frameTimer_;
+    QTimer physicsTimer_;
+    QElapsedTimer physicsClock_;
+    warp::physics::World physicsWorld_;
+    std::string physicsObjectId_;
+    int physicsFirstTriangle_=0,physicsTriangleCount_=0;
+    float physicsAppliedOffset_=0.f,physicsTarget_=0.f;
+    bool physicsReady_=false;
     QTimer skyAnimationTimer_;
     QElapsedTimer skyMotionClock_;
     qint64 lastVulkanIdleSkyRequestMs_=-1000;
@@ -1653,6 +1664,110 @@ private:
         arrangeExplorationWindows();
         captureMouseLook();
     }
+    static V physicsMin(V a,V b){return{std::min(a.x,b.x),std::min(a.y,b.y),std::min(a.z,b.z)};}
+    static V physicsMax(V a,V b){return{std::max(a.x,b.x),std::max(a.y,b.y),std::max(a.z,b.z)};}
+    static bool refitPhysicsBvhNode(Scene& scene,int index){
+        if(index<0||index>=int(scene.node.size()))return false;
+        Node& node=scene.node[size_t(index)];
+        V lo{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
+        V hi{-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()};
+        if(node.count>0){
+            const int end=node.start+node.count;
+            if(node.start<0||end>int(scene.order.size()))return false;
+            for(int i=node.start;i<end;++i){
+                const uint32_t id=scene.order[size_t(i)];
+                if(id>=scene.obj.size())return false;
+                lo=physicsMin(lo,scene.obj[size_t(id)].mn);
+                hi=physicsMax(hi,scene.obj[size_t(id)].mx);
+            }
+        }else{
+            if(node.left<0||node.right<0||!refitPhysicsBvhNode(scene,node.left)||!refitPhysicsBvhNode(scene,node.right))return false;
+            lo=physicsMin(scene.node[size_t(node.left)].mn,scene.node[size_t(node.right)].mn);
+            hi=physicsMax(scene.node[size_t(node.left)].mx,scene.node[size_t(node.right)].mx);
+        }
+        node.mn=lo;node.mx=hi;
+        return std::isfinite(lo.x)&&std::isfinite(lo.y)&&std::isfinite(lo.z)&&std::isfinite(hi.x)&&std::isfinite(hi.y)&&std::isfinite(hi.z);
+    }
+    void bindVerierePhysics(){
+        physicsTimer_.stop();physicsReady_=false;physicsObjectId_.clear();physicsAppliedOffset_=0.f;physicsTarget_=0.f;
+        if(!runtime_)return;
+        const v16::ObjectInfo* object=nullptr;
+        for(const auto& candidate:runtime_->objects)
+            if(candidate.id.compare(QStringLiteral("verriere.01"),Qt::CaseInsensitive)==0){object=&candidate;break;}
+        if(!object)for(const auto& candidate:runtime_->objects)
+            if(candidate.id.contains(QStringLiteral("verriere"),Qt::CaseInsensitive)){object=&candidate;break;}
+        if(!object||object->firstTriangle<0||object->triangleCount<=0||
+           object->firstTriangle+object->triangleCount>int(runtime_->renderScene.obj.size())){
+            statusBar()->showMessage(QStringLiteral("Verrière physique indisponible : objet verriere.01 absent de cette scène."),7000);
+            return;
+        }
+        physicsObjectId_=object->id.toStdString();
+        physicsFirstTriangle_=object->firstTriangle;physicsTriangleCount_=object->triangleCount;
+        physicsWorld_=warp::physics::World{};physicsWorld_.setGravity({0,0,0});
+        if(!physicsWorld_.addBody({physicsObjectId_,{}, {}, {},1200.f,warp::physics::BodyMode::Kinematic})||
+           !physicsWorld_.addSlider({"verriere.rail",physicsObjectId_,{1,0,0},0.f,4.f,0.f,0.f,2.f,800.f,0.f,8.f})){
+            statusBar()->showMessage(QStringLiteral("Initialisation de la verrière physique impossible."),7000);return;
+        }
+        physicsReady_=true;
+        statusBar()->showMessage(QStringLiteral("Verrière physique prête — O pour ouvrir ou fermer."),5000);
+    }
+    void toggleVeriere(){
+        if(!physicsReady_){
+            statusBar()->showMessage(QStringLiteral("Verrière indisponible : chargez une scène contenant verriere.01."),5000);return;
+        }
+        physicsTarget_=physicsTarget_<2.f?4.f:0.f;
+        if(!physicsWorld_.setTarget("verriere.rail",physicsTarget_)||!physicsWorld_.enableMotor("verriere.rail",true)){
+            statusBar()->showMessage(QStringLiteral("Commande moteur de la verrière refusée."),5000);return;
+        }
+        physicsClock_.restart();physicsTimer_.start();
+        statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Ouverture de la verrière…"):QStringLiteral("Fermeture de la verrière…"),3000);
+    }
+    void advanceVerierePhysics(){
+        if(!physicsReady_||!runtime_){physicsTimer_.stop();return;}
+        const float dt=std::clamp(float(physicsClock_.restart())/1000.f,0.f,.05f);
+        physicsWorld_.step(dt);
+        const auto* body=physicsWorld_.body(physicsObjectId_);
+        if(!body){physicsTimer_.stop();return;}
+        const float offset=body->transform.position.x;
+        const bool atTarget=std::abs(offset-physicsTarget_)<.005f;
+        if(atTarget)physicsWorld_.enableMotor("verriere.rail",false);
+        // requestRender() shares runtime_ with its worker. Defer geometry edits
+        // until that worker finishes, then apply the accumulated motor offset.
+        if(watcher_.isRunning())return;
+        const float delta=offset-physicsAppliedOffset_;
+        if(std::abs(delta)>1.e-5f){
+            Scene& scene=runtime_->renderScene;
+            const int end=physicsFirstTriangle_+physicsTriangleCount_;
+            for(int i=physicsFirstTriangle_;i<end;++i){
+                Obj& triangle=scene.obj[size_t(i)];
+                triangle.mn.x+=delta;triangle.mx.x+=delta;
+                triangle.a.x+=delta;triangle.b.x+=delta;triangle.c.x+=delta;
+                triangle.center.x+=delta;triangle.core.x+=delta;
+            }
+            for(auto& box:scene.sourceBoxes)
+                if(int(box.firstTriangle)<end&&int(box.firstTriangle+box.triangleCount)>physicsFirstTriangle_){box.mn.x+=delta;box.mx.x+=delta;}
+            for(auto& plane:scene.opticalPlanes){
+                const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),[&](uint32_t id){return id>=uint32_t(physicsFirstTriangle_)&&id<uint32_t(end);});
+                if(affected){plane.lo.x+=delta;plane.hi.x+=delta;plane.offset+=plane.normal.x*delta;}
+            }
+            if(scene.root>=0&&!refitPhysicsBvhNode(scene,scene.root)){
+                physicsTimer_.stop();statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH de la verrière."),7000);return;
+            }
+            if(runtime_->lumaTraceBvh4.primitiveCount){
+                std::wstring error;
+                if(!buildLumaTraceBvh4(scene,runtime_->lumaTraceBvh4,error)){
+                    physicsTimer_.stop();
+                    statusBar()->showMessage(QStringLiteral("Erreur BVH LumaTrace : %1").arg(QString::fromStdWString(error)),7000);return;
+                }
+            }
+            scene.markGpuGeometryChanged();physicsAppliedOffset_=offset;
+            requestRender();
+        }
+        if(atTarget&&std::abs(offset-physicsAppliedOffset_)<1.e-4f){
+            physicsTimer_.stop();
+            statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Verrière ouverte."):QStringLiteral("Verrière fermée."),4000);
+        }
+    }
     void frameTick(){
         if(!exploring_||!runtime_||!freeCameraActive_)return;
         advanceExplorationFrame(std::min(0.08f,float(motionClock_.restart())/1000.f));
@@ -1917,6 +2032,10 @@ protected:
         statusBar()->showMessage(snailVision_?QStringLiteral("Snail Vision activé"):QStringLiteral("Snail Vision désactivé"),4000);
     }
     void keyPressEvent(QKeyEvent* e) override{
+        if(e->key()==Qt::Key_O&&e->modifiers()==Qt::NoModifier){
+            if(!e->isAutoRepeat())toggleVeriere();
+            e->accept();return;
+        }
         if(e->key()==Qt::Key_F1&&e->modifiers()==Qt::NoModifier){
             if(!e->isAutoRepeat())toggleSnailVision();e->accept();return;
         }
@@ -3943,6 +4062,7 @@ private:
         renderSerial_->fetch_add(1);
         pending_=false;
         runtime_=replacement;
+        bindVerierePhysics();
         sceneDatabase_=outcome.database;
         lastImage_=QImage{};
         canvas_->setImage(QImage{});  // Do not keep displaying an old scene.
