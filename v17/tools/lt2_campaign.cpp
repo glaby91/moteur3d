@@ -117,14 +117,15 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
             append(summaries,fail);if(send)telemetry.event("benchmark_error",fail);
             qCritical()<<"LT2 campaign validation failed"<<origin.id<<phase<<i;return false;
         }
-        const bool takeSample=sampleMs==0||i==0||(i>=0&&(lastSample<0||measured.elapsed()-lastSample>=sampleMs));
+        const bool slowFrame=result.telemetryWallMs>=100.0;
+        const bool takeSample=sampleMs==0||i<2||slowFrame||(i>=0&&(lastSample<0||measured.elapsed()-lastSample>=sampleMs));
         if(takeSample){
         cse::telemetry::SnapshotContext ctx;ctx.sceneValid=true;
         ctx.triangles=req.scene->renderScene.obj.size();ctx.materials=req.scene->renderScene.mat.size();ctx.lights=req.scene->renderScene.lights.size();
         ctx.msaa=requestedMsaa;ctx.textureResolution=tex;ctx.anisotropy=anisotropy;
         last=cse::telemetry::frameSnapshot(result,revision,ctx);
         for(auto it=info.begin();it!=info.end();++it)last.insert(it.key(),it.value());
-        last.insert("type","benchmark_frame");last.insert("frame",i);last.insert("warmup",i<0);
+        last.insert("type","benchmark_frame");last.insert("frame",i);last.insert("warmup",i<0);last.insert("slow_frame",slowFrame);
         if(!append(frames,last))return false;
         if(i>=0)lastSample=measured.elapsed();
         }
