@@ -430,12 +430,12 @@
     },
     {
       "id": "z_escargot",
-      "revision": "013",
+      "revision": "016",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget.",
+      "description": "ZE2 module 016 is the default: spiral source discovery, temporal source stability and shared GPU lighting. Legacy 008C stays available by explicit opt-in.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
