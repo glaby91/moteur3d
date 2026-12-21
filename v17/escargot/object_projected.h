@@ -19,7 +19,28 @@ namespace m3d::escargot::projected {
 constexpr uint32_t maxReceivers=4,rayBudget=768,triangleBudget=120000,maxSources=160;
 struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;uint64_t residentPlanSignature=0;uint32_t asyncRankHits=0;};
 struct Plane {V p,n;bool valid=false;int side=0;};
-struct ReceiverPatch {Candidate candidate;Plane plane;double area=0;size_t index=0;};
+struct ReceiverPatch {Candidate candidate;Plane plane;double area=0;size_t index=0;bool simplePanel=false;};
+constexpr int maxSimplePanelTriangles=64; // hexagonal and subdivided planar receivers
+inline bool mirrorMaterial(const Material& m){
+    return !waterMaterial(m)&&transmission(m)<.10f&&
+           (m.metallic>=.8f||m.reflectivityPercent>=80);
+}
+inline bool simplePanelGeometry(const Scene& scene,const v16::ObjectInfo& object,const ReceiverPatch& patch){
+    if(!patch.plane.valid||object.triangleCount<1||object.triangleCount>maxSimplePanelTriangles)return false;
+    const auto& mat=scene.mat[patch.candidate.material];
+    if(waterMaterial(mat)||transmission(mat)>=.10f)return false;
+    // Do not classify a curved/multi-plane object as one mirror. Exact owner,
+    // material and the same tolerance as the GPU's receiver mask.
+    for(int i=0;i<object.triangleCount;++i){
+        const auto& t=scene.obj[size_t(object.firstTriangle)+i];
+        if(t.mat!=patch.candidate.material)return false;
+        for(V v:{t.a,t.b,t.c}){
+            const float distance=dot(v-patch.plane.p,patch.plane.n);
+            if(!std::isfinite(distance)||std::abs(distance)>.003f)return false;
+        }
+    }
+    return true;
+}
 inline V mirror(V p,Plane plane){return p-plane.n*(2.f*dot(p-plane.p,plane.n));}
 inline Plane planeFor(const Scene& s,const v16::ObjectInfo& o){
     Plane p;float best=0;
@@ -143,10 +164,9 @@ class Session {
                ze2::Visibility* mask=nullptr,size_t id=0)const{
         const auto& a=patch.candidate;
         const auto& o=rt_.objects[int(a.object)-1];
-        const auto& mat=rt_.renderScene.mat[a.material];
-        if(o.triangleCount<1||o.triangleCount>2||waterMaterial(mat)||transmission(mat)>=.10f)return false;
+        if(!patch.simplePanel)return false;
         int left=w,top=h,right=0,bottom=0;
-        ze2::Point vertices[6];
+        std::array<ze2::Point,3*maxSimplePanelTriangles> vertices{};
         int n=0;bool crossing=false;
         for(int i=0;i<o.triangleCount;++i){
             const auto& t=rt_.renderScene.obj[o.firstTriangle+i];
@@ -579,8 +599,7 @@ class Session {
         const auto mirrorPanel=[&](const ReceiverPatch& patch){
             const auto& a=patch.candidate;
             const auto& mat=s.mat[a.material];
-            const auto n=rt_.objects[int(a.object)-1].triangleCount;
-            return n>=1&&n<=2&&!waterMaterial(mat)&&transmission(mat)<.10f&&mat.metallic>=.8f;
+            return patch.simplePanel&&mirrorMaterial(mat);
         };
         const bool panelField=ze2_&&trace_&&admitted.size()>maxReceivers&&
             std::count_if(admitted.begin(),admitted.end(),mirrorPanel)>=8;
@@ -764,7 +783,7 @@ class Session {
                 for(size_t k=0;k<admitted.size();++k){
                     if(held[k]||!mirrorPanel(admitted[k]))continue;
                     const auto& a=admitted[k].candidate;
-                    const int n=rt_.objects[int(a.object)-1].triangleCount;
+                    const int n=std::min(6,rt_.objects[int(a.object)-1].triangleCount);
                     sampleStep[k]=n;
                     sampleWeight[k]=std::sqrt(std::max(1.,double(a.bounds.w)*a.bounds.h));
                     const unsigned base=unsigned(n)*2u;
@@ -806,17 +825,20 @@ class Session {
                 const auto& patch=admitted[k];
                 const auto& a=patch.candidate;
                 const auto& object=rt_.objects[int(a.object)-1];
-                const auto& material=s.mat[a.material];
-                if(object.triangleCount<1||object.triangleCount>2||waterMaterial(material)||
-                   transmission(material)>=.10f||material.metallic<.8f)continue;
+                if(!mirrorPanel(patch))continue;
+                const int triangles=std::min(6,object.triangleCount);
                 auto& rw=work[k];
-                const int points=atomicSources_?samplePoints[k]:12/object.triangleCount;
-                for(int sample=0;sample<points*object.triangleCount&&m.rays<rayBudget;++sample){
-                    const uint32_t primitive=uint32_t(object.firstTriangle+sample%object.triangleCount);
+                const int points=atomicSources_?samplePoints[k]:12/triangles;
+                for(int sample=0;sample<points*triangles&&m.rays<rayBudget;++sample){
+                    // The original one/two-triangle sequence is unchanged.
+                    // For a subdivided facet, sample up to six evenly spread original triangles.
+                    const int local=sample%triangles;
+                    const int chosen=((2*local+1)*object.triangleCount)/(2*triangles);
+                    const uint32_t primitive=uint32_t(object.firstTriangle+chosen);
                     const auto& t=s.obj[primitive];
                     // Stable centre-out spiral in barycentric coordinates.
                     // Stretch each spoke to the corresponding triangle edge.
-                    const int j=sample/object.triangleCount;
+                    const int j=sample/triangles;
                     const auto& q=coefficients(points)[size_t(j)];
                     const float x=q.x,y=q.y,z=q.z,scale=q.scale;
                     const V pos=t.a*(1.f/3+x*scale)+t.b*(1.f/3+y*scale)+t.c*(1.f/3+z*scale);
@@ -1100,7 +1122,10 @@ public:
                 lo={std::min(lo.x,t.mn.x),std::min(lo.y,t.mn.y),std::min(lo.z,t.mn.z)};
                 hi={std::max(hi.x,t.mx.x),std::max(hi.y,t.mx.y),std::max(hi.z,t.mx.z)};}
             sources_.push_back({uint32_t(i)+1,lo,hi});}
-        {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){patches_[i].index=i;objects.insert(patches_[i].candidate.object);}curvedCount_=uint32_t(catalogue_.size()-objects.size());}
+        {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){
+            auto& patch=patches_[i];patch.index=i;objects.insert(patch.candidate.object);
+            if(ze2_)patch.simplePanel=simplePanelGeometry(rt.renderScene,rt.objects[int(patch.candidate.object)-1],patch);
+         }curvedCount_=uint32_t(catalogue_.size()-objects.size());}
         if(adaptive_&&!sources_.empty()){sourceOrder_.resize(sources_.size());for(size_t i=0;i<sources_.size();++i)sourceOrder_[i]=i;indexBuild(0,sources_.size());}
         if(gpuResident_){
             sourceBlocks_.resize(size_t(rt.objects.size())+1);
@@ -1212,7 +1237,7 @@ public:
                 auto& p=candidates[i];
                 if(spiral&&simple[i]&&hits[i]){
                     const auto& mat=rt_.renderScene.mat[p.candidate.material];
-                    if(mat.metallic>=.8f){
+                    if(mirrorMaterial(mat)){
                         frontMirror[p.index]=1;
                         mirrorPixels+=hits[i];
                     }

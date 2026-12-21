@@ -16,6 +16,14 @@ layout(set=0,binding=0,std140) uniform Frame {
  vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
  vec4 shadowGlobal;
 } f;
+layout(set=0,binding=10,std430) readonly buffer RasterParity {
+ vec4 diffuse[256],specular[256],glow[256];
+ vec4 lightPos[256],lightRgb[256],lightCone[256];
+ vec4 controls;
+ float reflectionF0[256],authoredF0[256];
+ uvec4 audit;
+ uint grid[];
+} p;
 
 #ifdef CSE_Z_ESCARGOT_SPIRV
 layout(location=4) flat in uint receiverId;
@@ -46,14 +54,25 @@ vec4 sampleEscargot(vec3 worldPosition) {
  if(slot==2u) return textureLod(escargotLayer2,opticalUv,0.0);
  return textureLod(escargotLayer3,opticalUv,0.0);
 }
-float escargotWeight(vec3 worldPosition,vec3 surfaceNormal,float layerAlpha) {
- float cosine=clamp(abs(dot(normalize(surfaceNormal),normalize(f.eye.xyz-worldPosition))),0.0,1.0);
- float fresnel=0.04+0.96*pow(1.0-cosine,5.0);
- return clamp(fresnel*layerAlpha,0.0,1.0);
-}
-vec3 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal) {
+// DX11 uses dielectric F0 for glass and metallic F0 for opaque mirrors.
+vec4 composeEscargot(vec3 base, vec3 worldPosition, vec3 surfaceNormal,float opacity,int m,float rough) {
  vec4 reflected=sampleEscargot(worldPosition);
- return mix(base,reflected.rgb,escargotWeight(worldPosition,surfaceNormal,reflected.a));
+ if(reflected.a<=0.00001)return vec4(base,opacity);
+ float cosine=clamp(abs(dot(normalize(surfaceNormal),normalize(f.eye.xyz-worldPosition))),0.0,1.0);
+ float grazing=pow(1.0-cosine,5.0);
+ float authored=clamp(p.authoredF0[m],0.0,1.0);
+ float dielectric=max(clamp(p.reflectionF0[m],0.0,1.0),authored);
+ float metal=clamp(f.materialProps[m].x,0.0,1.0);
+ float f0=max(dielectric,metal*.85);
+ // Keep source alpha as a coverage mask; combine glass without losing reflection
+ // when its authored transmission is high.
+ float coverage=clamp(reflected.a,0.0,1.0);
+ if(opacity<.999 && !((metal>=.8||authored>=.8)&&opacity>=.9&&rough<=.15)){
+   float fresnel=(dielectric+(1.0-dielectric)*grazing)*coverage;
+   float combined=fresnel+(1.0-fresnel)*opacity;
+   return vec4((reflected.rgb*fresnel+base*opacity*(1.0-fresnel))/max(combined,.00001),combined);
+ }
+ return vec4(mix(base,reflected.rgb,(f0+(1.0-f0)*grazing)*coverage),opacity);
 }
 vec4 composeEscargotWater(vec3 base,vec3 worldPosition,float waterOpacity,float fresnelWater) {
  vec4 reflected=sampleEscargot(worldPosition);
@@ -73,16 +92,29 @@ layout(set=0,binding=3) uniform sampler2D shadowMap;
 layout(set=0,binding=9) uniform sampler2D shadowEdgeAtlas;
 float zShadow005Depth(ivec2 tap){return texelFetch(shadowMap,tap,0).r*f.shadowDualUp.w;}
 float zShadow005Bias(){return f.shadowDualUp.w>1.0?f.shadowDualUp.w/131070.0:0.0;}
-layout(set=0,binding=10,std430) readonly buffer RasterParity {
- vec4 diffuse[256],specular[256],glow[256];
- vec4 lightPos[256],lightRgb[256],lightCone[256];
- vec4 controls;
-} p;
+
 layout(set=0,binding=4) uniform sampler2DArray preservedAlbedo;
 layout(set=0,binding=5) uniform sampler2DArray preservedNormalRough;
 layout(set=0,binding=6) uniform sampler3D giCurrent;
 layout(set=0,binding=7) uniform sampler3D giNext;
 const float pi=3.14159265;
+// Conservative shared CPU-grid layout. Preserve source order and use the full
+// reference loop for malformed, distant or dense cells.
+bool lightRange(vec3 worldPosition,uint lightCount,out uint first,out uint count){
+ first=0u;count=lightCount;
+ const uint payload=4103u;
+ if(p.audit.y<payload||p.audit.y>uint(p.grid.length())||
+    any(isnan(worldPosition))||any(isinf(worldPosition))||any(greaterThan(abs(worldPosition),vec3(1.e6))))return false;
+ vec3 inv=uintBitsToFloat(uvec3(p.grid[3],p.grid[4],p.grid[5]));
+ vec3 q=floor(worldPosition*inv);
+ if(any(isnan(q))||any(isinf(q))||any(greaterThan(abs(q),vec3(8000016.0))))return false;
+ ivec3 cell=ivec3(q)-ivec3(p.grid[0],p.grid[1],p.grid[2]);
+ if(any(lessThan(cell,ivec3(0)))||any(greaterThanEqual(cell,ivec3(16))))return false;
+ uint id=uint(cell.x+16*(cell.y+16*cell.z));
+ uint a=p.grid[6u+id],b=p.grid[7u+id],total=p.grid[4102u];
+ if(b<a||b>total||total>1048576u||b-a>=lightCount*3u/4u||payload+(b+3u)/4u>p.audit.y)return false;
+ first=a;count=b-a;return true;
+}
 float zShadow004Cell(ivec2 tap,float receiver,vec2 slope,float bias){
  uint tw=(uint(f.shadowDirection.w)+3u)/4u,th=(uint(f.shadowUp.w)+3u)/4u;
  uint tile=uint(tap.y/4)*tw+uint(tap.x/4);
@@ -186,7 +218,7 @@ void main() {
    base=mix(base,vec3(.055,.38,.55),.62);
  }
  // Only compute tangent basis if a normal map exists.
- if(f.materialProps[m].w>0.5) {
+ if(f.materialProps[m].w>0.5&&(p.audit.x&4u)==0u) {
    float det=tx.x*ty.y-tx.y*ty.x;
    float uvScale2=dot(tx,tx)*dot(ty,ty);
    if(uvScale2>1e-30 && det*det>1e-10*uvScale2) {
@@ -208,7 +240,8 @@ void main() {
  // Derivatives must run before the optional divergent visibility branch.
  vec3 receiverN=cross(dx,dy);
  // Reference DX11 solar specular is not strictly gated by N.L.
- float shade=f.sun.w>0.0?visibility(world,receiverN):1.0;
+ float shade=1.0;
+ if(f.sun.w>0.0&&(p.audit.x&2u)==0u)shade=visibility(world,receiverN);
  bool balanced=p.controls.x>.5;
  float hemi=clamp(n.y*.5+.5,0.0,1.0);
  float zmMetal=f.textureDetail[m].z,zmDiffuse=f.textureDetail[m].w;
@@ -251,7 +284,15 @@ void main() {
  // VLK-R007: material-dependent specular constants are invariant across lights.
  float pointPower=(authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0);
  float pointStrength=(authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035);
- for(int i=0;i<lightCount;i++){
+ uint lightFirst,lightCandidates;
+ bool indexed=lightRange(world,uint(lightCount),lightFirst,lightCandidates);
+ for(uint j=0u;j<lightCandidates;j++){
+   uint i=j;
+   if(indexed){
+     uint at=lightFirst+j;
+     i=(p.grid[4103u+(at>>2u)]>>((at&3u)*8u))&255u;
+     if(i>=uint(lightCount))continue;
+   }
    vec3 delta=p.lightPos[i].xyz-world;
    float radius=p.lightPos[i].w;
    if(radius<=0.0||any(greaterThan(abs(delta),vec3(radius))))continue;
@@ -317,9 +358,11 @@ void main() {
    return;
  }
 
+ float outputOpacity=clamp(f.materialProps[m].z,0.0,1.0);
  #ifdef CSE_Z_ESCARGOT_SPIRV
-  color=composeEscargot(color,world,n);
-#endif
+ vec4 optical=composeEscargot(color,world,n,outputOpacity,m,rough);
+ color=optical.rgb;outputOpacity=optical.a;
+ #endif
  if(f.misc.y<0.5){
    // Original Vulkan: legacy UNORM framebuffer, old tone/gamma path.
    color=color/(color+vec3(1.0));
@@ -331,5 +374,5 @@ void main() {
    color=max(color,vec3(0.0));
  }
  // Match DX11 authored opacity, including a fully transparent material.
- result=vec4(color,clamp(f.materialProps[m].z,0.0,1.0));
+ result=vec4(color,outputOpacity);
 }

@@ -8,12 +8,15 @@
 namespace m3d::lt25 {
 // Single immediate-context owner; all writes to the resource must pass here.
 // invalidate before replacing the resource, even if its address is reused.
+inline thread_local int profileOverride=0;
 inline bool optionEnabled(const char* name) noexcept {
+    if(profileOverride)return profileOverride==25;
     const char* s=std::getenv(name);
     if(!s)s=std::getenv("CSE_WARP_LT25_GLOBAL");
     return s&&s[0]=='1'&&s[1]=='\0';
 }
 inline bool uploadMemoEnabled() noexcept {
+    if(profileOverride)return profileOverride==25;
     static const bool enabled=optionEnabled("CSE_WARP_LT25_UPLOAD_MEMO");
     return enabled;
 }

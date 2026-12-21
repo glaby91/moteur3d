@@ -41,6 +41,8 @@ cbuffer Frame : register(b0) {
     float4 zShadowDirection,zShadowDualRight,zShadowDualUp;
     float4 zLightCone[256];
     float4 zShadowGlobal;
+    uint4 rasterAudit;
+    float4 opticalReflectivity[64];
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
@@ -576,7 +578,8 @@ inline constexpr char kShaderAfterEscargot[] = R"(bool sampleEscargot(VSOut i,ou
             float3 env=lerp(horizon,zenith,elevation);
             reflected+=env*(1-saturate(opticalSample.a));
         }
-        float f0=max(saturate(materialOpacity[i.mat].z),saturate(materialSpecular[i.mat].w)*.85);
+        float authoredF0=opticalReflectivity[i.mat>>2u][i.mat&3u];
+        float f0=max(max(saturate(materialOpacity[i.mat].z),saturate(materialSpecular[i.mat].w)*.85),authoredF0);
         weight=f0+(1-f0)*pow(1-saturate(abs(dot(normalize(i.n),normalize(eye-i.world)))),5.0);
         coverage=1;return true;
     }
@@ -641,7 +644,7 @@ void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artw
     #if defined(CSE_LT25_MAIN_012)
     [branch]
     #endif
-    if (materialOpacity[i.mat].y > 0.5) {
+    if (materialOpacity[i.mat].y > 0.5 && (rasterAudit.x&4u)==0u) {
         float2 duvdx=artworkDdx,duvdy=artworkDdy;
         float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
         float uvScale2=dot(duvdx,duvdx)*dot(duvdy,duvdy);
@@ -938,7 +941,8 @@ float4 PSMain(VSOut i):SV_TARGET {
     const bool poolWater=materialEmission[i.mat].a < -0.5;
     lt2RasterSurfaceNormal(i,poolWater,artworkDdx,artworkDdy,dpdx,dpdy,normal,base);
     float diffuse = saturate(dot(normal, normalize(lightDir)));
-    float shadowFactor=lt2RasterSolarShadow(i,dpdx,dpdy);
+    float shadowFactor=1.0;
+    [branch] if((rasterAudit.x&2u)==0u)shadowFactor=lt2RasterSolarShadow(i,dpdx,dpdy);
     float4 diffuseTerms = materialDiffuse[i.mat];
     // Cheap hemispherical sky fill: upward surfaces receive slightly more
     // ambient daylight than vertical walls and undersides. Direct lighting
@@ -1046,12 +1050,13 @@ float4 PSMain(VSOut i):SV_TARGET {
         const float alpha=saturate(materialOpacity[i.mat].x);
         // A polished, almost opaque metal must not be composed as ordinary
         // dielectric glass merely because its authored transmission is 2%.
-        if(zPlaneIds.z< -3.5 && escPacket[0].y>.5 && metallic>=.8 && alpha>=.9 && roughness<=.15){
+        const float authoredF0=opticalReflectivity[i.mat>>2u][i.mat&3u];
+        if(zPlaneIds.z< -3.5 && (metallic>=.8 || authoredF0>=.8) && alpha>=.9 && roughness<=.15){
             color=lerp(color,reflected,saturate(escWeight*escCoverage));
             return float4(color,alpha);
         }
         if(alpha<.999){
-            const float f0=saturate(materialOpacity[i.mat].z);
+            const float f0=max(saturate(materialOpacity[i.mat].z),authoredF0);
             const float f=(f0+(1.0-f0)*pow(1.0-saturate(abs(dot(normal,viewDir))),5.0))*escCoverage;
             const float combined=f+(1.0-f)*alpha;
             return float4((reflected*f+color*alpha*(1.0-f))/max(combined,.00001),combined);

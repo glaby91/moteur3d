@@ -99,7 +99,7 @@ if($Phase -eq 'Assemble'){
   Copy-Item 'v17/vulkan/compute/README.md' "$dist/docs/SPIRV_COMPUTE.md"
   Copy-Required 'BENCHMARK_DATABASE/OPTIMISATIONS/OPT-AUDIT-001.md' "$dist/docs"
   foreach($item in @('BENCH_GENESIS017.bat','BENCH_GENESIS017.ps1','route30.ps1','LANCER_PARCOURS_30S.bat',
-     'BENCH_GENESIS016.bat','BENCH_GENESIS016.ps1','LANCER_BENCHMARK_AUTO.bat','BENCH_LT25_028.ps1','BENCH_LT25_028_IMAGES.ps1','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md')){
+     'BENCH_GENESIS016.bat','BENCH_GENESIS016.ps1','LANCER_BENCHMARK_AUTO.bat','BENCH_LT25_028.ps1','BENCH_LT25_028_IMAGES.ps1','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','LANCER_WARP_ZE2.bat','BENCH_RASTER_HISTORY.ps1')){
     Copy-Required "v17/tools/$item" $dist
   }
   Copy-Required 'build-zgpu/Release/ZGpuAnalyzer.exe' "$dist/z_gpu_analyzer"
@@ -123,7 +123,15 @@ if($Phase -eq 'Assemble'){
   if(!$crt){throw 'Microsoft.VC143.CRT missing'}
   Get-ChildItem $crt.FullName -File -Filter '*.dll'|Copy-Item -Destination $dist -Force
   if(!(Test-Path "$dist/platforms/qoffscreen.dll")){Copy-Required "$env:QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" "$dist/platforms"}
-  @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"','start "" "%~dp0moteur3d_v17.exe" --scene-set "%~dp0scene-profiles" --profile auto')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+  @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"',
+    'if not defined CSE_WARP_LT_PROFILE set "CSE_WARP_LT_PROFILE=25"',
+    'if not defined CSE_WARP_ESCARGOT_ATLAS_010 set "CSE_WARP_ESCARGOT_ATLAS_010=1"',
+    'if not defined CSE_WARP_ZE2_VISIBILITY set "CSE_WARP_ZE2_VISIBILITY=1"',
+    'if not defined CSE_WARP_ZE2_HITS set "CSE_WARP_ZE2_HITS=1"',
+    'if not defined CSE_WARP_ZE2_SHARED_LIGHT set "CSE_WARP_ZE2_SHARED_LIGHT=1"',
+    'if not defined CSE_WARP_ZE2_ATOMIC_SOURCES set "CSE_WARP_ZE2_ATOMIC_SOURCES=1"',
+    'if not defined CSE_WARP_ZE2_MAX_TRIANGLES set "CSE_WARP_ZE2_MAX_TRIANGLES=120000"',
+    'start "" "%~dp0moteur3d_v17.exe" --scene-set "%~dp0scene-profiles" --profile auto')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"','start "" "%~dp0moteur3d_v17.exe" "%~dp0benchmark-civic\scene.json"')|Set-Content "$dist/LANCER_REFERENCE_650.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"','set "CSE_WARP_COMPUTE_SPIRV=1"','start "" "%~dp0moteur3d_v17.exe" "%~dp0benchmark-civic\scene.json"')|Set-Content "$dist/LANCER_SPIRV_COMPUTE.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"')|Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
@@ -146,7 +154,11 @@ if($Phase -eq 'Assemble'){
      ConvertTo-Json -Depth 8|Set-Content "$dist/BUILD_INFO.json" -Encoding utf8
   @("CSE WARP V$version / GENESIS018 / BENCH003 - Windows x64 complet",
     'Extraire TOUT le dossier avant de lancer, pas seulement le .exe.',
-    'LANCER_WARP.bat : application, profils offline MASTER / DX11 / Vulkan / LT V17.651.',
+    'LANCER_WARP.bat : application LT2.5 par defaut (LT1, LT2, LT2.5 dans le menu) ; profils offline MASTER / DX11 / Vulkan / LT V17.651.',
+    'LANCER_WARP_ZE2.bat : test HLSL ZE2 + atlas + spirale, plafonne a 120000 triangles (Vulkan reste 008C).',
+    'BENCH_WARP_10MIN.bat -Probe Raster : diagnostic lumieres/ombres/normales, grille A/B, Vulkan 1/2 frames, parite PNG.',
+    'BENCH_WARP_10MIN.bat -Probe Escargot : six vues jour/nuit, images optiques et compteurs.',
+    'BENCH_RASTER_HISTORY.ps1 : deux packages compatibles, une scene identique, campagnes A/B.',
     'LANCER_REFERENCE_650.bat : scene Z-ORB V17.650 commune pour les comparaisons.',
     'LANCER_SPIRV_COMPUTE.bat : Vulkan Compute C018 sur la scene de reference.',
     'LANCER_EDITEUR.bat : editeur de scene. LANCER_BENCHMARK.bat : interface benchmark.',

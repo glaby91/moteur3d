@@ -8,7 +8,7 @@ param(
  [ValidateRange(1,60)][int]$SecondsPerPose=30,
  [ValidateRange(1,6)][int]$Views=6,
  [ValidateSet('All','DX11','Vulkan','LT1','LT2','LT25')][string]$Backend='All',
- [ValidateSet('None','DXGI','R028','Genesis','Shared','All')][string]$Probe='None',
+ [ValidateSet('None','DXGI','R028','Genesis','Shared','All','Raster','Escargot')][string]$Probe='None',
  [switch]$PlanOnly,
  [string]$OutputDirectory
 )
@@ -75,6 +75,32 @@ if($Probe -ne 'None'){
  if($Probe -in @('Shared','All')){
   $cases+=New-Case 'Shared' 'Native-shared-scene' 'shared' 'native' 'fixed-global-opt-flags' @{CSE_WARP_LT25_GLOBAL='1';CSE_WARP_LT25_VISIBILITY_MEMO='1';CSE_WARP_LT25_SHARED_LIGHT_CACHE='1';CSE_WARP_LT25_UPLOAD_MEMO='1';CSE_WARP_LT25_OPT_SURFACE_REUSE='1'} 0 600
  }
+ if($Probe -eq 'Raster'){
+  foreach($renderer in @('DX11','Vulkan')){
+   $kind=$renderer.ToLowerInvariant()
+   $grid=if($renderer -eq 'DX11'){'CSE_WARP_DX_R030_LIGHT_GRID'}else{'CSE_WARP_VLK_R009_LIGHT_GRID'}
+   $gridFlags=@{};$gridFlags[$grid]='1'
+   $cases+=New-Case $renderer "$renderer-full" $kind 'native' 'full-quality-reference' @{} 1
+   $cases+=New-Case $renderer "$renderer-grid" $kind 'native' 'full-quality-grid' $gridFlags 1
+   $cases+=New-Case $renderer "$renderer-full-image" $kind 'image' 'parity-reference' @{} 1
+   $cases+=New-Case $renderer "$renderer-grid-image" $kind 'image' 'parity-candidate' $gridFlags 1
+   foreach($diag in @('lights-off','shadows-off','normals-off')){
+    $cases+=New-Case $renderer "$renderer-$diag" $kind 'native' "diagnostic-only-$diag" @{CSE_WARP_RASTER_DIAG=$diag} 1
+   }
+  }
+  $cases+=New-Case 'Vulkan' 'Vulkan-two-frames' 'vulkan' 'native' 'full-quality-two-frames' @{CSE_WARP_VK_FRAMES_IN_FLIGHT='2'} 1
+ }
+ if($Probe -eq 'Escargot'){
+  # Offscreen images are deliberately separate from native timing.
+  $Views=6;$SecondsPerPose=3
+  $ze2=@{CSE_WARP_ESCARGOT_ATLAS_010='1';CSE_WARP_ZE2_VISIBILITY='1';CSE_WARP_ZE2_HITS='1';CSE_WARP_ZE2_SHARED_LIGHT='1';CSE_WARP_ZE2_ATOMIC_SOURCES='1';CSE_WARP_ZE2_MAX_TRIANGLES='120000'}
+  $cases+=New-Case 'DX11' 'DX11-optics-off' 'dx11' 'image' 'optical-off' @{} 1 420
+  $cases+=New-Case 'DX11' 'DX11-ZE2' 'dx11-escargot' 'image' 'ZE2' $ze2 1 420
+  $cases+=New-Case 'Vulkan' 'Vulkan-optics-off' 'vulkan' 'image' 'optical-off' @{} 1 420
+  $cases+=New-Case 'Vulkan' 'Vulkan-008C' 'vulkan-escargot' 'image' '008C' @{} 1 420
+  $cases+=New-Case 'LT2' 'LT2-008C' 'lt2-escargot' 'image' '008C' @{} 1 420
+  $cases+=New-Case 'LT2' 'LT2-ZE2' 'lt2-escargot' 'image' 'ZE2' $ze2 1 420
+ }
  $budgetSeconds=[int](($cases|Measure-Object MaxSeconds -Sum).Sum)
 }
 
@@ -98,6 +124,8 @@ $common=@{
  CSE_WARP_LT1_OPT_GROUP_INDEX='1';CSE_WARP_LT25_GLOBAL='0';CSE_WARP_LT25_OPT_SURFACE_REUSE='0';
  CSE_WARP_LT25_VISIBILITY_MEMO='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE='0';CSE_WARP_LT25_UPLOAD_MEMO='0';
  M3D_V17_ZREFLECT='0';M3D_V17_ZATMOSPHERE='0';CSE_WARP_ESCARGOT_PROFILE_BASE_OFF='1'
+ CSE_WARP_RASTER_DIAG='full';CSE_WARP_DX_R030_LIGHT_GRID='0';CSE_WARP_VLK_R009_LIGHT_GRID='0';CSE_WARP_VK_FRAMES_IN_FLIGHT='1';CSE_WARP_VK_KHRONOS_CSV=''
+ CSE_WARP_ESCARGOT_ATLAS_010='0';CSE_WARP_ZE2_VISIBILITY='0';CSE_WARP_ZE2_HITS='0';CSE_WARP_ZE2_SHARED_LIGHT='0';CSE_WARP_ZE2_ATOMIC_SOURCES='0';CSE_WARP_ZE2_TEMPORAL='1';CSE_WARP_ZE2_MAX_TRIANGLES='120000'
 }
 $saved=@{};foreach($k in $common.Keys){$saved[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
 $results=New-Object 'System.Collections.Generic.List[object]'
@@ -126,10 +154,13 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
  $env:QT_QPA_PLATFORM=''
  $caseSamples=if($entry.Msaa){$entry.Msaa}else{$Samples}
  $prefix=Join-Path $dir 'genesis'
- if($entry.Kind -eq 'native'){
+ if($entry.Kind -in @('native','image')){
   $exe=$native
-  $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $dir),'--warp-bench-case',$entry.Renderer,'--native','--bench-height',"$Height",'--bench-views',"$Views",'--bench-seconds',"$SecondsPerPose",'--bench-msaa',"$caseSamples",'--bench-sample-ms',"$sampleMs")
-  if($Mode -eq 'Short'){$arguments+= '--bench-moving-only'}
+  $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $dir),'--warp-bench-case',$entry.Renderer,'--bench-height',"$Height",'--bench-views',"$Views",'--bench-seconds',"$SecondsPerPose",'--bench-msaa',"$caseSamples",'--bench-sample-ms',"$sampleMs")
+  if($entry.Kind -eq 'native'){$arguments+='--native';if($Mode -eq 'Short'){$arguments+='--bench-moving-only'}}
+  if($Probe -eq 'Raster' -and $entry.Group -eq 'Vulkan'){
+   $env:CSE_WARP_VK_KHRONOS_CSV=Join-Path $dir 'vulkan-cpu-stages.csv'
+  }
  }else{
   $exe=$genesis
   $frames=if($entry.Name -like 'Genesis018-*'){8}elseif($Mode -eq 'Short'){2}else{12}
@@ -151,7 +182,7 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
   $script:active.Refresh()
   $code=$script:active.ExitCode
   if($null -eq $code){Write-Warning "Exit code unavailable for $($entry.Name)";if($state -eq 'error'){$state='exit_code_unavailable'}}
-  if($entry.Kind -eq 'native'){
+  if($entry.Kind -in @('native','image')){
    $jsonPath=Join-Path $dir 'summary.jsonl'
    $records=@()
    if(Test-Path $jsonPath){$records=@(Get-Content $jsonPath|ForEach-Object {try{$_|ConvertFrom-Json -ErrorAction Stop}catch{}})}
@@ -169,9 +200,18 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
     }
    }
    $end=@($records|Where-Object {$_.type -eq 'benchmark_end'})
-   $expected=if($Mode -eq 'Short'){2*$Views}else{4*$Views}
+   $expected=if($Mode -eq 'Short' -and $entry.Kind -eq 'native'){2*$Views}else{4*$Views}
    if($entry.Renderer -eq 'shared'){$expected*=5}
    if($state -eq 'error' -and $code -eq 0 -and $end.Count -eq 1 -and $end[0].failed_cases -eq 0 -and $valid -eq $expected -and $end[0].completed_cases -eq $expected){$state='ok'}
+   if($state -eq 'ok' -and $Probe -eq 'Raster' -and $entry.Variant -in @('full-quality-grid','parity-candidate')){
+    $log=Get-Content (Join-Path $dir 'frames.jsonl') -Raw
+    if($log -notmatch '"zmemory_grid_enabled"\s*:\s*true'){$state='grid_path_not_observed'}
+   }
+   if($state -eq 'ok' -and $entry.Kind -eq 'image'){
+    $pngs=@(Get-ChildItem -LiteralPath $dir -Filter '*.png' -File)
+    if($pngs.Count -ne $expected){$state='images_missing'}
+    if($entry.Renderer -like '*-escargot' -and @($measures|Where-Object {$_.max_escargot_receivers -gt 0}).Count -eq 0){$state='no_optical_receivers'}
+   }
    if($state -eq 'ok' -and $entry.Name -like 'DX11-R028-*'){
     $activeResolve=if($entry.Flags.CSE_WARP_DX_OPT_DIRECT_RESOLVE -eq '1'){1}else{0}
     if((Get-Content (Join-Path $dir 'stderr.log') -Raw) -notmatch "DXGI_RESOLVE msaa=$caseSamples requested=$activeResolve required=1 active=$activeResolve"){$state='resolve_path_mismatch'}
@@ -197,6 +237,24 @@ $oldQpa=$env:QT_QPA_PLATFORM
 try{
  if($Probe -ne 'None'){
   foreach($entry in $cases){[void](Run-Case $entry 1 ([datetime]::UtcNow.AddSeconds($entry.MaxSeconds)))}
+  if($Probe -eq 'Raster'){
+   $checks=@()
+   foreach($renderer in @('DX11','Vulkan')){
+    $a=Join-Path $out "$renderer/001-$renderer-full-image"
+    $b=Join-Path $out "$renderer/001-$renderer-grid-image"
+    $reference=@(Get-ChildItem -LiteralPath $a -Filter '*_static.png' -ErrorAction SilentlyContinue)
+    $allSame=$reference.Count -eq 2*$Views
+    foreach($image in $reference){
+     $other=Join-Path $b $image.Name
+     $same=(Test-Path -LiteralPath $other -PathType Leaf) -and ((Get-FileHash -LiteralPath $image.FullName).Hash -eq (Get-FileHash -LiteralPath $other).Hash)
+     $checks+=[pscustomobject]@{backend=$renderer;image=$image.Name;identical=$same}
+     if(!$same){$allSame=$false}
+    }
+    if(!$allSame){foreach($row in @($results|Where-Object {$_.case -in @("$renderer-grid","$renderer-grid-image")})){if($row.status -eq 'ok'){$row.status='parity_failed'}}}
+   }
+   $checks|Export-Csv (Join-Path $out 'raster-grid-parity.csv') -NoTypeInformation
+   $results|Export-Csv (Join-Path $out 'status.csv') -NoTypeInformation -Encoding UTF8
+  }
   if($Probe -in @('Genesis','All')){
    $reference=Join-Path $out 'DX11/001-Genesis018-reference'
    $checks=@()

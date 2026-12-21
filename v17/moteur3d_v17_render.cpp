@@ -364,7 +364,10 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
     result.milliseconds=work.stats.ms+work.shadowBuildMs;
     result.lumaTrace2Pending=work.stats.lumaTrace2Pending;
     if(isLumaTrace(request.backend)&&work.stats.gpu){
-        if(work.stats.lumaTrace15Enabled)result.renderer+=QStringLiteral(" — LT2 V15 / MEMORY 004 — %1 charts / %2 triangles").arg(work.stats.lumaTrace15Charts).arg(work.stats.lumaTrace15Mapped);
+        if(work.stats.lumaTrace15Enabled)result.renderer+=(request.lumaProfile==25
+            ?QStringLiteral(" — LT2.5 / V15 / MEMORY 004 — %1 charts / %2 triangles")
+            :QStringLiteral(" — LT2 V15 / MEMORY 004 — %1 charts / %2 triangles"))
+                .arg(work.stats.lumaTrace15Charts).arg(work.stats.lumaTrace15Mapped);
         else if(work.stats.lumaTrace2Enabled)result.renderer+=QStringLiteral(" — LT2 legacy");
         else result.renderer+=QStringLiteral(" — LT1");
     }
@@ -425,7 +428,7 @@ static Result executeImpl(const Request& request){
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
     const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
         request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr,
-        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr);
+        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr,request.lumaProfile);
     const bool prepared=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent&&
         request.lt2Prepared&&request.lt2Prepared->key==expected;
     const auto camera=prepared?request.lt2Prepared->value.camera:

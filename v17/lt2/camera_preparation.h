@@ -18,8 +18,9 @@ struct CameraKey {
     std::array<float,7> pose{};
     std::shared_ptr<const m3d::lt2::Catalogue> catalogue;
     std::shared_ptr<const m3d::lt2::OpticalProvider> optical;
+    int lumaProfile=0;
     bool operator==(const CameraKey& b)const noexcept{
-        return generation==b.generation&&width==b.width&&height==b.height&&pose==b.pose&&catalogue==b.catalogue&&optical==b.optical;
+        return lumaProfile==b.lumaProfile&&generation==b.generation&&width==b.width&&height==b.height&&pose==b.pose&&catalogue==b.catalogue&&optical==b.optical;
     }
     bool valid()const noexcept{
         if(width<=0||height<=0)return false;
@@ -28,8 +29,8 @@ struct CameraKey {
     }
     static CameraKey from(const m3d::v16::CameraPreset& p,int w,int h,uint64_t g,
                           std::shared_ptr<const m3d::lt2::Catalogue> catalogue={},
-                          std::shared_ptr<const m3d::lt2::OpticalProvider> optical={}){
-        return {g,w,h,{p.eye.x,p.eye.y,p.eye.z,p.target.x,p.target.y,p.target.z,p.fov},std::move(catalogue),std::move(optical)};
+                          std::shared_ptr<const m3d::lt2::OpticalProvider> optical={},int profile=0){
+        return {g,w,h,{p.eye.x,p.eye.y,p.eye.z,p.target.x,p.target.y,p.target.z,p.fov},std::move(catalogue),std::move(optical),profile};
     }
 };
 struct PrepareCamera {
@@ -40,8 +41,8 @@ struct PrepareCamera {
         const auto camera=m3d::v16::makeCamera(p,k.width,k.height);
         // Experimental LT2.5.002: one exact mask cache per preparation worker.
         // Optical provider remains independent, including its lock history.
-        static const bool memoEnabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_VISIBILITY_MEMO");
-        static const bool movingEnabled=[](){const char* v=std::getenv("CSE_WARP_LT25_FAST_VISIBILITY_012");return v&&v[0]=='1'&&v[1]=='\0';}();
+        const bool memoEnabled=k.lumaProfile?k.lumaProfile==25:m3d::lt25::optionEnabled("CSE_WARP_LT25_VISIBILITY_MEMO");
+        const bool movingEnabled=!k.lumaProfile&&[](){const char* v=std::getenv("CSE_WARP_LT25_FAST_VISIBILITY_012");return v&&v[0]=='1'&&v[1]=='\0';}();
         auto frame=[&] {
             if(!memoEnabled&&!movingEnabled)return m3d::lt2::prepare(camera,k.catalogue);
             thread_local cse::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;

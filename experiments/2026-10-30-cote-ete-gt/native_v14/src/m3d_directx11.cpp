@@ -7,6 +7,7 @@
 #include "m3d_gi_bake.h"
 #include "m3d_lumatrace_bvh4.h"
 #include "m3d_directx11_raster_shader.h"
+#include "m3d_raster_audit.h"
 #include "m3d_zflow_r027_specialize.h"
 #include "m3d_directx11_sky_shader.h"
 #include "m3d_directx11_composite_shader.h"
@@ -100,6 +101,11 @@ void setRasterPeripheralMultiresOverride(int mode){
     peripheralOverride.store(std::clamp(mode,-1,1),std::memory_order_release);
 }
 void setLumaTrace2Enabled(bool enabled){lumaTrace2Override.store(enabled?1:0,std::memory_order_relaxed);}
+int setLumaTraceProfileForCurrentThread(int profile) noexcept {
+    const int old=lt25::profileOverride;
+    lt25::profileOverride=profile;
+    return old;
+}
 void setRasterCloudTimeScale(float x){
     cloudTimeScale.store(std::clamp(x,0.f,480.f),std::memory_order_release);
 }
@@ -277,6 +283,8 @@ struct FrameConstants {
     float zShadowDirection[4],zShadowDualRight[4],zShadowDualUp[4];
     float zLightCone[256][4];
     float zShadowGlobal[4];
+    uint32_t rasterAudit[4]; // native raster diagnostic mask, appended ABI
+    float opticalReflectivity[64][4]; // packed authored F0 by material
 };
 static_assert(sizeof(FrameConstants)%16==0 && sizeof(FrameConstants)<=65536,"DX11 frame constant buffer limits");
 
@@ -651,6 +659,7 @@ public:
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
             cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
+            cb.opticalReflectivity[m>>2u][m&3u]=std::clamp(float(scene.mat[m].reflectivityPercent)*.01f,0.f,1.f);
             cb.materialOpacity[m][3]=float(raster_material::authoredMask(scene.mat[m])|(uint32_t(lt2ConstantRoughness_[m])<<8u));
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
@@ -660,8 +669,11 @@ public:
             const uint32_t i=cb.lightCount++;
             raster_lights::pack(l,scale,cb.lightPositionRadius[i],cb.lightColorIntensity[i],cb.zLightCone[i]);
         });
+        cb.rasterAudit[0]=lumaBvh?0u:raster_audit::mask();
+        if(cb.rasterAudit[0]&raster_audit::LocalOff)cb.lightCount=0;
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
-        if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
+        const bool nativeGrid=!lumaBvh&&raster_audit::enabled("CSE_WARP_DX_R030_LIGHT_GRID");
+        if((lumaBvh||nativeGrid)&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
             cb.lt2IndexBounds[2]=m3d::zm006::enabled("CSE_WARP_ZMEMORY007_EMPTY_GRID")?2u:1u;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
         HRESULT hr=S_OK;
@@ -743,10 +755,11 @@ public:
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
         const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
         const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
-        const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
+        const int profile=m3d::lt25::profileOverride;
+        const bool lt2Enabled=profile?profile!=1:(lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0);
         if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[6]{};context_->PSSetShaderResources(30,6,clearLt2);}
         const char* v15Opt=std::getenv("M3D_V17_LUMATRACE2_V15");
-        const bool v15Requested=lt2Enabled&&(!v15Opt||std::strcmp(v15Opt,"0")!=0);
+        const bool v15Requested=lt2Enabled&&(profile?profile==25:(!v15Opt||std::strcmp(v15Opt,"0")!=0));
         if(!lumaBvh||!v15Requested){ID3D11ShaderResourceView* clearSurface[3]{};context_->PSSetShaderResources(36,3,clearSurface);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
         if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled&&!v15Requested,
@@ -1325,7 +1338,7 @@ public:
         if(timing){context_->Begin(timing->disjoint.Get());context_->End(timing->begin.Get());}
         nativeTiming.mark(1);frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
         if(escProjected){
-            static const bool enabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_SHARED_LIGHT_CACHE")||[](){const char* v=std::getenv("CSE_WARP_LT25_BLOCK_LIGHT_012");return v&&std::strcmp(v,"1")==0;}();
+            const bool enabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_SHARED_LIGHT_CACHE")||(!m3d::lt25::profileOverride&&[](){const char* v=std::getenv("CSE_WARP_LT25_BLOCK_LIGHT_012");return v&&std::strcmp(v,"1")==0;}());
             const auto lightInputs=enabled?escargot_gpu::lt25::LightInputs::from(cb):escargot_gpu::lt25::LightInputs{};
             if(!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error,enabled?&lightInputs:nullptr))return false;
         }
@@ -1542,7 +1555,7 @@ public:
                 nativeStats->zMemoryGpuTiming=nativeTiming.sample();
                 (*nativeStats).zMemoryTextureBytes=zMemoryTextureBytes_;(*nativeStats).zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
                 (*nativeStats).zMemoryNormalLayers=zMemoryNormalLayers_;(*nativeStats).zMemoryRoughnessLayers=zMemoryRoughnessLayers_;(*nativeStats).zMemoryTexturesCompact=zMemoryTexturesCompact_;
-                (*nativeStats).zMemoryGridBytes=uint64_t(zMemoryGrid_.words())*4u;(*nativeStats).zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
+                (*nativeStats).zMemoryGridBytes=cb.lt2IndexBounds[2]?uint64_t(zMemoryGrid_.words())*4u:0u;(*nativeStats).zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
                 (*nativeStats).zMemorySharedRayBytes=rayGeometry_.ready(device_.Get(),scene)?uint64_t(scene.order.size())*40u:0u;(*nativeStats).zMemorySharedRayUsed=sharedRayUsed;
                 (*nativeStats).zMemoryAtlasActive=surfaceReady?lumaTraceCompute_.surfaceActiveCount():0u;
                 nativeStats->gpu=true;
@@ -1639,7 +1652,7 @@ public:
         slot.submitted={};slot.submitted.escProfile=escProfile;
         slot.submitted.zMemoryTextureBytes=zMemoryTextureBytes_;slot.submitted.zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
                 slot.submitted.zMemoryNormalLayers=zMemoryNormalLayers_;slot.submitted.zMemoryRoughnessLayers=zMemoryRoughnessLayers_;slot.submitted.zMemoryTexturesCompact=zMemoryTexturesCompact_;
-                slot.submitted.zMemoryGridBytes=uint64_t(zMemoryGrid_.words())*4u;slot.submitted.zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
+                slot.submitted.zMemoryGridBytes=cb.lt2IndexBounds[2]?uint64_t(zMemoryGrid_.words())*4u:0u;slot.submitted.zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
                 slot.submitted.zMemorySharedRayBytes=rayGeometry_.ready(device_.Get(),scene)?uint64_t(scene.order.size())*40u:0u;slot.submitted.zMemorySharedRayUsed=sharedRayUsed;
                 slot.submitted.zMemoryAtlasActive=surfaceReady?lumaTraceCompute_.surfaceActiveCount():0u;
         slot.submitted.gpu=true;slot.submitted.threads=0;

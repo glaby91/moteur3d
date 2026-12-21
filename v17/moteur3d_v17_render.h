@@ -98,6 +98,7 @@ struct Result {
     double shadowPrefetchWaitMs=0,shadowPrefetchComputeMs=0;
     double lt2PrepMs=0,lt2PrepAgeMs=0;
     cse::lt2::CameraPreparation::Counters lt2PrepCounters{};
+    int lumaProfile=0; // 0 = environment-controlled benchmark; 1, 2, 25 = explicit UI profile
     bool nativeFallback=false;
     QString nativeFailure;
     bool featureFallback=false;
@@ -165,6 +166,7 @@ struct Request {
     std::optional<cse::lt2::CameraPreparation::Ready> lt2Prepared;
     std::shared_ptr<m3d::lt2::Exchange> lt2VisibilityExchange;
     cse::lt2::CameraPreparation::Counters lt2PrepCounters{};
+    int lumaProfile=0; // 0 = environment-controlled benchmark; 1, 2, 25 = explicit UI profile
 };
 
 struct BackendResult {

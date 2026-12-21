@@ -23,7 +23,7 @@
 using namespace cse::v17render;
 namespace {
 struct Case { bool lt2,escargot; int backend=6; bool screen=false; bool surface=false; };
-QString caseName(Case c){if(c.surface)return QStringLiteral("LT2_V15");if(c.backend==4)return QStringLiteral("DX11");if(c.backend==5)return QStringLiteral("Vulkan");if(c.screen)return QStringLiteral("LT2010_Escargot_off");return QStringLiteral("LT%1_Escargot_%2").arg(c.lt2?2:1).arg(c.escargot?QStringLiteral("on"):QStringLiteral("off"));}
+QString caseName(Case c){if(c.surface)return QStringLiteral("LT2_V15");if(c.backend==4)return c.escargot?QStringLiteral("DX11_Escargot_on"):QStringLiteral("DX11");if(c.backend==5)return c.escargot?QStringLiteral("Vulkan_Escargot_on"):QStringLiteral("Vulkan");if(c.screen)return QStringLiteral("LT2010_Escargot_off");return QStringLiteral("LT%1_Escargot_%2").arg(c.lt2?2:1).arg(c.escargot?QStringLiteral("on"):QStringLiteral("off"));}
 QString adapterLabel(){
     IDXGIFactory1* f=nullptr; IDXGIAdapter1* a=nullptr; QString name;
     if(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))){
@@ -65,10 +65,10 @@ bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::
     result.directPresented=req.directPresent&&b.ok&&!b.nativeFallback;
     if(!b.ok||!b.stats.gpu||b.nativeFallback||!b.nativeFailure.isEmpty()||b.stats.lumaTrace2Enabled!=c.lt2||b.stats.lumaTrace2ScreenActive!=c.screen||b.stats.lumaTrace15Enabled!=c.surface||
        (c.surface&&(!b.stats.lumaTrace15Charts||!b.stats.lumaTrace15Mapped||b.stats.lumaTrace15VisibilityCells>b.stats.lumaTrace15RayCap))||b.stats.rasterMsaaActual!=requestedMsaa||
-       (c.escargot&&(!b.renderer.contains(QStringLiteral("Object 008"))||b.stats.zReflectActive!=0))||
+       (c.escargot&&(b.featureFallback||!b.escargotTelemetry.available||b.stats.zReflectActive!=0))||
        (c.backend==6&&!c.escargot&&(b.stats.zReflectActive!=0||b.stats.zReflectEnabled))||
        (req.directPresent&&b.stats.readbackBufferCount!=0)){
-        qWarning()<<"Renderer rejected:"<<caseName(c)<<"native fallback:"<<b.nativeFallback<<"MSAA requested/actual:"<<requestedMsaa<<b.stats.rasterMsaaActual<<"GPU:"<<b.stats.gpu<<"LT2 requested/actual:"<<c.lt2<<b.stats.lumaTrace2Enabled<<"LT15 requested/actual:"<<c.surface<<b.stats.lumaTrace15Enabled<<"readback buffers:"<<b.stats.readbackBufferCount<<"reason:"<<QString::fromStdWString(b.reason)<<b.nativeFailure;return false;
+        qWarning()<<"Renderer rejected:"<<caseName(c)<<"native fallback:"<<b.nativeFallback<<"MSAA requested/actual:"<<requestedMsaa<<b.stats.rasterMsaaActual<<"GPU:"<<b.stats.gpu<<"LT2 requested/actual:"<<c.lt2<<b.stats.lumaTrace2Enabled<<"LT15 requested/actual:"<<c.surface<<b.stats.lumaTrace15Enabled<<"readback buffers:"<<b.stats.readbackBufferCount<<"reason:"<<QString::fromStdWString(b.reason)<<b.nativeFailure<<b.featureFailure;return false;
     }
     if(!req.directPresent){
         if(b.pixels.size()!=size_t(req.width)*size_t(req.height))return false;
@@ -84,6 +84,7 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     req.backend=c.backend;req.escargot=c.escargot;
     qInfo().noquote()<<caseName(c)<<origin.id<<req.renderHour<<phase;
     std::vector<double> times,reported,presentTimes,beforePresentTimes,gpuTimes,gpuMainTimes,gpuCopyTimes,gpuComputeTimes,gpuAges,warmupTimes;
+    uint32_t maxReceivers=0,maxDeferred=0;
     unsigned pending=0,stalls=0;uint64_t submitted=0;
     Result result;
     const auto info=caseInfo(c,origin.id,req.renderHour,phase,req.directPresent);
@@ -132,6 +133,8 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
         }
         if(i<0){warmupTimes.push_back(result.telemetryWallMs);continue;}
         const auto& stats=result.telemetryStats;
+        maxReceivers=std::max(maxReceivers,result.escargotTelemetry.receivers);
+        maxDeferred=std::max(maxDeferred,result.escargotTelemetry.deferred);
         if(result.telemetryWallMs>=100.0)++stalls;
         // DXGI durations are CPU-side; GPU timestamps retain their own age and hour.
         if(req.directPresent&&c.backend!=5){presentTimes.push_back(stats.lt2PresentMs);beforePresentTimes.push_back(stats.lt2CpuBeforePresentMs);}
@@ -147,6 +150,7 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     count=int(times.size());if(count<=0)return false;
     double sum=0;for(double t:times)sum+=t;
     QJsonObject summary=last;summary.insert("type","benchmark_case");summary.insert("frames",count);
+    summary.insert("max_escargot_receivers",int(maxReceivers));summary.insert("max_escargot_deferred",int(maxDeferred));
     summary.insert("warmup_frames",warmup);summary.insert("mean_wall_ms",sum/count);
     if(durationMs>0){summary.insert("timed_target_ms",durationMs);summary.insert("timed_elapsed_ms",double(measured.elapsed()));}
     summary.insert("p50_wall_ms",percentile(times,.5));summary.insert("p95_wall_ms",percentile(times,.95));
@@ -211,6 +215,9 @@ int main(int argc,char** argv){
         mode010=args[modeAt+1];
         if(mode010=="dx11")selected010={false,false,4,false};
         else if(mode010=="vulkan")selected010={false,false,5,false};
+        else if(warpBench&&mode010=="dx11-escargot")selected010={false,true,4,false};
+        else if(warpBench&&mode010=="vulkan-escargot")selected010={false,true,5,false};
+        else if(warpBench&&mode010=="lt2-escargot")selected010={true,true,6,false};
         else if(mode010=="lt1")selected010={false,false,6,false};
         else if(warpBench&&mode010=="lt2")selected010={true,false,6,false};
         else if(warpBench&&mode010=="lt25")selected010={true,false,6,false,true};

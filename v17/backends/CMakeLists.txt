@@ -33,6 +33,8 @@ cse_backend_module(cpu CPU moteur3d_v17_render_cpu.cpp)
 if(WIN32)
     cse_backend_module(d3d11_compute COMPUTE moteur3d_v17_render_compute.cpp)
     cse_backend_module(d3d11_raster DX11 moteur3d_v17_render_d3d11.cpp)
+    # Share the tested HLSL optical entry, without calling the LT DLL.
+    target_sources(cse_backend_d3d11_raster PRIVATE "../moteur3d_v17_render_lumatrace.cpp")
     cse_backend_module(lumatrace LUMATRACE moteur3d_v17_render_lumatrace.cpp)
 endif()
 if(TARGET v17_vulkan_spirv)

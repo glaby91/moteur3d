@@ -43,7 +43,9 @@ inline std::vector<Candidate> staticCandidates(const v16::Runtime& rt,const v16:
         if(perm==zreflect::Permission::Disabled||perm==zreflect::Permission::Invalid)continue;
         const bool water=waterMaterial(mat);
         const float rough=clampf(float(authored.value("roughness").toDouble(.72)),0.f,1.f);
-        if(!eligible(water,authored.value("opticalMirror").toBool(),transmission(mat),mat.metallic,rough,perm,mode))continue;
+        const bool authoredMirror=authored.value("opticalMirror").toBool()||
+            (perm==zreflect::Permission::Auto&&mat.reflectivityPercent>=80&&rough<=.25f);
+        if(!eligible(water,authoredMirror,transmission(mat),mat.metallic,rough,perm,mode))continue;
         V lo{INF,INF,INF},hi{-INF,-INF,-INF};
         for(int j=0;j<o.triangleCount;++j){const auto& t=s.obj[size_t(o.firstTriangle)+j];
             lo={std::min(lo.x,t.mn.x),std::min(lo.y,t.mn.y),std::min(lo.z,t.mn.z)};

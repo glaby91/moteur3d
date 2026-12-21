@@ -5,7 +5,7 @@
 #include "../moteur3d_v17_render.h"
 #include "backend_native_build.h"
 namespace cse::backends::native {
-inline constexpr uint32_t version=1;
+inline constexpr uint32_t version=2;
 struct Api {
     uint32_t size,revision;
     const char* name;

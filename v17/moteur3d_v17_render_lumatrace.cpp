@@ -17,8 +17,10 @@ bool prepareEscargotScene(scenecompat::Runtime& runtime){
 #ifdef _WIN32
     std::vector<uint32_t> owners;
     if(!m3d::escargot::objectMap(runtime,owners))return false;
-    runtime.renderScene.escargotReceiverIds=std::move(owners);
-    runtime.renderScene.markGpuGeometryChanged();
+    if(runtime.renderScene.escargotReceiverIds!=owners){
+        runtime.renderScene.escargotReceiverIds=std::move(owners);
+        runtime.renderScene.markGpuGeometryChanged();
+    }
     return true;
 #else
     (void)runtime;
@@ -102,10 +104,10 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
             if(profile.cacheHit)mode+=QStringLiteral(" (cache)");
             else if(!profile.ze2LightGroups)mode=QStringLiteral("Z Escargot 2 (ZE2) — éclairage direct sur cette image");
         }
-        result.renderer=QStringLiteral("%1 — %2 — %3 — rays %4 / tri %5 / omitted %6 / deferred %7")
+        result.renderer=QStringLiteral("%1 — %2 — %3 — récepteurs %4/%5 — rays %6 / tri %7 / omitted %8 / deferred %9")
             .arg(backendLabel).arg(mode)
             .arg(request.directPresent?QStringLiteral("Direct GPU (swapchain)"):QStringLiteral("Qt (QImage)"))
-            .arg(m.rays).arg(m.triangles).arg(m.omitted).arg(m.deferred+m.curved);
+            .arg(m.receivers).arg(m.visible).arg(m.rays).arg(m.triangles).arg(m.omitted).arg(m.deferred+m.curved);
         if(!m.receivers)result.renderer+=QStringLiteral(" — catalogue %1 / patches %2 / visible %3").arg(m.catalogue).arg(m.patches).arg(m.visible);
         return result;
     }
@@ -190,9 +192,14 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
 #ifdef _WIN32
     // Scoped bridge to the native renderer; only the permanent submission
     // thread sets it. The CPU worker never touches the immediate context.
+    struct ProfileScope {
+        int previous;
+        explicit ProfileScope(int p):previous(m3d::setLumaTraceProfileForCurrentThread(p)){}
+        ~ProfileScope(){m3d::setLumaTraceProfileForCurrentThread(previous);}
+    } profileScope(request.lumaProfile);
     const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
         request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr,
-        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr);
+        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr,request.lumaProfile);
     const m3d::lt2::FrameContext preparation{
         request.lt2VisibilityExchange.get(),
         request.lt2Prepared&&request.lt2Prepared->key==expected?&request.lt2Prepared->value:nullptr};
@@ -210,7 +217,7 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
         result.reason=L"Le BVH4 LumaTrace n’a pas été construit pour cette scène.";
     }
 #ifdef _WIN32
-    else if(request.escargot){
+    else if(request.escargot&&request.lumaProfile!=1){
         if(!request.directPresent)m3d::releaseDirectX11NativeForCurrentThread();
         result=renderEscargotF16(request,camera,shadow);
         if(!result.ok){

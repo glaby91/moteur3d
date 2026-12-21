@@ -28,3 +28,9 @@ Hypothèse utilisateur : CPU 16 cœurs physiques, accélérateur temporel de cla
 
 ## Configuration de référence révisée — mémoire et coprocesseur
 Décision utilisateur : **64 Go de RAM système** (PC), CPU 16 cœurs. GPU principal de classe RTX série 3000 ou AMD équivalente, compatible DX12. Rendu réel, reconstruction temporelle et présentation restent de préférence sur le même GPU afin d'éviter les transferts d'images inter-GPU. Un GPU secondaire éventuel de classe GTX 1060/1660 Ti est un coprocesseur facultatif pour physique, collisions complexes, préparation/refit BVH, maillages/LOD ou autres tâches non critiques. Le bénéfice doit être mesuré en intégrant les transferts et synchronisations ; ne pas déplacer automatiquement les BVH ou la physique sur GPU. La RAM système n'est pas la VRAM. Les 64 Go sont la configuration cible de développement, non un minimum obligatoire pour tous les backends. Objectif LT3 inchangé : 100–200 FPS présentés, non validé. Aucun changement de code moteur.
+
+
+## Politique Z Escargot — profils LumaTrace (21 décembre 2026)
+- LT1 : Z Escargot indisponible, afin de conserver le profil historique de référence.
+- LT2 et LT2.5 : Z Escargot actif par défaut, désactivable par F8 / case à cocher ou explicitement dans les campagnes de benchmark. Les deux profils gardent séparément la préférence ON/OFF pendant la session.
+- Futur LT3 : même politique par défaut, y compris pour les images de référence. Les images intermédiaires devront tenir compte de la validité des reflets (pas de réutilisation aveugle en cas de déplacement, occultation ou changement d'éclairage). Benchmark ON/OFF obligatoire. Cela ne signifie pas que LT3 est déjà un backend exécutable.

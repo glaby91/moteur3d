@@ -5,6 +5,8 @@
 namespace cse::v17render {
 namespace {
 thread_local m3d::vulkan::escargotSpirv::PlanSession escargotSession;
+thread_local std::weak_ptr<scenecompat::Runtime> opticalRuntime;
+thread_local std::weak_ptr<const scenecompat::Database> opticalDatabase;
 BackendResult renderStandardVulkan(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
     BackendResult result;const auto& scene=request.scene->renderScene;
     m3d::releaseDirectX11NativeForCurrentThread();
@@ -46,6 +48,10 @@ void copyMetrics(const m3d::vulkan::escargotSpirv::PlanSession::Metrics& m,Escar
 BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
     BackendResult optical;
     if(!request.sceneDatabase){optical.reason=L"Z-Escargot-SPIR-V: scène sans base de données.";return optical;}
+    if(!request.scene){optical.reason=L"Z-Escargot-SPIR-V: scène absente.";return optical;}
+    if(opticalRuntime.lock()!=request.scene||opticalDatabase.lock()!=request.sceneDatabase){
+        escargotSession.reset();opticalRuntime=request.scene;opticalDatabase=request.sceneDatabase;
+    }
     auto& runtime=*request.scene;
     std::vector<uint32_t> owners;
     if(!m3d::escargot::objectMap(runtime,owners)){optical.reason=L"Z-Escargot-SPIR-V: plages d’objets invalides.";return optical;}
@@ -85,7 +91,7 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
 }
 }
 BackendResult renderVulkanRaster(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
-    if(!request.escargot){escargotSession.reset();return renderStandardVulkan(request,camera,shadow);}
+    if(!request.escargot){escargotSession.reset();opticalRuntime.reset();opticalDatabase.reset();return renderStandardVulkan(request,camera,shadow);}
     BackendResult optical=renderEscargotVulkan(request,camera,shadow);
     if(optical.ok)return optical;
     const std::wstring opticalReason=optical.reason;

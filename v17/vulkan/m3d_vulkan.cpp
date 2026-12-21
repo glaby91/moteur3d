@@ -40,6 +40,9 @@
 #include "../atmosphere/atmosphere.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_audit.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zmemory_light_grid.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zreflect_visibility.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
 #include <vulkan/vulkan.h>
 #ifdef __ANDROID__
@@ -50,6 +53,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstddef>
+#include <new>
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
@@ -106,8 +111,15 @@ struct alignas(16) RasterParityData {
     float diffuse[kMaxMaterials][4]{},specular[kMaxMaterials][4]{},glow[kMaxMaterials][4]{};
     float lightPos[kParityLights][4]{},lightRgb[kParityLights][4]{},lightCone[kParityLights][4]{};
     float controls[4]{}; // balanced, exposure, filmic, number of lights
+    float reflectionF0[kMaxMaterials]{},authoredF0[kMaxMaterials]{};
+    uint32_t audit[4]{}; // diagnostic mask, grid words, reserved
 };
-static_assert(sizeof(RasterParityData)==24592,"std430 parity ABI");
+static_assert(sizeof(RasterParityData)==26656,"std430 parity ABI");
+static_assert(offsetof(RasterParityData,reflectionF0)==24592,"F0 offset");
+static_assert(offsetof(RasterParityData,authoredF0)==25616,"authored F0 offset");
+static_assert(offsetof(RasterParityData,audit)==26640,"audit offset");
+constexpr size_t kLightGridMaxWords=zmemory::payload+zmemory::cells*64u;
+constexpr VkDeviceSize kParityBufferBytes=sizeof(RasterParityData)+kLightGridMaxWords*sizeof(uint32_t);
 
 struct Chunk {uint32_t first=0,count=0;V lo{},hi{};};
 struct DrawRange {uint32_t first=0,count=0;};
@@ -263,6 +275,11 @@ class VulkanRaster final {
     float giMix_=0.f;
     VkFramebuffer framebuffer_=VK_NULL_HANDLE;
     Buffer vertices_,indices_,transparent_,boxTemplate_,boxInstances_,foliageTemplate_,foliageInstances_,uniform_,parity_,readback_;
+    float lightGridKey_[256][4]{};
+    uint32_t lightGridCount_=0;
+    bool lightGridKeyValid_=false;
+    std::vector<uint32_t> lightGridWords_;
+    uint32_t activeLightGridWords_=0;
     uint32_t vertexCount_=0,indexCount_=0,transparentCount_=0,boxCount_=0,foliageCount_=0,foliageTemplateCount_=0;
     bool staticGeometryPrepared_=false; double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
@@ -421,7 +438,7 @@ class VulkanRaster final {
         vkcheck(vkCreateFence(device_,&acquiredFence,nullptr,&imageAcquiredFence_),
                 "second-frame image acquired fence");
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        parity_=buffer(kParityBufferBytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         da.descriptorPool=descriptorPool_;da.descriptorSetCount=1;da.pSetLayouts=&descriptorLayout_;
         vkcheck(vkAllocateDescriptorSets(device_,&da,&descriptor_),"second-frame descriptor");
@@ -947,7 +964,7 @@ class VulkanRaster final {
         VkDescriptorImageInfo giHigh{giSampler_,gi1_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo fogDepth{VK_NULL_HANDLE,depth_.view,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo edge{shadowSampler_,shadowEdge_.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorBufferInfo parity{parity_.handle,0,sizeof(RasterParityData)};
+        VkDescriptorBufferInfo parity{parity_.handle,0,kParityBufferBytes};
         std::array<VkWriteDescriptorSet,11> writes{};
         for(uint32_t i=0;i<11;i++){
             auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1326,7 +1343,7 @@ class VulkanRaster final {
         si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;si.maxLod=0.f;
         vkcheck(vkCreateSampler(device_,&si,nullptr,&giSampler_),"GI sampler");
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        parity_=buffer(kParityBufferBytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         VkAttachmentDescription attach[3]{};
         attach[0].format=colorFormat_;
         attach[0].samples=msaaSamples_;
@@ -2487,6 +2504,8 @@ class VulkanRaster final {
             parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;parity.diffuse[i][3]=float(raster_material::authoredMask(m));
             parity.specular[i][0]=p.spec;parity.specular[i][1]=p.power;
             parity.specular[i][2]=(!m.roughnessMip.empty()&&m.rasterSpecularPower<0.f)?1.f:0.f;
+            parity.reflectionF0[i]=zreflect::dielectricF0(m.refractiveIndex);
+            parity.authoredF0[i]=std::clamp(float(m.reflectivityPercent)*.01f,0.f,1.f);
             parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;
         }
         uint32_t lights=0;
@@ -2499,8 +2518,28 @@ class VulkanRaster final {
                 std::memcpy(f.lightCone[j],parity.lightCone[j],sizeof(parity.lightCone[j]));
             }
         });
+        parity.audit[0]=raster_audit::mask();
+        if(parity.audit[0]&raster_audit::LocalOff)lights=0;
         parity.controls[3]=float(lights);
-        std::memcpy(parity_.mapped,&parity,sizeof(parity));flush(parity_);
+        if(raster_audit::enabled("CSE_WARP_VLK_R009_LIGHT_GRID")&&lights>=8u){
+            if(!lightGridKeyValid_||lightGridCount_!=lights||
+               std::memcmp(lightGridKey_,parity.lightPos,sizeof(lightGridKey_))!=0){
+                lightGridKeyValid_=true;lightGridCount_=lights;
+                std::memcpy(lightGridKey_,parity.lightPos,sizeof(lightGridKey_));
+                try{
+                    if(!zmemory::buildLightGrid(parity.lightPos,lights,lightGridWords_)||
+                       lightGridWords_.size()>kLightGridMaxWords)lightGridWords_.clear();
+                }catch(const std::bad_alloc&){lightGridWords_.clear();}
+                 catch(const std::length_error&){lightGridWords_.clear();}
+            }
+            parity.audit[1]=uint32_t(lightGridWords_.size());
+        }
+        activeLightGridWords_=parity.audit[1];
+        std::memcpy(parity_.mapped,&parity,sizeof(parity));
+        if(activeLightGridWords_)
+            std::memcpy(static_cast<unsigned char*>(parity_.mapped)+sizeof(parity),
+                        lightGridWords_.data(),size_t(activeLightGridWords_)*sizeof(uint32_t));
+        flush(parity_);
         if(giAvailable_){
             f.giOrigin[0]=giTable_.origin.x;f.giOrigin[1]=giTable_.origin.y;
             f.giOrigin[2]=giTable_.origin.z;
@@ -2942,6 +2981,7 @@ public:
                 ++submittedFrames_;
             stats=Stats{};
             stats.gpu=true;stats.gpuDrawCalls=drawCalls;
+            stats.zMemoryGridEnabled=activeLightGridWords_!=0;stats.zMemoryGridBytes=uint64_t(activeLightGridWords_)*4u;
             stats.rasterMsaaActual=uint32_t(msaaSamples_);stats.rasterMsaaRequested=msaaSetting_;
             stats.rasterAnisotropyActual=anisotropyActual_;
             stats.rasterPresentMode=acquiredIndex<0?4u:swapMode_==VK_PRESENT_MODE_IMMEDIATE_KHR?1u:swapMode_==VK_PRESENT_MODE_MAILBOX_KHR?2u:3u;
@@ -3019,6 +3059,8 @@ public:
                 sample.acquire=ms(acquireStart,acquireEnd);
                 sample.record=ms(recordingStart,recordingEnd)+additionalRecordMs;
                 sample.submit=submissionMs;sample.fence=waitMs;
+                sample.retire=frameRetireWaitMs_;sample.drain=frameDrainWaitMs_;
+                sample.framesInFlight=asyncFrames_?2u:1u;
                 sample.present=sample.direct?ms(presentingStart,presentingEnd):0.0;
                 sample.readback=sample.direct?0.0:ms(presentingStart,presentingEnd);
                 sample.presentInterval=prevFrameEnd.time_since_epoch().count()?ms(prevFrameEnd,frameEnd):0.0;
