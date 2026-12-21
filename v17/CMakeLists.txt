@@ -987,6 +987,14 @@ if(CSE_WARP_X86_INLINE AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_GENERA
     endforeach()
 endif()
 
+# Exact LT1 light masks and LT2.5 geometry-proof reuse, CPU-only.
+add_executable(v17_lt1_lt25_reuse_check tools/lt1_lt25_reuse_test.cpp)
+target_include_directories(v17_lt1_lt25_reuse_check PRIVATE
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14"
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src")
+add_test(NAME v17_lt1_lt25_reuse_parity COMMAND v17_lt1_lt25_reuse_check)
+set_tests_properties(v17_lt1_lt25_reuse_parity PROPERTIES ENVIRONMENT "CSE_WARP_LT25_OPT_SURFACE_REUSE=1")
+
 # Standalone production QA, independent of optional backend module configuration.
 find_package(Threads REQUIRED)
 add_executable(v17_genesis009_visibility_check tools/lt2_visibility_prepare_test.cpp)

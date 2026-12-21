@@ -195,6 +195,24 @@ int main(int argc,char** argv){
                 gridSeen|=stats.zMemoryGridEnabled;reference=pixels;
             }
             qInfo()<<"Z MEMORY 007 outside-grid parity; grid active:"<<gridSeen;
+            // LT1 R017: explicit A/B, legacy raster adaptive remains disabled.
+            // One near light and seven distant lights exercise indexed
+            // summation and exact zero groups in the same authored geometry.
+            scene.lights[0]=runtime.renderScene.lights.front();
+            scene.markGpuContentChanged();
+            if(_putenv_s("M3D_V17_LUMA_ADAPTIVE","0"))return 1;
+            reference.clear();
+            for(bool mode:{false,true,false}){
+                if(_putenv_s("CSE_WARP_LT1_OPT_GROUP_INDEX",mode?"1":"0"))return 1;
+                std::vector<uint32_t> pixels;m3d::Stats stats{};
+                if(!m3d::renderLumaTracePreview(scene,runtime.lumaTraceBvh4,shadow,cam,256,144,pixels,stats,error)||
+                   stats.lumaAdaptiveEnabled||(!reference.empty()&&pixels!=reference)){
+                    qCritical()<<"LT1 R017 local light index pixel parity failed";return 1;
+                }
+                reference=pixels;
+            }
+            if(_putenv_s("CSE_WARP_LT1_OPT_GROUP_INDEX","")||_putenv_s("M3D_V17_LUMA_ADAPTIVE",""))return 1;
+            qInfo()<<"PASS LT1 R017 local light index A/B pixel parity";
             if(_putenv_s("CSE_WARP_ZMEMORY007_EMPTY_GRID",""))return 1;
         }
     }

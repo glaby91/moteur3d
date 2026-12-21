@@ -233,9 +233,25 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         p.cones[i][0]=light.emissionDirection.x;p.cones[i][1]=light.emissionDirection.y;p.cones[i][2]=light.emissionDirection.z;p.cones[i][3]=light.coneCos;
     };
     surface_continuity::forEachLumaLight(scene,append);
+    // LT1 keeps its historical 64-light cap and raster adaptive setting.
+    // Reuse the existing exact indexed compute path only for sufficiently
+    // populated light lists. Explicit legacy adaptive=0 is an A/B override.
+    const bool lt1Index=[](){
+        const char* v=std::getenv("CSE_WARP_LT1_OPT_GROUP_INDEX");
+        if(v)return std::strcmp(v,"0")!=0;
+        const char* old=std::getenv("M3D_V17_LUMA_ADAPTIVE");
+        return !old||std::strcmp(old,"0")!=0;
+    }();
+    const bool lt1Indexed=lt1Index&&!extendedReady()&&!surfaceReady()&&p.counts[3]>=8u;
+    if(lt1Indexed&&!adaptiveBoundsPrepared_&&cpu){
+        try{adaptiveBounds_=lumatrace_adaptive::prepare(scene,*cpu);}
+        catch(const std::bad_alloc&){adaptiveBounds_.clear();}
+        catch(const std::length_error&){adaptiveBounds_.clear();}
+        adaptiveBoundsPrepared_=true; // no retry storm on allocation failure
+    }
     adaptiveEnabled_=(adaptive||extendedReady()||surfaceReady())&&!adaptiveBounds_.empty();
-    const bool requestIndex=(extendedReady()||surfaceReady())&&adaptiveEnabled_;
-    if(adaptiveEnabled_){
+    const bool requestIndex=(extendedReady()||surfaceReady()||lt1Indexed)&&!adaptiveBounds_.empty();
+    if(adaptiveEnabled_||requestIndex){
         // Only light position/radius and on/off state affect the group mask.
         // Preserve original summation order; LT1 retains its historical cap.
         LightIndexKey maskKey{};maskKey[0]=p.counts[3]|(requestIndex?0x80000000u:0u);
@@ -261,7 +277,11 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
                 zeroTriangles_=lumatrace_adaptive::classify(adaptiveBounds_,triangleCount_,p.lights,p.colors,p.counts[3],zeroMask_);
             adaptiveLightKey_=maskKey;adaptiveMaskValid_=true;
         }
-        p.geometryLayout[1]=1u;std::memcpy(p.adaptiveZero,zeroMask_.data(),sizeof(p.adaptiveZero));
+        // Auto LT1 indexing changes only the compute path; leave the legacy
+        // raster adaptive indicator untouched. Failed index allocation falls
+        // back to the original full light scan.
+        p.geometryLayout[1]=adaptiveEnabled_||(requestIndex&&lightIndexReady_)?1u:0u;
+        if(p.geometryLayout[1])std::memcpy(p.adaptiveZero,zeroMask_.data(),sizeof(p.adaptiveZero));
         p.geometryLayout[3]=requestIndex&&lightIndexReady_?1u:0u;
     }
     if(!dispatchSurface(context,vertexStream,indices,scene,cpu,bvh,p,error))return false;

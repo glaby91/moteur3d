@@ -6,7 +6,9 @@ void Compute::resetSurface() noexcept {
     surfaceMap_.Reset();surfaceCharts_.Reset();surfaceJobs_.Reset();surfaceVisibility_.Reset();surfaceAtlas_.Reset();
     surfaceMapSrv_.Reset();surfaceChartsSrv_.Reset();surfaceJobsSrv_.Reset();surfaceVisibilitySrv_.Reset();surfaceAtlasSrv_.Reset();
     surfaceVisibilityUav_.Reset();surfaceAtlasUav_.Reset();surfaceVisShader_.Reset();surfaceAtlasShader_.Reset();
-    surfaceConfigured_=surfaceCacheValid_=surfaceUpdated_=false;
+    surfaceConfigured_=surfaceCacheValid_=surfaceUpdated_=surfaceVisibilityUpdated_=false;
+    surfacePreviousCharts_={};surfacePreviousJobs_={};
+    surfaceVertexKey_=surfaceIndexKey_=surfaceRayKey_=nullptr;
     radianceCacheValid_=probeCacheValid_=false;
 }
 bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const LumaTraceCpuScene& cpu,
@@ -77,7 +79,7 @@ bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const Lum
 bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,
                               const Scene& scene,const LumaTraceCpuScene* cpu,const LumaTraceBvh4* bvh,
                               Params& p,std::wstring& error){
-    surfaceUpdated_=false;
+    surfaceUpdated_=surfaceVisibilityUpdated_=false;
     if(!surfaceReady())return true;
     auto fallback=[&](const wchar_t* reason){
         if(context){ID3D11ShaderResourceView* clear[3]{};context->PSSetShaderResources(36,3,clear);}
@@ -88,22 +90,36 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         return true;
     };
     if(!context||!vertices||!cpu||!bvh)return fallback(L"LT2 V15: missing scene dispatch input");
-    Params key{};key.counts[3]=p.counts[3];key.sunColor[3]=daylight;
+    Params key{};key.counts[3]=p.counts[3];key.sunColor[3]=daylight;key.geometryLayout[0]=p.geometryLayout[0];
     std::memcpy(key.lights,p.lights,sizeof(p.lights));std::memcpy(key.colors,p.colors,sizeof(p.colors));std::memcpy(key.cones,p.cones,sizeof(p.cones));
     CacheKey sk{};std::memcpy(sk.data(),&key,sizeof(key));
-    if(!surfaceCacheValid_||sk!=surfaceKey_){
+    const bool sameResources=surfaceVertexKey_==vertices&&surfaceIndexKey_==indices&&surfaceRayKey_==sharedRaySrv_.Get();
+    if(!surfaceCacheValid_||sk!=surfaceKey_||!sameResources){
+        static const bool reuse=[](){const char* v=std::getenv("CSE_WARP_LT25_OPT_SURFACE_REUSE");if(v)return std::strcmp(v,"0")!=0;const char* g=std::getenv("CSE_WARP_LT25_GLOBAL");return !g||std::strcmp(g,"0")!=0;}();
+        const uint32_t oldVisibility=surfacePlan_.visibility;
+        const bool sameGeometry=reuse&&surfaceCacheValid_&&sameResources&&scene.gpuCacheIdentity&&scene.gpuCacheRevision&&
+            cpu->sceneIdentity==scene.gpuCacheIdentity&&cpu->sceneRevision==scene.gpuCacheRevision&&
+            std::memcmp(&key.lights,reinterpret_cast<const unsigned char*>(surfaceKey_.data())+offsetof(Params,lights),sizeof(key.lights))==0&&
+            surfaceKey_[offsetof(Params,geometryLayout)/sizeof(uint32_t)]==key.geometryLayout[0];
+        // Recycle both CPU vector allocations instead of copying the previous plan.
+        if(reuse){surfacePreviousCharts_.swap(surfacePlan_.gpu);surfacePreviousJobs_.swap(surfacePlan_.jobs);}
         try {
             if(!surfacePlan_.schedule(scene,*cpu,*bvh,p,daylight))return fallback(L"LT2 V15: chart scheduling or ray budget rejected");
         }catch(const std::bad_alloc&){return fallback(L"LT2 V15: chart scheduling allocation failed");}
          catch(const std::length_error&){return fallback(L"LT2 V15: chart scheduling limit");}
+        const auto equalBytes=[](const auto& a,const auto& b){
+            return a.size()==b.size()&&(a.empty()||std::memcmp(a.data(),b.data(),a.size()*sizeof(a[0]))==0);
+        };
+        const bool visibilityReused=sameGeometry&&oldVisibility==surfacePlan_.visibility&&
+            equalBytes(surfacePreviousCharts_,surfacePlan_.gpu)&&equalBytes(surfacePreviousJobs_,surfacePlan_.jobs);
         p.surfaceControls[0]=uint32_t(surfacePlan_.gpu.size());
         p.surfaceControls[1]=uint32_t(surfacePlan_.jobs.size());
         p.surfaceControls[2]=surfacePlan_.visibility;
         p.surfaceControls[3]=surfacePlan_.activeAtlasCount;
         // Last frame's atlas and metadata must be unbound before updating.
         ID3D11ShaderResourceView* clearPS[3]{};context->PSSetShaderResources(36,3,clearPS);
-        context->UpdateSubresource(surfaceCharts_.Get(),0,nullptr,surfacePlan_.gpu.data(),0,0);
-        if(!surfacePlan_.jobs.empty()){
+        if(!visibilityReused)context->UpdateSubresource(surfaceCharts_.Get(),0,nullptr,surfacePlan_.gpu.data(),0,0);
+        if(!visibilityReused&&!surfacePlan_.jobs.empty()){
             D3D11_BOX box{0,0,0,UINT(surfacePlan_.jobs.size()*sizeof(lumatrace15::JobGPU)),1,1};
             context->UpdateSubresource(surfaceJobs_.Get(),0,&box,surfacePlan_.jobs.data(),0,0);
         }
@@ -116,7 +132,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         context->CSSetShaderResources(0,15,srvs);
         ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);
         ID3D11UnorderedAccessView* nullUav=nullptr;
-        if(surfacePlan_.visibility){
+        if(surfacePlan_.visibility&&!visibilityReused){
             ID3D11UnorderedAccessView* vis=surfaceVisibilityUav_.Get();
             context->CSSetUnorderedAccessViews(4,1,&vis,nullptr);
             context->CSSetShader(surfaceVisShader_.Get(),nullptr,0);
@@ -124,6 +140,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
             for(const auto& job:surfacePlan_.jobs)maxSide=std::max(maxSide,job.info[2]);
             // Every job is still visited; only globally unused X groups disappear.
             context->Dispatch((maxSide*maxSide+63u)/64u,UINT(surfacePlan_.jobs.size()),1);
+            surfaceVisibilityUpdated_=true;
             context->CSSetUnorderedAccessViews(4,1,&nullUav,nullptr);
         }
         ID3D11ShaderResourceView* visSrv=surfaceVisibilitySrv_.Get();context->CSSetShaderResources(13,1,&visSrv);
@@ -133,7 +150,8 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         context->CSSetUnorderedAccessViews(5,1,&nullUav,nullptr);
         ID3D11ShaderResourceView* clearCS[16]{};context->CSSetShaderResources(0,16,clearCS);
         context->CSSetShader(nullptr,nullptr,0);
-        surfaceKey_=sk;surfaceCacheValid_=surfaceUpdated_=true;
+        surfaceKey_=sk;surfaceVertexKey_=vertices;surfaceIndexKey_=indices;surfaceRayKey_=sharedRaySrv_.Get();
+        surfaceCacheValid_=surfaceUpdated_=true;
     }else{
         surfaceReused_=true;
         p.surfaceControls[0]=uint32_t(surfacePlan_.gpu.size());

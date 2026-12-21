@@ -85,7 +85,7 @@ public:
     uint32_t surfaceActiveCount() const noexcept{return surfacePlan_.activeAtlasCount;}
     uint32_t surfaceChartCount() const noexcept {return surfaceReady()?uint32_t(surfacePlan_.charts.size()):0u;}
     uint32_t surfaceMapped() const noexcept {return surfaceReady()?surfacePlan_.mapped:0u;}
-    uint32_t surfaceVisibilityCells() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.visibility:0u;}
+    uint32_t surfaceVisibilityCells() const noexcept {return surfaceReady()&&surfaceVisibilityUpdated_?surfacePlan_.visibility:0u;}
     uint32_t surfaceLightJobs() const noexcept {return surfaceReady()?uint32_t(surfacePlan_.jobs.size()):0u;}
     uint64_t surfaceRayCap() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.rayCap:0u;}
     uint64_t surfaceBudgetChecks() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.budgetChecks:0u;}
@@ -158,7 +158,12 @@ private:
                          const Scene& scene,const LumaTraceCpuScene* cpu,const LumaTraceBvh4* bvh,Params& p,std::wstring& error);
     lumatrace15::Plan surfacePlan_;
     CacheKey surfaceKey_{};
-    bool surfaceConfigured_=false,surfaceCacheValid_=false,surfaceUpdated_=false;
+    bool surfaceConfigured_=false,surfaceCacheValid_=false,surfaceUpdated_=false,surfaceVisibilityUpdated_=false;
+    std::vector<lumatrace15::ChartGPU> surfacePreviousCharts_;
+    std::vector<lumatrace15::JobGPU> surfacePreviousJobs_;
+    ID3D11ShaderResourceView* surfaceVertexKey_=nullptr;
+    ID3D11ShaderResourceView* surfaceIndexKey_=nullptr;
+    ID3D11ShaderResourceView* surfaceRayKey_=nullptr;
     ComPtr<ID3D11Buffer> surfaceMap_,surfaceCharts_,surfaceJobs_,surfaceVisibility_;
     ComPtr<ID3D11Texture2D> surfaceAtlas_;
     ComPtr<ID3D11ShaderResourceView> surfaceMapSrv_,surfaceChartsSrv_,surfaceJobsSrv_,surfaceVisibilitySrv_,surfaceAtlasSrv_;

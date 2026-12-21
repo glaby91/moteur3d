@@ -293,13 +293,13 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "GPU direct radiance, indexed lights, spatial GI, V15 surface atlas and MEMORY 004 geometry/cache integration; GENESIS013 exact grid division/remapping with A/B switch.",
+      "description": "GPU direct radiance, indexed lights, spatial GI, V15 surface atlas and MEMORY 004 geometry/cache integration; GENESIS013 exact grid division/remapping with A/B switch. R017 uses exact local light lists for LT1 compute, preserving the 64-light cap and legacy raster adaptive switch.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive",
@@ -350,13 +350,13 @@
     },
     {
       "id": "lumatrace_adaptive",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "Conservative group-level local light masks; indexed list automatically enabled for LT2.",
+      "description": "Conservative group-level local light masks; indexed list automatically enabled for LT2. R003 factors finite/radius checks and bounds scale out of the group-light inner loop.",
       "dependencies": [
         "lumatrace_cpu"
       ],
@@ -500,13 +500,13 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "019",
+      "revision": "020",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",

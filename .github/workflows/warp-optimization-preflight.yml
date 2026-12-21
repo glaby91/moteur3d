@@ -2,7 +2,7 @@ name: WARP GENESIS017 - complete optimization preflight
 on:
   workflow_dispatch:
   push:
-    branches: [feature/genesis-017-zgpu-integration, feature/warp-017049-realtime]
+    branches: [feature/genesis-017-zgpu-integration, feature/warp-017049-realtime, feature/warp-017050-lt1-lt25]
 permissions:
   contents: read
 concurrency:
@@ -59,7 +59,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
-          ctest --test-dir build -C Release -R 'v16_hlsl_compute_shader|v17_scene_profile_policy|v17_cpu_optics_transport_math|v17_primary_quarter_exact_budget|v17_vulkan_incremental_dirty_policy|v17_genesis009_.*|v17_zmemory006_500|v17_zmemory_light_grid_checks|v17_d3d11_raster_warp' --no-tests=error --output-on-failure 2>&1 | Tee-Object diagnostics/ctest.log
+          ctest --test-dir build -C Release -R 'v16_hlsl_compute_shader|v17_scene_profile_policy|v17_cpu_optics_transport_math|v17_primary_quarter_exact_budget|v17_vulkan_incremental_dirty_policy|v17_genesis009_.*|v17_zmemory006_500|v17_zmemory_light_grid_checks|v17_d3d11_raster_warp|v17_lt1_lt25_reuse_parity' --no-tests=error --output-on-failure 2>&1 | Tee-Object diagnostics/ctest.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Coverage depth and owner parity, all 26 GPU modes
         run: |
@@ -145,7 +145,7 @@ jobs:
           set -o pipefail
           mkdir -p diagnostics
           cmake -S v17 -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_SPV_COMPUTE=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF -DV17_REQUIRE_SCENE=OFF -DV17_BUNDLE_SCENE=OFF -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee diagnostics/configure.log
-          cmake --build build --parallel 4 --target moteur3d_v17 v17_scene_editor moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke 2>&1 | tee diagnostics/build.log
+          cmake --build build --parallel 4 --target moteur3d_v17 v17_scene_editor moteur3d_v17_benchmark moteur3d_v17_campaign v17_vulkan_gpu_smoke v17_vulkan_version_smoke v17_vulkan_mesh_smoke v17_vulkan_dirty_policy_smoke v17_vulkan_mipmap_smoke v17_vulkan_readback_smoke v17_lt1_lt25_reuse_check 2>&1 | tee diagnostics/build.log
       - name: Validate Vulkan shader binaries and raster smoke on lavapipe
         env:
           QT_QPA_PLATFORM: offscreen
@@ -157,7 +157,7 @@ jobs:
           for shader in build/vulkan/*.spv; do
             spirv-val --target-env vulkan1.3 "$shader"
           done
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^v17_(vulkan_|z_escargot_spirv_lavapipe)' 2>&1 | tee diagnostics/ctest.log
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^v17_(vulkan_|z_escargot_spirv_lavapipe|lt1_lt25_reuse_parity)' 2>&1 | tee diagnostics/ctest.log
           (
             cd build
             ./v17_vulkan_gpu_smoke "$PWD/../diagnostics/vulkan-baseline.png"
