@@ -41,7 +41,7 @@ Import → confirmation métrique → parcelle/terrain → modèle métier → c
 
 ## Jalons
 001 : cadrage isolé, contrat de séparation, gate de complétude synthétique, pas de compilation WARP requise.
-002 : format projet versionné, import DXF/PDF et dessin manuel, métrés vérifiés avec plans de test; référence maison exemple.
+002 (priorité révisée) : [Z Urban 001 — cartes et cache serveur des PLU](urban/README.md), puis parcelle complète, format projet versionné, import DXF/PDF et dessin manuel, métrés vérifiés avec plans de test; référence maison exemple.
 003 : parcelle, géoréférencement, règles PLU structurées et sourcées, cas limites et non-applicabilité.
 004 : modèle 3D paramétrique, adaptateur WARP, PCMI1/2/3/5 vectoriels, comparaison métrique.
 005 : PCMI4/6/7/8 et formulaires, attestations importées, essais de dossier avec praticien, validation de toutes les pièces; jamais d'auto-certification.
