@@ -64,8 +64,6 @@ jobs:
             "scene-reflect-$revision-*",
             "scene-z-orb-$revision",
             "scene-z-orb-$revision-*"
-  "scene-z-orb-$revision",
-  "scene-z-orb-$revision-*"
           ) | Where-Object { $release.tag_name -like $_ } | Select-Object -First 1
           Write-Host "Latest scene release tag=$($release.tag_name); manifest revision=$revision"
           if ($manifest.repository -ne "glaby91/moteur3d-scene" -or
