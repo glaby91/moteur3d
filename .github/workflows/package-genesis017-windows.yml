@@ -1,13 +1,13 @@
 name: CSE WARP GENESIS017 - Windows complete offline package
 on:
   push:
-    branches: [release/genesis017-windows-complete]
-    paths: ['.github/workflows/package-genesis017-windows.yml','v17/tools/package_genesis017_windows.ps1','v17/tools/BENCH_GENESIS017.*']
+    branches: [release/genesis017-windows-complete, feature/warp-017050-bench001]
+    paths: ['.github/workflows/package-genesis017-windows.yml','v17/tools/package_genesis017_windows.ps1','v17/tools/BENCH_GENESIS017.*','v17/tools/BENCH_WARP*','v17/tools/WARP_LAST_EXTENDED.bat','v17/tools/lt2_campaign.cpp']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: genesis017-windows-complete
+  group: genesis017-windows-complete-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   package-windows:
@@ -45,6 +45,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel 4 2>&1 | Tee-Object diagnostics/build.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build native WARP BENCH001 instrument
+        run: |
+          cmake --build build --config Release --target v17_lt2_campaign --parallel 4 2>&1 | Tee-Object diagnostics/bench001-build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Compile and validate Z GPU Analyzer 006
         run: |
           cmake -S tools/z_gpu_analyzer -B build-zgpu -G "Visual Studio 17 2022" -A x64
@@ -67,7 +71,7 @@ jobs:
       - name: Publish one complete Windows package
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.048-GENESIS017-Windows-x64-${{ github.run_number }}
+          name: CSE-WARP-Windows-x64-BENCH001-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1

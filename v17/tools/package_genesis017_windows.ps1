@@ -12,7 +12,9 @@ $profileHashes=[ordered]@{
   vulkan='294e22be1be00e9159fc9a171750508868b3a6a8448e911480fbc7504b692f59'
   lt='66dbe1005efb96a9d706ee835c17268920809e25c80214b4362e8bf7b85b9053'
 }
-$name="CSE-WARP-V17.048-GENESIS017-Windows-x64-$env:GITHUB_RUN_NUMBER"
+$v=(Get-Content "v17/version.json" -Raw|ConvertFrom-Json).engine
+$version="{0}.{1:000}" -f [int]$v.major,[int]$v.build
+$name="CSE-WARP-V$version-GENESIS017-BENCH001-Windows-x64-$env:GITHUB_RUN_NUMBER"
 $dist=Join-Path $root "package-root/$name"
 $diagnostics=Join-Path $root 'diagnostics'
 New-Item -ItemType Directory -Force $diagnostics|Out-Null
@@ -86,7 +88,7 @@ if($Phase -eq 'Assemble'){
       'moteur3d_v17_gpu_trajectory.exe','moteur3d_v17_gibake.exe','cse_scene_precompiler.exe','route30.exe',
       'v17_genesis010_bench.exe','v17_genesis011_check.exe','v17_vulkan_ab_bench.exe','v17_vulkan_gpu_smoke.exe',
       'v17_vulkan_khronos_bench.exe','v17_vulkan_khronos_console.exe','v17_benchmark_scene_load_smoke.exe',
-      'v17_raster_warp_smoke.exe')){
+      'v17_raster_warp_smoke.exe','v17_lt2_campaign.exe')){
     Copy-Required (Find-Exe $exe).FullName $dist
   }
   Copy-Required "$work/scene-profiles" $dist
@@ -97,7 +99,7 @@ if($Phase -eq 'Assemble'){
   Copy-Item 'v17/vulkan/compute/README.md' "$dist/docs/SPIRV_COMPUTE.md"
   Copy-Required 'BENCHMARK_DATABASE/OPTIMISATIONS/OPT-AUDIT-001.md' "$dist/docs"
   foreach($item in @('BENCH_GENESIS017.bat','BENCH_GENESIS017.ps1','route30.ps1','LANCER_PARCOURS_30S.bat',
-     'BENCH_GENESIS016.bat','BENCH_GENESIS016.ps1','LANCER_BENCHMARK_AUTO.bat','BENCH_LT25_028.ps1','BENCH_LT25_028_IMAGES.ps1')){
+     'BENCH_GENESIS016.bat','BENCH_GENESIS016.ps1','LANCER_BENCHMARK_AUTO.bat','BENCH_LT25_028.ps1','BENCH_LT25_028_IMAGES.ps1','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md')){
     Copy-Required "v17/tools/$item" $dist
   }
   Copy-Required 'build-zgpu/Release/ZGpuAnalyzer.exe' "$dist/z_gpu_analyzer"
@@ -135,24 +137,27 @@ if($Phase -eq 'Assemble'){
      'vulkan/compute-main.spv','vulkan/compute-gi.spv','vulkan/compute-visibility.spv','vulkan/compute-trace.spv',
      'vulkan/z_escargot_spirv.resident.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv',
      'vulkan/z_escargot_spirv.raster.vert.spv','vulkan/z_escargot_spirv.raster.baseline.frag.spv','vulkan/z_escargot_spirv.raster.fast.frag.spv',
-     'z_gpu_analyzer/ZGpuAnalyzer.exe','benchmark-civic/scene.json','scene-profiles/Z_SCENE_SET.json')
+     'v17_lt2_campaign.exe','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','z_gpu_analyzer/ZGpuAnalyzer.exe','benchmark-civic/scene.json','scene-profiles/Z_SCENE_SET.json')
   foreach($item in $required){if(!(Test-Path -LiteralPath "$dist/$item" -PathType Leaf)){throw "Deployment incomplete: $item"}}
   $env:GITHUB_SHA|Set-Content "$dist/REVISION.txt" -Encoding ascii
-  @{product='17.048';architecture='Windows x64';sourceCommit=$env:GITHUB_SHA;validatedSource='fa00be61fa1712968ddcc9b861dd1479da467722';preflightRun=50422501800;
+  @{product=$version;architecture='Windows x64';sourceCommit=$env:GITHUB_SHA;benchmarkRevision='001';
      githubRunId=$env:GITHUB_RUN_ID;sceneReference='V17.650';sceneReferenceTag='scene-z-orb-V17.650';profileTag=$tag;profiles=@($profileHashes.Keys);
      offline=$true;sceneProfilesSha256=$profileHashes;vulkanCompute='C018';genesis='017';zgpu='006';hardwarePerformanceValidated=$false;nru012='disabled'} |
      ConvertTo-Json -Depth 8|Set-Content "$dist/BUILD_INFO.json" -Encoding utf8
-  @('CSE WARP V17.048 / GENESIS017 - Windows x64 complet',
+  @("CSE WARP V$version / GENESIS017 / BENCH001 - Windows x64 complet",
     'Extraire TOUT le dossier avant de lancer, pas seulement le .exe.',
     'LANCER_WARP.bat : application, profils offline MASTER / DX11 / Vulkan / LT V17.651.',
     'LANCER_REFERENCE_650.bat : scene Z-ORB V17.650 commune pour les comparaisons.',
     'LANCER_SPIRV_COMPUTE.bat : Vulkan Compute C018 sur la scene de reference.',
     'LANCER_EDITEUR.bat : editeur de scene. LANCER_BENCHMARK.bat : interface benchmark.',
     'BENCH_GENESIS017.bat : comparaison native GPU, jour/nuit et mouvement. Options -Height 720 -Samples 1 -Frames 3 -Cameras 4 -Rounds 2.',
+    'BENCH_WARP_10MIN.bat : diagnostic 10 min (budget 575 s), DX11, Vulkan, LT1, LT2, LT2.5, Genesis.',
+    'WARP_LAST_EXTENDED.bat : campagne longue (4 h max/backend), profils A/B, 6 vues, jour/nuit, 30 s/position.',
+    'BENCH_WARP_README.md : options, conditions de comparaison et interpretation.',
     'LANCER_ZGPU_LOCAL.bat / ARRETER_ZGPU_LOCAL.bat : collecte locale (sans envoi GitHub).',
     'Les pilotes graphiques Windows restent a installer par le systeme; Vulkan Compute exige un pilote Vulkan compatible et suffisamment de memoire.',
     'Les options experimentales ne sont PAS forcees globalement. NRU012 reste desactive.',
-    'Preflight logiciel WARP/lavapipe valide. Les gains HD620/Iris restent a mesurer.')|Set-Content "$dist/LISEZ-MOI.txt" -Encoding utf8
+    'Les controles de deploiement sont automatiques. Les gains HD620/Iris restent a mesurer.')|Set-Content "$dist/LISEZ-MOI.txt" -Encoding utf8
   foreach($ps in Get-ChildItem "$dist" -Filter '*.ps1' -File){
     $tokens=$null;$errors=$null
     [void][System.Management.Automation.Language.Parser]::ParseFile($ps.FullName,[ref]$tokens,[ref]$errors)
@@ -179,6 +184,24 @@ if($Phase -eq 'Smoke'){
     $gui=Start-Process -FilePath "$dist/moteur3d_v17.exe" -ArgumentList @('--smoke-repeat-raster',('"{0}"' -f $fixture)) -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/gui.stdout" -RedirectStandardError "$diagnostics/gui.log"
     if(!$gui.WaitForExit(155000)){$gui.Kill();throw 'Packaged GUI repeat-render timeout'}
     if($gui.ExitCode -ne 0){throw "Packaged GUI repeat-render failed: $($gui.ExitCode)"}
+    # Validate both entry points and the genuinely deployed benchmark executable.
+    $cap=& "$dist/v17_lt2_campaign.exe" --warp-bench-capabilities
+    if($LASTEXITCODE -or "$cap" -notmatch 'WARP BENCH001 dx11 vulkan lt1 lt2 lt25'){throw 'Missing BENCH001 executable capability'}
+    foreach($launcher in @('BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat')){
+      $plan=& "$dist/$launcher" -PlanOnly
+      if($LASTEXITCODE){throw "Benchmark launcher plan failed: $launcher"}
+      $parsed=($plan -join "`n")|ConvertFrom-Json
+      $expected=if($launcher -eq 'BENCH_WARP_10MIN.bat'){7}else{13}
+      if($parsed.protocol -ne 'WARP-BENCH001' -or @($parsed.cases).Count -ne $expected){throw "Wrong benchmark plan: $launcher"}
+      $plan|Set-Content "$diagnostics/$launcher.plan.json"
+    }
+    # The CI runner has no hardware Vulkan ICD; validate DX11 via software only.
+    $benchSmoke=Join-Path $diagnostics 'bench001-dx11-smoke'
+    $bp=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $benchSmoke),'--warp-bench-case','dx11','--smoke','--bench-seconds','1','--bench-msaa','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench001.stdout" -RedirectStandardError "$diagnostics/bench001.stderr"
+    if(!$bp.WaitForExit(150000)){$bp.Kill();throw 'BENCH001 DX11 software smoke timed out'}
+    if($bp.ExitCode -ne 0){throw "BENCH001 DX11 software smoke failed: $($bp.ExitCode)"}
+    $measures=@(Get-Content "$benchSmoke/summary.jsonl"|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.type -eq 'benchmark_case'})
+    if($measures.Count -ne 1 -or $measures[0].frames -lt 1){throw 'BENCH001 missing actual software smoke measurements'}
     # Actual deployed runtime load on the bundled reference and all four profiles.
     foreach($scene in @('benchmark-civic/scene.json','scene-profiles/master/scene.json','scene-profiles/dx11/scene.json','scene-profiles/vulkan/scene.json','scene-profiles/lt/scene.json')){
       Write-Host "Checking deployed scene $scene"
