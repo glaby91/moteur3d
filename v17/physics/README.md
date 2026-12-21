@@ -1,19 +1,22 @@
-# WARP Physics — première intégration
+# WARP PhysicsCore v0.2
 
-Branche : `feature/physics-core-verriere`
+Première implémentation utilisable du moteur physique indépendant du rendu.
 
-Cette première brique isole la physique du rendu. Elle fournit un monde léger avec corps dynamiques et contrainte coulissante. La verrière est la première cible : son déplacement est piloté par une position cible bornée, avec vitesse et amortissement.
+## Fourni
 
-## Principe
+- corps statiques, dynamiques et cinématiques ;
+- gravité et forces ;
+- contrainte coulissante ;
+- moteur avec cible, vitesse et force ;
+- butées min/max ;
+- résistance et état bloqué ;
+- événements vers ScriptRuntime ;
+- transformation publiée vers le moteur de scène.
 
-`World::step(deltaSeconds)` met à jour les corps puis applique les contraintes. Les backends DX11, Vulkan, Compute et LT ne dépendent pas de ce module : ils lisent seulement la transformation résultante.
+## Verrière
 
-## Intégration verrière
+La verrière est représentée par un corps et une contrainte `SliderConstraint`. Le script active le moteur et fixe la cible. PhysicsCore déplace réellement le corps et publie `TransformChanged`, `LimitReached` ou `Blocked`.
 
-- créer un corps dont l'identifiant est stable, par exemple `verriere.panel.0` ;
-- ajouter une `SlidingConstraint` orientée selon le rail existant ;
-- envoyer la position de la verrière au renderer après `step()` ;
-- conserver la transformation dans l'état de scène lors d'un changement de backend ;
-- brancher ensuite souris/manette sur `setTargetOffset()`.
+## Limite volontaire
 
-La prochaine étape est de relier cette brique à l'objet de verrière existant et d'ajouter un test de trajectoire avec butées.
+Cette version ne prétend pas être un moteur général complet : les collisions volumétriques sont encore à brancher. Elle fournit d'abord le contrat stable dont les scripts et le rendu ont besoin.
