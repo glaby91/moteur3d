@@ -247,7 +247,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "028",
+      "revision": "029",
       "engines": [
         "v16",
         "v17"
@@ -270,7 +270,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve."
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R029: explicit native DX11 GPU timestamps and opt-in DXGI flip/queue diagnostic."
     },
     {
       "id": "lumatrace_cpu",
@@ -597,12 +597,12 @@
     },
     {
       "id": "native_benchmark",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Historical campaign plus short Intel/NVIDIA acquisition, explicit exit codes and diagnostic ZIPs.",
+      "description": "Historical campaign plus short Intel/NVIDIA acquisition, explicit exit codes and diagnostic ZIPs. BENCH003: native timing, R028 MSAA pairs, DXGI queue, shared scene/shadow and Genesis018 probes.",
       "dependencies": [
         "z_gpu_analyzer",
         "z_telemetry"
@@ -771,13 +771,13 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "experimental compute visibility; no production backend replacement",
-      "description": "GENESIS017: prepared replay hoists, group-local adaptive compaction, TileHybrid mode 28 and overflow-regression coverage; HD620 parity/timing pending.",
+      "description": "GENESIS017: prepared replay hoists, group-local adaptive compaction, TileHybrid mode 28 and overflow-regression coverage; HD620 parity/timing pending. GENESIS018: opt-in exact prepared visibility edge/area reuse and early outside-sample rejection; hardware validation pending.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",

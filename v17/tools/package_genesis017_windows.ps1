@@ -14,7 +14,7 @@ $profileHashes=[ordered]@{
 }
 $v=(Get-Content "v17/version.json" -Raw|ConvertFrom-Json).engine
 $version="{0}.{1:000}" -f [int]$v.major,[int]$v.build
-$name="CSE-WARP-V$version-GENESIS017-BENCH001-Windows-x64-$env:GITHUB_RUN_NUMBER"
+$name="CSE-WARP-V$version-GENESIS018-BENCH003-Windows-x64-$env:GITHUB_RUN_NUMBER"
 $dist=Join-Path $root "package-root/$name"
 $diagnostics=Join-Path $root 'diagnostics'
 New-Item -ItemType Directory -Force $diagnostics|Out-Null
@@ -140,18 +140,18 @@ if($Phase -eq 'Assemble'){
      'v17_lt2_campaign.exe','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','z_gpu_analyzer/ZGpuAnalyzer.exe','benchmark-civic/scene.json','scene-profiles/Z_SCENE_SET.json')
   foreach($item in $required){if(!(Test-Path -LiteralPath "$dist/$item" -PathType Leaf)){throw "Deployment incomplete: $item"}}
   $env:GITHUB_SHA|Set-Content "$dist/REVISION.txt" -Encoding ascii
-  @{product=$version;architecture='Windows x64';sourceCommit=$env:GITHUB_SHA;benchmarkRevision='001';
+  @{product=$version;architecture='Windows x64';sourceCommit=$env:GITHUB_SHA;benchmarkRevision='003';
      githubRunId=$env:GITHUB_RUN_ID;sceneReference='V17.650';sceneReferenceTag='scene-z-orb-V17.650';profileTag=$tag;profiles=@($profileHashes.Keys);
-     offline=$true;sceneProfilesSha256=$profileHashes;vulkanCompute='C018';genesis='017';zgpu='006';hardwarePerformanceValidated=$false;nru012='disabled'} |
+     offline=$true;sceneProfilesSha256=$profileHashes;vulkanCompute='C018';genesis='018';zgpu='006';hardwarePerformanceValidated=$false;nru012='disabled'} |
      ConvertTo-Json -Depth 8|Set-Content "$dist/BUILD_INFO.json" -Encoding utf8
-  @("CSE WARP V$version / GENESIS017 / BENCH001 - Windows x64 complet",
+  @("CSE WARP V$version / GENESIS018 / BENCH003 - Windows x64 complet",
     'Extraire TOUT le dossier avant de lancer, pas seulement le .exe.',
     'LANCER_WARP.bat : application, profils offline MASTER / DX11 / Vulkan / LT V17.651.',
     'LANCER_REFERENCE_650.bat : scene Z-ORB V17.650 commune pour les comparaisons.',
     'LANCER_SPIRV_COMPUTE.bat : Vulkan Compute C018 sur la scene de reference.',
     'LANCER_EDITEUR.bat : editeur de scene. LANCER_BENCHMARK.bat : interface benchmark.',
     'BENCH_GENESIS017.bat : comparaison native GPU, jour/nuit et mouvement. Options -Height 720 -Samples 1 -Frames 3 -Cameras 4 -Rounds 2.',
-    'BENCH_WARP_10MIN.bat : diagnostic 10 min (budget 575 s), DX11, Vulkan, LT1, LT2, LT2.5, Genesis.',
+    'BENCH_WARP_10MIN.bat : diagnostic 10 min (budget 575 s), DX11, Vulkan, LT1, LT2, LT2.5, Genesis ; -Probe DXGI/R028/Genesis/Shared/All pour tests cibles.',
     'WARP_LAST_EXTENDED.bat : campagne longue (4 h max/backend), profils A/B, 6 vues, jour/nuit, 30 s/position.',
     'BENCH_WARP_README.md : options, conditions de comparaison et interpretation.',
     'LANCER_ZGPU_LOCAL.bat / ARRETER_ZGPU_LOCAL.bat : collecte locale (sans envoi GitHub).',
@@ -187,23 +187,23 @@ if($Phase -eq 'Smoke'){
     if($gui.ExitCode -ne 0){throw "Packaged GUI repeat-render failed: $($gui.ExitCode)"}
     # Validate both entry points and the genuinely deployed benchmark executable.
     $cap=& "$dist/v17_lt2_campaign.exe" --warp-bench-capabilities
-    if($LASTEXITCODE -or "$cap" -notmatch 'WARP BENCH001 dx11 vulkan lt1 lt2 lt25'){throw 'Missing BENCH001 executable capability'}
+    if($LASTEXITCODE -or "$cap" -notmatch 'WARP BENCH003 dx11 vulkan lt1 lt2 lt25'){throw 'Missing BENCH003 executable capability'}
     foreach($launcher in @('BENCH_WARP_10MIN.bat','WARP_LAST_EXTENDED.bat')){
       $plan=& "$dist/$launcher" -PlanOnly
       if($LASTEXITCODE){throw "Benchmark launcher plan failed: $launcher"}
       $parsed=($plan -join "`n")|ConvertFrom-Json
       $expected=if($launcher -eq 'BENCH_WARP_10MIN.bat'){7}else{13}
-      if($parsed.protocol -ne 'WARP-BENCH001' -or @($parsed.cases).Count -ne $expected){throw "Wrong benchmark plan: $launcher"}
+      if($parsed.protocol -ne 'WARP-BENCH003' -or @($parsed.cases).Count -ne $expected){throw "Wrong benchmark plan: $launcher"}
       $plan|Set-Content "$diagnostics/$launcher.plan.json"
     }
     # The CI runner has no hardware Vulkan ICD; validate DX11 via software only.
-    $benchSmoke=Join-Path $diagnostics 'bench001-dx11-smoke'
-    $bp=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $benchSmoke),'--warp-bench-case','dx11','--smoke','--bench-seconds','1','--bench-msaa','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench001.stdout" -RedirectStandardError "$diagnostics/bench001.stderr"
-    if(!$bp.WaitForExit(150000)){$bp.Kill();throw 'BENCH001 DX11 software smoke timed out'}
+    $benchSmoke=Join-Path $diagnostics 'bench003-dx11-smoke'
+    $bp=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $benchSmoke),'--warp-bench-case','dx11','--smoke','--bench-seconds','1','--bench-msaa','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench003.stdout" -RedirectStandardError "$diagnostics/bench003.stderr"
+    if(!$bp.WaitForExit(150000)){$bp.Kill();throw 'BENCH003 DX11 software smoke timed out'}
     if($bp.ExitCode -ne 0){
-      Get-Content "$diagnostics/bench001.stderr" -Tail 100 -ErrorAction SilentlyContinue|Write-Host
+      Get-Content "$diagnostics/bench003.stderr" -Tail 100 -ErrorAction SilentlyContinue|Write-Host
       Get-Content "$benchSmoke/summary.jsonl" -Tail 20 -ErrorAction SilentlyContinue|Write-Host
-      throw "BENCH001 DX11 software smoke failed: $($bp.ExitCode)"
+      throw "BENCH003 DX11 software smoke failed: $($bp.ExitCode)"
     }
     $records=@(Get-Content "$benchSmoke/summary.jsonl"|ForEach-Object {$_|ConvertFrom-Json})
     $starts=@($records|Where-Object {$_.type -eq 'benchmark_start'})
@@ -212,16 +212,16 @@ if($Phase -eq 'Smoke'){
     if($starts.Count -ne 1 -or $starts[0].scene -ne 'fixture:Pavillon 01:v1' -or $starts[0].scene_revision_source -ne 'fixture_version' -or
        $measures.Count -ne 1 -or $measures[0].frames -lt 1 -or $measures[0].backend -ne 4 -or $measures[0].msaa_actual -ne 1 -or
        $ends.Count -ne 1 -or $ends[0].completed_cases -ne 1 -or $ends[0].failed_cases -ne 0){
-      throw 'BENCH001 missing or invalid actual software smoke measurements'
+      throw 'BENCH003 missing or invalid actual software smoke measurements'
     }
-    if(!$measures[0].capture -or !(Test-Path -LiteralPath (Join-Path $benchSmoke $measures[0].capture) -PathType Leaf)){throw 'BENCH001 smoke render image missing'}
-    Write-Host "PASS BENCH001 DX11 software render: $($measures[0].frames) measured frames"
+    if(!$measures[0].capture -or !(Test-Path -LiteralPath (Join-Path $benchSmoke $measures[0].capture) -PathType Leaf)){throw 'BENCH003 smoke render image missing'}
+    Write-Host "PASS BENCH003 DX11 software render: $($measures[0].frames) measured frames"
     # Outside explicit smoke mode a legacy fixture must not be mistaken for V17.650.
-    $negative=Join-Path $diagnostics 'bench001-revision-negative'
-    $np=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $negative),'--warp-bench-case','dx11','--bench-seconds','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench001-negative.stdout" -RedirectStandardError "$diagnostics/bench001-negative.stderr"
-    if(!$np.WaitForExit(20000)){$np.Kill();throw 'BENCH001 negative revision test timed out'}
-    if($np.ExitCode -ne 4 -or (Get-Content "$diagnostics/bench001-negative.stderr" -Raw) -notmatch 'Missing authored scene revision'){throw 'BENCH001 accepted an unversioned scene outside smoke mode'}
-    Write-Host 'PASS BENCH001 strict production revision requirement'
+    $negative=Join-Path $diagnostics 'bench003-revision-negative'
+    $np=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $negative),'--warp-bench-case','dx11','--bench-seconds','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench003-negative.stdout" -RedirectStandardError "$diagnostics/bench003-negative.stderr"
+    if(!$np.WaitForExit(20000)){$np.Kill();throw 'BENCH003 negative revision test timed out'}
+    if($np.ExitCode -ne 4 -or (Get-Content "$diagnostics/bench003-negative.stderr" -Raw) -notmatch 'Missing authored scene revision'){throw 'BENCH003 accepted an unversioned scene outside smoke mode'}
+    Write-Host 'PASS BENCH003 strict production revision requirement'
     # Actual deployed runtime load on the bundled reference and all four profiles.
     foreach($scene in @('benchmark-civic/scene.json','scene-profiles/master/scene.json','scene-profiles/dx11/scene.json','scene-profiles/vulkan/scene.json','scene-profiles/lt/scene.json')){
       Write-Host "Checking deployed scene $scene"

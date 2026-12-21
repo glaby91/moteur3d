@@ -733,7 +733,10 @@ public:
         context_->Unmap(skyConstants_.Get(),0);
         const float clear[4]={cb.sky[0],cb.sky[1],cb.sky[2],1.f};
         const char* timingOpt=std::getenv("M3D_V17_ZMEMORY_TIMING");
-        const bool nativeTimingEnabled=nativeHwnd&&lumaBvh&&!profileEnabled&&(!timingOpt||std::strcmp(timingOpt,"0")!=0);
+        // Native DX11 also needs GPU timestamps when the benchmark explicitly enables them.
+        // Preserve the interactive raster default: no additional timing queries unless requested.
+        const bool nativeTimingEnabled=nativeHwnd&&!profileEnabled&&
+            (timingOpt?std::strcmp(timingOpt,"1")==0:lumaBvh!=nullptr);
         zmemory::NativeTiming::Scope nativeTiming(zMemoryTiming_,device_.Get(),context_.Get(),nativeTimingEnabled,solarHour,cam.eye,w,h);
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         ZRasterProfile001 zr(device_.Get(),context_.Get(),w,h,nativeHwnd!=nullptr);zr.mark("lt_compute");
@@ -1501,6 +1504,11 @@ public:
                     (src.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS||src.Format==DXGI_FORMAT_R8G8B8A8_UNORM)&&
                     dst.SampleDesc.Count==1&&src.SampleDesc.Count>1&&
                     dst.MipLevels==1&&src.MipLevels==1&&dst.ArraySize==1&&src.ArraySize==1;
+            }
+            if(timingOpt&&std::strcmp(timingOpt,"1")==0){
+                // Report the effective path, not merely the requested R028 flag.
+                static bool logged=false;
+                if(!logged){std::fprintf(stderr,"DXGI_RESOLVE msaa=%u requested=%u required=%u active=%u\n",sampleCount_,unsigned(directResolve),unsigned(needsResolve),unsigned(resolveToSwap));logged=true;}
             }
             if(resolveToSwap)context_->ResolveSubresource(backBuffer.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             else{
@@ -3048,7 +3056,22 @@ private:
         desc.Stereo=FALSE;desc.SampleDesc.Count=1;
         desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.BufferCount=2;desc.Scaling=DXGI_SCALING_STRETCH;
-        desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        // Opt-in A/B only: keep the production presentation policy unchanged.
+        const char* flip=std::getenv("CSE_WARP_DXGI_FLIP_DISCARD");
+        const bool discard=flip&&std::strcmp(flip,"1")==0;
+        desc.SwapEffect=discard?DXGI_SWAP_EFFECT_FLIP_DISCARD:DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        const char* queue=std::getenv("CSE_WARP_DXGI_QUEUE_DEPTH");
+        ComPtr<IDXGIDevice1> latencyDevice;
+        UINT latency=0;
+        if(queue&&*queue){
+            if(std::strcmp(queue,"1")==0)latency=1;
+            else if(std::strcmp(queue,"2")==0)latency=2;
+            else if(std::strcmp(queue,"3")==0)latency=3;
+            else if(std::strcmp(queue,"0")!=0){error=L"Invalid DXGI queue depth";return false;}
+            if(latency&&(FAILED(dxgiDevice.As(&latencyDevice))||FAILED(latencyDevice->SetMaximumFrameLatency(latency)))){
+                error=L"DXGI queue depth option unavailable";return false;
+            }
+        }
         desc.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
         const HRESULT hr=factory->CreateSwapChainForHwnd(
             device_.Get(),hwnd,&desc,nullptr,nullptr,&swapchain_);
@@ -3057,6 +3080,11 @@ private:
             return false;
         }
         factory->MakeWindowAssociation(hwnd,DXGI_MWA_NO_ALT_ENTER);
+        if(const char* timing=std::getenv("M3D_V17_ZMEMORY_TIMING");timing&&std::strcmp(timing,"1")==0){
+            UINT actual=0;
+            const bool valid=SUCCEEDED(dxgiDevice.As(&latencyDevice))&&SUCCEEDED(latencyDevice->GetMaximumFrameLatency(&actual));
+            std::fprintf(stderr,"DXGI_SWAPCHAIN effect=%u buffers=%u latency_requested=%u latency_valid=%u latency_actual=%u\n",unsigned(desc.SwapEffect),desc.BufferCount,latency,unsigned(valid),actual);
+        }
         nativeHwnd_=hwnd;nativeW_=w;nativeH_=h;
         return true;
     }

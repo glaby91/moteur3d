@@ -222,8 +222,7 @@ RWBuffer<uint> tileLists : register(u4);
 RWBuffer<uint> status : register(u5);
 RWByteAddressBuffer args : register(u6);
 cbuffer More : register(b1){uint4 extra;};
-bool bounds(float3 a,float3 b,float3 c,out int4 box){
- float3 e=edgeEq(b.xy,c.xy);float area=eval(e,a.xy);
+bool bounds(float3 a,float3 b,float3 c,out int4 box,float area){
  float2 mn=min(a.xy,min(b.xy,c.xy)),mx=max(a.xy,max(b.xy,c.xy));
  float margin=options.x>1u?.9375:.5,low=1.-margin;
  box=0;
@@ -581,10 +580,18 @@ bool bounds(float3 a,float3 b,float3 c,out int4 box){
 }
 
 void emitPrepared(float3 a,float3 b,float3 c,uint id){
- int4 box;if(!bounds(a,b,c,box))return;
  Prepared p;
+#ifdef GENESIS018_VISIBILITY
+ // Evaluate the first edge and area once, then construct the other edges
+ // only after the existing conservative screen-space bounds test passes.
+ p.e0=edgeEq(b.xy,c.xy);p.area=eval(p.e0,a.xy);
+ int4 box;if(!bounds(a,b,c,box,p.area))return;
+ p.e1=edgeEq(c.xy,a.xy);p.e2=edgeEq(a.xy,b.xy);
+#else
+ int4 box;if(!bounds(a,b,c,box,eval(edgeEq(b.xy,c.xy),a.xy)))return;
  p.e0=edgeEq(b.xy,c.xy);p.e1=edgeEq(c.xy,a.xy);p.e2=edgeEq(a.xy,b.xy);
  p.area=eval(p.e0,a.xy);
+#endif
  if(!isfinite(p.area)||abs(p.area)<1e-7)return;
  if(p.area<0){p.e0=-p.e0;p.e1=-p.e1;p.e2=-p.e2;p.area=-p.area;}
  p.z=float3(a.z,b.z,c.z);p.box=box;p.id=id;
@@ -637,8 +644,16 @@ void replay(Prepared p,uint local){
    }
    [loop] for(int x=lo;x<=hi;++x){
     float2 pt=float2(float(x)+.5,sy)+offset;
+    #ifdef GENESIS018_VISIBILITY
+    // Reject immediately on the same ordered edge predicates. Covered
+    // samples keep identical depth arithmetic and original owner tie rule.
+    float w0=eval(e0,pt);if(!insideEdge(e0,w0))continue;
+    float w1=eval(e1,pt);if(!insideEdge(e1,w1))continue;
+    float w2=eval(e2,pt);if(!insideEdge(e2,w2))continue;
+#else
     float w0=eval(e0,pt),w1=eval(e1,pt),w2=eval(e2,pt);
     if(!insideEdge(e0,w0)||!insideEdge(e1,w1)||!insideEdge(e2,w2))continue;
+#endif
     float inv=((w0*p.z.x+w1*p.z.y)+w2*p.z.z)/area;
     if(!isfinite(inv)||inv<=0)continue;
     uint key=asuint(inv),pix=rowBase+uint(x)*samples+sampleIdx;
@@ -681,7 +696,8 @@ class Optimized {
   if(!build_||!finish_||!compact_||!preparedBuild_||!preparedReplay_||!adaptiveBuild_||!adaptiveFinish_||!compactSmall_||!compactLarge_||!tile_||!tileOwned_||!tileHybrid_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
    build_.Reset();finish_.Reset();compact_.Reset();preparedBuild_.Reset();preparedReplay_.Reset();adaptiveBuild_.Reset();adaptiveFinish_.Reset();compactSmall_.Reset();compactLarge_.Reset();tile_.Reset();tileOwned_.Reset();tileHybrid_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
    std::string source=costProfilePrefix()+visibilityHlsl+optimizedHlslPart1+optimizedHlslPart2;
-   const std::string preparedSource=costProfilePrefix()+visibilityHlsl+preparedHlsl;
+   const char* vis018=std::getenv("CSE_WARP_GENESIS018_VISIBILITY");
+   const std::string preparedSource=costProfilePrefix()+(vis018&&std::strcmp(vis018,"1")==0?"#define GENESIS018_VISIBILITY 1\n":"")+visibilityHlsl+preparedHlsl;
    std::string repairSource=source;
    const std::string decl="RWBuffer<uint> owners : register(u1);";
    const auto at=repairSource.find(decl);

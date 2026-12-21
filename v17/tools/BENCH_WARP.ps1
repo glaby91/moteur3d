@@ -8,6 +8,7 @@ param(
  [ValidateRange(1,60)][int]$SecondsPerPose=30,
  [ValidateRange(1,6)][int]$Views=6,
  [ValidateSet('All','DX11','Vulkan','LT1','LT2','LT25')][string]$Backend='All',
+ [ValidateSet('None','DXGI','R028','Genesis','Shared','All')][string]$Probe='None',
  [switch]$PlanOnly,
  [string]$OutputDirectory
 )
@@ -18,8 +19,8 @@ $native=Join-Path $root 'v17_lt2_campaign.exe'
 $genesis=Join-Path $root 'v17_genesis010_bench.exe'
 # All renderer cases use the same scene and quality. Genesis is a separate
 # readback/timestamp instrument, not an LT/Vulkan replacement.
-function New-Case($group,$name,$renderer,$kind,$variant,$flags){
- [pscustomobject]@{Group=$group;Name=$name;Renderer=$renderer;Kind=$kind;Variant=$variant;Flags=$flags}
+function New-Case($group,$name,$renderer,$kind,$variant,$flags,[int]$msaa=0,[int]$seconds=180){
+ [pscustomobject]@{Group=$group;Name=$name;Renderer=$renderer;Kind=$kind;Variant=$variant;Flags=$flags;Msaa=$msaa;MaxSeconds=$seconds}
 }
 $primary=@(
  (New-Case 'DX11' 'DX11-opt' 'dx11' 'native' 'direct-resolve-on' @{CSE_WARP_DX_OPT_DIRECT_RESOLVE='1'}),
@@ -45,10 +46,42 @@ if($Mode -eq 'Long'){$cases+=@($extra)}
 if($Backend -ne 'All'){$cases=@($cases|Where-Object {$_.Group -eq $Backend})}
 if($Mode -eq 'Short'){$Views=1;$SecondsPerPose=5;$sampleMs=500;$budgetSeconds=575}
 else{$sampleMs=3000;$budgetSeconds=$HoursPerBackend*3600}
-$plan=[ordered]@{protocol='WARP-BENCH001';mode=$Mode;resolution=("{0}x{1}" -f [int]($Height*16/9),$Height);samples=$Samples;scene='V17.650';camera_count=$Views;seconds_per_pose=$SecondsPerPose;sample_interval_ms=$sampleMs;budget_seconds=$budgetSeconds;budget_scope=if($Mode -eq 'Short'){'entire campaign'}else{'each backend'};genesis_instrument='separate offscreen timestamps';cases=$cases}
+if($Probe -ne 'None'){
+ if($Mode -ne 'Short' -or $Backend -ne 'All'){throw '-Probe requires Short mode and Backend All (the probe chooses the backend).'}
+ $cases=@()
+ if($Probe -in @('DXGI','All')){
+  $cases+=@(
+   (New-Case 'DX11' 'DX11-present-default' 'dx11' 'native' 'sequential-default-queue' @{} 1),
+   (New-Case 'DX11' 'DX11-queue-1' 'dx11' 'native' 'sequential-queue-1' @{CSE_WARP_DXGI_QUEUE_DEPTH='1'} 1),
+   (New-Case 'DX11' 'DX11-queue-2' 'dx11' 'native' 'sequential-queue-2' @{CSE_WARP_DXGI_QUEUE_DEPTH='2'} 1),
+   (New-Case 'DX11' 'DX11-flip-discard' 'dx11' 'native' 'discard-default-queue' @{CSE_WARP_DXGI_FLIP_DISCARD='1'} 1)
+  )
+ }
+ if($Probe -in @('R028','All')){
+  foreach($msaa in @(4,8)){
+   foreach($flag in @('0','1')){
+    $cases+=New-Case 'DX11' "DX11-R028-${msaa}x-$flag" 'dx11' 'native' "R028-$flag-$msaa" @{CSE_WARP_DX_OPT_DIRECT_RESOLVE=$flag} $msaa
+   }
+  }
+ }
+ if($Probe -in @('Genesis','All')){
+  $cases+=@(
+   (New-Case 'DX11' 'Genesis018-reference' 'opt-compactbanddirect-16' 'genesis' 'visibility-018-off' @{CSE_WARP_GENESIS018_VISIBILITY='0'} 1),
+   (New-Case 'DX11' 'Genesis018-candidate' 'opt-compactbanddirect-16' 'genesis' 'visibility-018-on' @{CSE_WARP_GENESIS018_VISIBILITY='1'} 1),
+   (New-Case 'DX11' 'Genesis018-lanes8' 'opt-compactbanddirect-8' 'genesis' 'visibility-018-on-lanes8' @{CSE_WARP_GENESIS018_VISIBILITY='1'} 1),
+   (New-Case 'DX11' 'Genesis018-lanes4' 'opt-compactbanddirect-4' 'genesis' 'visibility-018-on-lanes4' @{CSE_WARP_GENESIS018_VISIBILITY='1'} 1)
+  )
+ }
+ if($Probe -in @('Shared','All')){
+  $cases+=New-Case 'Shared' 'Native-shared-scene' 'shared' 'native' 'fixed-global-opt-flags' @{CSE_WARP_LT25_GLOBAL='1';CSE_WARP_LT25_VISIBILITY_MEMO='1';CSE_WARP_LT25_SHARED_LIGHT_CACHE='1';CSE_WARP_LT25_UPLOAD_MEMO='1';CSE_WARP_LT25_OPT_SURFACE_REUSE='1'} 0 600
+ }
+ $budgetSeconds=[int](($cases|Measure-Object MaxSeconds -Sum).Sum)
+}
+
+$plan=[ordered]@{protocol='WARP-BENCH003';mode=$Mode;probe=$Probe;resolution=("{0}x{1}" -f [int]($Height*16/9),$Height);samples=$Samples;scene='V17.650';camera_count=$Views;seconds_per_pose=$SecondsPerPose;sample_interval_ms=$sampleMs;budget_seconds=$budgetSeconds;budget_scope=if($Probe -ne 'None'){'sum of independent probe deadlines'}elseif($Mode -eq 'Short'){'entire campaign'}else{'each backend'};genesis_instrument='separate offscreen timestamps';cases=$cases}
 if($PlanOnly){$plan|ConvertTo-Json -Depth 6;return}
 foreach($file in @($scene,$native,$genesis)){if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing package file: $file. Extract the full Windows package."}}
-if(!$OutputDirectory){$OutputDirectory=Join-Path $root ('WARP_BENCH_'+$Mode.ToUpperInvariant()+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))}
+if(!$OutputDirectory){$OutputDirectory=Join-Path $root ('WARP_BENCH_'+$Mode.ToUpperInvariant()+$(if($Probe -ne 'None'){'_'+$Probe.ToUpperInvariant()})+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))}
 if(Test-Path -LiteralPath $OutputDirectory){throw "Output directory already exists: $OutputDirectory"}
 $out=(New-Item -ItemType Directory -Path $OutputDirectory).FullName
 $plan|ConvertTo-Json -Depth 6|Set-Content (Join-Path $out 'plan.json') -Encoding UTF8
@@ -61,6 +94,7 @@ $common=@{
  CSE_WARP_GENESIS010_LANES='8';CSE_WARP_GENESIS011_MOTION='1';CSE_WARP_GENESIS015_PROFILE='0';
  CSE_WARP_GENESIS008_MODE='0';CSE_WARP_GENESIS010_MODE='0';CSE_WARP_GENESIS013_OPT='0';CSE_WARP_GENESIS010_REFERENCE='0';
  CSE_WARP_DX_OPT_DIRECT_RESOLVE='1';CSE_WARP_VK_OPT_INCREMENTAL='1';
+ CSE_WARP_DXGI_QUEUE_DEPTH='0';CSE_WARP_DXGI_FLIP_DISCARD='0';CSE_WARP_GENESIS018_VISIBILITY='0';
  CSE_WARP_LT1_OPT_GROUP_INDEX='1';CSE_WARP_LT25_GLOBAL='0';CSE_WARP_LT25_OPT_SURFACE_REUSE='0';
  CSE_WARP_LT25_VISIBILITY_MEMO='0';CSE_WARP_LT25_SHARED_LIGHT_CACHE='0';CSE_WARP_LT25_UPLOAD_MEMO='0';
  M3D_V17_ZREFLECT='0';M3D_V17_ZATMOSPHERE='0';CSE_WARP_ESCARGOT_PROFILE_BASE_OFF='1'
@@ -90,15 +124,16 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
  foreach($k in $common.Keys){[Environment]::SetEnvironmentVariable($k,$common[$k],'Process')}
  foreach($k in $entry.Flags.Keys){[Environment]::SetEnvironmentVariable($k,$entry.Flags[$k],'Process')}
  $env:QT_QPA_PLATFORM=''
+ $caseSamples=if($entry.Msaa){$entry.Msaa}else{$Samples}
  $prefix=Join-Path $dir 'genesis'
  if($entry.Kind -eq 'native'){
   $exe=$native
-  $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $dir),'--warp-bench-case',$entry.Renderer,'--native','--bench-height',"$Height",'--bench-views',"$Views",'--bench-seconds',"$SecondsPerPose",'--bench-msaa',"$Samples",'--bench-sample-ms',"$sampleMs")
+  $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $dir),'--warp-bench-case',$entry.Renderer,'--native','--bench-height',"$Height",'--bench-views',"$Views",'--bench-seconds',"$SecondsPerPose",'--bench-msaa',"$caseSamples",'--bench-sample-ms',"$sampleMs")
   if($Mode -eq 'Short'){$arguments+= '--bench-moving-only'}
  }else{
   $exe=$genesis
-  $frames=if($Mode -eq 'Short'){2}else{12}
-  $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $prefix),$entry.Renderer,"$Height","$Samples","$frames","$Views")
+  $frames=if($entry.Name -like 'Genesis018-*'){8}elseif($Mode -eq 'Short'){2}else{12}
+  $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $prefix),$entry.Renderer,"$Height","$caseSamples","$frames","$Views")
  }
  Write-Host "[$Mode / $round] $($entry.Name) - remaining $([math]::Round($remaining)) s"
  $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -123,18 +158,24 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
    $measures=@($records|Where-Object {$_.type -eq 'benchmark_case'})
    $valid=$measures.Count
    if($valid){
-    $measures|Select-Object configuration,camera,hour,phase,frames,mean_wall_ms,p50_wall_ms,p95_wall_ms,p99_wall_ms,max_wall_ms,p50_render_ms,p95_render_ms,throughput_fps,observed_fps,timed_elapsed_ms|Export-Csv (Join-Path $dir 'timings.csv') -NoTypeInformation
+    $measures|Select-Object configuration,camera,hour,phase,frames,mean_wall_ms,p50_wall_ms,p95_wall_ms,p99_wall_ms,max_wall_ms,p50_render_ms,p95_render_ms,throughput_fps,observed_fps,timed_elapsed_ms,stalls_ge_100ms,warmup_wall_ms,warmup_max_ms,p50_present_ms,p95_present_ms,p50_cpu_before_present_ms,native_gpu_samples,p50_native_gpu_ms,p95_native_gpu_ms,p50_gpu_main_ms,p50_gpu_copy_ms,p50_gpu_compute_ms,max_gpu_sample_age|Export-Csv (Join-Path $dir 'timings.csv') -NoTypeInformation
    }
+   $records|Where-Object {$_.type -in @('startup_stage','shadow_stage')}|Select-Object type,stage,detail,code,hour,elapsed_ms,shared_configurations|Export-Csv (Join-Path $dir 'startup-stages.csv') -NoTypeInformation
    $framePath=Join-Path $dir 'frames.jsonl'
    if(Test-Path $framePath){
-    $samples=@(Get-Content $framePath|ForEach-Object {try{$_|ConvertFrom-Json -ErrorAction Stop}catch{}}|Where-Object {!$_.warmup})
+    $samples=@(Get-Content $framePath|ForEach-Object {try{$_|ConvertFrom-Json -ErrorAction Stop}catch{}})
     if($samples.Count){
-     $samples|Select-Object camera,hour,phase,frame,cpu_submit_ms,cpu_wait_ms,gpu_timing_valid,gpu_draw_ms,gpu_transfer_ms,gpu_total_ms,zmemory_gpu_valid,zmemory_gpu_sample_age,zmemory_gpu_compute_ms,zmemory_gpu_optical_ms,zmemory_gpu_main_ms,zmemory_gpu_copy_ms,zmemory_gpu_total_ms,lt2_cpu_before_present_ms,lt2_present_ms,lt2_prepare_compute_ms,lt25_surface_reused|Export-Csv (Join-Path $dir 'gpu-stages.csv') -NoTypeInformation
+     $samples|Select-Object configuration,camera,hour,phase,frame,warmup,slow_frame,cpu_submit_ms,cpu_wait_ms,gpu_timing_valid,gpu_draw_ms,gpu_transfer_ms,gpu_total_ms,zmemory_gpu_valid,zmemory_gpu_sample_age,zmemory_gpu_compute_ms,zmemory_gpu_optical_ms,zmemory_gpu_main_ms,zmemory_gpu_copy_ms,zmemory_gpu_total_ms,lt2_cpu_before_present_ms,lt2_present_ms,lt2_prepare_compute_ms,lt25_surface_reused|Export-Csv (Join-Path $dir 'gpu-stages.csv') -NoTypeInformation
     }
    }
    $end=@($records|Where-Object {$_.type -eq 'benchmark_end'})
    $expected=if($Mode -eq 'Short'){2*$Views}else{4*$Views}
+   if($entry.Renderer -eq 'shared'){$expected*=5}
    if($state -eq 'error' -and $code -eq 0 -and $end.Count -eq 1 -and $end[0].failed_cases -eq 0 -and $valid -eq $expected -and $end[0].completed_cases -eq $expected){$state='ok'}
+   if($state -eq 'ok' -and $entry.Name -like 'DX11-R028-*'){
+    $activeResolve=if($entry.Flags.CSE_WARP_DX_OPT_DIRECT_RESOLVE -eq '1'){1}else{0}
+    if((Get-Content (Join-Path $dir 'stderr.log') -Raw) -notmatch "DXGI_RESOLVE msaa=$caseSamples requested=$activeResolve required=1 active=$activeResolve"){$state='resolve_path_mismatch'}
+   }
   }else{
    if(Test-Path "$prefix.csv"){
     $rows=@(Import-Csv "$prefix.csv");$valid=$rows.Count
@@ -154,11 +195,32 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
 }
 $oldQpa=$env:QT_QPA_PLATFORM
 try{
- if($Mode -eq 'Short'){
+ if($Probe -ne 'None'){
+  foreach($entry in $cases){[void](Run-Case $entry 1 ([datetime]::UtcNow.AddSeconds($entry.MaxSeconds)))}
+  if($Probe -in @('Genesis','All')){
+   $reference=Join-Path $out 'DX11/001-Genesis018-reference'
+   $checks=@()
+   foreach($name in @('Genesis018-candidate','Genesis018-lanes8','Genesis018-lanes4')){
+    $candidate=Join-Path $out ('DX11/001-'+$name)
+    $allSame=$true
+    foreach($hour in @(14,23)){
+     $file="genesis-$hour-0.png"
+     $a=Join-Path $reference $file;$b=Join-Path $candidate $file
+     $same=(Test-Path $a -PathType Leaf) -and (Test-Path $b -PathType Leaf) -and ((Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash)
+     $checks+=[pscustomobject]@{case=$name;hour=$hour;identical=$same}
+     if(!$same){$allSame=$false}
+    }
+    if(!$allSame){Write-Warning "GENESIS018 image parity failed or unavailable: $name";$row=$results|Where-Object {$_.case -eq $name};if($row.status -eq 'ok'){$row.status='parity_failed'}}
+   }
+   $checks|Export-Csv (Join-Path $out 'genesis018-parity.csv') -NoTypeInformation
+   $results|Export-Csv (Join-Path $out 'status.csv') -NoTypeInformation -Encoding UTF8
+  }
+ }elseif($Mode -eq 'Short'){
   $deadline=[datetime]::UtcNow.AddSeconds($budgetSeconds)
   for($i=0;$i -lt $cases.Count;$i++){
    $left=($deadline-[datetime]::UtcNow).TotalSeconds
    $slot=[math]::Max(0,[math]::Floor($left/($cases.Count-$i)))
+   if($i -eq 0 -and $cases.Count -eq 7){$slot=[math]::Min(115,[math]::Max($slot,($left-6*70)))}
    $caseDeadline=[datetime]::UtcNow.AddSeconds($slot)
    if($caseDeadline -gt $deadline){$caseDeadline=$deadline}
    [void](Run-Case $cases[$i] 1 $caseDeadline)

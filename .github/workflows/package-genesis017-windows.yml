@@ -1,8 +1,8 @@
 name: CSE WARP GENESIS017 - Windows complete offline package
 on:
   push:
-    branches: [release/genesis017-windows-complete, feature/warp-017050-bench001]
-    paths: ['.github/workflows/package-genesis017-windows.yml','v17/tools/package_genesis017_windows.ps1','v17/tools/BENCH_GENESIS017.*','v17/tools/BENCH_WARP*','v17/tools/WARP_LAST_EXTENDED.bat','v17/tools/lt2_campaign.cpp']
+    branches: [release/genesis017-windows-complete, feature/warp-017050-bench001, fix/warp-bench003-dxgi-genesis-shared]
+    paths: ['.github/workflows/package-genesis017-windows.yml','v17/tools/package_genesis017_windows.ps1','v17/tools/BENCH_GENESIS017.*','v17/tools/BENCH_WARP*','v17/tools/WARP_LAST_EXTENDED.bat','v17/tools/lt2_campaign.cpp','experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp','experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis010_d3d11.h']
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,14 +27,18 @@ jobs:
             foreach($test in @(
               @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly');count=7;mode='Short';budget=575},
               @{launcher='WARP_LAST_EXTENDED.bat';args=@('-PlanOnly');count=13;mode='Long';budget=14400},
-              @{launcher='WARP_LAST_EXTENDED.bat';args=@('-PlanOnly','-Backend','LT25','-HoursPerBackend','1');count=2;mode='Long';budget=3600}
+              @{launcher='WARP_LAST_EXTENDED.bat';args=@('-PlanOnly','-Backend','LT25','-HoursPerBackend','1');count=2;mode='Long';budget=3600},
+              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','DXGI');count=4;mode='Short';budget=720},
+              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','R028');count=4;mode='Short';budget=720},
+              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','Genesis');count=4;mode='Short';budget=720},
+              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','Shared');count=1;mode='Short';budget=600}
             )){
               $launcher=(Join-Path "$PWD/v17/tools" $test.launcher)
               $cliArgs=$test.args
               $raw=& $launcher @cliArgs
               if($LASTEXITCODE){throw "Launcher failed: $($test.launcher) ($LASTEXITCODE)"}
               $plan=($raw -join "`n")|ConvertFrom-Json
-              if($plan.protocol -ne 'WARP-BENCH001' -or $plan.mode -ne $test.mode -or @($plan.cases).Count -ne $test['count'] -or $plan.budget_seconds -ne $test.budget){throw "Invalid benchmark plan: $($test.launcher)"}
+              if($plan.protocol -ne 'WARP-BENCH003' -or $plan.mode -ne $test.mode -or @($plan.cases).Count -ne $test['count'] -or $plan.budget_seconds -ne $test.budget){throw "Invalid benchmark plan: $($test.launcher)"}
               Write-Host "PASS $($test.launcher) $($test.mode) cases=$($test['count']) budget=$($test.budget)"
             }
           } finally {
@@ -67,10 +71,38 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel 4 2>&1 | Tee-Object diagnostics/build.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build native WARP BENCH001 instrument
+      - name: Build native WARP BENCH003 instrument
         run: |
-          cmake --build build --config Release --target v17_lt2_campaign --parallel 4 2>&1 | Tee-Object diagnostics/bench001-build.log
+          cmake --build build --config Release --target v17_lt2_campaign --parallel 4 2>&1 | Tee-Object diagnostics/bench003-build.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: GENESIS018 visibility A/B pixel parity (software fixture)
+        env:
+          M3D_V16_FORCE_WARP: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          $bench=Get-ChildItem build -Recurse -Filter v17_genesis010_bench.exe | Select-Object -First 1
+          if (!$bench) { throw 'Genesis benchmark missing' }
+          $scene=(Resolve-Path scenes/v16/pavillon01/scene.json).Path
+          $diag=(Resolve-Path diagnostics).Path
+          foreach($msaa in @(1,4,8)){
+            foreach($flag in @('0','1')){
+              $env:CSE_WARP_GENESIS018_VISIBILITY=$flag
+              & $bench.FullName $scene (Join-Path $diag "g018-$msaa-$flag") opt-compactbanddirect-16 144 "$msaa" 1 1
+              if ($LASTEXITCODE) { throw "GENESIS018 execution failed: $msaa / $flag" }
+            }
+            foreach($hour in @(14,23)){
+              if((Get-FileHash "$diag/g018-$msaa-0-$hour-0.png").Hash -ne (Get-FileHash "$diag/g018-$msaa-1-$hour-0.png").Hash){throw "GENESIS018 parity failed: $msaa / $hour"}
+            }
+          }
+          $env:CSE_WARP_GENESIS018_VISIBILITY='1'
+          foreach($lanes in @(4,8)){
+            & $bench.FullName $scene (Join-Path $diag "g018-lanes$lanes") "opt-compactbanddirect-$lanes" 144 1 1 1
+            if ($LASTEXITCODE) { throw "GENESIS018 lane test failed: $lanes" }
+            foreach($hour in @(14,23)){
+              if((Get-FileHash "$diag/g018-1-0-$hour-0.png").Hash -ne (Get-FileHash "$diag/g018-lanes${lanes}-$hour-0.png").Hash){throw "GENESIS018 lane parity failed: $lanes / $hour"}
+            }
+          }
       - name: Compile and validate Z GPU Analyzer 006
         run: |
           cmake -S tools/z_gpu_analyzer -B build-zgpu -G "Visual Studio 17 2022" -A x64
@@ -93,7 +125,7 @@ jobs:
       - name: Publish one complete Windows package
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-Windows-x64-BENCH001-${{ github.run_number }}
+          name: CSE-WARP-Windows-x64-BENCH003-${{ github.run_number }}
           path: package-root/
           if-no-files-found: error
           compression-level: 1

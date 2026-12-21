@@ -83,7 +83,8 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     m3d::setLumaTrace2Enabled(c.lt2);
     req.backend=c.backend;req.escargot=c.escargot;
     qInfo().noquote()<<caseName(c)<<origin.id<<req.renderHour<<phase;
-    std::vector<double> times,reported;unsigned pending=0;uint64_t submitted=0;
+    std::vector<double> times,reported,presentTimes,beforePresentTimes,gpuTimes,gpuMainTimes,gpuCopyTimes,gpuComputeTimes,gpuAges,warmupTimes;
+    unsigned pending=0,stalls=0;uint64_t submitted=0;
     Result result;
     const auto info=caseInfo(c,origin.id,req.renderHour,phase,req.directPresent);
     QJsonObject last;
@@ -129,7 +130,15 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
         if(!append(frames,last))return false;
         if(i>=0)lastSample=measured.elapsed();
         }
-        if(i<0)continue;
+        if(i<0){warmupTimes.push_back(result.telemetryWallMs);continue;}
+        const auto& stats=result.telemetryStats;
+        if(result.telemetryWallMs>=100.0)++stalls;
+        // DXGI durations are CPU-side; GPU timestamps retain their own age and hour.
+        if(req.directPresent&&c.backend!=5){presentTimes.push_back(stats.lt2PresentMs);beforePresentTimes.push_back(stats.lt2CpuBeforePresentMs);}
+        const auto& gpu=stats.zMemoryGpuTiming;
+        if(gpu.valid&&gpu.hour==req.renderHour&&gpu.width==req.width&&gpu.height==req.height){
+            gpuTimes.push_back(gpu.totalMs);gpuMainTimes.push_back(gpu.mainMs);gpuCopyTimes.push_back(gpu.copyMs);gpuComputeTimes.push_back(gpu.computeMs);gpuAges.push_back(double(gpu.age));
+        }
         times.push_back(result.telemetryWallMs);reported.push_back(result.milliseconds);
         pending+=result.telemetryStats.lumaTrace2Pending;
         submitted+=result.telemetryStats.lumaTrace2Submitted;
@@ -143,6 +152,11 @@ bool runCase(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::Ca
     summary.insert("p50_wall_ms",percentile(times,.5));summary.insert("p95_wall_ms",percentile(times,.95));
     summary.insert("p99_wall_ms",percentile(times,.99));summary.insert("max_wall_ms",percentile(times,1.));
     summary.insert("p50_render_ms",percentile(reported,.5));summary.insert("p95_render_ms",percentile(reported,.95));
+    summary.insert("stalls_ge_100ms",int(stalls));
+    if(!warmupTimes.empty()){double warmupSum=0;for(double t:warmupTimes)warmupSum+=t;summary.insert("warmup_wall_ms",warmupSum);summary.insert("warmup_max_ms",percentile(warmupTimes,1.));}
+    if(!presentTimes.empty()){summary.insert("p50_present_ms",percentile(presentTimes,.5));summary.insert("p95_present_ms",percentile(presentTimes,.95));summary.insert("p50_cpu_before_present_ms",percentile(beforePresentTimes,.5));}
+    summary.insert("native_gpu_samples",int(gpuTimes.size()));
+    if(!gpuTimes.empty()){summary.insert("p50_native_gpu_ms",percentile(gpuTimes,.5));summary.insert("p95_native_gpu_ms",percentile(gpuTimes,.95));summary.insert("p50_gpu_main_ms",percentile(gpuMainTimes,.5));summary.insert("p50_gpu_copy_ms",percentile(gpuCopyTimes,.5));summary.insert("p50_gpu_compute_ms",percentile(gpuComputeTimes,.5));summary.insert("max_gpu_sample_age",percentile(gpuAges,1.));}
     summary.insert("throughput_fps",sum>0?1000.*count/sum:0.);if(durationMs>0)summary.insert("observed_fps",1000.*count/std::max<qint64>(1,measured.elapsed()));summary.insert("pending_frames",int(pending));
     summary.insert("total_submitted",double(submitted));
     if(!result.image.isNull()){
@@ -172,13 +186,15 @@ int main(int argc,char** argv){
     }
     if(args.size()==2&&args[1]==QStringLiteral("--crossgpu-capabilities")){std::puts("CROSSGPU QUICK 001");return 0;}
     if(args.size()==2&&args[1]==QStringLiteral("--lt15-capabilities")){std::puts("LT2 V15 A/B protocol 1");return 0;}
-    if(args.size()==2&&args[1]==QStringLiteral("--warp-bench-capabilities")){std::puts("WARP BENCH001 dx11 vulkan lt1 lt2 lt25");return 0;}
+    if(args.size()==2&&args[1]==QStringLiteral("--warp-bench-capabilities")){std::puts("WARP BENCH003 dx11 vulkan lt1 lt2 lt25 shared");return 0;}
     if(args.size()==2&&args[1]==QStringLiteral("--zscene-capabilities")){std::puts("ZSCENE PHOTO 001");return 0;}
     if(args.size()<3){qCritical()<<"Usage: v17_lt2_campaign scene.json output [--smoke] [--native] [--upload] [--photo-six|--photo-all]";return 2;}
     const bool smoke=args.contains("--smoke"),native=args.contains("--native"),send=args.contains("--upload");
     const bool scenePhoto=args.contains(QStringLiteral("--scene-photo"));
     const int warpAt=args.indexOf(QStringLiteral("--warp-bench-case"));
     const bool warpBench=warpAt>=0;
+    const bool sharedNative=warpBench&&warpAt+1<args.size()&&args[warpAt+1]==QStringLiteral("shared");
+    if(sharedNative&&(!native||smoke))return 2;
     const int modeAt=warpBench?warpAt:args.indexOf(QStringLiteral("--lt2010-case"));
     const bool compare010=modeAt>=0,quick=args.contains(QStringLiteral("--quick"));
     auto intArg=[&](const QString& name,int def,int lo,int hi){int at=args.indexOf(name);if(at<0)return def;bool ok=false;int v=at+1<args.size()?args[at+1].toInt(&ok):0;return ok&&v>=lo&&v<=hi?v:-1;};
@@ -198,6 +214,7 @@ int main(int argc,char** argv){
         else if(mode010=="lt1")selected010={false,false,6,false};
         else if(warpBench&&mode010=="lt2")selected010={true,false,6,false};
         else if(warpBench&&mode010=="lt25")selected010={true,false,6,false,true};
+        else if(sharedNative)selected010={false,false,4,false};
         else if(mode010=="lt2009")selected010={true,false,6,false};
         else if(mode010=="lt2010")selected010={true,false,6,true};
         else if(mode010=="lt15")selected010={true,false,6,false,true};else return 2;
@@ -251,9 +268,9 @@ int main(int argc,char** argv){
         qInfo().noquote()<<"BENCH001 legacy smoke fixture:"<<revision;
     }
     const int width=warpBench?(smoke?320:benchHeight*16/9):smoke?320:(scenePhoto||compare010)?1920:photo?960:1280,height=warpBench?(smoke?180:benchHeight):smoke?180:(scenePhoto||compare010)?1080:photo?540:720,tex=smoke?256:(scenePhoto||compare010)?2048:photo?1024:2048;
-    const int expected=warpBench?(smoke?1:benchViews*2*(benchMovingOnly?1:2)):quick?2:compare010?(smoke?(selected010.surface?2:1):native?24:12):scenePhoto?requestedViews*2:photoAll?36:photo?12:smoke?5:96;
+    const int expected=warpBench?(smoke?1:benchViews*2*(benchMovingOnly?1:2)*(sharedNative?5:1)):quick?2:compare010?(smoke?(selected010.surface?2:1):native?24:12):scenePhoto?requestedViews*2:photoAll?36:photo?12:smoke?5:96;
     QJsonObject metadata{{"type","benchmark_start"},{"engine",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
-        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision",selected010.surface?"V15":compare010&&!selected010.screen?"009":"010"},{"lt2010_mode",mode010},{"lt2_screen_requested",selected010.screen},{"campaign_revision",warpBench?"warp-bench001":quick?"crossgpu-quick-001":compare010?"lt2010-ab-001":scenePhoto?"zscene-photo-001":photo?"photo-006":"002"},{"expected_cases",expected},{"msaa_requested",warpBench?benchMsaa:1},{"anisotropy_requested",8},{"vk_msaa_env",QString::number(warpBench?benchMsaa:1)},{"vk_present_requested","IMMEDIATE"},
+        {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision",selected010.surface?"V15":compare010&&!selected010.screen?"009":"010"},{"lt2010_mode",mode010},{"lt2_screen_requested",selected010.screen},{"campaign_revision",warpBench?"warp-bench003":quick?"crossgpu-quick-001":compare010?"lt2010-ab-001":scenePhoto?"zscene-photo-001":photo?"photo-006":"002"},{"expected_cases",expected},{"shared_native",sharedNative},{"msaa_requested",warpBench?benchMsaa:1},{"anisotropy_requested",8},{"vk_msaa_env",QString::number(warpBench?benchMsaa:1)},{"vk_present_requested","IMMEDIATE"},
         {"scene",revision},{"scene_revision_source",revisionSource},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
         {"requested_gpu_vendor",QString::fromUtf8(qgetenv("M3D_BENCH_GPU_VENDOR"))},{"quick",quick},{"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke},{"photo_only",photo},{"lt2_work_budget",512},
         {"lt2_p6_requested",qgetenv("M3D_V17_LUMATRACE2_P6")==QByteArray("1")},
@@ -364,6 +381,33 @@ int main(int argc,char** argv){
     }
     const std::vector<float> hours=warpBench?(smoke?std::vector<float>{14.75f}:std::vector<float>{14.75f,23.f}):quick?std::vector<float>{14.75f,23.f}:smoke&&!selected010.surface?std::vector<float>{14.75f}:std::vector<float>{14.75f,23.f};
     int completed=0,failed=0;
+    // Shared diagnostic: immutable CPU scene is loaded once. Build exactly one
+    // shadow map for each hour, reuse the same data across all five renderers,
+    // release GPU resources between configurations. This is deliberately separate
+    // from isolated single-variable A/B (some shader flags are process-static).
+    if(sharedNative){
+        const std::vector<Case> sharedCases{{false,false,4},{false,false,5},{false,false,6},{true,false,6},{true,false,6,false,true}};
+        for(float hour:hours){
+            req.renderHour=hour;req.shadowHour=hour;m3d::updateLighting(hour);
+            QElapsedTimer shadowClock;shadowClock.start();m3d::Stats st{};
+            const auto shadow=m3d::buildShadow(req.scene->renderScene,st);
+            if(!append(summaries,QJsonObject{{"type","shadow_stage"},{"hour",double(hour)},{"elapsed_ms",double(shadowClock.elapsed())},{"shared_configurations",int(sharedCases.size())}}))return 13;
+            for(Case config:sharedCases){
+                for(const auto& id:ids){
+                    const auto& cameras=req.scene->cameras;
+                    auto it=std::find_if(cameras.begin(),cameras.end(),[&](const auto& x){return x.id==id;});if(it==cameras.end())return 11;
+                    for(const auto& phase:(benchMovingOnly?QStringList{"moving"}:QStringList{"static","moving"})){
+                        if(runCase(req,shadow,config,*it,phase,revision,tex,int(quality.anisotropy),2,32,frames,summaries,out,telemetry,false,benchSeconds*1000,false,benchSample,benchMsaa))++completed;
+                        else {++failed;return 14;}
+                    }
+                }
+                m3d::releaseVulkanDirectForCurrentThread();m3d::releaseVulkanPreviewForCurrentThread();
+                m3d::releaseDirectX11ResourcesForCurrentThread();
+            }
+        }
+        if(!append(summaries,QJsonObject{{"type","benchmark_end"},{"completed_cases",completed},{"failed_cases",failed},{"expected_cases",expected},{"scene",revision}}))return 13;
+        return completed==expected&&failed==0?0:14;
+    }
     // WARP CI has no guaranteed Vulkan ICD; the hardware campaign includes it.
     const std::vector<int> backends=compare010?std::vector<int>{selected010.backend}:scenePhoto?std::vector<int>{selectedBackend}:photoAll?std::vector<int>{4,5,6}:photo?std::vector<int>{6}:smoke?std::vector<int>{4,6}:std::vector<int>{4,5,6};
     for(int backend:backends){
