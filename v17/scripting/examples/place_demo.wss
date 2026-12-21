@@ -1,0 +1,26 @@
+script scene_place_demo version 1
+
+state lights_on = false
+random.seed = 20261221
+
+on time.enter("18:00-06:00"):
+    lights.group.enable("exterieur")
+    lights_on = true
+
+on time.enter("06:00-18:00"):
+    lights.group.disable("exterieur")
+    lights_on = false
+
+on interact("verriere.01"):
+    physics.motor.toggle("verriere.01")
+
+on physics.resistance("verriere.01"):
+    physics.motor.disable("verriere.01")
+    audio.play("verriere_stop")
+
+every random(45s, 120s):
+    weather.set("rain", intensity=random(0.4, 0.8), duration=random(20s, 60s))
+
+on backend.changed(name):
+    log("backend changed", name)
+end
