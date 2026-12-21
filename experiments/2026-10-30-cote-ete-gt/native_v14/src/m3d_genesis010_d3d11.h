@@ -222,7 +222,8 @@ RWBuffer<uint> tileLists : register(u4);
 RWBuffer<uint> status : register(u5);
 RWByteAddressBuffer args : register(u6);
 cbuffer More : register(b1){uint4 extra;};
-bool bounds(float3 a,float3 b,float3 c,out int4 box,float area){
+bool bounds(float3 a,float3 b,float3 c,out int4 box){
+ float3 e=edgeEq(b.xy,c.xy);float area=eval(e,a.xy);
  float2 mn=min(a.xy,min(b.xy,c.xy)),mx=max(a.xy,max(b.xy,c.xy));
  float margin=options.x>1u?.9375:.5,low=1.-margin;
  box=0;
@@ -568,8 +569,12 @@ StructuredBuffer<uint2> workBlocks : register(t2);
 RWStructuredBuffer<Prepared> setupRecords : register(u2);
 RWBuffer<uint> status : register(u5);
 cbuffer More : register(b1){uint4 extra;};
+#ifdef GENESIS018_VISIBILITY
+bool preparedBoundsWithArea(float3 a,float3 b,float3 c,out int4 box,float area){
+#else
 bool bounds(float3 a,float3 b,float3 c,out int4 box){
  float3 e=edgeEq(b.xy,c.xy);float area=eval(e,a.xy);
+#endif
  float2 mn=min(a.xy,min(b.xy,c.xy)),mx=max(a.xy,max(b.xy,c.xy));
  float margin=options.x>1u?.9375:.5,low=1.-margin;
  box=0;
@@ -580,15 +585,16 @@ bool bounds(float3 a,float3 b,float3 c,out int4 box){
 }
 
 void emitPrepared(float3 a,float3 b,float3 c,uint id){
- Prepared p;
 #ifdef GENESIS018_VISIBILITY
+ Prepared p;
  // Evaluate the first edge and area once, then construct the other edges
  // only after the existing conservative screen-space bounds test passes.
  p.e0=edgeEq(b.xy,c.xy);p.area=eval(p.e0,a.xy);
- int4 box;if(!bounds(a,b,c,box,p.area))return;
+ int4 box;if(!preparedBoundsWithArea(a,b,c,box,p.area))return;
  p.e1=edgeEq(c.xy,a.xy);p.e2=edgeEq(a.xy,b.xy);
 #else
- int4 box;if(!bounds(a,b,c,box,eval(edgeEq(b.xy,c.xy),a.xy)))return;
+ int4 box;if(!bounds(a,b,c,box))return;
+ Prepared p;
  p.e0=edgeEq(b.xy,c.xy);p.e1=edgeEq(c.xy,a.xy);p.e2=edgeEq(a.xy,b.xy);
  p.area=eval(p.e0,a.xy);
 #endif

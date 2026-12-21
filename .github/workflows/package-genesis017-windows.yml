@@ -31,7 +31,8 @@ jobs:
               @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','DXGI');count=4;mode='Short';budget=720},
               @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','R028');count=4;mode='Short';budget=720},
               @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','Genesis');count=4;mode='Short';budget=720},
-              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','Shared');count=1;mode='Short';budget=600}
+              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','Shared');count=1;mode='Short';budget=600},
+              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly','-Probe','All');count=13;mode='Short';budget=2760}
             )){
               $launcher=(Join-Path "$PWD/v17/tools" $test.launcher)
               $cliArgs=$test.args
@@ -44,6 +45,26 @@ jobs:
           } finally {
             $env:PATH=$savedPath
           }
+      - name: Fast GENESIS018 HLSL compile and depth-owner parity before full build
+        shell: cmd
+        timeout-minutes: 12
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          if not exist diagnostics mkdir diagnostics
+          cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DNOMINMAX /I"experiments/2026-10-30-cote-ete-gt/native_v14/src" v17\research\genesis011\check.cpp /Fe:diagnostics\g018-fast.exe /link d3d11.lib d3dcompiler.lib
+          if errorlevel 1 exit /b 1
+          set "CSE_WARP_GENESIS018_VISIBILITY=0"
+          diagnostics\g018-fast.exe 32 > diagnostics\genesis018-fast-off.log 2>&1
+          set "CHECK_RC=%ERRORLEVEL%"
+          type diagnostics\genesis018-fast-off.log
+          if not "%CHECK_RC%"=="0" exit /b %CHECK_RC%
+          set "CSE_WARP_GENESIS018_VISIBILITY=1"
+          diagnostics\g018-fast.exe 32 > diagnostics\genesis018-fast-on.log 2>&1
+          set "CHECK_RC=%ERRORLEVEL%"
+          type diagnostics\genesis018-fast-on.log
+          if not "%CHECK_RC%"=="0" exit /b %CHECK_RC%
+          set "CSE_WARP_GENESIS018_VISIBILITY="
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
