@@ -15,6 +15,7 @@
 #include <type_traits>
 #include <vector>
 #include <limits>
+#include <unordered_map>
 
 namespace m3d::vulkan::escargotSpirv {
 
@@ -110,7 +111,7 @@ bool buildResidentGeometry(const SceneT& scene,
                            const m3d::EscargotPacketBuild& plan,
                            std::vector<SourceVertex>& output,
                            std::vector<m3d::EscargotResidentBlock>& remappedBlocks,
-                           std::string& error) {
+                           std::string& error, bool deduplicate = true) {
     constexpr uint64_t maxResidentTriangles = 120000;
     uint64_t triangleCount = 0;
     for (const auto& block : plan.resident.blocks) {
@@ -132,13 +133,26 @@ bool buildResidentGeometry(const SceneT& scene,
     std::vector<m3d::EscargotResidentBlock> mapped;
     packed.reserve(size_t(triangleCount) * 3u);
     mapped.reserve(plan.resident.blocks.size());
+    // Same scene triangle range => byte-identical vertex data. Keep one draw
+    // block per occurrence, in the original order; only share its source offset.
+    std::unordered_map<uint64_t,uint32_t> offsets;
+    if(deduplicate)offsets.reserve(plan.resident.blocks.size());
     for (const auto& block : plan.resident.blocks) {
+        const uint64_t key=(uint64_t(block.first)<<32u)|uint64_t(block.count);
+        if(deduplicate){
+            const auto prior=offsets.find(key);
+            if(prior!=offsets.end()){
+                mapped.push_back({prior->second,block.count});
+                continue;
+            }
+        }
         const uint64_t first = packed.size() / 3u;
         if (first > std::numeric_limits<uint32_t>::max()) {
             error = "Escargot-SPIR-V: compact block offset overflow";
             return false;
         }
         mapped.push_back({uint32_t(first), block.count});
+        if(deduplicate)offsets.emplace(key,uint32_t(first));
         for (uint32_t i = 0; i < block.count; ++i) {
             const auto& triangle = scene.obj[size_t(block.first) + i];
             if (triangle.kind != decltype(triangle.kind)::Triangle ||

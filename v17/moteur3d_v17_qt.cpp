@@ -492,11 +492,18 @@ public:
                     }
                     finishSceneLoad();
                 });
+        renderWaitNotice_.setSingleShot(true);
+        connect(&renderWaitNotice_,&QTimer::timeout,this,[this]{
+            if(renderSerial_->load()==renderWaitToken_ && watcher_.isRunning() && !closingRequested_)
+                statusBar()->showMessage(QStringLiteral(
+                    "%1 : calcul toujours en cours (plus de 30 s). Aucune erreur confirmée.").arg(renderWaitBackend_));
+        });
         connect(&watcher_,&QFutureWatcher<Result>::finished,this,[this]{
             // A stale finished notification can arrive after setFuture()
             // already started another render. result() would block the GUI
             // waiting for that new render: never call it while still running.
             if(watcher_.isRunning())return;
+            renderWaitNotice_.stop();
             if(closingRequested_){
                 QTimer::singleShot(0,this,[this]{close();});
                 return;
@@ -2009,6 +2016,9 @@ private:
     QLabel* materialLabel_=nullptr;
     QLabel* renderTimeLabel_=nullptr;
     QFutureWatcher<Result> watcher_;
+    QTimer renderWaitNotice_;
+    uint64_t renderWaitToken_=0;
+    QString renderWaitBackend_;
     QThreadPool renderPool_;
     QString lt2BenchOutput_,lt2BenchError_;
     QSize lt2ProfileSize_;
@@ -4805,12 +4815,10 @@ private:
         const QString requestStamp=requestedRendererStamp();
         statusBar()->showMessage(QStringLiteral("Calcul de l'image…"));
         // An elapsed-time notice is not evidence of a driver hang.
-        const QString waitingBackend=backendBox_->currentText();
-        QTimer::singleShot(30000,this,[this,serial,token,waitingBackend]{
-            if(serial->load()==token && watcher_.isRunning() && !closingRequested_)
-                statusBar()->showMessage(QStringLiteral(
-                    "%1 : calcul toujours en cours (plus de 30 s). Aucune erreur confirmée.").arg(waitingBackend));
-        });
+        // Reuse a single timer: completed frames must not leave 30-second events behind.
+        renderWaitBackend_=backendBox_->currentText();
+        renderWaitToken_=token;
+        renderWaitNotice_.start(30000);
         const auto shadowCache=cpuShadows_;
         cse::v17render::Request renderRequest;
         renderRequest.scene=snapshot;
@@ -4844,7 +4852,8 @@ private:
         renderRequest.lt2PrepEnabled=lt2PreparationEnabled();
         // One exact night/fixed shadow map, prepared at low priority while day renders.
         // Skip under memory pressure; never change the selected hour or shadow quality.
-        if(renderRequest.lt2PrepEnabled&&systemMemoryLoadPercent()>0&&systemMemoryLoadPercent()<90)
+        const int shadowPrefetchRam=renderRequest.lt2PrepEnabled?systemMemoryLoadPercent():0;
+        if(shadowPrefetchRam>0&&shadowPrefetchRam<90)
             renderRequest.shadowPrefetchHour=cse::weather::shadowHour(1.f,false,snapshot->solarPolicy);
         if(renderRequest.lt2PrepEnabled){
             renderRequest.lt2VisibilityExchange=lt2VisibilityExchange_;

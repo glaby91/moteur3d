@@ -247,7 +247,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "027",
+      "revision": "028",
       "engines": [
         "v16",
         "v17"
@@ -270,7 +270,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection."
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve."
     },
     {
       "id": "lumatrace_cpu",
@@ -325,7 +325,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v16",
         "v17"
@@ -346,7 +346,7 @@
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending."
+      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes."
     },
     {
       "id": "lumatrace_adaptive",
@@ -418,12 +418,12 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Vulkan/SPIR-V renderer adapter for the shared Object008B plan; backend-specific packing, shaders and composition.",
+      "description": "Vulkan/SPIR-V renderer adapter for the shared Object008B plan; backend-specific packing, shaders and composition. R008 deduplicates identical source blocks without changing draw order.",
       "dependencies": [
         "vulkan_raster",
         "z_escargot"
@@ -437,12 +437,12 @@
     },
     {
       "id": "z_escargot",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget. Includes default-off exact residual division experiment Z-FLOW 026.",
+      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget. Includes default-off exact residual division experiment Z-FLOW 026. R015 stable width buckets retain exact optical draw ordering.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
@@ -500,13 +500,13 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
@@ -573,12 +573,12 @@
     },
     {
       "id": "v17_ui",
-      "revision": "015",
+      "revision": "016",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Independent controls and render windows, profile-aware scene routing, first presentation timing, and offline scene recovery; NRU012 visible but disabled in WARP.",
+      "description": "Independent controls and render windows, profile-aware scene routing, first presentation timing, and offline scene recovery; NRU012 visible but disabled in WARP. R016 single reusable render notice timer and single RAM sample.",
       "dependencies": [
         "lumatrace2",
         "z_memory",

@@ -2,7 +2,7 @@ name: WARP GENESIS017 - complete optimization preflight
 on:
   workflow_dispatch:
   push:
-    branches: [feature/genesis-017-zgpu-integration]
+    branches: [feature/genesis-017-zgpu-integration, feature/warp-017049-realtime]
 permissions:
   contents: read
 concurrency:
@@ -157,7 +157,7 @@ jobs:
           for shader in build/vulkan/*.spv; do
             spirv-val --target-env vulkan1.3 "$shader"
           done
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^v17_vulkan_' 2>&1 | tee diagnostics/ctest.log
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^v17_(vulkan_|z_escargot_spirv_lavapipe)' 2>&1 | tee diagnostics/ctest.log
           (
             cd build
             ./v17_vulkan_gpu_smoke "$PWD/../diagnostics/vulkan-baseline.png"

@@ -245,6 +245,8 @@ class VulkanRaster final {
     uint64_t escargotUploadedPlanKey_=0,escargotUploadedSceneIdentity_=0,escargotUploadedSceneRevision_=0;
     const Scene* escargotUploadedScene_=nullptr;
     bool escargotPlanUploaded_=false;
+    uint64_t escargotUploadedGeometryRevision_=0,escargotUploadedMaterialRevision_=0;
+    std::vector<EscargotResidentBlock> escargotUploadedOriginalBlocks_;
     Buffer receiverIds_,transparentReceiver_,escargotSource_,escargotBlocks_,escargotReceiverMap_,escargotReceiverData_;
     VkDeviceSize escargotSourceRange_=0,escargotBlocksRange_=0,escargotReceiverMapRange_=0;
     std::vector<uint32_t> glassReceiverIds_;
@@ -2077,6 +2079,7 @@ class VulkanRaster final {
                     "Z Escargot Vulkan optical framebuffer");
         }
         escargotTargetWidth_=maxW;escargotTargetHeight_=maxH;
+        escargotPlanUploaded_=false; // optical image views and viewport metadata changed
     }
     void writeEscargotBuffer(Buffer& target,const void* data,size_t bytes,VkDeviceSize& descriptorRange){
         const size_t allocation=std::max<size_t>(bytes,4u);
@@ -2095,19 +2098,36 @@ class VulkanRaster final {
     void updateEscargotPlan(const Scene& scene,const EscargotPacketBuild& packet,int w,int h){
         // The planner keeps projectedKey stable while camera, scene and viewport are unchanged.
         // Repacking and flushing up to 120k triangles every frame was wasting CPU and bus bandwidth.
-        if(packet.projectedKey!=0&&escargotPlanUploaded_&&
-           escargotUploadedPlanKey_==packet.projectedKey&&
-           escargotUploadedScene_==&scene&&
+        static const bool residentReuse=[](){
+            const char* v=std::getenv("CSE_WARP_VK_OPT_ESCARGOT_RESIDENT");
+            return !v||std::strcmp(v,"0")!=0;
+        }();
+        const bool sameScene=escargotPlanUploaded_&&escargotUploadedScene_==&scene&&
            escargotUploadedSceneIdentity_==scene.gpuCacheIdentity&&
-           escargotUploadedSceneRevision_==scene.gpuCacheRevision)return;
-        std::vector<vulkan::escargotSpirv::SourceVertex> source;
-        std::vector<EscargotResidentBlock> compactBlocks;
-        std::string planError;
-        if(!vulkan::escargotSpirv::buildResidentGeometry(scene,packet,source,compactBlocks,planError))
-            throw std::runtime_error(planError);
-        writeEscargotBuffer(escargotSource_,source.data(),source.size()*sizeof(vulkan::escargotSpirv::SourceVertex),escargotSourceRange_);
-        writeEscargotBuffer(escargotBlocks_,compactBlocks.data(),compactBlocks.size()*sizeof(EscargotResidentBlock),escargotBlocksRange_);
-        residentBlocks_=std::move(compactBlocks);
+           escargotUploadedSceneRevision_==scene.gpuCacheRevision&&
+           escargotUploadedGeometryRevision_==scene.gpuGeometryRevision&&
+           escargotUploadedMaterialRevision_==scene.gpuMaterialRevision;
+        if(packet.projectedKey!=0&&sameScene&&escargotUploadedPlanKey_==packet.projectedKey)return;
+        // A camera move may change receiver metadata but not the source blocks.
+        // Match every ordered block, never trust a hash alone. Untracked
+        // scenes use the original full pack path.
+        const auto& original=packet.resident.blocks;
+        const bool geometryReused=residentReuse&&sameScene&&scene.gpuCacheIdentity&&
+           scene.gpuCacheRevision&&original.size()==escargotUploadedOriginalBlocks_.size()&&
+           std::equal(original.begin(),original.end(),escargotUploadedOriginalBlocks_.begin(),
+               [](const EscargotResidentBlock& a,const EscargotResidentBlock& b){return a.first==b.first&&a.count==b.count;});
+        escargotPlanUploaded_=false; // errors must never publish a partially updated packet
+        if(!geometryReused){
+            std::vector<vulkan::escargotSpirv::SourceVertex> source;
+            std::vector<EscargotResidentBlock> compactBlocks;
+            std::string planError;
+            if(!vulkan::escargotSpirv::buildResidentGeometry(scene,packet,source,compactBlocks,planError,residentReuse))
+                throw std::runtime_error(planError);
+            writeEscargotBuffer(escargotSource_,source.data(),source.size()*sizeof(vulkan::escargotSpirv::SourceVertex),escargotSourceRange_);
+            writeEscargotBuffer(escargotBlocks_,compactBlocks.data(),compactBlocks.size()*sizeof(EscargotResidentBlock),escargotBlocksRange_);
+            residentBlocks_=std::move(compactBlocks);
+            if(residentReuse)escargotUploadedOriginalBlocks_=original;
+        }
 
         uint32_t maxReceiver=0;
         for(uint32_t id:scene.escargotReceiverIds)maxReceiver=std::max(maxReceiver,id);
@@ -2145,6 +2165,8 @@ class VulkanRaster final {
         escargotUploadedPlanKey_=packet.projectedKey;
         escargotUploadedSceneIdentity_=scene.gpuCacheIdentity;
         escargotUploadedSceneRevision_=scene.gpuCacheRevision;
+        escargotUploadedGeometryRevision_=scene.gpuGeometryRevision;
+        escargotUploadedMaterialRevision_=scene.gpuMaterialRevision;
         escargotUploadedScene_=&scene;
         escargotPlanUploaded_=packet.projectedKey!=0;
     }

@@ -1477,9 +1477,7 @@ public:
                 if(slot.queryReady){context_->End(slot.afterDraw.Get());context_->End(slot.afterCopy.Get());context_->End(slot.disjoint.Get());}
                 return false;
             }
-            if(!genesis010Mode&&sampleCount_>1&&!multires&&!atmosphereOn)
-                context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,
-                                              DXGI_FORMAT_R8G8B8A8_UNORM);
+            const bool needsResolve=!genesis010Mode&&sampleCount_>1&&!multires&&!atmosphereOn;
             ID3D11Texture2D* gpuSource=multires?mergeTex_.Get():
                 (sampleCount_>1?resolve_.Get():target_.Get());
             ComPtr<ID3D11Texture2D> backBuffer;
@@ -1488,7 +1486,27 @@ public:
                 error=L"DirectX 11 : tampon DXGI inaccessible.";
                 releasePresenter();return false;
             }
-            context_->CopyResource(backBuffer.Get(),gpuSource);
+            // R028: resolve straight into a compatible native swapchain buffer.
+            // Atmosphere, multires, GENESIS, and other paths retain their existing copy.
+            static const bool directResolve=[](){
+                const char* v=std::getenv("CSE_WARP_DX_OPT_DIRECT_RESOLVE");
+                return !v||std::strcmp(v,"0")!=0;
+            }();
+            D3D11_TEXTURE2D_DESC dst{},src{};
+            bool resolveToSwap=false;
+            if(needsResolve&&directResolve){
+                backBuffer->GetDesc(&dst);target_->GetDesc(&src);
+                resolveToSwap=dst.Width==src.Width&&dst.Height==src.Height&&
+                    dst.Format==DXGI_FORMAT_R8G8B8A8_UNORM&&
+                    (src.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS||src.Format==DXGI_FORMAT_R8G8B8A8_UNORM)&&
+                    dst.SampleDesc.Count==1&&src.SampleDesc.Count>1&&
+                    dst.MipLevels==1&&src.MipLevels==1&&dst.ArraySize==1&&src.ArraySize==1;
+            }
+            if(resolveToSwap)context_->ResolveSubresource(backBuffer.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+            else{
+                if(needsResolve)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+                context_->CopyResource(backBuffer.Get(),gpuSource);
+            }
             backBuffer.Reset(); // flip-model swapchain must not retain the backbuffer
             zr.finish();nativeTiming.finish();frameProfile.finish(escProfile);
             if(slot.queryReady){

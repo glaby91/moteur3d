@@ -1,5 +1,6 @@
 // Real Vulkan GPU offscreen smoke to run on HD620; CI compiles it without requiring a Vulkan ICD.
 #include "m3d_engine.h"
+#include "../escargot_spirv/plan_session.h"
 #include <QImage>
 #include <chrono>
 #include <cstring>
@@ -89,6 +90,40 @@ int main(int argc,char**argv){
     opticalPacket.data[8]=1.f;
     opticalPacket.data[11]=1.f;
     opticalPacket.data[12]=-2.f;
+
+    // R049: sharing immutable source geometry must preserve every draw block
+    // and every decoded vertex byte, including duplicates in different mirrors.
+    {
+        auto repeated=opticalPacket;
+        repeated.resident.blocks={{1u,1u},{0u,2u},{1u,1u},{0u,2u}};
+        using namespace m3d::vulkan::escargotSpirv;
+        std::vector<SourceVertex> baseline,compact;
+        std::vector<EscargotResidentBlock> oldBlocks,newBlocks;
+        std::string packError;
+        if(!buildResidentGeometry(opticalScene,repeated,baseline,oldBlocks,packError,false)||
+           !buildResidentGeometry(opticalScene,repeated,compact,newBlocks,packError,true)||
+           compact.size()!=9u||baseline.size()!=18u||oldBlocks.size()!=newBlocks.size()){
+            std::cerr<<"R049 resident packing size mismatch: "<<packError<<"\n";return 10;
+        }
+        for(size_t i=0;i<oldBlocks.size();++i){
+            if(oldBlocks[i].count!=newBlocks[i].count||
+               std::memcmp(baseline.data()+3u*oldBlocks[i].first,compact.data()+3u*newBlocks[i].first,
+                           size_t(oldBlocks[i].count)*3u*sizeof(SourceVertex))!=0){
+                std::cerr<<"R049 resident packing bytes changed\n";return 11;
+            }
+        }
+        std::vector<EscargotResidentBlock> ordered,scratch;
+        for(uint32_t i=0;i<4096u;++i)ordered.push_back({i,1u+(i*17u)%32u});
+        auto expected=ordered;
+        std::stable_sort(expected.begin(),expected.end(),[](const auto& a,const auto& b){
+            return escargotResidentWidth(a.count)<escargotResidentWidth(b.count);
+        });
+        m3d::escargot::projected::stableResidentWidthSort(ordered,scratch);
+        for(size_t i=0;i<expected.size();++i)if(ordered[i].first!=expected[i].first||ordered[i].count!=expected[i].count){
+            std::cerr<<"R049 stable bucket changed draw order\n";return 12;
+        }
+        std::cout<<"PASS R049 resident packing parity and exact stable width sorting\n";
+    }
 
     std::vector<uint32_t> referencePixels;
     Stats referenceStats{};

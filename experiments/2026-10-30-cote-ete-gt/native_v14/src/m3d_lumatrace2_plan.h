@@ -222,8 +222,13 @@ private:
     }
     void rebuildSelection(V eye,bool moved,const lumatrace_adaptive::Mask* zeroMask,const ScreenView* screen,unsigned band){
         const ScreenProjection projection=screen?makeScreenProjection(*screen,band):ScreenProjection{};
-        jobs.clear();jobCursor=0;fadeQueue.clear();requestedHigher.fill(0);desiredSlots=0;
-        std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
+        jobs.clear();jobCursor=0;requestedHigher.fill(0);desiredSlots=0;
+        // LT2 R019: clear only live fade flags when sparse. Invariant:
+        // queueFade and advanceTransitions maintain exactly this membership.
+        if(fadeQueue.size()<fadeQueued.size()/16u){
+            for(uint32_t si:fadeQueue)fadeQueued[si]=0;
+        }else std::fill(fadeQueued.begin(),fadeQueued.end(),uint8_t(0));
+        fadeQueue.clear();
         std::fill(desired.begin(),desired.end(),uint8_t(0));
         // Union of requests: global aliases avoid duplicate work; light-aware LOD can request additional samples.
         // Receivers appended after donors; they never create work or LOD requests.
