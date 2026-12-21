@@ -1,0 +1,44 @@
+// WOS v0.2 — verriere_demo.wos
+
+SlidingGlassRoof verriere.01 {
+    rail_axis = (1, 0, 0);
+    rail_min = 0.0;
+    rail_max = 4.0;
+    state = closed;
+    mass = 1200.0;
+}
+
+Button bouton.verriere {
+    target = verriere.01;
+    action = toggle;
+}
+
+on Button bouton.verriere.press() {
+    if (verriere.01.state == closed) {
+        verriere.01.open();
+    } else {
+        verriere.01.close();
+    }
+}
+
+on Object verriere.01.open() {
+    verriere.01.state = opening;
+    physics.motor.enable(verriere.01);
+    physics.motor.set_target(verriere.01, 4.0);
+}
+
+on Object verriere.01.close() {
+    verriere.01.state = closing;
+    physics.motor.enable(verriere.01);
+    physics.motor.set_target(verriere.01, 0.0);
+}
+
+on Physics verriere.01.blocked {
+    verriere.01.state = blocked;
+    physics.motor.disable(verriere.01);
+}
+
+on Physics verriere.01.limit_reached(open) {
+    verriere.01.state = open;
+    physics.motor.disable(verriere.01);
+}
