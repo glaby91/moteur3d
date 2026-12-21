@@ -13,6 +13,7 @@ if not exist "%~dp0scene-profiles\" (
 )
 set "CSE_WARP_SCENE_OFFLINE=1"
 set "CSE_WARP_ESCARGOT=1"
+set "CSE_WARP_ESCARGOT_MODE=ZE2"
 set "M3D_V17_LUMATRACE2=1"
 if not defined CSE_WARP_LT_PROFILE set "CSE_WARP_LT_PROFILE=25"
 set "M3D_V17_ZREFLECT=0"

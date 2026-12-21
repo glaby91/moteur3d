@@ -1,5 +1,6 @@
 #pragma once
 #include <QString>
+#include "escargot/mode_policy.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -12,14 +13,16 @@ struct EscargotConfig {
             return raw&&std::strcmp(raw,value)==0;
         };
         EscargotConfig c;
+        namespace policy=m3d::escargot::policy;
+        if(policy::legacy008C())return c;
         c.gpuResident=!equals("CSE_WARP_ESCARGOT_RESIDENT_007","0");
         c.adaptive=c.gpuResident&&!equals("CSE_WARP_ESCARGOT_ADAPTIVE_008","0");
         c.objectGpu=equals("CSE_WARP_ESCARGOT_OBJECT_GPU","1");
         c.legacy=equals("CSE_WARP_ESCARGOT_LEGACY_F16","1");
-        c.atlas=c.adaptive&&!c.objectGpu&&!c.legacy&&equals("CSE_WARP_ESCARGOT_ATLAS_010","1");
-        c.ze2=c.atlas&&equals("CSE_WARP_ZE2_VISIBILITY","1");
-        c.sharedLight=c.ze2&&!equals("CSE_WARP_ZE2_SHARED_LIGHT","0");
-        c.hits=c.ze2&&equals("CSE_WARP_ZE2_HITS","1");
+        c.atlas=c.adaptive&&!c.objectGpu&&!c.legacy&&policy::atlasEnabled();
+        c.ze2=c.atlas&&policy::visibilityEnabled();
+        c.sharedLight=c.ze2&&policy::sharedLightEnabled();
+        c.hits=c.ze2&&policy::hitsEnabled();
         return c;
     }
     QString label() const {

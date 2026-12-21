@@ -1,4 +1,5 @@
 #pragma once
+#include "mode_policy.h"
 #include "sampling.h"
 #include "prepared_footprint.h"
 #include "atlas010.h"
@@ -1068,18 +1069,13 @@ public:
         if(!objectMap(rt,owners_))return;
         const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
         temporal_=ze2_&&(!temporal||std::strcmp(temporal,"0")!=0);
-        const char* atomic=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
-        atomicSources_=ze2_&&atomic&&std::strcmp(atomic,"1")==0;
+        atomicSources_=ze2_&&policy::atomicEnabled();
         if(atomicSources_){
-            const char* cap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
-            if(cap&&std::strcmp(cap,"400000")==0){ze2MaxBudget_=400000;ze2AutoBudget_=false;}
-            else if(cap&&std::strcmp(cap,"250000")==0){ze2MaxBudget_=250000;ze2AutoBudget_=false;}
-            else if(cap&&std::strcmp(cap,"120000")==0){ze2MaxBudget_=120000;ze2AutoBudget_=false;}
+            if(const auto cap=policy::fixedTriangleBudget()){ze2MaxBudget_=cap;ze2AutoBudget_=false;}
         }
-        const char* hits=std::getenv("CSE_WARP_ZE2_HITS");
-        if(!adaptive_||(ze2_&&hits&&std::strcmp(hits,"1")==0)){
+        if(!adaptive_||(ze2_&&policy::hitsEnabled())){
             trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
-            if(!trace_->valid()){trace_.reset();if(!adaptive_)return;}
+            if(!trace_->valid()){trace_.reset();return;}
         }
         catalogue_=staticCandidates(rt,db,Mode::Reflection);
         // The production optical index already recognizes thin slabs and the top water face.

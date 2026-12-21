@@ -125,13 +125,11 @@ if($Phase -eq 'Assemble'){
   if(!(Test-Path "$dist/platforms/qoffscreen.dll")){Copy-Required "$env:QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" "$dist/platforms"}
   @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"',
     'if not defined CSE_WARP_LT_PROFILE set "CSE_WARP_LT_PROFILE=25"',
-    'if not defined CSE_WARP_ESCARGOT_ATLAS_010 set "CSE_WARP_ESCARGOT_ATLAS_010=1"',
-    'if not defined CSE_WARP_ZE2_VISIBILITY set "CSE_WARP_ZE2_VISIBILITY=1"',
-    'if not defined CSE_WARP_ZE2_HITS set "CSE_WARP_ZE2_HITS=1"',
-    'if not defined CSE_WARP_ZE2_SHARED_LIGHT set "CSE_WARP_ZE2_SHARED_LIGHT=1"',
-    'if not defined CSE_WARP_ZE2_ATOMIC_SOURCES set "CSE_WARP_ZE2_ATOMIC_SOURCES=1"',
-    'if not defined CSE_WARP_ZE2_MAX_TRIANGLES set "CSE_WARP_ZE2_MAX_TRIANGLES=120000"',
     'start "" "%~dp0moteur3d_v17.exe" --scene-set "%~dp0scene-profiles" --profile auto')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+  @('@echo off','setlocal','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"',
+    'set "CSE_WARP_ESCARGOT_MODE=008C"','set "CSE_WARP_ESCARGOT=1"',
+    'if not defined CSE_WARP_LT_PROFILE set "CSE_WARP_LT_PROFILE=25"',
+    'start "" "%~dp0moteur3d_v17.exe" --scene-set "%~dp0scene-profiles" --profile auto','endlocal')|Set-Content "$dist/LANCER_WARP_008C.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"','start "" "%~dp0moteur3d_v17.exe" "%~dp0benchmark-civic\scene.json"')|Set-Content "$dist/LANCER_REFERENCE_650.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"','set "CSE_WARP_COMPUTE_SPIRV=1"','start "" "%~dp0moteur3d_v17.exe" "%~dp0benchmark-civic\scene.json"')|Set-Content "$dist/LANCER_SPIRV_COMPUTE.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP_Scene_Editor.exe"')|Set-Content "$dist/LANCER_EDITEUR.bat" -Encoding ascii
@@ -155,7 +153,9 @@ if($Phase -eq 'Assemble'){
   @("CSE WARP V$version / GENESIS018 / BENCH003 - Windows x64 complet",
     'Extraire TOUT le dossier avant de lancer, pas seulement le .exe.',
     'LANCER_WARP.bat : application LT2.5 par defaut (LT1, LT2, LT2.5 dans le menu) ; profils offline MASTER / DX11 / Vulkan / LT V17.651.',
-    'LANCER_WARP_ZE2.bat : test HLSL ZE2 + atlas + spirale, plafonne a 120000 triangles (Vulkan reste 008C).',
+    'LANCER_WARP_ZE2.bat : lance ZE2 HLSL + atlas + spirale, plafonne a 120000 triangles.',
+    'LANCER_WARP_008C.bat : selection explicite du mode historique 008C (comparaison).',
+    'Vulkan : ZE2 SPIR-V non porte ; 008C desactive par defaut, activable explicitement par F8.',
     'BENCH_WARP_10MIN.bat -Probe Raster : diagnostic lumieres/ombres/normales, grille A/B, Vulkan 1/2 frames, parite PNG.',
     'BENCH_WARP_10MIN.bat -Probe Escargot : six vues jour/nuit, images optiques et compteurs.',
     'BENCH_RASTER_HISTORY.ps1 : deux packages compatibles, une scene identique, campagnes A/B.',

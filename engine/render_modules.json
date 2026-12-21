@@ -445,7 +445,7 @@
         "v17"
       ],
       "optional": true,
-      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget. Includes default-off exact residual division experiment Z-FLOW 026. R015 stable width buckets retain exact optical draw ordering. Planar authored/reflective multi-triangle panels, bounded spiral samples; DX11 modular optical entry.",
+      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget. Includes default-off exact residual division experiment Z-FLOW 026. R015 stable width buckets retain exact optical draw ordering. Planar authored/reflective multi-triangle panels, bounded spiral samples; DX11 modular optical entry. ZE2 is the default even when launched directly; 008C is explicit comparison only.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
@@ -454,6 +454,7 @@
       "sources": [
         "v17/escargot/types.h",
         "v17/escargot/bvh4.h",
+        "v17/escargot/mode_policy.h",
         "v17/escargot/footprint.h",
         "v17/escargot/sampling.h",
         "v17/escargot/matrix.h",

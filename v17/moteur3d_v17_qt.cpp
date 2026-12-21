@@ -2031,7 +2031,7 @@ private:
     v16::CameraPreset lt2BenchBase_{};
     cse::lt2::CameraPreparation lt2Preparation_;
     std::shared_ptr<m3d::lt2::Exchange> lt2VisibilityExchange_=std::make_shared<m3d::lt2::Exchange>();
-    bool lt2Escargot_=true,lt25Escargot_=true,rasterEscargot_=false;
+    bool lt2Escargot_=true,lt25Escargot_=true,dx11Escargot_=true,vulkan008cEscargot_=false;
     int selectedBackend() const {
         return backendBox_?cse::v17render::backendForRenderRow(backendBox_->currentIndex()):-1;
     }
@@ -2052,7 +2052,10 @@ private:
     }
     bool escargotPreference() const {
         const int profile=selectedLtProfile();
-        return profile==1?false:profile==2?lt2Escargot_:profile==25?lt25Escargot_:rasterEscargot_;
+        if(profile==1)return false;
+        if(profile==2)return lt2Escargot_;
+        if(profile==25)return lt25Escargot_;
+        return selectedBackend()==int(cse::v17render::Backend::Vulkan)?vulkan008cEscargot_:dx11Escargot_;
     }
     QFutureWatcher<SceneLoadOutcome> loadWatcher_;
     QLabel* sceneLoadLabel_=nullptr;
@@ -3221,7 +3224,10 @@ private:
         const bool explicitEscargot=qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT");
         const bool enabledEscargot=qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1;
         lt2Escargot_=lt25Escargot_=!explicitEscargot||enabledEscargot;
-        rasterEscargot_=explicitEscargot?enabledEscargot:useDefaultShowcaseProfile();
+        dx11Escargot_=!explicitEscargot||enabledEscargot;
+        // The SPIR-V adapter still only implements the historical four-layer
+        // composition. No implicit downgrade from ZE2 to 008C.
+        vulkan008cEscargot_=m3d::escargot::policy::legacy008C()&&(!explicitEscargot||enabledEscargot);
         escargotBox_->setChecked(supportsEscargotBackend(selectedBackend())&&escargotPreference());
 #ifdef _WIN32
         if(qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT"))
@@ -3232,7 +3238,8 @@ private:
             if(!backendBox_||!supportsEscargotBackend(selectedBackend()))return;
             if(selectedLtProfile()==2)lt2Escargot_=checked;
             else if(selectedLtProfile()==25)lt25Escargot_=checked;
-            else rasterEscargot_=checked;
+            else if(selectedBackend()==int(cse::v17render::Backend::Vulkan))vulkan008cEscargot_=checked;
+            else dx11Escargot_=checked;
             // F8 and F1 never change the normal HWND/swapchain.
             renderSerial_->fetch_add(1);
             if(nativeSnailOverlay_)nativeSnailOverlay_->hide();
@@ -4184,7 +4191,7 @@ private:
     }
     QString escargotModeName(int index) const{
         if(index==int(cse::v17render::Backend::Vulkan))
-            return QStringLiteral("Z Escargot 008C — SPIR-V Vulkan (module %1)").arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT_SPIRV));
+            return QStringLiteral("Z Escargot 008C historique — SPIR-V Vulkan (module %1)").arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT_SPIRV));
         return cse::v17render::EscargotConfig::read().label()+QStringLiteral(" (module %1)").arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT));
     }
     void updateEscargotModeLabel(int index){
@@ -4197,7 +4204,7 @@ private:
         const QString label=escargotModeName(index);
         escargotBox_->setText(label+QStringLiteral(" (F8)"));
         if(index==int(cse::v17render::Backend::Vulkan)){
-            escargotBox_->setToolTip(label+QStringLiteral(" — Module Vulkan expérimental. En cas d’échec, le statut indique le rendu Vulkan standard."));
+            escargotBox_->setToolTip(label+QStringLiteral(" — ZE2 SPIR-V n’est pas encore disponible. 008C est désactivé par défaut ; cochez explicitement pour comparer. En cas d’échec, le statut indique le rendu Vulkan standard."));
             return;
         }
         const auto config=cse::v17render::EscargotConfig::read();
