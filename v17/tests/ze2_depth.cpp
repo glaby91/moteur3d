@@ -21,7 +21,11 @@ int main(){
     std::mt19937 rng(170650);
     std::uniform_real_distribution<double> xy(-5,5),z(.081,12);
     constexpr int w=32,h=18;
-    for(int k=0;k<1024;++k){
+    for(int k=0;k<2048;++k){
+        // Keep the original 1024 all-in-front trials. Exercise both sides
+        // of the near plane with the same independent ray oracle.
+        if(k==1024)z=std::uniform_real_distribution<double>(-2.,3.);
+
         Visibility mask(w,h);
         std::array<Tri,8> scene;
         for(size_t i=0;i<scene.size();++i){
@@ -36,13 +40,16 @@ int main(){
             size_t owner=scene.size();
             for(size_t i=0;i<scene.size();++i){
                 double d=hit(scene[i],ray);
-                if(d>0&&d<depth){owner=i;depth=d;}
+                if(d>=.08&&d<depth){owner=i;depth=d;}
             }
             if(owner<scene.size())++expected[owner];
         }
         if(mask.counts(scene.size())!=expected)return 1;
     }
     Visibility edge(1,1);
-    if(edge.add(0,{0,0,.07},{1,0,1},{0,1,1})||edge.add(0,{},{},{}))return 2;
-    std::cout<<"1024 depth histograms agree with independent ray tests\n";
+    // Clipped area survives, but its projection misses the centre pixel.
+    if(!edge.add(0,{0,0,.07},{1,0,1},{0,1,1})||edge.counts(1)[0])return 2;
+    if(edge.add(0,{},{},{})||edge.add(0,{-1,-1,.01},{1,-1,.04},{0,1,.07}))return 3;
+    if(!edge.add(0,{0,1,.07},{-1,-1,1},{1,-1,1})||edge.counts(1)[0]!=1)return 4;
+    std::cout<<"2048 depth histograms agree with independent ray tests\n";
 }
