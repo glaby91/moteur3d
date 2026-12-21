@@ -166,6 +166,7 @@ if($Phase -eq 'Assemble'){
   return
 }
 if($Phase -eq 'Smoke'){
+  # The deployed binaries must work without the SDK or Qt tools on PATH.
   $env:PATH="$dist;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
   $env:QT_PLUGIN_PATH=$dist
   $env:QT_QPA_PLATFORM='offscreen'
@@ -199,7 +200,11 @@ if($Phase -eq 'Smoke'){
     $benchSmoke=Join-Path $diagnostics 'bench001-dx11-smoke'
     $bp=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $benchSmoke),'--warp-bench-case','dx11','--smoke','--bench-seconds','1','--bench-msaa','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench001.stdout" -RedirectStandardError "$diagnostics/bench001.stderr"
     if(!$bp.WaitForExit(150000)){$bp.Kill();throw 'BENCH001 DX11 software smoke timed out'}
-    if($bp.ExitCode -ne 0){throw "BENCH001 DX11 software smoke failed: $($bp.ExitCode)"}
+    if($bp.ExitCode -ne 0){
+      Get-Content "$diagnostics/bench001.stderr" -Tail 100 -ErrorAction SilentlyContinue|Write-Host
+      Get-Content "$benchSmoke/summary.jsonl" -Tail 20 -ErrorAction SilentlyContinue|Write-Host
+      throw "BENCH001 DX11 software smoke failed: $($bp.ExitCode)"
+    }
     $measures=@(Get-Content "$benchSmoke/summary.jsonl"|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.type -eq 'benchmark_case'})
     if($measures.Count -ne 1 -or $measures[0].frames -lt 1){throw 'BENCH001 missing actual software smoke measurements'}
     # Actual deployed runtime load on the bundled reference and all four profiles.

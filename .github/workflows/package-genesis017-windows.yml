@@ -18,6 +18,28 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v5
+      - name: Validate Windows PowerShell 5.1 launchers before expensive build
+        run: |
+          $savedPath=$env:PATH
+          try {
+            # Same restricted system PATH as the final deployment smoke test.
+            $env:PATH="$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+            foreach($test in @(
+              @{launcher='BENCH_WARP_10MIN.bat';args=@('-PlanOnly');count=7;mode='Short';budget=575},
+              @{launcher='WARP_LAST_EXTENDED.bat';args=@('-PlanOnly');count=13;mode='Long';budget=14400},
+              @{launcher='WARP_LAST_EXTENDED.bat';args=@('-PlanOnly','-Backend','LT25','-HoursPerBackend','1');count=2;mode='Long';budget=3600}
+            )){
+              $launcher=(Join-Path "$PWD/v17/tools" $test.launcher)
+              $cliArgs=$test.args
+              $raw=& $launcher @cliArgs
+              if($LASTEXITCODE){throw "Launcher failed: $($test.launcher) ($LASTEXITCODE)"}
+              $plan=($raw -join "`n")|ConvertFrom-Json
+              if($plan.protocol -ne 'WARP-BENCH001' -or $plan.mode -ne $test.mode -or @($plan.cases).Count -ne $test['count'] -or $plan.budget_seconds -ne $test.budget){throw "Invalid benchmark plan: $($test.launcher)"}
+              Write-Host "PASS $($test.launcher) $($test.mode) cases=$($test['count']) budget=$($test.budget)"
+            }
+          } finally {
+            $env:PATH=$savedPath
+          }
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
