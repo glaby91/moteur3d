@@ -7,6 +7,7 @@ run-name: V17 legacy QA — Windows x64 (GitHub build ${{ github.run_number }})
       - feature/v17-realtime-architecture-roadmap-261110
       - feature/v17-380-global-architectural-rebuild-261112
       - codex/scene-updater-background
+      - feature/warp-017050-lt1-lt25
     paths:
       - 'v17/**'
       - 'v17/scene_update_manager.h'
