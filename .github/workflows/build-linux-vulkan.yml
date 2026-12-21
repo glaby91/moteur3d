@@ -2,7 +2,7 @@ name: V17 Linux x64 Vulkan
 run-name: CSE WARP V17 Linux Vulkan — build ${{ github.run_number }}
 on:
   push:
-    branches: [master, integration/v17-main-linux-vulkan, 'fix/v17-scene-optional-desktop', 'feature/z-escargot-spirv-module']
+    branches: [master, integration/v17-main-linux-vulkan, 'fix/v17-scene-optional-desktop', 'feature/z-escargot-spirv-module', 'feature/warp-017050-lt1-lt25']
     paths:
       - 'v17/**'
       - 'v16/**'
