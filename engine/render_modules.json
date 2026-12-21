@@ -411,12 +411,12 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "007",
+      "revision": "016",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Vulkan/SPIR-V renderer adapter for the shared Object008B plan; backend-specific packing, shaders and composition.",
+      "description": "Vulkan/SPIR-V renderer adapter for shared ZE2 module 016 source selection, temporal stability, packing, shaders and composition. Legacy 008C remains an explicit comparison mode.",
       "dependencies": [
         "vulkan_raster",
         "z_escargot"

@@ -4057,9 +4057,10 @@ private:
 #endif
     }
     QString escargotModeName(int index) const{
+        const auto config=cse::v17render::EscargotConfig::read();
         if(index==int(cse::v17render::Backend::Vulkan))
-            return QStringLiteral("Z Escargot 008C — SPIR-V Vulkan");
-        return cse::v17render::EscargotConfig::read().label();
+            return config.label()+QStringLiteral(" — SPIR-V Vulkan");
+        return config.label();
     }
     void updateEscargotModeLabel(int index){
         if(!escargotBox_)return;
