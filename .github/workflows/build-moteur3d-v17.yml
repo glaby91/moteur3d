@@ -61,7 +61,9 @@ jobs:
             "scene-$revision",
             "scene-$revision-*",
             "scene-reflect-$revision",
-            "scene-reflect-$revision-*"
+            "scene-reflect-$revision-*",
+            "scene-z-orb-$revision",
+            "scene-z-orb-$revision-*"
   "scene-z-orb-$revision",
   "scene-z-orb-$revision-*"
           ) | Where-Object { $release.tag_name -like $_ } | Select-Object -First 1
