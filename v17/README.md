@@ -1,5 +1,7 @@
 # CSE WARP Beta X — V17
 
+**[Architecture de WARP V17.050](../docs/architecture/README.md)** · [Du fichier de scène à l’écran](../docs/architecture/warp-moteur.svg) · [Reflets ZE2 016](../docs/architecture/warp-ze2.svg)
+
 ## GENESIS 008 / WARP V17.039 — état candidat
 - Interface 014, gestion des profils 001, cache DXBC 001, laboratoire GENESIS 008. [Index des modules](tools/MODULE_INDEX_GENESIS008.json).
 - Sous Windows, LumaTrace démarre par défaut. Chaque backend charge son profil dédié (DX11 Compute/Raster → dx11, Vulkan → vulkan, LT → lt, CPU → master). Les profils sont isolés dans `scene-profiles/<profil>/scene.json`; mise à jour des archives indépendantes depuis moteur3d-scene, SHA-256 vérifié, repli sur MASTER locale si aucun profil utilisable. NRU012 reste visible mais grisé (non sélectionnable) ; aucun dictionnaire ni lanceur NRU012 dans le package WARP. NRU018 reste un développement séparé.
