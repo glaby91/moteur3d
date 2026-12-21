@@ -607,6 +607,8 @@ public:
                     // The actual presentation callback completes startup timing.
                 }
                 lastPresentedRenderer_=outcome.renderer;
+                if(outcome.backendIndex==4||outcome.backendIndex==6)
+                    lastPresentedRenderer_.replace(QStringLiteral("(ZE2)"),QStringLiteral("(ZE2 module %1)").arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)));
                 zReflectHud_.clear();
                 if(outcome.backendIndex==6&&!outcome.renderer.contains(QStringLiteral("Z Escargot G F16"))){
                     zReflectHud_=QStringLiteral("ZR %1 %2/%3").arg(outcome.zReflectEnabled?QStringLiteral("ON"):QStringLiteral("OFF"))

@@ -123,9 +123,7 @@ if($Phase -eq 'Assemble'){
   if(!$crt){throw 'Microsoft.VC143.CRT missing'}
   Get-ChildItem $crt.FullName -File -Filter '*.dll'|Copy-Item -Destination $dist -Force
   if(!(Test-Path "$dist/platforms/qoffscreen.dll")){Copy-Required "$env:QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" "$dist/platforms"}
-  @('@echo off','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"',
-    'if not defined CSE_WARP_LT_PROFILE set "CSE_WARP_LT_PROFILE=25"',
-    'start "" "%~dp0moteur3d_v17.exe" --scene-set "%~dp0scene-profiles" --profile auto')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+  @('@echo off','call "%~dp0LANCER_WARP_ZE2.bat"','exit /b %errorlevel%')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
   @('@echo off','setlocal','cd /d "%~dp0"','set "CSE_WARP_SCENE_OFFLINE=1"',
     'set "CSE_WARP_ESCARGOT_MODE=008C"','set "CSE_WARP_ESCARGOT=1"',
     'if not defined CSE_WARP_LT_PROFILE set "CSE_WARP_LT_PROFILE=25"',
@@ -136,7 +134,7 @@ if($Phase -eq 'Assemble'){
   @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17_benchui.exe"')|Set-Content "$dist/LANCER_BENCHMARK.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0z_gpu_analyzer"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z_GPU_ANALYZER.ps1 -Action Start -NoUpload %*','pause')|Set-Content "$dist/LANCER_ZGPU_LOCAL.bat" -Encoding ascii
   @('@echo off','cd /d "%~dp0z_gpu_analyzer"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File Z_GPU_ANALYZER.ps1 -Action Stop -NoUpload','pause')|Set-Content "$dist/ARRETER_ZGPU_LOCAL.bat" -Encoding ascii
-  $required=@('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','Qt6Core.dll','Qt6Gui.dll',
+  $required=@('LANCER_WARP.bat','LANCER_WARP_ZE2.bat','LANCER_WARP_008C.bat','moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','Qt6Core.dll','Qt6Gui.dll',
      'Qt6Widgets.dll','Qt6Network.dll','Qt6Multimedia.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll',
      'platforms/qwindows.dll','platforms/qoffscreen.dll','imageformats/qjpeg.dll','shaders/m3d_raytrace_compute.hlsl',
      'vulkan/raster.vert.spv','vulkan/raster.frag.spv','vulkan/raster_fast.frag.spv',
@@ -146,7 +144,7 @@ if($Phase -eq 'Assemble'){
      'v17_lt2_campaign.exe','BENCH_WARP.ps1','BENCH_WARP_10MIN.bat','BENCH_REFLETS.bat','WARP_LAST_EXTENDED.bat','BENCH_WARP_README.md','z_gpu_analyzer/ZGpuAnalyzer.exe','benchmark-civic/scene.json','scene-profiles/Z_SCENE_SET.json')
   foreach($item in $required){if(!(Test-Path -LiteralPath "$dist/$item" -PathType Leaf)){throw "Deployment incomplete: $item"}}
   $env:GITHUB_SHA|Set-Content "$dist/REVISION.txt" -Encoding ascii
-  @{product=$version;architecture='Windows x64';sourceCommit=$env:GITHUB_SHA;benchmarkRevision='003';
+  @{product=$version;architecture='Windows x64';sourceCommit=$env:GITHUB_SHA;benchmarkRevision='003';defaultOptics='ZE2';escargot='016';
      githubRunId=$env:GITHUB_RUN_ID;sceneReference='V17.650';sceneReferenceTag='scene-z-orb-V17.650';profileTag=$tag;profiles=@($profileHashes.Keys);
      offline=$true;sceneProfilesSha256=$profileHashes;vulkanCompute='C018';genesis='018';zgpu='006';hardwarePerformanceValidated=$false;nru012='disabled'} |
      ConvertTo-Json -Depth 8|Set-Content "$dist/BUILD_INFO.json" -Encoding utf8
@@ -157,8 +155,10 @@ if($Phase -eq 'Assemble'){
     'LANCER_WARP_008C.bat : selection explicite du mode historique 008C (comparaison).',
     'Vulkan : ZE2 SPIR-V non porte ; 008C desactive par defaut, activable explicitement par F8.',
     'BENCH_WARP_10MIN.bat -Probe Raster : diagnostic lumieres/ombres/normales, grille A/B, Vulkan 1/2 frames, parite PNG.',
-    'BENCH_REFLETS.bat : 6 vues jour/nuit, 12 configurations. Mesure native en mouvement puis PNG fixes hors chronometrage.',
-    'LT2.5, LT2 et DX11 : OFF / ZE2 / 008C. Vulkan : OFF / 008C. LT1 : OFF. MSAA 1x par defaut.',
+    'BENCH_REFLETS.bat mesure 8 configurations sur 6 vues jour/nuit, puis genere des PNG fixes hors chronometrage.',
+    'LT2.5, LT2 et DX11 comparent ZE2 module 016 avec OFF. Vulkan et LT1 restent sur OFF. MSAA 1x par defaut.',
+    'BENCH_REFLETS.bat -Include008C ajoute les 4 comparaisons historiques sur demande.',
+    'Les benchmarks court et long activent ZE2 module 016 sur LT2.5, LT2 et DX11. Option -NoZE2 pour le desactiver.',
     'Transmettre RAPPORT_REFLETS.zip. Les PNG restent sur le PC. Les resultats concernent la reference commune V17.650.',
     'BENCH_RASTER_HISTORY.ps1 : deux packages compatibles, une scene identique, campagnes A/B.',
     'LANCER_REFERENCE_650.bat : scene Z-ORB V17.650 commune pour les comparaisons.',
@@ -207,17 +207,30 @@ if($Phase -eq 'Smoke'){
       $plan=& "$dist/$launcher" -PlanOnly
       if($LASTEXITCODE){throw "Benchmark launcher plan failed: $launcher"}
       $parsed=($plan -join "`n")|ConvertFrom-Json
-      $expected=if($launcher -eq 'BENCH_WARP_10MIN.bat'){7}elseif($launcher -eq 'BENCH_REFLETS.bat'){12}else{13}
+      $expected=if($launcher -eq 'BENCH_WARP_10MIN.bat'){7}elseif($launcher -eq 'BENCH_REFLETS.bat'){8}else{13}
       if($launcher -eq 'BENCH_REFLETS.bat'){
         $names=@($parsed.cases|ForEach-Object {$_.Name})
         if($parsed.camera_count -ne 6 -or $parsed.probe -ne 'Escargot' -or $parsed.samples -ne 1){throw 'Wrong optical parameters'}
-        foreach($config in @('DX11-OFF','DX11-ZE2','DX11-008C','LT2-OFF','LT2-ZE2','LT2-008C','LT25-OFF','LT25-ZE2','LT25-008C','Vulkan-OFF','Vulkan-008C','LT1-OFF')){
+        foreach($config in @('DX11-OFF','DX11-ZE2','LT2-OFF','LT2-ZE2','LT25-OFF','LT25-ZE2','Vulkan-OFF','LT1-OFF')){
           if($names -notcontains $config){throw "Missing optics case $config"}
         }
       }
+      $on=@($parsed.cases|Where-Object {$_.Flags.CSE_WARP_ESCARGOT_MODE -eq 'ZE2'})
+      $onExpected=if($launcher -eq 'WARP_LAST_EXTENDED.bat'){5}else{3}
+      if($parsed.ze2_module -cne '016' -or $on.Count -ne $onExpected){throw "Wrong ZE2 016 plan: $launcher"}
+      if(@($parsed.cases|Where-Object {$_.Flags.CSE_WARP_ESCARGOT_MODE -eq '008C'}).Count){throw "Implicit 008C: $launcher"}
+      if(@($on|Where-Object {$_.Renderer -notin @('lt2-escargot','lt25-escargot','dx11-escargot')}).Count){throw 'Wrong ZE2 backend'}
       if($parsed.protocol -ne 'WARP-BENCH003' -or @($parsed.cases).Count -ne $expected){throw "Wrong benchmark plan: $launcher"}
       $plan|Set-Content "$diagnostics/$launcher.plan.json"
     }
+    $offPlan=& "$dist/BENCH_WARP_10MIN.bat" -PlanOnly -NoZE2
+    if($LASTEXITCODE){throw 'NoZE2 plan failed'}
+    $off=($offPlan -join "`n")|ConvertFrom-Json
+    if(@($off.cases).Count -ne 7 -or @($off.cases|Where-Object {$_.Renderer -like '*-escargot'}).Count){throw 'NoZE2 did not disable reflections'}
+    $oldPlan=& "$dist/BENCH_REFLETS.bat" -PlanOnly -Include008C
+    if($LASTEXITCODE){throw '008C comparison plan failed'}
+    $old=($oldPlan -join "`n")|ConvertFrom-Json
+    if(@($old.cases).Count -ne 12 -or @($old.cases|Where-Object {$_.Flags.CSE_WARP_ESCARGOT_MODE -eq '008C'}).Count -ne 4){throw 'Incorrect opt-in 008C plan'}
     # The CI runner has no hardware Vulkan ICD; validate DX11 via software only.
     $benchSmoke=Join-Path $diagnostics 'bench003-dx11-smoke'
     $bp=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $benchSmoke),'--warp-bench-case','dx11','--smoke','--bench-seconds','1','--bench-msaa','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench003.stdout" -RedirectStandardError "$diagnostics/bench003.stderr"

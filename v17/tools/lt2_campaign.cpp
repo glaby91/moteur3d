@@ -63,6 +63,14 @@ bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::
     result.telemetryWidth=req.width;result.telemetryHeight=req.height;result.cameraPose=pose;
     result.telemetryHour=req.renderHour;result.telemetryShadowHour=req.renderHour;
     result.directPresented=req.directPresent&&b.ok&&!b.nativeFallback;
+    // Check the effective path on every frame, including fixed-pose captures.
+    const char* opticalRequest=c.escargot?std::getenv("CSE_WARP_ESCARGOT_MODE"):nullptr;
+    if(opticalRequest&&b.ok){
+        const auto mode=QString::fromLatin1(opticalRequest);
+        if((mode==QStringLiteral("ZE2")||mode==QStringLiteral("008C"))&&!b.renderer.contains(mode)){
+            qWarning()<<"Optical path mismatch"<<mode<<b.renderer;return false;
+        }
+    }
     if(!b.ok||!b.stats.gpu||b.nativeFallback||!b.nativeFailure.isEmpty()||b.stats.lumaTrace2Enabled!=c.lt2||b.stats.lumaTrace2ScreenActive!=c.screen||b.stats.lumaTrace15Enabled!=c.surface||
        (c.surface&&(!b.stats.lumaTrace15Charts||!b.stats.lumaTrace15Mapped||b.stats.lumaTrace15VisibilityCells>b.stats.lumaTrace15RayCap))||b.stats.rasterMsaaActual!=requestedMsaa||
        (c.escargot&&(b.featureFallback||!b.escargotTelemetry.available||b.stats.zReflectActive!=0))||
@@ -212,7 +220,7 @@ int main(int argc,char** argv){
     }
     if(args.size()==2&&args[1]==QStringLiteral("--crossgpu-capabilities")){std::puts("CROSSGPU QUICK 001");return 0;}
     if(args.size()==2&&args[1]==QStringLiteral("--lt15-capabilities")){std::puts("LT2 V15 A/B protocol 1");return 0;}
-    if(args.size()==2&&args[1]==QStringLiteral("--warp-bench-capabilities")){std::puts("WARP BENCH003 dx11 vulkan lt1 lt2 lt25 shared reflets-r016");return 0;}
+    if(args.size()==2&&args[1]==QStringLiteral("--warp-bench-capabilities")){std::puts("WARP BENCH003 dx11 vulkan lt1 lt2 lt25 shared reflets-r" CSE_WARP_COMPONENT_ESCARGOT);return 0;}
     if(args.size()==2&&args[1]==QStringLiteral("--zscene-capabilities")){std::puts("ZSCENE PHOTO 001");return 0;}
     if(args.size()<3){qCritical()<<"Usage: v17_lt2_campaign scene.json output [--smoke] [--native] [--upload] [--photo-six|--photo-all]";return 2;}
     const bool smoke=args.contains("--smoke"),native=args.contains("--native"),send=args.contains("--upload");

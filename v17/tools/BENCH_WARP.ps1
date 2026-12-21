@@ -9,6 +9,8 @@ param(
  [ValidateRange(1,6)][int]$Views=6,
  [ValidateSet('All','DX11','Vulkan','LT1','LT2','LT25')][string]$Backend='All',
  [ValidateSet('None','DXGI','R028','Genesis','Shared','All','Raster','Escargot')][string]$Probe='None',
+ [switch]$NoZE2,
+ [switch]$Include008C,
  [switch]$PlanOnly,
  [string]$OutputDirectory
 )
@@ -22,6 +24,12 @@ $genesis=Join-Path $root 'v17_genesis010_bench.exe'
 function New-Case($group,$name,$renderer,$kind,$variant,$flags,[int]$msaa=0,[int]$seconds=180){
  [pscustomobject]@{Group=$group;Name=$name;Renderer=$renderer;Kind=$kind;Variant=$variant;Flags=$flags;Msaa=$msaa;MaxSeconds=$seconds}
 }
+function Enable-ZE2($flags){
+ $flags['CSE_WARP_ESCARGOT_MODE']='ZE2'
+ $flags['CSE_WARP_ESCARGOT_ATLAS_010']='1'
+ foreach($key in @('VISIBILITY','HITS','SHARED_LIGHT','ATOMIC_SOURCES')){$flags["CSE_WARP_ZE2_$key"]='1'}
+}
+if($Include008C -and $Probe -ne 'Escargot'){throw '-Include008C requires BENCH_REFLETS.bat or -Probe Escargot'}
 $primary=@(
  (New-Case 'DX11' 'DX11-opt' 'dx11' 'native' 'direct-resolve-on' @{CSE_WARP_DX_OPT_DIRECT_RESOLVE='1'}),
  (New-Case 'Vulkan' 'VK-opt' 'vulkan' 'native' 'incremental-on' @{CSE_WARP_VK_OPT_INCREMENTAL='1'}),
@@ -44,6 +52,15 @@ $extra=@(
 $cases=@($primary+$gen)
 if($Mode -eq 'Long'){$cases+=@($extra)}
 if($Backend -ne 'All'){$cases=@($cases|Where-Object {$_.Group -eq $Backend})}
+# Standard native runs follow the player. Diagnostic probes define their own controls.
+if($Probe -eq 'None' -and !$NoZE2){
+ foreach($entry in $cases){
+  if($entry.Kind -eq 'native' -and $entry.Group -in @('LT25','LT2','DX11')){
+   $entry.Renderer+='-escargot'
+   Enable-ZE2 $entry.Flags
+  }
+ }
+}
 if($Mode -eq 'Short'){$Views=1;$SecondsPerPose=5;$sampleMs=500;$budgetSeconds=575}
 else{$sampleMs=3000;$budgetSeconds=$HoursPerBackend*3600}
 if($Probe -ne 'None'){
@@ -95,17 +112,15 @@ if($Probe -ne 'None'){
   $Views=6;$SecondsPerPose=3
   foreach($group in @('LT25','LT2','DX11','Vulkan','LT1')){
    $kind=$group.ToLowerInvariant()
-   $variants=if($group -eq 'LT1'){@('OFF')}elseif($group -eq 'Vulkan'){@('OFF','008C')}else{@('OFF','ZE2','008C')}
+   $variants=@('OFF')
+   if(!$NoZE2 -and $group -in @('LT25','LT2','DX11')){$variants+='ZE2'}
+   if($Include008C -and $group -ne 'LT1'){$variants+='008C'}
    foreach($variant in $variants){
     $flags=@{}
     if($group -eq 'LT25'){
      foreach($key in @('GLOBAL','VISIBILITY_MEMO','SHARED_LIGHT_CACHE','UPLOAD_MEMO','OPT_SURFACE_REUSE')){$flags["CSE_WARP_LT25_$key"]='1'}
     }
-    if($variant -eq 'ZE2'){
-     $flags['CSE_WARP_ESCARGOT_MODE']='ZE2'
-     $flags['CSE_WARP_ESCARGOT_ATLAS_010']='1'
-     foreach($key in @('VISIBILITY','HITS','SHARED_LIGHT','ATOMIC_SOURCES')){$flags["CSE_WARP_ZE2_$key"]='1'}
-    }
+    if($variant -eq 'ZE2'){Enable-ZE2 $flags}
     if($variant -eq '008C'){$flags['CSE_WARP_ESCARGOT_MODE']='008C'}
     $renderer=if($variant -eq 'OFF'){$kind}else{"$kind-escargot"}
     $cases+=New-Case $group "$group-$variant" $renderer 'native' $variant $flags $Samples 420
@@ -116,6 +131,8 @@ if($Probe -ne 'None'){
 }
 
 $plan=[ordered]@{protocol='WARP-BENCH003';mode=$Mode;probe=$Probe;resolution=("{0}x{1}" -f [int]($Height*16/9),$Height);samples=$Samples;scene='V17.650';camera_count=$Views;seconds_per_pose=$SecondsPerPose;sample_interval_ms=$sampleMs;budget_seconds=$budgetSeconds;budget_scope=if($Probe -ne 'None'){'sum of independent probe deadlines'}elseif($Mode -eq 'Short'){'entire campaign'}else{'each backend'};genesis_instrument='separate offscreen timestamps';cases=$cases}
+$plan['ze2_module']='016'
+$plan['legacy_comparison']=[bool]$Include008C
 if($PlanOnly){$plan|ConvertTo-Json -Depth 6;return}
 foreach($file in @($scene,$native,$genesis)){if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing package file: $file. Extract the full Windows package."}}
 if(!$OutputDirectory){$OutputDirectory=Join-Path $root ('WARP_BENCH_'+$Mode.ToUpperInvariant()+$(if($Probe -ne 'None'){'_'+$Probe.ToUpperInvariant()})+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))}
@@ -144,7 +161,7 @@ $reflectionRows=New-Object 'System.Collections.Generic.List[object]'
 $index=0
 $active=$null
 function Directory-Bytes([string]$path){
- $m=Get-ChildItem -LiteralPath $path -File -Recurse -ErrorAction SilentlyContinue|Measure-Object -Property Length -Sum
+ $m=Get-ChildItem -LiteralPath $path -File -Recurse -ErrorAction SilentlyContinue|Where-Object {$Probe -ne 'Escargot' -or $_.Extension -ne '.png'}|Measure-Object -Property Length -Sum
  return [long]$m.Sum
 }
 function Add-Status($entry,$round,$status,$exitCode,$seconds,$rel,$valid){
@@ -168,6 +185,8 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
  $prefix=Join-Path $dir 'genesis'
  if($entry.Kind -in @('native','image')){
   $exe=$native
+  $optics=if($entry.Flags.CSE_WARP_ESCARGOT_MODE -eq 'ZE2'){'ZE2 module 016'}elseif($entry.Flags.CSE_WARP_ESCARGOT_MODE -eq '008C'){'008C (historique)'}else{'OFF'}
+  Write-Host "[$($entry.Name)] Z Escargot $optics - MSAA ${caseSamples}x"
   $arguments=@(('"{0}"' -f $scene),('"{0}"' -f $dir),'--warp-bench-case',$entry.Renderer,'--bench-height',"$Height",'--bench-views',"$Views",'--bench-seconds',"$SecondsPerPose",'--bench-msaa',"$caseSamples",'--bench-sample-ms',"$sampleMs")
   if($entry.Kind -eq 'native'){$arguments+='--native';if($Mode -eq 'Short'){$arguments+='--bench-moving-only'}}
   if($Probe -eq 'Escargot'){$arguments+='--bench-reflections'}
@@ -216,6 +235,9 @@ function Run-Case($entry,[int]$round,[datetime]$deadline){
    $expected=if($Mode -eq 'Short' -and $entry.Kind -eq 'native'){2*$Views}else{4*$Views}
    if($entry.Renderer -eq 'shared'){$expected*=5}
    if($state -eq 'error' -and $code -eq 0 -and $end.Count -eq 1 -and $end[0].failed_cases -eq 0 -and $valid -eq $expected -and $end[0].completed_cases -eq $expected){$state='ok'}
+   if($state -eq 'ok' -and $entry.Flags.CSE_WARP_ESCARGOT_MODE -eq 'ZE2'){
+    if(@($measures|Where-Object {$_.optical_mode -ne 'ZE2' -or $_.optical_module -cne '016'}).Count){$state='ZE2_016_not_observed'}
+   }
    if($state -eq 'ok' -and $Probe -eq 'Raster' -and $entry.Variant -in @('full-quality-grid','parity-candidate')){
     $log=Get-Content (Join-Path $dir 'frames.jsonl') -Raw
     if($log -notmatch '"zmemory_grid_enabled"\s*:\s*true'){$state='grid_path_not_observed'}
