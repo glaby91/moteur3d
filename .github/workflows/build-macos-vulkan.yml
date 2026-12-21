@@ -2,7 +2,7 @@ name: V17 macOS ARM64 Vulkan experimental
 run-name: CSE WARP macOS ARM64 MoltenVK build ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'test/macos-metal-vulkan', 'fix/v17-scene-optional-desktop', 'feature/z-escargot-spirv-module']
+    branches: [master, 'test/macos-metal-vulkan', 'fix/v17-scene-optional-desktop', 'feature/z-escargot-spirv-module', 'feature/warp-017050-lt1-lt25']
     paths: ['.github/workflows/build-macos-vulkan.yml','v16/**','v17/**','engine/**','experiments/**']
   workflow_dispatch:
 permissions:
@@ -51,19 +51,19 @@ jobs:
           test -d "$sdk/include/vulkan"
           echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
           find "$sdk/share/vulkan/icd.d" -maxdepth 1 -type f -print | tee "$GITHUB_WORKSPACE/results/icds.txt"
-      - name: Resolve engine version and pinned benchmark scene V17.648
+      - name: Resolve engine version and pinned benchmark scene V17.653
         run: |
           set -euo pipefail
           product="$(python3 -c 'import json; v=json.load(open("v17/version.json"))["engine"]; print("%d.%03d"%(v["major"],v["build"]))')"
           echo "V17_PRODUCT=$product" >> "$GITHUB_ENV"
-          # Same immutable V17.648 scene is hash-pinned across platform builds.
+          # Same immutable V17.653 scene is hash-pinned across platform builds.
           cat >> "$GITHUB_ENV" <<'ENV'
-          SCENE_TAG=scene-reflect-V17.648
-          SCENE_REVISION=V17.648
-          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/V17-scene.zip
-          SCENE_ZIP_SHA=dd550759da6994f075e84a8fd277742bebb7a1eafe0dea75acc6dd2efae7d8b7
-          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.648/SCENE_VERSION.json
-          SCENE_MANIFEST_SHA=3b466ae24a4c8abc4c4343a96283198a2ded672f8731151190e5084f585888b2
+          SCENE_TAG=scene-reflect-V17.653
+          SCENE_REVISION=V17.653
+          SCENE_ZIP_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17-scene.zip
+          SCENE_ZIP_SHA=08f5d9f0e4dfdd901ea20217d755333489dbb1c369ac83d9dec308cb4a64bce5
+          SCENE_MANIFEST_URL=https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/SCENE_VERSION.json
+          SCENE_MANIFEST_SHA=0713a6eb8252108e99942359e13d1a7ed0e28142854394b5f99be72e4dd4b37c
           ENV
       - name: Download and verify exact scene release
         run: |
@@ -81,7 +81,7 @@ jobs:
           manifest = json.loads((root / "SCENE_VERSION.json").read_text())
           scene = json.loads((root / "benchmark-civic/scene.json").read_text())
           assert manifest["repository"] == "glaby91/moteur3d-scene"
-          assert manifest["channel"] == "reflect" and manifest["tag"] == sys.argv[3]
+          assert manifest["channel"] == "principal-z-orb" and manifest["tag"] == sys.argv[3]
           assert manifest["scene"] == "benchmark-civic/scene.json"
           assert manifest["revision"] == scene["revision"] == sys.argv[2]
           print("Verified bundled scene:", scene["revision"])
