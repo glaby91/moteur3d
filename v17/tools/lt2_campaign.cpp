@@ -68,7 +68,7 @@ bool renderOne(Request& req,const m3d::ShadowMap& shadow,Case c,const m3d::v16::
        (c.escargot&&(!b.renderer.contains(QStringLiteral("Object 008"))||b.stats.zReflectActive!=0))||
        (c.backend==6&&!c.escargot&&(b.stats.zReflectActive!=0||b.stats.zReflectEnabled))||
        (req.directPresent&&b.stats.readbackBufferCount!=0)){
-        qWarning()<<"Renderer rejected:"<<caseName(c)<<"native fallback:"<<b.nativeFallback<<"MSAA actual:"<<b.stats.rasterMsaaActual<<"reason:"<<QString::fromStdWString(b.reason)<<b.nativeFailure;return false;
+        qWarning()<<"Renderer rejected:"<<caseName(c)<<"native fallback:"<<b.nativeFallback<<"MSAA requested/actual:"<<requestedMsaa<<b.stats.rasterMsaaActual<<"GPU:"<<b.stats.gpu<<"LT2 requested/actual:"<<c.lt2<<b.stats.lumaTrace2Enabled<<"LT15 requested/actual:"<<c.surface<<b.stats.lumaTrace15Enabled<<"readback buffers:"<<b.stats.readbackBufferCount<<"reason:"<<QString::fromStdWString(b.reason)<<b.nativeFailure;return false;
     }
     if(!req.directPresent){
         if(b.pixels.size()!=size_t(req.width)*size_t(req.height))return false;
@@ -222,14 +222,38 @@ int main(int argc,char** argv){
     QDir out(args[2]);if(!QDir().mkpath(out.absolutePath()))return 3;
     QFile frames(out.filePath("frames.jsonl")),summaries(out.filePath("summary.jsonl"));
     if(!frames.open(QIODevice::WriteOnly|QIODevice::NewOnly)||!summaries.open(QIODevice::WriteOnly|QIODevice::NewOnly))return 3;
-    QFile sf(args[1]);if(!sf.open(QIODevice::ReadOnly))return 4;
-    const QString revision=QJsonDocument::fromJson(sf.readAll()).object().value("revision").toString();sf.close();
-    if(revision.isEmpty())return 4;
+    // Real campaigns require an authored scene revision. The small legacy
+    // v16 smoke fixture has only name + version, so identify it explicitly
+    // without pretending it is the benchmark-civic V17.650 reference.
+    auto manifestFailure=[&](const QString& reason){
+        qCritical().noquote()<<"Scene manifest error:"<<args[1]<<reason;
+        append(summaries,QJsonObject{{"type","benchmark_error"},{"stage","scene_manifest"},{"reason",reason},{"path",args[1]}});
+        return 4;
+    };
+    QFile sf(args[1]);
+    if(!sf.open(QIODevice::ReadOnly))return manifestFailure(sf.errorString());
+    QJsonParseError parseError;
+    const auto manifest=QJsonDocument::fromJson(sf.readAll(),&parseError);
+    sf.close();
+    if(parseError.error!=QJsonParseError::NoError||!manifest.isObject())
+        return manifestFailure(QStringLiteral("Invalid scene JSON: %1").arg(parseError.errorString()));
+    const auto sceneManifest=manifest.object();
+    QString revision=sceneManifest.value("revision").toString().trimmed();
+    QString revisionSource=QStringLiteral("manifest_revision");
+    if(revision.isEmpty()){
+        const QString name=sceneManifest.value("name").toString().trimmed();
+        const int version=sceneManifest.value("version").toInt(-1);
+        if(!warpBench||!smoke||sceneManifest.value("format").toString()!=QStringLiteral("m3d-scene-v16")||name.isEmpty()||version<1)
+            return manifestFailure(QStringLiteral("Missing authored scene revision (required outside BENCH001 smoke fixtures)"));
+        revision=QStringLiteral("fixture:%1:v%2").arg(name).arg(version);
+        revisionSource=QStringLiteral("fixture_version");
+        qInfo().noquote()<<"BENCH001 legacy smoke fixture:"<<revision;
+    }
     const int width=warpBench?(smoke?320:benchHeight*16/9):smoke?320:(scenePhoto||compare010)?1920:photo?960:1280,height=warpBench?(smoke?180:benchHeight):smoke?180:(scenePhoto||compare010)?1080:photo?540:720,tex=smoke?256:(scenePhoto||compare010)?2048:photo?1024:2048;
     const int expected=warpBench?(smoke?1:benchViews*2*(benchMovingOnly?1:2)):quick?2:compare010?(smoke?(selected010.surface?2:1):native?24:12):scenePhoto?requestedViews*2:photoAll?36:photo?12:smoke?5:96;
     QJsonObject metadata{{"type","benchmark_start"},{"engine",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
         {"build",QStringLiteral(CSE_WARP_CI_BUILD)},{"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"lt2_revision",selected010.surface?"V15":compare010&&!selected010.screen?"009":"010"},{"lt2010_mode",mode010},{"lt2_screen_requested",selected010.screen},{"campaign_revision",warpBench?"warp-bench001":quick?"crossgpu-quick-001":compare010?"lt2010-ab-001":scenePhoto?"zscene-photo-001":photo?"photo-006":"002"},{"expected_cases",expected},{"msaa_requested",warpBench?benchMsaa:1},{"anisotropy_requested",8},{"vk_msaa_env",QString::number(warpBench?benchMsaa:1)},{"vk_present_requested","IMMEDIATE"},
-        {"scene",revision},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
+        {"scene",revision},{"scene_revision_source",revisionSource},{"os",QSysInfo::prettyProductName()},{"adapter",adapterLabel()},{"warp_requested",qEnvironmentVariableIntValue("M3D_V16_FORCE_WARP")==1},
         {"requested_gpu_vendor",QString::fromUtf8(qgetenv("M3D_BENCH_GPU_VENDOR"))},{"quick",quick},{"native",native},{"width",width},{"height",height},{"texture_resolution",tex},{"smoke",smoke},{"photo_only",photo},{"lt2_work_budget",512},
         {"lt2_p6_requested",qgetenv("M3D_V17_LUMATRACE2_P6")==QByteArray("1")},
         {"lt2_keep_active_reference",qgetenv("M3D_V17_LUMATRACE2_KEEP_ACTIVE_REFERENCE")==QByteArray("1")},

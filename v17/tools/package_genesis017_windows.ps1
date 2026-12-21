@@ -205,8 +205,23 @@ if($Phase -eq 'Smoke'){
       Get-Content "$benchSmoke/summary.jsonl" -Tail 20 -ErrorAction SilentlyContinue|Write-Host
       throw "BENCH001 DX11 software smoke failed: $($bp.ExitCode)"
     }
-    $measures=@(Get-Content "$benchSmoke/summary.jsonl"|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.type -eq 'benchmark_case'})
-    if($measures.Count -ne 1 -or $measures[0].frames -lt 1){throw 'BENCH001 missing actual software smoke measurements'}
+    $records=@(Get-Content "$benchSmoke/summary.jsonl"|ForEach-Object {$_|ConvertFrom-Json})
+    $starts=@($records|Where-Object {$_.type -eq 'benchmark_start'})
+    $measures=@($records|Where-Object {$_.type -eq 'benchmark_case'})
+    $ends=@($records|Where-Object {$_.type -eq 'benchmark_end'})
+    if($starts.Count -ne 1 -or $starts[0].scene -ne 'fixture:Pavillon 01:v1' -or $starts[0].scene_revision_source -ne 'fixture_version' -or
+       $measures.Count -ne 1 -or $measures[0].frames -lt 1 -or $measures[0].backend -ne 4 -or $measures[0].msaa_actual -ne 1 -or
+       $ends.Count -ne 1 -or $ends[0].completed_cases -ne 1 -or $ends[0].failed_cases -ne 0){
+      throw 'BENCH001 missing or invalid actual software smoke measurements'
+    }
+    if(!$measures[0].capture -or !(Test-Path -LiteralPath (Join-Path $benchSmoke $measures[0].capture) -PathType Leaf)){throw 'BENCH001 smoke render image missing'}
+    Write-Host "PASS BENCH001 DX11 software render: $($measures[0].frames) measured frames"
+    # Outside explicit smoke mode a legacy fixture must not be mistaken for V17.650.
+    $negative=Join-Path $diagnostics 'bench001-revision-negative'
+    $np=Start-Process -FilePath "$dist/v17_lt2_campaign.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $negative),'--warp-bench-case','dx11','--bench-seconds','1') -WorkingDirectory $dist -PassThru -RedirectStandardOutput "$diagnostics/bench001-negative.stdout" -RedirectStandardError "$diagnostics/bench001-negative.stderr"
+    if(!$np.WaitForExit(20000)){$np.Kill();throw 'BENCH001 negative revision test timed out'}
+    if($np.ExitCode -ne 4 -or (Get-Content "$diagnostics/bench001-negative.stderr" -Raw) -notmatch 'Missing authored scene revision'){throw 'BENCH001 accepted an unversioned scene outside smoke mode'}
+    Write-Host 'PASS BENCH001 strict production revision requirement'
     # Actual deployed runtime load on the bundled reference and all four profiles.
     foreach($scene in @('benchmark-civic/scene.json','scene-profiles/master/scene.json','scene-profiles/dx11/scene.json','scene-profiles/vulkan/scene.json','scene-profiles/lt/scene.json')){
       Write-Host "Checking deployed scene $scene"
