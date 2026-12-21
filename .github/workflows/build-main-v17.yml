@@ -1,11 +1,17 @@
 name: CSE WARP V17 — Main Windows x64
 run-name: CSE WARP V17.037 — Snail Vision F1 native swapchain hotfix — ${{ github.ref_name }} (GitHub build ${{ github.run_number }})
 on:
-  # Explicit validation commits only; ordinary source pushes do not trigger compilation.
-  # Authorized LT2.010 + ZSCENE001 build; source-only commits do not trigger.
+  # Compile source changes on all supported CI targets. Pushes run fast validation;
+  # the historical campaign remains opt-in through workflow_dispatch.
   push:
     branches: [master, 'codex/cpu-pbr-gi-unified-build-20261211', 'integration/v17-memory004-master', 'feature/z-light-001', 'feature/z-shadow-001', 'feature/z-shadow-003-light-002', 'feature/z-shadow-004', 'feature/z-render-parity-001', 'feature/z-shadow-005']
-    paths: ['.github/workflows/build-main-v17.yml']
+    paths:
+      - '.github/workflows/build-main-v17.yml'
+      - 'v17/**'
+      - 'v16/**'
+      - 'engine/**'
+      - 'cmake/**'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/**'
   workflow_dispatch:
     inputs:
       validation_mode:
