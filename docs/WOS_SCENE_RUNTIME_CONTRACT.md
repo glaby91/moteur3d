@@ -1,38 +1,29 @@
-# WOS scene runtime: thread and scene-package contract
+# WOS scene runtime
 
-This is a preparation note. It does not claim that a WOS runtime or the geode environment APIs are implemented, and it does not request or run a build.
+WARP now contains a small scene-bound WOS 0.2 event runtime. It loads only the manifest beside the selected scene, checks the exact scene revision and SHA-256 of every referenced file, then runs its 50 ms scheduler on a dedicated thread.
 
-## Runtime ownership
+## Supported scene actions
 
-- The WOS interpreter/scheduler owns a dedicated script thread.
-- PhysicsCore owns a separate physics thread.
-- WOS sends physics commands through a thread-safe command queue.
-- PhysicsCore publishes motion, limit, blocked and state events through an event queue consumed by WOS.
-- Rendering consumes published transforms and scene/environment state. It does not run WOS rules or own physical simulation.
-- The detachable Physics panel may expose script activation and status, but it does not execute script logic on the UI thread.
+The WOS runtime currently recognizes:
 
-The existing verrière event vocabulary remains the starting contract: TransformChanged, LimitReached, and Blocked. A script command must not synchronously rebuild scene acceleration structures on the input or render thread.
+- `Input.key_pressed(O)` → `verriere.toggle`. The action is queued onto the UI event loop, then PhysicsCore receives the target toggle through its own worker thread.
+- `Scene.tick()` → `scene.environment.tick` and `scene.audio.tick`. Time and audio updates are dispatched to the UI/audio bridge; the renderer never executes script rules.
 
-## Scene-bound script package
+The detachable **Moteur physique** panel now contains simulation controls, the scene-script activation/status control, solar hour, day/night and automatic exterior-light controls. If a scene has no valid WOS bundle, the current built-in day/night and audio paths remain available, and WOS controls report why the bundle did not load.
 
-Scene behavior is authored in WOS files delivered with the scene archive. The engine runtime loads only the scripts referenced by the downloaded scene's script manifest. No engine-wide defaults may silently substitute for missing scene scripts.
+## Thread and motion ownership
 
-The scene bundle under preparation declares these responsibilities:
+- The WOS scheduler owns a dedicated script thread.
+- PhysicsCore owns a separate simulation thread and reports slider travel and end-stop state.
+- The UI forwards the WOS action to PhysicsCore without waiting for the render.
+- Triangle updates and BVH refits remain serialized with rendering on the persistent render worker. Geometry publication is capped at 10 Hz; physics integration remains at 60 Hz. This reduces repeated full-scene invalidation while the roof moves.
 
-- Verrière controls and physical stops.
-- Time and day/night control.
-- Exterior light activation.
-- Audio zones for the plaza, building and each geode, including the muffled geode mix.
-- Local sound assets and speaker layout needed for offline playback.
+## Scene acoustics
 
-Runtime calls for audio zones, environment time, and light groups still need an explicit WOS contract before executable scripts are authored. Do not invent call names in scene scripts.
+The audio bridge derives the two geode centers from the scene's outer facet objects at scene load. Inside either geode, it smoothly lowers the radio gain and applies a low-pass filter. The audio mixer applies the smoothing on the audio path; the renderer does not wait for it. A semantic scene-object bounds check applies a smaller attenuation/filter inside parents named building, palace, hall or bâtiment. Existing speaker distance falloff continues to attenuate the plaza sound with distance.
 
-## Non-blocking behavior
+## Scene package
 
-Scene-script ticks must not wait for physics, audio decoding, BVH construction, or a render. Commands are queued; state changes return as events. The transition and status UI can therefore update while the scene continues rendering.
+The scene release branch contains `scene-scripts/manifest.json` and `scene-scripts/scene_runtime.wos` for V17.653. The staging helper copies the manifest and all SHA-256-verified files into `benchmark-civic/scripts/`, and archive validation checks their revision and hashes. V17.653 itself is unchanged; this bundle is prepared on the scene feature branch.
 
-## Delivery gate
-
-Before a scene release is published, the downloadable ZIP must contain the WOS manifest, all referenced .wos files, and all referenced local assets. A package validator must reject missing files and a manifest revision that differs from SCENE_VERSION.json.
-
-This note makes no source-code/runtime claim. It records the interface and packaging work needed before a no-compile review can be considered complete.
+No compilation, tests or GitHub Actions workflow was started for these changes. Runtime behavior and build compatibility still require a later Windows validation run.
