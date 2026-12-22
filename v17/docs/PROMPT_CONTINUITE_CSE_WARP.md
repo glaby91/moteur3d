@@ -19,6 +19,10 @@ Tu travailles sur le dépôt `glaby91/moteur3d`. Le but est de livrer le changem
 ## Build et compte rendu
 
 9. Respecter la consigne de compilation : ne pas compiler localement si l’utilisateur l’a interdit. Une demande explicite de test GitHub autorise le workflow nécessaire, même s’il compile ; signaler clairement ce fait.
+   - **WARP en mode développement :** recompiler Windows uniquement par défaut. Ajouter Android ou une autre plateforme uniquement si la demande le précise (par exemple une optimisation Android).
+   - **Compilation générale :** compiler toutes les versions/plateformes prévues par le workflow général et intégrer la scène correspondante dans le paquet livré. Vérifier la révision de scène et le manifeste.
+   - **Branche annexe :** ne pas embarquer la scène dans le paquet de compilation. Au lancement, WARP télécharge la scène via le mécanisme de mise à jour configuré. Vérifier que le paquet conserve ce comportement et que le téléchargement pointe vers la bonne scène/version.
+   - Ces règles ne remplacent pas une consigne explicite « ne pas compiler » : dans ce cas, modifier/préparer seulement et ne lancer aucun workflow de compilation.
 10. Sur échec CI, relever la première erreur causale, distinguer un défaut du changement d’un défaut préexistant, corriger le minimum nécessaire et relancer. Ne pas compter l’échec d’un autre composant comme test réussi.
 11. Avant de conclure, vérifier l’état final du workflow, que le test ciblé a effectivement été exécuté, les artefacts attendus et leur contenu. Indiquer les limites et les révisions exactes.
 
