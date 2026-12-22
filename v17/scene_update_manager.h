@@ -450,9 +450,10 @@ private:
         }
         QFile::remove(archivePath_);
         QDir(stagingPath_).removeRecursively();
+        const bool installedObjectScenePackage=expectedObjectScenePackage_;
         downloading_=false;
         expectedObjectScenePackage_=false;
-        currentObjectScenePresent_=true;
+        currentObjectScenePresent_=installedObjectScenePackage;
         setStatus(QStringLiteral("Scène %1 téléchargée et validée.")
                   .arg(expectedRevision_),15000);
         keepLocal_={};
