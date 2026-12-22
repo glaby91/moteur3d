@@ -3502,7 +3502,7 @@ private:
         advancedRender->setObjectName(QStringLiteral("v17AdvancedRendererControls"));
         advancedRender->setChecked(qEnvironmentVariableIntValue("CSE_WARP_ADVANCED_UI")==1);
         vertical->addWidget(advancedRender);
-        auto refreshRenderControls=[this,form,rasterForm,rasterQuality,fastBackend,advancedRender,lt2Box](){
+        auto refreshRenderControls=[this,form,rasterForm,rasterQuality,fastBackend,advancedRender,ltProfileBox_](){
             const int index=backendBox_->currentIndex();
             const bool advanced=advancedRender->isChecked();
             const bool cpu=cse::v17render::isCpu(index);
@@ -3518,7 +3518,7 @@ private:
                     for(int i:{2,3})view->setRowHidden(i,!advanced&&i!=index);
             }
             row(form,directDisplayBox_,raster&&advanced);
-            row(form,lt2Box,lt);
+            row(form,ltProfileBox_,lt);
             row(form,escargotBox_,supportsEscargotBackend(index));
             row(form,giSamples_,cpu);
             row(form,giBounces_,cpu);
