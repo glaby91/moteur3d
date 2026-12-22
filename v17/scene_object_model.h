@@ -162,8 +162,9 @@ inline bool validTransform(const Transform& t) {
         return false;
     const double norm2 = t.rotation.x*t.rotation.x + t.rotation.y*t.rotation.y +
                          t.rotation.z*t.rotation.z + t.rotation.w*t.rotation.w;
-    return norm2 > 1e-18 && std::abs(t.scale.x) > 1e-12 &&
-           std::abs(t.scale.y) > 1e-12 && std::abs(t.scale.z) > 1e-12;
+    return std::isfinite(norm2) && norm2 > 1e-18 &&
+           std::abs(t.scale.x) > 1e-12 && std::abs(t.scale.y) > 1e-12 &&
+           std::abs(t.scale.z) > 1e-12;
 }
 
 inline bool worldMatrix(const Scene& scene, const std::string& instanceId, Matrix4& result) {
@@ -204,6 +205,53 @@ inline bool partWorldMatrix(const Scene& scene, const std::string& instanceId,
     if (!worldMatrix(scene, instanceId, instanceWorld)) return false;
     result = multiplyMatrices(instanceWorld, matrixFromTransform(part->transform));
     return true;
+}
+
+inline std::vector<std::string> instancesWithSemantic(const Scene& scene,
+                                                           const std::string& semantic) {
+    std::vector<std::string> result;
+    for (const auto& entry : scene.instances) {
+        const Instance& instance = entry.second;
+        const auto asset = scene.assets.find(instance.asset);
+        const bool instanceMatch = std::find(instance.semantic.begin(), instance.semantic.end(),
+                                             semantic) != instance.semantic.end();
+        const bool assetMatch = asset != scene.assets.end() &&
+            std::find(asset->second.semantic.begin(), asset->second.semantic.end(),
+                      semantic) != asset->second.semantic.end();
+        if (instanceMatch || assetMatch) result.push_back(entry.first);
+    }
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+inline std::vector<std::string> partsWithSemantic(const Scene& scene,
+                                                  const std::string& assetId,
+                                                  const std::string& semantic) {
+    std::vector<std::string> result;
+    const auto asset = scene.assets.find(assetId);
+    if (asset == scene.assets.end()) return result;
+    for (const Part& part : asset->second.parts)
+        if (std::find(part.semantic.begin(), part.semantic.end(), semantic) != part.semantic.end())
+            result.push_back(part.id);
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+inline bool materialForInstance(const Scene& scene, const std::string& instanceId,
+                                const std::string& materialSlot, std::string& materialId) {
+    const auto instance = scene.instances.find(instanceId);
+    if (instance == scene.instances.end()) return false;
+    const auto overrideIt = instance->second.materialOverrides.find(materialSlot);
+    if (overrideIt != instance->second.materialOverrides.end()) {
+        materialId = overrideIt->second;
+        return !materialId.empty();
+    }
+    const auto asset = scene.assets.find(instance->second.asset);
+    if (asset == scene.assets.end()) return false;
+    const auto materialIt = asset->second.materials.find(materialSlot);
+    if (materialIt == asset->second.materials.end()) return false;
+    materialId = materialIt->second;
+    return !materialId.empty();
 }
 
 inline std::vector<ValidationIssue> validate(const Scene& scene) {
