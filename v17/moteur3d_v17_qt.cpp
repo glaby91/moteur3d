@@ -1283,6 +1283,8 @@ private:
     std::array<std::string,2> physicsObjectIds_{};
     std::array<std::string,2> physicsSliderIds_{{"verriere.rail.1","verriere.rail.2"}};
     std::array<int,2> physicsFirstTriangles_{},physicsTriangleCounts_{};
+    std::vector<int> physicsBvhRefitOrder_;
+    std::vector<uint32_t> physicsLumaTraceBvh4RefitOrder_;
     std::array<float,2> physicsAppliedOffsets_{},physicsOpenOffsets_{};
     std::array<bool,2> physicsEndStopSignals_{{false,false}};
     bool physicsTargetOpen_=false;
@@ -1684,33 +1686,40 @@ private:
     }
     static V physicsMin(V a,V b){return{std::min(a.x,b.x),std::min(a.y,b.y),std::min(a.z,b.z)};}
     static V physicsMax(V a,V b){return{std::max(a.x,b.x),std::max(a.y,b.y),std::max(a.z,b.z)};}
-    static bool refitPhysicsBvhNode(Scene& scene,int index){
-        if(index<0||index>=int(scene.node.size()))return false;
-        Node& node=scene.node[size_t(index)];
-        V lo{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
-        V hi{-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()};
-        if(node.count>0){
-            const int end=node.start+node.count;
-            if(node.start<0||end>int(scene.order.size()))return false;
-            for(int i=node.start;i<end;++i){
-                const uint32_t id=scene.order[size_t(i)];
-                if(id>=scene.obj.size())return false;
-                lo=physicsMin(lo,scene.obj[size_t(id)].mn);
-                hi=physicsMax(hi,scene.obj[size_t(id)].mx);
+    static bool refitPhysicsBvhNodes(Scene& scene,const std::vector<int>& postorder){
+        if(postorder.empty())return false;
+        for(int index:postorder){
+            if(index<0||index>=int(scene.node.size()))return false;
+            Node& node=scene.node[size_t(index)];
+            V lo{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
+            V hi{-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()};
+            if(node.count>0){
+                const int64_t end=int64_t(node.start)+int64_t(node.count);
+                if(node.start<0||end>int64_t(scene.order.size()))return false;
+                for(int64_t at=node.start;at<end;++at){
+                    const uint32_t id=scene.order[size_t(at)];
+                    if(id>=scene.obj.size())return false;
+                    lo=physicsMin(lo,scene.obj[size_t(id)].mn);
+                    hi=physicsMax(hi,scene.obj[size_t(id)].mx);
+                }
+            }else{
+                if(node.left<0||node.right<0||
+                   node.left>=int(scene.node.size())||node.right>=int(scene.node.size()))return false;
+                lo=physicsMin(scene.node[size_t(node.left)].mn,scene.node[size_t(node.right)].mn);
+                hi=physicsMax(scene.node[size_t(node.left)].mx,scene.node[size_t(node.right)].mx);
             }
-        }else{
-            if(node.left<0||node.right<0||!refitPhysicsBvhNode(scene,node.left)||!refitPhysicsBvhNode(scene,node.right))return false;
-            lo=physicsMin(scene.node[size_t(node.left)].mn,scene.node[size_t(node.right)].mn);
-            hi=physicsMax(scene.node[size_t(node.left)].mx,scene.node[size_t(node.right)].mx);
+            node.mn=lo;node.mx=hi;
+            if(!std::isfinite(lo.x)||!std::isfinite(lo.y)||!std::isfinite(lo.z)||
+               !std::isfinite(hi.x)||!std::isfinite(hi.y)||!std::isfinite(hi.z))return false;
         }
-        node.mn=lo;node.mx=hi;
-        return std::isfinite(lo.x)&&std::isfinite(lo.y)&&std::isfinite(lo.z)&&std::isfinite(hi.x)&&std::isfinite(hi.y)&&std::isfinite(hi.z);
+        return true;
     }
     template<class Bvh4>
-    static bool refitPhysicsLumaTraceBvh4(const Scene& scene,Bvh4& bvh){
-        if(bvh.nodes.empty()||bvh.primitiveCount!=scene.order.size())return false;
-        for(size_t reverse=bvh.nodes.size();reverse>0;--reverse){
-            auto& node=bvh.nodes[reverse-1];
+    static bool refitPhysicsLumaTraceBvh4(const Scene& scene,Bvh4& bvh,const std::vector<uint32_t>& postorder){
+        if(bvh.nodes.empty()||bvh.primitiveCount!=scene.order.size()||postorder.empty())return false;
+        for(uint32_t index:postorder){
+            if(index>=bvh.nodes.size())return false;
+            auto& node=bvh.nodes[index];
             V lo{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
             V hi{-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()};
             if(node.primitiveCount){
@@ -1828,6 +1837,8 @@ private:
         physicsObjectIds_={};
         physicsFirstTriangles_={};
         physicsTriangleCounts_={};
+        physicsBvhRefitOrder_.clear();
+        physicsLumaTraceBvh4RefitOrder_.clear();
         physicsAppliedOffsets_={};
         physicsOpenOffsets_={};
         physicsEndStopSignals_={{true,true}};
@@ -1874,6 +1885,108 @@ private:
             physicsObjectIds_[i]=leaves[i+1]->id.toStdString();
             physicsFirstTriangles_[i]=leaves[i+1]->firstTriangle;
             physicsTriangleCounts_[i]=leaves[i+1]->triangleCount;
+        }
+
+        // Cache only the BVH nodes that contain moving-panel triangles, in
+        // child-before-parent order. The full trees are scanned once per scene
+        // load; each animation frame refits only these cached nodes.
+        auto panelForTriangle=[this](uint32_t id)->int{
+            for(size_t panel=0;panel<physicsFirstTriangles_.size();++panel){
+                const uint64_t first=uint64_t(physicsFirstTriangles_[panel]);
+                const uint64_t end=first+uint64_t(physicsTriangleCounts_[panel]);
+                if(uint64_t(id)>=first&&uint64_t(id)<end)return int(panel);
+            }
+            return -1;
+        };
+        if(scene.root>=0){
+            std::vector<uint8_t> state(scene.node.size(),0),affected(scene.node.size(),0);
+            std::array<bool,2> found{{false,false}};
+            auto collect=[&](auto&& self,int index)->int{
+                if(index<0||index>=int(scene.node.size()))return -1;
+                const size_t slot=size_t(index);
+                if(state[slot]==1)return -1;
+                if(state[slot]==2)return affected[slot]?1:0;
+                state[slot]=1;
+                const Node& node=scene.node[slot];
+                bool touches=false;
+                if(node.count<0)return -1;
+                if(node.count>0){
+                    const int64_t end=int64_t(node.start)+int64_t(node.count);
+                    if(node.start<0||end>int64_t(scene.order.size()))return -1;
+                    for(int64_t at=node.start;at<end;++at){
+                        const uint32_t id=scene.order[size_t(at)];
+                        if(id>=scene.obj.size())return -1;
+                        const int panel=panelForTriangle(id);
+                        if(panel>=0){touches=true;found[size_t(panel)]=true;}
+                    }
+                }else{
+                    const int left=self(self,node.left);
+                    const int right=self(self,node.right);
+                    if(left<0||right<0)return -1;
+                    touches=left>0||right>0;
+                }
+                state[slot]=2;
+                affected[slot]=touches?1:0;
+                if(touches)physicsBvhRefitOrder_.push_back(index);
+                return touches?1:0;
+            };
+            const int rootTouches=collect(collect,scene.root);
+            if(rootTouches<0||!found[0]||!found[1]){
+                physicsBvhRefitOrder_.clear();
+                statusBar()->showMessage(QStringLiteral("Préparation du BVH de la verrière impossible."),7000);
+                updatePhysicsPanel();
+                return;
+            }
+        }
+        auto& bvh4=runtime_->lumaTraceBvh4;
+        if(bvh4.primitiveCount){
+            if(bvh4.nodes.empty()||bvh4.primitiveCount!=scene.order.size()){
+                physicsBvhRefitOrder_.clear();
+                statusBar()->showMessage(QStringLiteral("Préparation du BVH LumaTrace de la verrière impossible."),7000);
+                updatePhysicsPanel();
+                return;
+            }
+            std::vector<uint8_t> state(bvh4.nodes.size(),0),affected(bvh4.nodes.size(),0);
+            std::array<bool,2> found{{false,false}};
+            auto collect=[&](auto&& self,uint32_t index)->int{
+                if(index>=bvh4.nodes.size())return -1;
+                const size_t slot=size_t(index);
+                if(state[slot]==1)return -1;
+                if(state[slot]==2)return affected[slot]?1:0;
+                state[slot]=1;
+                const auto& node=bvh4.nodes[slot];
+                bool touches=false;
+                if(node.primitiveCount){
+                    const uint64_t end=uint64_t(node.firstPrimitive)+uint64_t(node.primitiveCount);
+                    if(end>scene.order.size())return -1;
+                    for(uint64_t at=node.firstPrimitive;at<end;++at){
+                        const uint32_t id=scene.order[size_t(at)];
+                        if(id>=scene.obj.size())return -1;
+                        const int panel=panelForTriangle(id);
+                        if(panel>=0){touches=true;found[size_t(panel)]=true;}
+                    }
+                }else{
+                    if(node.childCount<2||node.childCount>4)return -1;
+                    const uint32_t children[4]={node.child0,node.child1,node.child2,node.child3};
+                    for(uint32_t i=0;i<node.childCount;++i){
+                        const int childTouches=self(self,children[i]);
+                        if(childTouches<0)return -1;
+                        touches=touches||childTouches>0;
+                    }
+                }
+                state[slot]=2;
+                affected[slot]=touches?1:0;
+                if(touches)physicsLumaTraceBvh4RefitOrder_.push_back(index);
+                return touches?1:0;
+            };
+            const int rootTouches=collect(collect,0);
+            if(rootTouches<0||!found[0]||!found[1]){
+                physicsBvhRefitOrder_.clear();
+                physicsLumaTraceBvh4RefitOrder_.clear();
+                statusBar()->showMessage(QStringLiteral("Préparation du BVH LumaTrace de la verrière impossible."),7000);
+                updatePhysicsPanel();
+                return;
+            }
         }
 
         physicsWorld_=warp::physics::World{};
@@ -1983,13 +2096,13 @@ private:
             geometryChanged=true;
         }
         if(geometryChanged){
-            if(scene.root>=0&&!refitPhysicsBvhNode(scene,scene.root)){
+            if(scene.root>=0&&!refitPhysicsBvhNodes(scene,physicsBvhRefitOrder_)){
                 physicsTimer_.stop();
-                statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH de la verrière."),7000);
+                statusBar()->showMessage(QStringLiteral("Erreur de recalcul ciblé BVH de la verrière."),7000);
                 return;
             }
             if(runtime_->lumaTraceBvh4.primitiveCount&&
-               !refitPhysicsLumaTraceBvh4(scene,runtime_->lumaTraceBvh4)){
+               !refitPhysicsLumaTraceBvh4(scene,runtime_->lumaTraceBvh4,physicsLumaTraceBvh4RefitOrder_)){
                 physicsTimer_.stop();
                 statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH LumaTrace de la verrière."),7000);
                 return;
