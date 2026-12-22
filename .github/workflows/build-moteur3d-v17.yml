@@ -56,7 +56,7 @@ jobs:
           Invoke-WebRequest $manifestAsset.browser_download_url -OutFile $manifestPath
           Invoke-WebRequest $archiveAsset.browser_download_url -OutFile $archive
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-          $revision = [string]$manifest.revision
+          $revision = "V{0}.{1:D3}" -f [int]$engine.engine.major, [int]$engine.engine.build
           $validTag = @(
             "scene-$revision",
             "scene-$revision-*",
