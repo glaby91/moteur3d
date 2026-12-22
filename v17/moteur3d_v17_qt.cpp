@@ -702,7 +702,16 @@ public:
             } else if(exploring_ && !outcome.error.isEmpty()){
                 stopExploration();
             }
-            if(pending_){pending_=false;requestRender();}
+            if(physicsTimer_.isActive()&&physicsSimulationEnabled_){
+                // Stop LT2 progressive continuation while a moving panel waits
+                // for this frame. Apply the latest physics pose before the next
+                // render instead of letting stale frames starve the animation.
+                pending_=false;
+                QTimer::singleShot(0,this,[this]{
+                    if(physicsTimer_.isActive()&&physicsSimulationEnabled_)
+                        advanceVerrierePhysics();
+                });
+            }else if(pending_){pending_=false;requestRender();}
             else if(!sceneLoading_ && runtime_ && (exploring_ || (outcome.lumaTrace2Pending && outcome.error.isEmpty() && completedBackend==6)))requestRender();
         });
         // Return from the constructor immediately. The first scene is built
@@ -1697,6 +1706,39 @@ private:
         node.mn=lo;node.mx=hi;
         return std::isfinite(lo.x)&&std::isfinite(lo.y)&&std::isfinite(lo.z)&&std::isfinite(hi.x)&&std::isfinite(hi.y)&&std::isfinite(hi.z);
     }
+    template<class Bvh4>
+    static bool refitPhysicsLumaTraceBvh4(const Scene& scene,Bvh4& bvh){
+        if(bvh.nodes.empty()||bvh.primitiveCount!=scene.order.size())return false;
+        for(size_t reverse=bvh.nodes.size();reverse>0;--reverse){
+            auto& node=bvh.nodes[reverse-1];
+            V lo{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
+            V hi{-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()};
+            if(node.primitiveCount){
+                const uint64_t end=uint64_t(node.firstPrimitive)+uint64_t(node.primitiveCount);
+                if(end>scene.order.size())return false;
+                for(uint64_t at=node.firstPrimitive;at<end;++at){
+                    const uint32_t id=scene.order[size_t(at)];
+                    if(id>=scene.obj.size())return false;
+                    lo=physicsMin(lo,scene.obj[size_t(id)].mn);
+                    hi=physicsMax(hi,scene.obj[size_t(id)].mx);
+                }
+            }else{
+                if(node.childCount<2||node.childCount>4)return false;
+                const uint32_t children[4]={node.child0,node.child1,node.child2,node.child3};
+                for(uint32_t i=0;i<node.childCount;++i){
+                    if(children[i]>=bvh.nodes.size())return false;
+                    const auto& child=bvh.nodes[children[i]];
+                    lo=physicsMin(lo,V{child.minX,child.minY,child.minZ});
+                    hi=physicsMax(hi,V{child.maxX,child.maxY,child.maxZ});
+                }
+            }
+            if(!std::isfinite(lo.x)||!std::isfinite(lo.y)||!std::isfinite(lo.z)||
+               !std::isfinite(hi.x)||!std::isfinite(hi.y)||!std::isfinite(hi.z))return false;
+            node.minX=lo.x;node.minY=lo.y;node.minZ=lo.z;
+            node.maxX=hi.x;node.maxY=hi.y;node.maxZ=hi.z;
+        }
+        return true;
+    }
     void updatePhysicsPanel(){
         if(physicsSimulationBox_){
             const QSignalBlocker block(physicsSimulationBox_);
@@ -1844,7 +1886,7 @@ private:
         for(size_t i=0;i<physicsSliderIds_.size();++i){
             if(!physicsWorld_.addBody({physicsObjectIds_[i],{}, {}, {},1200.f,warp::physics::BodyMode::Kinematic})||
                !physicsWorld_.addSlider({physicsSliderIds_[i],physicsObjectIds_[i],{0,0,-1},
-                                         physicsOpenOffsets_[i],0.f,0.f,0.f,.8f,800.f,0.f,8.f})){
+                                         physicsOpenOffsets_[i],0.f,0.f,0.f,std::abs(physicsOpenOffsets_[i])/30.f,800.f,0.f,8.f})){
                 physicsReady_=false;
                 statusBar()->showMessage(QStringLiteral("Initialisation des rails de la verrière impossible."),7000);
                 updatePhysicsPanel();
@@ -1946,13 +1988,11 @@ private:
                 statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH de la verrière."),7000);
                 return;
             }
-            if(runtime_->lumaTraceBvh4.primitiveCount){
-                std::wstring error;
-                if(!buildLumaTraceBvh4(scene,runtime_->lumaTraceBvh4,error)){
-                    physicsTimer_.stop();
-                    statusBar()->showMessage(QStringLiteral("Erreur BVH LumaTrace : %1").arg(QString::fromStdWString(error)),7000);
-                    return;
-                }
+            if(runtime_->lumaTraceBvh4.primitiveCount&&
+               !refitPhysicsLumaTraceBvh4(scene,runtime_->lumaTraceBvh4)){
+                physicsTimer_.stop();
+                statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH LumaTrace de la verrière."),7000);
+                return;
             }
             scene.markGpuGeometryChanged();
             requestRender();
