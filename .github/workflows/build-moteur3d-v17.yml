@@ -979,10 +979,18 @@ jobs:
         run: |
           python v17/tests/packaged_scene_startup.py dist-v17/moteur3d_v17.exe scenes/v16/pavillon01
           if ($LASTEXITCODE -ne 0) { throw "Packaged Windows startup regression." }
-      - name: Upload V17 Windows application
+      - name: Upload validated V17 Windows application
+        if: success()
         uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-V17.016-GitHub-${{ github.run_number }}-Windows-x64
+          path: dist-v17/
+          if-no-files-found: error
+      - name: Upload unverified V17 Windows diagnostic application after QA failure
+        if: ${{ failure() && hashFiles('dist-v17/moteur3d_v17.exe') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-V17.016-GitHub-${{ github.run_number }}-Windows-x64-UNVERIFIED
           path: dist-v17/
           if-no-files-found: error
       - name: Upload fresco ray audit visualization
