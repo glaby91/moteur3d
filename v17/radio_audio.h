@@ -19,6 +19,8 @@ public:
     bool start(const std::wstring& wavPath, const std::array<RadioSpeaker, 4>& speakers);
     void update(const float eye[3], const float lookAt[3]);
     void setVolume(float level);
+    // Smooth scene-authored occlusion mix: gain multiplier [0,1], low-pass amount [0,1].
+    void setSceneAcoustics(float gainMultiplier,float lowPassAmount);
     void stop();
     bool playing() const;
 private:
