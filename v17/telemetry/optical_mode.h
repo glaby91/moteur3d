@@ -5,7 +5,7 @@
 namespace cse::telemetry {
 inline QString opticalMode(const QString& renderer,bool escargotTelemetryAvailable,
                            bool zReflectEnabled){
-    if(renderer.contains(QStringLiteral("Z Escargot 2 (ZE2)"))||renderer.contains(QStringLiteral("ZE2 Visibility")))
+    if(renderer.contains(QStringLiteral("Z Escargot 2 (ZE2)"))||renderer.contains(QStringLiteral("ZE2 Visibility"))||renderer.contains(QStringLiteral("SPIR-V 016 (ZE2)")))
         return QStringLiteral("escargot_ze2");
     if(renderer.contains(QStringLiteral("Escargot 010 Atlas"))||renderer.contains(QStringLiteral("Escargot Object 010")))
         return QStringLiteral("escargot_010");

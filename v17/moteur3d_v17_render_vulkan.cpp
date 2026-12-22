@@ -1,4 +1,5 @@
 #include "moteur3d_v17_render.h"
+#include "escargot_mode.h"
 #include "escargot/snail_vision.h"
 #include "vulkan/escargot_spirv/plan_session.h"
 
@@ -54,7 +55,8 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
         runtime.renderScene.markGpuGeometryChanged();escargotSession.reset();
     }
     std::string planError;
-    if(!escargotSession.prepare(runtime,*request.sceneDatabase,planError)){
+    const bool ze2=EscargotConfig::read().ze2;
+    if(!escargotSession.prepare(runtime,*request.sceneDatabase,planError,ze2)){
         optical.reason=QString::fromStdString(planError).toStdWString();return optical;
     }
     m3d::vulkan::escargotSpirv::PlanSession::Metrics metrics;
@@ -78,7 +80,8 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
     optical.stats.rays=metrics.rays;optical.stats.primarySamples=metrics.rays;
     // This pass selects projected geometry; it does not trace rays. Report the
     // planner's real work counters so rays=0 is not mistaken for a stalled pass.
-    optical.renderer=QStringLiteral("V17 Vulkan Raster — Z-Escargot-SPIR-V 008C — %1 récepteurs / %2 sources / %3 triangles / %4 visites / %5 omis / %6 courbes / %7 différés")
+    optical.renderer=QStringLiteral("V17 Vulkan Raster — Z-Escargot-SPIR-V %1 — %2 récepteurs / %3 sources / %4 triangles / %5 visites / %6 omis / %7 courbes / %8 différés")
+        .arg(ze2?QStringLiteral("016 (ZE2)"):QStringLiteral("008C"))
         .arg(packet->projectedRanges.size()).arg(metrics.sources).arg(metrics.triangles)
         .arg(metrics.indexVisits).arg(metrics.omitted).arg(metrics.curved).arg(metrics.deferred);
     return optical;

@@ -418,12 +418,12 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "008",
+      "revision": "016",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Vulkan/SPIR-V renderer adapter for the shared Object008B plan; backend-specific packing, shaders and composition. R008 deduplicates identical source blocks without changing draw order.",
+      "description": "Vulkan/SPIR-V renderer adapter for shared ZE2 module 016 source selection, temporal stability, packing, shaders and composition. Legacy 008C remains an explicit comparison mode.",
       "dependencies": [
         "vulkan_raster",
         "z_escargot"
@@ -437,12 +437,12 @@
     },
     {
       "id": "z_escargot",
-      "revision": "015",
+      "revision": "016",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Shared Object008C resident source selection with per-source block locks, adaptive viewports and a fixed 120000 padded-triangle budget. Includes default-off exact residual division experiment Z-FLOW 026. R015 stable width buckets retain exact optical draw ordering.",
+      "description": "ZE2 module 016 is the default: spiral source discovery, temporal source stability and shared GPU lighting. Legacy 008C stays available by explicit opt-in.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",

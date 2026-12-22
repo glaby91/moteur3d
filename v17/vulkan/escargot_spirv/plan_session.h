@@ -221,11 +221,12 @@ public:
         runtime_ = nullptr;
         database_ = nullptr;
         sceneRevision_ = 0;
+        ze2_ = false;
     }
 
     bool prepare(const m3d::v16::Runtime& runtime,
                  const m3d::v16::SceneDatabase& database,
-                 std::string& error) {
+                 std::string& error, bool ze2 = true) {
         const auto& scene = runtime.renderScene;
         if (scene.escargotReceiverIds.size() != scene.obj.size()) {
             error = "Escargot-SPIR-V: authored receiver ownership is missing or stale";
@@ -235,7 +236,7 @@ public:
 
         const uint64_t revision = scene.gpuCacheRevision;
         if (planner_ && runtime_ == &runtime && database_ == &database &&
-            sceneRevision_ == revision) {
+            sceneRevision_ == revision && ze2_ == ze2) {
             error.clear();
             return true;
         }
@@ -244,11 +245,13 @@ public:
         runtime_ = &runtime;
         database_ = &database;
         sceneRevision_ = revision;
-        // These are the validated resident/adaptive 008C planner settings.
+        ze2_ = ze2;
+        // Vulkan uses the same latest ZE2 016 source plan as DX11/LumaTrace.
+        // 008C remains available when the explicit atlas opt-out is selected.
         planner_ = std::make_unique<m3d::escargot::projected::Session>(
-            runtime, database, true, true);
+            runtime, database, true, true, ze2, ze2);
         if (!planner_->valid()) {
-            error = "Escargot-SPIR-V: 008C scene planner could not prepare this scene";
+            error = "Escargot-SPIR-V: optical source planner could not prepare this scene";
             reset();
             return false;
         }
@@ -372,7 +375,9 @@ private:
     const m3d::v16::Runtime* runtime_ = nullptr;
     const m3d::v16::SceneDatabase* database_ = nullptr;
     uint64_t sceneRevision_ = 0;
+    bool ze2_ = false;
     std::unique_ptr<m3d::escargot::projected::Session> planner_;
 };
 
 } // namespace m3d::vulkan::escargotSpirv
+

@@ -854,7 +854,16 @@ class Session {
             };
             // Cache immutable hit counts once rather than searching maps per comparison.
             for(auto& item:ranked)item.spiralHits=hits(item);
-            std::stable_sort(ranked.begin(),ranked.end(),[](const Work& a,const Work& b){return a.spiralHits>b.spiralHits;});
+            // Prefer still-visible sources from the previous frame. Small spiral samples can
+            // change hit counts with sub-pixel camera motion; replacing whole source
+            // groups on every count change makes mirror reflections flicker.
+            // New sources remain ranked by spiral hits, then deterministic optical distance.
+            std::stable_sort(ranked.begin(),ranked.end(),[&](const Work& a,const Work& b){
+                if(a.prior!=b.prior)return a.prior;
+                if(a.spiralHits!=b.spiralHits)return a.spiralHits>b.spiralHits;
+                return opticalDistanceLess(a.distance2,admitted[a.slot].index,a.id,
+                                           b.distance2,admitted[b.slot].index,b.id);
+            });
         }
         // Reserve every still-visible block from the previous frame before
         // spending the remaining budget on newly visible geometry.
