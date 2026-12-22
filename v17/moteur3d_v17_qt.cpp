@@ -160,21 +160,53 @@ protected:
             cse::v17render::snail::paintMarkers(p,size(),markers_,float(width())/sourceSize_.width(),float(height())/sourceSize_.height());
     }
 };
-bool readCupolaTravel(const cse::v17::scene_object::Scene& scene,
-                       std::array<float,2>& travel,QString& error){
-    const auto assetIt=scene.assets.find("v17.653.asset.pool-cupola");
-    if(assetIt==scene.assets.end()){
-        error=QStringLiteral("asset v17.653.asset.pool-cupola absent");
+bool readCupolaArticulation(const cse::v17::scene_object::Scene& scene,
+                            std::array<float,2>& travel,
+                            std::array<QString,3>& legacyLeafIds,
+                            QString& error){
+    using namespace cse::v17::scene_object;
+    travel={};
+    legacyLeafIds={};
+
+    const Asset* cupolaAsset=nullptr;
+    for(const auto& entry:scene.assets){
+        const Asset& asset=entry.second;
+        const bool semanticCupola=std::find(asset.semantic.begin(),asset.semantic.end(),
+                                             "pool-cupola")!=asset.semantic.end();
+        const bool hasArticulation=std::any_of(asset.extensions.begin(),asset.extensions.end(),
+            [](const Extension& extension){
+                return extension.id=="warp.articulation"&&extension.version=="1.0";
+            });
+        if(!semanticCupola||!hasArticulation)continue;
+        if(cupolaAsset){
+            error=QStringLiteral("plusieurs assets de coupole portent une articulation");
+            return false;
+        }
+        cupolaAsset=&asset;
+    }
+    if(!cupolaAsset){
+        error=QStringLiteral("asset de coupole avec extension warp.articulation/1.0 absent");
         return false;
     }
-    const auto extensionIt=std::find_if(assetIt->second.extensions.begin(),
-        assetIt->second.extensions.end(),[](const auto& extension){
+
+    const Instance* cupolaInstance=nullptr;
+    for(const auto& entry:scene.instances){
+        if(entry.second.asset!=cupolaAsset->id)continue;
+        if(cupolaInstance){
+            error=QStringLiteral("plusieurs instances utilisent l’asset de coupole articulé");
+            return false;
+        }
+        cupolaInstance=&entry.second;
+    }
+    if(!cupolaInstance){
+        error=QStringLiteral("instance de l’asset de coupole absente");
+        return false;
+    }
+
+    const auto extensionIt=std::find_if(cupolaAsset->extensions.begin(),
+        cupolaAsset->extensions.end(),[](const Extension& extension){
             return extension.id=="warp.articulation"&&extension.version=="1.0";
         });
-    if(extensionIt==assetIt->second.extensions.end()){
-        error=QStringLiteral("extension warp.articulation/1.0 absente");
-        return false;
-    }
     QJsonParseError parseError;
     const QJsonDocument document=QJsonDocument::fromJson(
         QByteArray::fromStdString(extensionIt->dataJson),&parseError);
@@ -182,27 +214,68 @@ bool readCupolaTravel(const cse::v17::scene_object::Scene& scene,
         error=QStringLiteral("données warp.articulation invalides");
         return false;
     }
-    const QJsonArray joints=document.object().value(QStringLiteral("joints")).toArray();
-    const std::array<QString,2> ids{{
-        QStringLiteral("cupola.v600_cupola_leaf_1_inst"),
-        QStringLiteral("cupola.v600_cupola_leaf_2_inst")
-    }};
-    std::array<bool,2> found{{false,false}};
-    for(const QJsonValue& value:joints){
-        if(!value.isObject())continue;
+    const QJsonValue jointsValue=document.object().value(QStringLiteral("joints"));
+    if(!jointsValue.isArray()){
+        error=QStringLiteral("warp.articulation.joints doit être un tableau");
+        return false;
+    }
+
+    std::vector<LegacySourceBinding> bindings;
+    if(!legacySourceBindings(scene,bindings,error))return false;
+    const auto findSourceId=[&](const std::string& partId,QString& sourceId)->bool{
+        const LegacySourceBinding* match=nullptr;
+        for(const auto& binding:bindings){
+            if(binding.objectId!=cupolaInstance->id||binding.partId!=partId)continue;
+            if(match){
+                error=QStringLiteral("plusieurs instances source correspondent à %1").arg(
+                    QString::fromStdString(partId));
+                return false;
+            }
+            match=&binding;
+        }
+        if(!match){
+            error=QStringLiteral("aucune instance source ne correspond à la pièce %1").arg(
+                QString::fromStdString(partId));
+            return false;
+        }
+        sourceId=QString::fromStdString(match->sourceInstanceId);
+        return true;
+    };
+
+    size_t fixedCount=0,sliderCount=0;
+    std::vector<std::string> seenParts;
+    for(const QJsonValue& value:jointsValue.toArray()){
+        if(!value.isObject()){
+            error=QStringLiteral("entrée d’articulation non objet");
+            return false;
+        }
         const QJsonObject joint=value.toObject();
         const QString partId=joint.value(QStringLiteral("partId")).toString();
-        size_t panel=ids.size();
-        for(size_t i=0;i<ids.size();++i)if(ids[i]==partId){panel=i;break;}
-        if(panel==ids.size())continue;
-        if(found[panel]||joint.value(QStringLiteral("type")).toString()!=QStringLiteral("prismatic")||
-           joint.value(QStringLiteral("axisBasis")).toString()!=QStringLiteral("cupola-assembly")){
-            error=QStringLiteral("joint de verrière dupliqué ou non prismatique: %1").arg(partId);
+        const QString type=joint.value(QStringLiteral("type")).toString();
+        const std::string partKey=partId.toStdString();
+        if(partId.isEmpty()||std::find(seenParts.begin(),seenParts.end(),partKey)!=seenParts.end()){
+            error=QStringLiteral("partId d’articulation vide ou dupliqué");
+            return false;
+        }
+        seenParts.push_back(partKey);
+        const auto part=std::find_if(cupolaAsset->parts.begin(),cupolaAsset->parts.end(),
+            [&](const Part& candidate){return candidate.id==partKey;});
+        if(part==cupolaAsset->parts.end()){
+            error=QStringLiteral("pièce articulée absente de l’asset : %1").arg(partId);
+            return false;
+        }
+        if(type==QStringLiteral("fixed")){
+            if(++fixedCount>1||!findSourceId(partKey,legacyLeafIds[0]))return false;
+            continue;
+        }
+        if(type!=QStringLiteral("prismatic")||sliderCount>=2){
+            error=QStringLiteral("type d’articulation de verrière non pris en charge : %1").arg(type);
             return false;
         }
         const QJsonArray axis=joint.value(QStringLiteral("axisLocal")).toArray();
         const QJsonArray limits=joint.value(QStringLiteral("limitsMeters")).toArray();
-        if(axis.size()!=3||limits.size()!=2||
+        if(joint.value(QStringLiteral("axisBasis")).toString()!=QStringLiteral("cupola-assembly")||
+           axis.size()!=3||limits.size()!=2||
            !axis[0].isDouble()||!axis[1].isDouble()||!axis[2].isDouble()||
            !limits[0].isDouble()||!limits[1].isDouble()||
            std::abs(axis[0].toDouble())>1.e-6||std::abs(axis[1].toDouble())>1.e-6||
@@ -222,11 +295,45 @@ bool readCupolaTravel(const cse::v17::scene_object::Scene& scene,
             error=QStringLiteral("course et butée incohérentes pour %1").arg(partId);
             return false;
         }
-        travel[panel]=float(minimum);
-        found[panel]=true;
+        const QJsonValue stopsValue=joint.value(QStringLiteral("endStops"));
+        if(!stopsValue.isArray()||stopsValue.toArray().size()<2){
+            error=QStringLiteral("butées ouverte et fermée absentes pour %1").arg(partId);
+            return false;
+        }
+        bool closedStop=false,openStop=false;
+        for(const QJsonValue& stopValue:stopsValue.toArray()){
+            if(!stopValue.isObject())continue;
+            const QJsonObject stop=stopValue.toObject();
+            const QString stopId=stop.value(QStringLiteral("id")).toString();
+            const QJsonValue position=stop.value(QStringLiteral("positionMeters"));
+            if(!position.isDouble()||stop.value(QStringLiteral("event")).toString().isEmpty()||
+               stop.value(QStringLiteral("action")).toString()!=
+                   QStringLiteral("emit-event-and-cut-motor")){
+                error=QStringLiteral("signal de butée invalide pour %1").arg(partId);
+                return false;
+            }
+            if(stopId==QStringLiteral("fully-closed")&&std::abs(position.toDouble())<=.001)
+                closedStop=true;
+            if(stopId==QStringLiteral("fully-open")&&
+               std::abs(position.toDouble()-minimum)<=.001)
+                openStop=true;
+        }
+        if(!closedStop||!openStop){
+            error=QStringLiteral("positions de butée incohérentes pour %1").arg(partId);
+            return false;
+        }
+        if(!findSourceId(partKey,legacyLeafIds[sliderCount+1]))return false;
+        travel[sliderCount]=float(minimum);
+        ++sliderCount;
     }
-    if(!found[0]||!found[1]){
-        error=QStringLiteral("les deux vantaux coulissants ne sont pas déclarés");
+    if(fixedCount!=1||sliderCount!=2){
+        error=QStringLiteral("la coupole doit déclarer un vantail fixe et deux vantaux coulissants");
+        return false;
+    }
+    if(legacyLeafIds[0].isEmpty()||legacyLeafIds[1].isEmpty()||legacyLeafIds[2].isEmpty()||
+       legacyLeafIds[0]==legacyLeafIds[1]||legacyLeafIds[0]==legacyLeafIds[2]||
+       legacyLeafIds[1]==legacyLeafIds[2]){
+        error=QStringLiteral("les trois identifiants source de la verrière doivent être distincts");
         return false;
     }
     return true;
@@ -236,7 +343,9 @@ struct SceneLoadOutcome {
     QString error;
     std::shared_ptr<const v16::SceneDatabase> database;
     std::shared_ptr<v16::Runtime> runtime;
+    std::shared_ptr<const cse::v17::scene_object::Scene> objectScene;
     std::array<float,2> cupolaTravel{};
+    std::array<QString,3> cupolaSourceIds{};
     bool cupolaTravelValid=false;
     bool objectSceneDescriptorPresent=false;
     QString objectSceneError;
@@ -1434,6 +1543,8 @@ private:
     QVector3D sceneAudioBuildingMin_{},sceneAudioBuildingMax_{};
     bool sceneAudioGeodesValid_=false,sceneAudioBuildingValid_=false;
     std::array<float,2> sceneCupolaTravel_{};
+    std::array<QString,3> sceneCupolaLeafSourceIds_{};
+    std::shared_ptr<const cse::v17::scene_object::Scene> sceneObjectScene_;
     bool sceneCupolaTravelValid_=false,sceneObjectDescriptorPresent_=false;
     QString sceneObjectDescriptorError_;
     cse::wos::SceneRuntime sceneScripts_;
@@ -2102,11 +2213,13 @@ private:
             return;
         }
 
-        const std::array<QString,3> leafIds{{
+        const std::array<QString,3> legacyFallbackIds{{
             QStringLiteral("v600_cupola_leaf_0_inst"),
             QStringLiteral("v600_cupola_leaf_1_inst"),
             QStringLiteral("v600_cupola_leaf_2_inst")
         }};
+        const std::array<QString,3> leafIds=sceneObjectDescriptorPresent_
+            ?sceneCupolaLeafSourceIds_:legacyFallbackIds;
         std::array<const v16::ObjectInfo*,3> leaves{{nullptr,nullptr,nullptr}};
         for(const auto& candidate:runtime_->objects)
             for(size_t i=0;i<leafIds.size();++i)
@@ -4868,8 +4981,13 @@ private:
                         loaded.scene.revision.trimmed())
                     outcome.objectSceneError=QStringLiteral("révision du descripteur (%1) différente de la scène native (%2)")
                         .arg(QString::fromStdString(objectScene.scene.revision),loaded.scene.revision);
-                else outcome.cupolaTravelValid=readCupolaTravel(
-                    objectScene.scene,outcome.cupolaTravel,outcome.objectSceneError);
+                else{
+                    outcome.objectScene=std::make_shared<const cse::v17::scene_object::Scene>(
+                        std::move(objectScene.scene));
+                    outcome.cupolaTravelValid=readCupolaArticulation(
+                        *outcome.objectScene,outcome.cupolaTravel,outcome.cupolaSourceIds,
+                        outcome.objectSceneError);
+                }
             }
             outcome.parseMs=phaseClock.restart();
             auto build=v16::buildRuntime(loaded.scene,resolution,
@@ -4887,6 +5005,30 @@ private:
             outcome.runtimeMs=phaseClock.restart();
             if(!build){outcome.error=build.error;return outcome;}
             outcome.runtime=std::make_shared<v16::Runtime>(std::move(build.runtime));
+            if(outcome.objectScene&&outcome.cupolaTravelValid){
+                for(const QString& sourceId:outcome.cupolaSourceIds){
+                    const v16::ObjectInfo* match=nullptr;
+                    for(const auto& candidate:outcome.runtime->objects){
+                        if(candidate.id.compare(sourceId,Qt::CaseInsensitive)!=0)continue;
+                        if(match){
+                            outcome.objectSceneError=QStringLiteral(
+                                "plusieurs objets runtime correspondent à %1").arg(sourceId);
+                            match=nullptr;
+                            break;
+                        }
+                        match=&candidate;
+                    }
+                    if(!match||match->firstTriangle<0||match->triangleCount<=0||
+                       int64_t(match->firstTriangle)+int64_t(match->triangleCount)>
+                           int64_t(outcome.runtime->renderScene.obj.size())){
+                        if(outcome.objectSceneError.isEmpty())
+                            outcome.objectSceneError=QStringLiteral(
+                                "pièce décrite absente ou sans triangles dans le runtime : %1").arg(sourceId);
+                        outcome.cupolaTravelValid=false;
+                        break;
+                    }
+                }
+            }
             outcome.database=std::make_shared<const v16::SceneDatabase>(std::move(loaded.scene));
             cse::v17render::prepareEscargotScene(*outcome.runtime);
             outcome.opticalMs=phaseClock.elapsed();
@@ -4950,7 +5092,9 @@ private:
         pending_=false;
         runtime_=replacement;
         sceneCupolaTravel_=outcome.cupolaTravel;
+        sceneCupolaLeafSourceIds_=outcome.cupolaSourceIds;
         sceneCupolaTravelValid_=outcome.cupolaTravelValid;
+        sceneObjectScene_=outcome.objectScene;
         sceneObjectDescriptorPresent_=outcome.objectSceneDescriptorPresent;
         sceneObjectDescriptorError_=outcome.objectSceneError;
         bindVerrierePhysics();
