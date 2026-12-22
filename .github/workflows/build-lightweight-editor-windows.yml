@@ -54,6 +54,9 @@ jobs:
           $dist = Join-Path $PWD 'dist-editor-windows'
           New-Item -ItemType Directory -Force $dist | Out-Null
           Copy-Item -LiteralPath $items[0].FullName -Destination $dist
+          $core = Get-ChildItem build-windows-editor -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
+          if (-not $core) { throw 'Required moteur3d_v16_core.dll was not built' }
+          Copy-Item -LiteralPath $core.FullName -Destination $dist
           windeployqt --release --no-translations --dir $dist (Join-Path $dist 'CSE_WARP_Scene_Editor.exe')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force (Join-Path $dist 'materials') | Out-Null
