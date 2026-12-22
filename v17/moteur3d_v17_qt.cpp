@@ -489,6 +489,13 @@ public:
             const auto pose=activeCameraPose();
             const float eye[3]{pose.eye.x,pose.eye.y,pose.eye.z};
             const float target[3]{pose.target.x,pose.target.y,pose.target.z};
+            bool insideGeode=false;
+            if(sceneAudioGeodesValid_){
+                const QVector3D listener(eye[0],eye[1],eye[2]);
+                for(const auto& center:sceneAudioGeodeCenters_)
+                    insideGeode=insideGeode||(listener-center).length()<5.15f;
+            }
+            radioAudio_.setSceneAcoustics(insideGeode?.42f:1.f,insideGeode?.78f:0.f);
             radioAudio_.update(eye,target);
         });
         audioTimer_.start();
@@ -1299,6 +1306,8 @@ private:
     QLabel* physicsStatusLabel_=nullptr;
     QCheckBox* sceneScriptsEnabledBox_=nullptr;
     QLabel* sceneScriptsStatusLabel_=nullptr;
+    std::array<QVector3D,2> sceneAudioGeodeCenters_{};
+    bool sceneAudioGeodesValid_=false;
     cse::wos::SceneRuntime sceneScripts_;
     QRect explorationSavedMainGeometry_;
     QRect explorationSavedRenderGeometry_;
@@ -1804,11 +1813,49 @@ private:
         const float eye[3]{snapshot.cameraPosition.x(),snapshot.cameraPosition.y(),
                            snapshot.cameraPosition.z()};
         const float target[3]{pose.target.x,pose.target.y,pose.target.z};
-        radioAudio_.update(eye,target);
+        bool insideGeode=false;
+            if(sceneAudioGeodesValid_){
+                const QVector3D listener(eye[0],eye[1],eye[2]);
+                for(const auto& center:sceneAudioGeodeCenters_)
+                    insideGeode=insideGeode||(listener-center).length()<5.15f;
+            }
+            radioAudio_.setSceneAcoustics(insideGeode?.42f:1.f,insideGeode?.78f:0.f);
+            radioAudio_.update(eye,target);
     }
     void loadSceneScripts(const QString& scenePath,const QString& sceneRevision){
         std::string error;
         const QString root=QDir(QFileInfo(scenePath).absolutePath()).filePath(QStringLiteral("scripts"));
+        sceneAudioGeodesValid_=false;
+        std::array<QVector3D,2> audioLo{{
+            QVector3D(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()),
+            QVector3D(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity())}};
+        std::array<QVector3D,2> audioHi{{
+            QVector3D(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()),
+            QVector3D(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity())}};
+        std::array<bool,2> audioFound{{false,false}};
+        if(runtime_){
+            const auto& scene=runtime_->renderScene;
+            for(const auto& object:runtime_->objects){
+                const QString id=object.id;
+                if(!id.startsWith(QStringLiteral("v653_zorb_facet_"))||!id.contains(QStringLiteral("_out")))continue;
+                const int zone=id.endsWith(QStringLiteral("_left"))?1:0;
+                const int begin=object.firstTriangle;
+                const int end=begin+object.triangleCount;
+                if(begin<0||object.triangleCount<=0||end>int(scene.obj.size()))continue;
+                for(int i=begin;i<end;++i){
+                    const auto& tri=scene.obj[size_t(i)];
+                    audioLo[size_t(zone)]=QVector3D(std::min(audioLo[size_t(zone)].x(),tri.mn.x),
+                        std::min(audioLo[size_t(zone)].y(),tri.mn.y),std::min(audioLo[size_t(zone)].z(),tri.mn.z));
+                    audioHi[size_t(zone)]=QVector3D(std::max(audioHi[size_t(zone)].x(),tri.mx.x),
+                        std::max(audioHi[size_t(zone)].y(),tri.mx.y),std::max(audioHi[size_t(zone)].z(),tri.mx.z));
+                    audioFound[size_t(zone)]=true;
+                }
+            }
+        }
+        sceneAudioGeodesValid_=audioFound[0]&&audioFound[1];
+        if(sceneAudioGeodesValid_)
+            for(size_t zone=0;zone<2;++zone)
+                sceneAudioGeodeCenters_[zone]=(audioLo[zone]+audioHi[zone])*.5f;
         const bool ok=sceneScripts_.load(root.toStdString(),sceneRevision.toStdString(),&error);
         sceneScripts_.setEnabled(ok);
         if(sceneScriptsEnabledBox_){
@@ -3561,6 +3608,8 @@ private:
         scriptsLayout->addWidget(sceneScriptsStatusLabel_);
         connect(sceneScriptsEnabledBox_,&QCheckBox::toggled,this,[this](bool enabled){
             sceneScripts_.setEnabled(enabled);
+            if(enabled)dayNightTimer_.stop();
+            else if(dayNightCycleBox_&&dayNightCycleBox_->isChecked())dayNightTimer_.start();
             if(sceneScriptsStatusLabel_)
                 sceneScriptsStatusLabel_->setText(QString::fromStdString(sceneScripts_.status()));
         });
