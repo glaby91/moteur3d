@@ -56,7 +56,7 @@ jobs:
           Invoke-WebRequest $manifestAsset.browser_download_url -OutFile $manifestPath
           Invoke-WebRequest $archiveAsset.browser_download_url -OutFile $archive
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-          $revision = "V{0}.{1:D3}" -f [int]$engine.engine.major, [int]$engine.engine.build
+          $revision = [string]$manifest.revision
           $validTag = @(
             "scene-$revision",
             "scene-$revision-*",
@@ -984,7 +984,7 @@ jobs:
         shell: pwsh
         run: |
           $engine = Get-Content "v17/version.json" -Raw | ConvertFrom-Json
-          $revision = "V$($engine.engine.major).$('\{0:D3\}' -f [int]$engine.engine.build)"
+          $revision = "V{0}.{1:D3}" -f [int]$engine.engine.major, [int]$engine.engine.build
           $packageRoot = Join-Path "dist-v17" $revision
           if (Test-Path $packageRoot) { throw "Revision package folder already exists: $packageRoot" }
           New-Item -ItemType Directory -Force $packageRoot | Out-Null
