@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <unordered_map>
@@ -22,6 +23,74 @@ struct Transform {
     Quaternion rotation{};
     Vec3 scale{1.0, 1.0, 1.0};
 };
+
+// Column-major affine matrix used by the object descriptor layer. World
+// transforms are composed as parent * local, so nested non-uniform scales and
+// rotations retain their exact affine result, including shear.
+struct Matrix4 {
+    std::array<double, 16> values{{
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0
+    }};
+};
+
+inline Matrix4 matrixFromTransform(const Transform& transform) {
+    Matrix4 result;
+    const auto& q = transform.rotation;
+    const double norm = std::sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
+    const double x = q.x / norm, y = q.y / norm, z = q.z / norm, w = q.w / norm;
+    const double xx = x*x, yy = y*y, zz = z*z;
+    const double xy = x*y, xz = x*z, yz = y*z;
+    const double xw = x*w, yw = y*w, zw = z*w;
+    auto& m = result.values;
+
+    // Rotation columns are scaled to implement T * R * S.
+    m[0] = (1.0 - 2.0*(yy + zz)) * transform.scale.x;
+    m[1] = (2.0*(xy + zw)) * transform.scale.x;
+    m[2] = (2.0*(xz - yw)) * transform.scale.x;
+    m[3] = 0.0;
+    m[4] = (2.0*(xy - zw)) * transform.scale.y;
+    m[5] = (1.0 - 2.0*(xx + zz)) * transform.scale.y;
+    m[6] = (2.0*(yz + xw)) * transform.scale.y;
+    m[7] = 0.0;
+    m[8] = (2.0*(xz + yw)) * transform.scale.z;
+    m[9] = (2.0*(yz - xw)) * transform.scale.z;
+    m[10] = (1.0 - 2.0*(xx + yy)) * transform.scale.z;
+    m[11] = 0.0;
+    m[12] = transform.translation.x;
+    m[13] = transform.translation.y;
+    m[14] = transform.translation.z;
+    m[15] = 1.0;
+    return result;
+}
+
+inline Matrix4 multiplyMatrices(const Matrix4& lhs, const Matrix4& rhs) {
+    Matrix4 result;
+    for (size_t column = 0; column < 4; ++column) {
+        for (size_t row = 0; row < 4; ++row) {
+            double value = 0.0;
+            for (size_t k = 0; k < 4; ++k)
+                value += lhs.values[k*4 + row] * rhs.values[column*4 + k];
+            result.values[column*4 + row] = value;
+        }
+    }
+    return result;
+}
+
+inline bool transformPoint(const Matrix4& matrix, const Vec3& point, Vec3& result) {
+    const auto& m = matrix.values;
+    const double x = m[0]*point.x + m[4]*point.y + m[8]*point.z + m[12];
+    const double y = m[1]*point.x + m[5]*point.y + m[9]*point.z + m[13];
+    const double z = m[2]*point.x + m[6]*point.y + m[10]*point.z + m[14];
+    const double w = m[3]*point.x + m[7]*point.y + m[11]*point.z + m[15];
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+        !std::isfinite(w) || std::abs(w) < 1e-15)
+        return false;
+    result = {x/w, y/w, z/w};
+    return finite(result);
+}
 
 struct Extension {
     // Namespaced identifier, e.g. "warp.physics.slider".
@@ -48,6 +117,8 @@ struct Asset {
     // Maps material-slot IDs to material resource IDs.
     std::unordered_map<std::string, std::string> materials;
     std::vector<std::string> semantic;
+    // Compact original properties object retained for application-specific fields.
+    std::string propertiesJson = "{}";
     std::vector<Extension> extensions;
 };
 
@@ -59,6 +130,8 @@ struct Instance {
     // Per-instance material resource overrides, keyed by asset material slot.
     std::unordered_map<std::string, std::string> materialOverrides;
     std::vector<std::string> semantic;
+    // Compact original properties object retained for application-specific fields.
+    std::string propertiesJson = "{}";
     std::vector<Extension> extensions;
 };
 
@@ -93,6 +166,46 @@ inline bool validTransform(const Transform& t) {
            std::abs(t.scale.y) > 1e-12 && std::abs(t.scale.z) > 1e-12;
 }
 
+inline bool worldMatrix(const Scene& scene, const std::string& instanceId, Matrix4& result) {
+    std::unordered_set<std::string> visiting;
+    auto compose = [&](auto&& self, const std::string& id, Matrix4& world) -> bool {
+        const auto it = scene.instances.find(id);
+        if (it == scene.instances.end() || !visiting.insert(id).second ||
+            !validTransform(it->second.transform))
+            return false;
+        const Matrix4 local = matrixFromTransform(it->second.transform);
+        if (it->second.parent.empty()) {
+            world = local;
+            visiting.erase(id);
+            return true;
+        }
+        Matrix4 parent;
+        if (!self(self, it->second.parent, parent)) {
+            visiting.erase(id);
+            return false;
+        }
+        world = multiplyMatrices(parent, local);
+        visiting.erase(id);
+        return true;
+    };
+    return compose(compose, instanceId, result);
+}
+
+inline bool partWorldMatrix(const Scene& scene, const std::string& instanceId,
+                            const std::string& partId, Matrix4& result) {
+    const auto instance = scene.instances.find(instanceId);
+    if (instance == scene.instances.end()) return false;
+    const auto asset = scene.assets.find(instance->second.asset);
+    if (asset == scene.assets.end()) return false;
+    const auto part = std::find_if(asset->second.parts.begin(), asset->second.parts.end(),
+        [&](const Part& value) { return value.id == partId; });
+    if (part == asset->second.parts.end() || !validTransform(part->transform)) return false;
+    Matrix4 instanceWorld;
+    if (!worldMatrix(scene, instanceId, instanceWorld)) return false;
+    result = multiplyMatrices(instanceWorld, matrixFromTransform(part->transform));
+    return true;
+}
+
 inline std::vector<ValidationIssue> validate(const Scene& scene) {
     std::vector<ValidationIssue> issues;
     if (scene.id.empty()) issues.push_back({"scene.id", "scene id is empty"});
@@ -112,6 +225,8 @@ inline std::vector<ValidationIssue> validate(const Scene& scene) {
                 issues.push_back({path + ".materialSlot", "material slot is empty"});
             else if (asset.materials.find(part.materialSlot) == asset.materials.end())
                 issues.push_back({path + ".materialSlot", "material slot has no asset material"});
+            if (!validTransform(part.transform))
+                issues.push_back({path + ".transform", "part transform is non-finite, singular, or has a zero quaternion"});
         }
     }
 
