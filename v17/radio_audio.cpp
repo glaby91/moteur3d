@@ -29,6 +29,10 @@ struct RadioAudio::Impl {
 #endif
     bool active = false;
     float gain = .24f;
+    float sceneGainTarget = 1.f;
+    float sceneLowPassTarget = 0.f;
+    float sceneGainCurrent = 1.f;
+    float sceneLowPassCurrent = 0.f;
 };
 RadioAudio::RadioAudio():impl_(new Impl()){}
 RadioAudio::~RadioAudio(){stop();}
@@ -167,14 +171,32 @@ bool RadioAudio::start(const std::wstring& path, const std::array<RadioSpeaker,4
 void RadioAudio::setVolume(float level) {
     impl_->gain = std::clamp(level, 0.f, .6f);
 #ifdef _WIN32
-    for (auto* v : impl_->voices) if(v) v->SetVolume(impl_->gain);
+    for (auto* v : impl_->voices) if(v) v->SetVolume(impl_->gain * impl_->sceneGainCurrent);
 #endif
+}
+void RadioAudio::setSceneAcoustics(float gainMultiplier,float lowPassAmount) {
+    impl_->sceneGainTarget=std::clamp(gainMultiplier,0.f,1.f);
+    impl_->sceneLowPassTarget=std::clamp(lowPassAmount,0.f,1.f);
 }
 bool RadioAudio::playing() const {return impl_->active;}
 
 void RadioAudio::update(const float eye[3], const float target[3]) {
 #ifdef _WIN32
     if (!impl_->active || !impl_->master) return;
+    // Smooth acoustic-zone changes over several spatial ticks, avoiding a hard
+    // volume/filter jump when crossing a doorway or geode threshold.
+    impl_->sceneGainCurrent += (impl_->sceneGainTarget-impl_->sceneGainCurrent)*.16f;
+    impl_->sceneLowPassCurrent += (impl_->sceneLowPassTarget-impl_->sceneLowPassCurrent)*.16f;
+    const float cutoff=std::clamp(1.f-.82f*impl_->sceneLowPassCurrent,.12f,1.f);
+    XAUDIO2_FILTER_PARAMETERS filter{};
+    filter.Type=LowPassFilter;
+    filter.Frequency=cutoff;
+    filter.OneOverQ=1.f;
+    for(auto* voice:impl_->voices){
+        if(!voice)continue;
+        voice->SetVolume(impl_->gain*impl_->sceneGainCurrent);
+        voice->SetFilterParameters(&filter,XAUDIO2_COMMIT_NOW);
+    }
     // Camera is the listener. The renderer does not lock or wait on this work.
     const float dir[3] = {target[0]-eye[0],target[1]-eye[1],target[2]-eye[2]};
     X3DAUDIO_LISTENER listener{};
