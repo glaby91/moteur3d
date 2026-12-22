@@ -38,6 +38,7 @@ struct Part {
     // Stable mesh resource key. Mesh vertices use asset-local coordinates.
     std::string mesh;
     std::string materialSlot;
+    Transform transform{}; // Part-local transform inside the asset.
     std::vector<std::string> semantic;
 };
 
