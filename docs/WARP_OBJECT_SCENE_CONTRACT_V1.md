@@ -21,8 +21,18 @@ Extension IDs are reverse-domain-like namespaces (for example `warp.physics.slid
 ## Spatial acceleration
 Static asset geometry gets a local-space acceleration structure built once and reusable by every instance. The scene acceleration structure stores instance bounds and references to asset acceleration structures. Transform-only movement updates the instance transform and its top-level bounds; it must not rebuild static world geometry. Deformation invalidates/refits only the affected asset/part acceleration data. Backends may use different acceleration implementations while consuming the same object-scene contract.
 
+## V17.653 implementation status
+
+The object-first sidecar has been generated from the V17.653 scene and passed the world-space geometry parity audit: 7,215 legacy instance IDs map to 5,108 object placements and 249 reusable assets; the two geodes share one 639-part asset, and the pool cupola is a 12-part assembly with one fixed and two prismatic glass leaves. The parity sample covered 1,499,915 vertices, with maximum positional error 5.69e-14 m.
+
+The engine development branch now reads a sibling `object-scene-v1.json`, checks that its revision matches the native scene, reads the two `warp.articulation/1.0` travel limits, and cross-checks them against the native panel bounds. The official V17.653 scene release does not yet include this sidecar, so the current executable will still take its legacy geometry-derived path until a companion scene package carries the descriptor.
+
+This integration does **not** make animation smooth yet. The active renderer still stores flattened triangles; the physics path changes panel triangles and refits affected BVH nodes, with geometry publication capped at 10 Hz. The next implementation step is a per-object transform path with instance-level bounds and a separate dynamic acceleration structure, then render-thread snapshots of the physics state. Until that is in place, the known frame stalls remain.
+
+No compilation or workflow run was started for this change.
+
 ## Migration from V17.653
-V17.653 currently stores geode facets as separate scene instances. Migration should group them under one geode asset and one root instance per geode, retaining material/facet boundaries as internal parts. Repeated geodes reference the same asset. The greenhouse/pool and other scene regions must be audited separately before grouping; visual overlap alone does not prove duplicate triangles. Existing sector files remain importable through an adapter until parity is established.
+V17.653's native sector archive still stores geode facets as separate scene instances. The generated object-scene sidecar groups them under one reusable geode asset with one root placement per geode, retaining material and facet boundaries as internal parts. The greenhouse/pool and other scene regions must be audited separately before grouping; visual overlap alone does not prove duplicate triangles. Existing sector files remain importable through an adapter until all runtime backends reach parity.
 
 ## Compatibility and rollout
 1. Add schema validation and a read-only inspector.
