@@ -63,6 +63,7 @@
 #include <QMouseEvent>
 #include <QSet>
 #include <QTimer>
+#include <QVector3D>
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QNetworkAccessManager>
@@ -490,7 +491,7 @@ public:
             const float eye[3]{pose.eye.x,pose.eye.y,pose.eye.z};
             const float target[3]{pose.target.x,pose.target.y,pose.target.z};
             bool insideGeode=false;
-            const QVector3D listener(eye[0],eye[1],eye[2]);
+        const QVector3D listener(eye[0],eye[1],eye[2]);
             if(sceneAudioGeodesValid_)
                 for(const auto& center:sceneAudioGeodeCenters_)
                     insideGeode=insideGeode||(listener-center).length()<5.15f;
@@ -1852,7 +1853,9 @@ private:
                 const QString parent=object.parent.toLower();
                 const bool acousticBuilding=parent.contains(QStringLiteral("building"))||
                     parent.contains(QStringLiteral("palace"))||parent.contains(QStringLiteral("hall"))||
-                    parent.contains(QStringLiteral("batiment"))||parent.contains(QStringLiteral("bâtiment"));
+                    parent.contains(QStringLiteral("batiment"))||parent.contains(QStringLiteral("bâtiment"))||
+                    parent.contains(QStringLiteral("pavillon"))||parent.contains(QStringLiteral("facade"))||
+                    parent.contains(QStringLiteral("colonnade"))||parent.contains(QStringLiteral("piscine"));
                 const int begin=object.firstTriangle;
                 const int end=begin+object.triangleCount;
                 if(acousticBuilding&&begin>=0&&object.triangleCount>0&&end<=int(scene.obj.size())){
@@ -2409,7 +2412,10 @@ protected:
         if(watched==canvas_&&event->type()==QEvent::KeyPress){
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_O&&key->modifiers()==Qt::NoModifier){
-                if(!key->isAutoRepeat())toggleVerriere();
+                if(!key->isAutoRepeat()){
+                    if(sceneScripts_.loaded()&&sceneScripts_.enabled())sceneScripts_.postInputKeyO();
+                    else toggleVerriere();
+                }
                 key->accept();return true;
             }
         }
