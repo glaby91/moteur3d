@@ -5,6 +5,12 @@ on:
     branches: [master, 'test/macos-metal-vulkan', 'fix/v17-scene-optional-desktop', 'feature/z-escargot-spirv-module', 'feature/warp-017050-lt1-lt25']
     paths: ['.github/workflows/build-macos-vulkan.yml','v16/**','v17/**','engine/**','experiments/**']
   workflow_dispatch:
+    inputs:
+      run_extended_benchmarks:
+        description: 'Run the MoltenVK draw-merge and BGRA A/B campaign (up to 50 minutes)'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -143,7 +149,7 @@ jobs:
           PY
           cat "$root/results/status.json" >> "$GITHUB_STEP_SUMMARY"
       - name: macOS exact draw merging and BGRA A/B benchmark
-        if: github.ref != 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         run: |
           set -euo pipefail
           export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
