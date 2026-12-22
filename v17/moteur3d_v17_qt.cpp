@@ -4980,7 +4980,7 @@ private:
                 .filePath(QStringLiteral("object-scene-v1.json"));
             outcome.objectSceneDescriptorPresent=QFileInfo::exists(objectScenePath);
             if(outcome.objectSceneDescriptorPresent){
-                const auto objectScene=cse::v17::scene_object::loadJsonScene(objectScenePath);
+                auto objectScene=cse::v17::scene_object::loadJsonScene(objectScenePath);
                 if(!objectScene)outcome.objectSceneError=objectScene.error;
                 else if(QString::fromStdString(objectScene.scene.revision).trimmed()!=
                         loaded.scene.revision.trimmed())
