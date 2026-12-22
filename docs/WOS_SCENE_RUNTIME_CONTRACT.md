@@ -31,7 +31,9 @@ The official V17.653 release now includes `V17.653-object-scene-v1.zip` alongsid
 
 The engine development branch checks the release one second after the first render request. If the installed scene is older, or if V17.653 is installed without the object descriptor, it downloads the full companion package. Before install it verifies the ZIP digest, native scene revision, package manifest, object descriptor digest and revision, and script files. It extracts into the per-user scene folder and selects the updated scene on the next launch.
 
-The object-scene integration reads the descriptor beside native `scene.json`. It validates the descriptor revision and `warp.articulation/1.0` extension, then checks the two declared cupola courses against the legacy panel bounds. A missing sidecar preserves legacy operation; an invalid sidecar disables the cupola motors with a visible status message.
+The object-scene integration reads the descriptor beside native `scene.json` and keeps the parsed model with the loaded scene. For the cupola, it resolves source panel IDs through `warp.legacy-source-map/1.0`, then validates the one fixed leaf, two prismatic leaves, axes, course limits, end-stop positions/actions, and runtime triangle ranges. A missing sidecar preserves legacy operation; an invalid sidecar disables the cupola motors with a visible status message.
+
+Asset and instance properties survive parsing as compact JSON, semantic/material queries are available, and parent plus part transforms compose in the object model. The current renderer still consumes the legacy triangle scene; this integration does not yet switch geode or cupola drawing to object instances.
 
 The movement path still edits flattened panel triangles and refits the affected BVH nodes on the render worker, publishing geometry at 10 Hz. `markGpuGeometryChanged()` invalidates the shared GPU cache, so DX11 rebuilds scene resources and the image can pause during motion. Per-instance transform rendering and selective dynamic acceleration updates remain to be implemented for smooth movement.
 
