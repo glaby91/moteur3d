@@ -490,12 +490,16 @@ public:
             const float eye[3]{pose.eye.x,pose.eye.y,pose.eye.z};
             const float target[3]{pose.target.x,pose.target.y,pose.target.z};
             bool insideGeode=false;
-            if(sceneAudioGeodesValid_){
-                const QVector3D listener(eye[0],eye[1],eye[2]);
+            const QVector3D listener(eye[0],eye[1],eye[2]);
+            if(sceneAudioGeodesValid_)
                 for(const auto& center:sceneAudioGeodeCenters_)
                     insideGeode=insideGeode||(listener-center).length()<5.15f;
-            }
-            radioAudio_.setSceneAcoustics(insideGeode?.42f:1.f,insideGeode?.78f:0.f);
+            const bool insideBuilding=sceneAudioBuildingValid_&&
+                listener.x()>sceneAudioBuildingMin_.x()&&listener.x()<sceneAudioBuildingMax_.x()&&
+                listener.y()>sceneAudioBuildingMin_.y()&&listener.y()<sceneAudioBuildingMax_.y()&&
+                listener.z()>sceneAudioBuildingMin_.z()&&listener.z()<sceneAudioBuildingMax_.z();
+            radioAudio_.setSceneAcoustics(insideGeode?.42f:(insideBuilding?.68f:1.f),
+                                          insideGeode?.78f:(insideBuilding?.16f:0.f));
             radioAudio_.update(eye,target);
         });
         audioTimer_.start();
@@ -1307,7 +1311,8 @@ private:
     QCheckBox* sceneScriptsEnabledBox_=nullptr;
     QLabel* sceneScriptsStatusLabel_=nullptr;
     std::array<QVector3D,2> sceneAudioGeodeCenters_{};
-    bool sceneAudioGeodesValid_=false;
+    QVector3D sceneAudioBuildingMin_{},sceneAudioBuildingMax_{};
+    bool sceneAudioGeodesValid_=false,sceneAudioBuildingValid_=false;
     cse::wos::SceneRuntime sceneScripts_;
     QRect explorationSavedMainGeometry_;
     QRect explorationSavedRenderGeometry_;
@@ -1814,18 +1819,23 @@ private:
                            snapshot.cameraPosition.z()};
         const float target[3]{pose.target.x,pose.target.y,pose.target.z};
         bool insideGeode=false;
-            if(sceneAudioGeodesValid_){
-                const QVector3D listener(eye[0],eye[1],eye[2]);
+            const QVector3D listener(eye[0],eye[1],eye[2]);
+            if(sceneAudioGeodesValid_)
                 for(const auto& center:sceneAudioGeodeCenters_)
                     insideGeode=insideGeode||(listener-center).length()<5.15f;
-            }
-            radioAudio_.setSceneAcoustics(insideGeode?.42f:1.f,insideGeode?.78f:0.f);
+            const bool insideBuilding=sceneAudioBuildingValid_&&
+                listener.x()>sceneAudioBuildingMin_.x()&&listener.x()<sceneAudioBuildingMax_.x()&&
+                listener.y()>sceneAudioBuildingMin_.y()&&listener.y()<sceneAudioBuildingMax_.y()&&
+                listener.z()>sceneAudioBuildingMin_.z()&&listener.z()<sceneAudioBuildingMax_.z();
+            radioAudio_.setSceneAcoustics(insideGeode?.42f:(insideBuilding?.68f:1.f),
+                                          insideGeode?.78f:(insideBuilding?.16f:0.f));
             radioAudio_.update(eye,target);
     }
     void loadSceneScripts(const QString& scenePath,const QString& sceneRevision){
         std::string error;
         const QString root=QDir(QFileInfo(scenePath).absolutePath()).filePath(QStringLiteral("scripts"));
         sceneAudioGeodesValid_=false;
+        sceneAudioBuildingValid_=false;
         std::array<QVector3D,2> audioLo{{
             QVector3D(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()),
             QVector3D(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity())}};
@@ -1833,10 +1843,26 @@ private:
             QVector3D(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()),
             QVector3D(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity())}};
         std::array<bool,2> audioFound{{false,false}};
+        QVector3D buildingLo(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity());
+        QVector3D buildingHi(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity());
         if(runtime_){
             const auto& scene=runtime_->renderScene;
             for(const auto& object:runtime_->objects){
                 const QString id=object.id;
+                const QString parent=object.parent.toLower();
+                const bool acousticBuilding=parent.contains(QStringLiteral("building"))||
+                    parent.contains(QStringLiteral("palace"))||parent.contains(QStringLiteral("hall"))||
+                    parent.contains(QStringLiteral("batiment"))||parent.contains(QStringLiteral("bâtiment"));
+                const int begin=object.firstTriangle;
+                const int end=begin+object.triangleCount;
+                if(acousticBuilding&&begin>=0&&object.triangleCount>0&&end<=int(scene.obj.size())){
+                    for(int i=begin;i<end;++i){
+                        const auto& tri=scene.obj[size_t(i)];
+                        buildingLo=QVector3D(std::min(buildingLo.x(),tri.mn.x),std::min(buildingLo.y(),tri.mn.y),std::min(buildingLo.z(),tri.mn.z));
+                        buildingHi=QVector3D(std::max(buildingHi.x(),tri.mx.x),std::max(buildingHi.y(),tri.mx.y),std::max(buildingHi.z(),tri.mx.z));
+                        sceneAudioBuildingValid_=true;
+                    }
+                }
                 if(!id.startsWith(QStringLiteral("v653_zorb_facet_"))||!id.contains(QStringLiteral("_out")))continue;
                 const int zone=id.endsWith(QStringLiteral("_left"))?1:0;
                 const int begin=object.firstTriangle;
@@ -1856,6 +1882,10 @@ private:
         if(sceneAudioGeodesValid_)
             for(size_t zone=0;zone<2;++zone)
                 sceneAudioGeodeCenters_[zone]=(audioLo[zone]+audioHi[zone])*.5f;
+        if(sceneAudioBuildingValid_){
+            sceneAudioBuildingMin_=buildingLo;
+            sceneAudioBuildingMax_=buildingHi;
+        }
         const bool ok=sceneScripts_.load(root.toStdString(),sceneRevision.toStdString(),&error);
         sceneScripts_.setEnabled(ok);
         if(sceneScriptsEnabledBox_){
