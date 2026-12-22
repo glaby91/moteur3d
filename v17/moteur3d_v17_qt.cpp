@@ -1824,7 +1824,6 @@ private:
     void bindVerrierePhysics(){
         ++physicsGeneration_;
         physicsTimer_.stop();
-        if(physicsGeometryWatcher_.isRunning())physicsGeometryWatcher_.waitForFinished();
         physicsReady_=false;
         physicsTargetOpen_=false;
         physicsObjectIds_={};
@@ -2228,7 +2227,7 @@ protected:
         // A synchronous D3D11 Map/readback cannot be forcibly cancelled.
         // Keep the UI visible while a worker is winding down instead of
         // leaving a hidden "zombie" process in Task Manager.
-        if(watcher_.isRunning()||loadWatcher_.isRunning()){
+        if(watcher_.isRunning()||loadWatcher_.isRunning()||physicsGeometryWatcher_.isRunning()){
             closingRequested_=true;
             stopExploration();
             renderSerial_->fetch_add(1);
