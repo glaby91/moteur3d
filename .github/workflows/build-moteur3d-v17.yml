@@ -546,15 +546,45 @@ jobs:
           # referenced textures and all PBR resources in the same relative paths.
           Copy-Item "scenes/v16/benchmark-civic/*" "dist-v17/benchmark-civic/" -Recurse -Force -ErrorAction Stop
           Copy-Item "build-v17/civic-actual-preview.png" "dist-v17/benchmark-civic/actual-render-WARP.png"
-          Copy-Item "build-v17/pool-hour-14.png" "dist-v17/benchmark-civic/pool-14h-WARP.png"
-          Copy-Item "build-v17/pool-hour-19.png" "dist-v17/benchmark-civic/pool-19h-WARP.png"
-          Copy-Item "build-v17/hall-hour-19.png" "dist-v17/benchmark-civic/hall-19h-WARP.png"
-          New-Item -ItemType Directory -Force "dist-v17/benchmark-civic/v344-evening" | Out-Null
-          Copy-Item "build-v17/v344-*.png" "dist-v17/benchmark-civic/v344-evening/"
-          Copy-Item "build-v17/v344-19h-comparison.csv" "dist-v17/benchmark-civic/v344-evening/"
-          New-Item -ItemType Directory -Force "dist-v17/benchmark-civic/render-views-WARP" | Out-Null
-          Get-ChildItem "build-v17/civic-views" -Recurse -Filter 'raster_*.png' | ForEach-Object {
-            Copy-Item $_.FullName "dist-v17/benchmark-civic/render-views-WARP/"
+          # Extended QA previews are optional. Keep the primary civic render in
+          # every package, and include comparison images only when their manual
+          # workflow_dispatch suite was requested.
+          foreach ($preview in @(
+            @{ source = 'build-v17/pool-hour-14.png'; destination = 'dist-v17/benchmark-civic/pool-14h-WARP.png' },
+            @{ source = 'build-v17/pool-hour-19.png'; destination = 'dist-v17/benchmark-civic/pool-19h-WARP.png' },
+            @{ source = 'build-v17/hall-hour-19.png'; destination = 'dist-v17/benchmark-civic/hall-19h-WARP.png' }
+          )) {
+            if (Test-Path $preview.source -PathType Leaf) {
+              Copy-Item $preview.source $preview.destination
+            } else {
+              Write-Host "Optional diagnostic omitted: $($preview.source)"
+            }
+          }
+          $v344Images = @()
+          if (Test-Path 'build-v17' -PathType Container) {
+            $v344Images = @(Get-ChildItem 'build-v17' -Filter 'v344-*.png' -File -ErrorAction SilentlyContinue)
+          }
+          $v344Csv = 'build-v17/v344-19h-comparison.csv'
+          if ($v344Images.Count -gt 0 -and (Test-Path $v344Csv -PathType Leaf)) {
+            $v344Destination = 'dist-v17/benchmark-civic/v344-evening'
+            New-Item -ItemType Directory -Force $v344Destination | Out-Null
+            foreach ($image in $v344Images) { Copy-Item $image.FullName $v344Destination }
+            Copy-Item $v344Csv $v344Destination
+          } else {
+            Write-Host 'Optional V17.344 comparison images omitted.'
+          }
+          $viewRoot = 'build-v17/civic-views'
+          if (Test-Path $viewRoot -PathType Container) {
+            $viewImages = @(Get-ChildItem $viewRoot -Recurse -Filter 'raster_*.png' -File -ErrorAction SilentlyContinue)
+            if ($viewImages.Count -gt 0) {
+              $viewDestination = 'dist-v17/benchmark-civic/render-views-WARP'
+              New-Item -ItemType Directory -Force $viewDestination | Out-Null
+              foreach ($image in $viewImages) { Copy-Item $image.FullName $viewDestination }
+            } else {
+              Write-Host 'Optional multi-view renders omitted.'
+            }
+          } else {
+            Write-Host 'Optional multi-view render directory omitted.'
           }
           New-Item -ItemType Directory -Force "dist-v17/material-library/pripyat-v17/originaux" | Out-Null
           Copy-Item "assets/materials/pripyat-v17/catalogue.json" "dist-v17/material-library/pripyat-v17/"
