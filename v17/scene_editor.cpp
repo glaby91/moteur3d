@@ -1817,6 +1817,7 @@ private:
     void populateMaterialTree() {
         if (!materialTree_) return;
         materialTree_->clear();
+        bool hasSceneMaterials = false;
         for (int resourceIndex = 0; resourceIndex < resources_.size(); ++resourceIndex) {
             const auto& resource = resources_[resourceIndex];
             if (resource.kind != QStringLiteral("materials")) continue;
@@ -1828,6 +1829,26 @@ private:
                 auto* item = new QTreeWidgetItem(materialTree_, {id});
                 item->setData(0, Qt::UserRole, resourceIndex);
                 item->setData(0, Qt::UserRole + 1, entryIndex);
+                hasSceneMaterials = true;
+            }
+        }
+        if (!hasSceneMaterials) {
+            QJsonObject catalogue;
+            QString error;
+            const QString path = QDir(QCoreApplication::applicationDirPath()).filePath(
+                QStringLiteral("materials/shared_material_catalogue.json"));
+            if (readObjectFile(path, catalogue, error)) {
+                QJsonArray entries = catalogue.value(QStringLiteral("profiles")).toArray();
+                for (const QJsonValue& value : catalogue.value(QStringLiteral("verifiedProducts")).toArray())
+                    entries.append(value);
+                for (int i = 0; i < entries.size(); ++i) {
+                    const QJsonObject material = entries[i].toObject();
+                    const QString name = material.value(QStringLiteral("name")).toString();
+                    if (name.isEmpty()) continue;
+                    auto* item = new QTreeWidgetItem(materialTree_, {name});
+                    item->setData(0, Qt::UserRole, -2);
+                    item->setData(0, Qt::UserRole + 1, i);
+                }
             }
         }
         if (materialTree_->topLevelItemCount() > 0) {
@@ -1854,6 +1875,46 @@ private:
     }
 
     void loadMaterial(int resourceIndex, int entryIndex) {
+        if (resourceIndex == -2) {
+            QJsonObject catalogue;
+            QString error;
+            const QString path = QDir(QCoreApplication::applicationDirPath()).filePath(
+                QStringLiteral("materials/shared_material_catalogue.json"));
+            if (!readObjectFile(path, catalogue, error)) return;
+            QJsonArray entries = catalogue.value(QStringLiteral("profiles")).toArray();
+            for (const QJsonValue& value : catalogue.value(QStringLiteral("verifiedProducts")).toArray())
+                entries.append(value);
+            if (entryIndex < 0 || entryIndex >= entries.size()) return;
+            const QJsonObject item = entries[entryIndex].toObject();
+            const QString category = item.value(QStringLiteral("category")).toString();
+            const QString manufacturer = item.value(QStringLiteral("manufacturer")).toString();
+            QString details = QStringLiteral("Bibliothèque commune WARP · %1")
+                .arg(category.isEmpty() ? QStringLiteral("matériau") : category);
+            if (!manufacturer.isEmpty()) details += QStringLiteral("\nFabricant : %1").arg(manufacturer);
+            const QJsonObject thermal = item.value(QStringLiteral("thermal")).toObject();
+            if (!thermal.isEmpty()) {
+                details += QStringLiteral("\nConductivité : %1 W/(m·K)")
+                    .arg(thermal.value(QStringLiteral("conductivity_W_mK")).toDouble(), 0, 'g', 4);
+                details += QStringLiteral("\nChaleur massique : %1 J/(kg·K)")
+                    .arg(thermal.value(QStringLiteral("specificHeat_J_kgK")).toDouble(), 0, 'g', 5);
+            }
+            const QJsonObject declared = item.value(QStringLiteral("declaredProperties")).toObject();
+            if (!declared.isEmpty()) {
+                details += QStringLiteral("\nDonnées produit : %1")
+                    .arg(QString::fromUtf8(QJsonDocument(declared).toJson(QJsonDocument::Compact)));
+            }
+            details += QStringLiteral("\n\nCréez une scène pour obtenir ces matériaux dans son éditeur.");
+            materialInfo_->setText(details);
+            for (auto* field : {roughnessField_, metallicField_, transmissionField_,
+                                reflectivityField_, iorField_, emissionIntensityField_})
+                field->setEnabled(false);
+            for (auto* field : emissionColorFields_) field->setEnabled(false);
+            emissionEnabled_->setEnabled(false);
+            baseColorButton_->setEnabled(false);
+            materialResourceIndex_ = -1;
+            materialEntryIndex_ = -1;
+            return;
+        }
         if (resourceIndex < 0 || resourceIndex >= resources_.size()) return;
         const auto& resource = resources_[resourceIndex];
         if (resource.kind != QStringLiteral("materials")) return;
