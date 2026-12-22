@@ -103,6 +103,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <cstdio>
 #include <memory>
@@ -2210,7 +2211,7 @@ private:
         physicsOpenOffsets_={};
         physicsEndStopSignals_={{true,true}};
         if(!runtime_){updatePhysicsPanel();return;}
-        if(sceneObjectDescriptorPresent_&&!sceneCupolaTravelValid_){
+        if(sceneObjectDescriptorPresent_&&(!sceneObjectScene_||!sceneCupolaTravelValid_)){
             statusBar()->showMessage(QStringLiteral("Verrière désactivée : descripteur V17.653 invalide (%1).")
                 .arg(sceneObjectDescriptorError_.isEmpty()?QStringLiteral("courses absentes"):sceneObjectDescriptorError_),9000);
             updatePhysicsPanel();
