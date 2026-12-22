@@ -47,6 +47,14 @@ Quand Rodolphe demande **« check »**, faire un contrôle global du dépôt ava
 
 ### Bench — exemples de workflows utiles (liste non exhaustive)
 
+Règles de lancement et de collecte :
+
+- Les scripts `.ps1` de benchmark du dépôt sont la source en ligne à jour. Chaque `.bat` télécharge le `.ps1` correspondant au démarrage, depuis la branche/révision prévue pour ce lancement, puis exécute ce fichier. Ne pas exécuter une ancienne copie locale en secours si le téléchargement échoue : arrêter avec une erreur claire.
+- Le workflow publie en ligne les données du benchmark comme artefact GitHub Actions. Inclure les mesures brutes et les fichiers de synthèse/configuration nécessaires à leur interprétation (CSV, JSON/JSONL, journaux et manifeste disponibles).
+- Exclure les images de l'artefact en ligne pour limiter son poids. Les conserver dans le répertoire local de résultats si elles sont utiles à l'inspection visuelle, et indiquer leur emplacement séparément.
+- Vérifier le contenu de l'artefact après le run : présence des mesures attendues, identifiants de commit et de scène, configuration et résultat du processus. Ne pas annoncer une exportation réussie avant de l'avoir vérifiée.
+
+
 - Campagne modulaire et mesures : `benchmark-v17-modular-windows.yml`, `v17-431-warp-12-fhd.yml`, `v17-432-hd620-single-trajectory.yml`, `v17-433-zprepass-lighting-ci.yml`, `v17-437-frame-pacing.yml` et `v17-444-peripheral-multires.yml`.
 - GENESIS et tests GPU : `genesis008-full-warp.yml` à `genesis016-full-warp.yml`, `package-genesis017-windows.yml` et `warp-optimization-preflight.yml`.
 - LumaTrace, ZE2 et calculs de rendu : `lt25-026-windows.yml`, `lt25-028-windows.yml`, `ze2-spiral-cluster.yml`, `ze2-dxbc-019.yml`, `zflow-021.yml` à `zflow-r027.yml`, `z-gpu-analyzer.yml`.
