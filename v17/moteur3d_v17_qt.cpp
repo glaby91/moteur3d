@@ -1868,10 +1868,10 @@ private:
                 }
                 if(!id.startsWith(QStringLiteral("v653_zorb_facet_"))||!id.contains(QStringLiteral("_out")))continue;
                 const int zone=id.endsWith(QStringLiteral("_left"))?1:0;
-                const int begin=object.firstTriangle;
-                const int end=begin+object.triangleCount;
-                if(begin<0||object.triangleCount<=0||end>int(scene.obj.size()))continue;
-                for(int i=begin;i<end;++i){
+                const int facetBegin=object.firstTriangle;
+                const int facetEnd=facetBegin+object.triangleCount;
+                if(facetBegin<0||object.triangleCount<=0||facetEnd>int(scene.obj.size()))continue;
+                for(int i=facetBegin;i<facetEnd;++i){
                     const auto& tri=scene.obj[size_t(i)];
                     audioLo[size_t(zone)]=QVector3D(std::min(audioLo[size_t(zone)].x(),tri.mn.x),
                         std::min(audioLo[size_t(zone)].y(),tri.mn.y),std::min(audioLo[size_t(zone)].z(),tri.mn.z));
