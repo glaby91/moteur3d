@@ -23,6 +23,7 @@
 #include "src/m3d_scene_v16.h"
 #include "src/m3d_v16_bridge.h"
 #include "physics/verriere_worker.h"
+#include "scripts/wos_scene_runtime.h"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -433,6 +434,13 @@ public:
         renderPool_.setMaxThreadCount(1);
         renderPool_.setExpiryTimeout(-1);
         createUi();
+        sceneScripts_.setActionSink([this](const cse::wos::Action& action){
+            QMetaObject::invokeMethod(this,[this,action]{
+                if(action.name=="verriere.toggle")toggleVerriere();
+                else if(action.name=="scene.environment.tick")advanceSceneEnvironmentFromScript();
+                else if(action.name=="scene.audio.tick")updateSceneAudioFromScript(action.snapshot);
+            },Qt::QueuedConnection);
+        });
         updateRendererStamp();
         // The combo box selected DirectX BEFORE its currentIndexChanged signal
         // was connected. Select its dedicated output window now, before show() and
@@ -461,8 +469,14 @@ public:
         setRasterPeripheralMultiresOverride(0);
         pacingClock_.start();
         skyMotionClock_.start();
-        audioTimer_.setInterval(50); // 20 Hz spatial updates, independent from GPU images.
+        audioTimer_.setInterval(50); // Snapshot bridge for the independent WOS scene thread.
         connect(&audioTimer_,&QTimer::timeout,this,[this]{
+            if(sceneScripts_.loaded()&&sceneScripts_.enabled()&&runtime_){
+                const auto pose=activeCameraPose();
+                sceneScripts_.setSnapshot({QVector3D(pose.eye.x,pose.eye.y,pose.eye.z),
+                                           runtime_->daylightHour});
+                return;
+            }
             if(!radioPlaying_ || !runtime_)return;
 #if defined(__linux__) || defined(__APPLE__)
             if(!radioStreamPending_&&!radioUsingStream_&&!radioAudio_.playing()){
@@ -1283,6 +1297,9 @@ private:
     QCheckBox* physicsWalkingCollisionBox_=nullptr;
     QPushButton* verriereToggleButton_=nullptr;
     QLabel* physicsStatusLabel_=nullptr;
+    QCheckBox* sceneScriptsEnabledBox_=nullptr;
+    QLabel* sceneScriptsStatusLabel_=nullptr;
+    cse::wos::SceneRuntime sceneScripts_;
     QRect explorationSavedMainGeometry_;
     QRect explorationSavedRenderGeometry_;
     QSize explorationSavedMinimumSize_;
@@ -1302,6 +1319,7 @@ private:
     warp::physics::VerriereWorker physicsWorker_;
     std::array<float,2> physicsGeometryPendingOffsets_{};
     uint64_t physicsGeneration_=0,physicsGeometryGeneration_=0;
+    qint64 physicsGeometryLastSubmitMs_=-1000;
     std::array<std::string,2> physicsObjectIds_{};
     std::array<std::string,2> physicsSliderIds_{{"verriere.rail.1","verriere.rail.2"}};
     std::array<int,2> physicsFirstTriangles_{},physicsTriangleCounts_{};
@@ -1770,6 +1788,39 @@ private:
         }
         return true;
     }
+    void advanceSceneEnvironmentFromScript(){
+        if(!runtime_||sceneLoading_||!dayNightCycleBox_||!dayNightCycleBox_->isChecked())return;
+        const double seconds=double(dayNightClock_.elapsed())/1000.0;
+        const double next=cse::weather::cycleHour(dayNightOriginHour_,seconds,
+                                                   runtime_->solarPolicy.cycleSeconds);
+        if(std::abs(next-sunHour_->value())<.05)return;
+        applyingDayNightTick_=true;
+        sunHour_->setValue(next);
+        applyingDayNightTick_=false;
+    }
+    void updateSceneAudioFromScript(const cse::wos::Snapshot& snapshot){
+        if(!radioPlaying_||!runtime_)return;
+        const auto pose=activeCameraPose();
+        const float eye[3]{snapshot.cameraPosition.x(),snapshot.cameraPosition.y(),
+                           snapshot.cameraPosition.z()};
+        const float target[3]{pose.target.x,pose.target.y,pose.target.z};
+        radioAudio_.update(eye,target);
+    }
+    void loadSceneScripts(const QString& scenePath,const QString& sceneRevision){
+        std::string error;
+        const QString root=QDir(QFileInfo(scenePath).absolutePath()).filePath(QStringLiteral("scripts"));
+        const bool ok=sceneScripts_.load(root.toStdString(),sceneRevision.toStdString(),&error);
+        sceneScripts_.setEnabled(ok);
+        if(sceneScriptsEnabledBox_){
+            const QSignalBlocker block(sceneScriptsEnabledBox_);
+            sceneScriptsEnabledBox_->setEnabled(ok);
+            sceneScriptsEnabledBox_->setChecked(ok);
+        }
+        if(sceneScriptsStatusLabel_)
+            sceneScriptsStatusLabel_->setText(ok?QString::fromStdString(sceneScripts_.status())
+                :QStringLiteral("Scripts désactivés : %1").arg(QString::fromStdString(error)));
+        if(ok)dayNightTimer_.stop();
+    }
     void updatePhysicsPanel(){
         const auto snapshot=physicsWorker_.snapshot();
         if(physicsSimulationBox_){
@@ -2014,6 +2065,7 @@ private:
         physicsTargetOpen_=physicsWorker_.snapshot().targetOpen;
         physicsEndStopSignals_={{false,false}};
         physicsClock_.restart();
+        physicsGeometryLastSubmitMs_=-1000;
         physicsTimer_.start();
         updatePhysicsPanel();
         statusBar()->showMessage(physicsTargetOpen_
@@ -2047,6 +2099,15 @@ private:
             geometryChanged=geometryChanged||
                 std::abs(offsets[panel]-physicsAppliedOffsets_[panel])>1.e-5f;
         if(geometryChanged){
+            // Keep the 60 Hz physics integration independent from scene geometry
+            // publication. Full BVH refits and GPU invalidation are costly; cap
+            // publication at 10 Hz so the renderer can show motion between updates.
+            if(physicsClock_.isValid()&&
+               physicsClock_.elapsed()-physicsGeometryLastSubmitMs_<100){
+                updatePhysicsPanel();
+                return;
+            }
+            physicsGeometryLastSubmitMs_=physicsClock_.isValid()?physicsClock_.elapsed():0;
             const auto snapshot=runtime_;
             const auto objectIds=physicsObjectIds_;
             const auto firstTriangles=physicsFirstTriangles_;
@@ -2381,7 +2442,10 @@ protected:
     }
     void keyPressEvent(QKeyEvent* e) override{
         if(e->key()==Qt::Key_O&&e->modifiers()==Qt::NoModifier){
-            if(!e->isAutoRepeat())toggleVerriere();
+            if(!e->isAutoRepeat()){
+                if(sceneScripts_.loaded()&&sceneScripts_.enabled())sceneScripts_.postInputKeyO();
+                else toggleVerriere();
+            }
             e->accept();return;
         }
         if(e->key()==Qt::Key_F1&&e->modifiers()==Qt::NoModifier){
@@ -3485,6 +3549,26 @@ private:
         verriereLayout->addWidget(verriereToggleButton_);
         connect(verriereToggleButton_,&QPushButton::clicked,this,[this]{toggleVerriere();});
         vertical->addWidget(verriereGroup);
+        auto* scriptsGroup=new QGroupBox(QStringLiteral("Scripts et environnement de scène"),panel);
+        auto* scriptsLayout=new QVBoxLayout(scriptsGroup);
+        scriptsLayout->addWidget(new QLabel(QStringLiteral(
+            "WOS v0.2 — scripts de la scène, exécutés sur leur propre thread."),scriptsGroup));
+        sceneScriptsEnabledBox_=new QCheckBox(QStringLiteral("Activer les scripts de scène"),scriptsGroup);
+        sceneScriptsEnabledBox_->setEnabled(false);
+        scriptsLayout->addWidget(sceneScriptsEnabledBox_);
+        sceneScriptsStatusLabel_=new QLabel(QStringLiteral("Aucun bundle WOS trouvé."),scriptsGroup);
+        sceneScriptsStatusLabel_->setWordWrap(true);
+        scriptsLayout->addWidget(sceneScriptsStatusLabel_);
+        connect(sceneScriptsEnabledBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            sceneScripts_.setEnabled(enabled);
+            if(sceneScriptsStatusLabel_)
+                sceneScriptsStatusLabel_->setText(QString::fromStdString(sceneScripts_.status()));
+        });
+        scriptsLayout->addWidget(new QLabel(QStringLiteral("Heure solaire"),scriptsGroup));
+        scriptsLayout->addWidget(sunHour_);
+        scriptsLayout->addWidget(dayNightCycleBox_);
+        scriptsLayout->addWidget(exteriorLightsBox_);
+        vertical->addWidget(scriptsGroup);
         vertical->addWidget(new QLabel(QStringLiteral("Le panneau peut être déplacé ou détaché en glissant son onglet."),panel));
         vertical->addStretch(1);
 
@@ -3780,13 +3864,10 @@ private:
         form->addRow(QStringLiteral("Échantillons CPU PBR + GI"),giSamples_);
         form->addRow(QStringLiteral("Nombre de rebonds CPU"),giBounces_);
         form->addRow(QStringLiteral("Profil GI Compute"),computeGiProfileBox_);
-        form->addRow(QStringLiteral("Heure solaire"),sunHour_);
         form->addRow(cloudAnimationBox_);
-        form->addRow(dayNightCycleBox_);
         QSettings exteriorPrefs(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
         exteriorLightsBox_->setChecked(exteriorPrefs.value(QStringLiteral("Lighting/ExteriorAuto"),true).toBool());
         m3d::setExteriorLightingEnabled(exteriorLightsBox_->isChecked());
-        form->addRow(exteriorLightsBox_);
         form->addRow(hybridLightBox_);
         form->addRow(colorEnergyBox_);
         form->addRow(QStringLiteral("Exposition linéaire"),colorExposureBox_);
@@ -4280,7 +4361,8 @@ private:
             if(enabled){
                 dayNightOriginHour_=sunHour_->value();
                 dayNightClock_.start();
-                dayNightTimer_.start();
+                if(sceneScripts_.loaded()&&sceneScripts_.enabled())dayNightTimer_.stop();
+                else dayNightTimer_.start();
             }else dayNightTimer_.stop();
             m3d::setRasterCloudTimeScale(!cloudAnimationBox_->isChecked()?0.f:
                 (enabled?240.f:24.f));
@@ -4551,6 +4633,7 @@ private:
         dayNightCycleBox_->setText(QStringLiteral("Simulation jour/nuit (24 h en %1 min)").arg(runtime_->solarPolicy.cycleSeconds/60.0,0,'g',4));
         sunHour_->blockSignals(false);
         scenePath_=outcome.path;
+        loadSceneScripts(scenePath_,sceneRevision);
         const QString pendingScene=property("v17.pendingSceneUpdatePath").toString();
         if(!pendingScene.isEmpty() &&
            QFileInfo(pendingScene).absoluteFilePath()==QFileInfo(scenePath_).absoluteFilePath()){
