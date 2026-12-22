@@ -24,6 +24,7 @@
 #include "src/m3d_v16_bridge.h"
 #include "physics/verriere_worker.h"
 #include "scripts/wos_scene_runtime.h"
+#include "object_scene_json.h"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -96,6 +97,7 @@
 #include <QStackedLayout>
 #include <QWindow>
 #include <QtConcurrent/QtConcurrentRun>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -156,11 +158,86 @@ protected:
             cse::v17render::snail::paintMarkers(p,size(),markers_,float(width())/sourceSize_.width(),float(height())/sourceSize_.height());
     }
 };
+bool readCupolaTravel(const cse::v17::scene_object::Scene& scene,
+                       std::array<float,2>& travel,QString& error){
+    const auto assetIt=scene.assets.find("v17.653.asset.pool-cupola");
+    if(assetIt==scene.assets.end()){
+        error=QStringLiteral("asset v17.653.asset.pool-cupola absent");
+        return false;
+    }
+    const auto extensionIt=std::find_if(assetIt->second.extensions.begin(),
+        assetIt->second.extensions.end(),[](const auto& extension){
+            return extension.id=="warp.articulation"&&extension.version=="1.0";
+        });
+    if(extensionIt==assetIt->second.extensions.end()){
+        error=QStringLiteral("extension warp.articulation/1.0 absente");
+        return false;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument document=QJsonDocument::fromJson(
+        QByteArray::fromStdString(extensionIt->dataJson),&parseError);
+    if(parseError.error!=QJsonParseError::NoError||!document.isObject()){
+        error=QStringLiteral("données warp.articulation invalides");
+        return false;
+    }
+    const QJsonArray joints=document.object().value(QStringLiteral("joints")).toArray();
+    const std::array<QString,2> ids{{
+        QStringLiteral("cupola.v600_cupola_leaf_1_inst"),
+        QStringLiteral("cupola.v600_cupola_leaf_2_inst")
+    }};
+    std::array<bool,2> found{{false,false}};
+    for(const QJsonValue& value:joints){
+        if(!value.isObject())continue;
+        const QJsonObject joint=value.toObject();
+        const QString partId=joint.value(QStringLiteral("partId")).toString();
+        size_t panel=ids.size();
+        for(size_t i=0;i<ids.size();++i)if(ids[i]==partId){panel=i;break;}
+        if(panel==ids.size())continue;
+        if(found[panel]||joint.value(QStringLiteral("type")).toString()!=QStringLiteral("prismatic")||
+           joint.value(QStringLiteral("axisBasis")).toString()!=QStringLiteral("cupola-assembly")){
+            error=QStringLiteral("joint de verrière dupliqué ou non prismatique: %1").arg(partId);
+            return false;
+        }
+        const QJsonArray axis=joint.value(QStringLiteral("axisLocal")).toArray();
+        const QJsonArray limits=joint.value(QStringLiteral("limitsMeters")).toArray();
+        if(axis.size()!=3||limits.size()!=2||
+           !axis[0].isDouble()||!axis[1].isDouble()||!axis[2].isDouble()||
+           !limits[0].isDouble()||!limits[1].isDouble()||
+           std::abs(axis[0].toDouble())>1.e-6||std::abs(axis[1].toDouble())>1.e-6||
+           std::abs(axis[2].toDouble()-1.0)>1.e-6){
+            error=QStringLiteral("axe ou limites invalides pour %1").arg(partId);
+            return false;
+        }
+        const double minimum=limits[0].toDouble();
+        const double maximum=limits[1].toDouble();
+        if(!std::isfinite(minimum)||!std::isfinite(maximum)||minimum>=-.05||
+           maximum<minimum||std::abs(maximum)>.001){
+            error=QStringLiteral("course ouverte invalide pour %1").arg(partId);
+            return false;
+        }
+        if(joint.value(QStringLiteral("strokeMeters")).isDouble()&&
+           std::abs(joint.value(QStringLiteral("strokeMeters")).toDouble()+minimum)>.001){
+            error=QStringLiteral("course et butée incohérentes pour %1").arg(partId);
+            return false;
+        }
+        travel[panel]=float(minimum);
+        found[panel]=true;
+    }
+    if(!found[0]||!found[1]){
+        error=QStringLiteral("les deux vantaux coulissants ne sont pas déclarés");
+        return false;
+    }
+    return true;
+}
 struct SceneLoadOutcome {
     QString path;
     QString error;
     std::shared_ptr<const v16::SceneDatabase> database;
     std::shared_ptr<v16::Runtime> runtime;
+    std::array<float,2> cupolaTravel{};
+    bool cupolaTravelValid=false;
+    bool objectSceneDescriptorPresent=false;
+    QString objectSceneError;
     uint64_t generation=0;
     qint64 parseMs=0, runtimeMs=0, opticalMs=0;
 };
@@ -1314,6 +1391,9 @@ private:
     std::array<QVector3D,2> sceneAudioGeodeCenters_{};
     QVector3D sceneAudioBuildingMin_{},sceneAudioBuildingMax_{};
     bool sceneAudioGeodesValid_=false,sceneAudioBuildingValid_=false;
+    std::array<float,2> sceneCupolaTravel_{};
+    bool sceneCupolaTravelValid_=false,sceneObjectDescriptorPresent_=false;
+    QString sceneObjectDescriptorError_;
     cse::wos::SceneRuntime sceneScripts_;
     QRect explorationSavedMainGeometry_;
     QRect explorationSavedRenderGeometry_;
@@ -1970,6 +2050,12 @@ private:
         physicsOpenOffsets_={};
         physicsEndStopSignals_={{true,true}};
         if(!runtime_){updatePhysicsPanel();return;}
+        if(sceneObjectDescriptorPresent_&&!sceneCupolaTravelValid_){
+            statusBar()->showMessage(QStringLiteral("Verrière désactivée : descripteur V17.653 invalide (%1).")
+                .arg(sceneObjectDescriptorError_.isEmpty()?QStringLiteral("courses absentes"):sceneObjectDescriptorError_),9000);
+            updatePhysicsPanel();
+            return;
+        }
 
         const std::array<QString,3> leafIds{{
             QStringLiteral("v600_cupola_leaf_0_inst"),
@@ -2003,7 +2089,16 @@ private:
         const float fixedMinZ=minimumZ(*leaves[0]);
         for(size_t i=0;i<2;++i){
             const float mobileMinZ=minimumZ(*leaves[i+1]);
-            physicsOpenOffsets_[i]=fixedMinZ-mobileMinZ;
+            const float geometryCourse=fixedMinZ-mobileMinZ;
+            if(sceneCupolaTravelValid_&&
+               std::abs(sceneCupolaTravel_[i]-geometryCourse)>.05f){
+                statusBar()->showMessage(
+                    QStringLiteral("Course V17.653 différente de la géométrie native pour le vantail %1.")
+                        .arg(int(i+1)),8000);
+                updatePhysicsPanel();
+                return;
+            }
+            physicsOpenOffsets_[i]=sceneCupolaTravelValid_?sceneCupolaTravel_[i]:geometryCourse;
             if(!std::isfinite(physicsOpenOffsets_[i])||physicsOpenOffsets_[i]>=-.05f){
                 statusBar()->showMessage(QStringLiteral("Course de coulissement invalide pour le vantail %1.").arg(int(i+1)),7000);
                 updatePhysicsPanel();
@@ -2125,9 +2220,10 @@ private:
         physicsReady_=true;
         updatePhysicsPanel();
         statusBar()->showMessage(
-            QStringLiteral("Verrière prête : 1 vantail fixe, 2 coulissants; courses %1 m / %2 m.")
+            QStringLiteral("Verrière prête : 1 fixe, 2 coulissants; courses %1 m / %2 m (%3).")
                 .arg(std::abs(physicsOpenOffsets_[0]),0,'f',2)
-                .arg(std::abs(physicsOpenOffsets_[1]),0,'f',2),6000);
+                .arg(std::abs(physicsOpenOffsets_[1]),0,'f',2)
+                .arg(sceneCupolaTravelValid_?QStringLiteral("descripteur V17.653"):QStringLiteral("géométrie legacy")),6000);
     }
     void toggleVerriere(){
         if(!physicsReady_){
@@ -4615,8 +4711,21 @@ private:
             outcome.generation=token;
             QElapsedTimer phaseClock;phaseClock.start();
             auto loaded=v16::loadScene(path);
+            if(!loaded){outcome.parseMs=phaseClock.elapsed();outcome.error=loaded.error;return outcome;}
+            const QString objectScenePath=QDir(QFileInfo(path).absolutePath())
+                .filePath(QStringLiteral("object-scene-v1.json"));
+            outcome.objectSceneDescriptorPresent=QFileInfo::exists(objectScenePath);
+            if(outcome.objectSceneDescriptorPresent){
+                const auto objectScene=cse::v17::scene_object::loadJsonScene(objectScenePath);
+                if(!objectScene)outcome.objectSceneError=objectScene.error;
+                else if(QString::fromStdString(objectScene.scene.revision).trimmed()!=
+                        loaded.scene.revision.trimmed())
+                    outcome.objectSceneError=QStringLiteral("révision du descripteur (%1) différente de la scène native (%2)")
+                        .arg(QString::fromStdString(objectScene.scene.revision),loaded.scene.revision);
+                else outcome.cupolaTravelValid=readCupolaTravel(
+                    objectScene.scene,outcome.cupolaTravel,outcome.objectSceneError);
+            }
             outcome.parseMs=phaseClock.restart();
-            if(!loaded){outcome.error=loaded.error;return outcome;}
             auto build=v16::buildRuntime(loaded.scene,resolution,
                 [this,token](int percent,const QString& description){
                     QMetaObject::invokeMethod(this,[this,token,percent,description]{
@@ -4694,6 +4803,10 @@ private:
         renderSerial_->fetch_add(1);
         pending_=false;
         runtime_=replacement;
+        sceneCupolaTravel_=outcome.cupolaTravel;
+        sceneCupolaTravelValid_=outcome.cupolaTravelValid;
+        sceneObjectDescriptorPresent_=outcome.objectSceneDescriptorPresent;
+        sceneObjectDescriptorError_=outcome.objectSceneError;
         bindVerrierePhysics();
         sceneDatabase_=outcome.database;
         lastImage_=QImage{};
