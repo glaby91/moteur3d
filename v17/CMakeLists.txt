@@ -55,6 +55,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScenePackaging.cmake")
+find_package(Threads REQUIRED)
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network Multimedia)
 
 enable_testing()
@@ -62,6 +63,7 @@ enable_testing()
 # V17 PhysicsCore: reusable constrained-body motor model and deterministic skylight regression.
 add_library(v17_physics_core STATIC physics/physics_core.cpp physics/verriere_worker.cpp)
 target_include_directories(v17_physics_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/physics")
+target_link_libraries(v17_physics_core PUBLIC Threads::Threads)
 add_executable(v17_physics_core_smoke tests/physics_core_smoke.cpp)
 target_link_libraries(v17_physics_core_smoke PRIVATE v17_physics_core)
 add_test(NAME v17_physics_core_verriere COMMAND v17_physics_core_smoke)
