@@ -432,7 +432,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "V17.500 anchored scene failed DirectX11 load/render" }
       - name: V17.523 — Verrière voûtée de la piscine et vues CPU ray tracing
         shell: pwsh
-        timeout-minutes: 30
+        timeout-minutes: 10
         run: |
           python tools/v17_523_pool_cupola.py --package dist-v17/benchmark-civic
           if ($LASTEXITCODE -ne 0) { throw "V17.523 cupola installation failed" }
@@ -457,7 +457,7 @@ jobs:
               "dist-v17/benchmark-civic/scene.json" $outDir `
               --cpu-direct-still --camera-id $view --cpu-direct-width 960 --cpu-direct-height 540
             if ($LASTEXITCODE -ne 0) { throw "CPU direct ray tracing failed for $view" }
-            $file=Get-ChildItem $outDir -Recurse -Filter "cpu_direct_raytracing_${view}_960x540.png" | Select-Object -First 1
+            $file=Get-ChildItem $outDir -Recurse -Filter "cpu_pbr_gi_unified_${view}_960x540.png" | Select-Object -First 1
             if (!$file -or $file.Length -lt 1000) { throw "Missing real CPU ray-tracing image for $view" }
             Copy-Item $file.FullName (Join-Path $imageDir "$view.png") -Force
           }
