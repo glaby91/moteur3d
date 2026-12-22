@@ -436,7 +436,7 @@ jobs:
         run: |
           cmake -S tools/z_gpu_analyzer -B build-zgpu -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build-zgpu --config Release --target ZGpuAnalyzer zgpu_tests zgpu_mock_collector zgpu_nvml_test --parallel 2
+          cmake --build build-zgpu --config Release --target ZGpuAnalyzer zgpu_tests zgpu_weighted_test zgpu_mock_collector zgpu_nvml_test --parallel 2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ctest --test-dir build-zgpu -C Release --output-on-failure
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
