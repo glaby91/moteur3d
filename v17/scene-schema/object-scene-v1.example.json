@@ -1,0 +1,58 @@
+{
+  "schema": "warp.object-scene/1",
+  "sceneId": "cse-warp-v17-main",
+  "revision": "V17.653",
+  "assets": [
+    {
+      "id": "geode.mirrored-mural",
+      "parts": [
+        { "id": "mirror-panels", "mesh": "geode/mirror-panels.mesh", "material": "mat.mirror", "semantic": ["reflector"] },
+        { "id": "inner-mural", "mesh": "geode/inner-mural.mesh", "material": "mat.mural", "semantic": ["interior-surface"] },
+        { "id": "frame", "mesh": "geode/frame.mesh", "material": "mat.steel" },
+        { "id": "base", "mesh": "geode/base.mesh", "material": "mat.concrete" }
+      ],
+      "materials": {
+        "mat.mirror": "materials/mirror.json",
+        "mat.mural": "materials/mural.json",
+        "mat.steel": "materials/steel.json",
+        "mat.concrete": "materials/concrete.json"
+      },
+      "properties": { "semantic": ["geode", "movable-assembly"] },
+      "extensions": [
+        { "id": "warp.reflection", "version": "1.0", "data": { "mode": "planar" } },
+        { "id": "warp.audio-zone", "version": "1.0", "data": { "profile": "muffled-interior" } }
+      ]
+    },
+    {
+      "id": "verriere.panel",
+      "parts": [
+        { "id": "glass", "mesh": "verriere/panel.mesh", "material": "mat.glass", "semantic": ["glass"] },
+        { "id": "frame", "mesh": "verriere/panel-frame.mesh", "material": "mat.steel" }
+      ],
+      "properties": { "semantic": ["movable", "roof-panel"] },
+      "extensions": [
+        { "id": "warp.physics.slider", "version": "1.0", "data": { "axisLocal": [1, 0, 0], "travelMeters": 4.0, "durationSeconds": 30, "limits": [0, 1] } }
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "id": "geode.right",
+      "asset": "geode.mirrored-mural",
+      "transform": { "translation": [44, 0, 25], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] }
+    },
+    {
+      "id": "geode.left",
+      "asset": "geode.mirrored-mural",
+      "transform": { "translation": [-44, 0, 25], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] }
+    },
+    {
+      "id": "verriere.panel.01",
+      "asset": "verriere.panel",
+      "parent": "verriere",
+      "transform": { "translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] },
+      "materialOverrides": { "mat.glass": "mat.glass.tinted" }
+    }
+  ],
+  "extensions": []
+}
