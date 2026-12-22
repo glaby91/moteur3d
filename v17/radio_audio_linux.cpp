@@ -68,6 +68,10 @@ public:
         left_.store(l,std::memory_order_relaxed);
         right_.store(r,std::memory_order_relaxed);
     }
+    void setAcoustics(float gain,float lowPass){
+        zoneGain_.store(gain,std::memory_order_relaxed);
+        lowPass_.store(lowPass,std::memory_order_relaxed);
+    }
     bool isSequential() const override{return true;}
     bool atEnd() const override{return false;}
     qint64 bytesAvailable() const override{return qint64(rate_)*channels_*2/5+QIODevice::bytesAvailable();}
@@ -84,12 +88,18 @@ protected:
                 const size_t i=size_t(phase_/quint64(rate_));
                 const size_t j=(i+1)%pcm_.samples.size();
                 const float f=float(phase_%quint64(rate_))/float(rate_);
-                const float sample=float(pcm_.samples[i])*(1.f-f)+float(pcm_.samples[j])*f;
+                const float raw=float(pcm_.samples[i])*(1.f-f)+float(pcm_.samples[j])*f;
                 phase_=(phase_+quint64(pcm_.rate))%(quint64(pcm_.samples.size())*quint64(rate_));
                 smoothL_+=(tl-smoothL_)*smoothing_;
                 smoothR_+=(tr-smoothR_)*smoothing_;
+                const float zoneTarget=zoneGain_.load(std::memory_order_relaxed);
+                const float filterTarget=lowPass_.load(std::memory_order_relaxed);
+                zoneGainCurrent_+=(zoneTarget-zoneGainCurrent_)*smoothing_;
+                lowPassCurrent_+=(filterTarget-lowPassCurrent_)*smoothing_;
+                filtered_+=(raw-filtered_)*(1.f-.90f*lowPassCurrent_);
+                const float sample=raw*(1.f-lowPassCurrent_)+filtered_*lowPassCurrent_;
                 auto convert=[&](float gain){
-                    return qint16(std::clamp(std::lround(sample*gain),-32768L,32767L));
+                    return qint16(std::clamp(std::lround(sample*gain*zoneGainCurrent_),-32768L,32767L));
                 };
                 const qint16 l=convert(channels_==1?(smoothL_+smoothR_)*.5f:smoothL_);
                 const qint16 r=convert(smoothR_);
@@ -109,8 +119,8 @@ private:
     int rate_,channels_;
     const float smoothing_;
     quint64 phase_=0;
-    std::atomic<float> left_{0},right_{0};
-    float smoothL_=0,smoothR_=0;
+    std::atomic<float> left_{0},right_{0},zoneGain_{1.f},lowPass_{0.f};
+    float smoothL_=0,smoothR_=0,zoneGainCurrent_=1.f,lowPassCurrent_=0.f,filtered_=0.f;
     std::array<char,4> pending_{};
     int pendingOffset_=channels_*2;
 };
@@ -133,8 +143,8 @@ struct RadioAudio::Impl {
     std::unique_ptr<QAudioSink> sink;
     std::array<RadioSpeaker,4> speakers{};
     linux_audio::Stereo spatial{};
-    float gain=.24f;
-    void publish(){if(stream)stream->setGains(spatial.left*gain,spatial.right*gain);}
+    float gain=.24f,sceneGain=1.f,sceneLowPass=0.f;
+    void publish(){if(stream){stream->setGains(spatial.left*gain,spatial.right*gain);stream->setAcoustics(sceneGain,sceneLowPass);}}
 };
 RadioAudio::RadioAudio():impl_(new Impl()){}
 RadioAudio::~RadioAudio(){stop();}
@@ -172,6 +182,11 @@ bool RadioAudio::playing() const {
 }
 void RadioAudio::setVolume(float level){
     impl_->gain=std::isfinite(level)?std::clamp(level,0.f,.6f):0.f;
+    impl_->publish();
+}
+void RadioAudio::setSceneAcoustics(float gainMultiplier,float lowPassAmount){
+    impl_->sceneGain=std::isfinite(gainMultiplier)?std::clamp(gainMultiplier,0.f,1.f):1.f;
+    impl_->sceneLowPass=std::isfinite(lowPassAmount)?std::clamp(lowPassAmount,0.f,1.f):0.f;
     impl_->publish();
 }
 void RadioAudio::update(const float eye[3],const float target[3]){
