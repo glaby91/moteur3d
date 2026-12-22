@@ -24,6 +24,12 @@ The audio bridge derives the two geode centers from the scene's outer facet obje
 
 ## Scene package
 
-The scene release branch contains `scene-scripts/manifest.json` and `scene-scripts/scene_runtime.wos` for V17.653. The staging helper copies the manifest and all SHA-256-verified files into `benchmark-civic/scripts/`, and archive validation checks their revision and hashes. V17.653 itself is unchanged; this bundle is prepared on the scene feature branch.
+## Package and validation status
+
+The official V17.653 release currently contains the native `V17-scene.zip`, `SCENE_VERSION.json` and diagnostic reports. It does not contain `object-scene-v1.json` or the scene-script bundle. The WOS bundle is staged on a separate scene feature branch; the engine's sibling-file lookup will not see it until a scene package includes it.
+
+The object-scene integration on this engine feature branch reads `benchmark-civic/object-scene-v1.json` beside the native `scene.json`. It validates the descriptor revision and articulation extension, then checks the two declared cupola courses against the legacy panel bounds. A missing sidecar preserves legacy operation; a present but invalid or mismatched sidecar disables cupola motors with a visible status message.
+
+The movement path still edits flattened panel triangles and refits the affected BVH nodes on the render worker, publishing geometry at 10 Hz. This keeps physics integration on its own thread but can still stall the image. Smooth movement requires object transforms and top-level instance bounds in the renderer; the current code does not provide that path yet.
 
 No compilation, tests or GitHub Actions workflow was started for these changes. Runtime behavior and build compatibility still require a later Windows validation run.
