@@ -1271,9 +1271,12 @@ private:
     QTimer physicsTimer_;
     QElapsedTimer physicsClock_;
     warp::physics::World physicsWorld_;
-    std::string physicsObjectId_;
-    int physicsFirstTriangle_=0,physicsTriangleCount_=0;
-    float physicsAppliedOffset_=0.f,physicsTarget_=0.f;
+    std::array<std::string,2> physicsObjectIds_{};
+    std::array<std::string,2> physicsSliderIds_{{"verriere.rail.1","verriere.rail.2"}};
+    std::array<int,2> physicsFirstTriangles_{},physicsTriangleCounts_{};
+    std::array<float,2> physicsAppliedOffsets_{},physicsOpenOffsets_{};
+    std::array<bool,2> physicsEndStopSignals_{{true,true}};
+    bool physicsTargetOpen_=false;
     bool physicsReady_=false;
     bool physicsSimulationEnabled_=true;
     QTimer skyAnimationTimer_;
@@ -1703,19 +1706,47 @@ private:
             const QSignalBlocker block(physicsWalkingCollisionBox_);
             physicsWalkingCollisionBox_->setChecked(walkingModeBox_->isChecked());
         }
+        bool atTarget=physicsReady_;
+        bool allMotorsStoppedAtLimit=physicsReady_;
+        for(size_t i=0;i<physicsSliderIds_.size();++i){
+            const auto* slider=physicsWorld_.slider(physicsSliderIds_[i]);
+            const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
+            if(!slider){
+                atTarget=false;
+                allMotorsStoppedAtLimit=false;
+                continue;
+            }
+            atTarget=atTarget&&std::abs(slider->offset-target)<.005f;
+            allMotorsStoppedAtLimit=allMotorsStoppedAtLimit&&physicsEndStopSignals_[i]
+                &&slider->motor!=warp::physics::MotorState::Enabled;
+        }
         if(physicsStatusLabel_){
             if(!physicsReady_)
-                physicsStatusLabel_->setText(QStringLiteral("Verrière indisponible : objet verriere.01 absent de la scène."));
+                physicsStatusLabel_->setText(QStringLiteral("Verrière indisponible : les trois vantaux de la coupole sont absents ou incomplets."));
             else if(!physicsSimulationEnabled_)
                 physicsStatusLabel_->setText(QStringLiteral("Simulation physique suspendue."));
-            else if(physicsTimer_.isActive())
-                physicsStatusLabel_->setText(physicsTarget_>0.f?QStringLiteral("Ouverture de la verrière en cours…"):QStringLiteral("Fermeture de la verrière en cours…"));
-            else
-                physicsStatusLabel_->setText(physicsAppliedOffset_>2.f?QStringLiteral("Verrière ouverte."):QStringLiteral("Verrière fermée."));
+            else if(physicsTimer_.isActive()){
+                QString status=physicsTargetOpen_
+                    ?QStringLiteral("Ouverture de la verrière en cours…")
+                    :QStringLiteral("Fermeture de la verrière en cours…");
+                for(size_t i=0;i<physicsEndStopSignals_.size();++i)
+                    if(physicsEndStopSignals_[i])
+                        status+=QStringLiteral(" — panneau coulissant %1 en butée").arg(int(i+1));
+                physicsStatusLabel_->setText(status);
+            }else if(atTarget&&allMotorsStoppedAtLimit){
+                physicsStatusLabel_->setText(physicsTargetOpen_
+                    ?QStringLiteral("Butée ouverte atteinte — moteurs coupés.")
+                    :QStringLiteral("Butée fermée atteinte — moteurs coupés."));
+            }else if(atTarget){
+                physicsStatusLabel_->setText(physicsTargetOpen_
+                    ?QStringLiteral("Verrière ouverte — moteurs à l’arrêt.")
+                    :QStringLiteral("Verrière fermée — moteurs à l’arrêt."));
+            }else
+                physicsStatusLabel_->setText(QStringLiteral("Verrière arrêtée entre ses deux butées."));
         }
         if(verriereToggleButton_){
             verriereToggleButton_->setEnabled(physicsReady_&&physicsSimulationEnabled_);
-            verriereToggleButton_->setText(physicsTarget_>2.f
+            verriereToggleButton_->setText(physicsTargetOpen_
                 ?QStringLiteral("Fermer la verrière (O)")
                 :QStringLiteral("Ouvrir la verrière (O)"));
         }
@@ -1725,51 +1756,111 @@ private:
         physicsSimulationEnabled_=enabled;
         if(!enabled){
             physicsTimer_.stop();
-            if(physicsReady_)physicsWorld_.enableMotor("verriere.rail",false);
+            if(physicsReady_)
+                for(const auto& sliderId:physicsSliderIds_)physicsWorld_.enableMotor(sliderId,false);
             statusBar()->showMessage(QStringLiteral("Simulation physique suspendue."),3000);
         }else if(physicsReady_){
-            const auto* body=physicsWorld_.body(physicsObjectId_);
-            if(body&&std::abs(body->transform.position.x-physicsTarget_)>.005f){
-                if(physicsWorld_.enableMotor("verriere.rail",true)){
-                    physicsClock_.restart();
-                    physicsTimer_.start();
-                }else{
-                    statusBar()->showMessage(QStringLiteral("Impossible de reprendre le moteur de la verrière."),5000);
+            bool needsMotion=false;
+            bool commandReady=true;
+            for(size_t i=0;i<physicsSliderIds_.size();++i){
+                const auto* slider=physicsWorld_.slider(physicsSliderIds_[i]);
+                const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
+                if(slider&&std::abs(slider->offset-target)>.005f){
+                    commandReady=physicsWorld_.enableMotor(physicsSliderIds_[i],true)&&commandReady;
+                    needsMotion=true;
                 }
+            }
+            if(needsMotion&&commandReady){
+                physicsClock_.restart();
+                physicsTimer_.start();
+            }else if(needsMotion){
+                statusBar()->showMessage(QStringLiteral("Impossible de reprendre les moteurs de la verrière."),5000);
             }
         }
         updatePhysicsPanel();
     }
     void bindVerrierePhysics(){
-        physicsTimer_.stop();physicsReady_=false;physicsObjectId_.clear();physicsAppliedOffset_=0.f;physicsTarget_=0.f;
+        physicsTimer_.stop();
+        physicsReady_=false;
+        physicsTargetOpen_=false;
+        physicsObjectIds_={};
+        physicsFirstTriangles_={};
+        physicsTriangleCounts_={};
+        physicsAppliedOffsets_={};
+        physicsOpenOffsets_={};
+        physicsEndStopSignals_={{true,true}};
         if(!runtime_){updatePhysicsPanel();return;}
-        const v16::ObjectInfo* object=nullptr;
+
+        const std::array<QString,3> leafIds{{
+            QStringLiteral("v600_cupola_leaf_0_inst"),
+            QStringLiteral("v600_cupola_leaf_1_inst"),
+            QStringLiteral("v600_cupola_leaf_2_inst")
+        }};
+        std::array<const v16::ObjectInfo*,3> leaves{{nullptr,nullptr,nullptr}};
         for(const auto& candidate:runtime_->objects)
-            if(candidate.id.compare(QStringLiteral("verriere.01"),Qt::CaseInsensitive)==0){object=&candidate;break;}
-        if(!object)for(const auto& candidate:runtime_->objects)
-            if((candidate.id.contains(QStringLiteral("verriere"),Qt::CaseInsensitive)||candidate.id.contains(QStringLiteral("verrière"),Qt::CaseInsensitive)||candidate.id.contains(QStringLiteral("skylight"),Qt::CaseInsensitive))){object=&candidate;break;}
-        if(!object||object->firstTriangle<0||object->triangleCount<=0||
-           object->firstTriangle+object->triangleCount>int(runtime_->renderScene.obj.size())){
-            statusBar()->showMessage(QStringLiteral("Verrière physique indisponible : objet verriere.01 absent de cette scène."),7000);
-            updatePhysicsPanel();
-            return;
+            for(size_t i=0;i<leafIds.size();++i)
+                if(candidate.id.compare(leafIds[i],Qt::CaseInsensitive)==0)leaves[i]=&candidate;
+
+        const Scene& scene=runtime_->renderScene;
+        for(size_t i=0;i<leaves.size();++i){
+            const auto* leaf=leaves[i];
+            if(!leaf||leaf->firstTriangle<0||leaf->triangleCount<=0||
+               leaf->firstTriangle+leaf->triangleCount>int(scene.obj.size())){
+                statusBar()->showMessage(
+                    QStringLiteral("Verrière physique indisponible : vantail %1 absent ou incomplet.")
+                        .arg(leafIds[i]),7000);
+                updatePhysicsPanel();
+                return;
+            }
         }
-        physicsObjectId_=object->id.toStdString();
-        physicsFirstTriangle_=object->firstTriangle;physicsTriangleCount_=object->triangleCount;
-        physicsWorld_=warp::physics::World{};physicsWorld_.setGravity({0,0,0});
-        if(!physicsWorld_.addBody({physicsObjectId_,{}, {}, {},1200.f,warp::physics::BodyMode::Kinematic})||
-           !physicsWorld_.addSlider({"verriere.rail",physicsObjectId_,{1,0,0},0.f,4.f,0.f,0.f,2.f,800.f,0.f,8.f})){
-            statusBar()->showMessage(QStringLiteral("Initialisation de la verrière physique impossible."),7000);
-            updatePhysicsPanel();
-            return;
+        auto minimumZ=[&scene](const v16::ObjectInfo& object){
+            float value=std::numeric_limits<float>::infinity();
+            const int end=object.firstTriangle+object.triangleCount;
+            for(int i=object.firstTriangle;i<end;++i)
+                value=std::min(value,scene.obj[size_t(i)].mn.z);
+            return value;
+        };
+        const float fixedMinZ=minimumZ(*leaves[0]);
+        for(size_t i=0;i<2;++i){
+            const float mobileMinZ=minimumZ(*leaves[i+1]);
+            physicsOpenOffsets_[i]=fixedMinZ-mobileMinZ;
+            if(!std::isfinite(physicsOpenOffsets_[i])||physicsOpenOffsets_[i]>=-.05f){
+                statusBar()->showMessage(QStringLiteral("Course de coulissement invalide pour le vantail %1.").arg(int(i+1)),7000);
+                updatePhysicsPanel();
+                return;
+            }
+            physicsObjectIds_[i]=leaves[i+1]->id.toStdString();
+            physicsFirstTriangles_[i]=leaves[i+1]->firstTriangle;
+            physicsTriangleCounts_[i]=leaves[i+1]->triangleCount;
+        }
+
+        physicsWorld_=warp::physics::World{};
+        physicsWorld_.setGravity({0,0,0});
+        physicsWorld_.setEventSink([this](const warp::physics::Event& event){
+            if(event.type!=warp::physics::EventType::LimitReached)return;
+            for(size_t i=0;i<physicsObjectIds_.size();++i)
+                if(event.objectId==physicsObjectIds_[i])physicsEndStopSignals_[i]=true;
+        });
+        for(size_t i=0;i<physicsSliderIds_.size();++i){
+            if(!physicsWorld_.addBody({physicsObjectIds_[i],{}, {}, {},1200.f,warp::physics::BodyMode::Kinematic})||
+               !physicsWorld_.addSlider({physicsSliderIds_[i],physicsObjectIds_[i],{0,0,-1},
+                                         physicsOpenOffsets_[i],0.f,0.f,0.f,.8f,800.f,0.f,8.f})){
+                physicsReady_=false;
+                statusBar()->showMessage(QStringLiteral("Initialisation des rails de la verrière impossible."),7000);
+                updatePhysicsPanel();
+                return;
+            }
         }
         physicsReady_=true;
         updatePhysicsPanel();
-        statusBar()->showMessage(QStringLiteral("Verrière physique prête — O pour ouvrir ou fermer."),5000);
+        statusBar()->showMessage(
+            QStringLiteral("Verrière prête : 1 vantail fixe, 2 coulissants; courses %1 m / %2 m.")
+                .arg(std::abs(physicsOpenOffsets_[0]),0,'f',2)
+                .arg(std::abs(physicsOpenOffsets_[1]),0,'f',2),6000);
     }
     void toggleVerriere(){
         if(!physicsReady_){
-            statusBar()->showMessage(QStringLiteral("Verrière indisponible : chargez une scène contenant verriere.01."),5000);
+            statusBar()->showMessage(QStringLiteral("Verrière indisponible : chargez la scène avec les trois vantaux de la coupole."),5000);
             updatePhysicsPanel();
             return;
         }
@@ -1777,60 +1868,106 @@ private:
             statusBar()->showMessage(QStringLiteral("Activez la simulation physique dans l’onglet Physique."),5000);
             return;
         }
-        physicsTarget_=physicsTarget_<2.f?4.f:0.f;
-        if(!physicsWorld_.setTarget("verriere.rail",physicsTarget_)||!physicsWorld_.enableMotor("verriere.rail",true)){
-            statusBar()->showMessage(QStringLiteral("Commande moteur de la verrière refusée."),5000);return;
+        physicsTargetOpen_=!physicsTargetOpen_;
+        physicsEndStopSignals_={{false,false}};
+        bool commandReady=true;
+        for(size_t i=0;i<physicsSliderIds_.size();++i){
+            const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
+            commandReady=physicsWorld_.setTarget(physicsSliderIds_[i],target)&&commandReady;
         }
-        physicsClock_.restart();physicsTimer_.start();
+        for(const auto& sliderId:physicsSliderIds_)
+            commandReady=physicsWorld_.enableMotor(sliderId,true)&&commandReady;
+        if(!commandReady){
+            statusBar()->showMessage(QStringLiteral("Commande des moteurs de la verrière refusée."),5000);return;
+        }
+        physicsClock_.restart();
+        physicsTimer_.start();
         updatePhysicsPanel();
-        statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Ouverture de la verrière…"):QStringLiteral("Fermeture de la verrière…"),3000);
+        statusBar()->showMessage(physicsTargetOpen_
+            ?QStringLiteral("Ouverture des deux vantaux coulissants…")
+            :QStringLiteral("Fermeture des deux vantaux coulissants…"),3000);
     }
     void advanceVerrierePhysics(){
         if(!physicsReady_||!runtime_){physicsTimer_.stop();return;}
         const float dt=std::clamp(float(physicsClock_.restart())/1000.f,0.f,.05f);
         physicsWorld_.step(dt);
-        const auto* body=physicsWorld_.body(physicsObjectId_);
-        if(!body){physicsTimer_.stop();return;}
-        const float offset=body->transform.position.x;
-        const bool atTarget=std::abs(offset-physicsTarget_)<.005f;
-        if(atTarget)physicsWorld_.enableMotor("verriere.rail",false);
-        // requestRender() shares runtime_ with its worker. Defer geometry edits
-        // until that worker finishes, then apply the accumulated motor offset.
-        if(watcher_.isRunning())return;
-        const float delta=offset-physicsAppliedOffset_;
-        if(std::abs(delta)>1.e-5f){
-            Scene& scene=runtime_->renderScene;
-            const int end=physicsFirstTriangle_+physicsTriangleCount_;
-            for(int i=physicsFirstTriangle_;i<end;++i){
+
+        bool atTarget=true;
+        bool allMotorsStoppedAtLimit=true;
+        std::array<float,2> offsets{};
+        for(size_t i=0;i<physicsSliderIds_.size();++i){
+            const auto* slider=physicsWorld_.slider(physicsSliderIds_[i]);
+            if(!slider){physicsTimer_.stop();return;}
+            offsets[i]=slider->offset;
+            const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
+            atTarget=atTarget&&std::abs(offsets[i]-target)<.005f;
+            allMotorsStoppedAtLimit=allMotorsStoppedAtLimit&&physicsEndStopSignals_[i]
+                &&slider->motor==warp::physics::MotorState::AtLimit;
+        }
+
+        // requestRender() shares runtime_ with its worker. Defer every geometry
+        // edit until that worker finishes, then apply both panel offsets together.
+        if(watcher_.isRunning()){
+            updatePhysicsPanel();
+            return;
+        }
+        Scene& scene=runtime_->renderScene;
+        bool geometryChanged=false;
+        for(size_t panel=0;panel<physicsObjectIds_.size();++panel){
+            const float delta=offsets[panel]-physicsAppliedOffsets_[panel];
+            if(std::abs(delta)<=1.e-5f)continue;
+            const int first=physicsFirstTriangles_[panel];
+            const int end=first+physicsTriangleCounts_[panel];
+            for(int i=first;i<end;++i){
                 Obj& triangle=scene.obj[size_t(i)];
-                triangle.mn.x+=delta;triangle.mx.x+=delta;
-                triangle.a.x+=delta;triangle.b.x+=delta;triangle.c.x+=delta;
-                triangle.center.x+=delta;triangle.core.x+=delta;
+                triangle.mn.z+=delta;triangle.mx.z+=delta;
+                triangle.a.z+=delta;triangle.b.z+=delta;triangle.c.z+=delta;
+                triangle.center.z+=delta;triangle.core.z+=delta;
             }
             for(auto& box:scene.sourceBoxes)
-                if(int(box.firstTriangle)<end&&int(box.firstTriangle+box.triangleCount)>physicsFirstTriangle_){box.mn.x+=delta;box.mx.x+=delta;}
+                if(int(box.firstTriangle)<end&&int(box.firstTriangle+box.triangleCount)>first){
+                    box.mn.z+=delta;box.mx.z+=delta;
+                }
             for(auto& plane:scene.opticalPlanes){
-                const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),[&](uint32_t id){return id>=uint32_t(physicsFirstTriangle_)&&id<uint32_t(end);});
-                if(affected){plane.lo.x+=delta;plane.hi.x+=delta;plane.offset+=plane.normal.x*delta;}
+                const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),[&](uint32_t id){
+                    return id>=uint32_t(first)&&id<uint32_t(end);
+                });
+                if(affected){
+                    plane.lo.z+=delta;plane.hi.z+=delta;
+                    plane.offset+=plane.normal.z*delta;
+                }
             }
+            physicsAppliedOffsets_[panel]=offsets[panel];
+            geometryChanged=true;
+        }
+        if(geometryChanged){
             if(scene.root>=0&&!refitPhysicsBvhNode(scene,scene.root)){
-                physicsTimer_.stop();statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH de la verrière."),7000);return;
+                physicsTimer_.stop();
+                statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH de la verrière."),7000);
+                return;
             }
             if(runtime_->lumaTraceBvh4.primitiveCount){
                 std::wstring error;
                 if(!buildLumaTraceBvh4(scene,runtime_->lumaTraceBvh4,error)){
                     physicsTimer_.stop();
-                    statusBar()->showMessage(QStringLiteral("Erreur BVH LumaTrace : %1").arg(QString::fromStdWString(error)),7000);return;
+                    statusBar()->showMessage(QStringLiteral("Erreur BVH LumaTrace : %1").arg(QString::fromStdWString(error)),7000);
+                    return;
                 }
             }
-            scene.markGpuGeometryChanged();physicsAppliedOffset_=offset;
+            scene.markGpuGeometryChanged();
             requestRender();
         }
-        if(atTarget&&std::abs(offset-physicsAppliedOffset_)<1.e-4f){
+        bool geometryAtTarget=true;
+        for(size_t i=0;i<offsets.size();++i)
+            geometryAtTarget=geometryAtTarget&&std::abs(offsets[i]-physicsAppliedOffsets_[i])<1.e-4f;
+        if(atTarget&&allMotorsStoppedAtLimit&&geometryAtTarget){
             physicsTimer_.stop();
             updatePhysicsPanel();
-            statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Verrière ouverte."):QStringLiteral("Verrière fermée."),4000);
-        }
+            statusBar()->showMessage(physicsTargetOpen_
+                ?QStringLiteral("Butée d’ouverture atteinte; moteurs coupés.")
+                :QStringLiteral("Butée de fermeture atteinte; moteurs coupés."),5000);
+        }else
+            updatePhysicsPanel();
     }
     void frameTick(){
         if(!exploring_||!runtime_||!freeCameraActive_)return;
