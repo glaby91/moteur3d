@@ -442,5 +442,5 @@ Tous les workflows listés ci-dessous étaient activés lors de l'audit. Le nom 
 ## Lecture des résultats
 
 - Les domaines dominants dans les diffs sont `v17/`, `experiments/`, `docs/`, `.github/` et `tools/`; on retrouve aussi `retro/cpc6128-qbasic/`, `qb64/` et des fichiers BASIC. Le dépôt contient donc des chantiers moteur, des travaux historiques et des outils qui ne sont pas tous livrables dans WARP.
-- Le nom de branche est une convention, pas un statut. Avant toute réutilisation, lire les fichiers concernés et comparer la branche au commit de base pertinent; vérifier aussi son workflow, son scène/paquet d'entrée et les artefacts.
+- Le nom de branche est une convention, pas un statut. Avant toute réutilisation, lire les fichiers concernés et comparer la branche au commit de base pertinent; vérifier aussi son workflow, la scène ou le paquet d'entrée et les artefacts.
 - La liste de workflows dans le prompt de continuité est volontairement non exhaustive. Ce tableau est l'inventaire du snapshot ci-dessus; le refaire quand le dépôt bouge.
