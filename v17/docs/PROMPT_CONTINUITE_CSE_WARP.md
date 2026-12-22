@@ -29,6 +29,12 @@ Tu travailles sur le dépôt `glaby91/moteur3d`. Le but est de livrer le changem
 10. Sur échec CI, relever la première erreur causale, distinguer un défaut du changement d’un défaut préexistant, corriger le minimum nécessaire et relancer. Ne pas compter l’échec d’un autre composant comme test réussi.
 11. Avant de conclure, vérifier l’état final du workflow, que le test ciblé a effectivement été exécuté, les artefacts attendus et leur contenu. Indiquer les limites et les révisions exactes.
 
+## Architecture et lisibilité du code
+
+- Organiser WARP en modules autonomes aux responsabilités et interfaces claires : un module doit pouvoir évoluer et être vérifié sans couplage inutile au reste du moteur.
+- Garder le code lisible et suivre le découpage déjà cohérent du dépôt. Ne pas entasser des responsabilités différentes dans un bloc monolithique; ne pas non plus découper chaque opération en micro-fonctions, fichiers ou couches sans bénéfice concret.
+- Avant de créer ou déplacer un module, vérifier les modules et conventions existants, les dépendances réelles et le coût d'intégration. Expliquer le périmètre et les limites du découpage retenu.
+
 ## Garde-fous de version
 
 - Pas de force-push sans besoin précis et sans `expected_sha` vérifié.
