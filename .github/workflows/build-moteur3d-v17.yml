@@ -4,6 +4,7 @@ run-name: V17 Windows essential QA — build ${{ github.run_number }}
   push:
     branches:
       - master
+      - develop
       - feature/v17-diagnostic-dashboard-tab-20261123
       - feature/v17-realtime-architecture-roadmap-261110
       - feature/v17-380-global-architectural-rebuild-261112
