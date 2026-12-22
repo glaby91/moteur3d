@@ -168,41 +168,15 @@ public:
                     finishKeepLocal();
                     return;
                 }
+                // Reference-scene releases are installed automatically at startup.
+                // A stale "deferred" preference from the old confirmation dialog
+                // must never keep launching an obsolete scene.
                 QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
-                if(!keepLocal_&&settings.value(QStringLiteral("SceneReflect/DeferredRevision")).toString()==latest){
-                    setStatus(QStringLiteral("Une mise à jour de scène (%1) est disponible.").arg(latest),10000);
-                    finishKeepLocal();
-                    return;
-                }
-                const QString promptText=currentRevision_.isEmpty()
-                    ? QStringLiteral("Aucune scène civique n’est installée. La dernière scène publiée est %1.\n\n"
-                                     "Voulez-vous la télécharger et la charger maintenant ?").arg(latest)
-                    : QStringLiteral("La scène locale est %1 et la dernière publiée est %2.\n\n"
-                                     "Voulez-vous télécharger la mise à jour ?")
-                        .arg(currentRevision_,latest);
-                QMessageBox prompt(QMessageBox::Information,
-                    QStringLiteral("Mise à jour de la scène CSE WARP"),
-                    promptText,
-                    QMessageBox::NoButton,window_);
-                auto* accept=prompt.addButton((keepLocal_||currentRevision_.isEmpty())
-                                              ?QStringLiteral("Télécharger et charger")
-                                              :QStringLiteral("Télécharger"),
-                                              QMessageBox::AcceptRole);
-                prompt.addButton(QStringLiteral("Plus tard"),QMessageBox::RejectRole);
-                prompt.setDefaultButton(qobject_cast<QPushButton*>(accept));
-                prompt.exec();
-                if(prompt.clickedButton()!=accept){
-                    settings.setValue(QStringLiteral("SceneReflect/DeferredRevision"),latest);
-                    setStatus(currentRevision_.isEmpty()
-                        ? QStringLiteral("Aucune scène civique de référence installée.")
-                        : QStringLiteral("Scène %1 conservée.").arg(currentRevision_),8000);
-                    finishKeepLocal();
-                    return;
-                }
                 settings.remove(QStringLiteral("SceneReflect/DeferredRevision"));
                 latestArchiveUrl_=archiveUrl;
                 expectedArchiveDigest_=archiveDigest;expectedManifestDigest_=manifestDigest;
                 downloading_=true;
+                setStatus(QStringLiteral("Téléchargement automatique de la scène %1…").arg(latest));
                 beginDownload(latest,window_);
             });
         });
