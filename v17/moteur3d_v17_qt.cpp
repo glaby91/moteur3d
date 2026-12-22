@@ -265,7 +265,11 @@ bool readCupolaArticulation(const cse::v17::scene_object::Scene& scene,
             return false;
         }
         if(type==QStringLiteral("fixed")){
-            if(++fixedCount>1||!findSourceId(partKey,legacyLeafIds[0]))return false;
+            if(++fixedCount>1){
+                error=QStringLiteral("plusieurs vantaux fixes sont déclarés dans la coupole");
+                return false;
+            }
+            if(!findSourceId(partKey,legacyLeafIds[0]))return false;
             continue;
         }
         if(type!=QStringLiteral("prismatic")||sliderCount>=2){
