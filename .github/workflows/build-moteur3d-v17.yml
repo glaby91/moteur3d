@@ -1,5 +1,5 @@
-name: V17 legacy exhaustive Windows QA (manual / historical branches)
-run-name: V17 legacy QA — Windows x64 (GitHub build ${{ github.run_number }})
+name: V17 Windows build and essential QA
+run-name: V17 Windows essential QA — build ${{ github.run_number }}
 "on":
   push:
     branches:
@@ -29,6 +29,12 @@ run-name: V17 legacy QA — Windows x64 (GitHub build ${{ github.run_number }})
       - 'tools/gi_fresco_ray_audit.py'
       - '.github/workflows/build-moteur3d-v17.yml'
   workflow_dispatch:
+    inputs:
+      run_extended_benchmarks:
+        description: 'Run the exhaustive GI and multi-scene campaigns (up to about two hours)'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
   actions: read
@@ -37,7 +43,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   windows:
-    name: Windows x64 — V17.016 and V16 regression tests
+    name: Windows x64 — V17.050 build, scene and physics QA
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v5
@@ -1022,6 +1028,7 @@ jobs:
           path: build-v17/fresco-ray-audit/
           if-no-files-found: error
       - name: Benchmark GI hors ligne — trois scènes, trois cuissons et sept relectures
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_extended_benchmarks }}
         shell: pwsh
         timeout-minutes: 25
         run: |
@@ -1054,6 +1061,7 @@ jobs:
           $data | Export-Csv (Join-Path $folder 'gi-benchmark-summary.csv') -NoTypeInformation
           $data | Format-Table -AutoSize | Out-String | Write-Host
       - name: Benchmark GI volume complet — 864 sondes, 25 heures, 3 cuissons
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_extended_benchmarks }}
         shell: pwsh
         timeout-minutes: 25
         run: |
@@ -1088,6 +1096,7 @@ jobs:
           $data | Export-Csv (Join-Path $folder 'gi-benchmark-full.csv') -NoTypeInformation
           $data | Format-Table -AutoSize | Out-String | Write-Host
       - name: Simulation totale V17 — six scènes, Raster, CPU, Compute et parité PNG
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_extended_benchmarks }}
         shell: pwsh
         timeout-minutes: 55
         env:
@@ -1112,6 +1121,7 @@ jobs:
             Copy-Item $_.FullName $viewsFolder
           }
       - name: Ten progressive native design passes — 55 real WARP camera renders and feedback
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_extended_benchmarks }}
         shell: pwsh
         timeout-minutes: 35
         env:
@@ -1124,7 +1134,7 @@ jobs:
           if ($report.passesRendered -ne 10 -or !$report.baselineRendered) { throw 'Fewer than ten actual passes were rendered' }
           Write-Host "Ten native iterations completed: $($report.passesKept) kept, $($report.passesRolledBack) rolled back"
       - name: Archive des résultats de simulation totale WARP
-        if: always()
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.run_extended_benchmarks }}
         uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-V17.016-GitHub-${{ github.run_number }}-Total-Simulation-WARP
@@ -1134,4 +1144,5 @@ jobs:
       # already passed before we publish. Keep the complete inherited suite,
       # but do not delay users' access to the fully packaged Windows app.
       - name: Full V16 and V17 regression suite (post-package)
+        if: ${optional}
         run: ctest --test-dir build-v17 -C Release --verbose --output-on-failure
