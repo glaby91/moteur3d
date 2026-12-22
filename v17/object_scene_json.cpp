@@ -160,6 +160,10 @@ JsonLoadResult loadJsonScene(const QString& path) {
             part.id = utf8(partObject.value(QStringLiteral("id")).toString());
             part.mesh = utf8(partObject.value(QStringLiteral("mesh")).toString());
             part.materialSlot = utf8(partObject.value(QStringLiteral("materialSlot")).toString());
+            if (!partObject.value(QStringLiteral("transform")).isUndefined() &&
+                !parseTransform(partObject.value(QStringLiteral("transform")), part.transform,
+                                result.error, QStringLiteral("asset part transform")))
+                return result;
             part.semantic = strings(partObject.value(QStringLiteral("semantic")));
             asset.parts.push_back(std::move(part));
         }
