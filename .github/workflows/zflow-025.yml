@@ -1,0 +1,56 @@
+name: Z-FLOW 025 — exact division
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/zflow-025.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Validate portable arithmetic model
+        shell: pwsh
+        run: |
+          node v17/research/zflow_025_division_model.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build exact division benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/ZFLOW_025 | Out-Null
+          python v17/research/zflow_025_generate.py package/ZFLOW_025/flow-shaders
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cl.exe /nologo /std:c++17 /EHsc /O2 /MT /fp:strict v17/research/zflow_025_bench.cpp /Fe:package/ZFLOW_025/ZFLOW_025.exe /link d3d11.lib d3dcompiler.lib dxgi.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item docs/research/ZFLOW_025.md package/ZFLOW_025/README.md
+          Copy-Item v17/research/ZFLOW_025_RUN.ps1 package/ZFLOW_025/
+          @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File ZFLOW_025_RUN.ps1','set rc=%errorlevel%','pause','exit /b %rc%') | Set-Content package/ZFLOW_025/ZFLOW_025.bat -Encoding ascii
+      - name: Validate trace and division exactness on WARP
+        shell: pwsh
+        run: |
+          Push-Location package/ZFLOW_025
+          & ./ZFLOW_025.exe --warp
+          $code=$LASTEXITCODE
+          Pop-Location
+          if ($code) { exit $code }
+          $rows=@(Import-Csv package/ZFLOW_025/ZFLOW_025.csv)
+          if ($rows.Count -ne 24 -or @($rows|Where-Object {$_.validated -ne '1' -or $_.warp -ne '1'}).Count) { throw 'Incomplete WARP parity' }
+          New-Item -ItemType Directory -Force parity | Out-Null
+          Move-Item package/ZFLOW_025/ZFLOW_025.csv,package/ZFLOW_025/ZFLOW_021_REFLECTION.csv,package/ZFLOW_025/dxbc parity/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZFLOW-025-Intel-x64
+          path: package/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZFLOW-025-WARP-parity
+          path: parity/
+          if-no-files-found: error

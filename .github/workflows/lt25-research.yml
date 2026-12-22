@@ -1,0 +1,58 @@
+name: LT2.5 independent research validation
+run-name: LT2.5 research 004-006 — ${{ github.run_number }}
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/lt25-research.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate actual prepared hierarchy implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p research-results
+          INC=experiments/2026-10-30-cote-ete-gt/native_v14/src
+          for variant in strict ubsan; do
+            flags=(-O2)
+            if [[ "$variant" = ubsan ]]; then flags=(-O1 -fsanitize=undefined -fno-sanitize-recover=all); fi
+            g++ -std=c++17 -Wall -Wextra -Werror -pedantic -ffp-contract=off -fno-fast-math "${flags[@]}" -I "$INC" v17/temporal/lt25_group_bounds_test.cpp -o "/tmp/group-$variant"
+            "/tmp/group-$variant" | tee "research-results/group-$variant.txt"
+          done
+          g++ -std=c++17 -O3 -Wall -Wextra -Werror -pedantic -ffp-contract=off -fno-fast-math v17/research/lt25_group_bench_005.cpp -o /tmp/group-bench
+          /tmp/group-bench | tee research-results/group-bench.txt
+          node v17/research/lt25_parametric_specular_004.js | tee research-results/specular.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: LT25-research-portable
+          path: research-results/
+  shader:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile real shader variants and compare assembly
+        shell: pwsh
+        run: |
+          $inc='experiments/2026-10-30-cote-ete-gt/native_v14/src'
+          cl.exe /nologo /std:c++17 /EHsc /O2 "/I$inc" v17/research/lt25_shader_hoist_006.cpp /Fe:shader-research.exe /link d3dcompiler.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force shader-results | Out-Null
+          Push-Location shader-results
+          & ../shader-research.exe | Tee-Object compiler.txt
+          $code=$LASTEXITCODE
+          Pop-Location
+          if ($code) { exit $code }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: LT25-research-shader
+          path: shader-results/

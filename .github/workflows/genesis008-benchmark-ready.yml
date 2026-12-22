@@ -1,0 +1,106 @@
+name: GENESIS 008 - ready-to-run benchmark bundle
+on:
+  push:
+    branches: [feature/genesis-008]
+    paths: ['.github/workflows/genesis008-benchmark-ready.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  assemble:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch validated candidate V17.039
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50114993860
+          name: CSE-WARP-GENESIS008-V17.039-Windows-x64
+          path: inputs/candidate
+      - name: Fetch validated reference V17.038
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49934132910
+          name: CSE-WARP-LT25.028-V17.650-Windows-x64-1
+          path: inputs/reference
+      - name: Fetch immutable common scene
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50114993860
+          name: GENESIS008-V17.650-AB-reference-scene
+          path: inputs/scene
+      - name: Fetch compiled coverage executable
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50114994055
+          name: GENESIS008-HLSL-WARP
+          path: inputs/sweep
+      - name: Assemble and verify self-contained A/B and sweep package
+        run: |
+          $ErrorActionPreference='Stop'
+          function OneFile($root,$name) {
+            $matches=@(Get-ChildItem -LiteralPath $root -Recurse -File -Filter $name)
+            if($matches.Count -ne 1){throw "Expected exactly one $name in ${root}; got $($matches.Count)"}
+            return $matches[0]
+          }
+          $c=OneFile inputs/candidate moteur3d_v17.exe
+          $r=OneFile inputs/reference moteur3d_v17.exe
+          $s=OneFile inputs/scene V17-scene.zip
+          $b=OneFile inputs/sweep bench.exe
+          $sha=(Get-FileHash $s.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($sha -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162'){throw 'Scene archive hash mismatch'}
+          $ci=Get-Content (Join-Path $c.DirectoryName BUILD_INFO.json) -Raw | ConvertFrom-Json
+          $ri=Get-Content (Join-Path $r.DirectoryName BUILD_INFO.json) -Raw | ConvertFrom-Json
+          if($ci.product -ne '17.039' -or $ci.git -ne 'bd53d138c883a9486b439f5fbeb786c05e90d887'){throw 'Wrong candidate build'}
+          if($ri.productVersion -ne '17.038' -or $ri.sourceCommit -ne 'deb8a0ce87a0ade36a3258d363c7b554c393eb7d'){throw 'Wrong reference build'}
+          $root=Join-Path $PWD 'dist/CSE-WARP-GENESIS008-BENCH-COMPLET'
+          New-Item -ItemType Directory -Force $root,"$root/reference"|Out-Null
+          Get-ChildItem -LiteralPath $c.DirectoryName -Force | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination $root -Recurse -Force}
+          Get-ChildItem -LiteralPath $r.DirectoryName -Force | Where-Object {
+            $_.Name -notin @('benchmark-civic','scene-profiles','pavillon01','material-lab','pripyat-photo2scene-proof','nru012') -and $_.Name -notmatch '^(LANCER_NRU|v17_nru)'
+          } | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination "$root/reference" -Recurse -Force}
+          Expand-Archive -LiteralPath $s.FullName -DestinationPath inputs/scene-extracted
+          Copy-Item -LiteralPath inputs/scene-extracted/benchmark-civic -Destination $root -Recurse
+          foreach($name in @('bench.exe','coverage.hlsl')){
+            $f=OneFile inputs/sweep $name
+            Copy-Item -LiteralPath $f.FullName -Destination $root
+          }
+          Copy-Item v17/research/genesis008/BENCH_GENESIS008_SWEEP.bat $root
+          # Never require a manual path, and preserve process exit status.
+          @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0BENCH_GENESIS008_AB.ps1" %*','set rc=%errorlevel%','pause','exit /b %rc%') | Set-Content "$root/BENCH_GENESIS008_AB.bat" -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','call "%~dp0BENCH_GENESIS008_AB.bat" -Height 720 -Rounds 2') | Set-Content "$root/BENCH_GENESIS008_AB_720P.bat" -Encoding ascii
+          foreach($dir in @($root,"$root/reference")){
+            foreach($name in @('moteur3d_v17.exe','moteur3d_v16_core.dll','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll','vulkan/raster.vert.spv','vulkan/raster.frag.spv','shaders/m3d_raytrace_compute.hlsl')){
+              if(!(Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)){throw "Missing dependency: $dir/$name"}
+            }
+          }
+          foreach($name in @('BENCH_GENESIS008_AB.bat','BENCH_GENESIS008_AB.ps1','BENCH_GENESIS008_SWEEP.bat','bench.exe','coverage.hlsl','benchmark-civic/scene.json')){
+            if(!(Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)){throw "Missing benchmark dependency: $name"}
+          }
+          if(!(Get-ChildItem "$root/shader-bytecode" -Filter *.dxbcache)){throw 'Candidate precompiled shader bytecode absent'}
+          $scene=Get-Content "$root/benchmark-civic/scene.json" -Raw | ConvertFrom-Json
+          if($scene.revision -ne 'V17.650'){throw 'Wrong scene revision'}
+          $hc=(Get-FileHash "$root/moteur3d_v17.exe").Hash
+          $hr=(Get-FileHash "$root/reference/moteur3d_v17.exe").Hash
+          if($hc -eq $hr -or $hc -ne (Get-FileHash $c.FullName).Hash -or $hr -ne (Get-FileHash $r.FullName).Hash){throw 'Executable identity check failed'}
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile("$root/BENCH_GENESIS008_AB.ps1",[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){throw ($errors|Out-String)}
+          @{candidate_run=50114993860; reference_run=49934132910; coverage_run=50114994055; candidate_sha256=$hc; reference_sha256=$hr; scene_archive_sha256=$sha; scene='V17.650'; validation='assembly and dependency checks; hardware A/B not run'}|ConvertTo-Json|Set-Content "$root/BENCH_PACKAGE_INFO.json" -Encoding utf8
+          @('GENESIS 008 - package autonome de benchmark','Extraire tout le ZIP dans un nouveau dossier.','Double-cliquer BENCH_GENESIS008_AB.bat pour 1080p, 2 tours.','BENCH_GENESIS008_AB_720P.bat : 720p, 2 tours.','BENCH_GENESIS008_SWEEP.bat : 2250 configurations de couverture, independamment du rendu.','Envoyer le dossier GENESIS008-AB-* ou gpu_sweep.csv.','A/B: V17.038 contre V17.039, meme scene V17.650.','GENESIS coverage est encore un laboratoire, pas integre au rendu LT.','Aucun changement des binaires; package normal sans scene toujours separe.')|Set-Content "$root/LISEZ-MOI-BENCH.txt" -Encoding utf8
+          Write-Host "READY: reference/candidate/scene/sweep present; $((Get-ChildItem $root -Recurse -File|Measure-Object Length -Sum).Sum) bytes"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-GENESIS008-BENCH-COMPLET-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 4

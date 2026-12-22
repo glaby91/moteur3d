@@ -64,6 +64,37 @@ float zShadow004Cell(int2 tap,float receiver,float2 slope,float bias){
     }
     return receiver<=zShadow005Depth(tap)+bias+zShadow005Bias()?1.0:0.0;
 }
+#if defined(CSE_ZFLOW_RASTER_027)
+uint zShadow027Tile(int2 tap,uint tw){return uint(tap.y/4)*tw+uint(tap.x/4);}
+float4 zShadow027Header(uint h){return shadowEdgeAtlas.Load(int3(int(h&511u),int(h>>9u),0));}
+float zShadow027Cell(int2 tap,float receiver,float2 slope,float bias,uint tw,uint th,uint tile,float4 meta){
+    uint comp=(tile&1u)*2u;
+    uint mask=uint(meta[comp+1u]),bit=1u<<uint((tap.y&3)*4+(tap.x&3));
+    [branch] if((mask&bit)!=0u){
+        uint index=((tw*th+1023u)/1024u)*512u+uint(meta[comp])+countbits(mask&(bit-1u));
+        float4 depths=shadowEdgeAtlas.Load(int3(int(index&511u),int(index>>9u),0));
+        float4 r=receiver+.25*float4(-slope.x-slope.y,slope.x-slope.y,-slope.x+slope.y,slope.x+slope.y);
+        return dot(step(r,depths+bias),float4(.25,.25,.25,.25));
+    }
+    return receiver<=zShadow005Depth(tap)+bias+zShadow005Bias()?1.0:0.0;
+}
+float zShadow027Quad(int2 cell,float2 f,float2 shadowCoord,float shadowDistance,float2 receiverSlope,float receiverBias){
+    uint tw=(uint(zShadowDirection.w)+3u)/4u,th=(uint(shadowSize)+3u)/4u;
+    int2 t0=cell,t1=cell+int2(1,0),t2=cell+int2(0,1),t3=cell+int2(1,1);
+    uint k0=zShadow027Tile(t0,tw),k1=zShadow027Tile(t1,tw),k2=zShadow027Tile(t2,tw),k3=zShadow027Tile(t3,tw);
+    uint h0=k0>>1u,h1=k1>>1u,h2=k2>>1u,h3=k3>>1u;
+    float4 m0=zShadow027Header(h0),m1,m2,m3;
+    float visible=0.0;
+    visible+=(1.0-f.x)*(1.0-f.y)*zShadow027Cell(t0,shadowDistance+dot(receiverSlope,float2(t0)-shadowCoord),receiverSlope,receiverBias,tw,th,k0,m0);
+    [branch] if(h1==h0)m1=m0;else m1=zShadow027Header(h1);
+    visible+=f.x*(1.0-f.y)*zShadow027Cell(t1,shadowDistance+dot(receiverSlope,float2(t1)-shadowCoord),receiverSlope,receiverBias,tw,th,k1,m1);
+    [branch] if(h2==h0)m2=m0;else m2=zShadow027Header(h2);
+    visible+=(1.0-f.x)*f.y*zShadow027Cell(t2,shadowDistance+dot(receiverSlope,float2(t2)-shadowCoord),receiverSlope,receiverBias,tw,th,k2,m2);
+    [branch] if(h3==h2)m3=m2;else if(h3==h1)m3=m1;else m3=zShadow027Header(h3);
+    visible+=f.x*f.y*zShadow027Cell(t3,shadowDistance+dot(receiverSlope,float2(t3)-shadowCoord),receiverSlope,receiverBias,tw,th,k3,m3);
+    return visible;
+}
+#endif
 float zShadow005GlobalVisibility(float3 q,float receiver,float2 slope,float bias,float fineScale){
     if(zShadowGlobal.w<2.0)return 1.0;
     float2 sc=(float2(dot(q,shadowRight),dot(q,shadowUp))-zShadowGlobal.xy)/zShadowGlobal.z+zShadowGlobal.w*.5-.5;
@@ -101,7 +132,9 @@ bool zMemoryLightRange(float3 p,out uint first,out uint count){
  float3 inv=asfloat(uint3(zMemoryLightGrid[3],zMemoryLightGrid[4],zMemoryLightGrid[5]));
  float3 q=floor(p*inv);if(!all(isfinite(q))||any(abs(q)>8000016.0))return false;
  int3 c=int3(q)-asint(uint3(zMemoryLightGrid[0],zMemoryLightGrid[1],zMemoryLightGrid[2]));
- if(any(c<0)||any(c>=16))return false;
+ // Grid construction encloses all positive-radius light spheres with
+ // conservative padding. Outside a validated grid there are no contributors.
+ if(any(c<0)||any(c>=16)){if(lt2IndexBounds.z==2u){count=0;return true;}return false;}
  uint cell=uint(c.x+16*(c.y+16*c.z));uint a=zMemoryLightGrid[6u+cell],b=zMemoryLightGrid[7u+cell];
  uint total=zMemoryLightGrid[4102u];
  if(b<a||b>total||total>1048576u||b-a>=lightCount*3u/4u||payload+(b+3u)/4u>lt2IndexBounds.w)return false;
@@ -205,6 +238,9 @@ Texture2DArray<float4> surfaceAtlas : register(t38);
 float3 surfaceDiffuse(uint id,float3 world){
  if(id>=lt2Bounds.x)return 0;
  uint chart=(surfaceMap[id>>1u]>>((id&1u)*16u))&65535u;
+ #if defined(CSE_LT25_MAIN_012)
+ [branch]
+ #endif
  if(chart==0||chart>lt2IndexBounds.y)return lumaTriangleRadiance[id].rgb;
  SurfaceChart c=surfaceCharts[chart-1];float k=c.originK.w;
  if(k<2||k>33||!isfinite(k))return 0;
@@ -602,6 +638,9 @@ void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artw
         normal=normalize(normal+float3(.028*waveA,0,.025*waveB));
         base=lerp(base,float3(.055,.38,.55),.62);
     }
+    #if defined(CSE_LT25_MAIN_012)
+    [branch]
+    #endif
     if (materialOpacity[i.mat].y > 0.5) {
         float2 duvdx=artworkDdx,duvdy=artworkDdy;
         float determinant=duvdx.x*duvdy.y-duvdx.y*duvdy.x;
@@ -615,7 +654,9 @@ void lt2RasterSurfaceNormal(VSOut i,bool poolWater,float2 artworkDdx,float2 artw
             if(tangent2>1e-30){
                 float3 detailNormal = normalize(normalMap.SampleGrad(wrapSampler,float3(i.uv,materialOpacity[i.mat].y-1.0),duvdx,duvdy).xyz*2.0-1.0);
             tangent *= rsqrt(tangent2);
-            float3 bitangent = normalize(cross(normal, tangent)) * (dot(cross(normal, tangent), rawBitangent) < 0.0 ? -1.0 : 1.0);
+            // DX11 raster: reuse the same tangent basis cross product in all profiles.
+            float3 bitangentAxis=cross(normal,tangent);
+            float3 bitangent = normalize(bitangentAxis) * (dot(bitangentAxis, rawBitangent) < 0.0 ? -1.0 : 1.0);
             // V17.600: a modest tangent-space gain restores visible material relief
             // without tessellation or changing silhouette geometry.
             normal = normalize(tangent * (detailNormal.x * 1.25) + bitangent * (detailNormal.y * 1.25) + normal * detailNormal.z);
@@ -661,16 +702,40 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
     [branch] if (fineWeight>0.0 && shadowPixel.x >= 2 && shadowPixel.y >= 2 && shadowPixel.x < int(zShadowDirection.w) - 2 && shadowPixel.y < int(shadowSize) - 2) {
         [branch] if(zShadowDualRight.w>.5){
             int2 cell=int2(floor(shadowCoord));float2 f=shadowCoord-float2(cell);
+            #if defined(CSE_ZFLOW_RASTER_027)
+            float visible=zShadow027Quad(cell,f,shadowCoord,shadowDistance,receiverSlope,receiverBias);
+            #else
             float visible=0.0;
             [unroll] for(int j=0;j<2;++j) [unroll] for(int k=0;k<2;++k){
                 int2 tap=cell+int2(k,j);float2 delta=float2(tap)-shadowCoord;
                 float weight=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y);
                 visible+=weight*zShadow004Cell(tap,shadowDistance+dot(receiverSlope,delta),receiverSlope,receiverBias);
             }
+            #endif
             shadowFactor=.16+.84*saturate(visible);
         } else {
         float visible = 0.0;
         float weightSum = 0.0;
+        #if defined(CSE_LT25_PCF_013)
+        // Issue three independent depth reads before consuming the row. Preserve
+        // all nine taps, receiver-plane comparisons and original sum order.
+        const float quantBias=zShadow005Bias();
+        [unroll] for(int sy=-1;sy<=1;++sy){
+            int2 row=shadowPixel+int2(0,sy);
+            float3 stored=float3(zShadow005Depth(row+int2(-1,0)),
+                                 zShadow005Depth(row),
+                                 zShadow005Depth(row+int2(1,0)));
+            [unroll] for(int sx=-1;sx<=1;++sx){
+                int2 tap=row+int2(sx,0);
+                float2 delta=float2(tap)-shadowCoord;
+                float2 tent=max(float2(0.0,0.0),1.5-abs(delta));
+                float weight=tent.x*tent.y;
+                float receiverDepth=shadowDistance+dot(receiverSlope,delta);
+                visible+=weight*(receiverDepth<=stored[sx+1]+receiverBias+quantBias?1.0:0.0);
+                weightSum+=weight;
+            }
+        }
+        #else
         [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { 
             int2 tap = shadowPixel + int2(sx, sy);
             float2 delta = float2(tap) - shadowCoord;
@@ -681,6 +746,7 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
             visible += weight * (receiverDepth <= storedDepth + receiverBias + zShadow005Bias() ? 1.0 : 0.0);
             weightSum += weight;
         }
+        #endif
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
         }
     }
@@ -697,6 +763,11 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
     // visit local lights only for surfaces that can show a specular reflection.
     const bool localSpecEligible=poolWater || materialOpacity[i.mat].x<.65 ||
         roughness<.14 || (materialSpecular[i.mat].w>.08 && roughness<.50);
+    // DX11-R007: no local lights means no local contribution in any profile.
+    [branch] if(lightCount==0u)return color;
+    #if defined(CSE_LT25_MAIN_012)
+    [branch]
+    #endif
     if(peripheralControls.w<.5 || localSpecEligible) {
 #if defined(CSE_LT2_LIGHT_002)
     [branch] if(peripheralControls.w>.5 && lightCount==0u)return color;
@@ -704,6 +775,7 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
     uint lightFirst,lightCandidates;
     bool indexed=zMemoryLightRange(i.world,lightFirst,lightCandidates);
     uint cachedWord=0xffffffffu,packedIds=0u;
+    const float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
     [loop] for (uint j = 0; j < lightCandidates; ++j) {
         uint l=j;
         if(indexed){
@@ -737,14 +809,14 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
                 // No diffuse/specular contribution when intensity or cone weight is zero.
                 [branch] if(peripheralControls.w>.5 && (beam==0.0 || lightColorIntensity[l].a==0.0))continue;
 #endif
-                float lambert = saturate(dot(normal, toLight));
-                float3 localIrradiance=lightColorIntensity[l].rgb
-                    *(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
-                if(peripheralControls.w<.5)
+                // DX11-R007: evaluate diffuse only when consumed, in every profile.
+                [branch] if(peripheralControls.w<.5){
+                    float lambert=saturate(dot(normal,toLight));
+                    float3 localIrradiance=lightColorIntensity[l].rgb*(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
+                }
                 if(localSpecEligible){
                     float3 reflectedPoint=reflect(-toLight,normal);
-                    float pointPower=(authoredRaster&16u)!=0u?specularPower:clamp(specularPower,8.0,120.0);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
                         *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
                         *edge*edge*lightColorIntensity[l].a*.27*beam;
@@ -765,6 +837,9 @@ inline constexpr char kShaderPart2[] = R"(                    color += specTint*
 }
 
 void lt2RasterIndirect(VSOut i,float3 normal,float3 diffuseBase,float ambientEnergy,float zmMetal,float4 diffuseTerms,float diffuse,float shadowFactor,inout float3 color,inout float environmentEnergy) {
+    #if defined(CSE_LT25_MAIN_012)
+    [branch]
+    #endif
     if(hybridControls.x>0.5){
         // Indirect probes modify AMBIENT energy instead of adding an extra
         // full-strength light pass. This prevents washed-out concrete.

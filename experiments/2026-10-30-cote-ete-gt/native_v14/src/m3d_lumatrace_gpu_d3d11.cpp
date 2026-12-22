@@ -22,6 +22,7 @@
 namespace m3d { namespace lumatrace_gpu {
 
 void Compute::reset() noexcept {
+    paramsMemo_.invalidate();beginUploadFrame();
     resetSurface();resetExtended();lightGeneration_=0;sharedRaySrv_.Reset();
     bvhBuffer_.Reset();orderBuffer_.Reset();radianceBuffer_.Reset();paramsBuffer_.Reset();
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
@@ -137,7 +138,7 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
 
     auto compileShader=[&](const char* entry,ComPtr<ID3D11ComputeShader>& output){
         ComPtr<ID3DBlob> code,diagnostics;
-        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::kComputeShader,sizeof(lumatrace_detail::kComputeShader)-1,
+        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::computeShaderSource().data(),lumatrace_detail::computeShaderSource().size(),
             "m3d_lumatrace_compute",nullptr,nullptr,entry,"cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
         if(FAILED(hr)){
             error=L"Compilation LumaTrace impossible (HRESULT "+std::to_wstring(uint32_t(hr))+L")";
@@ -187,6 +188,14 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
     return true;
 }
 
+bool Compute::uploadParams(ID3D11DeviceContext* context,const Params& p){
+    if(!context||!paramsBuffer_){paramsMemo_.invalidate();return false;}
+    return paramsMemo_.submit(p,paramsBuffer_.Get(),context,lt25::uploadMemoEnabled(),[&](const Params& value){
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+        std::memcpy(mapped.pData,&value,sizeof(value));context->Unmap(paramsBuffer_.Get(),0);return true;
+    });
+}
 bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* vertexStream,
                        ID3D11ShaderResourceView* indices,const Scene& scene,ID3D11ShaderResourceView* albedo,
                        ID3D11ShaderResourceView* preserved,ID3D11SamplerState* sampler,
@@ -224,9 +233,25 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         p.cones[i][0]=light.emissionDirection.x;p.cones[i][1]=light.emissionDirection.y;p.cones[i][2]=light.emissionDirection.z;p.cones[i][3]=light.coneCos;
     };
     surface_continuity::forEachLumaLight(scene,append);
+    // LT1 keeps its historical 64-light cap and raster adaptive setting.
+    // Reuse the existing exact indexed compute path only for sufficiently
+    // populated light lists. Explicit legacy adaptive=0 is an A/B override.
+    const bool lt1Index=[](){
+        const char* v=std::getenv("CSE_WARP_LT1_OPT_GROUP_INDEX");
+        if(v)return std::strcmp(v,"0")!=0;
+        const char* old=std::getenv("M3D_V17_LUMA_ADAPTIVE");
+        return !old||std::strcmp(old,"0")!=0;
+    }();
+    const bool lt1Indexed=lt1Index&&!extendedReady()&&!surfaceReady()&&p.counts[3]>=8u;
+    if(lt1Indexed&&!adaptiveBoundsPrepared_&&cpu){
+        try{adaptiveBounds_=lumatrace_adaptive::prepare(scene,*cpu);}
+        catch(const std::bad_alloc&){adaptiveBounds_.clear();}
+        catch(const std::length_error&){adaptiveBounds_.clear();}
+        adaptiveBoundsPrepared_=true; // no retry storm on allocation failure
+    }
     adaptiveEnabled_=(adaptive||extendedReady()||surfaceReady())&&!adaptiveBounds_.empty();
-    const bool requestIndex=(extendedReady()||surfaceReady())&&adaptiveEnabled_;
-    if(adaptiveEnabled_){
+    const bool requestIndex=(extendedReady()||surfaceReady()||lt1Indexed)&&!adaptiveBounds_.empty();
+    if(adaptiveEnabled_||requestIndex){
         // Only light position/radius and on/off state affect the group mask.
         // Preserve original summation order; LT1 retains its historical cap.
         LightIndexKey maskKey{};maskKey[0]=p.counts[3]|(requestIndex?0x80000000u:0u);
@@ -252,7 +277,11 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
                 zeroTriangles_=lumatrace_adaptive::classify(adaptiveBounds_,triangleCount_,p.lights,p.colors,p.counts[3],zeroMask_);
             adaptiveLightKey_=maskKey;adaptiveMaskValid_=true;
         }
-        p.geometryLayout[1]=1u;std::memcpy(p.adaptiveZero,zeroMask_.data(),sizeof(p.adaptiveZero));
+        // Auto LT1 indexing changes only the compute path; leave the legacy
+        // raster adaptive indicator untouched. Failed index allocation falls
+        // back to the original full light scan.
+        p.geometryLayout[1]=adaptiveEnabled_||(requestIndex&&lightIndexReady_)?1u:0u;
+        if(p.geometryLayout[1])std::memcpy(p.adaptiveZero,zeroMask_.data(),sizeof(p.adaptiveZero));
         p.geometryLayout[3]=requestIndex&&lightIndexReady_?1u:0u;
     }
     if(!dispatchSurface(context,vertexStream,indices,scene,cpu,bvh,p,error))return false;
@@ -271,10 +300,8 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
     std::memcpy(localKey.data(),&local,sizeof(local));
     std::memcpy(fullKey.data(),&p,sizeof(p));
     auto upload=[&](const Params& params){
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if(FAILED(context->Map(paramsBuffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))){
-            error=L"Upload constantes LumaTrace impossible.";return false;}
-        std::memcpy(mapped.pData,&params,sizeof(params));context->Unmap(paramsBuffer_.Get(),0);return true;
+        if(!uploadParams(context,params)){error=L"Upload constantes LumaTrace impossible.";return false;}
+        return true;
     };
     auto unbind=[&](){
         ID3D11ShaderResourceView* ns[16]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
@@ -291,7 +318,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
         context->Dispatch((triangleCount_+63)/64,1,1);unbind();
         radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;++lightGeneration_;
-    }
+    }else radianceReused_=true;
     if(probes&&(!probeCacheValid_||fullKey!=probeKey_||probeAlbedoKey_!=albedo||probePreservedKey_!=preserved)){
         probeCacheValid_=false;
         ID3D11ShaderResourceView* noProbes[2]{};context->PSSetShaderResources(4,2,noProbes);
@@ -307,7 +334,7 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
             context->Dispatch((12u*5u*12u+63u)/64u,1,1);unbind();
         }
         probeKey_=fullKey;probeAlbedoKey_=albedo;probePreservedKey_=preserved;probeCacheValid_=true;
-    }
+    }else if(probes)probeReused_=true;
     if(extendedReady())extendedParams_=p;
     return true;
 }
@@ -316,3 +343,4 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
 } } // namespace m3d::lumatrace_gpu
 
 #endif // _WIN32
+

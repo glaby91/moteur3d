@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <d3d11shader.h>
 #include <wrl/client.h>
 #include <filesystem>
 #include <chrono>
@@ -202,6 +203,7 @@ struct ComputeCache {
  bool trackedScene=false;
  bool sceneReady=false;
  bool shaderTimeSet=false;
+ UINT groupX=8,groupY=8;
  std::filesystem::file_time_type shaderTime{};
  UINT w=0,h=0,nodeCount=0,triangleCount=0,materialCount=0,lightCount=0;
  UINT indirectWidth=0,indirectHeight=0;
@@ -277,12 +279,20 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  std::error_code fsError;
  const auto modified=std::filesystem::last_write_time(shaderPath,fsError);
  if(fsError){error=L"Shader HLSL absent : "+shaderPath.wstring();return false;}
- if(c.shader.Get()==nullptr||c.indirectShader.Get()==nullptr||
+ UINT groupX=8,groupY=8;
+ const char* shape=std::getenv("CSE_WARP_GPC_GROUP_004");
+ if(shape&&std::strcmp(shape,"16x4")==0){groupX=16;groupY=4;}
+ else if(shape&&std::strcmp(shape,"32x2")==0){groupX=32;groupY=2;}
+ else if(shape&&std::strcmp(shape,"8x4")==0){groupX=8;groupY=4;}
+ else if(shape&&std::strcmp(shape,"16x8")==0){groupX=16;groupY=8;}
+ const std::string gx=std::to_string(groupX),gy=std::to_string(groupY);
+ const D3D_SHADER_MACRO macros[]={{"CSE_GPC_GROUP_X",gx.c_str()},{"CSE_GPC_GROUP_Y",gy.c_str()},{nullptr,nullptr}};
+ if(c.groupX!=groupX||c.groupY!=groupY||c.shader.Get()==nullptr||c.indirectShader.Get()==nullptr||
     !c.shaderTimeSet||c.shaderTime!=modified){
   // Compile both kernels from the same HLSL file as one atomic replacement.
   auto compile=[&](const char* entry,ComPtr<ID3D11ComputeShader>& result)->bool {
    ComPtr<ID3DBlob> bytecode,diagnostics;
-   const HRESULT hr=D3DCompileFromFile(shaderPath.c_str(),nullptr,
+   const HRESULT hr=D3DCompileFromFile(shaderPath.c_str(),macros,
           D3D_COMPILE_STANDARD_FILE_INCLUDE,entry,"cs_5_0",
           D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bytecode,&diagnostics);
    if(FAILED(hr)){
@@ -295,6 +305,17 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
     }
     return false;
    }
+   // GPC-R010: verify compiled group dimensions against host dispatch.
+   ComPtr<ID3D11ShaderReflection> reflection;
+   if(FAILED(D3DReflect(bytecode->GetBufferPointer(),bytecode->GetBufferSize(),
+                       __uuidof(ID3D11ShaderReflection),reinterpret_cast<void**>(reflection.GetAddressOf())))){
+    error=L"Reflection HLSL impossible";return false;
+   }
+   UINT actualX=0,actualY=0,actualZ=0;
+   reflection->GetThreadGroupSize(&actualX,&actualY,&actualZ);
+   if(actualX!=groupX||actualY!=groupY||actualZ!=1u){
+    error=L"Dimensions du groupe HLSL incompatibles avec le dispatch";return false;
+   }
    if(FAILED(c.device->CreateComputeShader(bytecode->GetBufferPointer(),
                                            bytecode->GetBufferSize(),nullptr,&result))){
     error=L"CreateComputeShader impossible";return false;
@@ -304,7 +325,7 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
   ComPtr<ID3D11ComputeShader> primary,indirect;
   if(!compile("CSMain",primary)||!compile("CSIndirect",indirect))return false;
   c.shader=primary;c.indirectShader=indirect;c.shaderTime=modified;
-  c.shaderTimeSet=true;c.indirectValid=false;
+  c.shaderTimeSet=true;c.indirectValid=false;c.groupX=groupX;c.groupY=groupY;
  }
  // V16 runtime scenes have unique identity + explicit modification revision:
  // no full scan of their 2048-pixel PBR mip chains on every camera movement.
@@ -510,6 +531,8 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  ID3D11UnorderedAccessView* nullUavs[3]={};
  c.ctx->CSSetSamplers(0,1,samplers);
  c.ctx->CSSetConstantBuffers(0,1,cbuff);
+ // GPC-R008: both kernels consume the same immutable frame parameters.
+ c.ctx->UpdateSubresource(c.constant.Get(),0,nullptr,&params,0,0);
 
  if(params.adaptiveGI){
   // Cached GI is ONLY reused for an identical scene, camera, sunlight,
@@ -517,23 +540,20 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
   const bool recompute=!c.indirectValid||
       std::memcmp(&params,&c.cachedIndirectParams,sizeof(Params))!=0;
   if(recompute){
-   c.ctx->UpdateSubresource(c.constant.Get(),0,nullptr,&params,0,0);
    c.ctx->CSSetShader(c.indirectShader.Get(),nullptr,0);
    c.ctx->CSSetShaderResources(0,8,sceneSrvs);
    ID3D11UnorderedAccessView* giViews[3]={
         nullptr,c.indirectLightUav.Get(),c.indirectGeoUav.Get()};
    c.ctx->CSSetUnorderedAccessViews(0,3,giViews,nullptr);
-   c.ctx->Dispatch((params.indirectWidth+7u)/8u,
-                   (params.indirectHeight+7u)/8u,1u);
+   c.ctx->Dispatch((params.indirectWidth+groupX-1u)/groupX,
+                   (params.indirectHeight+groupY-1u)/groupY,1u);
    // D3D11 forbids the same texture bound as UAV and SRV concurrently.
    c.ctx->CSSetUnorderedAccessViews(0,3,nullUavs,nullptr);
-   c.ctx->CSSetShaderResources(0,8,nullSrvs);
    c.cachedIndirectParams=params;c.indirectValid=true;
   }
   sceneSrvs[6]=c.indirectLightSrv.Get();
   sceneSrvs[7]=c.indirectGeoSrv.Get();
  }
- c.ctx->UpdateSubresource(c.constant.Get(),0,nullptr,&params,0,0);
  c.ctx->CSSetShader(c.shader.Get(),nullptr,0);
  c.ctx->CSSetShaderResources(0,8,sceneSrvs);
  ID3D11UnorderedAccessView* mainViews[3]={c.uav.Get(),nullptr,nullptr};
@@ -543,7 +563,7 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  // during the nearest-donor reconstruction after readback.
  const UINT rayWidth=params.primaryQuarter?UINT((w+1)/2):UINT(w);
  const UINT rayHeight=params.primaryQuarter?UINT((h+1)/2):UINT(h);
- c.ctx->Dispatch((rayWidth+7u)/8u,(rayHeight+7u)/8u,1u);
+ c.ctx->Dispatch((rayWidth+groupX-1u)/groupX,(rayHeight+groupY-1u)/groupY,1u);
  c.ctx->CSSetUnorderedAccessViews(0,3,nullUavs,nullptr);
  c.ctx->CSSetShaderResources(0,8,nullSrvs);
  ID3D11SamplerState* noSampler=nullptr;
@@ -559,17 +579,18 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  // RGBA8 typed UAV is supported by D3D11 feature level 11:
  // it cuts output/staging bandwidth by 4x versus RGBA32F without an extra
  // float-to-byte conversion pass on the CPU.
- for(int y=0;y<h;++y){
+ const int readStep=params.primaryQuarter?2:1;
+ // Quarter mode reads only written texels; full mode has no per-pixel branch.
+ for(int y=0;y<h;y+=readStep){
   const uint8_t* row=static_cast<const uint8_t*>(mapped.pData)+size_t(y)*mapped.RowPitch;
-  for(int x=0;x<w;++x){
-   // Quarter dispatch leaves three texels per 2x2 quad unwritten.
-   // Ignore their stale GPU memory; CPU reconstruction fills them.
-   if(params.primaryQuarter && ((x&1)!=0||(y&1)!=0))continue;
-   const uint8_t* p=row+size_t(x)*4;
+  for(int x=0;x<w;x+=readStep){
+   // GPC-R009: one unaligned-safe packed load; Windows D3D11 is little endian.
+   uint32_t rgba;
+   std::memcpy(&rgba,row+size_t(x)*4,sizeof(rgba));
    pixels[size_t(y)*w+x]=0xff000000u|
-                           (uint32_t(p[0])<<16)|
-                           (uint32_t(p[1])<<8)|
-                            uint32_t(p[2]);
+                           ((rgba&0x000000ffu)<<16)|
+                           (rgba&0x0000ff00u)|
+                           ((rgba&0x00ff0000u)>>16);
   }
  }
  c.ctx->Unmap(c.staging.Get(),0);

@@ -1,0 +1,16 @@
+# LT2.5.026 — native HD620 consolidation results
+Source: actual LT25-026-20261217-000523-568.zip read with Python (including nested analyzer archives). Commit 46f924da04d05652ba7c6bc9da70ae6026f2c0c4, V17.650, HD620 driver 31.0.101.2145, 720p MSAA8, mask88 vs2136 (only residual toggled in reported settings). Manifest complete, 32 segments, 1231/1167 frame records, no errors or forced shutdown. All 16 pairs fail existing RAM gate (difference >3pp), summary_026.csv empty by design. No controlled engine FPS gain claim.
+## Optical
+18 timing rows, 4099 paths per pattern, 3 patterns, 3 repeats/variant, 73782 timed paths. Exact used headers/events, 12297 distinct input paths, 33337 events, 8381 reflections, 9135 transmissive hits, 9313 misses across distinct patterns. Ref mean .799497ms, residual .730571ms, saving 8.621129%, 9/9 paired wins (6.633–10.999%). DXBC instructions 4054->3586 (-11.54%), virtual temps52->50, dynamic flow202->184, bytes110492->97696. Warnings X3556/X4714 do not prove native stalls or spills.
+## Full engine (unweighted mean across eight phases)
+motion mask88: FPS19.311412, CPU8.633850ms, GPU50.826550ms, main46.694675, depth6.391650, optical2.233363, RAM88.160263%, rays98.307738.
+motion mask2136: FPS18.456500, CPU8.657938ms, GPU50.448275ms, main46.336550, depth6.194750, optical2.200825, RAM79.522087%, rays96.995962.
+static FPS20.532800->19.193025, GPU47.373063->47.564737, RAM88.267500->79.543475.
+Place day motion 17.7898->10.7469 FPS despite GPU main50.3306->50.0945ms. Other motion phases vary -3.878% to +6.593%. Raw FPS differences confounded; no diagnosis of slowdown cause established. escargot_gpu_valid false for motion rows and escargot_optical_ms 0, so no direct proof of actual CSPaths dispatch cost in native main engine from those fields. Mean GPU main excluding depth reference40.303025ms. At 19.3114FPS (~51.78ms/frame), reaching 25 requires ~11.78ms/frame saving, ~29% of this main pass if fully realized; 29.31FPS needs ~17.66ms, ~44%. Optical time ~2.23ms is too small to deliver that goal even if eliminated. 
+## EU (raw cycle-weighted whole adapter OA/ComputeBasic)
+mask | active | stall | occupancy | dual FPU | busy | freq MHz | send
+88 |35.887270|30.296195|57.546355|13.951285|79.234200|545.097005|7.146408
+2136 |49.212690|31.893850|49.422575|19.654590|96.378846|913.257175|5.209639
+Both captures ended size_limit. 16431/16427 decoded reports; collector elapsed125.540/109.131s, usable windows59/52; decoded weighted GPU report durations2.578/8.997s only. Different frequency/coverage/startup/adapter-wide scope, not phase aligned or process isolated. No attribution of +13.33pp active to residual. Cannot compare against saturated standalone ZE2 81.66% as equivalent workloads. 
+## Decision
+Residual optical candidate validated in standalone native path test; CI preview parity previously passed 48/48. Keep runtime default off and master unchanged until controlled native engine result. No more microbenchmarks of ZE2 for FPS target. Next focus on actual raster main pass, isolate shader stages and sample/geometry costs; capture short steady-state windows aligned to same phase, comparable RAM and GPU clocks, rather than entire startup. No blind quality reduction, no MAP3 integration without dependency proof. Raw archive not committed.

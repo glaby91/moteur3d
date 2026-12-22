@@ -1,0 +1,288 @@
+name: GENESIS 011 - LT2.5 compact tile V17.043
+on:
+  push:
+    branches: [feature/genesis-011-tiled-lt25]
+    paths: ['.github/workflows/genesis011-full-warp.yml','v17/CMakeLists.txt','v17/research/**','v17/tools/BENCH_GENESIS009*','v17/tools/genesis010_bench.cpp','v17/tools/BENCH_GENESIS010*','experiments/2026-10-30-cote-ete-gt/native_v14/src/**','engine/render_modules.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: genesis011-tiled-lt25
+  cancel-in-progress: true
+jobs:
+  gpu-preflight:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile standalone GPU parity checker
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir diagnostics
+          cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DNOMINMAX /I"experiments/2026-10-30-cote-ete-gt/native_v14/src" v17\research\genesis011\check.cpp /Fe:diagnostics\g011-check.exe /link d3d11.lib d3dcompiler.lib
+          if errorlevel 1 exit /b 1
+      - name: GPU depth and owner parity on 2386 deterministic cases
+        shell: pwsh
+        run: |
+          & ./diagnostics/g011-check.exe 2386 2>&1 | Tee-Object diagnostics/g011-2386.log
+          if($LASTEXITCODE){throw "GENESIS011 exact GPU parity failed: $LASTEXITCODE"}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: GENESIS011-gpu-preflight
+          path: diagnostics/g011-2386.log
+          if-no-files-found: warn
+  package:
+    needs: gpu-preflight
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Fetch immutable V17.650 reference for reproducible A/B
+        run: |
+          New-Item -ItemType Directory -Force reference-scene | Out-Null
+          curl.exe -fL --retry 3 https://github.com/glaby91/moteur3d-scene/releases/download/scene-z-orb-V17.650/V17-scene.zip -o reference-scene/V17-scene.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash reference-scene/V17-scene.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162') { throw 'Scene SHA256 mismatch' }
+          Expand-Archive reference-scene/V17-scene.zip -DestinationPath reference-scene/extracted
+      - name: Configure and compile all production targets
+        run: |
+          $scene=(Resolve-Path reference-scene/extracted/benchmark-civic).Path
+          cmake -S v17 -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test profile policy and cross-process DXBC cache including corruption
+        run: |
+          $env:PATH="$env:QT_ROOT_DIR/bin;$env:PATH"
+          ctest --test-dir build -C Release -R 'v17_scene_profile_policy|v17_cpu_optics_transport_math|v17_frame_pacing_statistical_regression|v17_vulkan_incremental_dirty_policy|v17_genesis009_.*|v17_zmemory006_500|v17_zmemory_light_grid_checks' --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe=Get-ChildItem build -Recurse -Filter v17_shader_disk_cache_smoke.exe|Select-Object -First 1
+          if (!$exe) { throw 'Shader cache smoke missing' }
+          $env:M3D_V17_SHADER_CACHE_DIR=Join-Path $env:RUNNER_TEMP 'cache-test'
+          $env:M3D_V17_LT_STARTUP_PROFILE='1'
+          New-Item -ItemType Directory -Force diagnostics | Out-Null
+          foreach ($mode in @('cold','warm','corrupt','recover')) {
+            $p=Start-Process $exe.FullName -ArgumentList $mode -Wait -PassThru -RedirectStandardError "diagnostics/$mode.log" -RedirectStandardOutput "diagnostics/$mode.stdout"
+            if ($p.ExitCode) { throw "Cache smoke $mode failed: $($p.ExitCode)" }
+          }
+          if ((Get-Content diagnostics/warm.log -Raw) -notmatch 'cache=disk-hit') { throw 'No persistent cache hit' }
+          if ((Get-Content diagnostics/recover.log -Raw) -notmatch 'cache=miss') { throw 'No recovery after corruption' }
+          Remove-Item Env:M3D_V17_SHADER_CACHE_DIR
+      - name: Assemble scene-free engine package
+        run: |
+          $exe=Get-ChildItem build -Recurse -File -Filter moteur3d_v17.exe|Select-Object -First 1
+          if (!$exe) { throw 'WARP executable missing' }
+          $dist=Join-Path $PWD 'dist/CSE-WARP-GENESIS011-LT25-V17.043'
+          New-Item -ItemType Directory -Force $dist|Out-Null
+          foreach ($item in @('moteur3d_v17.exe','CSE_WARP_Scene_Editor.exe','moteur3d_v16_core.dll','audio','vulkan','shaders','render_modules.json','cse_warp_v17.ico')) {
+            $src=Join-Path $exe.DirectoryName $item
+            if (!(Test-Path -LiteralPath $src)) { throw "Missing $item" }
+            Copy-Item -LiteralPath $src $dist -Recurse -Force
+          }
+          foreach ($name in @('moteur3d_v17_benchmark.exe','moteur3d_v17_benchui.exe','moteur3d_v17_campaign.exe','moteur3d_v17_gibake.exe')) {
+            $tool=Get-ChildItem build -Recurse -File -Filter $name|Select-Object -First 1
+            if (!$tool) { throw "Missing tool $name" }
+            Copy-Item $tool.FullName $dist
+          }
+          New-Item -ItemType Directory -Force "$dist/materials"|Out-Null
+          Copy-Item v17/materials/zmaterial8192.json "$dist/materials/"
+          Copy-Item v17/tools/BENCH_GENESIS009_AB.ps1,v17/tools/BENCH_GENESIS009_AB.bat,v17/tools/MODULE_INDEX_GENESIS009.json,v17/README.md $dist
+          @('@echo off','cd /d "%~dp0"','set CSE_WARP_ZMEMORY006_WORKING_SET=0','set CSE_WARP_ZMEMORY007_PERSISTENT=1','set CSE_WARP_ZMEMORY006_TEXTURES=1','start "" "%~dp0moteur3d_v17.exe"')|Set-Content "$dist/LANCER_GENESIS009.bat" -Encoding ascii
+          windeployqt --release --no-translations --dir "$dist" "$dist/moteur3d_v17.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          windeployqt --release --no-translations --dir "$dist" "$dist/CSE_WARP_Scene_Editor.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:GITHUB_SHA|Set-Content "$dist/REVISION.txt"
+          @{product='17.043';sceneReference='V17.650';sceneChannel='V17.651';bundledProfiles=@();nru012='disabled';sceneDelivery='on-demand';git=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID}|ConvertTo-Json|Set-Content "$dist/BUILD_INFO.json"
+          @('@echo off','cd /d "%~dp0"','start "" "%~dp0moteur3d_v17.exe"')|Set-Content "$dist/LANCER_WARP.bat" -Encoding ascii
+      - name: Precompile actual raster and LumaTrace bytecode in package
+        timeout-minutes: 20
+        run: |
+          $dist=(Resolve-Path dist/CSE-WARP-GENESIS011-LT25-V17.043).Path
+          $smoke=Get-ChildItem build -Recurse -Filter v17_raster_warp_smoke.exe|Select-Object -First 1
+          if (!$smoke) { throw 'Native raster smoke missing' }
+          Copy-Item $smoke.FullName "$dist/v17_raster_warp_smoke.exe"
+          $env:PATH="$dist;$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:M3D_V16_FORCE_WARP='1'
+          $env:M3D_V17_LT_STARTUP_PROFILE='1'
+          $env:M3D_V17_SHADER_CACHE_DIR="$dist/shader-bytecode"
+          $fixture=(Resolve-Path "scenes/v16/pavillon01/scene.json").Path
+          foreach ($mode in @('cold','warm')) {
+            $png=Join-Path $PWD "diagnostics/render-$mode.png"
+            $p=Start-Process "$dist/v17_raster_warp_smoke.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $png)) -Wait -PassThru -RedirectStandardError "diagnostics/raster-$mode.log" -RedirectStandardOutput "diagnostics/raster-$mode.stdout"
+            if ($p.ExitCode) { throw "Native raster/LT smoke $mode failed: $($p.ExitCode)" }
+          }
+          if (!(Get-ChildItem "$dist/shader-bytecode" -Filter *.dxbcache)) { throw 'No actual precompiled shader bytecode' }
+          if ((Get-Content diagnostics/raster-warm.log -Raw) -notmatch 'cache=disk-hit') { throw 'Native renderer did not reuse bytecode' }
+          if ((Get-FileHash diagnostics/render-cold.png).Hash -ne (Get-FileHash diagnostics/render-warm.png).Hash) { throw 'Cached shader changed image' }
+          Remove-Item "$dist/v17_raster_warp_smoke.exe"
+      - name: Validate independent opaque Compute against DX11 on WARP
+        timeout-minutes: 30
+        run: |
+          $dist=(Resolve-Path dist/CSE-WARP-GENESIS011-LT25-V17.043).Path
+          $bench=Get-ChildItem build -Recurse -Filter v17_genesis010_bench.exe|Select-Object -First 1
+          if(!$bench){throw 'GENESIS010 executable missing'}
+          Copy-Item $bench.FullName $dist
+          Copy-Item v17/tools/BENCH_GENESIS010.bat,v17/tools/BENCH_GENESIS010.ps1 $dist
+          $env:PATH="$dist;$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:M3D_V16_FORCE_WARP='1'
+          $env:M3D_V17_SHADER_CACHE_DIR="$dist/shader-bytecode"
+          $fixture=(Resolve-Path "scenes/v16/pavillon01/scene.json").Path
+          'mode,msaa,hour,pixels,changed_percent,mean_abs_error,max_error,psnr_db'|Set-Content diagnostics/g010-image-parity.csv
+          foreach($msaa in @(1,8)){
+            foreach($mode in @('dx11','scanline','pineda','hybrid','compact','tile','fast','fast','fast')){
+              $prefix=Join-Path $PWD "diagnostics/g010-$msaa-$mode"
+              $p=Start-Process "$dist/v17_genesis010_bench.exe" -ArgumentList @(('"{0}"' -f $fixture),('"{0}"' -f $prefix),$mode,'144',"$msaa",'1','1') -Wait -PassThru -RedirectStandardError "$prefix.stderr" -RedirectStandardOutput "$prefix.stdout"
+              if($p.ExitCode){throw "GENESIS010 $msaa $mode failed: $($p.ExitCode)"}
+              $rows=@(Import-Csv "$prefix.csv")
+              if($rows.Count -ne 2){throw 'Missing day/night output'}
+              if($mode -ne 'dx11' -and @($rows|Where-Object{[int]$_.draw_calls -ne 0}).Count){throw 'Compute path used raster Draw'}
+            }
+            foreach($hour in @(14,23)){
+              $base=(Get-FileHash "diagnostics/g010-$msaa-pineda-$hour-0.png").Hash
+              foreach($mode in @('scanline','hybrid','compact','tile','fast','fast','fast')){
+                if((Get-FileHash "diagnostics/g010-$msaa-$mode-$hour-0.png").Hash -ne $base){throw "GENESIS010 coverage mode image mismatch $msaa $mode $hour"}
+                $line=& "$dist/v17_genesis010_bench.exe" --compare "diagnostics/g010-$msaa-dx11-$hour-0.png" "diagnostics/g010-$msaa-$mode-$hour-0.png"
+                if($LASTEXITCODE){throw "Image comparison failed"}
+                "$mode,$msaa,$hour,$line"|Add-Content diagnostics/g010-image-parity.csv
+              }
+            }
+          }
+      - name: Full V17.650 scene GENESIS010 versus GENESIS011 on software WARP
+        timeout-minutes: 35
+        run: |
+          $dist=(Resolve-Path dist/CSE-WARP-GENESIS011-LT25-V17.043).Path
+          $env:PATH="$dist;$env:QT_ROOT_DIR/bin;$env:PATH"
+          $env:M3D_V16_FORCE_WARP='1'
+          $env:CSE_WARP_GENESIS010_LANES='8'
+          $env:M3D_V17_SHADER_CACHE_DIR="$dist/shader-bytecode"
+          $scene=(Resolve-Path reference-scene/extracted/benchmark-civic/scene.json).Path
+          $env:CSE_WARP_GENESIS011_MOTION='1'
+          New-Item -ItemType Directory -Force diagnostics/full|Out-Null
+          foreach($mode in @('hybrid','compact','tile','fast','fast')){
+            $prefix=Join-Path $PWD "diagnostics/full/$mode"
+            $p=Start-Process "$dist/v17_genesis010_bench.exe" -ArgumentList @(('"{0}"' -f $scene),('"{0}"' -f $prefix),$mode,'720','1','3','2') -Wait -PassThru -RedirectStandardError "$prefix.stderr" -RedirectStandardOutput "$prefix.stdout"
+            if($p.ExitCode){throw "Full scene $mode failed: $($p.ExitCode)"}
+          }
+          $rows=@(Get-ChildItem diagnostics/full -Filter *.csv|ForEach-Object{Import-Csv $_.FullName})
+          $rows|Export-Csv diagnostics/full-results.csv -NoTypeInformation
+          $valid=@($rows|Where-Object{$_.stage_valid -eq '1'})
+          $ref=@($valid|Where-Object{$_.mode -eq 'hybrid'})
+          if(!$ref.Count){throw 'Reference GPU stage timing unavailable'}
+          $refMean=($ref|Measure-Object visibility_gpu_ms -Average).Average
+          $refTotal=($ref|Measure-Object gpu_ms -Average).Average
+          $expected=$ref.Count
+          if($expected -ne 12){throw "Expected 12 reference timings, got $expected"}
+          $summary=foreach($mode in @('hybrid','compact','tile','fast','fast')){
+            $r=@($valid|Where-Object{$_.mode -eq $mode});if($r.Count -ne $expected){throw "Incomplete GPU stage timing for $mode"}
+            $v=($r|Measure-Object visibility_gpu_ms -Average).Average
+            [pscustomobject]@{mode=$mode;frames=$r.Count;visibility_ms=$v;lighting_ms=($r|Measure-Object lighting_gpu_ms -Average).Average;total_gpu_ms=($r|Measure-Object gpu_ms -Average).Average;wall_ms=($r|Measure-Object wall_ms -Average).Average;speedup=$refMean/$v;total_speedup=$refTotal/($r|Measure-Object gpu_ms -Average).Average;work_triangles=($r|Measure-Object work_triangles -Average).Average;projected=($r|Measure-Object projected -Average).Average;record_fallbacks=@($r|Where-Object{$_.record_overflow -ne '0'}).Count;tile_overflows=@($r|Where-Object{$_.tile_overflow -ne '0'}).Count}
+          }
+          $summary|Export-Csv diagnostics/full-summary.csv -NoTypeInformation
+          $summary|Format-Table -AutoSize|Out-String|Write-Host
+          $parity=foreach($base in Get-ChildItem diagnostics/full -Filter 'hybrid-*.png'){
+            foreach($mode in @('compact','tile','fast')){
+              $other=Join-Path $base.DirectoryName ($base.Name -replace '^hybrid-',"$mode-")
+              $line=& "$dist/v17_genesis010_bench.exe" --compare $base.FullName $other
+              if($LASTEXITCODE){throw 'Full scene comparison failed'}
+              $v=("$line").Split(',')
+              [pscustomobject]@{mode=$mode;image=$base.Name;changed_percent=$v[1];mean_abs_error=$v[2];max_error=$v[3];psnr_db=$v[4];exact=((Get-FileHash $base.FullName).Hash -eq (Get-FileHash $other).Hash)}
+            }
+          }
+          $parity|Export-Csv diagnostics/full-parity.csv -NoTypeInformation
+          $parity|Format-Table -AutoSize|Out-String|Write-Host
+          $hashParity=foreach($r in $rows|Where-Object{$_.mode -ne 'hybrid'}){
+            $b=@($rows|Where-Object{$_.mode -eq 'hybrid' -and $_.hour -eq $r.hour -and $_.camera -eq $r.camera -and $_.frame -eq $r.frame})
+            [pscustomobject]@{mode=$r.mode;hour=$r.hour;camera=$r.camera;frame=$r.frame;exact=($b.Count -eq 1 -and $b[0].hash -eq $r.hash)}
+          }
+          $hashParity|Export-Csv diagnostics/full-frame-hash-parity.csv -NoTypeInformation
+          $ok=@($summary|Where-Object{$_.mode -ne 'hybrid' -and $_.speedup -ge 10 -and $_.record_fallbacks -eq 0})
+          $pass=@($ok|Where-Object{$m=$_.mode;@($parity|Where-Object{$_.mode -eq $m -and !$_.exact}).Count -eq 0 -and @($hashParity|Where-Object{$_.mode -eq $m -and !$_.exact}).Count -eq 0})
+          "Target x10 reached on software WARP and exact sampled images: $($pass.Count -gt 0)"|Tee-Object diagnostics/target.txt
+      - name: Verify scene-free package and report size
+        run: |
+          $dist=(Resolve-Path dist/CSE-WARP-GENESIS011-LT25-V17.043).Path
+          foreach ($name in @('benchmark-civic','pavillon01','material-lab','pripyat-photo2scene-proof','scene-profiles','nru012')) {
+            if (Test-Path (Join-Path $dist $name)) { throw "Unexpected bundled scene: $name" }
+          }
+          if (!(Get-ChildItem "$dist/shader-bytecode" -Filter *.dxbcache)) { throw "Missing packaged shader bytecode" }
+          Get-ChildItem $dist -Force | ForEach-Object {
+            $bytes=if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum } else { $_.Length }
+            [pscustomobject]@{component=$_.Name;bytes=[long]$bytes}
+          } | Sort-Object bytes -Descending | Export-Csv diagnostics/package-sizes.csv -NoTypeInformation
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-GENESIS011-LT25-V17.043-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 6
+      - uses: actions/upload-artifact@v6
+        with:
+          name: GENESIS009-V17.650-AB-reference-scene
+          path: reference-scene/V17-scene.zip
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: GENESIS009-startup-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+
+  benchmark-bundle:
+    needs: package
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CSE-WARP-GENESIS011-LT25-V17.043-Windows-x64
+          path: inputs/engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: GENESIS009-V17.650-AB-reference-scene
+          path: inputs/scene
+      - name: Assemble real-scene compute benchmark
+        shell: pwsh
+        run: |
+          $exe=Get-ChildItem inputs/engine -Recurse -Filter v17_genesis010_bench.exe|Select-Object -First 1
+          if(!$exe){throw 'Missing benchmark'}
+          $root=Join-Path $PWD 'dist-bench/CSE-WARP-GENESIS011'
+          New-Item -ItemType Directory -Force $root|Out-Null
+          Get-ChildItem $exe.DirectoryName -Force|Copy-Item -Destination $root -Recurse -Force
+          $archive=Get-ChildItem inputs/scene -Recurse -Filter V17-scene.zip|Select-Object -First 1
+          if(!$archive -or (Get-FileHash $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f5f2990efca10afc66e685f12ac6be2ae5aaaddc6988ac754087f671bd78162'){throw 'Scene hash mismatch'}
+          Expand-Archive $archive.FullName inputs/scene-extracted
+          Copy-Item inputs/scene-extracted/benchmark-civic $root -Recurse
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile("$root/BENCH_GENESIS010.ps1",[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){throw ($errors|Out-String)}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-GENESIS011-BENCH-COMPLET-Windows-x64
+          path: dist-bench/
+          if-no-files-found: error

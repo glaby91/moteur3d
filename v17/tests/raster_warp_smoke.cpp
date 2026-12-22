@@ -173,6 +173,49 @@ int main(int argc,char** argv){
     m3d::setRasterHybridLightingEnabled(false);
     _putenv_s("M3D_V17_STATIC_GEOMETRY_PREP","");
     qInfo()<<"DX11 and LumaTrace pixels identical with geometry preparation off/on, including probes";
+    // Verify actual raster output with a valid grid and a distant light cluster.
+    // Copy the scene so no production resource or cache identity is mutated.
+    {
+        auto scene=runtime.renderScene;
+        if(!scene.lights.empty()){
+            scene.lights.clear();
+            // The authored fixture may contain fewer than 8 lamps; use
+            // eight copies of a finite authored light with distant positions.
+            for(unsigned i=0;i<8;++i){auto l=runtime.renderScene.lights.front();l.p={500.f+float(i),500.f,500.f};l.radius=1.f;scene.lights.push_back(l);}
+            scene.markGpuContentChanged();
+            std::vector<uint32_t> reference;
+            bool gridSeen=false;
+            for(bool mode:{false,true,false}){
+                if(_putenv_s("CSE_WARP_ZMEMORY007_EMPTY_GRID",mode?"1":"0"))return 1;
+                std::vector<uint32_t> pixels;m3d::Stats stats{};
+                if(!m3d::renderLumaTracePreview(scene,runtime.lumaTraceBvh4,shadow,cam,256,144,pixels,stats,error)||
+                   (!reference.empty()&&pixels!=reference)){
+                    qCritical()<<"Z MEMORY 007 outside-grid pixel parity failed";return 1;
+                }
+                gridSeen|=stats.zMemoryGridEnabled;reference=pixels;
+            }
+            qInfo()<<"Z MEMORY 007 outside-grid parity; grid active:"<<gridSeen;
+            // LT1 R017: explicit A/B, legacy raster adaptive remains disabled.
+            // One near light and seven distant lights exercise indexed
+            // summation and exact zero groups in the same authored geometry.
+            scene.lights[0]=runtime.renderScene.lights.front();
+            scene.markGpuContentChanged();
+            if(_putenv_s("M3D_V17_LUMA_ADAPTIVE","0"))return 1;
+            reference.clear();
+            for(bool mode:{false,true,false}){
+                if(_putenv_s("CSE_WARP_LT1_OPT_GROUP_INDEX",mode?"1":"0"))return 1;
+                std::vector<uint32_t> pixels;m3d::Stats stats{};
+                if(!m3d::renderLumaTracePreview(scene,runtime.lumaTraceBvh4,shadow,cam,256,144,pixels,stats,error)||
+                   stats.lumaAdaptiveEnabled||(!reference.empty()&&pixels!=reference)){
+                    qCritical()<<"LT1 R017 local light index pixel parity failed";return 1;
+                }
+                reference=pixels;
+            }
+            if(_putenv_s("CSE_WARP_LT1_OPT_GROUP_INDEX","")||_putenv_s("M3D_V17_LUMA_ADAPTIVE",""))return 1;
+            qInfo()<<"PASS LT1 R017 local light index A/B pixel parity";
+            if(_putenv_s("CSE_WARP_ZMEMORY007_EMPTY_GRID",""))return 1;
+        }
+    }
     // Upload cache must be bit-exact against a forced GPU re-upload, even
     // after an in-place shadow change at the same resolution.
     if(_putenv_s("M3D_V17_DISABLE_SHADOW_UPLOAD_CACHE","1")!=0){

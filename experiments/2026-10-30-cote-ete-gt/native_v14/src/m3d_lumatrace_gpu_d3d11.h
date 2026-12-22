@@ -7,6 +7,7 @@
 #include "m3d_lumatrace2_plan.h"
 #include "m3d_lumatrace2_safety.h"
 #include "m3d_lumatrace15_plan.h"
+#include "m3d_lt25_upload_memo.h"
 #include <new>
 #include <stdexcept>
 
@@ -84,7 +85,7 @@ public:
     uint32_t surfaceActiveCount() const noexcept{return surfacePlan_.activeAtlasCount;}
     uint32_t surfaceChartCount() const noexcept {return surfaceReady()?uint32_t(surfacePlan_.charts.size()):0u;}
     uint32_t surfaceMapped() const noexcept {return surfaceReady()?surfacePlan_.mapped:0u;}
-    uint32_t surfaceVisibilityCells() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.visibility:0u;}
+    uint32_t surfaceVisibilityCells() const noexcept {return surfaceReady()&&surfaceVisibilityUpdated_?surfacePlan_.visibility:0u;}
     uint32_t surfaceLightJobs() const noexcept {return surfaceReady()?uint32_t(surfacePlan_.jobs.size()):0u;}
     uint64_t surfaceRayCap() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.rayCap:0u;}
     uint64_t surfaceBudgetChecks() const noexcept {return surfaceReady()&&surfaceUpdated_?surfacePlan_.budgetChecks:0u;}
@@ -96,6 +97,11 @@ public:
     void resetSurface() noexcept;
     void resetExtended() noexcept;
     void reset() noexcept;
+    void beginUploadFrame() noexcept {paramsMemo_.beginFrame();radianceReused_=probeReused_=surfaceReused_=false;}
+    bool radianceReused()const noexcept{return radianceReused_;}
+    bool probeReused()const noexcept{return probeReused_;}
+    bool surfaceReused()const noexcept{return surfaceReused_;}
+    lt25::UploadCounts uploadCounts()const noexcept{return paramsMemo_.counts();}
 private:
     struct alignas(16) Params {
         uint32_t counts[4];
@@ -109,6 +115,9 @@ private:
         float cones[lumatrace_adaptive::maxLocalLights][4];
     };
     static_assert(sizeof(Params)==15488 && sizeof(Params)<=65536,"LumaTrace HLSL constant packing");
+    lt25::UploadMemo<Params> paramsMemo_;
+    bool radianceReused_=false,probeReused_=false,surfaceReused_=false;
+    bool uploadParams(ID3D11DeviceContext* context,const Params& p);
 
     bool makeStructuredBuffer(ID3D11Device* device,const void* data,size_t count,
                               UINT stride,UINT bind,D3D11_USAGE usage,
@@ -149,7 +158,12 @@ private:
                          const Scene& scene,const LumaTraceCpuScene* cpu,const LumaTraceBvh4* bvh,Params& p,std::wstring& error);
     lumatrace15::Plan surfacePlan_;
     CacheKey surfaceKey_{};
-    bool surfaceConfigured_=false,surfaceCacheValid_=false,surfaceUpdated_=false;
+    bool surfaceConfigured_=false,surfaceCacheValid_=false,surfaceUpdated_=false,surfaceVisibilityUpdated_=false;
+    std::vector<lumatrace15::ChartGPU> surfacePreviousCharts_;
+    std::vector<lumatrace15::JobGPU> surfacePreviousJobs_;
+    ID3D11ShaderResourceView* surfaceVertexKey_=nullptr;
+    ID3D11ShaderResourceView* surfaceIndexKey_=nullptr;
+    ID3D11ShaderResourceView* surfaceRayKey_=nullptr;
     ComPtr<ID3D11Buffer> surfaceMap_,surfaceCharts_,surfaceJobs_,surfaceVisibility_;
     ComPtr<ID3D11Texture2D> surfaceAtlas_;
     ComPtr<ID3D11ShaderResourceView> surfaceMapSrv_,surfaceChartsSrv_,surfaceJobsSrv_,surfaceVisibilitySrv_,surfaceAtlasSrv_;

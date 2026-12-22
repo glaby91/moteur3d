@@ -1,0 +1,32 @@
+name: Z MEMORY 006 - dependency and working-set prototype
+on:
+  push:
+    branches: [research/zmemory006-screen-working-set]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: cmake -S v17/research/zmemory006 -B zm-build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build zm-build --config Release
+      - run: ctest --test-dir zm-build -C Release -V --output-on-failure --output-junit results.xml
+      - if: runner.os == 'Linux'
+        run: |
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer v17/research/zmemory006/check.cpp -o zm-sanitize
+          ./zm-sanitize 500
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ZMEMORY006-${{ matrix.os }}-checks
+          path: |
+            results.xml
+            zm-build/Testing/Temporary/LastTest.log
+            zm-build/Release/zmemory006_check.exe
+          if-no-files-found: warn

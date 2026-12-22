@@ -7,11 +7,15 @@
 #include "m3d_gi_bake.h"
 #include "m3d_lumatrace_bvh4.h"
 #include "m3d_directx11_raster_shader.h"
+#include "m3d_zflow_r027_specialize.h"
 #include "m3d_directx11_sky_shader.h"
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
 #include "m3d_lt2_visibility.h"
+#include "m3d_lt25_upload_memo.h"
+#include "m3d_lt25_depth_order.h"
 #include "m3d_lt2_geometry001.h"
+#include "m3d_genesis002.h"
 #include "m3d_lt2_experimental004.h"
 #include "m3d_dx11_r001.h"
 #include "m3d_dx11_emission.h"
@@ -96,6 +100,11 @@ void setRasterPeripheralMultiresOverride(int mode){
     peripheralOverride.store(std::clamp(mode,-1,1),std::memory_order_release);
 }
 void setLumaTrace2Enabled(bool enabled){lumaTrace2Override.store(enabled?1:0,std::memory_order_relaxed);}
+int setLumaTraceProfileForCurrentThread(int profile) noexcept {
+    const int old=lt25::profileOverride;
+    lt25::profileOverride=profile;
+    return old;
+}
 void setRasterCloudTimeScale(float x){
     cloudTimeScale.store(std::clamp(x,0.f,480.f),std::memory_order_release);
 }
@@ -119,6 +128,9 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
+#include "m3d_lt25_constant_ranges.h"
+#include "m3d_lt25_depth_order.h"
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
 #include "m3d_dx11_shader_cache.h"
@@ -130,7 +142,10 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include "m3d_escargot_pack_d3d11.h"
 #include "m3d_zmemory_light_grid_d3d11.h"
 #include "m3d_zmemory_vertex.h"
+#include "m3d_zmemory006.h"
 #include "m3d_zmemory_timing_d3d11.h"
+#include "m3d_genesis008_d3d11.h"
+#include "m3d_genesis010_d3d11.h"
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -326,11 +341,17 @@ public:
     }
     ~EscargotFrameProfile(){if(open_)c_->End(disjoint_.Get());}
 };
+#include "m3d_zraster_profile001.h"
 class DirectX11Preview {
     using Clock=std::chrono::steady_clock;
     struct ReadbackSlot {
         ComPtr<ID3D11Texture2D> staging;
-        ComPtr<ID3D11Query> disjoint,start,afterDraw,afterCopy;
+        ComPtr<ID3D11Query> disjoint,start,afterDraw,afterCopy,genesisStart,genesisVisible,genesisShaded;
+        bool genesisTiming=false,genesisDetailTiming=false;
+        std::array<ComPtr<ID3D11Query>,5> genesisDetail;
+        ComPtr<ID3D11Buffer> genesisStatus;
+        bool genesisStatusValid=false;
+        uint32_t genesisWorkTriangles=0;
         bool queryReady=false;
         int width=0,height=0;
         Clock::time_point cpuStarted{},copyQueued{};
@@ -461,8 +482,15 @@ public:
             ?std::getenv("M3D_V17_PERIPHERAL_MULTIREZ"):nullptr;
         const float atmosphereDensity=scene.underwaterEnvironment?0.f:atmosphere::density();
         const bool escEnabled=escargotInput&&(queryBvh||rasterEscargot);
+        const unsigned genesis010Mode=genesis010::envMode();
+        const bool genesis010Reference=m3d::zm006::enabled("CSE_WARP_GENESIS010_REFERENCE");
+        const bool genesis010Bench=genesis010Mode||genesis010Reference;
+        if(genesis010Bench&&(!lumaBvh||escEnabled||atmosphereDensity>0.f)){
+            error=L"GENESIS010 opaque benchmark requires LT2.5 with optics/atmosphere disabled";return false;
+        }
+        if(genesis010Mode&&genesis010Reference){error=L"GENESIS010 cannot use reference and compute together";return false;}
         // F16's stencil is defined in full-resolution pixel coordinates.
-        const bool multires=!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
+        const bool multires=!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
             &&w>=320&&h>=240;
         if(!pending_.empty() &&
@@ -486,6 +514,8 @@ public:
                 lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
             if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
         }
+        frameConstantsMemo_.beginFrame();lumaTraceCompute_.beginUploadFrame();
+        lt25RangeCalls_=lt25RangeBytes_=lt25RangeFullBytes_=0;
         const auto* preparation=nativeHwnd&&lumaBvh?lt2::activeFrameContext:nullptr;
         bool preparedVisibility=false,lt2VisibilityUsed=false,lt2TransparentReused=false;
         const unsigned expFlags=nativeHwnd&&lumaBvh?lt2::experimental004::mask():0u;
@@ -519,7 +549,7 @@ public:
         char profileBaseOff[4]{};
         const DWORD profileBaseLength=GetEnvironmentVariableA("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF",profileBaseOff,DWORD(sizeof(profileBaseOff)));
         const bool allOpticsOff=profileBaseLength==1&&profileBaseOff[0]=='1';
-        if(lumaBvh&&!escEnabled&&!allOpticsOff)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
+        if(lumaBvh&&!escEnabled&&!allOpticsOff&&!genesis010Bench)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
         const bool escDirect=escEnabled&&escargotInput->build&&escargotInput->build->rasterDirect;
         const bool escProjected=escEnabled&&escargotInput->build&&escargotInput->build->rasterProjected;
         const bool escBuilt=escEnabled&&escargotInput->build&&!escDirect&&!escProjected;
@@ -565,7 +595,7 @@ public:
         if(queryBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
-        slot.cpuStarted=started;
+        slot.cpuStarted=started;slot.genesisTiming=false;slot.genesisDetailTiming=false;slot.genesisStatusValid=false;slot.genesisWorkTriangles=0;
         FrameConstants cb{};
         cb.eye[0]=cam.eye.x;cb.eye[1]=cam.eye.y;cb.eye[2]=cam.eye.z;cb.tanHalf=cam.tanHalf;
         cb.forward[0]=cam.f.x;cb.forward[1]=cam.f.y;cb.forward[2]=cam.f.z;cb.aspect=cam.aspect;
@@ -637,12 +667,30 @@ public:
         });
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
         if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
-            cb.lt2IndexBounds[2]=1;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
+            cb.lt2IndexBounds[2]=m3d::zm006::enabled("CSE_WARP_ZMEMORY007_EMPTY_GRID")?2u:1u;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        HRESULT hr=context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped);
-        if(FAILED(hr)){error=L"Impossible de transmettre les paramètres à DirectX 11.";return false;}
-        std::memcpy(mapped.pData,&cb,sizeof(cb));context_->Unmap(constants_.Get(),0);
+        HRESULT hr=S_OK;
+        auto uploadFrameConstants=[&](const FrameConstants& value){
+            if(partialConstantsContext_){
+                const auto plan=frameRanges_.plan(&value);
+                lt25RangeFullBytes_+=sizeof(value);
+                const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
+                for(std::size_t i=0;i<plan.count;++i){
+                    const auto r=plan.ranges[i];
+                    if(r.begin==0&&r.end==sizeof(value))context_->UpdateSubresource(constants_.Get(),0,nullptr,bytes,0,0);
+                    else{D3D11_BOX box{UINT(r.begin),0,0,UINT(r.end),1,1};partialConstantsContext_->UpdateSubresource1(constants_.Get(),0,&box,bytes+r.begin,0,0,0);}
+                    ++lt25RangeCalls_;lt25RangeBytes_+=r.end-r.begin;
+                }
+                frameRanges_.commit(&value);return true;
+            }
+            return frameConstantsMemo_.submit(value,constants_.Get(),context_.Get(),
+                m3d::lt25::uploadMemoEnabled(),[&](const FrameConstants& data){
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    if(FAILED(context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+                    std::memcpy(mapped.pData,&data,sizeof(data));context_->Unmap(constants_.Get(),0);return true;
+                });
+        };
+        if(!uploadFrameConstants(cb)){error=L"Impossible de transmettre les paramètres à DirectX 11.";return false;}
         // Animate wind on the sky hemisphere; geometry and PBR are untouched.
         CloudConstants cloudCB{};
         cloudCB.forward[0]=cam.f.x;cloudCB.forward[1]=cam.f.y;cloudCB.forward[2]=cam.f.z;
@@ -693,13 +741,15 @@ public:
         const bool nativeTimingEnabled=nativeHwnd&&lumaBvh&&!profileEnabled&&(!timingOpt||std::strcmp(timingOpt,"0")!=0);
         zmemory::NativeTiming::Scope nativeTiming(zMemoryTiming_,device_.Get(),context_.Get(),nativeTimingEnabled,solarHour,cam.eye,w,h);
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
+        ZRasterProfile001 zr(device_.Get(),context_.Get(),w,h,nativeHwnd!=nullptr);zr.mark("lt_compute");
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
         const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
         const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
-        const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
+        const int profile=m3d::lt25::profileOverride;
+        const bool lt2Enabled=profile?profile!=1:(lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0);
         if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[6]{};context_->PSSetShaderResources(30,6,clearLt2);}
         const char* v15Opt=std::getenv("M3D_V17_LUMATRACE2_V15");
-        const bool v15Requested=lt2Enabled&&(!v15Opt||std::strcmp(v15Opt,"0")!=0);
+        const bool v15Requested=lt2Enabled&&(profile?profile==25:(!v15Opt||std::strcmp(v15Opt,"0")!=0));
         if(!lumaBvh||!v15Requested){ID3D11ShaderResourceView* clearSurface[3]{};context_->PSSetShaderResources(36,3,clearSurface);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
         if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled&&!v15Requested,
@@ -711,6 +761,19 @@ public:
         const lumatrace2::ScreenView lt2010View{cam.eye,cam.f,cam.r,cam.u,cam.tanHalf,cam.aspect,sun.y,w,h};
         // The plan snapshots the opt-in at scene configuration, not per frame/triangle.
         if(lumaBvh&&!lumaTraceCompute_.dispatchExtended(context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),cam.eye,error,&lt2010View))return false;
+        const unsigned genesisMode=genesis008::envMode();
+        if(genesisMode&&nativeHwnd&&lumaBvh&&!genesis010Bench){
+            genesis008::Params p{};
+            p.eye[0]=cam.eye.x;p.eye[1]=cam.eye.y;p.eye[2]=cam.eye.z;
+            p.forward[0]=cam.f.x;p.forward[1]=cam.f.y;p.forward[2]=cam.f.z;
+            p.right[0]=cam.r.x;p.right[1]=cam.r.y;p.right[2]=cam.r.z;
+            p.up[0]=cam.u.x;p.up[1]=cam.u.y;p.up[2]=cam.u.z;
+            p.dims[0]=UINT(w);p.dims[1]=UINT(h);p.dims[2]=(indicesSrv_?indexCount_:vertexCount_)/3u;p.dims[3]=splitGeometry_?12u:36u;
+            p.config[0]=indicesSrv_?1u:0u;p.config[1]=genesisMode;p.config[3]=genesis008::envLanes();
+            p.projection[0]=cam.tanHalf;p.projection[1]=cam.aspect;p.projection[2]=cb.nearPlane;p.projection[3]=cb.farPlane;
+            zr.mark("genesis008_visibility");
+            if(!genesis008Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error))return false;
+        }
         const bool lt2Ready=lumaBvh&&lumaTraceCompute_.extendedReady();
         const bool surfaceReady=lumaBvh&&lumaTraceCompute_.surfaceReady();
         if(lumaBvh)cb.lt2Bounds[0]=lumaTraceCompute_.triangleCount();
@@ -732,12 +795,15 @@ public:
         UINT submittedVertices=0,submittedBoxInstances=0;
         uint64_t drawCalls=0,submittedEllipseTriangles=0,submittedEllipseInstances=0;
         uint64_t depthOnlyIndices=0;
+        uint32_t lt25DepthRuns=0;bool lt25DepthPlanUsed=false,lt25DepthReordered=false;
         uint64_t submittedFoliageTriangles=0,submittedFoliageInstances=0;
         Camera activeCam=cam;
         ZReflectPassStats reflectPasses[2]{};
         size_t reflectSlot=0;
         auto drawScene=[&](ID3D11RenderTargetView* rt,ID3D11DepthStencilView* ds,
                            int pw,int ph,bool scissor,bool skipCore)->bool{
+            const bool zrMirror=cb.zPlaneIds[3]>.5f;
+            zr.mark(zrMirror?"mirror_sky_setup":"main_sky_setup");
             if(multires){
                 cb.peripheralControls[0]=skipCore?1.f:(scissor?2.f:0.f);
                 cb.peripheralControls[1]=1.f/float(pw);
@@ -749,11 +815,9 @@ public:
             cb.up[0]=activeCam.u.x;cb.up[1]=activeCam.u.y;cb.up[2]=activeCam.u.z;
             cb.tanHalf=activeCam.tanHalf;cb.aspect=activeCam.aspect;
             cb.reflectionControls[1]=1.f/float(pw);cb.reflectionControls[2]=1.f/float(ph);
-            D3D11_MAPPED_SUBRESOURCE mp{};
-            if(FAILED(context_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mp))){
+            if(!uploadFrameConstants(cb)){
                 error=L"Upload constantes de rendu impossible.";return false;
             }
-            std::memcpy(mp.pData,&cb,sizeof(cb));context_->Unmap(constants_.Get(),0);
             if(anyReflection){
                 cloudCB.forward[0]=activeCam.f.x;cloudCB.forward[1]=activeCam.f.y;cloudCB.forward[2]=activeCam.f.z;
                 cloudCB.right[0]=activeCam.r.x;cloudCB.right[1]=activeCam.r.y;cloudCB.right[2]=activeCam.r.z;
@@ -779,7 +843,7 @@ public:
             context_->PSSetShader(skyPs_.Get(),nullptr,0);
             ID3D11Buffer* skyCb=skyConstants_.Get();
             context_->PSSetConstantBuffers(1,1,&skyCb);
-            context_->Draw(3,0);
+            if(!genesis010Bench)context_->Draw(3,0);
             if(scissor){
                 const D3D11_RECT rect={LONG(std::floor(pw*.03f)),LONG(std::floor(ph*.02f)),
                     LONG(std::ceil(pw*.97f)),LONG(std::ceil(ph*.98f))};
@@ -803,7 +867,16 @@ public:
             context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
-            context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
+            // The specialization is selected only on the exact uploaded constants.
+            ID3D11PixelShader* mainPixel=escDirect?objectPs_.Get():ps_.Get();
+            if(r027SpecialPs_&&dx11::r027::eligible(cb.peripheralControls,cb.hybridControls,cb.zPlaneIds,escDirect)){
+                mainPixel=r027SpecialPs_.Get();
+                static std::atomic<bool> reported{false};
+                if(!reported.exchange(true,std::memory_order_relaxed)){
+                    std::fprintf(stderr,"ZFLOW_R027_SPECIALIZED_SELECTED=1\n");std::fflush(stderr);
+                }
+            }
+            context_->PSSetShader(mainPixel,nullptr,0);
             ID3D11Buffer* cbuff=constants_.Get();
             context_->VSSetConstantBuffers(0,1,&cbuff);
             context_->PSSetConstantBuffers(0,1,&cbuff);
@@ -866,7 +939,10 @@ public:
             const double d=n[3],margin=.01+1.e-5*(std::abs(x)+std::abs(y)+std::abs(z)+std::abs(d));
             return !(x+y+z+d < -margin);
         };
-        const bool depthPrepass=lt2::experimental004::depthEnabled(secondary?0u:expFlags,
+        // Explicit A/B candidate only: retain color pass depth writes and all optical passes.
+        const char* depth013=std::getenv("CSE_WARP_LT25_NO_DEPTH_013");
+        const bool skipPrimaryDepth013=lumaBvh&&!secondary&&depth013&&std::strcmp(depth013,"1")==0;
+        const bool depthPrepass=!skipPrimaryDepth013&&lt2::experimental004::depthEnabled(secondary?0u:expFlags,
             (!secondary||reflectionDepth) && !(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0)
             &&!(zPrepassEnv&&std::strcmp(zPrepassEnv,"0")==0));
         const bool reuseVisibility=(dxR001||(lumaBvh&&!secondary&&lt2::geometry001::mode()!=0u&&!preparedVisibility))&&cullEnabled&&depthPrepass;
@@ -887,8 +963,8 @@ public:
                     return visibleForPass(source[i]);
                 };
                 const auto* candidate=preparedVisibility?preparation->candidate:nullptr;
-                visibility(chunks_,expChunkMask_,expFlags,[&](size_t i){return ref(chunks_,candidate?&candidate->opaque:nullptr,i);},tight);
-                visibility(boxChunks_,expBoxMask_,expFlags,[&](size_t i){return ref(boxChunks_,candidate?&candidate->boxes:nullptr,i);},tight);
+                visibility(chunks_,expChunkMask_,expFlags,[&](size_t i){return ref(chunks_,candidate?&candidate->opaque:nullptr,i);},tight,(lt25GroupBounds015()||genesis002::enabled())?&staticHierarchy_:nullptr);
+                visibility(boxChunks_,expBoxMask_,expFlags,[&](size_t i){return ref(boxChunks_,candidate?&candidate->boxes:nullptr,i);},tight,(lt25GroupBounds015()||genesis002::enabled())?&boxHierarchy_:nullptr);
                 expCacheCamera_=activeCam;expCacheValid_=true;
             }
         }
@@ -911,9 +987,67 @@ public:
             if(compact&&compactCount)context_->IASetIndexBuffer(expIndexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
             expBatchUsed=expBatchUsed||compact;
         }
+        // 014: the same contiguous draw ranges are reused for color, in original
+        // order. Depth-only min reduction can visit those ranges near-first.
+        const char* order014=std::getenv("CSE_WARP_LT25_DEPTH_ORDER_014");
+        // DX11-R002: opt-in shared draw ranges for native raster depth/color.
+        const char* rasterRuns002=std::getenv("CSE_WARP_DX11_SHARED_RUNS_002");
+        const bool sharedRuns002=!lumaBvh&&rasterRuns002&&std::strcmp(rasterRuns002,"1")==0;
+        const bool plan014=!secondary&&depthPrepass&&cullEnabled&&!compact&&
+            ((lumaBvh&&order014&&std::strcmp(order014,"1")==0)||sharedRuns002);
+        auto nearDepth=[&](const DrawChunk& ch){
+            const auto& f=activeCam.f;const auto& e=activeCam.eye;
+            return (double(f.x>=0?ch.mn.x:ch.mx.x)-e.x)*f.x+
+                   (double(f.y>=0?ch.mn.y:ch.mx.y)-e.y)*f.y+
+                   (double(f.z>=0?ch.mn.z:ch.mx.z)-e.z)*f.z;
+        };
+        const bool planStatic=plan014&&depthRunsStatic_.build(chunks_,[&](const DrawChunk& ch){return chunkVisible(ch,chunks_,dxChunkMask_);},nearDepth);
+        const bool planBoxes=plan014&&depthRunsBoxes_.build(boxChunks_,[&](const DrawChunk& ch){return chunkVisible(ch,boxChunks_,dxBoxMask_);},nearDepth);
+        if(planStatic||planBoxes){
+            lt25DepthPlanUsed=true;
+            lt25DepthReordered=lt25DepthReordered||(planStatic&&depthRunsStatic_.ordered)||(planBoxes&&depthRunsBoxes_.ordered);
+            lt25DepthRuns+=uint32_t((planStatic?depthRunsStatic_.depth.size():0)+(planBoxes?depthRunsBoxes_.depth.size():0));
+        }
+        // DX11-R003: opt-in GPU-side copy of visible instance ranges.
+        // Preserve original order and reuse the packed buffer for both passes.
+        UINT packedBoxes003=0;bool usePackedBoxes003=false;
+        const char* pack003=std::getenv("CSE_WARP_DX11_PACK_BOXES_003");
+        if(!lumaBvh&&!secondary&&cullEnabled&&boxInstanceCount_&&pack003&&std::strcmp(pack003,"1")==0){
+            std::vector<std::pair<UINT,UINT>> runs;
+            for(const auto& ch:boxChunks_){
+                if(!chunkVisible(ch,boxChunks_,dxBoxMask_)||!ch.count)continue;
+                if(!runs.empty()&&runs.back().first+runs.back().second==ch.first)runs.back().second+=ch.count;
+                else runs.emplace_back(ch.first,ch.count);
+                packedBoxes003+=ch.count;
+            }
+            // Avoid copying when a single draw already suffices.
+            if(runs.size()>=4&&packedBoxes003<boxInstanceCount_){
+                if(!boxCompact003_){
+                    D3D11_BUFFER_DESC desc{};boxInstances_->GetDesc(&desc);
+                    desc.Usage=D3D11_USAGE_DEFAULT;desc.CPUAccessFlags=0;
+                    device_->CreateBuffer(&desc,nullptr,&boxCompact003_);
+                }
+                if(boxCompact003_){
+                    UINT dest=0;
+                    for(const auto& run:runs){
+                        const UINT bytes=UINT(sizeof(GpuBoxInstance));
+                        D3D11_BOX region{run.first*bytes,0,0,(run.first+run.second)*bytes,1,1};
+                        context_->CopySubresourceRegion(boxCompact003_.Get(),0,dest*bytes,0,0,boxInstances_.Get(),0,&region);
+                        dest+=run.second;
+                    }
+                    usePackedBoxes003=true;
+                }
+            }
+        }
+        zr.mark(zrMirror?"mirror_depth":"main_depth");
         if(depthPrepass){
+            if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
-            const bool leanDepth=lumaBvh&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
+            // DX11-R005: reuse the position-only vertex shader for native raster.
+            // Primary depth has no pixel shader; reflection clipping still needs full outputs.
+            const char* rasterDepth005=std::getenv("CSE_WARP_DX11_LEAN_DEPTH_005");
+            const bool nativeLean005=!lumaBvh&&rasterDepth005&&std::strcmp(rasterDepth005,"1")==0;
+            const bool leanDepth=(lumaBvh||nativeLean005)&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
             if(leanDepth){
                 UINT depthStride=split?12u:stride;context_->IASetInputLayout(depthLayout_.Get());
                 context_->IASetVertexBuffers(0,1,&vb,&depthStride,&offset);context_->VSSetShader(depthVs_.Get(),nullptr,0);
@@ -924,6 +1058,7 @@ public:
             if(vertexCount_){
                 if(compact){if(compactCount)context_->DrawIndexed(compactCount,0,0);reflectDepthTriangles+=compactCount/3;}
                 else if(!cullEnabled){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);else context_->Draw(vertexCount_,0);reflectDepthTriangles+=(staticGeometryPreparationEnabled_?indexCount_:vertexCount_)/3;}
+                else if(planStatic){for(const auto& run:depthRunsStatic_.depth){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(run.count,run.first,0);else context_->Draw(run.count,run.first);reflectDepthTriangles+=run.count/3;}}
                 else{
                     UINT start=0,count=0;
                     auto flush=[&]{if(count){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(count,start,0);else context_->Draw(count,start);reflectDepthTriangles+=count/3;count=0;}};
@@ -939,13 +1074,15 @@ public:
             if(leanDepth)depthOnlyIndices+=reflectDepthTriangles*3u;
             // Instanced opaque boxes: buildings/large occluders.
             if(boxInstanceCount_){
-                ID3D11Buffer* buffers[]={boxVertices_.Get(),boxInstances_.Get()};
+                ID3D11Buffer* buffers[]={boxVertices_.Get(),usePackedBoxes003?boxCompact003_.Get():boxInstances_.Get()};
                 UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuBoxInstance))};
                 UINT offsets[]={0,0};
                 context_->IASetInputLayout(boxLayout_.Get());
                 context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
                 context_->VSSetShader(boxVs_.Get(),nullptr,0);
-                if(!cullEnabled){context_->DrawInstanced(36,boxInstanceCount_,0,0);reflectDepthTriangles+=uint64_t(boxInstanceCount_)*12;}
+                if(usePackedBoxes003){context_->DrawInstanced(36,packedBoxes003,0,0);reflectDepthTriangles+=uint64_t(packedBoxes003)*12;}
+                else if(!cullEnabled){context_->DrawInstanced(36,boxInstanceCount_,0,0);reflectDepthTriangles+=uint64_t(boxInstanceCount_)*12;}
+                else if(planBoxes){for(const auto& run:depthRunsBoxes_.depth){context_->DrawInstanced(36,run.count,0,run.first);reflectDepthTriangles+=uint64_t(run.count)*12;}}
                 else{
                     UINT first=0,count=0;
                     auto flush=[&]{
@@ -959,15 +1096,18 @@ public:
                     }
                     flush();
                 }
-                context_->IASetInputLayout(layout_.Get());
-                context_->VSSetShader(vs_.Get(),nullptr,0);
-                context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+                // Main geometry is restored once below by bindMainGeometry().
+                // No draw occurs between here and that restoration.
             }
+            if(!secondary)nativeTiming.depthEnd();
             // Restore the selected color shader, including Object004, after Z-prepass.
             context_->OMSetRenderTargets(1,&rt,ds);
-            context_->PSSetShader(escDirect?objectPs_.Get():ps_.Get(),nullptr,0);
-            bindMainGeometry();
+            context_->PSSetShader(mainPixel,nullptr,0);
+            // Without lean depth or box draws, the original IA/VS bindings
+            // have not changed during the depth pass.
+            if(leanDepth||boxInstanceCount_)bindMainGeometry();
         }
+        zr.mark(zrMirror?"mirror_opaque":"main_opaque");
         if(vertexCount_){
             if(compact){if(compactCount){context_->DrawIndexed(compactCount,0,0);++drawCalls;}submittedVertices+=compactCount;reflectColorTriangles+=compactCount/3;}
             else if(!cullEnabled){
@@ -976,6 +1116,8 @@ public:
                 ++drawCalls;
                 submittedVertices=staticGeometryPreparationEnabled_?indexCount_:vertexCount_;
                 reflectColorTriangles+=submittedVertices/3;
+            }else if(planStatic){
+                for(const auto& run:depthRunsStatic_.color){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(run.count,run.first,0);else context_->Draw(run.count,run.first);++drawCalls;submittedVertices+=run.count;reflectColorTriangles+=run.count/3;}
             }else{
                 // Merge adjacent visible batches to avoid thousands of draw
                 // calls. A scene with every batch visible stays one Draw().
@@ -1000,7 +1142,7 @@ public:
         
         if(compact&&compactCount)context_->IASetIndexBuffer(indexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
         if(boxInstanceCount_){
-            ID3D11Buffer* buffers[]={boxVertices_.Get(),boxInstances_.Get()};
+            ID3D11Buffer* buffers[]={boxVertices_.Get(),usePackedBoxes003?boxCompact003_.Get():boxInstances_.Get()};
             UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuBoxInstance))};
             UINT offsets[]={0,0};
             context_->IASetInputLayout(boxLayout_.Get());
@@ -1013,8 +1155,10 @@ public:
                 submittedBoxInstances+=count;
                 reflectColorTriangles+=uint64_t(count)*12;
             };
-            if(!cullEnabled){
+            if(usePackedBoxes003){drawBoxes(0,packedBoxes003);}
+            else if(!cullEnabled){
                 drawBoxes(0,boxInstanceCount_);
+            }else if(planBoxes){for(const auto& run:depthRunsBoxes_.color)drawBoxes(run.first,run.count);
             }else{
                 UINT first=0,count=0;
                 auto flush=[&]{drawBoxes(first,count);count=0;};
@@ -1053,36 +1197,39 @@ public:
             }
             // One small streaming allocation/update for all visible
             // ellipsoids, not a per-object Draw() or a CPU rebuild.
-            D3D11_MAPPED_SUBRESOURCE ellipseMap{};
-            hr=context_->Map(ellipseInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&ellipseMap);
-            if(FAILED(hr)){error=L"Mise à jour des LOD ellipsoïdes impossible.";return false;}
-            GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(ellipseMap.pData);
-            for(const auto& bucket:level){
-                if(bucket.empty())continue;
-                std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
-                dest+=bucket.size();
+            // DX11-R006: no streaming upload or state changes for an empty visible set.
+            if(!level[0].empty()||!level[1].empty()||!level[2].empty()){
+                D3D11_MAPPED_SUBRESOURCE ellipseMap{};
+                hr=context_->Map(ellipseInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&ellipseMap);
+                if(FAILED(hr)){error=L"Mise à jour des LOD ellipsoïdes impossible.";return false;}
+                GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(ellipseMap.pData);
+                for(const auto& bucket:level){
+                    if(bucket.empty())continue;
+                    std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
+                    dest+=bucket.size();
+                }
+                context_->Unmap(ellipseInstances_.Get(),0);
+                context_->IASetInputLayout(ellipseLayout_.Get());
+                context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
+                UINT first=0;
+                for(size_t lod=0;lod<level.size();++lod){
+                    const UINT count=UINT(level[lod].size());
+                    if(!count)continue;
+                    ID3D11Buffer* buffers[]={ellipseVertices_[lod].Get(),ellipseInstances_.Get()};
+                    UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
+                    UINT offsets[]={0,0};
+                    context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+                    context_->DrawInstanced(ellipseVertexCounts_[lod],count,0,first);
+                    ++drawCalls;
+                    submittedEllipseInstances+=count;
+                    submittedEllipseTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
+                    reflectColorTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
+                    first+=count;
+                }
+                context_->IASetInputLayout(layout_.Get());
+                context_->VSSetShader(vs_.Get(),nullptr,0);
+                context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             }
-            context_->Unmap(ellipseInstances_.Get(),0);
-            context_->IASetInputLayout(ellipseLayout_.Get());
-            context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
-            UINT first=0;
-            for(size_t lod=0;lod<level.size();++lod){
-                const UINT count=UINT(level[lod].size());
-                if(!count)continue;
-                ID3D11Buffer* buffers[]={ellipseVertices_[lod].Get(),ellipseInstances_.Get()};
-                UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
-                UINT offsets[]={0,0};
-                context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
-                context_->DrawInstanced(ellipseVertexCounts_[lod],count,0,first);
-                ++drawCalls;
-                submittedEllipseInstances+=count;
-                submittedEllipseTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
-                reflectColorTriangles+=uint64_t(ellipseVertexCounts_[lod]/3)*count;
-                first+=count;
-            }
-            context_->IASetInputLayout(layout_.Get());
-            context_->VSSetShader(vs_.Get(),nullptr,0);
-            context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
         
         
@@ -1105,38 +1252,42 @@ public:
                     :(projectedRadius>=12.f*lodScale?1:0);
                 buckets[lod].push_back(plant);
             }
-            D3D11_MAPPED_SUBRESOURCE foliageMap{};
-            hr=context_->Map(foliageInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&foliageMap);
-            if(FAILED(hr)){error=L"Mise à jour des LOD du feuillage impossible.";return false;}
-            GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(foliageMap.pData);
-            for(const auto& bucket:buckets){
-                if(bucket.empty())continue;
-                std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
-                dest+=bucket.size();
+            // DX11-R006: no streaming upload or state changes for an empty visible set.
+            if(!buckets[0].empty()||!buckets[1].empty()||!buckets[2].empty()){
+                D3D11_MAPPED_SUBRESOURCE foliageMap{};
+                hr=context_->Map(foliageInstances_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&foliageMap);
+                if(FAILED(hr)){error=L"Mise à jour des LOD du feuillage impossible.";return false;}
+                GpuEllipseInstance* dest=static_cast<GpuEllipseInstance*>(foliageMap.pData);
+                for(const auto& bucket:buckets){
+                    if(bucket.empty())continue;
+                    std::memcpy(dest,bucket.data(),bucket.size()*sizeof(GpuEllipseInstance));
+                    dest+=bucket.size();
+                }
+                context_->Unmap(foliageInstances_.Get(),0);
+                context_->IASetInputLayout(ellipseLayout_.Get());
+                context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
+                UINT first=0;
+                for(size_t lod=0;lod<buckets.size();++lod){
+                    const UINT count=UINT(buckets[lod].size());
+                    if(!count)continue;
+                    ID3D11Buffer* buffers[]={foliageVertices_[lod].Get(),foliageInstances_.Get()};
+                    UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
+                    UINT offsets[]={0,0};
+                    context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+                    context_->DrawInstanced(foliageVertexCounts_[lod],count,0,first);
+                    ++drawCalls;
+                    submittedFoliageTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
+                    reflectColorTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
+                    submittedFoliageInstances+=count;
+                    first+=count;
+                }
+                context_->IASetInputLayout(layout_.Get());
+                context_->VSSetShader(vs_.Get(),nullptr,0);
+                context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             }
-            context_->Unmap(foliageInstances_.Get(),0);
-            context_->IASetInputLayout(ellipseLayout_.Get());
-            context_->VSSetShader(ellipseVs_.Get(),nullptr,0);
-            UINT first=0;
-            for(size_t lod=0;lod<buckets.size();++lod){
-                const UINT count=UINT(buckets[lod].size());
-                if(!count)continue;
-                ID3D11Buffer* buffers[]={foliageVertices_[lod].Get(),foliageInstances_.Get()};
-                UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(GpuEllipseInstance))};
-                UINT offsets[]={0,0};
-                context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
-                context_->DrawInstanced(foliageVertexCounts_[lod],count,0,first);
-                ++drawCalls;
-                submittedFoliageTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
-                reflectColorTriangles+=uint64_t(foliageVertexCounts_[lod]/3)*count;
-                submittedFoliageInstances+=count;
-                first+=count;
-            }
-            context_->IASetInputLayout(layout_.Get());
-            context_->VSSetShader(vs_.Get(),nullptr,0);
-            context_->IASetVertexBuffers(0,1,&vb,&stride,&offset);
         }
-        if(!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
+        zr.mark(zrMirror?"mirror_tail":"main_transparent");
+        if(!genesis010Bench&&!transparent_.empty()&&cb.zPlaneIds[3]<.5f){
             const auto& transparentOrder=transparentSort_.sort(activeCam.f);
             // The same immutable geometry and exact sorted order produce the
             // same bytes. Avoid WRITE_DISCARD and CPU copy when unchanged.
@@ -1166,6 +1317,7 @@ public:
             }
             return true;
         };
+        zr.mark("optics");
         // Secondary passes only render opaque geometry. No recursive reflections.
         ID3D11ShaderResourceView* noOptics[3]={nullptr,nullptr,nullptr};
         context_->PSSetShaderResources(8,3,noOptics);
@@ -1175,7 +1327,11 @@ public:
             ?acquireReflectionTimer(reflectionGpuSum,reflectionGpuSamples):nullptr;
         if(timing){context_->Begin(timing->disjoint.Get());context_->End(timing->begin.Get());}
         nativeTiming.mark(1);frameProfile.mark(1);const auto reflectSubmitStart=Clock::now();
-        if(escProjected&&!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error))return false;
+        if(escProjected){
+            static const bool enabled=m3d::lt25::optionEnabled("CSE_WARP_LT25_SHARED_LIGHT_CACHE")||[](){const char* v=std::getenv("CSE_WARP_LT25_BLOCK_LIGHT_012");return v&&std::strcmp(v,"1")==0;}();
+            const auto lightInputs=enabled?escargot_gpu::lt25::LightInputs::from(cb):escargot_gpu::lt25::LightInputs{};
+            if(!projectedOptics_.render(device_.Get(),context_.Get(),scene,cam,shadows,shadowRevision_,shadowSrv_.Get(),*escargotInput->build,w,h,clear,constants_.Get(),albedo_.Get(),preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get(),sampler_.Get(),probeSampler_.Get(),scissorRaster_.Get(),depth_.Get(),transparentDepth_.Get(),blend_.Get(),escProfile,error,enabled?&lightInputs:nullptr))return false;
+        }
         for(size_t i=0;i<zActive_.size();++i){
             const auto id=zActive_[i].id;const auto& p=zRuntime_.patch(id);
             reflectSlot=i;reflectPasses[i].planeId=id;
@@ -1189,6 +1345,7 @@ public:
                 if(timing){context_->End(timing->end.Get());context_->End(timing->disjoint.Get());timing->pending=true;++reflectionTimingEpoch_;}
                 return false;
             }
+            zr.mark("mirror_tail_setup");
             context_->OMSetRenderTargets(0,nullptr,nullptr);
             cb.zPlaneIds[i]=float(id+1u);
             auto put4=[](float* dest,V v,float w){dest[0]=v.x;dest[1]=v.y;dest[2]=v.z;dest[3]=w;};
@@ -1201,9 +1358,87 @@ public:
         cb.zPlaneIds[3]=0.f;activeCam=cam;
         cb.reflectionControls[0]=0.f;
         cb.zPlaneIds[2]=escProjected?-4.f:escDirect?-3.f:(escGpu?-2.f:(escEnabled?-1.f:float(zActive_.size())));
-        if(multires){
+        if(genesis010Mode){
+            if(!verticesSrv_||boxInstanceCount_||ellipseInstanceCount_||foliageInstanceCount_||sampleCount_!=quality.msaaSamples){
+                error=L"GENESIS010 incomplete opaque geometry or MSAA unavailable";return false;
+            }
+            context_->OMSetRenderTargets(0,nullptr,nullptr);
+            genesis010::Params p{};
+            auto put=[](float* dest,V v){dest[0]=v.x;dest[1]=v.y;dest[2]=v.z;};
+            put(p.eye,cam.eye);put(p.forward,cam.f);put(p.right,cam.r);put(p.up,cam.u);
+            p.dims[0]=UINT(w);p.dims[1]=UINT(h);p.dims[2]=(indicesSrv_?indexCount_:vertexCount_)/3u;p.dims[3]=splitGeometry_?12u:36u;
+            p.config[0]=indicesSrv_?1u:0u;p.config[1]=genesis010Mode;p.config[3]=genesis010::envLanes();
+            p.projection[0]=cam.tanHalf;p.projection[1]=cam.aspect;p.projection[2]=cb.nearPlane;p.projection[3]=cb.farPlane;p.options[0]=sampleCount_;
+            zr.mark("genesis010_visibility");
+            slot.genesisTiming=!nativeHwnd&&slot.queryReady&&slot.genesisStart&&slot.genesisVisible&&slot.genesisShaded;
+            if(slot.genesisTiming)context_->End(slot.genesisStart.Get());
+            const std::vector<genesis010::WorkBlock>* work=nullptr;
+            uint32_t workTriangles=p.dims[2];
+            if(genesis010Mode>=4){
+                genesis011Work_.clear();workTriangles=0;
+                const unsigned spatialWindow=genesis010::spatialWindow(genesis010Mode);
+                std::vector<uint32_t> spatialKeys;
+                // The immutable chunk catalogue already has conservative bounds.
+                // Keep original primitive IDs and contiguous source order. No
+                // vertex/texture relocation or geometry copies on camera motion.
+                auto append=[&](uint32_t first,uint32_t n,uint32_t key=0){
+                    workTriangles+=n;for(uint32_t k=0;k<n;k+=64u){genesis011Work_.push_back({first+k,(std::min)(64u,n-k)});if(spatialWindow)spatialKeys.push_back(key);}
+                };
+                uint32_t next=0;bool valid=true;
+                constexpr size_t group=lt2::experimental004::hierarchyGroupSize;
+                const bool hierarchical=staticHierarchy_.size()==(chunks_.size()+group-1)/group;
+                for(size_t start=0;start<chunks_.size()&&valid;start+=group){
+                    const size_t end=(std::min)(chunks_.size(),start+group);
+                    bool visibleGroup=true;
+                    if(hierarchical){const auto& g=staticHierarchy_[start/group];visibleGroup=!g.valid||dxFrustum.visible(g.bounds.mn,g.bounds.mx);}
+                    for(size_t i=start;i<end;++i){const auto& ch=chunks_[i];
+                        if(ch.first%3u||ch.count%3u||ch.first/3u!=next||ch.count/3u>p.dims[2]-next){valid=false;break;}
+                        if(visibleGroup&&dxFrustum.visible(ch.mn,ch.mx)){
+                            uint32_t key=0;if(spatialWindow){const V delta=(ch.mn+ch.mx)*.5f-cam.eye;
+                                key=genesis010::spatialKey(dot(delta,cam.r),dot(delta,cam.u),dot(delta,cam.f),cam.tanHalf,cam.aspect);}
+                            append(ch.first/3u,ch.count/3u,key);
+                        }
+                        next+=ch.count/3u;
+                    }
+                }
+                if(!valid||next!=p.dims[2]){genesis011Work_.clear();spatialKeys.clear();workTriangles=0;append(0,p.dims[2]);}
+                if(spatialWindow)genesis010::sortLocalized(genesis011Work_,spatialKeys,spatialWindow);
+                work=&genesis011Work_;
+            }
+            genesis010::ProfileMarkers markers{};
+            const char* detail=std::getenv("CSE_WARP_GENESIS015_PROFILE");
+            slot.genesisDetailTiming=slot.genesisTiming&&genesis010Mode>=4&&genesis010Mode!=6&&genesis010Mode!=7&&detail&&std::strcmp(detail,"1")==0;
+            if(slot.genesisDetailTiming)for(size_t i=0;i<5;++i){markers.q[i]=slot.genesisDetail[i].Get();if(!markers.q[i])slot.genesisDetailTiming=false;}
+            if(!genesis010Visibility_.run(device_.Get(),context_.Get(),verticesSrv_.Get(),indicesSrv_.Get(),p,error,false,work,slot.genesisDetailTiming?&markers:nullptr))return false;
+            slot.genesisWorkTriangles=workTriangles;
+            if(genesis010Mode>=4&&!nativeHwnd){
+                if(!slot.genesisStatus){D3D11_BUFFER_DESC b{};b.ByteWidth=16;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                    if(FAILED(device_->CreateBuffer(&b,nullptr,&slot.genesisStatus))){error=L"GENESIS011 diagnostics allocation failed";return false;}}
+                context_->CopyResource(slot.genesisStatus.Get(),genesis010Visibility_.statusBuffer());slot.genesisStatusValid=true;
+            }
+            if(slot.genesisTiming)context_->End(slot.genesisVisible.Get());
+            cb.reflectionControls[1]=1.f/float(w);cb.reflectionControls[2]=1.f/float(h);
+            if(!uploadFrameConstants(cb)){error=L"GENESIS010 frame upload failed";return false;}
+            ID3D11ShaderResourceView* srvs[45]{};
+            srvs[0]=albedo_.Get();srvs[1]=shadowSrv_.Get();srvs[2]=roughness_.Get();srvs[3]=normal_.Get();
+            srvs[4]=srvs[5]=hybrid?lumaTraceCompute_.probeSrv():nullptr;
+            srvs[6]=preservedAlbedo_?preservedAlbedo_.Get():albedo_.Get();srvs[7]=lumaTraceCompute_.radianceSrv();
+            if(lt2Ready){srvs[30]=lumaTraceCompute_.extendedMapSrv();srvs[31]=lumaTraceCompute_.extendedRadianceSrv();srvs[32]=verticesSrv_.Get();srvs[33]=indicesSrv_.Get();srvs[34]=lumaTraceCompute_.extendedStateSrv();srvs[35]=lumaTraceCompute_.extendedSampleStateSrv();}
+            if(surfaceReady){srvs[36]=lumaTraceCompute_.surfaceMapSrv();srvs[37]=lumaTraceCompute_.surfaceChartsSrv();srvs[38]=lumaTraceCompute_.surfaceAtlasSrv();}
+            srvs[39]=cb.lt2IndexBounds[2]?zMemoryGrid_.view():nullptr;srvs[40]=shadowEdgeSrv_.Get();
+            srvs[41]=genesis010Visibility_.ownerView();srvs[42]=genesis010Visibility_.depthView();srvs[43]=verticesSrv_.Get();srvs[44]=indicesSrv_.Get();
+            ID3D11SamplerState* samplers[]={sampler_.Get(),probeSampler_.Get()};
+            genesis010::ComposeParams cp{UINT(w),UINT(h),sampleCount_,vertexCount_,indicesSrv_?1u:0u,splitGeometry_?1u:0u,p.dims[2],0u};
+            zr.mark("genesis010_lighting");
+            if(!genesis010Composer_.run(device_.Get(),context_.Get(),cp,constants_.Get(),srvs,samplers,error))return false;
+            if(slot.genesisTiming)context_->End(slot.genesisShaded.Get());
+            context_->CopyResource(sampleCount_>1?resolve_.Get():target_.Get(),genesis010Composer_.texture());
+            submittedVertices=workTriangles*3u;
+            static bool logged=false;if(!logged){std::fprintf(stderr,"GENESIS010_COMPUTE_ACTIVE mode=%u msaa=%u triangles=%u raster_draw_calls=0 omitted_transparent_triangles=%zu\n",genesis010Mode,sampleCount_,p.dims[2],transparent_.size());logged=true;}
+        }else if(multires){
             if(!drawScene(lowRtv_.Get(),lowDsv_.Get(),lowW_,lowH_,false,true) ||
                !drawScene(rtv_.Get(),dsv_.Get(),w,h,true,false))return false;
+            zr.mark("multires_merge");
             if(sampleCount_>1)
                 context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             context_->OMSetRenderTargets(1,mergeRtv_.GetAddressOf(),nullptr);
@@ -1225,6 +1460,7 @@ public:
             ID3D11ShaderResourceView* empty[]={nullptr,nullptr};
             context_->PSSetShaderResources(0,2,empty);
         }else if(!drawScene(rtv_.Get(),dsv_.Get(),w,h,false,false))return false;
+        zr.mark("atmosphere");
         // Apply atmosphere to primary camera only.
         const bool atmosphereOn=atmosphereDensity>0.f;
         if(atmosphereOn){
@@ -1235,7 +1471,7 @@ public:
                 sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,shadowDepthScale_,error))return false;
             ++drawCalls;
         }
-        nativeTiming.mark(3);frameProfile.mark(3);
+        nativeTiming.mark(3);frameProfile.mark(3);zr.mark("resolve_copy");
         // Native DXGI presentation: all transfers remain on the GPU. The
         // offscreen raster and MSAA targets are reused; no CPU staging,
         // Map, swizzle, QImage or Qt painter is touched on this path.
@@ -1247,9 +1483,7 @@ public:
                 if(slot.queryReady){context_->End(slot.afterDraw.Get());context_->End(slot.afterCopy.Get());context_->End(slot.disjoint.Get());}
                 return false;
             }
-            if(sampleCount_>1&&!multires&&!atmosphereOn)
-                context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,
-                                              DXGI_FORMAT_R8G8B8A8_UNORM);
+            const bool needsResolve=!genesis010Mode&&sampleCount_>1&&!multires&&!atmosphereOn;
             ID3D11Texture2D* gpuSource=multires?mergeTex_.Get():
                 (sampleCount_>1?resolve_.Get():target_.Get());
             ComPtr<ID3D11Texture2D> backBuffer;
@@ -1258,9 +1492,29 @@ public:
                 error=L"DirectX 11 : tampon DXGI inaccessible.";
                 releasePresenter();return false;
             }
-            context_->CopyResource(backBuffer.Get(),gpuSource);
+            // R028: resolve straight into a compatible native swapchain buffer.
+            // Atmosphere, multires, GENESIS, and other paths retain their existing copy.
+            static const bool directResolve=[](){
+                const char* v=std::getenv("CSE_WARP_DX_OPT_DIRECT_RESOLVE");
+                return !v||std::strcmp(v,"0")!=0;
+            }();
+            D3D11_TEXTURE2D_DESC dst{},src{};
+            bool resolveToSwap=false;
+            if(needsResolve&&directResolve){
+                backBuffer->GetDesc(&dst);target_->GetDesc(&src);
+                resolveToSwap=dst.Width==src.Width&&dst.Height==src.Height&&
+                    dst.Format==DXGI_FORMAT_R8G8B8A8_UNORM&&
+                    (src.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS||src.Format==DXGI_FORMAT_R8G8B8A8_UNORM)&&
+                    dst.SampleDesc.Count==1&&src.SampleDesc.Count>1&&
+                    dst.MipLevels==1&&src.MipLevels==1&&dst.ArraySize==1&&src.ArraySize==1;
+            }
+            if(resolveToSwap)context_->ResolveSubresource(backBuffer.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+            else{
+                if(needsResolve)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+                context_->CopyResource(backBuffer.Get(),gpuSource);
+            }
             backBuffer.Reset(); // flip-model swapchain must not retain the backbuffer
-            nativeTiming.finish();frameProfile.finish(escProfile);
+            zr.finish();nativeTiming.finish();frameProfile.finish(escProfile);
             if(slot.queryReady){
                 context_->End(slot.afterDraw.Get());
                 context_->End(slot.afterCopy.Get());
@@ -1296,6 +1550,15 @@ public:
                 nativeStats->lt2PreparedVisibilityUsed=lt2VisibilityUsed;
                 nativeStats->lt2ExperimentalBatchUsed=expBatchUsed;
                 nativeStats->lt2TransparentUploadReused=lt2TransparentReused;
+                const auto rasterUploads=frameConstantsMemo_.counts(),computeUploads=lumaTraceCompute_.uploadCounts();
+                nativeStats->lt25ConstantUploads=rasterUploads.uploads+computeUploads.uploads;
+                nativeStats->lt25ConstantUploadSkips=rasterUploads.skips+computeUploads.skips;
+                nativeStats->lt25ConstantBytesSkipped=rasterUploads.bytesSkipped+computeUploads.bytesSkipped;
+                nativeStats->lt25RangeActive=bool(partialConstantsContext_);nativeStats->lt25RangeCalls=lt25RangeCalls_;
+                nativeStats->lt25RangeBytes=lt25RangeBytes_;nativeStats->lt25RangeFullBytes=lt25RangeFullBytes_;
+                nativeStats->lt25RadianceReused=lumaBvh&&lumaTraceCompute_.radianceReused();
+                nativeStats->lt25ProbeReused=lumaBvh&&lumaTraceCompute_.probeReused();
+                nativeStats->lt25SurfaceReused=lumaBvh&&lumaTraceCompute_.surfaceReused();
                 nativeStats->lt2PresentMs=std::chrono::duration<double,std::milli>(presentEnd-presentStart).count();
                 nativeStats->lt2CpuBeforePresentMs=std::chrono::duration<double,std::milli>(presentStart-started).count();
                 nativeStats->lt2PreparedVisibilityChunks=lt2VisibilityUsed?uint64_t(chunks_.size())+boxChunks_.size():0;
@@ -1327,6 +1590,7 @@ public:
                 nativeStats->lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
                 nativeStats->geometryPreparationEnabled=staticGeometryPreparationEnabled_;
                 nativeStats->zMemorySplitVertices=splitGeometry_?vertexCount_:0u;nativeStats->zMemoryDepthOnlyIndices=depthOnlyIndices;
+                nativeStats->lt25DepthRuns=lt25DepthRuns;nativeStats->lt25DepthPlanUsed=lt25DepthPlanUsed;nativeStats->lt25DepthReordered=lt25DepthReordered;
                 nativeStats->geometrySourceVertices=sourceVertexCount_;nativeStats->geometryUniqueVertices=uniqueVertexCount_;
                 nativeStats->geometryIndexCount=indexCount_;nativeStats->geometryVertexBytes=geometryVertexBytes_;
                 nativeStats->geometryIndexBytes=geometryIndexBytes_;nativeStats->geometryPrepareMs=geometryPrepareMs_;
@@ -1335,7 +1599,7 @@ public:
                 nativeStats->gpuEllipseInstances=submittedEllipseInstances;
                 nativeStats->gpuFoliageInstances=submittedFoliageInstances;
                 nativeStats->tests=submittedVertices/3+uint64_t(submittedBoxInstances)*12+
-                    submittedEllipseTriangles+submittedFoliageTriangles+transparent_.size();
+                    submittedEllipseTriangles+submittedFoliageTriangles+(genesis010Bench?0:transparent_.size());
                 nativeStats->ms=std::chrono::duration<double,std::milli>(
                     Clock::now()-started).count();
                 nativeStats->cpuSubmitMs=nativeStats->ms;
@@ -1356,7 +1620,7 @@ public:
         // Keep the old two-copy path selectable for strict SHA-256 A/B.
         const char* legacyReadback=std::getenv("M3D_V17_LEGACY_DOUBLE_COPY");
         if(sampleCount_>1){
-            if(!atmosphereOn)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+            if(!genesis010Mode&&!atmosphereOn)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             context_->CopyResource(slot.staging.Get(),resolve_.Get());
         }else if(legacyReadback&&std::strcmp(legacyReadback,"1")==0){
             context_->CopyResource(resolve_.Get(),target_.Get());
@@ -1369,7 +1633,7 @@ public:
             context_->End(slot.afterCopy.Get());
             context_->End(slot.disjoint.Get());
         }
-        frameProfile.finish(escProfile);
+        zr.finish();frameProfile.finish(escProfile);
         slot.submitted={};slot.submitted.escProfile=escProfile;
         slot.submitted.zMemoryTextureBytes=zMemoryTextureBytes_;slot.submitted.zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
                 slot.submitted.zMemoryNormalLayers=zMemoryNormalLayers_;slot.submitted.zMemoryRoughnessLayers=zMemoryRoughnessLayers_;slot.submitted.zMemoryTexturesCompact=zMemoryTexturesCompact_;
@@ -1407,6 +1671,7 @@ public:
         slot.submitted.lumaAdaptiveTriangleCount=lumaBvh?lumaTraceCompute_.triangleCount():0;
         slot.submitted.geometryPreparationEnabled=staticGeometryPreparationEnabled_;
         slot.submitted.zMemorySplitVertices=splitGeometry_?vertexCount_:0u;slot.submitted.zMemoryDepthOnlyIndices=depthOnlyIndices;
+        slot.submitted.lt25DepthRuns=lt25DepthRuns;slot.submitted.lt25DepthPlanUsed=lt25DepthPlanUsed;slot.submitted.lt25DepthReordered=lt25DepthReordered;
         slot.submitted.geometrySourceVertices=sourceVertexCount_;slot.submitted.geometryUniqueVertices=uniqueVertexCount_;
         slot.submitted.geometryIndexCount=indexCount_;slot.submitted.geometryVertexBytes=geometryVertexBytes_;
         slot.submitted.geometryIndexBytes=geometryIndexBytes_;slot.submitted.geometryPrepareMs=geometryPrepareMs_;
@@ -1415,7 +1680,7 @@ public:
         slot.submitted.gpuEllipseInstances=submittedEllipseInstances;
         slot.submitted.gpuFoliageInstances=submittedFoliageInstances;
         slot.submitted.tests=submittedVertices/3+uint64_t(submittedBoxInstances)*12
-            +submittedEllipseTriangles+submittedFoliageTriangles+transparent_.size();
+            +submittedEllipseTriangles+submittedFoliageTriangles+(genesis010Bench?0:transparent_.size());
         slot.copyQueued=Clock::now();
         slot.submitted.cpuSubmitMs=std::chrono::duration<double,std::milli>(
             slot.copyQueued-started).count();
@@ -1481,7 +1746,10 @@ public:
         }
         context_->Unmap(slot.staging.Get(),0);
         const auto finished=Clock::now();
-        stats=slot.submitted;
+        stats=slot.submitted;stats.genesis011WorkTriangles=slot.genesisWorkTriangles;
+        if(slot.genesisStatusValid){D3D11_MAPPED_SUBRESOURCE g{};
+            if(SUCCEEDED(context_->Map(slot.genesisStatus.Get(),0,D3D11_MAP_READ,0,&g))){genesis010::Report r{};std::memcpy(&r,g.pData,sizeof(r));context_->Unmap(slot.genesisStatus.Get(),0);stats.genesis011Projected=r.projected;stats.genesis011RecordOverflow=r.recordOverflow;stats.genesis011TileOverflow=r.tileOverflow;stats.genesis011StatusValid=true;}
+        }
         stats.ms=std::chrono::duration<double,std::milli>(finished-slot.cpuStarted).count();
         stats.postMs=std::chrono::duration<double,std::milli>(finished-slot.copyQueued).count();
         stats.cpuMapWaitMs=std::chrono::duration<double,std::milli>(mapDone-mapStarted).count();
@@ -1499,6 +1767,16 @@ public:
                 stats.gpuTransferMs=double(copy-draw)*ticksToMs;
                 stats.gpuTotalMs=double(copy-begin)*ticksToMs;
                 stats.gpuTimingValid=true;
+                if(slot.genesisTiming){UINT64 g0=0,g1=0,g2=0;
+                    if(context_->GetData(slot.genesisStart.Get(),&g0,sizeof(g0),0)==S_OK&&context_->GetData(slot.genesisVisible.Get(),&g1,sizeof(g1),0)==S_OK&&context_->GetData(slot.genesisShaded.Get(),&g2,sizeof(g2),0)==S_OK&&begin<=g0&&g0<=g1&&g1<=g2&&g2<=draw){
+                        stats.genesis010StageTimingValid=true;stats.genesis010LtPrepareMs=double(g0-begin)*ticksToMs;stats.genesis010VisibilityMs=double(g1-g0)*ticksToMs;stats.genesis010LightingMs=double(g2-g1)*ticksToMs;
+                        if(slot.genesisDetailTiming){
+                            UINT64 t[5]{};bool ok=true;
+                            for(size_t i=0;i<5;++i)if(context_->GetData(slot.genesisDetail[i].Get(),&t[i],sizeof(t[i]),0)!=S_OK||t[i]<(i?t[i-1]:g0)||t[i]>g1){ok=false;break;}
+                            if(ok)std::fprintf(stderr,"GENESIS015_PHASE_MS,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",double(t[0]-g0)*ticksToMs,double(t[1]-t[0])*ticksToMs,double(t[2]-t[1])*ticksToMs,double(t[3]-t[2])*ticksToMs,double(t[4]-t[3])*ticksToMs,double(g1-t[4])*ticksToMs);
+                        }
+                    }
+                }
             }
         }
         pending_.pop_front();
@@ -1752,6 +2030,12 @@ private:
         std::string lt2ShaderPrefix;
         if(lt2Mode&1)lt2ShaderPrefix+="#define CSE_LT2_TEXTURE_002 1\n";
         if(lt2Mode&2)lt2ShaderPrefix+="#define CSE_LT2_LIGHT_002 1\n";
+        const char* main012=std::getenv("CSE_WARP_LT25_MAIN_012");
+        if(main012&&std::strcmp(main012,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_MAIN_012 1\n";
+        const char* pcf013=std::getenv("CSE_WARP_LT25_PCF_013");
+        if(pcf013&&std::strcmp(pcf013,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_PCF_013 1\n";
+        const char* raster027=std::getenv("CSE_WARP_ZFLOW_RASTER_027");
+        if(raster027&&std::strcmp(raster027,"1")==0)lt2ShaderPrefix+="#define CSE_ZFLOW_RASTER_027 1\n";
         const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation +
             dx11::shaders::raster::kEscargotGpuShader +
             dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
@@ -1804,6 +2088,16 @@ private:
             activeMacros,nullptr,"PSMain","ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&psCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du pixel shader DirectX 11 impossible");return false;}
+        const char* special027=std::getenv("CSE_WARP_ZFLOW_SPECIALIZE_027");
+        if(special027&&std::strcmp(special027,"1")==0){
+            try{
+                const auto specialized=dx11::r027::specialize(shaderSource);
+                ComPtr<ID3DBlob> code;errors.Reset();
+                hr=m3d::dx11::compileCached(specialized.c_str(),specialized.size(),"ZFLOW_R027_LumaAtlas",activeMacros,nullptr,"PSMain","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+                if(FAILED(hr)){error=shaderError(L"R027 specialized shader compile");return false;}
+                if(FAILED(device_->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&r027SpecialPs_))){error=L"R027 specialized shader creation";return false;}
+            }catch(const std::exception&){error=L"R027 specialized shader source changed";return false;}
+        }
         const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
         if(objectEnv&&std::strcmp(objectEnv,"1")==0){
             try{
@@ -1911,7 +2205,15 @@ private:
                   +std::to_wstring(uint32_t(ellipseLayoutResult));return false;
         }
         D3D11_BUFFER_DESC cbd{};cbd.ByteWidth=sizeof(FrameConstants);cbd.Usage=D3D11_USAGE_DYNAMIC;cbd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-        if(FAILED(device_->CreateBuffer(&cbd,nullptr,&constants_))){error=L"Création du buffer de constantes DirectX 11 impossible.";return false;}
+        frameConstantsMemo_.invalidate();frameRanges_.invalidate();partialConstantsContext_.Reset();
+        const char* ranges012=std::getenv("CSE_WARP_LT25_RANGES_012");
+        D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+        if(ranges012&&std::strcmp(ranges012,"1")==0&&SUCCEEDED(device_->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS,&options,sizeof(options)))&&options.ConstantBufferPartialUpdate&&SUCCEEDED(context_.As(&partialConstantsContext_))){
+            cbd.Usage=D3D11_USAGE_DEFAULT;cbd.CPUAccessFlags=0;
+            if(FAILED(device_->CreateBuffer(&cbd,nullptr,&constants_)))partialConstantsContext_.Reset();
+        }
+        cbd.Usage=D3D11_USAGE_DYNAMIC;cbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        if(!partialConstantsContext_&&FAILED(device_->CreateBuffer(&cbd,nullptr,&constants_))){error=L"Création du buffer de constantes DirectX 11 impossible.";return false;}
         cbd.ByteWidth=sizeof(CloudConstants);
         if(FAILED(device_->CreateBuffer(&cbd,nullptr,&skyConstants_))){error=L"Création du buffer de nuages impossible.";return false;}
         D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;rd.MultisampleEnable=TRUE;
@@ -1970,6 +2272,7 @@ private:
         const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(!splitOpt||std::strcmp(splitOpt,"0")!=0);
         const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
         const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
+        const bool dedupTextures=compactTextures&&m3d::zm006::enabled("CSE_WARP_ZMEMORY006_TEXTURES");
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
            (vertices_||boxInstances_||ellipseInstances_) &&
            boxInstancingEnabled_==useBoxInstancing &&
@@ -1977,7 +2280,7 @@ private:
            foliageInstancingEnabled_==useFoliageInstancing &&
            requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
            splitRequested_==wantSplit &&
-           zMemoryTexturesCompact_==compactTextures &&
+           zMemoryTexturesCompact_==compactTextures && zMemory006Dedup_==dedupTextures &&
            lumaTraceGeometryEnabled_==lumaTrace &&
            escargotReceiverGeometryEnabled_==rasterOptics &&
            sceneIdentity_==scene.gpuCacheIdentity &&
@@ -1995,7 +2298,7 @@ private:
         const char* disableReuse=std::getenv("M3D_V17_DISABLE_TEXTURE_REUSE");
         const auto reuse=scene_resource_policy::textureReuse(sameScene,albedo_&&normal_&&roughness_,
             disableReuse&&std::strcmp(disableReuse,"1")==0,zMemoryTexturesCompact_,compactTextures);
-        const bool reuseColor=reuse.color,reuseAllTextures=reuse.all;
+        const bool reuseColor=reuse.color,reuseAllTextures=reuse.all&&zMemory006Dedup_==dedupTextures;
         m3d::dx11::StartupTimer rebuildTiming("scene_rebuild");
         if(m3d::dx11::startupProfile())std::fprintf(stderr,"[WARP startup] textures color=%s all=%s\n",reuseColor?"reuse":"rebuild",reuseAllTextures?"reuse":"rebuild");
         // Invalidate before any destructive operation: failed rebuild cannot
@@ -2005,6 +2308,7 @@ private:
         // atlases and textures. No Flush or GPU wait: queued work retains its
         // own resources until the driver can release them safely.
         unbindSceneResources();
+        genesis010Visibility_.invalidateGeometry();
         vertices_.Reset();indexBuffer_.Reset();transparentVertices_.Reset();
         if(!reuseColor)albedo_.Reset();
         splitGeometry_=false;splitRequested_=wantSplit;geometryVertexBytes_=geometryIndexBytes_=0;
@@ -2014,10 +2318,10 @@ private:
         probeNextSrv_.Reset();probeNextTexture_.Reset();
         hasBakedGi_=false;bakedGi_=gibake::Table{};
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
-        boxVertices_.Reset();boxInstances_.Reset();boxInstanceCount_=0;
+        boxVertices_.Reset();boxInstances_.Reset();boxCompact003_.Reset();boxInstanceCount_=0;
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
-        chunks_.clear();boxChunks_.clear();lt2Catalogue_.reset();
+        chunks_.clear();boxChunks_.clear();staticHierarchy_.clear();boxHierarchy_.clear();lt2Catalogue_.reset();
         expCacheValid_=false;expCompactValid_=false;expCompactCount_=0;expIndexBuffer_.Reset();expIndexCapacity_=0;std::vector<uint32_t>().swap(expSourceIndices_);std::vector<uint32_t>().swap(expCompactIndices_);
         ellipseInstances_.Reset();
         for(auto& buffer:ellipseVertices_)buffer.Reset();
@@ -2192,6 +2496,7 @@ private:
             lt2::geometry001::build(boxChunks_,boxData.size(),lt2::experimental004::boxBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::boxBatch(geoMode)),
                 [&](size_t i){DrawChunk c;const auto& box=boxData[i];c.mn={box.lo[0],box.lo[1],box.lo[2]};c.mx={box.hi[0],box.hi[1],box.hi[2]};return c;});
         }
+        if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()))lt2::experimental004::prepareHierarchy(boxChunks_,boxHierarchy_);
         if(!ellipses_.empty()){
             // Low / medium / high: 8×16, 16×32 and 32×64. Shared meshes are
             // authored once per scene; their UVs match legacy ellipsoids.
@@ -2273,8 +2578,15 @@ private:
             const auto vertexAt=[&](size_t i)->const GpuVertex&{
                 return useStaticGeometry?prepared.vertices[prepared.indices[i]]:geometryVertices[i];
             };
-            lt2::geometry001::build(chunks_,drawIndexCount,3u*lt2::experimental004::triangleBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::triangleBatch(geoMode)),
+            size_t triangleBatch=lt2::experimental004::triangleBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::triangleBatch(geoMode));
+            const char* fine013=std::getenv("CSE_WARP_LT25_FINE_013");
+            // No primitive reorder. Cap extra catalogue size; never force a larger batch.
+            if(lumaTrace&&fine013&&std::strcmp(fine013,"1")==0&&drawIndexCount<=32u*3u*240000u)
+                triangleBatch=std::min(triangleBatch,size_t(32));
+            if(lumaTrace&&genesis002::enabled())triangleBatch=genesis002::batch(triangleBatch,drawIndexCount);
+            lt2::geometry001::build(chunks_,drawIndexCount,3u*triangleBatch,
                 [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
+            if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()||genesis010::envMode()>=4))lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;
             const void* geometryData=geometryVertices.data();
@@ -2397,10 +2709,16 @@ private:
         normalLayers_.fill(0);roughnessLayers_.fill(-1);
         const bool defaultRough=compactTextures&&std::any_of(scene.mat.begin(),scene.mat.end(),[](const auto& m){return m.roughnessMip.empty();});
         UINT normalCount=compactTextures?0u:matCount,roughCount=compactTextures?(defaultRough?1u:0u):matCount;
+        std::vector<uint32_t> normalRep(matCount),roughRep(matCount);
+        for(UINT m=0;m<matCount;++m)normalRep[m]=roughRep[m]=m;
+        if(dedupTextures){
+            normalRep=m3d::zm006::representatives(scene.mat,[](const auto& m)->const auto&{return m.normalMip;});
+            roughRep=m3d::zm006::representatives(scene.mat,[](const auto& m)->const auto&{return m.roughnessMip;});
+        }
         for(UINT m=0;m<matCount;++m){
             if(compactTextures){
-                if(!scene.mat[m].normalMip.empty())normalLayers_[m]=int32_t(++normalCount);
-                if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=int32_t(++roughCount);
+                if(!scene.mat[m].normalMip.empty())normalLayers_[m]=normalRep[m]==m?int32_t(++normalCount):normalLayers_[normalRep[m]];
+                if(!scene.mat[m].roughnessMip.empty())roughnessLayers_[m]=roughRep[m]==m?int32_t(++roughCount):roughnessLayers_[roughRep[m]];
             }else{
                 normalLayers_[m]=scene.mat[m].normalMip.empty()?0:int32_t(m+1u);
                 roughnessLayers_[m]=scene.mat[m].roughnessMip.empty()?-int32_t(m+1u):int32_t(m+1u);
@@ -2410,7 +2728,8 @@ private:
         uint64_t mipTexels=0;for(UINT level=0;level<mipLevels;++level){const uint64_t side=std::max(1u,texSize>>level);mipTexels+=side*side;}
         zMemoryTextureBytes_=mipTexels*(uint64_t(matCount)*4u+uint64_t(normalCount)*4u+roughCount);
         zMemoryTextureBaselineBytes_=mipTexels*uint64_t(matCount)*9u;
-        zMemoryNormalLayers_=normalCount;zMemoryRoughnessLayers_=roughCount;zMemoryTexturesCompact_=compactTextures;
+        zMemoryNormalLayers_=normalCount;zMemoryRoughnessLayers_=roughCount;zMemoryTexturesCompact_=compactTextures;zMemory006Dedup_=dedupTextures;
+        if(dedupTextures)std::fprintf(stderr,"[Z MEMORY 006] exact texture dedup: normal layers=%u roughness layers=%u bytes=%llu\n",normalCount,roughCount,static_cast<unsigned long long>(zMemoryTextureBytes_));
         std::vector<std::vector<uint32_t>> mipRgba(size_t(matCount)*mipLevels);
         std::vector<std::vector<uint32_t>> mipNormal(size_t(normalCount)*mipLevels);
         std::vector<std::vector<uint8_t>> mipRoughness(size_t(roughCount)*mipLevels);
@@ -2426,8 +2745,8 @@ private:
             const int32_t nl=normalLayers_[m],rl=roughnessLayers_[m];
             const size_t normalIndex=!compactTextures?subIndex:(nl>0?size_t(nl-1)*mipLevels+level:0u);
             const size_t roughIndex=!compactTextures?subIndex:(rl>0?size_t(rl-1)*mipLevels+level:0u);
-            auto* normal=(!compactTextures||nl>0)?&mipNormal[normalIndex]:nullptr;
-            auto* rough=(!compactTextures||rl>0)?&mipRoughness[roughIndex]:nullptr;
+            auto* normal=(!compactTextures||nl>0)&&normalRep[m]==m?&mipNormal[normalIndex]:nullptr;
+            auto* rough=(!compactTextures||rl>0)&&roughRep[m]==m?&mipRoughness[roughIndex]:nullptr;
             if(normal)normal->resize(size_t(targetSize)*targetSize,0xffff8080u);
             if(rough)rough->resize(size_t(targetSize)*targetSize,184);
             const Material& material=scene.mat[m];
@@ -2448,7 +2767,7 @@ private:
                 }
             }else std::fill(color.begin(),color.end(),0xff808080u);
             }
-            if(!material.normalMip.empty()){
+            if(normal&&!material.normalMip.empty()){
                 const Level& l=material.normalMip[std::min<size_t>(level,material.normalMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
@@ -2456,7 +2775,7 @@ private:
                     (*normal)[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
                 }
             }
-            if(!material.roughnessMip.empty()){
+            if(rough&&!material.roughnessMip.empty()){
                 const Level& l=material.roughnessMip[std::min<size_t>(level,material.roughnessMip.size()-1)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
@@ -2778,6 +3097,7 @@ private:
                 SUCCEEDED(device_->CreateQuery(&qd,&slot.afterDraw)) &&
                 SUCCEEDED(device_->CreateQuery(&qd,&slot.afterCopy));
             slot.queryReady=disjointOk&&timestampsOk;
+            if(slot.queryReady){device_->CreateQuery(&qd,&slot.genesisStart);device_->CreateQuery(&qd,&slot.genesisVisible);device_->CreateQuery(&qd,&slot.genesisShaded);for(auto& t:slot.genesisDetail)device_->CreateQuery(&qd,&t);}
         }
         readbackDepth_=depth;
         return true;
@@ -2788,10 +3108,19 @@ private:
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
     ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
-    ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_;
+    ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_,r027SpecialPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
+    m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
+    m3d::lt25::ConstantRanges<sizeof(FrameConstants)> frameRanges_;
+    m3d::lt25::DepthRuns depthRunsStatic_,depthRunsBoxes_;
+    ComPtr<ID3D11DeviceContext1> partialConstantsContext_;
+    uint64_t lt25RangeCalls_=0,lt25RangeBytes_=0,lt25RangeFullBytes_=0;
     ComPtr<ID3D11Buffer> skyConstants_,constants_,vertices_,transparentVertices_,boxVertices_,boxInstances_,ellipseInstances_,foliageInstances_;
     ComPtr<ID3D11ShaderResourceView> verticesSrv_,indicesSrv_;
+    genesis008::Visibility genesis008Visibility_;
+    genesis010::Visibility genesis010Visibility_;
+    std::vector<genesis010::WorkBlock> genesis011Work_;
+    genesis010::Composer genesis010Composer_;
     std::array<ComPtr<ID3D11Buffer>,3> ellipseVertices_;
     std::array<UINT,3> ellipseVertexCounts_{{0,0,0}};
     std::vector<GpuEllipseInstance> ellipses_;
@@ -2821,6 +3150,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> escPacketSrv_;
     size_t escPacketCapacity_=0;
     std::vector<float> escResidentPacket_;
+    bool zMemory006Dedup_=false;
     std::array<int32_t,256> normalLayers_{},roughnessLayers_{};
     std::array<uint16_t,256> lt2ConstantRoughness_{};
     uint64_t zMemoryTextureBytes_=0,zMemoryTextureBaselineBytes_=0;
@@ -2904,7 +3234,10 @@ private:
         std::memcpy(mapped.pData,expCompactIndices_.data(),size_t(count)*sizeof(uint32_t));
         context_->Unmap(expIndexBuffer_.Get(),0);return true;
     }
+    static bool lt25GroupBounds015() noexcept {const char* v=std::getenv("CSE_WARP_LT25_GROUP_BOUNDS_015");return v&&std::strcmp(v,"1")==0;}
+    ComPtr<ID3D11Buffer> boxCompact003_;
     std::vector<DrawChunk> chunks_,boxChunks_;
+    std::vector<lt2::experimental004::HierarchyGroup<DrawChunk>> staticHierarchy_,boxHierarchy_;
     std::vector<uint8_t> expChunkMask_,expBoxMask_;
     std::vector<uint32_t> expSourceIndices_,expCompactIndices_;
     ComPtr<ID3D11Buffer> expIndexBuffer_;
@@ -3050,3 +3383,4 @@ bool enqueueDirectX11Preview(const Scene&,const ShadowMap&,const Camera&,int,int
 bool receiveDirectX11Preview(std::vector<uint32_t>&,Stats&,std::wstring& error) {error=L"Le rendu DirectX 11 est disponible uniquement sous Windows.";return false;}
 }
 #endif
+

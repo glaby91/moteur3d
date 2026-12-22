@@ -13,7 +13,10 @@ m3d_validate_render_modules("${V17_MODULE_MANIFEST}" "${V17_REPOSITORY_ROOT}")
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" cpu_shading V17_COMPONENT_PBR)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" cpu_lighting V17_COMPONENT_CPU_LIGHTING)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" d3d11_raster V17_COMPONENT_DIRECTX11)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" d3d11_raster_shader V17_COMPONENT_DX11_SHADER)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" vulkan_raster V17_COMPONENT_VULKAN)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" vulkan_compute V17_COMPONENT_VULKAN_COMPUTE)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" d3d11_compute V17_COMPONENT_D3D11_COMPUTE)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_cpu V17_COMPONENT_LUMATRACE)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace_gpu_compute V17_COMPONENT_LUMATRACE_GPU)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_escargot V17_COMPONENT_ESCARGOT)
@@ -22,6 +25,10 @@ m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_telemetry V17_COMPONENT_TE
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" lumatrace2 V17_COMPONENT_LT2)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_memory V17_COMPONENT_ZMEMORY)
 m3d_render_module_revision("${V17_MODULE_MANIFEST}" z_gpu_analyzer V17_COMPONENT_ZGPU)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" v17_ui V17_COMPONENT_UI)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" scene_profile_manager V17_COMPONENT_SCENE_PROFILES)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" dx11_shader_cache V17_COMPONENT_SHADER_CACHE)
+m3d_render_module_revision("${V17_MODULE_MANIFEST}" genesis_coverage_lab V17_COMPONENT_GENESIS)
 if(V17_BUILD_NUMBER LESS 10)
     set(V17_BUILD_PADDED "00${V17_BUILD_NUMBER}")
 elseif(V17_BUILD_NUMBER LESS 100)
@@ -51,6 +58,22 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScenePackaging.cmake")
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network Multimedia)
 
 enable_testing()
+
+# V17 PhysicsCore: reusable constrained-body motor model and deterministic skylight regression.
+add_library(v17_physics_core STATIC physics/physics_core.cpp)
+target_include_directories(v17_physics_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/physics")
+add_executable(v17_physics_core_smoke tests/physics_core_smoke.cpp)
+target_link_libraries(v17_physics_core_smoke PRIVATE v17_physics_core)
+add_test(NAME v17_physics_core_verriere COMMAND v17_physics_core_smoke)
+add_executable(v17_scene_profile_smoke tests/scene_profile_smoke.cpp)
+target_link_libraries(v17_scene_profile_smoke PRIVATE Qt6::Core)
+add_test(NAME v17_scene_profile_policy COMMAND v17_scene_profile_smoke)
+if(WIN32)
+    add_executable(v17_shader_disk_cache_smoke tests/shader_disk_cache_smoke.cpp)
+    target_include_directories(v17_shader_disk_cache_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_shader_disk_cache_smoke PRIVATE Qt6::Core d3dcompiler)
+    target_compile_definitions(v17_shader_disk_cache_smoke PRIVATE NOMINMAX)
+endif()
 # CPU dielectric transport math: exact Fresnel/Snell, TIR, lobe energy and absorption.
 add_executable(v17_cpu_optics_smoke
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/tests/test_cpu_optics.cpp")
@@ -210,6 +233,7 @@ else()
         target_sources(moteur3d_v17 PRIVATE radio_audio.cpp)
     endif()
 endif()
+target_link_libraries(moteur3d_v17 PRIVATE v17_physics_core)
 target_include_directories(moteur3d_v17 PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
@@ -414,6 +438,45 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             endforeach()
             add_custom_target(v17_z_escargot_spirv_shaders
                 DEPENDS ${V17_ESCARGOT_SPIRV})
+            # SPV-C011+: shared HLSL PBR kernels, compiled to Vulkan 1.1 SPIR-V.
+            # The opt-in UI switch deliberately preserves the legacy Compute backend ID.
+            option(CSE_WARP_SPV_COMPUTE "Build experimental native Vulkan Compute" ON)
+            if(CSE_WARP_SPV_COMPUTE AND NOT CSE_WARP_NATIVE_BACKENDS)
+                set(spv_hlsl "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl")
+                foreach(pass IN ITEMS main gi visibility)
+                    if(pass STREQUAL "main")
+                        set(entry CSMain)
+                    elseif(pass STREQUAL "gi")
+                        set(entry CSIndirect)
+                    else()
+                        set(entry CSVisibility)
+                    endif()
+                    set(out "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/compute-${pass}.spv")
+                    add_custom_command(OUTPUT "${out}"
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                        COMMAND "${V17_GLSLANG_VALIDATOR}" -D -V --target-env vulkan1.1
+                            --hlsl-offsets -DCSE_VULKAN_COMPUTE=1 -S comp -e "${entry}"
+                            "${spv_hlsl}" -o "${out}"
+                        DEPENDS "${spv_hlsl}" VERBATIM)
+                    list(APPEND V17_VULKAN_SPIRV "${out}")
+                endforeach()
+                # Standalone compact ray query kept alongside the shared PBR renderer.
+                set(trace_out "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders/compute-trace.spv")
+                add_custom_command(OUTPUT "${trace_out}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders"
+                    COMMAND "${V17_GLSLANG_VALIDATOR}" -V --target-env vulkan1.1
+                        "-I${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/trace.comp" -o "${trace_out}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/trace.comp"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/intersections.glsl"
+                    VERBATIM)
+                list(APPEND V17_VULKAN_SPIRV "${trace_out}")
+                # Renderer consumes core-owned lighting globals. Build in the shared
+                # core (Windows data exports otherwise need explicit dllimport).
+                # Core already owns the Vulkan loader and its Windows delay-load.
+                target_sources(moteur3d_v16_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/compute/render_spirv.cpp")
+                target_compile_definitions(moteur3d_v17 PRIVATE CSE_WARP_SPV_COMPUTE=1)
+            endif()
             add_custom_target(v17_vulkan_spirv DEPENDS ${V17_VULKAN_SPIRV})
             add_dependencies(moteur3d_v17 v17_vulkan_spirv)
             add_custom_command(TARGET moteur3d_v17 POST_BUILD
@@ -916,3 +979,63 @@ if(WIN32 AND TARGET v17_escargot010_diagnostic)
         target_compile_options(v17_nru012_smoke PRIVATE /O2 /EHsc /utf-8)
     endif()
 endif()
+
+# GENESIS 009 candidate tests, no change to GPU shader compilation.
+add_executable(v17_genesis009_cpu_check research/genesis009/check.cpp)
+target_include_directories(v17_genesis009_cpu_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src")
+add_test(NAME v17_genesis009_cpu_check COMMAND v17_genesis009_cpu_check)
+add_executable(v17_zmemory006_check research/zmemory006/check.cpp)
+add_test(NAME v17_zmemory006_500 COMMAND v17_zmemory006_check 500)
+option(CSE_WARP_X86_INLINE "Experimental MSVC inline profile from X86 audit" OFF)
+if(CSE_WARP_X86_INLINE AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64")
+    foreach(t moteur3d_v16_core moteur3d_v17 v17_scene_editor)
+        if(TARGET ${t})
+            target_compile_options(${t} PRIVATE "$<$<CONFIG:Release>:/Ob3;/Gy;/Gw;/fp:precise>")
+        endif()
+    endforeach()
+endif()
+
+# Exact LT1 light masks and LT2.5 geometry-proof reuse, CPU-only.
+add_executable(v17_lt1_lt25_reuse_check tools/lt1_lt25_reuse_test.cpp)
+target_include_directories(v17_lt1_lt25_reuse_check PRIVATE
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14"
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src")
+add_test(NAME v17_lt1_lt25_reuse_parity COMMAND v17_lt1_lt25_reuse_check)
+set_tests_properties(v17_lt1_lt25_reuse_parity PROPERTIES ENVIRONMENT "CSE_WARP_LT25_OPT_SURFACE_REUSE=1")
+
+# Standalone production QA, independent of optional backend module configuration.
+find_package(Threads REQUIRED)
+add_executable(v17_genesis009_visibility_check tools/lt2_visibility_prepare_test.cpp)
+target_include_directories(v17_genesis009_visibility_check PRIVATE
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14"
+    "${V17_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src")
+target_link_libraries(v17_genesis009_visibility_check PRIVATE Threads::Threads)
+if(MSVC)
+    target_compile_options(v17_genesis009_visibility_check PRIVATE /O2 /EHsc /utf-8)
+endif()
+add_test(NAME v17_genesis009_working_set_parity COMMAND v17_genesis009_visibility_check)
+add_test(NAME v17_genesis009_working_set_nocopy_parity COMMAND v17_genesis009_visibility_check)
+set_tests_properties(v17_genesis009_working_set_nocopy_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY006_WORKING_SET=1;CSE_WARP_ZMEMORY006_COPY=0")
+set_tests_properties(v17_genesis009_working_set_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY006_WORKING_SET=1;CSE_WARP_ZMEMORY006_COPY=1")
+
+add_test(NAME v17_genesis009_persistent_parity COMMAND v17_genesis009_visibility_check)
+set_tests_properties(v17_genesis009_persistent_parity PROPERTIES ENVIRONMENT "CSE_WARP_ZMEMORY007_PERSISTENT=1;CSE_WARP_ZMEMORY006_WORKING_SET=0")
+
+if(WIN32)
+    add_executable(v17_genesis010_bench tools/genesis010_bench.cpp)
+    target_include_directories(v17_genesis010_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14")
+    target_link_libraries(v17_genesis010_bench PRIVATE cse_warp::core Qt6::Core Qt6::Gui)
+    if(MSVC)
+        target_compile_options(v17_genesis010_bench PRIVATE /O2 /EHsc /utf-8)
+    endif()
+endif()
+
+if(WIN32)
+    add_executable(v17_genesis011_check research/genesis011/check.cpp)
+    target_include_directories(v17_genesis011_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../experiments/2026-10-30-cote-ete-gt/native_v14/src")
+    target_link_libraries(v17_genesis011_check PRIVATE d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(v17_genesis011_check PRIVATE /O2 /EHsc /utf-8 /DNOMINMAX)
+    endif()
+endif()
+

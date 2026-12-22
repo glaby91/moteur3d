@@ -6,6 +6,11 @@
 #include "m3d_lumatrace2_limits.h"
 #include <tuple>
 #include <limits>
+#include <array>
+#include <cstring>
+#include <cstdlib>
+#include <new>
+#include <stdexcept>
 #include "m3d_lumatrace_adaptive.h"
 namespace m3d::lumatrace15 {
 constexpr uint32_t side=33, maxCharts=1024, maxJobs=16384, maxVisibility=1048576;
@@ -50,6 +55,51 @@ struct Plan {
     std::vector<JobGPU> jobs;
     uint32_t visibility=0,mapped=0,activeAtlasCount=0;
     uint64_t rayCap=0,budgetChecks=0,blockerChecks=0;
+    // R020: one proof per immutable chart and light position/radius. This
+    // stores only geometry work, never lighting energy or final resolution.
+    static constexpr uint64_t proofMissing=std::numeric_limits<uint64_t>::max();
+    static constexpr uint64_t proofClear=proofMissing-1u;
+    static constexpr size_t proofStride=64;
+    std::vector<uint64_t> geometryProofs;
+    std::array<std::array<float,4>,proofStride> proofLights{};
+    std::array<uint8_t,proofStride> proofLightValid{};
+    const Scene* proofScene=nullptr;
+    const LumaTraceCpuScene* proofCpu=nullptr;
+    const LumaTraceBvh4* proofBvh=nullptr;
+    uint64_t proofIdentity=0,proofRevision=0,proofGeometry=0,proofMaterial=0;
+    uint32_t proofReuseCount=0;
+    template<class P> bool prepareProofs(const Scene& scene,const LumaTraceCpuScene& cpu,
+                                         const LumaTraceBvh4& bvh,const P& p){
+        static const bool enabled=[](){
+            const char* v=std::getenv("CSE_WARP_LT25_OPT_SURFACE_REUSE");
+            if(v)return std::strcmp(v,"0")!=0;
+            const char* global=std::getenv("CSE_WARP_LT25_GLOBAL");
+            return !global||std::strcmp(global,"0")!=0;
+        }();
+        if(!enabled||!scene.gpuCacheIdentity||!scene.gpuCacheRevision||
+           cpu.sceneIdentity!=scene.gpuCacheIdentity||cpu.sceneRevision!=scene.gpuCacheRevision||
+           charts.size()>maxCharts)return false;
+        const size_t count=charts.size()*proofStride;
+        if(proofScene!=&scene||proofCpu!=&cpu||proofBvh!=&bvh||
+           proofIdentity!=scene.gpuCacheIdentity||proofRevision!=scene.gpuCacheRevision||
+           proofGeometry!=scene.gpuGeometryRevision||proofMaterial!=scene.gpuMaterialRevision||
+           geometryProofs.size()!=count){
+            try{geometryProofs.assign(count,proofMissing);}
+            catch(const std::bad_alloc&){geometryProofs.clear();return false;}
+            catch(const std::length_error&){geometryProofs.clear();return false;}
+            proofLightValid.fill(0);
+            proofScene=&scene;proofCpu=&cpu;proofBvh=&bvh;
+            proofIdentity=scene.gpuCacheIdentity;proofRevision=scene.gpuCacheRevision;
+            proofGeometry=scene.gpuGeometryRevision;proofMaterial=scene.gpuMaterialRevision;
+        }
+        for(uint32_t l=0;l<p.counts[3];++l){
+            if(proofLightValid[l]&&std::memcmp(proofLights[l].data(),p.lights[l],sizeof(p.lights[l]))==0)continue;
+            std::memcpy(proofLights[l].data(),p.lights[l],sizeof(p.lights[l]));
+            proofLightValid[l]=1;
+            for(size_t ci=0;ci<charts.size();++ci)geometryProofs[ci*proofStride+l]=proofMissing;
+        }
+        return true;
+    }
     bool build(const Scene& scene,const LumaTraceCpuScene& cpu,uint64_t memory){
         *this=Plan{};
         if(!cpu.triangleCount||cpu.triangleCount>lumatrace2::maxTriangles||cpu.objectToTriangle.size()!=scene.obj.size())return false;
@@ -145,7 +195,9 @@ struct Plan {
     }
     template<class P> bool schedule(const Scene& scene,const LumaTraceCpuScene& cpu,const LumaTraceBvh4& bvh,const P& p,float ambient){
         gpu.clear();jobs.clear();visibility=activeAtlasCount=0;rayCap=budgetChecks=blockerChecks=0;
+        proofReuseCount=0;
         if(!std::isfinite(ambient)||p.counts[3]>64)return false;
+        const bool cacheProofs=prepareProofs(scene,cpu,bvh,p);
         ambient=std::clamp(ambient,0.f,1.f);gpu.reserve(charts.size());
         for(uint32_t ci=0;ci<charts.size();++ci){
             const auto& c=charts[ci];ChartGPU g=c.gpu;
@@ -169,12 +221,22 @@ struct Plan {
                 // Include ray origin offset, endpoint error and geometry epsilon.
                 const V pad{.05f,.05f,.05f};low=low-pad;high=high+pad;
                 uint32_t n=0;
-                if(possibleBlocker(scene,cpu,bvh,ci,low,high)){
-                    uint64_t cap=0;
-                    for(uint32_t oi:c.members){const auto& o=scene.obj[oi];V delta=pos-(o.a+o.b+o.c)/3.f;
-                        float d2=dot(delta,delta);++budgetChecks;
-                        // Strict margin: count only certain LT1 ray candidates.
-                        if(d2>1.e-7f&&d2<r*r*(1.f-1.e-5f)&&dot(delta,vec(g.normal))>1.e-4f)++cap;}
+                const size_t proofIndex=size_t(ci)*proofStride+l;
+                uint64_t proof=cacheProofs?geometryProofs[proofIndex]:proofMissing;
+                if(proof==proofMissing){
+                    proof=proofClear;
+                    if(possibleBlocker(scene,cpu,bvh,ci,low,high)){
+                        uint64_t cap=0;
+                        for(uint32_t oi:c.members){const auto& o=scene.obj[oi];V delta=pos-(o.a+o.b+o.c)/3.f;
+                            float d2=dot(delta,delta);++budgetChecks;
+                            // Strict margin: count only certain LT1 ray candidates.
+                            if(d2>1.e-7f&&d2<r*r*(1.f-1.e-5f)&&dot(delta,vec(g.normal))>1.e-4f)++cap;}
+                        proof=cap;
+                    }
+                    if(cacheProofs)geometryProofs[proofIndex]=proof;
+                }else ++proofReuseCount;
+                if(proof!=proofClear){
+                    const uint64_t cap=proof;
                     if(!cap)continue;
                     rayCap+=cap;
                     float peak=.27f*p.colors[l][3]*std::max({p.colors[l][0],p.colors[l][1],p.colors[l][2]})*std::pow(1-h/r,2.f);

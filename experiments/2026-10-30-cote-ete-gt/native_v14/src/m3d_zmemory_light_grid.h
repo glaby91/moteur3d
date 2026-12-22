@@ -47,12 +47,13 @@ inline bool buildLightGrid(const float (&lights)[256][4],uint32_t count,std::vec
     if(uint64_t(total)*4u>=uint64_t(cells)*count*3u){out.clear();return false;}
     return true;
 }
-inline std::vector<uint32_t> lightCandidates(const std::vector<uint32_t>& data,const float (&p)[3],uint32_t count){
+inline std::vector<uint32_t> lightCandidates(const std::vector<uint32_t>& data,const float (&p)[3],uint32_t count,bool emptyOutside=false){
     auto all=[&](){std::vector<uint32_t> v(count);for(uint32_t i=0;i<count;++i)v[i]=i;return v;};
     if(data.size()<payload)return all();
     int32_t c[3];for(unsigned a=0;a<3;++a){if(!std::isfinite(p[a])||std::abs(p[a])>worldLimit)return all();
         const float q=std::floor(p[a]*real(data[3+a]));if(std::abs(q)>8000016.f)return all();
-        c[a]=int32_t(q)-signedBits(data[a]);if(c[a]<0||c[a]>=int32_t(side))return all();}
+        c[a]=int32_t(q)-signedBits(data[a]);}
+    for(unsigned a=0;a<3;++a)if(c[a]<0||c[a]>=int32_t(side))return emptyOutside?std::vector<uint32_t>{}:all();
     const uint32_t cell=uint32_t(c[0]+16*(c[1]+16*c[2]));uint32_t first=data[header+cell],end=data[header+cell+1];
     if(end<first||end-first>=count*3u/4u||end>data[header+cells]||uint64_t(payload)+((uint64_t(end)+3u)>>2u)>data.size())return all();
     std::vector<uint32_t> ids;ids.reserve(end-first);for(uint32_t j=first;j<end;++j)ids.push_back((data[payload+(j>>2u)]>>((j&3u)*8u))&255u);return ids;

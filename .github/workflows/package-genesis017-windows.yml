@@ -1,0 +1,80 @@
+name: CSE WARP GENESIS017 - Windows complete offline package
+on:
+  push:
+    branches: [release/genesis017-windows-complete]
+    paths: ['.github/workflows/package-genesis017-windows.yml','v17/tools/package_genesis017_windows.ps1','v17/tools/BENCH_GENESIS017.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: genesis017-windows-complete
+  cancel-in-progress: true
+jobs:
+  package-windows:
+    runs-on: windows-2022
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Fetch and verify exact scene and all four offline profiles
+        run: |
+          New-Item -ItemType Directory -Force diagnostics | Out-Null
+          & v17/tools/package_genesis017_windows.ps1 -Phase Fetch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build Windows x64 complete integrated WARP release
+        run: |
+          $scene=(Resolve-Path "$env:RUNNER_TEMP/warp-genesis017-scenes/reference/benchmark-civic").Path
+          cmake -S v17 -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DV17_SCENE_SOURCE_DIR=$scene" -DV17_REQUIRE_SCENE=ON -DV17_BUNDLE_SCENE=ON -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_SPV_COMPUTE=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF "-DV17_CI_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" "-DV17_GIT_SHA=$env:GITHUB_SHA" 2>&1 | Tee-Object diagnostics/configure.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 4 2>&1 | Tee-Object diagnostics/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile and validate Z GPU Analyzer 006
+        run: |
+          cmake -S tools/z_gpu_analyzer -B build-zgpu -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-zgpu --config Release --parallel 3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build-zgpu -C Release --output-on-failure --no-tests=error
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & build-zgpu/Release/ZGpuAnalyzer.exe --shader-check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble portable engine, tools, reference and all profile scenes
+        run: |
+          & v17/tools/package_genesis017_windows.ps1 -Phase Assemble
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate deployed files and offline runtime without SDK PATH
+        timeout-minutes: 25
+        run: |
+          & v17/tools/package_genesis017_windows.ps1 -Phase Smoke
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish one complete Windows package
+        uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-V17.048-GENESIS017-Windows-x64-${{ github.run_number }}
+          path: package-root/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: GENESIS017-Windows-package-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn

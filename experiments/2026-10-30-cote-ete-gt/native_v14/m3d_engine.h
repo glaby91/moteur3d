@@ -121,12 +121,15 @@ struct ZReflectPassStats {
     uint64_t colorTriangles=0,depthTriangles=0;
     bool cpuCull=false,depthPrepass=false;
 };
-struct EscargotProfile {double mapMs=0,allocationMs=0,uploadMs=0,opticalSubmitMs=0,computeGpuMs=0,opticalGpuMs=0,mainGpuMs=0,copyGpuMs=0,gpuTotalMs=0,waitMs=0;uint64_t uploadBytes=0,layerPixels=0,scissorPixels=0,residentGeometryBytes=0,residentSubmittedVertices=0;uint32_t draws=0,ze2LitTriangles=0,ze2SavedTriangles=0,ze2LightGroups=0;bool gpuValid=false,completed=false,cacheHit=false;};
-struct ZMemoryGpuTiming {bool valid=false;uint64_t frame=0,age=0;float hour=0,eye[3]{};int width=0,height=0;double computeMs=0,opticalMs=0,mainMs=0,copyMs=0,totalMs=0;bool pipelineValid=false;uint64_t iaVertices=0,iaPrimitives=0,vsInvocations=0,clipInvocations=0,clipPrimitives=0,psInvocations=0;};
+struct EscargotProfile {double mapMs=0,allocationMs=0,uploadMs=0,opticalSubmitMs=0,computeGpuMs=0,opticalGpuMs=0,mainGpuMs=0,copyGpuMs=0,gpuTotalMs=0,waitMs=0;uint64_t uploadBytes=0,layerPixels=0,scissorPixels=0,residentGeometryBytes=0,residentSubmittedVertices=0;uint32_t draws=0,ze2LitTriangles=0,ze2SavedTriangles=0,ze2LightGroups=0,lt25LightBlockHits=0,lt25LightBlockMisses=0;bool gpuValid=false,completed=false,cacheHit=false,ze2LightDispatchSkipped=false,lt25LightKeyReset=false;};
+struct ZMemoryGpuTiming {bool valid=false;uint64_t frame=0,age=0;float hour=0,eye[3]{};int width=0,height=0;double computeMs=0,opticalMs=0,mainMs=0,copyMs=0,totalMs=0,depthPrepassMs=0;bool depthPrepassValid=false,pipelineValid=false;uint64_t iaVertices=0,iaPrimitives=0,vsInvocations=0,clipInvocations=0,clipPrimitives=0,psInvocations=0;};
 struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{};
+    bool genesis011StatusValid=false;uint32_t genesis011WorkTriangles=0,genesis011Projected=0,genesis011RecordOverflow=0,genesis011TileOverflow=0;
+    bool genesis010StageTimingValid=false;double genesis010LtPrepareMs=0,genesis010VisibilityMs=0,genesis010LightingMs=0;
     uint64_t zMemoryTextureBytes=0,zMemoryTextureBaselineBytes=0,zMemoryGridBytes=0,zMemorySharedRayBytes=0;
     uint32_t zMemoryNormalLayers=0,zMemoryRoughnessLayers=0,zMemoryAtlasActive=0,zMemorySplitVertices=0;
     uint64_t zMemoryDepthOnlyIndices=0;
+    uint32_t lt25DepthRuns=0;bool lt25DepthPlanUsed=false,lt25DepthReordered=false;
     bool zMemoryTexturesCompact=false,zMemoryGridEnabled=false,zMemorySharedRayUsed=false; uint64_t rays=0,tests=0,aabb=0,nodes=0,hits=0,sky=0,texels=0,depthReads=0,shadowRays=0; uint64_t simdRayPackets=0,simdTrianglePackets=0,simdTextureSamples=0,simdLightBatches=0; double ms=0,postMs=0,shadowMs=0;
     // DX11-only hardware counters; CPU/Compute paths leave these at zero.
     uint64_t gpuDrawCalls=0,gpuBoxInstances=0,gpuEllipseInstances=0,gpuFoliageInstances=0;
@@ -141,6 +144,10 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     bool lt2TransparentUploadReused=false;
     double lt2PresentMs=0,lt2CpuBeforePresentMs=0;
     uint64_t lt2PreparedVisibilityChunks=0;
+    uint64_t lt25ConstantUploads=0,lt25ConstantUploadSkips=0,lt25ConstantBytesSkipped=0;
+    bool lt25RadianceReused=false,lt25ProbeReused=false,lt25SurfaceReused=false;
+    bool lt25RangeActive=false;
+    uint64_t lt25RangeCalls=0,lt25RangeBytes=0,lt25RangeFullBytes=0;
     uint32_t lumaTrace2AppliedBudget=0;
     bool lumaTrace15Enabled=false,lumaTrace15Updated=false;
     uint32_t lumaTrace15Charts=0,lumaTrace15Mapped=0,lumaTrace15VisibilityCells=0,lumaTrace15LightJobs=0;
@@ -169,6 +176,10 @@ struct Stats { EscargotProfile escProfile{}; ZMemoryGpuTiming zMemoryGpuTiming{}
     unsigned threads=1; bool avx2=false,gpu=false;
     // Number of actual primary BVH queries before pixel reconstruction.
     uint64_t primarySamples=0;
+    // Native Vulkan Compute timings (GPU timestamps, not CPU wall clock).
+    bool spvComputeActive=false,spvComputeTimingValid=false,spvGiReused=false,spvVisibilityReused=false;
+    bool spvSoftwareDevice=false,spvAdaptiveGI=false,spvVisibilityEnabled=false;
+    double spvVisibilityMs=0,spvGiMs=0,spvMainMs=0,spvReadbackMs=0;
     bool dxR001Enabled=false;
     uint32_t dxLightReferenceCount=0,dxLightSubmittedCount=0; };
 struct Light { V p; float radius,intensity; V color; bool exterior=false; V emissionDirection{}; float coneCos=-1.f; };
@@ -431,6 +442,8 @@ bool setRasterQualitySettings(const RasterQualitySettings& settings,std::wstring
 void setRasterPeripheralMultiresOverride(int mode);
 // Opt-in, atomically applied by the DX11 render worker; other backends are unchanged.
 void setLumaTrace2Enabled(bool enabled);
+// Scoped profile on the current GPU submission thread; 0 preserves benchmark environment flags.
+int setLumaTraceProfileForCurrentThread(int profile) noexcept;
 // GUI animation scale: 0=frozen, 24=normal sky, 240=accelerated 24h cycle.
 // Headless benchmarks retain 1 for deterministic pixel parity.
 void setRasterCloudTimeScale(float scale);
@@ -459,3 +472,4 @@ std::vector<uint32_t> antialiasEdges4Avx2(const std::vector<uint32_t>& src,int w
 std::vector<uint32_t> bloomGlow(const std::vector<uint32_t>& src,int w,int h,unsigned threads,float strength=0.22f);
 std::vector<uint32_t> denoiseBilateral(const std::vector<uint32_t>& src,int w,int h,unsigned threads);
 }
+

@@ -26,16 +26,44 @@ template<class B> B unite(B a,const B& b) noexcept{
 template<class B> bool finiteBounds(const B& b) noexcept {
     return std::isfinite(b.mn.x)&&std::isfinite(b.mn.y)&&std::isfinite(b.mn.z)&&std::isfinite(b.mx.x)&&std::isfinite(b.mx.y)&&std::isfinite(b.mx.z)&&b.mn.x<=b.mx.x&&b.mn.y<=b.mx.y&&b.mn.z<=b.mx.z;
 }
+// Static group bounds are scene-derived data, not a temporal visibility cache.
+// Rebuild at the same time as chunks; no camera or per-frame state.
+inline constexpr size_t hierarchyGroupSize=16;
+template<class B> struct HierarchyGroup { B bounds; bool valid; };
+template<class Chunks>
+void prepareHierarchy(const Chunks& chunks,std::vector<HierarchyGroup<typename Chunks::value_type>>& groups){
+    using Group=HierarchyGroup<typename Chunks::value_type>;
+    groups.clear();
+    const size_t count=chunks.size()/hierarchyGroupSize+(chunks.size()%hierarchyGroupSize!=0);
+    if(count>(1024u*1024u)/sizeof(Group))return;
+    try{
+        groups.reserve(count);
+        for(size_t start=0;start<chunks.size();start+=hierarchyGroupSize){
+            auto bounds=chunks[start];bool valid=finiteBounds(bounds);
+            for(size_t i=start+1;i<std::min(chunks.size(),start+hierarchyGroupSize);++i){
+                valid=valid&&finiteBounds(chunks[i]);bounds=unite(bounds,chunks[i]);
+            }
+            groups.push_back({bounds,valid});
+        }
+    }catch(...){groups.clear();}
+}
 template<class Chunks,class Predicate,class Frustum>
-void visibility(const Chunks& chunks,std::vector<uint8_t>& out,unsigned flags,Predicate reference,Frustum tight){
+void visibility(const Chunks& chunks,std::vector<uint8_t>& out,unsigned flags,Predicate reference,Frustum tight,
+                const std::vector<HierarchyGroup<typename Chunks::value_type>>* groups=nullptr){
     out.assign(chunks.size(),0);
-    constexpr size_t group=16;
+    constexpr size_t group=hierarchyGroupSize;
+    const bool prepared=groups&&groups->size()==chunks.size()/group+(chunks.size()%group!=0);
     for(size_t start=0;start<chunks.size();){
         const size_t end=std::min(chunks.size(),start+((flags&Hierarchy)?group:1));
         if(flags&Hierarchy){
-            auto bounds=chunks[start];bool valid=finiteBounds(bounds);
-            for(size_t i=start+1;i<end;++i){valid=valid&&finiteBounds(chunks[i]);bounds=unite(bounds,chunks[i]);}
-            if(valid&&!tight(bounds)){start=end;continue;}
+            if(prepared){
+                const auto& g=(*groups)[start/group];
+                if(g.valid&&!tight(g.bounds)){start=end;continue;}
+            }else{
+                auto bounds=chunks[start];bool valid=finiteBounds(bounds);
+                for(size_t i=start+1;i<end;++i){valid=valid&&finiteBounds(chunks[i]);bounds=unite(bounds,chunks[i]);}
+                if(valid&&!tight(bounds)){start=end;continue;}
+            }
         }
         for(size_t i=start;i<end;++i)out[i]=uint8_t(reference(i)&&(!(flags&Tight)||!finiteBounds(chunks[i])||tight(chunks[i])));
         start=end;

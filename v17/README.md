@@ -1,5 +1,45 @@
 # CSE WARP Beta X — V17
 
+## GENESIS 008 / WARP V17.039 — état candidat
+- Interface 014, gestion des profils 001, cache DXBC 001, laboratoire GENESIS 008. [Index des modules](tools/MODULE_INDEX_GENESIS008.json).
+- Sous Windows, LumaTrace démarre par défaut. Chaque backend charge son profil dédié (DX11 Compute/Raster → dx11, Vulkan → vulkan, LT → lt, CPU → master). Les profils sont isolés dans `scene-profiles/<profil>/scene.json`; mise à jour des archives indépendantes depuis moteur3d-scene, SHA-256 vérifié, repli sur MASTER locale si aucun profil utilisable. NRU012 reste visible mais grisé (non sélectionnable) ; aucun dictionnaire ni lanceur NRU012 dans le package WARP. NRU018 reste un développement séparé.
+- V17.651 publiée comme canal bêta indépendant : [validation native et publication](https://github.com/glaby91/moteur3d-scene/actions/runs/50106427862). MASTER conserve la géométrie V17.650; le profil LT ajoute 33 001 triangles (borne de comptage du générateur : 1 574 365 → 1 607 366). La qualité de lumière et les FPS restent à mesurer.
+- Distribution GENESIS : aucun profil ni scène de démonstration dans le ZIP moteur. Premier lancement connecté : téléchargement du profil demandé, puis réutilisation du cache local persistant. Sans profil ni MASTER locale et sans Internet : message explicite, pas de rendu. Les shaders précompilés restent livrés. Le ZIP de référence V17.650 est un artefact de benchmark séparé ; extraire `benchmark-civic` à côté du lanceur A/B ou fournir `-Scene` explicitement.
+- Cache DXBC : source complète, macros, options, compilateur et intégrité vérifiés. Les entrées invalides sont recompilées. Les pipelines Vulkan SPIR-V restent compilés à la construction. Le journal mesure le premier affichage effectif; pas de promesse de 15 s avant essai matériel.
+- Laboratoire GENESIS : 2250 combinaisons couverture/ordonnancement, validation CPU/GPU des comptes de pixels. Ce n'est pas encore un rasteriseur de profondeur ni une intégration aux chemins d'éclairage LT2.5/ZE2. Ne pas activer un candidat de couverture comme remplacement de visibilité sans validation native d'images.
+- A/B avant/après : `BENCH_GENESIS008_AB.bat` utilise deux exécutables distincts et la même scène V17.650, huit phases jour/nuit en positions statiques et mouvement. Le benchmark est séparé du changement de maillage V17.651.
+
+| Commande / variable | Fonction |
+|---|---|
+| `moteur3d_v17.exe` | Lancement automatique par backend |
+| `--scene-set <dossier> --profile auto\|master\|dx11\|vulkan\|lt` | Sélection du jeu de profils, puis changement de backend autorisé |
+| `moteur3d_v17.exe <scene.json>` | Scène explicite (benchmark/édition), sans routage automatique |
+| `CSE_WARP_SCENE_OFFLINE=1` | Désactive la recherche réseau; profil local puis MASTER |
+| `M3D_V17_LT_STARTUP_PROFILE=1` | Trace shader et phases de démarrage |
+| `M3D_V17_DISABLE_SHADER_BYTECODE_CACHE=1` | Désactive caches mémoire et disque |
+| `M3D_V17_DISABLE_SHADER_DISK_CACHE=1` | Désactive uniquement le cache disque |
+| `M3D_V17_SHADER_CACHE_DIR=<dossier>` | Répertoire de cache dédié pour essais/précompilation |
+| `CSE_WARP_ADVANCED_UI=1` | Réglages avancés visibles |
+| `CSE_WARP_START_NRU=1` | Désactivé dans WARP GENESIS 008 ; démarrage normal à la place |
+| `CSE_WARP_NRU_DIR=<dossier>` | Historique NRU012, sans activation dans WARP GENESIS 008 |
+| `BENCH_GENESIS008_SWEEP.bat` | Balayage matériel des 2250 configurations |
+| `bench.exe --warp --sweep` | Couverture sur adaptateur logiciel WARP, pas FPS matériels |
+| `BENCH_GENESIS008_AB.bat -Reference <exe> -Candidate <exe> -Scene <scene.json> -Height 1080 -Rounds 2` | A/B natif, compteurs statiques et mouvement |
+ 
+Les options historiques détaillées ci-dessous restent documentées avec leurs révisions d'origine. Le benchmark LT2.5.028 conserve sa référence V17.038 : ne pas confondre avec GENESIS V17.039. [Compilation et validation](https://github.com/glaby91/moteur3d/actions/runs/50107735137).
+
+
+## Genesis 008 — interface 012 : démarrage mesuré
+
+Le bandeau de commandes est séparé du rendu. Le chargement montre les étapes de construction de scène, puis une barre indéterminée et le temps écoulé jusqu'au premier résultat du moteur. Les messages après 30 secondes signalent un calcul en cours et non un blocage confirmé. Le journal `[WARP startup]` indique `parse_ms`, `runtime_ms`, `optical_prepare_ms`, `first_render_ms` et `total_scene_to_first_frame_ms` (ce dernier démarre à l'ouverture de la scène et exclut la recherche réseau préalable). `M3D_V17_LT_STARTUP_PROFILE=1` active les mesures DX11/LumaTrace par shader et phase d'initialisation ; `M3D_V17_DISABLE_SHADER_BYTECODE_CACHE=1` désactive le cache mémoire pour diagnostic uniquement. Objectif sur machine réelle : première image locale en 15 s ou moins, à mesurer. Historique UI012 : ces chantiers ont été repris par UI013 ci-dessus. Aucun changement de la scène de référence du benchmark V17.650.
+
+
+## LT2.5.028 — branche expérimentale V17.038
+
+[Registre des travaux LumaTrace](../docs/research/LUMATRACE_WORK_INDEX.md) · [Protocole du benchmark unique](../docs/research/LT25_028.md) · [Index des modules](tools/MODULE_INDEX_028.json) · [CI Windows](https://github.com/glaby91/moteur3d/actions/runs/49934132910).
+
+Scène V17.650, DX11 Raster 025, shader 013, Z-Escargot 014, LT2 018. Le candidat R027 spécialise le shader uniquement sous garde des constantes de frame. Aucun gain natif démontré à ce stade. Le témoin 88 reste inchangé et les essais non consolidés sont désactivés.
+
 **Révision moteur : V17.031 — Z Material 001 et profil de démarrage piscine V17.634 · scène CI V17.631.** [Z Material](docs/ZMATERIAL_001.md). [Validation L01/L02](docs/L01_SOLAR_PCF_V17029.md). Les fenêtres moteur et rendu dédié affichent les deux révisions. Le paquet Windows contient le moteur et ses outils ; la scène est versionnée et distribuée séparément. LumaTrace utilise maintenant les surfaces lumineuses de la scène comme sources locales et réutilise leur éclairage calculé par triangle.
 
 **V17 réunit l’exploration temps réel, les backends CPU/GPU et le noyau partagé avec V16.** DX11 Raster est le choix temps réel général ; Vulkan et LumaTrace sont expérimentaux. Le chemin de présentation GPU directe est disponible sous Windows, avec Qt/QImage comme solution de repli. La CI WARP ne mesure pas les performances du GPU matériel.
@@ -72,7 +112,7 @@ En mode « Marcher au sol », maintenir **Ctrl** permet de s’accroupir. La hau
 
 La radio tente d’abord le flux Internet de la station, avec délai et repli automatique vers le WAV local si la playlist, le réseau ou la lecture échoue. Le paquet Windows contient le WAV de secours et l’implantation des quatre haut-parleurs ; la compilation échoue si l’un des deux fichiers manque.
 
-## Chargement et mise à jour de la scène
+## Chargement et mise à jour de la scène (historique du mode classique, avant UI013)
 
 La scène civique est maintenue séparément dans `moteur3d-scene`, puis empaquetée avec le moteur à la compilation. Au démarrage, CSE WARP cherche d’abord une scène déjà installée dans les données utilisateur, puis `benchmark-civic/scene.json` dans le paquet. Il charge immédiatement la scène locale trouvée ; la vérification GitHub ne retarde pas ce chargement.
 
@@ -84,3 +124,14 @@ Grain lumineux additif très discret pour DirectX 11, LumaTrace et Vulkan, sans 
 ## V17.031 — profil de démarrage
 
 LumaTrace BVH4, Ultra 8x MSAA, anisotropie 16x, LOD 200%, LOD adaptatif désactivé, exposition 0,85. Pose piscine exacte ajoutée en mémoire pour V17.634 ; pas de changement du dépôt scène. Voir le [README principal](../README.md#v17031--profil-de-démarrage-et-philosophie-warp) pour les options et l'état L03–L05. Les noyaux LumaTrace restent 010/003 ; DX11 raster 018, shader 009, Vulkan 010 et Z Material 001.
+
+## GENESIS 009 / V17.040 (candidate)
+Z MEMORY 006: opt-in real CPU screen-local LT visibility preparation and exact normal/roughness authored mip deduplication. Use LANCER_GENESIS009.bat. Set CSE_WARP_ZMEMORY006_COPY=1 to compare arena copying against default no-copy scheduling. The whole-scene BVH/texture cross-module working set remains a research task; current live adapter covers visibility records only. The coverage009 64-bit CPU reference is not a GPU raster/depth replacement. MSVC Inline profile is opt-in; LTCG excluded due to audit failure. No performance guarantee. Normal launch preserves 008 behavior.
+
+The standalone benchmark bundle includes the validated V17.039 reference and V17.650 scene. BENCH_GENESIS009_AB.bat measures 6 modes (008 reference, 009 baseline, visibility, textures, combined, combined+copy) with 2 reversed-order rounds; the 720p launcher is optional. Actual CPU visibility activation and texture allocation are logged. No image parity or FPS claim until the real hardware test.
+
+## GENESIS 009 / V17.041, Z MEMORY 007
+Persistent CPU visibility records are interleaved once per catalogue generation in Morton world order; no screen reprojection, per-frame graph or per-frame staging copy. Still visibility only, not a fully shared BVH/texture allocator. Texture dedup stays enabled in candidate launcher. Optional outside-grid light rejection, backed by conservative grid construction and CPU tests. Bench modes compare V17.040 texture-only reference, persistent, persistent+grid, +constant roughness shader, +skip depth prepass (diagnostic, not default). No quality settings reduced; depth and shader candidates require real rendered parity and timing validation. GPU samples are delayed by several frames. No claim of FPS gain before physical hardware measurements.
+
+## GENESIS 010 — LT2.5 Compute opaque pipeline, V17.042
+Independent Scanline, Pineda, hybrid visibility and depth at 1/2/4/8 standard subpixel positions, then Compute composition using the actual LT2.5 material, shadow, probe and radiance/atlas functions. No raster Draw in candidate benchmark; the separate DX11 reference has identical opaque-only scope. Excludes transparency, sky geometry, Z Escargot and atmosphere; those are not silently rasterized. No pixel-identical DX claim: float clipping/top-left/depth precision, sample pattern and resolve can differ. Internal candidate image equality on fixture is required. Existing LT2.5 ray dispatch and atlas remain unchanged; no claim of ray scheduler fusion yet. Benchmark CSV reports real draws, GPU timestamps and wall/readback. Run BENCH_GENESIS010.bat or pass -Height 1080 -Samples 8. Production remains on original default renderer.

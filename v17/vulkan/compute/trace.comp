@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x_id=0,local_size_y=1,local_size_z=1) in; // host specialization: 32, 64 or 128
+struct Node { vec3 lo; uint left; vec3 hi; uint right; uint first,count,pad0,pad1; };
+struct Triangle { vec3 p0; uint material; vec3 p1; uint pad0; vec3 p2; uint pad1; };
+struct Ray { vec3 origin; float limit; vec3 direction; uint skipPrimitive; };
+struct Hit { float t,u,v; uint primitive; uint status,pad0,pad1,pad2; };
+layout(std430,set=0,binding=0) readonly buffer NB { Node nodes[]; };
+layout(std430,set=0,binding=1) readonly buffer TB { Triangle triangles[]; };
+layout(std430,set=0,binding=2) readonly buffer OB { uint order[]; };
+layout(std430,set=0,binding=3) readonly buffer RB { Ray rays[]; };
+layout(std430,set=0,binding=4) writeonly buffer HB { Hit hits[]; };
+layout(std430,set=0,binding=5) readonly buffer MB { vec4 materials[]; };
+layout(push_constant) uniform Params { uint rayCount,nodeCount,triangleCount,rootIndex; uint maxTraversal,shadowOnly,materialCount,pad; float nearPlane,farPlane,pad0,pad1; } pc;
+#include "intersections.glsl"
+Hit trace(Ray ray){
+ Hit h=Hit(ray.limit,0.0,0.0,0u,0u,0u,0u,0u);
+ if(pc.nodeCount==0u||pc.rootIndex>=pc.nodeCount)return h;
+ uint stack[64];uint sp=1u,visits=0u;stack[0]=pc.rootIndex;
+ bvec3 parallel=lessThan(abs(ray.direction),vec3(1e-8));
+ float rayNear=max(pc.nearPlane,.0001);
+ while(sp>0u){
+  if(++visits>pc.maxTraversal){h.status=2u;return h;}
+  uint index=stack[--sp];if(index>=pc.nodeCount||index>=uint(nodes.length())){h.status=2u;return h;}
+  Node n=nodes[index];if(!intersectBounds(ray,parallel,rayNear,n.lo,n.hi,h.t))continue;
+  if(n.count>0u){
+   for(uint i=0u;i<n.count;++i){
+    if(n.first>=pc.triangleCount||i>=pc.triangleCount-n.first||n.first+i>=uint(order.length())){h.status=2u;return h;}
+    uint p=order[n.first+i];if(p>=pc.triangleCount||p>=uint(triangles.length())){h.status=2u;return h;}
+    if(pc.shadowOnly!=0u&&p==ray.skipPrimitive)continue;
+    Triangle tri=triangles[p];if(tri.material>=pc.materialCount||tri.material>=uint(materials.length())){h.status=2u;return h;}
+    if(pc.shadowOnly!=0u&&materials[tri.material].x>.35)continue;
+    float t;vec2 uv;
+    if(intersectTriangle(ray,tri,t,uv)&&t<h.t&&(pc.shadowOnly==0u||t>.065)){
+     h.t=t;h.u=uv.x;h.v=uv.y;h.primitive=p;h.status=1u;
+     if(pc.shadowOnly!=0u)return h;
+    }
+   }
+  }else{
+   if(sp+2u>64u){h.status=2u;return h;}
+   stack[sp++]=n.left;stack[sp++]=n.right;
+  }
+ }
+ return h;
+}
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=pc.rayCount||i>=uint(rays.length())||i>=uint(hits.length()))return;hits[i]=trace(rays[i]);}

@@ -1,0 +1,16 @@
+# GENESIS014 / WARP V17.046: locality and adaptive compact replay
+Based on measured Z-HLSL 003 on Intel HD620 driver 31.0.101.2145 (54 successful points, G64). Scatter and coherent DXBC identical; at 4M 281.52 vs 99.49 ms; scatter knee at 3.7M confirmed through 3.9M. DXGI local usage at 3.7M 829 MB on 3804 MB budget. Neither the microbench nor software WARP predicts engine FPS. GENESIS013 real scene baseline opt-compactp-8: 54.72 ms GPU (43.48 visibility, 10.01 lighting), 106.65 ms wall; 3.86M opaque inputs; 1.14–1.68M culled work; ~316–438k projected. All 013 optimizations retained; reference branch remains separate.
+
+Independent modes (prefix opt- keeps GENESIS013 shader profile):
+- compactp-N: reference, varying N lanes per projected triangle.
+- compactdirect-N: one-time GPU conversion of immutable indexed / interleaved vertices into packed 12-byte XYZ in original primitive/corner order, no attribute duplication or altered owner IDs. Source SRVs held and checked, explicit invalidation before scene rebuild; direct layout reused across camera motion. Adds 36 bytes/triangle (~139MB at 3.86M), optional allocation may fail; existing original modes remain unchanged. If already direct 12-byte stride no allocation necessary. First render and all cache builds logged; steady frame timings exclude cold warmup but startup reported separately.
+- compactadaptive-N: one writer lane for triangles of bbox height <=2 or area <=16; N lanes for others. Front/back queues share one bounded projected pool, total reservation prevents overlap, per-class counters allocate slots, records never written beyond pool. Both classes finish depth before either owner pass. Exact original raster and tie policy. Overflow triggers original full fallback. Workgroup hardware size still 64.
+- compactboth-N: direct + adaptive.
+- compactspatial-N: stable Morton ordering of chunk-center screen projections within windows of 1024 source work blocks (at most 65,536 triangles). Only scheduling changes, no primitive/vertex or material relocation, distinct owner IDs retained. CPU sort overhead included in wall and CPU timing.
+- compactspatialwide-N: 4096 blocks (at most 262,144 triangles).
+- compactall-N: direct + adaptive + 1024-block local ordering.
+
+No automatic selection or gain claim until physical A/B. Direct extra buffer could counteract cache benefits; class counters add atomics; spatial reordering trades source locality against screen locality. These are isolated candidates rather than speculative defaults.
+
+Run BENCH_GENESIS014.bat (720p, 1x MSAA, 4 camera positions, day/night, camera motion, 3 timed frames each, 2 rounds opposing mode order). -Rounds 1 for a shorter run. -SweepLanes adds 32/64 lanes and adaptive granularity. Compare all against opt-compactp-8 at identical round/hour/camera/frame. See ab-summary.csv (GPU, visibility, wall, CPU, hashes), paired-frames.csv, modes-status.csv, startup-summary.csv; failed candidates retained without silently substituting reference.
+CI 2386 deterministic cases x15 paths, exact depth/owner, clipping/ties, indexed shuffle/shared indices, MSAA 1/2/4/8, forced record/tile overflow, both adaptive classes, cache reuse and source replacement, reordered blocks and full scene pixel/hash parity. Software timings are correctness evidence only.

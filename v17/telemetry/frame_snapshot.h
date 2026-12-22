@@ -61,11 +61,14 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("zmemory_grid_enabled",t.zMemoryGridEnabled);d.insert("zmemory_shared_ray_bytes",double(t.zMemorySharedRayBytes));
     d.insert("zmemory_shared_ray_used",t.zMemorySharedRayUsed);d.insert("zmemory_atlas_active",int(t.zMemoryAtlasActive));
     d.insert("zmemory_split_vertices",double(t.zMemorySplitVertices));d.insert("zmemory_depth_only_indices",double(t.zMemoryDepthOnlyIndices));
+    d.insert("lt25_depth_runs",int(t.lt25DepthRuns));d.insert("lt25_depth_plan_used",t.lt25DepthPlanUsed);d.insert("lt25_depth_reordered",t.lt25DepthReordered);
     const auto& zt=t.zMemoryGpuTiming;d.insert("zmemory_gpu_valid",zt.valid);
     if(zt.valid){d.insert("zmemory_gpu_sample_frame",double(zt.frame));d.insert("zmemory_gpu_sample_age",double(zt.age));
         d.insert("zmemory_gpu_sample_hour",double(zt.hour));d.insert("zmemory_gpu_sample_eye_x",double(zt.eye[0]));d.insert("zmemory_gpu_sample_eye_y",double(zt.eye[1]));d.insert("zmemory_gpu_sample_eye_z",double(zt.eye[2]));
         d.insert("zmemory_gpu_sample_width",zt.width);d.insert("zmemory_gpu_sample_height",zt.height);
         d.insert("zmemory_gpu_compute_ms",zt.computeMs);d.insert("zmemory_gpu_optical_ms",zt.opticalMs);d.insert("zmemory_gpu_main_ms",zt.mainMs);d.insert("zmemory_gpu_copy_ms",zt.copyMs);d.insert("zmemory_gpu_total_ms",zt.totalMs);
+        d.insert("lt25_depth_prepass_valid",zt.depthPrepassValid);
+        if(zt.depthPrepassValid)d.insert("lt25_depth_prepass_ms",zt.depthPrepassMs);
         d.insert("lt2_pipeline_valid",zt.pipelineValid);
         if(zt.pipelineValid){d.insert("lt2_ia_vertices",double(zt.iaVertices));d.insert("lt2_ia_primitives",double(zt.iaPrimitives));d.insert("lt2_vs_invocations",double(zt.vsInvocations));d.insert("lt2_clip_invocations",double(zt.clipInvocations));d.insert("lt2_clip_primitives",double(zt.clipPrimitives));d.insert("lt2_ps_invocations",double(zt.psInvocations));}
     }
@@ -87,11 +90,30 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("ze2_light_triangles",double(t.escProfile.ze2LitTriangles));
     d.insert("ze2_light_saved_triangles",double(t.escProfile.ze2SavedTriangles));
     d.insert("ze2_light_groups",double(t.escProfile.ze2LightGroups));
+    d.insert("ze2_light_dispatch_skipped",t.escProfile.ze2LightDispatchSkipped);
+    d.insert("lt25_light_block_hits",double(t.escProfile.lt25LightBlockHits));
+    d.insert("lt25_light_block_misses",double(t.escProfile.lt25LightBlockMisses));
+    d.insert("lt25_light_key_reset",t.escProfile.lt25LightKeyReset);
     d.insert("escargot_layer_pixels",double(t.escProfile.layerPixels));
     d.insert("escargot_scissor_pixels",double(t.escProfile.scissorPixels));
     d.insert("escargot_resident_geometry_bytes",double(t.escProfile.residentGeometryBytes));
     d.insert("escargot_draws",double(t.escProfile.draws));
     d.insert("escargot_cache_hit",t.escProfile.cacheHit);d.insert("escargot_completed",t.escProfile.completed);
+    d.insert("spv_compute_active",t.spvComputeActive);
+    if(t.spvComputeActive){
+        d.insert("spv_compute_timing_valid",t.spvComputeTimingValid);
+        d.insert("spv_software_device",t.spvSoftwareDevice);
+        d.insert("spv_adaptive_gi",t.spvAdaptiveGI);
+        d.insert("spv_visibility_enabled",t.spvVisibilityEnabled);
+        d.insert("spv_gi_reused",t.spvGiReused);
+        d.insert("spv_visibility_reused",t.spvVisibilityReused);
+        d.insert("spv_readback_cpu_ms",t.spvReadbackMs);
+        if(t.spvComputeTimingValid){
+            d.insert("spv_visibility_gpu_ms",t.spvVisibilityMs);
+            d.insert("spv_gi_gpu_ms",t.spvGiMs);
+            d.insert("spv_main_gpu_ms",t.spvMainMs);
+        }
+    }
     if(t.gpuTimingValid){d.insert("gpu_draw_ms",t.gpuDrawMs);d.insert("gpu_transfer_ms",t.gpuTransferMs);d.insert("gpu_total_ms",t.gpuTotalMs);}
     if(t.escProfile.gpuValid){d.insert("escargot_gpu_total_ms",t.escProfile.gpuTotalMs);d.insert("escargot_gpu_compute_ms",t.escProfile.computeGpuMs);d.insert("escargot_gpu_main_ms",t.escProfile.mainGpuMs);d.insert("escargot_gpu_copy_ms",t.escProfile.copyGpuMs);}
     
@@ -141,8 +163,18 @@ inline QJsonObject frameSnapshot(const cse::v17render::Result& outcome,const QSt
     d.insert("lt2_enabled",t.lumaTrace2Enabled);d.insert("lt2_pending",t.lumaTrace2Pending);
     d.insert("lt2_prepare_enabled",outcome.lt2PrepEnabled);
     d.insert("lt2_prepare_hit",outcome.lt2PrepHit);
+    d.insert("lt25_visibility_memo_hit",outcome.lt25VisibilityMemoHit);
+    d.insert("lt25_fast_visibility",outcome.lt25FastVisibility);
     d.insert("lt2_prepare_visibility_used",t.lt2PreparedVisibilityUsed);d.insert("lt2_experimental_batch_used",t.lt2ExperimentalBatchUsed);
     d.insert("lt2_transparent_upload_reused",t.lt2TransparentUploadReused);
+    d.insert("lt25_constant_uploads",double(t.lt25ConstantUploads));
+    d.insert("lt25_constant_upload_skips",double(t.lt25ConstantUploadSkips));
+    d.insert("lt25_constant_bytes_skipped",double(t.lt25ConstantBytesSkipped));
+    d.insert("lt25_range_active",t.lt25RangeActive);d.insert("lt25_range_calls",double(t.lt25RangeCalls));
+    d.insert("lt25_range_bytes",double(t.lt25RangeBytes));d.insert("lt25_range_full_bytes",double(t.lt25RangeFullBytes));
+    d.insert("lt25_radiance_reused",t.lt25RadianceReused);
+    d.insert("lt25_probe_reused",t.lt25ProbeReused);
+    d.insert("lt25_surface_reused",t.lt25SurfaceReused);
     d.insert("lt2_present_ms",t.lt2PresentMs);
     d.insert("lt2_cpu_before_present_ms",t.lt2CpuBeforePresentMs);
     d.insert("lt2_prepare_visibility_chunks",double(t.lt2PreparedVisibilityChunks));

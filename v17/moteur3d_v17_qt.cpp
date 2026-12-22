@@ -16,11 +16,13 @@
 #include "weather/sky_compositor.h"
 #include "radio_audio.h"
 #include "scene_update_manager.h"
+#include "scene_profile_remote.h"
 #include "diagnostic_dashboard.h"
 #include "moteur3d_v17_render.h"
 #include "escargot/snail_vision.h"
 #include "src/m3d_scene_v16.h"
 #include "src/m3d_v16_bridge.h"
+#include "physics/physics_core.h"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -158,6 +160,7 @@ struct SceneLoadOutcome {
     std::shared_ptr<const v16::SceneDatabase> database;
     std::shared_ptr<v16::Runtime> runtime;
     uint64_t generation=0;
+    qint64 parseMs=0, runtimeMs=0, opticalMs=0;
 };
 class ImageView final : public QWidget {
 public:
@@ -357,12 +360,13 @@ private:
 };
 class V17Window final : public QMainWindow {
 public:
-    explicit V17Window(QString scenePath,int textureResolution=2048,QString fallbackPath={})
-        :textureResolution_(textureResolution){
+    explicit V17Window(QString scenePath,int textureResolution=2048,QString fallbackPath={},QString profileRoot={},QString emergencyScenePath={})
+        :textureResolution_(textureResolution),profileRoot_(std::move(profileRoot)),commonScenePath_(fallbackPath),emergencyScenePath_(std::move(emergencyScenePath)){
+        applicationStartupClock_.start();
         setWindowTitle(QStringLiteral("CSE WARP Beta X — V%1 Exploration")
             .arg(CSE_WARP_PRODUCT_VERSION));
-        resize(1510,900);
-        setMinimumSize(1100,670);
+        resize(440,760);
+        setMinimumSize(360,480);
         // Every backend gets its own independent top-level HWND. Direct DX11
         // and Vulkan present into their own ImageView HWND; CPU/compute/QImage
         // modes paint into the matching window through the same view class.
@@ -394,13 +398,15 @@ public:
             "QLabel { color: #dff7ff; background: rgba(9,15,22,220); "
             "border-radius: 6px; padding: 7px; font: bold 9pt \"Consolas\"; }"));
         nativeRendererOverlay_->raise();
-        auto* controlsPlaceholder=new QLabel(
-            QStringLiteral("Chaque backend possède sa fenêtre de rendu dédiée. "
-                           "Sélectionnez un moteur puis actualisez la scène."),this);
-        controlsPlaceholder->setAlignment(Qt::AlignCenter);
+        // Controls are a compact side band; all pixels are presented in a separate window.
+        auto* controlsPlaceholder=new QWidget(this);
+        controlsPlaceholder->setFixedWidth(0);
+        controlsPlaceholder->setMinimumHeight(0);
         setCentralWidget(controlsPlaceholder);
         frameTimer_.setInterval(16);
         connect(&frameTimer_, &QTimer::timeout, this, [this]{ frameTick(); });
+        physicsTimer_.setInterval(16);
+        connect(&physicsTimer_,&QTimer::timeout,this,[this]{advanceVerrierePhysics();});
         // The D3D11 preview owns a thread_local device and texture cache.
         // A single persistent QtConcurrent worker keeps GPU resources on
         // the SAME thread across all subsequent renders and camera changes.
@@ -424,6 +430,11 @@ public:
             directDisplayBox_->setChecked(false);
         }
         selectBackendOutputWindow();
+        QTimer::singleShot(0,this,[this]{
+            if(qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT") ||
+               QCoreApplication::arguments().join(' ').contains(QStringLiteral("--smoke-")))return;
+            arrangeDefaultWindows();
+        });
         // A stationary camera must always display the native full-resolution
         // raster, regardless of the experimental launcher environment.
         peripheralExperimentEnabled_=
@@ -470,8 +481,10 @@ public:
         sceneLoadProgress_->setValue(0);
         sceneLoadProgress_->setMaximumWidth(255);
         sceneLoadProgress_->setTextVisible(true);
-        statusBar()->addWidget(sceneLoadLabel_,1);
-        statusBar()->addWidget(sceneLoadProgress_);
+        statusBar()->addPermanentWidget(sceneLoadLabel_,1);
+        statusBar()->addPermanentWidget(sceneLoadProgress_);
+        startupProgressTimer_.setInterval(250);
+        connect(&startupProgressTimer_,&QTimer::timeout,this,[this]{refreshStartupProgress();});
         sceneLoadLabel_->hide();
         sceneLoadProgress_->hide();
         connect(&loadWatcher_,&QFutureWatcher<SceneLoadOutcome>::finished,this,
@@ -482,34 +495,45 @@ public:
                     }
                     finishSceneLoad();
                 });
+        renderWaitNotice_.setSingleShot(true);
+        connect(&renderWaitNotice_,&QTimer::timeout,this,[this]{
+            if(renderSerial_->load()==renderWaitToken_ && watcher_.isRunning() && !closingRequested_)
+                statusBar()->showMessage(QStringLiteral(
+                    "%1 : calcul toujours en cours (plus de 30 s). Aucune erreur confirmée.").arg(renderWaitBackend_));
+        });
         connect(&watcher_,&QFutureWatcher<Result>::finished,this,[this]{
             // A stale finished notification can arrive after setFuture()
             // already started another render. result() would block the GUI
             // waiting for that new render: never call it while still running.
             if(watcher_.isRunning())return;
+            renderWaitNotice_.stop();
             if(closingRequested_){
                 QTimer::singleShot(0,this,[this]{close();});
                 return;
             }
             const auto outcome=watcher_.result();
-            if(!lt2BenchOutput_.isEmpty()&&lt2BenchPhase_>=0&&lt2BenchPhase_<4&&lt2BenchClock_.isValid()){
+            if(!lt2BenchOutput_.isEmpty()&&lt2BenchPhase_>=0&&lt2BenchPhase_<lt2BenchPhaseLimit()&&lt2BenchClock_.isValid()){
                 if(!outcome.error.isEmpty()||!outcome.directPresented||outcome.telemetryStats.readbackBufferCount!=0||
                    !outcome.telemetryStats.lumaTrace2Enabled||outcome.featureFallback||
                    outcome.lt2PrepEnabled!=(!qEnvironmentVariableIsSet("CSE_WARP_LT2_ASYNC_PREPARE")||qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1)){
                     lt2BenchError_=QStringLiteral("Native LT2 render or A/B setting invalid: ")+outcome.error;
-                }else if(lt2BenchClock_.elapsed()<20000){
+                }else if(lt2BenchClock_.elapsed()<lt2BenchDurationMs()){
                     const qint64 now=lt2BenchClock_.elapsed();
+                    if(lt25Short026()&&lt2BenchPhase_==2&&lt2BenchLastFrameMs_<lt2BenchStaticMs()&&now>=lt2BenchStaticMs()){
+                        std::fprintf(stderr,"ZFLOW_R028_CAPTURE_MOTION_PHASE2 elapsed=%lld\n",static_cast<long long>(now));std::fflush(stderr);
+                    }
                     cse::telemetry::SnapshotContext ctx;
                     const auto quality=m3d::rasterQualitySettings();
                     ctx.msaa=int(quality.msaaSamples);ctx.anisotropy=int(quality.anisotropy);
                     ctx.ramPercent=systemMemoryLoadPercent();
                     auto row=cse::telemetry::frameSnapshot(outcome,sceneRevision_,ctx);
                     row.insert("phase",lt2BenchPhase_);row.insert("elapsed_ms",double(now));
-                    row.insert("warmup",now<5000);
+                    row.insert("warmup",now<lt2BenchWarmupMs());
+                    if(lt25BenchMode())row.insert("lt25_segment",now<lt2BenchStaticMs()?QStringLiteral("static"):QStringLiteral("motion"));
                     row.insert("phase_first_frame_ms",lt2BenchLastFrameMs_<0?double(now):0.0);
                     row.insert("interval_ms",lt2BenchLastFrameMs_<0?0.0:double(now-lt2BenchLastFrameMs_));
                     row.insert("render_ms",outcome.milliseconds);
-                    lt2BenchRows_.append(row);lt2BenchLastFrameMs_=now;if(now>=5000)++lt2BenchFramesInPhase_;
+                    lt2BenchRows_.append(row);lt2BenchLastFrameMs_=now;if(now>=lt2BenchWarmupMs())++lt2BenchFramesInPhase_;
                 }
             }
             collectTelemetry(outcome);
@@ -562,6 +586,7 @@ public:
                         .arg(outcome.renderer,outcome.error));
                 }
                 updateRendererStamp();
+                finishStartupProgress(QStringLiteral("render_error"));
             }
             if(outcome.error.isEmpty()&&!outcome.nativeFallback&&
                outcome.directPresented!=nativeDirectSelected()){
@@ -578,6 +603,11 @@ public:
                 selectBackendOutputWindow();
             }
             if(outcome.error.isEmpty()&&(outcome.directPresented||!outcome.image.isNull())){
+                if(firstImagePending_){
+                    qInfo().noquote()<<"[WARP startup] backend="<<outcome.backendIndex
+                        <<"first_render_ms="<<outcome.milliseconds;
+                    // The actual presentation callback completes startup timing.
+                }
                 lastPresentedRenderer_=outcome.renderer;
                 zReflectHud_.clear();
                 if(outcome.backendIndex==6&&!outcome.renderer.contains(QStringLiteral("Z Escargot G F16"))){
@@ -678,8 +708,9 @@ public:
         // Return from the constructor immediately. The first scene is built
         // on a worker after show(), so Windows always shows the main window.
         canvas_->setPlaceholder(QStringLiteral("CSE WARP V17\nChargement de la scène…"));
-        if(!scenePath.isEmpty()||QCoreApplication::arguments().size()==1)
+        if(!profileRoot_.isEmpty()||!scenePath.isEmpty()||QCoreApplication::arguments().size()==1)
             QTimer::singleShot(0,this,[this,scenePath,fallbackPath]{
+                if(!profileRoot_.isEmpty()){resolveBackendScene(backendBox_->currentIndex());return;}
                 const bool automatic=QCoreApplication::arguments().size()==1;
                 const bool civic=scenePath.endsWith(QStringLiteral("/benchmark-civic/scene.json"),Qt::CaseInsensitive)||
                     scenePath.endsWith(QStringLiteral("\\benchmark-civic\\scene.json"),Qt::CaseInsensitive);
@@ -711,7 +742,7 @@ public:
                 backendBox_->itemText(5).contains(QStringLiteral("Vulkan")) &&
                 (backendBox_->model()->flags(backendBox_->model()->index(5,0)) &
                     Qt::ItemIsEnabled) &&
-                quick && quick->count()==7 &&
+                quick && quick->count()==8 &&
                 quick->itemText(5).contains(QStringLiteral("Vulkan")) &&
                 canvas_==backendWindows_[4] && canvas_->testAttribute(Qt::WA_NativeWindow);
             backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
@@ -721,8 +752,8 @@ public:
                 backendWindows_[5]->isVisible() && !backendWindows_[4]->isVisible();
             backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
             selectBackendOutputWindow();
-            const bool ok=dx11Ready&&vulkanVisiblePath&&allWindows&&handles.size()==7;
-            std::fprintf(stderr,"V17 BACKEND WINDOWS: %s, seven unique top-level HWNDs\n",
+            const bool ok=dx11Ready&&vulkanVisiblePath&&allWindows&&handles.size()==8;
+            std::fprintf(stderr,"V17 BACKEND WINDOWS: %s, eight unique top-level HWNDs\n",
                 ok?"PASS":"FAIL");
             QCoreApplication::exit(ok?0:46);
 #else
@@ -991,6 +1022,12 @@ public:
         }
         lt2ProfileSize_=QSize(w,h);lt2ProfileMsaa_=msaa;return true;
     }
+    bool lt25BenchMode()const{return qEnvironmentVariableIntValue("CSE_WARP_LT25_BENCH")==1;}
+    int lt2BenchPhaseLimit()const{return lt25BenchMode()?8:4;}
+    bool lt25Short026()const{return lt25BenchMode()&&qEnvironmentVariableIntValue("CSE_WARP_LT25_SHORT_026")==1;}
+    int lt2BenchDurationMs()const{return lt25Short026()?8000:20000;}
+    int lt2BenchWarmupMs()const{return lt25Short026()?2000:5000;}
+    int lt2BenchStaticMs()const{return lt25Short026()?4000:10000;}
     void startLt2AsyncBench(const QString& output){
         lt2BenchOutput_=output;
         configureLt2Profile();
@@ -999,7 +1036,7 @@ public:
         connect(timer,&QTimer::timeout,this,[this,timer]{
             if(!lt2BenchError_.isEmpty()){exploring_=false;pending_=false;if(!watcher_.isRunning())finishLt2AsyncBench(timer);return;}
             if(!runtime_||sceneLoading_||runtime_->cameras.isEmpty())return;
-            if(lt2BenchPhase_<0||lt2BenchClock_.elapsed()>=20000){
+            if(lt2BenchPhase_<0||lt2BenchClock_.elapsed()>=lt2BenchDurationMs()){
                 // Stop resubmitting while draining N; change light only when idle.
                 exploring_=false;
                 if(watcher_.isRunning())return;
@@ -1008,11 +1045,11 @@ public:
                     lt2BenchError_=QStringLiteral("Too few native frames");finishLt2AsyncBench(timer);return;
                 }
                 ++lt2BenchPhase_;
-                if(lt2BenchPhase_==4){finishLt2AsyncBench(timer);return;}
+                if(lt2BenchPhase_==lt2BenchPhaseLimit()){finishLt2AsyncBench(timer);return;}
                 if(lt2BenchPhase_==0){
                     if(!nativeDirectSelected()||!cse::v17render::isLumaTrace(backendBox_->currentIndex())||
-                       !lt2PreparationBox_||!lt2PreparationBox_->isChecked()||!escargotSelected()){
-                        lt2BenchError_=QStringLiteral("LT2 native + Escargot required");finishLt2AsyncBench(timer);return;
+                       selectedLtProfile()==1||!escargotSelected()){
+                        lt2BenchError_=QStringLiteral("LT2/LT2.5 native + Escargot required");finishLt2AsyncBench(timer);return;
                     }
                     {const QSignalBlocker a(dayNightCycleBox_),b(cloudAnimationBox_);
                      dayNightCycleBox_->setChecked(false);cloudAnimationBox_->setChecked(false);}
@@ -1030,12 +1067,14 @@ public:
                     const QSize desired=lt2ProfileSize_.isValid()?lt2ProfileSize_:QSize(1920,1080);
                     canvas_->resize(int(desired.width()/dpr),int(desired.height()/dpr));
                 }
-                const QString id=lt2BenchPhase_%2==0?QStringLiteral("v4_place"):QStringLiteral("v7_pool_fresco");
+                const QString id=lt25BenchMode()
+                    ?QStringList{QStringLiteral("v4_place"),QStringLiteral("v7_pool_fresco"),QStringLiteral("v650_zorb_facade"),QStringLiteral("v650_zorb_interieur")}.at(lt2BenchPhase_%4)
+                    :(lt2BenchPhase_%2==0?QStringLiteral("v4_place"):QStringLiteral("v7_pool_fresco"));
                 bool found=false;
                 for(const auto& pose:runtime_->cameras)if(pose.id==id){lt2BenchBase_=pose;found=true;break;}
                 if(!found){lt2BenchError_=QStringLiteral("Missing camera: ")+id;finishLt2AsyncBench(timer);return;}
                 lt2Preparation_.discard();
-                const float hour=lt2BenchPhase_<2?14.75f:1.0f;
+                const float hour=lt2BenchPhase_<(lt2BenchPhaseLimit()/2)?14.75f:1.0f;
                 {const QSignalBlocker b(sunHour_);sunHour_->setValue(hour);}
                 runtime_->daylightHour=hour;
                 freeCameraActive_=true;freeCamera_=lt2BenchBase_;
@@ -1046,13 +1085,16 @@ public:
                 return;
             }
             if(!exploring_)return;
-            const float t=float(lt2BenchClock_.elapsed())/1000.f;
+            const float elapsed=float(lt2BenchClock_.elapsed())/1000.f;
+            const float t=lt25BenchMode()?std::max(0.f,elapsed-float(lt2BenchStaticMs())*.001f):elapsed;
             const float a=.12f*std::sin(t*.9f);
             const V forward=norm(lt2BenchBase_.target-lt2BenchBase_.eye);
             const V right=norm(cross(forward,V{0,1,0}));
             freeCamera_=lt2BenchBase_;
-            freeCamera_.eye=lt2BenchBase_.eye+right*(.6f*std::sin(t*.75f));
-            freeCamera_.target=freeCamera_.eye+forward*std::cos(a)+right*std::sin(a);
+            if(!lt25BenchMode()||elapsed>=float(lt2BenchStaticMs())*.001f){
+                freeCamera_.eye=lt2BenchBase_.eye+right*(.6f*std::sin(t*.75f));
+                freeCamera_.target=freeCamera_.eye+forward*std::cos(a)+right*std::sin(a);
+            }
             if(watcher_.isRunning())prepareLt2NextPose();
             else requestRender();
         });
@@ -1073,12 +1115,33 @@ public:
             {"experimental004_mask",qEnvironmentVariableIsSet("CSE_WARP_LT2_EXPERIMENT_004")?qEnvironmentVariableIntValue("CSE_WARP_LT2_EXPERIMENT_004"):7},
             {"commit",QStringLiteral(CSE_WARP_GIT_SHA)},{"scene",sceneRevision_},{"scene_path",scenePath_},
             {"profile_width",lt2ProfileSize_.width()},{"profile_height",lt2ProfileSize_.height()},{"profile_msaa",lt2ProfileMsaa_},
-            {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_}};
+            {"gpu",gpuAdapterLabel()},{"error",lt2BenchError_},{"frames",lt2BenchRows_},
+            {"lt25_bench",lt25BenchMode()},{"phase_count",lt2BenchPhaseLimit()},
+            {"lt25_completed",lt2BenchPhase_==lt2BenchPhaseLimit()&&lt2BenchError_.isEmpty()},
+            {"lt25_short_026",lt25Short026()},{"lt25_phase_ms",lt2BenchDurationMs()},
+            {"zflow_residual_026",qEnvironmentVariable("CSE_WARP_ZFLOW_RESIDUAL_026")==QStringLiteral("1")},
+            {"zflow_specialize_027",qEnvironmentVariable("CSE_WARP_ZFLOW_SPECIALIZE_027")==QStringLiteral("1")},
+            {"zflow_shadow_027",qEnvironmentVariable("CSE_WARP_ZFLOW_RASTER_027")==QStringLiteral("1")},
+            {"product_version",QStringLiteral(CSE_WARP_PRODUCT_VERSION)},
+            {"compute_hlsl_revision",QStringLiteral(CSE_WARP_COMPONENT_D3D11_COMPUTE)},{"compute_spirv_revision",QStringLiteral(CSE_WARP_COMPONENT_VULKAN_COMPUTE)},{"dx11_revision",QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11)},{"dx11_shader_revision",QStringLiteral(CSE_WARP_COMPONENT_DX11_SHADER)},{"escargot_revision",QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)},
+            {"lt25_main_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_MAIN_012")},
+            {"lt25_block_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_BLOCK_LIGHT_012")},
+            {"lt25_ranges_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_RANGES_012")},
+            {"lt25_fast_visibility_012",qEnvironmentVariableIntValue("CSE_WARP_LT25_FAST_VISIBILITY_012")},
+            {"lt25_pcf_013",qEnvironmentVariableIntValue("CSE_WARP_LT25_PCF_013")},
+            {"lt25_no_depth_013",qEnvironmentVariableIntValue("CSE_WARP_LT25_NO_DEPTH_013")},
+            {"lt25_fine_013",qEnvironmentVariableIntValue("CSE_WARP_LT25_FINE_013")},
+            {"lt25_depth_order_014",qEnvironmentVariableIntValue("CSE_WARP_LT25_DEPTH_ORDER_014")},
+            {"lt25_global",qEnvironmentVariableIntValue("CSE_WARP_LT25_GLOBAL")},
+            {"lt25_visibility",qEnvironmentVariableIntValue("CSE_WARP_LT25_VISIBILITY_MEMO")},
+            {"lt25_light",qEnvironmentVariableIntValue("CSE_WARP_LT25_SHARED_LIGHT_CACHE")},
+            {"lt25_upload",qEnvironmentVariableIntValue("CSE_WARP_LT25_UPLOAD_MEMO")}};
         bool ok=file.open(QIODevice::WriteOnly);
         if(ok){ok=file.write(QJsonDocument(report).toJson(QJsonDocument::Compact))>=0&&file.commit();}
         QCoreApplication::exit(ok&&lt2BenchError_.isEmpty()?0:71);
     }
     ~V17Window() override {
+        physicsTimer_.stop();
         audioTimer_.stop();
         stopRadio();
         lt2Preparation_.shutdown();
@@ -1119,6 +1182,7 @@ public:
     }
 
     void checkForLatestScene(){
+        if(!profileRoot_.isEmpty())return; // profiles have their own publication channel
         const bool civicScene=scenePath_.contains(QStringLiteral("benchmark-civic/scene.json"),
                                                   Qt::CaseInsensitive) ||
             scenePath_.contains(QStringLiteral("benchmark-civic\\scene.json"),
@@ -1199,6 +1263,13 @@ private:
     bool explorationSavedRenderFullScreen_=false;
     bool explorationWindowLayoutActive_=false;
     QTimer frameTimer_;
+    QTimer physicsTimer_;
+    QElapsedTimer physicsClock_;
+    warp::physics::World physicsWorld_;
+    std::string physicsObjectId_;
+    int physicsFirstTriangle_=0,physicsTriangleCount_=0;
+    float physicsAppliedOffset_=0.f,physicsTarget_=0.f;
+    bool physicsReady_=false;
     QTimer skyAnimationTimer_;
     QElapsedTimer skyMotionClock_;
     qint64 lastVulkanIdleSkyRequestMs_=-1000;
@@ -1593,6 +1664,110 @@ private:
         arrangeExplorationWindows();
         captureMouseLook();
     }
+    static V physicsMin(V a,V b){return{std::min(a.x,b.x),std::min(a.y,b.y),std::min(a.z,b.z)};}
+    static V physicsMax(V a,V b){return{std::max(a.x,b.x),std::max(a.y,b.y),std::max(a.z,b.z)};}
+    static bool refitPhysicsBvhNode(Scene& scene,int index){
+        if(index<0||index>=int(scene.node.size()))return false;
+        Node& node=scene.node[size_t(index)];
+        V lo{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
+        V hi{-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()};
+        if(node.count>0){
+            const int end=node.start+node.count;
+            if(node.start<0||end>int(scene.order.size()))return false;
+            for(int i=node.start;i<end;++i){
+                const uint32_t id=scene.order[size_t(i)];
+                if(id>=scene.obj.size())return false;
+                lo=physicsMin(lo,scene.obj[size_t(id)].mn);
+                hi=physicsMax(hi,scene.obj[size_t(id)].mx);
+            }
+        }else{
+            if(node.left<0||node.right<0||!refitPhysicsBvhNode(scene,node.left)||!refitPhysicsBvhNode(scene,node.right))return false;
+            lo=physicsMin(scene.node[size_t(node.left)].mn,scene.node[size_t(node.right)].mn);
+            hi=physicsMax(scene.node[size_t(node.left)].mx,scene.node[size_t(node.right)].mx);
+        }
+        node.mn=lo;node.mx=hi;
+        return std::isfinite(lo.x)&&std::isfinite(lo.y)&&std::isfinite(lo.z)&&std::isfinite(hi.x)&&std::isfinite(hi.y)&&std::isfinite(hi.z);
+    }
+    void bindVerrierePhysics(){
+        physicsTimer_.stop();physicsReady_=false;physicsObjectId_.clear();physicsAppliedOffset_=0.f;physicsTarget_=0.f;
+        if(!runtime_)return;
+        const v16::ObjectInfo* object=nullptr;
+        for(const auto& candidate:runtime_->objects)
+            if(candidate.id.compare(QStringLiteral("verriere.01"),Qt::CaseInsensitive)==0){object=&candidate;break;}
+        if(!object)for(const auto& candidate:runtime_->objects)
+            if((candidate.id.contains(QStringLiteral("verriere"),Qt::CaseInsensitive)||candidate.id.contains(QStringLiteral("verrière"),Qt::CaseInsensitive)||candidate.id.contains(QStringLiteral("skylight"),Qt::CaseInsensitive))){object=&candidate;break;}
+        if(!object||object->firstTriangle<0||object->triangleCount<=0||
+           object->firstTriangle+object->triangleCount>int(runtime_->renderScene.obj.size())){
+            statusBar()->showMessage(QStringLiteral("Verrière physique indisponible : objet verriere.01 absent de cette scène."),7000);
+            return;
+        }
+        physicsObjectId_=object->id.toStdString();
+        physicsFirstTriangle_=object->firstTriangle;physicsTriangleCount_=object->triangleCount;
+        physicsWorld_=warp::physics::World{};physicsWorld_.setGravity({0,0,0});
+        if(!physicsWorld_.addBody({physicsObjectId_,{}, {}, {},1200.f,warp::physics::BodyMode::Kinematic})||
+           !physicsWorld_.addSlider({"verriere.rail",physicsObjectId_,{1,0,0},0.f,4.f,0.f,0.f,2.f,800.f,0.f,8.f})){
+            statusBar()->showMessage(QStringLiteral("Initialisation de la verrière physique impossible."),7000);return;
+        }
+        physicsReady_=true;
+        statusBar()->showMessage(QStringLiteral("Verrière physique prête — O pour ouvrir ou fermer."),5000);
+    }
+    void toggleVerriere(){
+        if(!physicsReady_){
+            statusBar()->showMessage(QStringLiteral("Verrière indisponible : chargez une scène contenant verriere.01."),5000);return;
+        }
+        physicsTarget_=physicsTarget_<2.f?4.f:0.f;
+        if(!physicsWorld_.setTarget("verriere.rail",physicsTarget_)||!physicsWorld_.enableMotor("verriere.rail",true)){
+            statusBar()->showMessage(QStringLiteral("Commande moteur de la verrière refusée."),5000);return;
+        }
+        physicsClock_.restart();physicsTimer_.start();
+        statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Ouverture de la verrière…"):QStringLiteral("Fermeture de la verrière…"),3000);
+    }
+    void advanceVerrierePhysics(){
+        if(!physicsReady_||!runtime_){physicsTimer_.stop();return;}
+        const float dt=std::clamp(float(physicsClock_.restart())/1000.f,0.f,.05f);
+        physicsWorld_.step(dt);
+        const auto* body=physicsWorld_.body(physicsObjectId_);
+        if(!body){physicsTimer_.stop();return;}
+        const float offset=body->transform.position.x;
+        const bool atTarget=std::abs(offset-physicsTarget_)<.005f;
+        if(atTarget)physicsWorld_.enableMotor("verriere.rail",false);
+        // requestRender() shares runtime_ with its worker. Defer geometry edits
+        // until that worker finishes, then apply the accumulated motor offset.
+        if(watcher_.isRunning())return;
+        const float delta=offset-physicsAppliedOffset_;
+        if(std::abs(delta)>1.e-5f){
+            Scene& scene=runtime_->renderScene;
+            const int end=physicsFirstTriangle_+physicsTriangleCount_;
+            for(int i=physicsFirstTriangle_;i<end;++i){
+                Obj& triangle=scene.obj[size_t(i)];
+                triangle.mn.x+=delta;triangle.mx.x+=delta;
+                triangle.a.x+=delta;triangle.b.x+=delta;triangle.c.x+=delta;
+                triangle.center.x+=delta;triangle.core.x+=delta;
+            }
+            for(auto& box:scene.sourceBoxes)
+                if(int(box.firstTriangle)<end&&int(box.firstTriangle+box.triangleCount)>physicsFirstTriangle_){box.mn.x+=delta;box.mx.x+=delta;}
+            for(auto& plane:scene.opticalPlanes){
+                const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),[&](uint32_t id){return id>=uint32_t(physicsFirstTriangle_)&&id<uint32_t(end);});
+                if(affected){plane.lo.x+=delta;plane.hi.x+=delta;plane.offset+=plane.normal.x*delta;}
+            }
+            if(scene.root>=0&&!refitPhysicsBvhNode(scene,scene.root)){
+                physicsTimer_.stop();statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH de la verrière."),7000);return;
+            }
+            if(runtime_->lumaTraceBvh4.primitiveCount){
+                std::wstring error;
+                if(!buildLumaTraceBvh4(scene,runtime_->lumaTraceBvh4,error)){
+                    physicsTimer_.stop();
+                    statusBar()->showMessage(QStringLiteral("Erreur BVH LumaTrace : %1").arg(QString::fromStdWString(error)),7000);return;
+                }
+            }
+            scene.markGpuGeometryChanged();physicsAppliedOffset_=offset;
+            requestRender();
+        }
+        if(atTarget&&std::abs(offset-physicsAppliedOffset_)<1.e-4f){
+            physicsTimer_.stop();
+            statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Verrière ouverte."):QStringLiteral("Verrière fermée."),4000);
+        }
+    }
     void frameTick(){
         if(!exploring_||!runtime_||!freeCameraActive_)return;
         advanceExplorationFrame(std::min(0.08f,float(motionClock_.restart())/1000.f));
@@ -1857,6 +2032,10 @@ protected:
         statusBar()->showMessage(snailVision_?QStringLiteral("Snail Vision activé"):QStringLiteral("Snail Vision désactivé"),4000);
     }
     void keyPressEvent(QKeyEvent* e) override{
+        if(e->key()==Qt::Key_O&&e->modifiers()==Qt::NoModifier){
+            if(!e->isAutoRepeat())toggleVerriere();
+            e->accept();return;
+        }
         if(e->key()==Qt::Key_F1&&e->modifiers()==Qt::NoModifier){
             if(!e->isAutoRepeat())toggleSnailVision();e->accept();return;
         }
@@ -1924,6 +2103,7 @@ private:
     QComboBox* cameraBox_=nullptr;
     QVector<QAction*> quickCameraActions_;
     QComboBox* backendBox_=nullptr;
+    QComboBox* ltProfileBox_=nullptr;
     QComboBox* qualityBox_=nullptr;
     QComboBox* rasterPresetBox_=nullptr;
     QComboBox* rasterMsaaBox_=nullptr;
@@ -1956,6 +2136,9 @@ private:
     QLabel* materialLabel_=nullptr;
     QLabel* renderTimeLabel_=nullptr;
     QFutureWatcher<Result> watcher_;
+    QTimer renderWaitNotice_;
+    uint64_t renderWaitToken_=0;
+    QString renderWaitBackend_;
     QThreadPool renderPool_;
     QString lt2BenchOutput_,lt2BenchError_;
     QSize lt2ProfileSize_;
@@ -1967,14 +2150,98 @@ private:
     v16::CameraPreset lt2BenchBase_{};
     cse::lt2::CameraPreparation lt2Preparation_;
     std::shared_ptr<m3d::lt2::Exchange> lt2VisibilityExchange_=std::make_shared<m3d::lt2::Exchange>();
-    QCheckBox* lt2PreparationBox_=nullptr;
+    bool lt2EscargotPreference_=true,lt25EscargotPreference_=true;
+    bool dx11EscargotPreference_=true,vulkan008cEscargotPreference_=false;
     QFutureWatcher<SceneLoadOutcome> loadWatcher_;
     QLabel* sceneLoadLabel_=nullptr;
     QProgressBar* sceneLoadProgress_=nullptr;
+    QElapsedTimer firstImageClock_,applicationStartupClock_;
+    bool firstApplicationFrame_=true;
+    QTimer startupProgressTimer_;
+    QString startupStage_;
+    bool firstImagePending_=false;
+    void refreshStartupProgress(){
+        if(!firstImagePending_||!firstImageClock_.isValid())return;
+        const QString elapsed=QString::number(firstImageClock_.elapsed()/1000.0,'f',1);
+        sceneLoadLabel_->setText(QStringLiteral("%1 — %2 s").arg(startupStage_,elapsed));
+    }
+    void finishStartupProgress(const QString& result){
+        if(!firstImagePending_)return;
+        qInfo().noquote()<<"[WARP startup]"<<result<<"total_scene_to_first_frame_ms="<<firstImageClock_.elapsed();
+        firstImagePending_=false;
+        startupProgressTimer_.stop();
+        sceneLoadLabel_->hide();
+        sceneLoadProgress_->hide();
+    }
     bool sceneLoading_=false;
     uint64_t sceneLoadGeneration_=0;
     QString queuedScenePath_;
     QString startupFallbackPath_;
+    QString profileRoot_,commonScenePath_,emergencyScenePath_,requestedProfile_,profileNotice_;
+    cse::scene_profiles::Remote* profileRemote_=nullptr;
+    quint64 profileRequest_=0;
+    bool profileResolving_=false,profileUnavailable_=false;
+    bool profileViewRestorePending_=false;
+    v16::CameraPreset profileCameraPose_;
+    float profileSolarHour_=14.75f;
+    void preserveProfileViewForBackend(int index){
+        if(profileRoot_.isEmpty()||!runtime_||runtime_->cameras.isEmpty()||
+           cse::scene_profiles::profileForBackend(index)==requestedProfile_||
+           profileViewRestorePending_)return;
+        profileCameraPose_=activeCameraPose();
+        profileSolarHour_=dayNightCycleBox_&&dayNightCycleBox_->isChecked()&&dayNightClock_.isValid()
+            ?float(cse::weather::cycleHour(dayNightOriginHour_,
+                 double(dayNightClock_.elapsed())/1000.0,runtime_->solarPolicy.cycleSeconds))
+            :float(sunHour_?sunHour_->value():runtime_->daylightHour);
+        profileViewRestorePending_=true;
+    }
+    void resolveBackendScene(int index){
+        if(profileRoot_.isEmpty()||closingRequested_)return;
+        const QString profile=cse::scene_profiles::profileForBackend(index);
+        if(profile==requestedProfile_&&!profileUnavailable_&&(sceneLoading_||runtime_)){
+            if(!sceneLoading_&&!profileResolving_)requestRender();return;
+        }
+        requestedProfile_=profile;profileNotice_.clear();profileUnavailable_=false;
+        const quint64 token=++profileRequest_;
+        profileResolving_=true;
+        if(exploring_)stopExploration();
+        renderSerial_->fetch_add(1);++sceneLoadGeneration_;queuedScenePath_.clear();pending_=false;
+        sceneLoading_=true;
+        cameraBox_->setEnabled(false);if(explorationButton_)explorationButton_->setEnabled(false);
+        if(profile==QStringLiteral("nru")){
+            profileResolving_=false;
+            const QString dedicated=cse::scene_profiles::nruScene(profileRoot_);
+            if(!dedicated.isEmpty()){openScene(dedicated);return;}
+            profileUnavailable_=true;sceneLoading_=false;finishStartupProgress(QStringLiteral("nru_unavailable"));
+            const QString msg=QStringLiteral("NRU : aucune scène image compatible installée/publiée. MASTER interdite.");
+            canvas_->setNativePresentation(false);canvas_->setImage({});canvas_->setPlaceholder(msg);
+            statusBar()->showMessage(msg);if(sceneRevisionLabel_)sceneRevisionLabel_->setText(QStringLiteral("NRU indisponible"));
+            return;
+        }
+        const QString master=cse::scene_profiles::best(profileRoot_,QStringLiteral("master"),commonScenePath_);
+        const QString local=cse::scene_profiles::best(profileRoot_,profile,commonScenePath_);
+        if(!profileRemote_)profileRemote_=new cse::scene_profiles::Remote(this);
+        statusBar()->showMessage(QStringLiteral("Scène %1 : vérification de la publication…").arg(profile));
+        firstImageClock_.start();firstImagePending_=true;startupStage_=QStringLiteral("Vérification / téléchargement du profil");
+        sceneLoadProgress_->setRange(0,0);refreshStartupProgress();startupProgressTimer_.start();sceneLoadProgress_->show();sceneLoadLabel_->show();
+        profileRemote_->resolve(profile,local,[this,token,profile,master](QString selected,QString note){
+            if(token!=profileRequest_||closingRequested_||profileRoot_.isEmpty())return;
+            profileResolving_=false;
+            if(selected.isEmpty()&&!master.isEmpty()){
+                selected=master;profileNotice_=QStringLiteral("%1 indisponible — MASTER locale de secours").arg(profile.toUpper());
+            }else if(!note.isEmpty())profileNotice_=note;
+            if(selected.isEmpty()){
+                profileUnavailable_=true;sceneLoading_=false;finishStartupProgress(QStringLiteral("profile_unavailable"));
+                const QString msg=QStringLiteral("Aucune scène %1 ni MASTER compatible : %2").arg(profile,note);
+                canvas_->setNativePresentation(false);canvas_->setImage({});canvas_->setPlaceholder(msg);
+                statusBar()->showMessage(msg);if(sceneRevisionLabel_)sceneRevisionLabel_->setText(QStringLiteral("Scène indisponible"));
+                return;
+            }
+            const QString fallback=selected==master?QString{}:master;
+            openScene(selected,fallback);
+        });
+    }
+    void leaveManagedProfiles(){++profileRequest_;profileRoot_.clear();requestedProfile_.clear();profileNotice_.clear();profileResolving_=false;profileUnavailable_=false;}
     QString zReflectHud_,lastZReflectLog_;
     std::shared_ptr<std::atomic<uint64_t>> renderSerial_=std::make_shared<std::atomic<uint64_t>>(0);
     std::shared_ptr<v16::Runtime> runtime_;
@@ -2605,12 +2872,6 @@ private:
     }
     void createMenusAndToolbar(){
         auto* file=menuBar()->addMenu(QStringLiteral("Fichier"));
-        auto* captureAction=file->addAction(QStringLiteral("Capturer une anomalie (PNG + caméra JSON)…"));
-        captureAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
-        connect(captureAction,&QAction::triggered,this,[this]{captureAnomaly();});
-        auto* restoreAction=file->addAction(QStringLiteral("Restaurer une caméra d'anomalie…"));
-        restoreAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
-        connect(restoreAction,&QAction::triggered,this,[this]{restoreAnomalyCamera();});
         auto* copyPoseAction=file->addAction(QStringLiteral("Copier la position caméra (JSON)"));
         copyPoseAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+C")));
         connect(copyPoseAction,&QAction::triggered,this,[this]{copyLiveCamera();});
@@ -2620,7 +2881,7 @@ private:
             const QString chosen=QFileDialog::getOpenFileName(
                 this,QStringLiteral("Scène V16"),QFileInfo(scenePath_).absolutePath(),
                 QStringLiteral("Manifeste V16 (scene.json);;JSON (*.json)"));
-            if(!chosen.isEmpty())openScene(chosen);
+            if(!chosen.isEmpty()){leaveManagedProfiles();openScene(chosen);}
         });
         auto* benchmarkScenes=file->addMenu(QStringLiteral("Scènes benchmark architecturales"));
         for(const auto& profile:QVector<QPair<QString,QString>>{
@@ -2708,58 +2969,8 @@ private:
         auto* diagnosticsAction=displayMenu->addAction(
             QStringLiteral("Tableau de bord moteur plein écran  ·  maintenir <"));
         connect(diagnosticsAction,&QAction::triggered,this,[this]{toggleDiagnosticsDashboard();});
-        // V17.443 - one-click regression review at the EXACT user-reported
-        // viewpoints, independent of the six artistic camera presets.
-        auto* anomaliesMenu=menuBar()->addMenu(QStringLiteral("Anomalies"));
-        for(int i=0;i<int(cse::anomalies::records.size());++i){
-            const auto& a=cse::anomalies::records[size_t(i)];
-            const QString name=QStringLiteral("%1 - %2%3")
-                .arg(QString::fromLatin1(a.id),
-                     QString::fromUtf8(a.title),
-                     a.cameraKnown?QString():QStringLiteral(" (position a definir)"));
-            auto* act=anomaliesMenu->addAction(name);
-            connect(act,&QAction::triggered,this,[this,i]{selectAnomaly(i);});
-        }
-        anomaliesMenu->addSeparator();
-        auto* prevAnomaly=anomaliesMenu->addAction(QStringLiteral("Anomalie precedente"));
-        prevAnomaly->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+Left")));
-        connect(prevAnomaly,&QAction::triggered,this,[this]{
-            selectAnomaly(currentAnomaly_<0?0:std::max(0,currentAnomaly_-1));
-        });
-        auto* nextAnomaly=anomaliesMenu->addAction(QStringLiteral("Anomalie suivante"));
-        nextAnomaly->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+Right")));
-        connect(nextAnomaly,&QAction::triggered,this,[this]{
-            selectAnomaly(currentAnomaly_<0?0:std::min(int(cse::anomalies::records.size())-1,currentAnomaly_+1));
-        });
-        auto* restoreAnomaly=anomaliesMenu->addAction(QStringLiteral("Retour a la position initiale"));
-        connect(restoreAnomaly,&QAction::triggered,this,[this]{returnBeforeAnomaly();});
-        auto* reviewDock=new QDockWidget(QStringLiteral("Validation des anomalies"),this);
-        anomalyReviewDock_=reviewDock;
-        auto* reviewWidget=new QWidget(reviewDock);
-        auto* reviewLayout=new QVBoxLayout(reviewWidget);
-        anomalyPanelLabel_=new QLabel(QStringLiteral(
-            "Choisissez ANO-005 a ANO-014 depuis le menu Anomalies."),reviewWidget);
-        anomalyPanelLabel_->setWordWrap(true);
-        reviewLayout->addWidget(anomalyPanelLabel_);
-        auto* reviewButtons=new QHBoxLayout;
-        for(const auto& verdict:QVector<QPair<QString,QString>>{
-            {QStringLiteral("Conforme"),QStringLiteral("conforme")},
-            {QStringLiteral("Presente"),QStringLiteral("toujours_presente")},
-            {QStringLiteral("A revoir"),QStringLiteral("a_revoir")}}){
-            auto* button=new QPushButton(verdict.first,reviewWidget);
-            connect(button,&QPushButton::clicked,this,[this,verdict]{
-                saveAnomalyVerdict(verdict.second);
-            });
-            reviewButtons->addWidget(button);
-        }
-        reviewLayout->addLayout(reviewButtons);
-        reviewDock->setWidget(reviewWidget);
-        addDockWidget(Qt::BottomDockWidgetArea,reviewDock);
-        reviewDock->setVisible(false);
-        connect(anomaliesMenu,&QMenu::aboutToShow,reviewDock,[reviewDock]{
-            reviewDock->show();
-        });
-
+        // Historical anomaly camera records remain available to regression tests.
+        // The obsolete review menu and dock are no longer exposed to users.
         auto* toolsMenu=menuBar()->addMenu(QStringLiteral("Outils"));
         auto* pacingAction=toolsMenu->addAction(QStringLiteral("Exporter benchmark fluidité (CSV + JSON)"));
         connect(pacingAction,&QAction::triggered,this,[this]{exportPacing();});
@@ -2832,7 +3043,7 @@ private:
                 "Build GitHub Actions : %13\\nScène : %14\\n"
                 "Composants : PBR-%15, CPU-%16, DX11-%17, Vulkan-%18\\n"
                 "LumaTrace CPU/BVH4-%19 ; GPU-%20 ; Z Escargot-%21 ; Z Telemetry-%22\n"
-                "HUD caméra / rapports d'anomalies PNG+JSON / restauration : disponibles")
+                "HUD caméra / export PNG et position caméra JSON : disponibles")
                 .arg(CSE_WARP_PRODUCT_VERSION)
                 .arg(revision).arg(compileDate).arg(QSysInfo::prettyProductName())
                 .arg(gpu).arg(backend).arg(QString::fromLatin1(qVersion()))
@@ -2847,6 +3058,7 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION));
             details+=QStringLiteral("\nLumaTrace2-%1 ; Z MEMORY-%2 ; GPU Analyzer-%3").arg(QStringLiteral(CSE_WARP_COMPONENT_LT2)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZMEMORY)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZGPU));
+            details+=QStringLiteral("\nInterface WARP-%1 | Profils-%2 | Cache DXBC-%3 | GENESIS-%4 (laboratoire)").arg(QStringLiteral(CSE_WARP_COMPONENT_UI),QStringLiteral(CSE_WARP_COMPONENT_SCENE_PROFILES),QStringLiteral(CSE_WARP_COMPONENT_SHADER_CACHE),QStringLiteral(CSE_WARP_COMPONENT_GENESIS));
             QMessageBox message(this);
             message.setWindowTitle(QStringLiteral("À propos de CSE WARP V%1").arg(CSE_WARP_PRODUCT_VERSION));
             message.setIcon(QMessageBox::Information);
@@ -2862,7 +3074,8 @@ private:
                 "<p><b>Build GitHub Actions :</b> %11<br/><b>Scène :</b> %12</p>"
                 "<p><b>Révisions moteur :</b> PBR-%13 ; CPU-%14 ; DX11-%15 ; Vulkan-%16</p>"
                 "<p><b>LumaTrace :</b> CPU/BVH4-%17 ; GPU-%18<br/><b>Z Escargot :</b> %19<br/><b>Z Telemetry :</b> %20</p>"
-                "<p><b>LT2 :</b> %21 ; <b>Z MEMORY :</b> %22 ; <b>GPU Analyzer :</b> %23</p>")
+                "<p><b>LT2 :</b> %21 ; <b>Z MEMORY :</b> %22 ; <b>GPU Analyzer :</b> %23</p>"
+                "<p><b>Interface WARP :</b> %24 | Profils %25 | Cache DXBC %26 | GENESIS %27 (laboratoire)</p>")
                 .arg(CSE_WARP_PRODUCT_VERSION).arg(revision.toHtmlEscaped())
                 .arg(compileDate.toHtmlEscaped()).arg(gpu.toHtmlEscaped())
                 .arg(backend.toHtmlEscaped())
@@ -2877,7 +3090,7 @@ private:
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_VULKAN))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE)).arg(QStringLiteral(CSE_WARP_COMPONENT_LUMATRACE_GPU))
                 .arg(QStringLiteral(CSE_WARP_COMPONENT_ESCARGOT)).arg(QStringLiteral(CSE_WARP_TELEMETRY_REVISION))
-                .arg(QStringLiteral(CSE_WARP_COMPONENT_LT2)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZMEMORY)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZGPU)));
+                .arg(QStringLiteral(CSE_WARP_COMPONENT_LT2)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZMEMORY)).arg(QStringLiteral(CSE_WARP_COMPONENT_ZGPU)).arg(QStringLiteral(CSE_WARP_COMPONENT_UI)).arg(QStringLiteral(CSE_WARP_COMPONENT_SCENE_PROFILES)).arg(QStringLiteral(CSE_WARP_COMPONENT_SHADER_CACHE)).arg(QStringLiteral(CSE_WARP_COMPONENT_GENESIS)));
             auto* copy=message.addButton(QStringLiteral("Copier les informations système"),QMessageBox::ActionRole);
             message.addButton(QMessageBox::Ok);
             message.exec();
@@ -2940,15 +3153,19 @@ private:
         directDisplayBox_->setChecked(false);
         directDisplayBox_->setEnabled(false);
 #endif
+        bool spvCompute=false;
+#ifdef CSE_WARP_SPV_COMPUTE
+        spvCompute=qEnvironmentVariable("CSE_WARP_COMPUTE_SPIRV")==QStringLiteral("1");
+#endif
         backendBox_->addItems({
             QStringLiteral("CPU Ray Tracing PBR + GI"),
-            QStringLiteral("DirectX 11 Compute"),
+            spvCompute?QStringLiteral("Vulkan Compute SPIR-V"):QStringLiteral("DirectX 11 Compute"),
             QStringLiteral("CPU GI — profil historique 2 rebonds"),
             QStringLiteral("CPU GI — profil historique 4 rebonds"),
             QStringLiteral("DirectX 11 Raster"),
             QStringLiteral("Vulkan Raster"),
             QStringLiteral("LumaTrace"),
-            QStringLiteral("NoRender Ultimate 012 (CPU, expérimental)")
+            QStringLiteral("NoRender Ultimate 012 (indisponible)")
         });
         // The row indices are preserved for old settings and telemetry. New
         // requests carry the canonical backend name, independent of UI labels.
@@ -2957,8 +3174,11 @@ private:
             backendBox_->setItemData(int(descriptor.id),
                 QString::fromLatin1(key.data(),qsizetype(key.size())),Qt::UserRole);
         }
+        const int nruIndex=int(cse::v17render::Backend::NoRenderUltimate);
+        backendBox_->setItemData(nruIndex,0,Qt::UserRole-1);
+        backendBox_->setItemData(nruIndex,QStringLiteral("NRU012 retiré des essais WARP ; successeur en développement séparé."),Qt::ToolTipRole);
 #ifndef _WIN32
-        backendBox_->setItemData(1,0,Qt::UserRole-1);
+        if(!spvCompute)backendBox_->setItemData(1,0,Qt::UserRole-1);
         backendBox_->setItemData(4,0,Qt::UserRole-1);
         backendBox_->setItemData(6,0,Qt::UserRole-1);
 #endif
@@ -2976,11 +3196,15 @@ private:
         if(sceneProfile==QStringLiteral("dx11"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         else if(sceneProfile==QStringLiteral("vulkan"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Vulkan));
         else if(sceneProfile==QStringLiteral("lt"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::LumaTrace));
-        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
+        else if(sceneProfile==QStringLiteral("master"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
         if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
+        if(spvCompute)backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Compute));
         // Keep the backend choice visible at 1366px: renderer names
         // previously consumed the entire top toolbar and hid the renderer.
-        auto* fastBackend=new QComboBox(camerasToolbar_);
+        addToolBarBreak(Qt::TopToolBarArea);
+        auto* backendToolbar=addToolBar(QStringLiteral("Moteur"));
+        backendToolbar->setMovable(false);
+        auto* fastBackend=new QComboBox(backendToolbar);
         fastBackend->setObjectName(QStringLiteral("v17QuickRenderer"));
         fastBackend->setMinimumWidth(220);
         fastBackend->setMaximumWidth(330);
@@ -2989,13 +3213,12 @@ private:
             fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole),Qt::UserRole);
             fastBackend->setItemData(i,backendBox_->itemData(i,Qt::UserRole-1),
                                     Qt::UserRole-1);
-            fastBackend->setItemData(i,backendBox_->itemText(i),Qt::ToolTipRole);
+            fastBackend->setItemData(i,backendBox_->itemData(i,Qt::ToolTipRole).isValid()
+                ?backendBox_->itemData(i,Qt::ToolTipRole):QVariant(backendBox_->itemText(i)),Qt::ToolTipRole);
         }
         fastBackend->setCurrentIndex(backendBox_->currentIndex());
-        camerasToolbar_->addSeparator();
-        camerasToolbar_->addWidget(new QLabel(QStringLiteral("Moteur : "),camerasToolbar_));
-        camerasToolbar_->addWidget(fastBackend);
-        auto* quickRender=camerasToolbar_->addAction(QStringLiteral("Actualiser"));
+        backendToolbar->addWidget(fastBackend);
+        auto* quickRender=backendToolbar->addAction(QStringLiteral("Actualiser"));
         connect(quickRender,&QAction::triggered,this,[this]{requestRender();});
         connect(fastBackend,qOverload<int>(&QComboBox::currentIndexChanged),
                 backendBox_,&QComboBox::setCurrentIndex);
@@ -3101,33 +3324,56 @@ private:
         azimuth_->setValue(0);
         form->addRow(QStringLiteral("Caméra"),cameraBox_);
         form->addRow(QStringLiteral("Méthode de rendu"),backendBox_);
+        ltProfileBox_=new QComboBox;
+        ltProfileBox_->setObjectName(QStringLiteral("v17LumaTraceProfile"));
+        ltProfileBox_->addItem(QStringLiteral("LT1 — LumaTrace 1"),1);
+        ltProfileBox_->addItem(QStringLiteral("LT2 — LumaTrace 2"),2);
+        ltProfileBox_->addItem(QStringLiteral("LT2.5 — LumaTrace 2.5"),25);
+        ltProfileBox_->setCurrentIndex(std::max(0,ltProfileBox_->findData(defaultLtProfile())));
+        ltProfileBox_->setEnabled(backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace));
+        ltProfileBox_->setToolTip(QStringLiteral(
+            "LT1 : chemin historique, sans Z Escargot. LT2 : spirale et module Escargot courant. "
+            "LT2.5 : LT2 avec V15 / MEMORY 004 et caches LT2.5."));
+        form->addRow(QStringLiteral("Version LumaTrace"),ltProfileBox_);
         form->addRow(directDisplayBox_);
         escargotBox_=new QCheckBox();
         escargotBox_->setObjectName(QStringLiteral("v17EscargotF16"));
-        escargotBox_->setEnabled(supportsEscargotBackend(backendBox_->currentIndex()));
         updateEscargotModeLabel(backendBox_->currentIndex());
-        escargotBox_->setChecked(qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT") ? qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1 : useDefaultShowcaseProfile());
-        auto* lt2Box=new QCheckBox(QStringLiteral("LumaTrace 2 (V15)"));
-        lt2PreparationBox_=lt2Box;
-        lt2Box->setObjectName(QStringLiteral("v17LumaTrace2"));
-        lt2Box->setToolTip(QStringLiteral("Atlas V15 actif par défaut. Décocher pour comparer à LT1 ; MEMORY 004 reste actif."));
+        const bool explicitEscargot=qEnvironmentVariableIsSet("CSE_WARP_ESCARGOT");
+        const bool enabledEscargot=qEnvironmentVariableIntValue("CSE_WARP_ESCARGOT")==1;
+        const bool defaultEscargot=explicitEscargot?enabledEscargot:true;
+        lt2EscargotPreference_=lt25EscargotPreference_=dx11EscargotPreference_=defaultEscargot;
+        // The historical Vulkan SPIR-V 008C path remains opt-in.
+        vulkan008cEscargotPreference_=explicitEscargot&&enabledEscargot;
+        escargotBox_->setEnabled(supportsEscargotBackend(backendBox_->currentIndex()));
+        escargotBox_->setChecked(supportsEscargotBackend(backendBox_->currentIndex())&&escargotPreference());
 #ifdef _WIN32
-        lt2Box->setEnabled(backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace));
-        lt2Box->setChecked(!qEnvironmentVariableIsSet("M3D_V17_LUMATRACE2") || qEnvironmentVariableIntValue("M3D_V17_LUMATRACE2")==1);
-        connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),lt2Box,[lt2Box](int index){lt2Box->setEnabled(index==6);});
-        m3d::setLumaTrace2Enabled(lt2Box->isChecked());
-        connect(lt2Box,&QCheckBox::toggled,this,[this](bool checked){
-            m3d::setLumaTrace2Enabled(checked);
-            if(!backendBox_||backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace))return;
-            renderSerial_->fetch_add(1);requestRender();
-        });
-#else
-        lt2Box->setEnabled(false);
+        m3d::setLumaTrace2Enabled(selectedLtProfile()!=1);
 #endif
-        form->addRow(lt2Box);
         form->addRow(escargotBox_);
-        connect(escargotBox_,&QCheckBox::toggled,this,[this](bool){
+        connect(ltProfileBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
+            if(!backendBox_||backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace))return;
+#ifdef _WIN32
+            m3d::setLumaTrace2Enabled(selectedLtProfile()!=1);
+#endif
+            const bool supported=supportsEscargotBackend(backendBox_->currentIndex());
+            escargotBox_->setEnabled(supported);
+            {const QSignalBlocker blocked(escargotBox_);
+             escargotBox_->setChecked(supported&&escargotPreference());}
+            updateEscargotModeLabel(backendBox_->currentIndex());
+            renderSerial_->fetch_add(1);
+            lt2Preparation_.discard();lt2VisibilityExchange_->publishOptical({});
+            updateRendererStamp();
+            requestRender();
+        });
+        connect(escargotBox_,&QCheckBox::toggled,this,[this](bool checked){
             if(!backendBox_||!supportsEscargotBackend(backendBox_->currentIndex()))return;
+            const int backend=backendBox_->currentIndex();
+            if(backend==int(cse::v17render::Backend::LumaTrace)){
+                if(selectedLtProfile()==2)lt2EscargotPreference_=checked;
+                else if(selectedLtProfile()==25)lt25EscargotPreference_=checked;
+            }else if(backend==int(cse::v17render::Backend::Vulkan))vulkan008cEscargotPreference_=checked;
+            else if(backend==int(cse::v17render::Backend::D3D11Raster))dx11EscargotPreference_=checked;
             // F8 and F1 never change the normal HWND/swapchain.
             renderSerial_->fetch_add(1);
             if(nativeSnailOverlay_)nativeSnailOverlay_->hide();
@@ -3137,7 +3383,7 @@ private:
         form->addRow(QStringLiteral("Résolution"),qualityBox_);
         form->addRow(QStringLiteral("Échantillons CPU PBR + GI"),giSamples_);
         form->addRow(QStringLiteral("Nombre de rebonds CPU"),giBounces_);
-        form->addRow(QStringLiteral("Profil GI D3D11 Compute"),computeGiProfileBox_);
+        form->addRow(QStringLiteral("Profil GI Compute"),computeGiProfileBox_);
         form->addRow(QStringLiteral("Heure solaire"),sunHour_);
         form->addRow(cloudAnimationBox_);
         form->addRow(dayNightCycleBox_);
@@ -3256,7 +3502,7 @@ private:
         advancedRender->setObjectName(QStringLiteral("v17AdvancedRendererControls"));
         advancedRender->setChecked(qEnvironmentVariableIntValue("CSE_WARP_ADVANCED_UI")==1);
         vertical->addWidget(advancedRender);
-        auto refreshRenderControls=[this,form,rasterForm,rasterQuality,fastBackend,advancedRender,lt2Box](){
+        auto refreshRenderControls=[this,form,rasterForm,rasterQuality,fastBackend,advancedRender](){
             const int index=backendBox_->currentIndex();
             const bool advanced=advancedRender->isChecked();
             const bool cpu=cse::v17render::isCpu(index);
@@ -3272,7 +3518,7 @@ private:
                     for(int i:{2,3})view->setRowHidden(i,!advanced&&i!=index);
             }
             row(form,directDisplayBox_,raster&&advanced);
-            row(form,lt2Box,lt);
+            row(form,ltProfileBox_,lt);
             row(form,escargotBox_,supportsEscargotBackend(index));
             row(form,giSamples_,cpu);
             row(form,giBounces_,cpu);
@@ -3304,7 +3550,7 @@ private:
         vertical->addWidget(walkingModeBox_);
         explorationHelp_=new QLabel(QStringLiteral(
             "ZQSD / flèches : marcher · souris libre : orienter la caméra · clic droit : zoom ×3\\n"
-            "F11 : plein écran · < bref : Pip-Boy · < maintenu : interface plein écran · Échap : arrêter · E : échelle · Ctrl+Maj+A : anomalie PNG+JSON."));
+            "F11 : plein écran · < bref : Pip-Boy · < maintenu : interface plein écran · Échap : arrêter · E : échelle."));
         explorationHelp_->setWordWrap(true);
         vertical->addWidget(explorationHelp_);
         connect(explorationButton_,&QPushButton::clicked,this,[this]{toggleExploration();});
@@ -3472,19 +3718,20 @@ private:
             requestRender();
         });
         connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){
-            const QString profile=qEnvironmentVariable("CSE_WARP_SCENE_PROFILE");
-            const int pinned=profile==QStringLiteral("dx11")?4:profile==QStringLiteral("vulkan")?5:profile==QStringLiteral("lt")?6:-1;
-            // Initial implementation uses a process restart across profiles:
-            // avoid two simultaneously resident scene runtimes and GPU buffers.
-            if(pinned>=0&&index!=pinned){
-                const QSignalBlocker block(backendBox_);backendBox_->setCurrentIndex(pinned);
-                if(auto* quick=findChild<QComboBox*>(QStringLiteral("v17QuickRenderer"))){
-                    const QSignalBlocker quickBlock(quick);quick->setCurrentIndex(pinned);
-                }
-                statusBar()->showMessage(QStringLiteral("Profil de scène verrouillé. Redémarrez avec --scene-set et --profile pour changer de backend."),15000);
-                return;
-            }
+            preserveProfileViewForBackend(index);
             if(exploring_ && !supportsExplorationBackend(index))stopExploration();
+            if(ltProfileBox_)ltProfileBox_->setEnabled(index==int(cse::v17render::Backend::LumaTrace));
+            if(index==int(cse::v17render::Backend::LumaTrace)){
+#ifdef _WIN32
+                m3d::setLumaTrace2Enabled(selectedLtProfile()!=1);
+#endif
+            }
+            if(escargotBox_){
+                const bool supported=supportsEscargotBackend(index);
+                escargotBox_->setEnabled(supported);
+                const QSignalBlocker blocked(escargotBox_);
+                escargotBox_->setChecked(supported&&escargotPreference());
+            }
             if(index==6&&!lumaTraceCloudDefaultApplied_){
                 lumaTraceCloudDefaultApplied_=true;
                 cloudAnimationBox_->setChecked(false);
@@ -3507,6 +3754,7 @@ private:
             progressiveGi_->setEnabled(gi);
             denoiseGi_->setEnabled(gi);
             selectBackendOutputWindow();
+            if(!profileRoot_.isEmpty()){resolveBackendScene(index);return;}
             restoreExplorationViewportFocus();
             requestRender();
         });
@@ -3752,8 +4000,13 @@ private:
         queuedScenePath_=path;
         ++sceneLoadGeneration_;
         sceneLoading_=true;
+        firstImageClock_.start();
+        firstImagePending_=true;
+        startupStage_=QStringLiteral("Chargement");
+        sceneLoadProgress_->setRange(0,100);
         sceneLoadProgress_->setValue(0);
-        sceneLoadLabel_->setText(QStringLiteral("Chargement de la scène…"));
+        refreshStartupProgress();
+        startupProgressTimer_.start();
         sceneLoadLabel_->show();
         sceneLoadProgress_->show();
         lastImage_=QImage{};
@@ -3789,28 +4042,34 @@ private:
         const uint64_t token=sceneLoadGeneration_;
         const int resolution=textureResolution_;
         sceneLoadProgress_->setValue(5);
-        sceneLoadLabel_->setText(QStringLiteral("Lecture JSON et ressources…"));
+        startupStage_=QStringLiteral("Lecture JSON");
+        refreshStartupProgress();
         loadWatcher_.setFuture(QtConcurrent::run([this,path,token,resolution]{
             SceneLoadOutcome outcome;
             outcome.path=path;
             outcome.generation=token;
+            QElapsedTimer phaseClock;phaseClock.start();
             auto loaded=v16::loadScene(path);
+            outcome.parseMs=phaseClock.restart();
             if(!loaded){outcome.error=loaded.error;return outcome;}
             auto build=v16::buildRuntime(loaded.scene,resolution,
                 [this,token](int percent,const QString& description){
                     QMetaObject::invokeMethod(this,[this,token,percent,description]{
                         if(!sceneLoading_||token!=sceneLoadGeneration_)return;
                         sceneLoadProgress_->setValue(percent);
-                        sceneLoadLabel_->setText(description);
+                        startupStage_=description;
+                        refreshStartupProgress();
                         canvas_->setPlaceholder(
                             QStringLiteral("CSE WARP V17\nChargement de la scène…\n%1")
                                 .arg(description));
                     },Qt::QueuedConnection);
                 });
+            outcome.runtimeMs=phaseClock.restart();
             if(!build){outcome.error=build.error;return outcome;}
             outcome.runtime=std::make_shared<v16::Runtime>(std::move(build.runtime));
             outcome.database=std::make_shared<const v16::SceneDatabase>(std::move(loaded.scene));
             cse::v17render::prepareEscargotScene(*outcome.runtime);
+            outcome.opticalMs=phaseClock.elapsed();
             return outcome;
         }));
     }
@@ -3821,14 +4080,33 @@ private:
             if(!queuedScenePath_.isEmpty())beginSceneLoad();
             return; // obsolete load; never apply its resources to new scene
         }
+        qInfo().noquote()<<"[WARP startup] scene="<<outcome.path
+            <<"parse_ms="<<outcome.parseMs<<"runtime_ms="<<outcome.runtimeMs
+            <<"optical_prepare_ms="<<outcome.opticalMs;
         if(!outcome.error.isEmpty()||!outcome.runtime||!outcome.database){
             const QString details=QStringLiteral("%1\n%2")
                 .arg(QDir::toNativeSeparators(outcome.path),outcome.error);
             qWarning().noquote()<<details;
-            if(!startupFallbackPath_.isEmpty()){
-                const QString fallback=std::exchange(startupFallbackPath_,QString{});
+            QString fallback=std::exchange(startupFallbackPath_,QString{});
+            // Keep one last packaged-scene fallback after the profile's first
+            // candidate fails. A corrupt newer cache must not block startup.
+            const auto usableFallback=[&](const QString& candidate){
+                return !candidate.isEmpty()&&QFileInfo(candidate).isFile()&&
+                    QFileInfo(candidate).absoluteFilePath()!=QFileInfo(outcome.path).absoluteFilePath();
+            };
+            if(!usableFallback(fallback))fallback.clear();
+            if(fallback.isEmpty()&&profileRoot_.isEmpty())
+                fallback=std::exchange(commonScenePath_,QString{});
+            if(!usableFallback(fallback))
+                fallback=std::exchange(emergencyScenePath_,QString{});
+            if(usableFallback(fallback)){
                 qWarning().noquote()<<"Retrying startup with"<<fallback;
-                openScene(fallback);
+                if(!profileRoot_.isEmpty())profileNotice_=QStringLiteral("Profil invalide — MASTER locale de secours");
+                // Do not replace loadWatcher_'s future from inside its own
+                // finished callback. Queue the retry after that signal unwinds.
+                QTimer::singleShot(0,this,[this,fallback]{
+                    if(!closingRequested_)openScene(fallback);
+                });
                 return;
             }
             const QString pendingScene=property("v17.pendingSceneUpdatePath").toString();
@@ -3836,10 +4114,10 @@ private:
                QFileInfo(pendingScene).absoluteFilePath()==QFileInfo(outcome.path).absoluteFilePath())
                 setProperty("v17.pendingSceneUpdatePath",QString());
             sceneLoading_=false;
-            sceneLoadLabel_->hide();
-            sceneLoadProgress_->hide();
-            cameraBox_->setEnabled(bool(runtime_));
-            if(explorationButton_)explorationButton_->setEnabled(bool(runtime_));
+            if(!profileRoot_.isEmpty())profileUnavailable_=true;
+            finishStartupProgress(QStringLiteral("scene_load_error"));
+            cameraBox_->setEnabled(bool(runtime_)&&!profileUnavailable_);
+            if(explorationButton_)explorationButton_->setEnabled(bool(runtime_)&&!profileUnavailable_);
             canvas_->setPlaceholder(QStringLiteral("Chargement impossible : %1").arg(outcome.error));
             statusBar()->showMessage(QStringLiteral("Erreur de chargement : %1").arg(outcome.error));
             QMessageBox::warning(this,QStringLiteral("Chargement de la scène"),details);
@@ -3851,6 +4129,7 @@ private:
         renderSerial_->fetch_add(1);
         pending_=false;
         runtime_=replacement;
+        bindVerrierePhysics();
         sceneDatabase_=outcome.database;
         lastImage_=QImage{};
         canvas_->setImage(QImage{});  // Do not keep displaying an old scene.
@@ -3859,7 +4138,12 @@ private:
         materialLabel_->setText(QStringLiteral("Sélectionner un matériau dans le catalogue"));
         const QString sceneRevision=outcome.database->revision.trimmed();
         sceneRevision_=sceneRevision;
-        if(sceneRevisionLabel_)sceneRevisionLabel_->setText(sceneRevision.isEmpty()?QStringLiteral("Scène —"):QStringLiteral("Scène %1").arg(sceneRevision));
+        if(sceneRevisionLabel_){
+            const QString geometry=cse::scene_profiles::read(QFileInfo(outcome.path).absolutePath()+QStringLiteral("/Z_SCENE_PROFILE.json")).value("geometryRevision").toString();
+            QString label=QStringLiteral("Scène %1").arg(geometry.isEmpty()?sceneRevision:geometry);
+            if(!profileRoot_.isEmpty())label+=QStringLiteral(" / ")+(profileNotice_.contains(QStringLiteral("MASTER"))?QStringLiteral("MASTER secours"):requestedProfile_.toUpper());
+            sceneRevisionLabel_->setText(label);sceneRevisionLabel_->setToolTip(profileNotice_.isEmpty()?outcome.path:profileNotice_+QStringLiteral("\n")+outcome.path);
+        }
         updateBackendWindowTitle();
         const QString revisionSuffix=sceneRevision.isEmpty()?QStringLiteral("Scène sans révision"):QStringLiteral("Scène %1").arg(sceneRevision);
         setWindowTitle(QStringLiteral("CSE WARP Beta X V%1 — %2 — %3")
@@ -3941,6 +4225,29 @@ private:
                 .arg(cameraBox_->itemText(i)).arg(i+1) : QString());
         }
         cameraBox_->blockSignals(false);
+        if(profileViewRestorePending_){
+            profileCameraPose_.id=QStringLiteral("warp_backend_comparison_view");
+            profileCameraPose_.name=QStringLiteral("Vue conservée — comparaison backend");
+            const int preservedCameraIndex=int(runtime_->cameras.size());
+            runtime_->cameras.append(profileCameraPose_);
+            {
+                const QSignalBlocker cameraBlocker(cameraBox_);
+                const QSignalBlocker azimuthBlocker(azimuth_);
+                cameraBox_->addItem(profileCameraPose_.name,preservedCameraIndex);
+                cameraBox_->setCurrentIndex(cameraBox_->count()-1);
+                azimuth_->setValue(0);
+            }
+            runtime_->daylightHour=profileSolarHour_;
+            sunHour_->blockSignals(true);
+            sunHour_->setValue(double(profileSolarHour_));
+            sunHour_->blockSignals(false);
+            if(dayNightCycleBox_&&dayNightCycleBox_->isChecked()){
+                dayNightOriginHour_=profileSolarHour_;
+                dayNightClock_.restart();
+                dayNightTimer_.start();
+            }
+            profileViewRestorePending_=false;
+        }
         updateCameraHud();
         populateTrees(*outcome.database);
         statusBar()->showMessage(QStringLiteral("%1 — %2 objets, %3 triangles, %4 matériaux, PBR %5 px")
@@ -3973,17 +4280,21 @@ private:
             backendBox_->setCurrentIndex(int(cse::v17render::Backend::Cpu));
 #endif
         }
-        if(qEnvironmentVariable("CSE_WARP_START_NRU")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::NoRenderUltimate));
         if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         sceneLoading_=false;
         selectBackendOutputWindow();
         canvas_->setPlaceholder(extremeStress
             ?QStringLiteral("Scène extrême chargée. Cliquez sur Calculer l'image pour lancer le rendu.")
             :QStringLiteral("Scène chargée. Calcul de la première image…"));
-        sceneLoadLabel_->hide();
-        sceneLoadProgress_->hide();
+        if(extremeStress)finishStartupProgress(QStringLiteral("manual_render_required"));
+        else {
+            startupStage_=QStringLiteral("Première image / GPU");
+            sceneLoadProgress_->setRange(0,0); // unknown duration: never fake a percentage
+            refreshStartupProgress();
+        }
         cameraBox_->setEnabled(true);
         if(explorationButton_)explorationButton_->setEnabled(true);
+        if(!profileNotice_.isEmpty()){qWarning().noquote()<<profileNotice_;statusBar()->showMessage(profileNotice_,15000);}
         if(!extremeStress)requestRender();
         else statusBar()->showMessage(QStringLiteral(
             "Profil extrême : rendu manuel conseillé pour limiter la consommation mémoire."));
@@ -4046,11 +4357,36 @@ private:
         return false;
 #endif
     }
+    int selectedLtProfile() const{
+        return ltProfileBox_?ltProfileBox_->currentData().toInt():25;
+    }
+    static int defaultLtProfile(){
+        const int chosen=qEnvironmentVariableIntValue("CSE_WARP_LT_PROFILE");
+        if(chosen==1||chosen==2||chosen==25)return chosen;
+        if(qEnvironmentVariableIsSet("M3D_V17_LUMATRACE2")&&qEnvironmentVariableIntValue("M3D_V17_LUMATRACE2")==0)return 1;
+        if(qEnvironmentVariableIntValue("CSE_WARP_LT25_GLOBAL")==1||qEnvironmentVariableIntValue("CSE_WARP_LT25_BENCH")==1)return 25;
+        if(qEnvironmentVariableIsSet("M3D_V17_LUMATRACE2_V15")&&qEnvironmentVariableIntValue("M3D_V17_LUMATRACE2_V15")==0)return 2;
+        return 25;
+    }
+    int renderLtProfile() const{
+        // Legacy async campaigns retain their explicit environment-controlled A/B switches.
+        return qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT")?0:selectedLtProfile();
+    }
+    bool escargotPreference() const{
+        if(!backendBox_)return false;
+        const int backend=backendBox_->currentIndex();
+        if(backend==int(cse::v17render::Backend::LumaTrace)){
+            if(selectedLtProfile()==1)return false;
+            return selectedLtProfile()==2?lt2EscargotPreference_:lt25EscargotPreference_;
+        }
+        if(backend==int(cse::v17render::Backend::Vulkan))return vulkan008cEscargotPreference_;
+        return dx11EscargotPreference_;
+    }
     bool supportsEscargotBackend(int index) const{
         if(index==int(cse::v17render::Backend::Vulkan))return true;
 #ifdef _WIN32
         return index==int(cse::v17render::Backend::D3D11Raster)||
-               index==int(cse::v17render::Backend::LumaTrace);
+               (index==int(cse::v17render::Backend::LumaTrace)&&selectedLtProfile()!=1);
 #else
         Q_UNUSED(index);
         return false;
@@ -4065,8 +4401,12 @@ private:
     void updateEscargotModeLabel(int index){
         if(!escargotBox_)return;
         if(!supportsEscargotBackend(index)){
-            escargotBox_->setText(QStringLiteral("Z Escargot (F8)"));
-            escargotBox_->setToolTip(QStringLiteral("Indisponible avec ce moteur de rendu."));
+            escargotBox_->setText(index==int(cse::v17render::Backend::LumaTrace)
+                ?QStringLiteral("Z Escargot — indisponible en LT1")
+                :QStringLiteral("Z Escargot (F8)"));
+            escargotBox_->setToolTip(index==int(cse::v17render::Backend::LumaTrace)
+                ?QStringLiteral("Z Escargot est disponible avec LT2 et LT2.5.")
+                :QStringLiteral("Indisponible avec ce moteur de rendu."));
             return;
         }
         const QString label=escargotModeName(index);
@@ -4117,6 +4457,26 @@ private:
             focusRenderViewport();
             captureMouseLook();
         });
+    }
+    void arrangeDefaultWindows(){
+        if(!canvas_||exploring_||closingRequested_)return;
+        QScreen* screen=QGuiApplication::screenAt(frameGeometry().center());
+        if(!screen)screen=QGuiApplication::primaryScreen();
+        if(!screen)return;
+        const QRect area=screen->availableGeometry();
+        if(area.width()<850||area.height()<480)return;
+        const int band=std::clamp(area.width()/3,410,500);
+        // Account for title bars and frame borders; do not overlap the two HWNDs.
+        auto place=[](QWidget* widget,const QRect& bounds){
+            const QMargins margins=widget->windowHandle()?widget->windowHandle()->frameMargins():QMargins{};
+            widget->setGeometry(bounds.marginsRemoved(margins));
+        };
+        if(renderControlsDock_){renderControlsDock_->show();renderControlsDock_->raise();}
+        place(this,QRect(area.right()-band+1,area.top(),band,area.height()));
+        canvas_->show();
+        place(canvas_,QRect(area.left(),area.top(),area.width()-band,area.height()));
+        canvas_->raise();
+        raise();
     }
     void arrangeExplorationWindows(){
         if(explorationWindowLayoutActive_||!canvas_)return;
@@ -4177,7 +4537,7 @@ private:
         if(!explorationWindowLayoutActive_)return;
         explorationWindowLayoutActive_=false;
         setMinimumSize(explorationSavedMinimumSize_);
-        if(centralWidget())centralWidget()->show();
+        if(centralWidget())centralWidget()->show(); // zero-width controls placeholder
         if(menuBar())menuBar()->setVisible(explorationSavedMenuVisible_);
         if(sceneExplorerDock_)sceneExplorerDock_->setVisible(explorationSavedSceneDockVisible_);
         if(renderControlsDock_)renderControlsDock_->setVisible(explorationSavedControlsDockVisible_);
@@ -4266,7 +4626,14 @@ private:
         if(index==4)name=QStringLiteral("DirectX 11 Raster");
         else if(index==5)name=QStringLiteral("Vulkan Raster");
         else if(index==6)name=QStringLiteral("LumaTrace");
+        if(index==int(cse::v17render::Backend::LumaTrace))
+            name+=selectedLtProfile()==1?QStringLiteral(" — LT1"):
+                  (selectedLtProfile()==2?QStringLiteral(" — LT2"):QStringLiteral(" — LT2.5"));
         if(escargotSelected())name+=QStringLiteral(" — ")+escargotModeName(index);
+        if(index==int(cse::v17render::Backend::LumaTrace)||index==int(cse::v17render::Backend::D3D11Raster)){
+            name+=QStringLiteral(" [DX11 %1 / PS %2]").arg(QStringLiteral(CSE_WARP_COMPONENT_DIRECTX11),QStringLiteral(CSE_WARP_COMPONENT_DX11_SHADER));
+            if(qEnvironmentVariable("CSE_WARP_ZFLOW_SPECIALIZE_027")==QStringLiteral("1"))name+=QStringLiteral(" [R027 demandé]");
+        }
         QSize requestedSize=qualityBox_?qualityBox_->currentData().toSize():QSize{};
         if(!requestedSize.isValid()||requestedSize.isEmpty()){
             requestedSize=canvas_?canvas_->size().boundedTo(QSize(1600,900)):QSize(1000,680);
@@ -4383,8 +4750,7 @@ private:
                 if(isVisible()){
                     // Preserve the established left render pane when the
                     // user changes backend during an active exploration.
-                    if(exploring_&&explorationWindowLayoutActive_&&
-                       !explorationRenderGeometry.isEmpty())
+                    if(backendChanged&&!explorationRenderGeometry.isEmpty())
                         view->setGeometry(explorationRenderGeometry);
                     if(view->isMinimized())view->showNormal();
                     else view->show();
@@ -4450,6 +4816,10 @@ private:
         });
     }
     void recordImagePresented(){
+        if(firstImagePending_&&!sceneLoading_&&!profileResolving_&&!profileUnavailable_){
+            if(firstApplicationFrame_){qInfo().noquote()<<"[WARP startup] application_to_first_present_ms="<<applicationStartupClock_.elapsed();firstApplicationFrame_=false;}
+            finishStartupProgress(QStringLiteral("first_frame_presented"));
+        }
         cse::telemetry::session().presented();
         if(!pacingClock_.isValid())pacingClock_.start();
         const qint64 ms=pacingClock_.elapsed();
@@ -4551,7 +4921,7 @@ private:
         // restores the legacy sequential path for an A/B measurement.
         static const bool enabled=!qEnvironmentVariableIsSet("CSE_WARP_LT2_ASYNC_PREPARE")||
             qEnvironmentVariableIntValue("CSE_WARP_LT2_ASYNC_PREPARE")==1;
-        return enabled&&lt2PreparationBox_&&lt2PreparationBox_->isChecked()&&
+        return enabled&&selectedLtProfile()>1&&
             backendBox_&&cse::v17render::isLumaTrace(backendBox_->currentIndex())&&nativeDirectSelected();
 #else
         return false;
@@ -4567,12 +4937,16 @@ private:
         // latest real input, not a predicted position. A later update replaces it.
         const auto key=cse::lt2::CameraKey::from(activeCameraPose(),size.width(),size.height(),
                                                 renderSerial_->load()+1,lt2VisibilityExchange_->snapshot(),
-                                                escargotSelected()?lt2VisibilityExchange_->opticalSnapshot():nullptr);
+                                                escargotSelected()?lt2VisibilityExchange_->opticalSnapshot():nullptr,renderLtProfile());
         if(key.valid())lt2Preparation_.submit(key);
     }
     void requestRender(){
+        if(backendBox_&&backendBox_->currentIndex()==int(cse::v17render::Backend::NoRenderUltimate)){
+            statusBar()->showMessage(QStringLiteral("NRU012 indisponible dans cette version de WARP."));return;
+        }
         updateRendererStamp();
-        if(sceneLoading_||!runtime_||runtime_->cameras.isEmpty())return;
+        if(profileResolving_||profileUnavailable_||sceneLoading_||!runtime_||runtime_->cameras.isEmpty())return;
+        if(!profileRoot_.isEmpty()&&backendBox_&&requestedProfile_!=cse::scene_profiles::profileForBackend(backendBox_->currentIndex()))return;
         // Select the persistent top-level output HWND dedicated to this backend
         // before creating its DXGI/Vulkan surface.
         if(backendBox_){
@@ -4683,16 +5057,11 @@ private:
         const bool denoise=globalIllumination&&denoiseGi_->isChecked();
         const QString requestStamp=requestedRendererStamp();
         statusBar()->showMessage(QStringLiteral("Calcul de l'image…"));
-        // Explain an abnormal delay rather than displaying "Calcul..." forever.
-        // This watchdog does not claim to cancel a driver-blocked D3D call.
-        if(raster){
-            QTimer::singleShot(30000,this,[this,serial,token,vulkan]{
-                if(serial->load()==token && watcher_.isRunning() && !closingRequested_)
-                    statusBar()->showMessage(
-                        QStringLiteral("Rendu %1 actif depuis plus de 30 secondes. GPU ou pilote possiblement saturé ; aucun basculement CPU.")
-                        .arg(vulkan?QStringLiteral("Vulkan"):QStringLiteral("DirectX 11")));
-            });
-        }
+        // An elapsed-time notice is not evidence of a driver hang.
+        // Reuse a single timer: completed frames must not leave 30-second events behind.
+        renderWaitBackend_=backendBox_->currentText();
+        renderWaitToken_=token;
+        renderWaitNotice_.start(30000);
         const auto shadowCache=cpuShadows_;
         cse::v17render::Request renderRequest;
         renderRequest.scene=snapshot;
@@ -4706,6 +5075,7 @@ private:
         renderRequest.width=w;
         renderRequest.height=h;
         renderRequest.backend=requestedBackend;
+        renderRequest.lumaProfile=renderLtProfile();
         renderRequest.backendKey=backendBox_->currentData(Qt::UserRole).toString().toStdString();
         renderRequest.computeGiProfile=computeGiProfile;
         renderRequest.directPresent=directPresent;
@@ -4726,12 +5096,13 @@ private:
         renderRequest.lt2PrepEnabled=lt2PreparationEnabled();
         // One exact night/fixed shadow map, prepared at low priority while day renders.
         // Skip under memory pressure; never change the selected hour or shadow quality.
-        if(renderRequest.lt2PrepEnabled&&systemMemoryLoadPercent()>0&&systemMemoryLoadPercent()<90)
+        const int shadowPrefetchRam=renderRequest.lt2PrepEnabled?systemMemoryLoadPercent():0;
+        if(shadowPrefetchRam>0&&shadowPrefetchRam<90)
             renderRequest.shadowPrefetchHour=cse::weather::shadowHour(1.f,false,snapshot->solarPolicy);
         if(renderRequest.lt2PrepEnabled){
             renderRequest.lt2VisibilityExchange=lt2VisibilityExchange_;
             const auto key=cse::lt2::CameraKey::from(preset,w,h,token,lt2VisibilityExchange_->snapshot(),
-                renderRequest.escargot?lt2VisibilityExchange_->opticalSnapshot():nullptr);
+                renderRequest.escargot?lt2VisibilityExchange_->opticalSnapshot():nullptr,renderRequest.lumaProfile);
             renderRequest.lt2Prepared=lt2Preparation_.take(key);
         }else {lt2Preparation_.discard();lt2VisibilityExchange_->publishOptical({});}
         renderRequest.lt2PrepCounters=lt2Preparation_.counters();
@@ -4804,7 +5175,9 @@ struct LaunchOptions {
     bool nativeUiSmoke=false;
     QString scenePath;
     QString fallbackScenePath;
+    QString emergencyScenePath;
     QString switchTargetPath;
+    QString profileRoot;
     QString launchError;
     int textureResolution=2048;
 };
@@ -4840,61 +5213,32 @@ LaunchOptions parseLaunchOptions(int argc,char** argv){
     // MASTER with a legacy update or silently select another geometry.
     const QString installedSet=QCoreApplication::applicationDirPath()+QStringLiteral("/scene-profiles");
     if(firstArgument==QStringLiteral("--scene-set") ||
-       (argc==1 && QFileInfo(installedSet+QStringLiteral("/Z_SCENE_SET.json")).isFile())){
+       (argc==1&&!qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT")&&
+        qEnvironmentVariableIntValue("CSE_WARP_START_NRU")!=1&&qEnvironmentVariableIntValue("CSE_WARP_NRU_DX11")!=1)){
         const bool explicitSet=argc>1;
-        if(explicitSet && (argc!=3 && argc!=5)){
-            options.launchError=QStringLiteral("Usage: --scene-set <directory> [--profile master|dx11|vulkan|lt|auto]");
-            return options;
-        }
+        if(explicitSet&&argc!=3&&argc!=5){options.launchError=QStringLiteral("Usage: --scene-set <directory> [--profile master|dx11|vulkan|lt|auto]");return options;}
         QString profile=QStringLiteral("auto");
         if(explicitSet&&argc==5){
             if(QString::fromLocal8Bit(argv[3])!=QStringLiteral("--profile")){options.launchError=QStringLiteral("Expected --profile");return options;}
             profile=QString::fromLocal8Bit(argv[4]).toLower();
         }
-        if(profile==QStringLiteral("auto")){
-#ifdef _WIN32
-            profile=QStringLiteral("lt");
-#elif M3D_V17_VULKAN_ENABLED
-            profile=QStringLiteral("vulkan");
-#else
-            profile=QStringLiteral("master");
-#endif
+        if(!QStringList{QStringLiteral("auto"),QStringLiteral("master"),QStringLiteral("lt"),QStringLiteral("dx11"),QStringLiteral("vulkan")}.contains(profile)){
+            options.launchError=QStringLiteral("Invalid scene profile");return options;
         }
-        const QStringList allowed{QStringLiteral("master"),QStringLiteral("dx11"),QStringLiteral("vulkan"),QStringLiteral("lt")};
-        if(!allowed.contains(profile)){options.launchError=QStringLiteral("Invalid scene profile");return options;}
 #ifndef _WIN32
         if(profile==QStringLiteral("dx11")||profile==QStringLiteral("lt")){options.launchError=QStringLiteral("This scene profile needs Windows");return options;}
 #endif
 #if !M3D_V17_VULKAN_ENABLED
         if(profile==QStringLiteral("vulkan")){options.launchError=QStringLiteral("Vulkan backend not built");return options;}
 #endif
-        const QDir root(explicitSet?QString::fromLocal8Bit(argv[2]):installedSet);
-        QFile f(root.filePath(QStringLiteral("Z_SCENE_SET.json")));
-        if(!f.open(QIODevice::ReadOnly)){options.launchError=QStringLiteral("Missing Z_SCENE_SET.json");return options;}
-        QJsonParseError err;
-        const auto set=QJsonDocument::fromJson(f.readAll(),&err).object();
-        const auto entry=set.value(QStringLiteral("profiles")).toObject().value(profile).toObject();
-        const QString expected=profile+QStringLiteral("/scene.json");
-        if(err.error!=QJsonParseError::NoError||set.value(QStringLiteral("schema")).toInt()!=1||entry.value(QStringLiteral("path")).toString()!=expected){
-            options.launchError=QStringLiteral("Invalid scene profile index");return options;
+        options.profileRoot=QDir(explicitSet?QString::fromLocal8Bit(argv[2]):installedSet).absolutePath();
+        if(!explicitSet){
+            const QStringList paths=defaultScenePaths();
+            options.fallbackScenePath=paths.value(0);
+            options.emergencyScenePath=paths.value(1);
         }
-        const QString candidate=root.filePath(expected);
-        const QString canonical=QFileInfo(candidate).canonicalFilePath();
-        const QString canonicalRoot=QFileInfo(root.absolutePath()).canonicalFilePath();
-        if(canonical.isEmpty()||canonicalRoot.isEmpty()||!canonical.startsWith(canonicalRoot+QStringLiteral("/"))){
-            options.launchError=QStringLiteral("Scene profile missing or outside set: ")+profile;return options;
-        }
-        QFile meta(root.filePath(profile+QStringLiteral("/Z_SCENE_PROFILE.json")));
-        if(!meta.open(QIODevice::ReadOnly)){options.launchError=QStringLiteral("Missing profile manifest");return options;}
-        const auto description=QJsonDocument::fromJson(meta.readAll(),&err).object();
-        if(err.error!=QJsonParseError::NoError||description.value(QStringLiteral("schema")).toInt()!=1||
-           description.value(QStringLiteral("profile")).toString()!=profile||
-           description.value(QStringLiteral("sourceManifestSHA256"))!=entry.value(QStringLiteral("sourceManifestSHA256"))||
-           description.value(QStringLiteral("geometryRevision"))!=entry.value(QStringLiteral("geometryRevision"))){
-            options.launchError=QStringLiteral("Scene profile manifest mismatch");return options;
-        }
-        options.scenePath=canonical;
-        qputenv("CSE_WARP_SCENE_PROFILE",profile.toUtf8());
+        if(profile==QStringLiteral("auto"))qunsetenv("CSE_WARP_SCENE_PROFILE");
+        else qputenv("CSE_WARP_SCENE_PROFILE",profile.toUtf8());
         return options;
     }
     qunsetenv("CSE_WARP_SCENE_PROFILE");
@@ -4939,6 +5283,10 @@ int main(int argc,char** argv){
     const QIcon icon=loadApplicationIcon();
     if(!icon.isNull())app.setWindowIcon(icon);
 
+    if(qEnvironmentVariableIntValue("CSE_WARP_START_NRU")==1){
+        qWarning("NRU012 is disabled in the GENESIS 008 WARP application.");
+        qunsetenv("CSE_WARP_START_NRU");
+    }
     const LaunchOptions options=parseLaunchOptions(argc,argv);
     if(!options.launchError.isEmpty()){
         QMessageBox::critical(nullptr,QStringLiteral("Z Scene Compiler"),options.launchError);
@@ -4946,7 +5294,7 @@ int main(int argc,char** argv){
     }
     int exitCode=0;
     {
-    V17Window window(options.scenePath,options.textureResolution,options.fallbackScenePath);
+    V17Window window(options.scenePath,options.textureResolution,options.fallbackScenePath,options.profileRoot,options.emergencyScenePath);
     runSmokeChecks(window,options);
     const QString lt2BenchOutput=qEnvironmentVariable("CSE_WARP_LT2_BENCH_OUTPUT");
     if(!lt2BenchOutput.isEmpty())window.startLt2AsyncBench(lt2BenchOutput);

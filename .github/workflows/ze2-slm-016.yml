@@ -1,0 +1,49 @@
+name: ZE2 SLM 016 — local memory experiment
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/ze2-slm-016.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Generate original-shader variants and build standalone benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/ZE2_SLM_016 | Out-Null
+          python v17/research/ze2_slm_016_generate.py package/ZE2_SLM_016/slm-shaders
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cl.exe /nologo /std:c++17 /EHsc /O2 /MT v17/research/ze2_slm_016_bench.cpp /Fe:package/ZE2_SLM_016/ZE2_SLM_016.exe /link d3d11.lib d3dcompiler.lib dxgi.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item docs/research/ZE2_SLM_016.md package/ZE2_SLM_016/README.md
+          @('@echo off','cd /d "%~dp0"','ZE2_SLM_016.exe > ZE2_SLM_016.log 2>&1','type ZE2_SLM_016.log','pause') | Set-Content package/ZE2_SLM_016/ZE2_SLM_016.bat -Encoding ascii
+      - name: Validate every variant on WARP and retain exact results
+        shell: pwsh
+        run: |
+          Push-Location package/ZE2_SLM_016
+          & ./ZE2_SLM_016.exe --warp
+          $code=$LASTEXITCODE
+          Pop-Location
+          if ($code) { exit $code }
+          $rows=@(Import-Csv package/ZE2_SLM_016/ZE2_SLM_016.csv)
+          if ($rows.Count -ne 36 -or @($rows | Where-Object { $_.identical -ne '1' -or $_.warp -ne '1' }).Count) { throw 'Incomplete WARP parity' }
+          Move-Item package/ZE2_SLM_016/ZE2_SLM_016.csv WARP_PARITY.csv
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZE2-SLM-016-Intel-x64
+          path: package/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZE2-SLM-016-WARP-parity
+          path: WARP_PARITY.csv
+          if-no-files-found: error

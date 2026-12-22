@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "lighting.glsl"
+#include "transport.glsl"
+// Compile-only contract for standalone GLSL helpers, not a production pipeline.
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) buffer Results { vec4 results[]; };
+void main(){
+ vec3 n=vec3(0,0,1),v=normalize(vec3(.1,0,1));
+ vec3 l=spvDiffuseDirection(n,.2,.3);
+ vec3 c=spvBrdf(n,v,l,vec3(.5),.4,.1,vec3(.04),vec3(1));
+ vec2 uv=spvInterpolatedUV(vec2(0),vec2(1,0),vec2(0,1),vec2(.2,.3));
+ vec3 nn=spvInterpolatedNormal(n,v,l,uv);
+ results[0]=vec4(c+nn,spvExhausted(c)?0:spvTransmissionWeight(.9,.04,n,l));
+}

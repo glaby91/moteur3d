@@ -1,4 +1,7 @@
 #include "moteur3d_v17_render.h"
+#ifdef CSE_WARP_SPV_COMPUTE
+#include "vulkan/compute/render_spirv.h"
+#endif
 #include "backends/owned_pixel_image.h"
 #include "escargot/snail_vision.h"
 #include "weather/solar_cycle.h"
@@ -148,7 +151,12 @@ void switchResources(int backend){
     const auto next=resourceFamily(backend);
     const auto release=releaseOnSwitch(previous,next);
     if(release.dx)m3d::releaseDirectX11ResourcesForCurrentThread();
-    if(release.compute)m3d::releaseCompute11SceneResources();
+    if(release.compute){
+        m3d::releaseCompute11SceneResources();
+#ifdef CSE_WARP_SPV_COMPUTE
+        m3d::vkcompute::releaseSpirv();
+#endif
+    }
     if(release.vulkan){
         m3d::releaseVulkanDirectForCurrentThread();
         m3d::releaseVulkanPreviewForCurrentThread();
@@ -180,6 +188,7 @@ void initializeResult(const Request& request,Result& result){
     result.telemetrySamples=request.sampleCount;result.telemetryBounces=request.maxBounces;
     result.generation=request.generation;
     result.backendIndex=request.backend;
+    result.lumaProfile=request.lumaProfile;
     result.nativeWindowDetails=request.nativeWindowDetails;
     result.skyCompositing=isRaster(request.backend);
     result.renderThread=reinterpret_cast<quintptr>(QThread::currentThreadId());
@@ -265,6 +274,14 @@ void collectRasterPresentation(const Request& request,BackendResult& backend,
 }
 
 void reportGpuFailure(const BackendResult& backend,Result& result,const RenderWork& work){
+#ifdef CSE_WARP_SPV_COMPUTE
+    if(!work.raster&&qEnvironmentVariable("CSE_WARP_COMPUTE_SPIRV")==QStringLiteral("1")){
+        result.error=QStringLiteral("Échec du rendu Vulkan Compute SPIR-V : %1. Aucun basculement automatique.")
+            .arg(QString::fromStdWString(backend.reason));
+        result.renderer=QStringLiteral("V17 Vulkan Compute SPIR-V — erreur");
+        return;
+    }
+#endif
     result.error=QStringLiteral(
         "Échec du rendu GPU %1 : %2. Aucun basculement automatique vers le CPU.")
         .arg(work.lumaTrace?QStringLiteral("LumaTrace BVH4"):
@@ -348,7 +365,10 @@ Result finalizeResult(const Request& request,Result result,RenderWork& work){
     result.milliseconds=work.stats.ms+work.shadowBuildMs;
     result.lumaTrace2Pending=work.stats.lumaTrace2Pending;
     if(isLumaTrace(request.backend)&&work.stats.gpu){
-        if(work.stats.lumaTrace15Enabled)result.renderer+=QStringLiteral(" — LT2 V15 / MEMORY 004 — %1 charts / %2 triangles").arg(work.stats.lumaTrace15Charts).arg(work.stats.lumaTrace15Mapped);
+        if(work.stats.lumaTrace15Enabled)result.renderer+=(request.lumaProfile==25
+            ?QStringLiteral(" — LT2.5 / V15 / MEMORY 004 — %1 charts / %2 triangles")
+            :QStringLiteral(" — LT2 V15 / MEMORY 004 — %1 charts / %2 triangles"))
+                .arg(work.stats.lumaTrace15Charts).arg(work.stats.lumaTrace15Mapped);
         else if(work.stats.lumaTrace2Enabled)result.renderer+=QStringLiteral(" — LT2 legacy");
         else result.renderer+=QStringLiteral(" — LT1");
     }
@@ -409,13 +429,15 @@ static Result executeImpl(const Request& request){
     m3d::updateLighting(request.renderHour,request.scene->solarPolicy);
     const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
         request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr,
-        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr);
+        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr,request.lumaProfile);
     const bool prepared=request.lt2PrepEnabled&&isLumaTrace(request.backend)&&request.directPresent&&
         request.lt2Prepared&&request.lt2Prepared->key==expected;
     const auto camera=prepared?request.lt2Prepared->value.camera:
         scenecompat::makeCamera(request.cameraPose,request.width,request.height);
     if(prepared){
         result.lt2PrepHit=true;
+        result.lt25VisibilityMemoHit=request.lt2Prepared->value.lt25MemoHit;
+        result.lt25FastVisibility=request.lt2Prepared->value.lt25FastVisibility;
         result.lt2PrepMs=request.lt2Prepared->computeMs;
         result.lt2PrepAgeMs=std::chrono::duration<double,std::milli>(
             cse::lt2::CameraPreparation::Clock::now()-request.lt2Prepared->finished).count();
@@ -459,3 +481,4 @@ Result execute(const Request& request){
     return result;
 }
 } // namespace cse::v17render
+

@@ -14,6 +14,7 @@
 #include <set>
 #include <chrono>
 #include <deque>
+#include <algorithm>
 namespace m3d::escargot::projected {
 constexpr uint32_t maxReceivers=4,rayBudget=768,triangleBudget=120000,maxSources=160;
 struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;uint64_t residentPlanSignature=0;uint32_t asyncRankHits=0;};
@@ -104,7 +105,32 @@ struct ResidentSourceBlock{EscargotResidentBlock draw;Box bounds;bool alpha=fals
 
 struct Seen{uint32_t last=0,hits=0;};
 struct TriangleRef{uint32_t id;float depth;};
+// R015: stable counting sort by padded resident width. Preserve the exact
+// order of equal-width blocks (the GPU's instance order is observable).
+inline void stableResidentWidthSort(std::vector<EscargotResidentBlock>& blocks,
+                                    std::vector<EscargotResidentBlock>& scratch){
+    static const bool enabled=[](){
+        const char* v=std::getenv("CSE_WARP_ESCARGOT_OPT_WIDTH_BUCKET");
+        return !v||std::strcmp(v,"0")!=0;
+    }();
+    const auto compare=[](const EscargotResidentBlock& x,const EscargotResidentBlock& y){
+        return escargotResidentWidth(x.count)<escargotResidentWidth(y.count);
+    };
+    if(!enabled||blocks.size()<64){std::stable_sort(blocks.begin(),blocks.end(),compare);return;}
+    std::array<size_t,33> cursor{};
+    for(const auto& block:blocks){
+        const auto width=escargotResidentWidth(block.count);
+        if(width>=cursor.size()){std::stable_sort(blocks.begin(),blocks.end(),compare);return;}
+        ++cursor[width];
+    }
+    size_t offset=0;
+    for(auto& c:cursor){const auto n=c;c=offset;offset+=n;}
+    scratch.resize(blocks.size());
+    for(const auto& block:blocks)scratch[cursor[escargotResidentWidth(block.count)]++]=block;
+    blocks.swap(scratch);
+}
 class Session {
+    std::vector<EscargotResidentBlock> solidSortScratch_;
     const v16::Runtime& rt_;std::vector<uint32_t> owners_;std::unique_ptr<Traversal> trace_;
     std::vector<Candidate> catalogue_;std::vector<ReceiverPatch> patches_;
     uint32_t curvedCount_=0;
@@ -956,7 +982,7 @@ class Session {
 
         for(size_t k=0;k<admitted.size();++k){
             auto& rw=work[k];
-            std::stable_sort(rw.solid.begin(),rw.solid.end(),[](const EscargotResidentBlock& x,const EscargotResidentBlock& y){return escargotResidentWidth(x.count)<escargotResidentWidth(y.count);});
+            stableResidentWidthSort(rw.solid,solidSortScratch_);
             std::sort(rw.alpha.begin(),rw.alpha.end(),[](const AlphaBlock& x,const AlphaBlock& y){return x.depth==y.depth?x.block.first<y.block.first:x.depth>y.depth;});
         }
         m.sortMs+=ms(stage);stage=Clock::now();
@@ -1322,7 +1348,7 @@ public:
                     if(count>oldCount){++usedSources;++m.sources;}
                 }
                 m.cullMs+=ms(stage);stage=Clock::now();
-                std::stable_sort(solid.begin(),solid.end(),[](const EscargotResidentBlock& x,const EscargotResidentBlock& y){return escargotResidentWidth(x.count)<escargotResidentWidth(y.count);});
+                stableResidentWidthSort(solid,solidSortScratch_);
                 std::sort(alpha.begin(),alpha.end(),[](const AlphaBlock& x,const AlphaBlock& y){return x.depth==y.depth?x.block.first<y.block.first:x.depth>y.depth;});
                 m.sortMs+=ms(stage);stage=Clock::now();
                 EscargotProjectedRange r;r.receiver=a.object;r.first=m.triangles*3;r.opaque=opaqueCount*3;r.transparent=alphaCount*3;

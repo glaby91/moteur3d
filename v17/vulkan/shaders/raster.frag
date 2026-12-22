@@ -196,7 +196,8 @@ void main() {
      t-=n*dot(n,t);
      float t2=dot(t,t);
      if(t2>1e-30){
-       t*=inversesqrt(t2);vec3 b=normalize(cross(n,t))*(dot(cross(n,t),rawB)<0.0?-1.0:1.0);
+       t*=inversesqrt(t2);vec3 bitangentAxis=cross(n,t);
+       vec3 b=normalize(bitangentAxis)*(dot(bitangentAxis,rawB)<0.0?-1.0:1.0);
        vec3 detail=normalize(nm.xyz*2.0-1.0);detail.xy*=1.25;
        n=normalize(mat3(t,b,n)*detail);
      }
@@ -247,6 +248,9 @@ void main() {
  }
  bool localSpecEligible=poolWater||f.materialProps[m].z<.65||rough<.14||(metal>.08&&rough<.50);
  int lightCount=clamp(int(p.controls.w),0,256);
+ // VLK-R007: material-dependent specular constants are invariant across lights.
+ float pointPower=(authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0);
+ float pointStrength=(authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035);
  for(int i=0;i<lightCount;i++){
    vec3 delta=p.lightPos[i].xyz-world;
    float radius=p.lightPos[i].w;
@@ -262,7 +266,7 @@ void main() {
    vec3 localIrradiance=p.lightRgb[i].rgb*energy*max(0.0,dot(n,toLight));
    color+=(balanced?base*localIrradiance:localIrradiance)*zmDiffuse;
    if(localSpecEligible&&energy!=0.0){
-      float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),((authoredRaster&16u)!=0u?power:clamp(power,8.0,120.0)))*((authoredRaster&8u)!=0u?p.specular[m].x:max(p.specular[m].x,.035))*energy;
+      float pointSpec=pow(clamp(dot(V,reflect(-toLight,n)),0.0,1.0),pointPower)*pointStrength*energy;
       color+=tint*p.lightRgb[i].rgb*pointSpec*specFactor;
    }
  }
@@ -273,7 +277,7 @@ void main() {
    if(zmMetal>0.0)environmentEnergy=dot(irradiance,vec3(.2126,.7152,.0722));
  }
  if(zmMetal>0.0){
-   vec3 v=normalize(f.eye.xyz-world);
+   vec3 v=V;
    float r=rough;
    float reflectedY=2.0*clamp(dot(n,v),0.0,1.0)*n.y-v.y;
    float directional=1.0+0.55*(1.0-r*r)*clamp(reflectedY,-1.0,1.0);
@@ -291,7 +295,7 @@ void main() {
    color=positive*(compressed/max(lum,.000001));
  }
  if(poolWater){
-   vec3 v=normalize(f.eye.xyz-world);
+   vec3 v=V;
    float incidence=1.0-clamp(dot(n,v),0.0,1.0);
    float fresnelWater=.02+.98*pow(incidence,5.0);
    float stripe=pow(clamp(.5+.5*sin(world.x*1.4+world.z*.37),0.0,1.0),14.0);

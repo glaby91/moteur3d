@@ -149,7 +149,13 @@ function New-Report([string]$Dir) {
   $sections.Add("<h2>$title - fenetre $latest</h2>")
   $sections.Add(($visible|Select-Object host_end_ms,slice,subslice,module,metric,unit,count,mean,max,observed_mean_level,signal|ConvertTo-Html -Fragment|Out-String))
  }
- $body='<h1>Z GPU Analyzer - mesures locales</h1><p>Derniere fenetre de chaque groupe; groupes non simultanes. Une valeur elevee ne signifie pas automatiquement une saturation. Slice/SubSlice -1 : agregee ou inconnue. Les compteurs de disponibilite eleves indiquent une disponibilite, pas une surcharge.</p>'+($sections -join '')
+ $weightedPath=Join-Path $Dir 'weighted_metrics.csv'
+ $weightedHtml=''
+ if(Test-Path -LiteralPath $weightedPath){
+  $weightedRows=@(Import-Csv -LiteralPath $weightedPath|Where-Object{$_.scope -eq 'session'})
+  if($weightedRows.Count){$weightedHtml='<h2>Session - moyennes ponderees</h2><p>Temps et cycles sont deux denominateurs distincts. Choisir selon la definition du compteur; vide signifie poids indisponible. Les groupes ne sont pas simultanes.</p>'+($weightedRows|Select-Object group,set,metric,unit,slice,subslice,time_count,time_ns,time_weighted_mean,cycle_count,gpu_clocks,cycle_weighted_mean|ConvertTo-Html -Fragment|Out-String)}
+ }
+ $body='<h1>Z GPU Analyzer - mesures locales</h1><p>Derniere fenetre de chaque groupe; groupes non simultanes. Une valeur elevee ne signifie pas automatiquement une saturation. Slice/SubSlice -1 : agregee ou inconnue. Les compteurs de disponibilite eleves indiquent une disponibilite, pas une surcharge.</p>'+$weightedHtml+'<h2>Dernieres fenetres - moyennes arithmetiques historiques</h2>'+($sections -join '')
  $head='<meta charset="utf-8"><style>body{font:15px Segoe UI,sans-serif;background:#141a22;color:#e4e9ef;margin:28px}h2{color:#8ed1fc;font-size:18px}table{border-collapse:collapse;width:100%;margin-bottom:20px}td,th{padding:7px;border-bottom:1px solid #394758;text-align:left}th{background:#263442}p{max-width:1000px}</style>'
  ConvertTo-Html -Title 'Z GPU Analyzer' -Head $head -Body $body|Set-Content -LiteralPath (Join-Path $Dir 'report.html') -Encoding UTF8
 }

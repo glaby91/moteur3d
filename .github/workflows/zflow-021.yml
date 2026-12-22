@@ -1,0 +1,65 @@
+name: Z-FLOW 021 — EU latency laboratory
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/zflow-021.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Generate shaders and build micro and real trace benchmarks
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/ZFLOW_021/micro,package/ZFLOW_021/trace | Out-Null
+          python v17/research/zflow_021_generate.py package/ZFLOW_021/flow-shaders
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($kind in @('micro','trace')) {
+            Copy-Item package/ZFLOW_021/flow-shaders ("package/ZFLOW_021/" + $kind + "/flow-shaders") -Recurse
+            $src="v17/research/zflow_021_" + $kind + ".cpp"
+            $exe="package/ZFLOW_021/" + $kind + "/ZFLOW_021_" + $kind + ".exe"
+            cl.exe /nologo /std:c++17 /EHsc /O2 /MT $src "/Fe:$exe" /link d3d11.lib d3dcompiler.lib dxgi.lib
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          Remove-Item package/ZFLOW_021/flow-shaders -Recurse
+          Copy-Item docs/research/ZFLOW_021.md package/ZFLOW_021/README.md
+          @('@echo off','cd /d "%~dp0"','pushd micro','ZFLOW_021_micro.exe > ZFLOW_021_MICRO.log 2>&1','set rc=%errorlevel%','type ZFLOW_021_MICRO.log','popd','if not "%rc%"=="0" goto fail','pushd trace','ZFLOW_021_trace.exe > ZFLOW_021_TRACE.log 2>&1','set rc=%errorlevel%','type ZFLOW_021_TRACE.log','popd','if not "%rc%"=="0" goto fail','echo BENCHMARK COMPLETE','pause','exit /b 0',':fail','echo BENCHMARK FAILED %rc%','pause','exit /b %rc%') | Set-Content package/ZFLOW_021/ZFLOW_021.bat -Encoding ascii
+          foreach ($kind in @('micro','trace')) {
+            $names=if ($kind -eq 'micro') {@('alu_serial','alu_interleave','chase_serial','chase_interleave','linear','random','texture','lighting')} else {@('ref_random','ref_sorted','prefetch_random','prefetch_sorted','triangle')}
+            foreach ($variant in $names) {
+              @('@echo off','cd /d "%~dp0"',("ZFLOW_021_" + $kind + ".exe --profile " + $variant),'pause') | Set-Content ("package/ZFLOW_021/" + $kind + "/PROFILE_" + $variant + ".bat") -Encoding ascii
+            }
+          }
+      - name: Validate microkernels against CPU and real trace against reference
+        shell: pwsh
+        run: |
+          foreach ($kind in @('micro','trace')) {
+            Push-Location ("package/ZFLOW_021/" + $kind)
+            & ("./ZFLOW_021_" + $kind + ".exe") --warp
+            $code=$LASTEXITCODE
+            Pop-Location
+            if ($code) { exit $code }
+            $csv="package/ZFLOW_021/" + $kind + "/ZFLOW_021_" + $kind.ToUpper() + ".csv"
+            $rows=@(Import-Csv $csv)
+            $expected=if ($kind -eq 'micro') {8} else {17}
+            if ($rows.Count -ne $expected -or @($rows | Where-Object { $_.validated -ne '1' -or $_.warp -ne '1' }).Count) { throw "Incomplete $kind validation" }
+            Move-Item $csv ("WARP_" + $kind + ".csv")
+          }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZFLOW-021-Intel-x64
+          path: package/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZFLOW-021-WARP-parity
+          path: WARP_*.csv
+          if-no-files-found: error

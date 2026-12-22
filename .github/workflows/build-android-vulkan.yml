@@ -1,4 +1,4 @@
-name: Android ARM64 Vulkan port probe
+name: Android APK build, optional emulator QA
 run-name: CSE WARP Android V17.037 — build ${{ github.run_number }}
 on:
   push:
@@ -7,6 +7,12 @@ on:
   pull_request:
     paths: ['experiments/android-vulkan/**', 'v16/**', 'v17/**', 'engine/**', 'experiments/2026-10-30-cote-ete-gt/native_v14/**', '.github/workflows/build-android-vulkan.yml', '.github/workflows/qa-android-vulkan.yml']
   workflow_dispatch:
+    inputs:
+      run_emulator_visual_tests:
+        description: 'Run Android emulator rendering and image-comparison tests'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
   actions: read
@@ -156,6 +162,7 @@ jobs:
             build-android/android-build/build/reports/problems/problems-report.html
           if-no-files-found: warn
   reference:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_emulator_visual_tests == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -187,10 +194,11 @@ jobs:
           if-no-files-found: error
   simulation:
     needs: apk
-    if: ${{ needs.apk.result == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_emulator_visual_tests == 'true' && needs.apk.result == 'success' }}
     uses: ./.github/workflows/qa-android-vulkan.yml
   compare:
     needs: [reference, simulation]
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_emulator_visual_tests == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5

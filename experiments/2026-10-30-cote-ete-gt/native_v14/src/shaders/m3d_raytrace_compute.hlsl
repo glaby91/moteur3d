@@ -1,3 +1,7 @@
+#ifndef CSE_GPC_GROUP_X
+#define CSE_GPC_GROUP_X 8
+#define CSE_GPC_GROUP_Y 8
+#endif
 // Moteur3D V16 - Windows D3D11 Compute shader, Shader Model 5.0.
 // Same scene, projection and PBR mip chains as the CPU renderer.
 // Color-managed primary lighting: CPU-GI GGX/Schlick + linear irradiance + ACES/sRGB.
@@ -27,7 +31,12 @@ struct HitInfo {
     float2 bary;
     uint primitive;
 };
-cbuffer Frame : register(b0) {
+#ifdef CSE_VULKAN_COMPUTE
+#define SPV_BIND(n) [[vk::binding(n,0)]]
+#else
+#define SPV_BIND(n)
+#endif
+SPV_BIND(0) cbuffer Frame : register(b0) {
     float3 eye; float tanHalfFov;
     float3 forward; float aspect;
     float3 right; float nearPlane;
@@ -45,25 +54,40 @@ cbuffer Frame : register(b0) {
 struct GpuLight {
     float3 position; float radius;
     float3 color; float intensity;
-    uint exterior; uint3 padding;
+    uint exterior; uint pad0; uint pad1; uint pad2;
      float4 cone;
 };
-StructuredBuffer<GpuBvhNode> Nodes : register(t0);
-StructuredBuffer<GpuTriangle> Triangles : register(t1);
-StructuredBuffer<uint> PrimitiveOrder : register(t2);
-StructuredBuffer<GpuMaterial> Materials : register(t3);
+SPV_BIND(1) StructuredBuffer<GpuBvhNode> Nodes : register(t0);
+SPV_BIND(2) StructuredBuffer<GpuTriangle> Triangles : register(t1);
+SPV_BIND(3) StructuredBuffer<uint> PrimitiveOrder : register(t2);
+SPV_BIND(4) StructuredBuffer<GpuMaterial> Materials : register(t3);
 // Each material owns three slices: color, tangent-space normal, roughness.
-Texture2DArray<float4> PbrMaps : register(t4);
-StructuredBuffer<GpuLight> Lights : register(t5);
+SPV_BIND(5) Texture2DArray<float4> PbrMaps : register(t4);
+SPV_BIND(6) StructuredBuffer<GpuLight> Lights : register(t5);
 // The low-res GI buffers hold untonemapped diffuse radiance and hit normal/depth.
 // They are read only in CSMain and written only in CSIndirect; never bound
 // concurrently as SRV+UAV in D3D11.
+#ifdef CSE_VULKAN_COMPUTE
+SPV_BIND(8) RWStructuredBuffer<float4> IndirectData;
+SPV_BIND(9) RWStructuredBuffer<float4> GeometryData;
+SPV_BIND(10) RWStructuredBuffer<uint> OutputData;
+SPV_BIND(11) RWStructuredBuffer<uint4> PrimaryData;
+#define LOAD_GEO(p) GeometryData[(p).x+(p).y*indirectWidth]
+#define LOAD_GI(p) IndirectData[(p).x+(p).y*indirectWidth]
+#define STORE_GEO(p,v) GeometryData[(p).x+(p).y*indirectWidth]=(v)
+#define STORE_GI(p,v) IndirectData[(p).x+(p).y*indirectWidth]=(v)
+#else
 Texture2D<float4> IndirectRadiance : register(t6);
 Texture2D<float4> IndirectGeometry : register(t7);
 RWTexture2D<float4> IndirectOut : register(u1);
 RWTexture2D<float4> IndirectGeoOut : register(u2);
-SamplerState RepeatTrilinear : register(s0);
 RWTexture2D<float4> Output : register(u0);
+#define LOAD_GEO(p) IndirectGeometry.Load(int3(p,0))
+#define LOAD_GI(p) IndirectRadiance.Load(int3(p,0))
+#define STORE_GEO(p,v) IndirectGeoOut[p]=(v)
+#define STORE_GI(p,v) IndirectOut[p]=(v)
+#endif
+SPV_BIND(7) SamplerState RepeatTrilinear : register(s0);
 
 // CPU GI packHdr() uses ACES + sRGB, not raw saturate.
 float3 srgbToLinear(float3 c) {
@@ -87,11 +111,11 @@ float3 background(Ray ray) {
     float aureole=pow(alignment,64.f)*.065f*saturate(sunStrength/2.8f);
     return srgbToLinear(saturate(sky+sunColor*aureole));
 }
-bool intersectBounds(Ray ray,float3 bmin,float3 bmax,float limit) {
-    float nearT=max(nearPlane,.0001f),farT=limit;
+bool intersectBounds(Ray ray,bool3 parallel,float rayNear,float3 bmin,float3 bmax,float limit) {
+    float nearT=rayNear,farT=limit;
     [unroll] for(uint axis=0;axis<3;++axis) {
         float origin=ray.origin[axis],direction=ray.direction[axis];
-        if(abs(direction)<1e-8f) {
+        if(parallel[axis]) {
             if(origin<bmin[axis]||origin>bmax[axis])return false;
         } else {
             float a=(bmin[axis]-origin)/direction;
@@ -125,6 +149,9 @@ bool intersectTriangle(Ray ray,GpuTriangle tri,out float t,out float2 uv) {
 uint traceClosest(Ray ray,float limit,bool shadowOnly,uint skipPrimitive,out HitInfo hit) {
     hit.t=limit;hit.bary=float2(0,0);hit.primitive=0;
     if(nodeCount==0||rootIndex>=nodeCount)return 0;
+    // GPC-R002: ray invariants shared by every visited BVH node.
+    const bool3 parallel=abs(ray.direction)<1e-8f;
+    const float rayNear=max(nearPlane,.0001f);
     uint stack[64],sp=1;
     stack[0]=rootIndex;
     bool found=false;
@@ -134,7 +161,7 @@ uint traceClosest(Ray ray,float limit,bool shadowOnly,uint skipPrimitive,out Hit
         uint index=stack[--sp];
         if(index>=nodeCount)return 2;
         GpuBvhNode node=Nodes[index];
-        if(!intersectBounds(ray,node.boundsMin,node.boundsMax,hit.t))continue;
+        if(!intersectBounds(ray,parallel,rayNear,node.boundsMin,node.boundsMax,hit.t))continue;
         if(node.count>0) {
             [loop] for(uint i=0;i<node.count;++i) {
                 if(node.first+i>=triangleCount)return 2;
@@ -222,9 +249,14 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
                    base,metallic);
     float3 L=normalize(sunDirection);
     float visibilityFactor=1.f;
-    if(dot(n,L)>.0001f) {
-        float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
+    // GPC-R005: lazily prepare the same geometric normal for all shadow rays.
+    float3 geom=float3(0,0,0);
+    bool geomReady=false;
+    // GPC-R006: zero solar radiance cannot contribute a shadowed BRDF term.
+    if(sunStrength!=0.f&&dot(n,L)>.0001f) {
+        geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
         if(dot(geom,ray.direction)>0.f)geom=-geom;
+        geomReady=true;
         Ray shadow;shadow.origin=p+geom*.035f+L*.025f;shadow.direction=L;
         HitInfo blocker;
         uint state=traceClosest(shadow,1000.f,true,hit.primitive,blocker);
@@ -242,12 +274,18 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
         float3 delta=light.position-p;
         float d2=dot(delta,delta),r2=light.radius*light.radius;
         if(d2<1.e-5f||d2>=r2)continue;
+        // GPC-R003: reject lights behind the surface before normalization.
+        // Keep the original positive normalized-dot threshold below.
+        if(dot(n,delta)<=0.f)continue;
         float distance=sqrt(d2),edge=1.f-distance/light.radius;
         float3 lightDir=delta/distance;
         float beam=light.cone.w<0.0?1.0:saturate((dot(light.cone.xyz,-lightDir)-light.cone.w)*4.0);
         if(beam<=0.0||dot(n,lightDir)<=.0001f)continue;
-        float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
-        if(dot(geom,ray.direction)>0.f)geom=-geom;
+        if(!geomReady){
+            geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
+            if(dot(geom,ray.direction)>0.f)geom=-geom;
+            geomReady=true;
+        }
         Ray pointShadow;pointShadow.origin=p+geom*.035f+lightDir*.025f;
         pointShadow.direction=lightDir;
         HitInfo pointBlocker;
@@ -301,12 +339,13 @@ float3 secondaryRadiance(Ray ray,uint maxBounces,uint seed) {
             if(transmission<=.05f) {
                 result+=throughput*lit;
                 if(bounce+1u>=maxBounces)return result;
+                // GPC-R007: terminate exhausted paths before building their next normal.
+                throughput*=base*(1.f-saturate(material.metallic));
+                if(max(throughput.x,max(throughput.y,throughput.z))<.02f)return result;
                 float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
                 if(dot(geom,ray.direction)>0.f)geom=-geom;
                 float3 transportNormal=normalize(geom*.85f+n*.15f);
                 if(dot(transportNormal,ray.direction)>0.f)transportNormal=-transportNormal;
-                throughput*=base*(1.f-saturate(material.metallic));
-                if(max(throughput.x,max(throughput.y,throughput.z))<.02f)return result;
                 float3 axis=abs(transportNormal.y)<.9f?float3(0.f,1.f,0.f):float3(1.f,0.f,0.f);
                 float3 tangent=normalize(cross(axis,transportNormal));
                 float3 bitangent=normalize(cross(transportNormal,tangent));
@@ -391,7 +430,7 @@ float3 reusableBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
             int2 p=cell+int2(ix,iy);
             if(p.x<0||p.y<0||p.x>=int(indirectWidth)||p.y>=int(indirectHeight))
                 continue;
-            float4 geometry=IndirectGeometry.Load(int3(p,0));
+            float4 geometry=LOAD_GEO(p);
             if(geometry.w<=0.f || abs(geometry.w-depth)>max(.09f,depth*.015f))
                 continue;
             float normalFit=dot(geom,geometry.xyz);
@@ -400,7 +439,7 @@ float3 reusableBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
             float weight=weights.x*weights.y*
                 saturate((normalFit-.88f)/.12f);
             if(weight<=1e-5f)continue;
-            result+=IndirectRadiance.Load(int3(p,0)).rgb*weight;
+            result+=LOAD_GI(p).rgb*weight;
             weightSum+=weight;
         }
     }
@@ -416,7 +455,7 @@ float3 reusableBounce(Ray primary,HitInfo hit,float3 n,float3 albedo,
 
 // This pass runs at 1/2 resolution in each axis, tracing 1/4 as many
 // expensive secondary GI samples. G-buffer filtering is deferred to CSMain.
-[numthreads(8,8,1)]
+[numthreads(CSE_GPC_GROUP_X,CSE_GPC_GROUP_Y,1)]
 void CSIndirect(uint3 tid:SV_DispatchThreadID) {
     if(tid.x>=indirectWidth||tid.y>=indirectHeight)return;
     float2 xy=float2(tid.xy)*2.f+1.f;
@@ -439,8 +478,7 @@ void CSIndirect(uint3 tid:SV_DispatchThreadID) {
                            tri.n1*hit.bary.x+tri.n2*hit.bary.y);
         float2 tex=textureCoordinates(tri,hit.bary);
         float mip=estimateMip(tri,hit.t);
-        float3 albedo=srgbToLinear(PbrMaps.SampleLevel(
-                RepeatTrilinear,float3(tex,tri.material*3),mip).rgb);
+        // GPC-R001: incoming radiance is material-independent; no albedo fetch.
         float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
                                     float3(tex,tri.material*3+1),mip).xyz*2.f-1.f;
         if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
@@ -452,19 +490,28 @@ void CSIndirect(uint3 tid:SV_DispatchThreadID) {
         float3 incoming=mat.metallic>=.99f?float3(0.f,0.f,0.f):
                          diffuseBounce(ray,hit,n,float3(1.f,1.f,1.f),0.f,
                                        tid.x+tid.y*indirectWidth);
-        IndirectOut[tid.xy]=float4(incoming,1.f);
-        IndirectGeoOut[tid.xy]=float4(geom,depth);
+        STORE_GI(tid.xy,float4(incoming,1.f));
+        STORE_GEO(tid.xy,float4(geom,depth));
         return;
     }
-    IndirectOut[tid.xy]=float4(0.f,0.f,0.f,0.f);
-    IndirectGeoOut[tid.xy]=float4(0.f,0.f,0.f,-1.f);
+    STORE_GI(tid.xy,float4(0.f,0.f,0.f,0.f));
+    STORE_GEO(tid.xy,float4(0.f,0.f,0.f,-1.f));
 }
 float4 tracePrimary(Ray ray,uint2 pixelCoord) {
     float3 accumulated=float3(0,0,0);
     float throughput=1.f;
     [loop] for(uint layer=0;layer<6;++layer) {
         HitInfo hit;
-        uint status=traceClosest(ray,farPlane,false,0xffffffffu,hit);
+        uint status;
+#ifdef CSE_VULKAN_COMPUTE
+        // Exact primary-ray reuse only; subsequent glass/shadow/GI rays trace normally.
+        if(layer==0u && framePadding.x!=0u) {
+            uint4 h=PrimaryData[pixelCoord.x+pixelCoord.y*width];
+            hit.t=asfloat(h.x); hit.bary=float2(asfloat(h.y),asfloat(h.z)); hit.primitive=h.w;
+            status=h.w==0xffffffffu?0u:(h.w==0xfffffffeu?2u:1u);
+        } else
+#endif
+        status=traceClosest(ray,farPlane,false,0xffffffffu,hit);
         if(status==2)return float4(1,0,1,1);
         if(status==0) {
             accumulated+=background(ray)*throughput;
@@ -522,7 +569,7 @@ float4 tracePrimary(Ray ray,uint2 pixelCoord) {
     accumulated+=throughput*background(ray);
     return float4(accumulated,1);
 }
-[numthreads(8,8,1)]
+[numthreads(CSE_GPC_GROUP_X,CSE_GPC_GROUP_Y,1)]
 void CSMain(uint3 tid:SV_DispatchThreadID) {
     // True quarter-size GPU dispatch: one invocation per sampled primary
     // pixel, NOT a full-resolution dispatch with 75% inactive lanes.
@@ -533,5 +580,26 @@ void CSMain(uint3 tid:SV_DispatchThreadID) {
     // Matches CPU: tanHalfFov is HORIZONTAL, vertical half-FOV = tanHalfFov/aspect.
     ray.direction=normalize(forward+right*uv.x*tanHalfFov-
                             up*uv.y*(tanHalfFov/aspect));
+#ifdef CSE_VULKAN_COMPUTE
+    uint3 rgb=(uint3)round(saturate(encodeHdr(tracePrimary(ray,pixel).rgb))*255.f);
+    OutputData[pixel.x+pixel.y*width]=0xff000000u|(rgb.r<<16)|(rgb.g<<8)|rgb.b;
+#else
     Output[pixel]=float4(encodeHdr(tracePrimary(ray,pixel).rgb),1.f);
+#endif
 }
+
+
+#ifdef CSE_VULKAN_COMPUTE
+[numthreads(CSE_GPC_GROUP_X,CSE_GPC_GROUP_Y,1)]
+void CSVisibility(uint3 tid:SV_DispatchThreadID) {
+    uint2 pixel=primaryQuarter!=0u?tid.xy*2u:tid.xy;
+    if(pixel.x>=width||pixel.y>=height)return;
+    float2 uv=((float2(pixel)+.5f)/float2(width,height))*2.f-1.f;
+    Ray ray;ray.origin=eye;
+    ray.direction=normalize(forward+right*uv.x*tanHalfFov-up*uv.y*(tanHalfFov/aspect));
+    HitInfo hit;
+    uint status=traceClosest(ray,farPlane,false,0xffffffffu,hit);
+    PrimaryData[pixel.x+pixel.y*width]=uint4(asuint(hit.t),asuint(hit.bary.x),
+        asuint(hit.bary.y),status==1u?hit.primitive:(status==0u?0xffffffffu:0xfffffffeu));
+}
+#endif

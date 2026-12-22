@@ -93,7 +93,7 @@ struct Result {
     uint32_t zReflectActive=0,zReflectTotal=0,zReflectDeferred=0;
     double zReflectSelectUs=0; bool zReflectEnabled=false;
     bool lumaTrace2Pending=false;
-    bool lt2PrepEnabled=false,lt2PrepHit=false;
+    bool lt2PrepEnabled=false,lt2PrepHit=false,lt25VisibilityMemoHit=false,lt25FastVisibility=false;
     bool shadowPrefetchHit=false;
     double shadowPrefetchWaitMs=0,shadowPrefetchComputeMs=0;
     double lt2PrepMs=0,lt2PrepAgeMs=0;
@@ -106,6 +106,7 @@ struct Result {
     QString requestStamp;
     uint64_t generation=0;
     int backendIndex=-1;
+    int lumaProfile=0;
     quintptr renderThread=0;
 };
 
@@ -143,6 +144,7 @@ struct Request {
     int width=0;
     int height=0;
     int backend=0;
+    int lumaProfile=0; // 0 keeps environment-controlled benchmark behavior; 1, 2, 25 are UI profiles.
     bool directPresent=false;
     quintptr nativeHandle=0;
     void* sharedVulkanInstance=nullptr;

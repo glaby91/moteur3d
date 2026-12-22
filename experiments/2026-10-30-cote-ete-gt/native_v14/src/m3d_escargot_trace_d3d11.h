@@ -11,6 +11,16 @@
 #include <limits>
 namespace m3d::escargot_gpu {
 using Microsoft::WRL::ComPtr;
+// Process-start opt-in only: both entry points use the same exact division.
+// A missing or non-'1' value retains the original shader.
+inline bool residual026Enabled(){
+    static const bool enabled=[](){wchar_t value[2]{};return GetEnvironmentVariableW(L"CSE_WARP_ZFLOW_RESIDUAL_026",value,2)==1&&value[0]==L'1';}();
+    return enabled;
+}
+inline const D3D_SHADER_MACRO* residual026Defines(){
+    static const D3D_SHADER_MACRO defines[]={{"CSE_ZFLOW_RESIDUAL_026","1"},{nullptr,nullptr}};
+    return residual026Enabled()?defines:nullptr;
+}
 // A bounded nearest-hit compute kernel. Original primitive IDs, all triangles,
 // no material filter. A stack overflow is explicit status=2, never a miss.
 inline constexpr char kTrace[] = R"(
@@ -81,6 +91,28 @@ float cpuDivide(float a,float b){
     uint qb=asuint(approx)&0x7fffffffu;int qe=int(qb>>23);
     uint qm=(qb&0x7fffffu)|0x800000u;
     uint mantissa=qe==exponent?qm:(qe==exponent+1?0x1000000u:(qe==exponent-1?qm>>1:0u));
+#ifdef CSE_ZFLOW_RESIDUAL_026
+    // N is the exact scaled mantissa numerator, P is one wide product.
+    uint shiftCount=23u+sh;
+    uint2 numerator=uint2(ma<<shiftCount,ma>>(32u-shiftCount));
+    if(mantissa>=0x7ffffeu&&mantissa<=0x1000002u){
+        for(uint attempt=0;attempt<3;++attempt){
+            uint2 p=wideProduct(mantissa,mb);
+            uint lo=numerator.x-p.x;
+            uint hi=numerator.y-p.y-uint(numerator.x<p.x);
+            bool negative=asint(hi)<0;
+            // A high word outside the small signed interval is certainly
+            // farther than half a divisor. The -2^32 case is not zero.
+            bool small=negative?(hi==0xffffffffu&&lo!=0u):(hi==0u);
+            uint mag=negative?0u-lo:lo;
+            uint halfDiv=mb>>1;
+            bool tooFar=!small||mag>halfDiv||
+                (mag==halfDiv&&(mb&1u)==0u&&(mantissa&1u)!=0u);
+            if(tooFar){mantissa=negative?mantissa-1u:mantissa+1u;continue;}
+            return packQuotient(signBits,exponent,mantissa);
+        }
+    }
+#else
     uint shiftCount=24u+sh;
     uint2 numerator=uint2(ma<<shiftCount,ma>>(32u-shiftCount));
     // Usually zero or one correction; exact midpoint and round-to-even.
@@ -93,6 +125,7 @@ float cpuDivide(float a,float b){
             return packQuotient(signBits,exponent,mantissa);
         }
     }
+#endif
     // Exact restoring division if the hardware estimate is unexpectedly far.
     uint remainder=ma<<sh;mantissa=0;
     for(uint bitIndex=0;bitIndex<24;++bitIndex){
@@ -329,7 +362,7 @@ public:
         if(device_!=device){*this=TraceBatch{};device_=device;}
         if(!shader_){
             ComPtr<ID3DBlob> code,log;
-            HRESULT hr=D3DCompile(kTrace,sizeof(kTrace)-1,"EscargotTrace",nullptr,nullptr,"CSTrace","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&log);
+            HRESULT hr=D3DCompile(kTrace,sizeof(kTrace)-1,"EscargotTrace",residual026Defines(),nullptr,"CSTrace","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&log);
             if(FAILED(hr)){error=L"Escargot trace shader: ";if(log){const char* p=static_cast<const char*>(log->GetBufferPointer());for(size_t j=0;j<std::min<size_t>(log->GetBufferSize(),2048);++j)error.push_back(wchar_t(static_cast<unsigned char>(p[j])));}return false;}
             if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader_))){error=L"Escargot trace shader creation";return false;}
         }
@@ -374,7 +407,7 @@ public:
         if(!pathShader_){
             std::string source=std::string(kTrace)+kPaths;
             ComPtr<ID3DBlob> code,log;
-            auto hr=D3DCompile(source.data(),source.size(),"EscargotPaths",nullptr,nullptr,"CSPaths","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&log);
+            auto hr=D3DCompile(source.data(),source.size(),"EscargotPaths",residual026Defines(),nullptr,"CSPaths","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&log);
             if(FAILED(hr)){error=L"Escargot paths shader: ";if(log){const char* p=static_cast<const char*>(log->GetBufferPointer());for(size_t j=0;j<std::min<size_t>(log->GetBufferSize(),4096);++j)error.push_back(wchar_t(static_cast<unsigned char>(p[j])));}return false;}
             if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pathShader_))){error=L"Escargot paths shader creation";return false;}
         }

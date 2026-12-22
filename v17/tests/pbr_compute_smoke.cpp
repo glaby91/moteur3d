@@ -158,6 +158,31 @@ int main(int argc,char** argv){
             return 20;
         }
     }
+    // Dispatch groups must preserve exact colors, including odd image extents.
+    const auto oddCamera=v16::makeCamera(mixed.runtime.cameras.first(),31,19);
+    std::vector<uint32_t> groupReference;
+    for(const char* shape:{"8x8","16x4","32x2","8x4","16x8"}){
+        if(_putenv_s("CSE_WARP_GPC_GROUP_004",shape)!=0)return 24;
+        std::vector<uint32_t> full,sparse;
+        Stats fullStats,sparseStats;
+        error.clear();
+        if(!renderCompute11Preview(mixed.runtime.renderScene,oddCamera,31,19,
+                                   full,fullStats,error)||full.size()!=589||
+           fullStats.primarySamples!=589)return 25;
+        if(groupReference.empty())groupReference=full;
+        if(full!=groupReference){qCritical()<<"GPC group color regression"<<shape;return 26;}
+        if(_putenv_s("M3D_PRIMARY_RAYS_25","1")!=0)return 27;
+        const bool ok=renderCompute11Preview(mixed.runtime.renderScene,oddCamera,
+                                            31,19,sparse,sparseStats,error);
+        _putenv_s("M3D_PRIMARY_RAYS_25","");
+        if(!ok||sparse.size()!=589||sparseStats.primarySamples!=160)return 28;
+        for(int y=0;y<19;++y)for(int x=0;x<31;++x){
+            const auto p=size_t(y)*31+x,donor=size_t(y&~1)*31+(x&~1);
+            if(sparse[p]!=full[donor])return 29;
+        }
+        qInfo()<<"GPC group exact full/quarter odd extent:"<<shape;
+    }
+    _putenv_s("CSE_WARP_GPC_GROUP_004","");
     // CPU must enforce the same genuine sample budget and leave its donor
     // pixels bit-identical to a full-resolution CPU reference frame.
     m3d::Stats shadowStats;

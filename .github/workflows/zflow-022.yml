@@ -1,0 +1,62 @@
+name: Z-FLOW 022b — corrected roundtrip A-B
+on:
+  push:
+    branches: ['feature/lt25-temporal-core-001']
+    paths: ['.github/workflows/zflow-022.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build standalone quick benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/ZFLOW_022 | Out-Null
+          python v17/research/zflow_021_generate.py package/ZFLOW_022/flow-shaders
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem package/ZFLOW_022/flow-shaders -File | Where-Object Name -ne 'trace_ref.hlsl' | Remove-Item
+          cl.exe /nologo /std:c++17 /EHsc /O2 /MT v17/research/zflow_022_bench.cpp /Fe:package/ZFLOW_022/ZFLOW_022.exe /link d3d11.lib d3dcompiler.lib dxgi.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item docs/research/ZFLOW_022.md package/ZFLOW_022/README.md
+          Copy-Item v17/research/ZFLOW_022_RUN.ps1 package/ZFLOW_022/
+          @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File ZFLOW_022_RUN.ps1','set rc=%errorlevel%','pause','exit /b %rc%') | Set-Content package/ZFLOW_022/ZFLOW_022.bat -Encoding ascii
+          @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File ZFLOW_022_RUN.ps1 -EU','set rc=%errorlevel%','pause','exit /b %rc%') | Set-Content package/ZFLOW_022/TEST_EU_022.bat -Encoding ascii
+      - name: Validate exact results on WARP
+        shell: pwsh
+        run: |
+          Push-Location package/ZFLOW_022
+          & ./ZFLOW_022.exe --warp
+          $code=$LASTEXITCODE
+          Pop-Location
+          if ($code) { exit $code }
+          $rows=@(Import-Csv package/ZFLOW_022/ZFLOW_022.csv)
+          if ($rows.Count -ne 20 -or @($rows|Where-Object {$_.validated -ne '1' -or $_.warp -ne '1'}).Count) { throw 'Incomplete WARP parity' }
+          Move-Item package/ZFLOW_022/ZFLOW_022.csv WARP_022.csv
+      - name: Build optional native GPU analyzer
+        shell: pwsh
+        run: |
+          cmake -S tools/z_gpu_analyzer -B build-zgpu -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-zgpu --config Release --target ZGpuAnalyzer --parallel 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force package/ZFLOW_022/analyzer | Out-Null
+          Copy-Item build-zgpu/Release/ZGpuAnalyzer.exe package/ZFLOW_022/analyzer/
+          Copy-Item tools/z_gpu_analyzer/vendor/LICENSE.md package/ZFLOW_022/analyzer/INTEL_LICENSE.md
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZFLOW-022b-Intel-x64
+          path: package/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ZFLOW-022b-WARP-parity
+          path: WARP_022.csv
+          if-no-files-found: error

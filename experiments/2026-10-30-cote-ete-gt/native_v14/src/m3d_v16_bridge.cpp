@@ -369,6 +369,11 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
         return Pattern::Other;
     }();
     const bool usesFine=kind==Pattern::P_concrete||kind==Pattern::P_plaster;
+    // GEN017-005: the production V17 texture generator, not the legacy recipe compiler.
+    const float gradientStrength=kind==Pattern::P_roof?.10f:kind==Pattern::P_concrete?.33f:.24f;
+    const float roughnessVariation=kind==Pattern::P_water||kind==Pattern::P_glass?.006f:
+                                    kind==Pattern::P_smooth_plaster?.008f:.055f;
+    const float brickStep=1.f/float(resolution);
     const auto levels=mipLevelCount(uint32_t(resolution));
     mat.colorMip.reserve(levels);mat.normalMip.reserve(levels);mat.roughnessMip.reserve(levels);
     ColorLevel first;first.size=uint32_t(resolution);first.p.resize(size_t(resolution)*resolution);
@@ -459,7 +464,7 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
         } else if(kind==Pattern::P_glass||kind==Pattern::P_metal||kind==Pattern::P_porcelain||kind==Pattern::P_smooth_plaster) {
             normal={0,0,1};
         } else if(kind==Pattern::P_brick) {
-            const float du=1.f/float(resolution),dv=du;
+            const float du=brickStep,dv=brickStep;
             const float sx=brickHeight(u+du,v)-brickHeight(u-du,v);
             const float sy=brickHeight(u,v+dv)-brickHeight(u,v-dv);
             // Bright brick faces and recessed mortar joints, with one-pixel
@@ -484,17 +489,13 @@ void generatePbr(Material& mat,V base,float roughness,const QString& pattern,int
                            smoothNoise(xf-1.f/7.f,yf,seed);
             const float hy=smoothNoise(xf,yf+1.f/7.f,seed)-
                            smoothNoise(xf,yf-1.f/7.f,seed);
-            const float strength=kind==Pattern::P_roof?.10f:
-                                 kind==Pattern::P_concrete?.33f:.24f;
-            normal=norm({-hx*strength,-hy*strength,1.f});
+            normal=norm({-hx*gradientStrength,-hy*gradientStrength,1.f});
         } else {
             const float d=(n-.5f)*.065f;
             normal=norm({d,d*.55f,1.f});
         }
         nr.p[i]=rgb565({(normal.x+1)*.5f,(normal.y+1)*.5f,(normal.z+1)*.5f});
-        const float variation=kind==Pattern::P_water||kind==Pattern::P_glass?.006f:
-                              kind==Pattern::P_smooth_plaster?.008f:.055f;
-        const float r=clampf(roughness+(n-.5f)*variation,.03f,.98f);
+        const float r=clampf(roughness+(n-.5f)*roughnessVariation,.03f,.98f);
         rr.p[i]=rgb565({r,r,r});
     }
     };

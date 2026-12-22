@@ -245,6 +245,8 @@ class VulkanRaster final {
     uint64_t escargotUploadedPlanKey_=0,escargotUploadedSceneIdentity_=0,escargotUploadedSceneRevision_=0;
     const Scene* escargotUploadedScene_=nullptr;
     bool escargotPlanUploaded_=false;
+    uint64_t escargotUploadedGeometryRevision_=0,escargotUploadedMaterialRevision_=0;
+    std::vector<EscargotResidentBlock> escargotUploadedOriginalBlocks_;
     Buffer receiverIds_,transparentReceiver_,escargotSource_,escargotBlocks_,escargotReceiverMap_,escargotReceiverData_;
     VkDeviceSize escargotSourceRange_=0,escargotBlocksRange_=0,escargotReceiverMapRange_=0;
     std::vector<uint32_t> glassReceiverIds_;
@@ -266,8 +268,12 @@ class VulkanRaster final {
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     std::vector<vkmesh::TransparentTriangle> glass_;
     surface_continuity::TransparentSort glassSort_;
+    std::vector<uint32_t> glassUploaded006_;
+    uint64_t glassRevision006_=0,glassUploadedRevision006_=~uint64_t(0);
     std::vector<Chunk> chunks_,boxChunks_,foliageChunks_;
     std::vector<DrawRange> visibleMesh_,visibleBoxes_,visibleFoliage_;
+    Buffer packedBoxes002_{};
+    std::vector<vkmesh::BoxInstance> packedSource002_;
     bool mergeVisibleDraws_=false;
     std::vector<uint32_t> stagingColors_;
     std::array<int32_t,kMaxMaterials> protectedLayer_{};
@@ -329,7 +335,9 @@ class VulkanRaster final {
         VkDescriptorSet descriptor=VK_NULL_HANDLE;
         VkFramebuffer framebuffer=VK_NULL_HANDLE;
         Texture color{},msColor{},depth{};
-        Buffer readback{},transparent{},uniform{},parity{};
+        Buffer readback{},transparent{},uniform{},parity{},packedBoxes002{};
+        std::vector<uint32_t> glassUploaded006;
+        uint64_t glassUploadedRevision006=~uint64_t(0);
         uint32_t width=0,height=0;
         bool pending=false,descriptorReady=false;
     };
@@ -348,7 +356,8 @@ class VulkanRaster final {
         swap(imageAcquired_,slot.acquired);swap(descriptor_,slot.descriptor);
         swap(framebuffer_,slot.framebuffer);
         swap(color_,slot.color);swap(msColor_,slot.msColor);swap(depth_,slot.depth);
-        swap(readback_,slot.readback);swap(transparent_,slot.transparent);
+        swap(readback_,slot.readback);swap(transparent_,slot.transparent);swap(packedBoxes002_,slot.packedBoxes002);
+        swap(glassUploaded006_,slot.glassUploaded006);swap(glassUploadedRevision006_,slot.glassUploadedRevision006);
         swap(uniform_,slot.uniform);swap(parity_,slot.parity);
         swap(width_,slot.width);swap(height_,slot.height);
         swap(activePending_,slot.pending);
@@ -817,7 +826,10 @@ class VulkanRaster final {
         }else{
             vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),"wait GPU");
             const auto completed=Clock::now();
-            vkcheck(vkResetFences(device_,1,&fence_),"reset fence");
+            // VLK-R008: async-slot mode already resets before every submission.
+            // Avoid resetting the same fence twice on synchronous uploads.
+            if(!(asyncFrames_ && frameSlotsReady_))
+                vkcheck(vkResetFences(device_,1,&fence_),"reset fence");
             if(submissionMs)*submissionMs=ms(start,issued);
             if(waitMs)*waitMs=ms(issued,completed);
         }
@@ -875,14 +887,26 @@ class VulkanRaster final {
                 vkCmdBlitImage(cmd_,tex.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                tex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&b,VK_FILTER_LINEAR);
             }
-            for(uint32_t i=0;i<tex.mips;i++){
-                const bool final=i+1==tex.mips;
-                moveLevel(i,final?VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    final?VK_ACCESS_TRANSFER_WRITE_BIT:VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            // VLK candidate: batch final mip transitions; preserve both old layouts.
+            VkImageMemoryBarrier ready[2]{};
+            for(auto& b:ready){
+                b.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                b.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+                b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+                b.image=tex.image;
+                b.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+                b.subresourceRange.layerCount=tex.layers;
             }
+            ready[0].oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            ready[0].srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready[0].subresourceRange.levelCount=tex.mips-1;
+            ready[1].oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            ready[1].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready[1].subresourceRange.baseMipLevel=tex.mips-1;
+            ready[1].subresourceRange.levelCount=1;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,2,ready);
         }else{
             barrier(tex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,
@@ -1335,7 +1359,8 @@ class VulkanRaster final {
         VkSubpassDependency dep[3]{};
         dep[0].srcSubpass=VK_SUBPASS_EXTERNAL;dep[0].dstSubpass=0;
         dep[0].srcStageMask=VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-        dep[0].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        // VLK-R004: include late depth writes in the initial attachment dependency.
+        dep[0].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
         dep[0].dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         dep[1].srcSubpass=0;dep[1].dstSubpass=1;
         dep[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
@@ -1445,6 +1470,20 @@ class VulkanRaster final {
         };
         vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&opaquePipeline_),"opaque Vulkan pipeline");
         depthPipeline(&depthOpaque_,"opaque depth-only Vulkan pipeline");
+        // VLK-R005: opaque color reuses depth already generated by the prepass.
+        // Opt-in until depth and image parity are verified on hardware.
+        const char* reuseDepth005=std::getenv("CSE_WARP_VLK_REUSE_DEPTH_005");
+        const bool reuse005=depthPrepassEnabled_&&reuseDepth005&&std::strcmp(reuseDepth005,"1")==0;
+        if(reuse005){
+            VkPipeline candidate=VK_NULL_HANDLE;
+            ds.depthWriteEnable=VK_FALSE;
+            const VkResult result=vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&candidate);
+            ds.depthWriteEnable=VK_TRUE;
+            if(result==VK_SUCCESS){
+                vkDestroyPipeline(device_,opaquePipeline_,nullptr);
+                opaquePipeline_=candidate;
+            }else if(candidate)vkDestroyPipeline(device_,candidate,nullptr);
+        }
         blend.blendEnable=VK_TRUE;blend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
         blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blend.colorBlendOp=VK_BLEND_OP_ADD;
@@ -2040,6 +2079,7 @@ class VulkanRaster final {
                     "Z Escargot Vulkan optical framebuffer");
         }
         escargotTargetWidth_=maxW;escargotTargetHeight_=maxH;
+        escargotPlanUploaded_=false; // optical image views and viewport metadata changed
     }
     void writeEscargotBuffer(Buffer& target,const void* data,size_t bytes,VkDeviceSize& descriptorRange){
         const size_t allocation=std::max<size_t>(bytes,4u);
@@ -2058,19 +2098,36 @@ class VulkanRaster final {
     void updateEscargotPlan(const Scene& scene,const EscargotPacketBuild& packet,int w,int h){
         // The planner keeps projectedKey stable while camera, scene and viewport are unchanged.
         // Repacking and flushing up to 120k triangles every frame was wasting CPU and bus bandwidth.
-        if(packet.projectedKey!=0&&escargotPlanUploaded_&&
-           escargotUploadedPlanKey_==packet.projectedKey&&
-           escargotUploadedScene_==&scene&&
+        static const bool residentReuse=[](){
+            const char* v=std::getenv("CSE_WARP_VK_OPT_ESCARGOT_RESIDENT");
+            return !v||std::strcmp(v,"0")!=0;
+        }();
+        const bool sameScene=escargotPlanUploaded_&&escargotUploadedScene_==&scene&&
            escargotUploadedSceneIdentity_==scene.gpuCacheIdentity&&
-           escargotUploadedSceneRevision_==scene.gpuCacheRevision)return;
-        std::vector<vulkan::escargotSpirv::SourceVertex> source;
-        std::vector<EscargotResidentBlock> compactBlocks;
-        std::string planError;
-        if(!vulkan::escargotSpirv::buildResidentGeometry(scene,packet,source,compactBlocks,planError))
-            throw std::runtime_error(planError);
-        writeEscargotBuffer(escargotSource_,source.data(),source.size()*sizeof(vulkan::escargotSpirv::SourceVertex),escargotSourceRange_);
-        writeEscargotBuffer(escargotBlocks_,compactBlocks.data(),compactBlocks.size()*sizeof(EscargotResidentBlock),escargotBlocksRange_);
-        residentBlocks_=std::move(compactBlocks);
+           escargotUploadedSceneRevision_==scene.gpuCacheRevision&&
+           escargotUploadedGeometryRevision_==scene.gpuGeometryRevision&&
+           escargotUploadedMaterialRevision_==scene.gpuMaterialRevision;
+        if(packet.projectedKey!=0&&sameScene&&escargotUploadedPlanKey_==packet.projectedKey)return;
+        // A camera move may change receiver metadata but not the source blocks.
+        // Match every ordered block, never trust a hash alone. Untracked
+        // scenes use the original full pack path.
+        const auto& original=packet.resident.blocks;
+        const bool geometryReused=residentReuse&&sameScene&&scene.gpuCacheIdentity&&
+           scene.gpuCacheRevision&&original.size()==escargotUploadedOriginalBlocks_.size()&&
+           std::equal(original.begin(),original.end(),escargotUploadedOriginalBlocks_.begin(),
+               [](const EscargotResidentBlock& a,const EscargotResidentBlock& b){return a.first==b.first&&a.count==b.count;});
+        escargotPlanUploaded_=false; // errors must never publish a partially updated packet
+        if(!geometryReused){
+            std::vector<vulkan::escargotSpirv::SourceVertex> source;
+            std::vector<EscargotResidentBlock> compactBlocks;
+            std::string planError;
+            if(!vulkan::escargotSpirv::buildResidentGeometry(scene,packet,source,compactBlocks,planError,residentReuse))
+                throw std::runtime_error(planError);
+            writeEscargotBuffer(escargotSource_,source.data(),source.size()*sizeof(vulkan::escargotSpirv::SourceVertex),escargotSourceRange_);
+            writeEscargotBuffer(escargotBlocks_,compactBlocks.data(),compactBlocks.size()*sizeof(EscargotResidentBlock),escargotBlocksRange_);
+            residentBlocks_=std::move(compactBlocks);
+            if(residentReuse)escargotUploadedOriginalBlocks_=original;
+        }
 
         uint32_t maxReceiver=0;
         for(uint32_t id:scene.escargotReceiverIds)maxReceiver=std::max(maxReceiver,id);
@@ -2108,6 +2165,8 @@ class VulkanRaster final {
         escargotUploadedPlanKey_=packet.projectedKey;
         escargotUploadedSceneIdentity_=scene.gpuCacheIdentity;
         escargotUploadedSceneRevision_=scene.gpuCacheRevision;
+        escargotUploadedGeometryRevision_=scene.gpuGeometryRevision;
+        escargotUploadedMaterialRevision_=scene.gpuMaterialRevision;
         escargotUploadedScene_=&scene;
         escargotPlanUploaded_=packet.projectedKey!=0;
     }
@@ -2210,7 +2269,8 @@ class VulkanRaster final {
         free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(boxTemplate_);free(boxInstances_);
         free(foliageTemplate_);free(foliageInstances_);
         fastBoxCache_=false;boxCpuCache_.clear();
-        glass_.clear();glassReceiverIds_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
+        packedSource002_.clear();
+        ++glassRevision006_;glassUploaded006_.clear();glass_.clear();glassReceiverIds_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
@@ -2265,6 +2325,10 @@ class VulkanRaster final {
                 boxInstances_=uploadVertices(boxData.data(),boxData.size()*sizeof(vkmesh::BoxInstance));
             }
             boxCount_=uint32_t(boxData.size());
+            // Do not retain duplicate geometry in the default path. The packing
+            // option is selected when the scene is built; otherwise use original draws.
+            const char* retain002=std::getenv("CSE_WARP_VLK_PACK_BOXES_002");
+            if(!fastBoxCache_&&retain002&&std::strcmp(retain002,"1")==0)packedSource002_=boxData;
             constexpr size_t boxBatch=128;
             for(size_t first=0;first<boxData.size();first+=boxBatch){
                 const size_t end=std::min(first+boxBatch,boxData.size());
@@ -2491,7 +2555,7 @@ public:
             if(slot.framebuffer)vkDestroyFramebuffer(device_,slot.framebuffer,nullptr);
             if(slot.acquired)vkDestroySemaphore(device_,slot.acquired,nullptr);
             if(slot.acquiredFence)vkDestroyFence(device_,slot.acquiredFence,nullptr);
-            free(slot.readback);free(slot.uniform);free(slot.parity);free(slot.transparent);
+            free(slot.readback);free(slot.uniform);free(slot.parity);free(slot.transparent);free(slot.packedBoxes002);
             free(slot.color);free(slot.msColor);free(slot.depth);
             if(slot.queries)vkDestroyQueryPool(device_,slot.queries,nullptr);
             if(slot.fence)vkDestroyFence(device_,slot.fence,nullptr);
@@ -2506,7 +2570,7 @@ public:
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
         for(size_t i=0;i<4;i++){if(escargotFramebuffer_[i])vkDestroyFramebuffer(device_,escargotFramebuffer_[i],nullptr);free(escargotColor_[i]);free(escargotDepth_[i]);}
-        free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(transparentReceiver_);free(escargotSource_);free(escargotBlocks_);free(escargotReceiverMap_);free(escargotReceiverData_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
+        free(packedBoxes002_);free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(transparentReceiver_);free(escargotSource_);free(escargotBlocks_);free(escargotReceiverMap_);free(escargotReceiverData_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
         free(gi0_);free(gi1_);
@@ -2654,6 +2718,34 @@ public:
                 collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_);
                 collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_);
             }
+            // VLK-R002: per-frame-slot packed visible box stream.
+            uint32_t packedCount002=0;
+            const char* pack002=std::getenv("CSE_WARP_VLK_PACK_BOXES_002");
+            const auto& source002=fastBoxCache_?boxCpuCache_:packedSource002_;
+            if(pack002&&std::strcmp(pack002,"1")==0&&!escargotActive&&
+               visibleBoxes_.size()>=4&&source002.size()==boxCount_){
+                size_t count=0;for(const auto& range:visibleBoxes_)count+=range.count;
+                if(count>0&&count<boxCount_){
+                    const size_t bytes=count*sizeof(vkmesh::BoxInstance);
+                    if(!packedBoxes002_.mapped||packedBoxes002_.size<bytes){
+                        free(packedBoxes002_);
+                        try{
+                            packedBoxes002_=buffer(bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                        }catch(const std::runtime_error&){
+                            // Optional optimization: ordinary range draws remain valid.
+                            packedBoxes002_={};
+                        }
+                    }
+                    if(packedBoxes002_.mapped&&packedBoxes002_.size>=bytes){
+                        auto* dest=static_cast<vkmesh::BoxInstance*>(packedBoxes002_.mapped);
+                        for(const auto& range:visibleBoxes_){
+                            std::memcpy(dest,source002.data()+range.first,range.count*sizeof(vkmesh::BoxInstance));
+                            dest+=range.count;
+                        }
+                        flush(packedBoxes002_);packedCount002=uint32_t(count);
+                    }
+                }
+            }
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
@@ -2673,8 +2765,11 @@ public:
             // No new visual approximation: opaque color and transparencies
             // retain their exact passes, and sky runs under transparent glass.
             // Transparent triangles are drawn once after the opaque color pass.
+            // VLK-R003: index binding survives pipeline and vertex-buffer changes.
+            // Track only this render pass, never across command buffers.
+            bool opaqueIndexBound003=false;
             auto drawOpaque=[&](bool depthOnly){
-                if(vertexCount_){
+                if(vertexCount_&&!visibleMesh_.empty()){
                 const bool opticalColorPass=escargotActive&&!depthOnly;
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,opticalColorPass?escargotRasterPipeline_:(depthOnly?depthOpaque_:opaquePipeline_));
                 VkDeviceSize off=0;VkBuffer vb=vertices_.handle;
@@ -2686,7 +2781,12 @@ public:
                     vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,escargotPipelineLayout_,0,2,sets,0,nullptr);
                 }else{
                     vkCmdBindVertexBuffers(cmd_,0,1,&vb,&off);
-                    if(staticGeometryPrepared_)vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
+                }
+                // VLK-R003: both optical and standard indexed draws need an index
+                // binding even when the depth prepass is disabled.
+                if(staticGeometryPrepared_&&!opaqueIndexBound003){
+                    vkCmdBindIndexBuffer(cmd_,indices_.handle,0,VK_INDEX_TYPE_UINT32);
+                    opaqueIndexBound003=true;
                 }
                 const auto draw=[&](uint32_t first,uint32_t count){
                     if(staticGeometryPrepared_)vkCmdDrawIndexed(cmd_,count,1,first,0,0);
@@ -2695,15 +2795,15 @@ public:
                 };
                 for(const auto& range:visibleMesh_)draw(range.first,range.count);
             }
-            if(boxCount_){
+            if(boxCount_&&!visibleBoxes_.empty()){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);
-                VkBuffer boxVBs[2]={boxTemplate_.handle,boxInstances_.handle};
+                VkBuffer boxVBs[2]={boxTemplate_.handle,packedCount002?packedBoxes002_.handle:boxInstances_.handle};
                 VkDeviceSize boxOffsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,boxVBs,boxOffsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,36,count,0,first);++drawCalls;};
-                for(const auto& range:visibleBoxes_)draw(range.first,range.count);
+                if(packedCount002)draw(0,packedCount002);else for(const auto& range:visibleBoxes_)draw(range.first,range.count);
             }
-            if(foliageCount_){
+            if(foliageCount_&&!visibleFoliage_.empty()){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthFoliage_:foliagePipeline_);
                 VkBuffer buffers[2]={foliageTemplate_.handle,foliageInstances_.handle};
                 VkDeviceSize offsets[2]{0,0};
@@ -2722,16 +2822,24 @@ public:
                 // command buffers are simultaneously in flight.
                 if(!transparent_.mapped ||
                    transparent_.size<size_t(transparentCount_)*sizeof(Vertex)){
-                    free(transparent_);
+                    free(transparent_);glassUploaded006_.clear();
                     transparent_=buffer(size_t(transparentCount_)*sizeof(Vertex),
                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
                 }
                 // CPU depth-sort transparent triangles every frame, then draw with depth-test but no depth-write.
                 const auto& glassOrder_=glassSort_.sort(cam.f);
-                auto* dest=static_cast<Vertex*>(transparent_.mapped);
-                for(size_t i=0;i<glassOrder_.size();i++)
-                    memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));
-                flush(transparent_);
+                // VLK-R006: reuse exact sorted vertex bytes in this retired frame slot.
+                const bool same006=glassUploadedRevision006_==glassRevision006_&&
+                    glassUploaded006_.size()==glassOrder_.size()&&
+                    std::equal(glassUploaded006_.begin(),glassUploaded006_.end(),glassOrder_.begin());
+                if(!same006){
+                    auto* dest=static_cast<Vertex*>(transparent_.mapped);
+                    for(size_t i=0;i<glassOrder_.size();i++)
+                        memcpy(dest+3*i,glass_[glassOrder_[i]].v,3*sizeof(Vertex));
+                    flush(transparent_);
+                    glassUploaded006_.assign(glassOrder_.begin(),glassOrder_.end());
+                    glassUploadedRevision006_=glassRevision006_;
+                }
                 VkDeviceSize off=0;VkBuffer vb=transparent_.handle;
                 if(escargotActive){
                     const size_t idBytes=size_t(transparentCount_)*sizeof(uint32_t);
