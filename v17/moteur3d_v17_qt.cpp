@@ -420,7 +420,11 @@ public:
                 }
                 updatePhysicsPanel();
             }
-            if(!closingRequested_&&runtime_&&!sceneLoading_)requestRender();
+            if(closingRequested_){
+                QTimer::singleShot(0,this,[this]{close();});
+                return;
+            }
+            if(runtime_&&!sceneLoading_)requestRender();
         });
         // The D3D11 preview owns a thread_local device and texture cache.
         // A single persistent QtConcurrent worker keeps GPU resources on
