@@ -1,4 +1,5 @@
 #pragma once
+#include <QLoggingCategory>
 // Z Telemetry 001. GUI thread owns Session; writer thread owns disk I/O.
 // No GPU queries, network or credentials in frame recording.
 #include <QByteArray>
@@ -180,12 +181,26 @@ class Session {
         req.setRawHeader("User-Agent","CSE-WARP-Z-Telemetry-001");
         req.setHeader(QNetworkRequest::ContentTypeHeader,QStringLiteral("application/json"));
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+        static const QLoggingCategory networkLog("warp.network");
+        qCInfo(networkLog).noquote()<<"GitHub telemetry:"
+            <<QString::fromLatin1(method)<<req.url().toString(QUrl::RemoveQuery);
+        QElapsedTimer requestClock;requestClock.start();
         auto* reply=manager.sendCustomRequest(req,method,body);
         QEventLoop loop;QTimer timer;timer.setSingleShot(true);
         QObject::connect(&timer,&QTimer::timeout,&loop,[&]{reply->abort();loop.quit();});
         QObject::connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);
         timer.start(std::max(1,timeout));if(!reply->isFinished())loop.exec();timer.stop();
-        Http out{reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),reply->readAll()};
+        const int status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto networkError=reply->error();
+        const QString networkErrorText=reply->errorString();
+        const QByteArray response=reply->readAll();
+        const bool ok=networkError==QNetworkReply::NoError&&status>=200&&status<300;
+        const QString logMessage=QStringLiteral("[WARP network] Réponse GitHub telemetry : HTTP %1, %2 octets, %3 ms%4.")
+            .arg(status).arg(response.size()).arg(requestClock.elapsed())
+            .arg(ok?QString():QStringLiteral(" — ")+networkErrorText);
+        if(ok)qCInfo(networkLog).noquote()<<logMessage;
+        else qCWarning(networkLog).noquote()<<logMessage;
+        Http out{status,response};
         delete reply;return out;
     }
 public:

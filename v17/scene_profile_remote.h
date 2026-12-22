@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime_log_window.h"
 #include "scene_profile_policy.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -77,14 +78,25 @@ class Remote final : public QObject {
         j->archive=j->temp->filePath(QStringLiteral("profile.zip"));
         j->file=std::make_shared<QSaveFile>(j->archive);
         if(!j->file->open(QIODevice::WriteOnly)){finish(j,{},j->file->errorString());return;}
+        cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Detailed,
+            QStringLiteral("GET profil de scène %1 : %2.")
+                .arg(j->profile,QUrl(j->url).toString(QUrl::RemoveQuery)));
         auto* reply=network_.get(request(j->url,30000));
         connect(reply,&QNetworkReply::readyRead,this,[j,reply]{
             const auto data=reply->readAll();if(j->file->write(data)!=data.size())reply->abort();
         });
         connect(reply,&QNetworkReply::finished,this,[this,j,reply]{
             const auto tail=reply->readAll();
-            const bool ok=reply->error()==QNetworkReply::NoError&&j->file->write(tail)==tail.size()&&j->file->commit();
-            const QString error=reply->errorString();reply->deleteLater();
+            const int httpStatus=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const bool networkOk=reply->error()==QNetworkReply::NoError;
+            const QString error=reply->errorString();
+            const bool ok=networkOk&&j->file->write(tail)==tail.size()&&j->file->commit();
+            cse::runtime_log::write(QStringLiteral("Réseau"),
+                ok?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Essential,
+                QStringLiteral("GET archive profil %1 terminé : HTTP %2, %3.")
+                    .arg(j->profile).arg(httpStatus)
+                    .arg(ok?QStringLiteral("succès"):error));
+            reply->deleteLater();
             if(!ok){j->file->cancelWriting();finish(j,{},error);return;}
             QFile file(j->archive);QCryptographicHash hash(QCryptographicHash::Sha256);
             if(!file.open(QIODevice::ReadOnly)||!hash.addData(&file)||
@@ -100,11 +112,21 @@ public:
         auto j=std::make_shared<Job>();j->profile=profile;j->done=std::move(done);
         if(qEnvironmentVariableIntValue("CSE_WARP_SCENE_OFFLINE")==1){finish(j,local,QStringLiteral("Mode hors ligne : profil local"));return;}
         if(profile==QStringLiteral("nru")){finish(j,{},QStringLiteral("Format NRU distinct, aucune archive NRU publiée"));return;}
-        auto* reply=network_.get(request(QStringLiteral("https://api.github.com/repos/glaby91/moteur3d-scene/releases?per_page=100"),3000));
+        const QString releasesUrl=QStringLiteral("https://api.github.com/repos/glaby91/moteur3d-scene/releases?per_page=100");
+        cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Detailed,
+            QStringLiteral("GET profils publiés : %1.").arg(releasesUrl));
+        auto* reply=network_.get(request(releasesUrl,3000));
         QTimer::singleShot(3500,reply,[reply]{if(reply->isRunning())reply->abort();});
         connect(reply,&QNetworkReply::finished,this,[this,j,reply,local]{
             const bool ok=reply->error()==QNetworkReply::NoError;
-            QJsonParseError err;const auto doc=QJsonDocument::fromJson(reply->readAll(),&err);
+            const int httpStatus=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QString error=reply->errorString();
+            const QByteArray response=reply->readAll();
+            cse::runtime_log::write(QStringLiteral("Réseau"),
+                ok?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Essential,
+                QStringLiteral("GET profils publiés terminé : HTTP %1, %2 octets, %3.")
+                    .arg(httpStatus).arg(response.size()).arg(ok?QStringLiteral("succès"):error));
+            QJsonParseError err;const auto doc=QJsonDocument::fromJson(response,&err);
             reply->deleteLater();
             if(!ok||err.error!=QJsonParseError::NoError||!doc.isArray()){
                 finish(j,local,QStringLiteral("GitHub indisponible : profil local conservé"));return;

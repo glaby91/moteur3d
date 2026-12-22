@@ -25,6 +25,7 @@
 #include "physics/verriere_worker.h"
 #include "scripts/wos_scene_runtime.h"
 #include "object_scene_json.h"
+#include "runtime_log_window.h"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -442,6 +443,9 @@ class V17Window final : public QMainWindow {
 public:
     explicit V17Window(QString scenePath,int textureResolution=2048,QString fallbackPath={},QString profileRoot={},QString emergencyScenePath={})
         :textureResolution_(textureResolution),profileRoot_(std::move(profileRoot)),commonScenePath_(fallbackPath),emergencyScenePath_(std::move(emergencyScenePath)){
+        cse::runtime_log::installQtMessageCapture();
+        cse::runtime_log::write(QStringLiteral("Système"),cse::runtime_log::Level::Essential,
+                                QStringLiteral("Démarrage de WARP V%1.").arg(CSE_WARP_PRODUCT_VERSION));
         applicationStartupClock_.start();
         setWindowTitle(QStringLiteral("CSE WARP Beta X — V%1 Exploration")
             .arg(CSE_WARP_PRODUCT_VERSION));
@@ -492,9 +496,18 @@ public:
             try { ok=physicsGeometryWatcher_.result(); } catch(...) { ok=false; }
             if(physicsGeometryGeneration_==physicsGeneration_){
                 if(ok){
+                    const qint64 geometryLatencyMs=physicsClock_.isValid()
+                        ?physicsClock_.elapsed()-physicsGeometryLastSubmitMs_:-1;
+                    cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Detailed,
+                        QStringLiteral("Géométrie des vantaux publiée : %1 m / %2 m, latence refit + file %3 ms.")
+                            .arg(physicsGeometryPendingOffsets_[0],0,'f',3)
+                            .arg(physicsGeometryPendingOffsets_[1],0,'f',3)
+                            .arg(geometryLatencyMs));
                     physicsAppliedOffsets_=physicsGeometryPendingOffsets_;
                     if(runtime_)runtime_->renderScene.markGpuGeometryChanged();
                 }else{
+                    cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Essential,
+                        QStringLiteral("Échec de mise à jour asynchrone de la géométrie de verrière."));
                     physicsTimer_.stop();
                     statusBar()->showMessage(QStringLiteral("Erreur lors de la mise à jour asynchrone de la verrière."),7000);
                 }
@@ -513,7 +526,18 @@ public:
         renderPool_.setMaxThreadCount(1);
         renderPool_.setExpiryTimeout(-1);
         createUi();
+        cse::runtime_log::write(QStringLiteral("Backend"),cse::runtime_log::Level::Essential,
+            QStringLiteral("Backend initial : %1, profil LT%2, Z Escargot %3.")
+                .arg(backendBox_->currentText()).arg(selectedLtProfile())
+                .arg(escargotSelected()?QStringLiteral("activé"):QStringLiteral("désactivé")));
+        cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Essential,
+            QStringLiteral("État initial : physique %1, éclairage extérieur automatique %2, cycle jour/nuit %3.")
+                .arg(physicsSimulationEnabled_?QStringLiteral("activé"):QStringLiteral("suspendu"))
+                .arg(exteriorLightsBox_&&exteriorLightsBox_->isChecked()?QStringLiteral("activé"):QStringLiteral("désactivé"))
+                .arg(dayNightCycleBox_&&dayNightCycleBox_->isChecked()?QStringLiteral("activé"):QStringLiteral("désactivé")));
         sceneScripts_.setActionSink([this](const cse::wos::Action& action){
+            cse::runtime_log::write(QStringLiteral("Scripts"),cse::runtime_log::Level::Deep,
+                QStringLiteral("Action de scène reçue : %1.").arg(QString::fromStdString(action.name)));
             QMetaObject::invokeMethod(this,[this,action]{
                 if(action.name=="verriere.toggle")toggleVerriere();
                 else if(action.name=="scene.environment.tick")advanceSceneEnvironmentFromScript();
@@ -668,6 +692,20 @@ public:
                 if(pending_){pending_=false;requestRender();}
                 return;
             }
+            const auto renderLevel=outcome.error.isEmpty()&&!outcome.featureFallback
+                ?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Essential;
+            if(cse::runtime_log::enabled(renderLevel))
+                cse::runtime_log::write(QStringLiteral("Rendu"),renderLevel,
+                QStringLiteral("Requête #%1 terminée : %2, %3 ms, %4%5.")
+                    .arg(static_cast<qulonglong>(outcome.generation)).arg(outcome.renderer)
+                    .arg(outcome.milliseconds,0,'f',1)
+                    .arg(outcome.error.isEmpty()
+                        ?(outcome.featureFallback?QStringLiteral("succès avec repli"):QStringLiteral("succès"))
+                        :QStringLiteral("échec"))
+                    .arg(outcome.error.isEmpty()?QString():QStringLiteral(" — ")+outcome.error));
+            if(!outcome.nativeFailure.isEmpty())
+                cse::runtime_log::write(QStringLiteral("Backend"),cse::runtime_log::Level::Essential,
+                    QStringLiteral("Échec de présentation GPU native : %1").arg(outcome.nativeFailure));
             const bool nativePresentationFailed=!outcome.nativeFailure.isEmpty();
             if(nativePresentationFailed){
                 // Retain failures even if the user switched backends while
@@ -1315,6 +1353,8 @@ public:
 
     void checkForLatestScene(){
         if(!profileRoot_.isEmpty())return; // profiles have their own publication channel
+        cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Detailed,
+            QStringLiteral("Vérification de la dernière scène publiée demandée."));
         const bool civicScene=scenePath_.contains(QStringLiteral("benchmark-civic/scene.json"),
                                                   Qt::CaseInsensitive) ||
             scenePath_.contains(QStringLiteral("benchmark-civic\\scene.json"),
@@ -1383,6 +1423,7 @@ private:
     QDockWidget* renderControlsDock_=nullptr;
     QDockWidget* physicsDock_=nullptr;
     QDockWidget* anomalyReviewDock_=nullptr;
+    cse::runtime_log::Window* runtimeLogWindow_=nullptr;
     QCheckBox* physicsSimulationBox_=nullptr;
     QCheckBox* physicsWalkingCollisionBox_=nullptr;
     QPushButton* verriereToggleButton_=nullptr;
@@ -1971,6 +2012,9 @@ private:
             sceneAudioBuildingMax_=buildingHi;
         }
         const bool ok=sceneScripts_.load(root.toStdString(),sceneRevision.toStdString(),&error);
+        cse::runtime_log::write(QStringLiteral("Scripts"),cse::runtime_log::Level::Essential,
+            ok?QStringLiteral("Bundle de scripts de scène chargé (%1).").arg(QString::fromStdString(sceneScripts_.status()))
+              :QStringLiteral("Échec de chargement des scripts de scène : %1").arg(QString::fromStdString(error)));
         sceneScripts_.setEnabled(ok);
         if(sceneScriptsEnabledBox_){
             const QSignalBlocker block(sceneScriptsEnabledBox_);
@@ -2219,6 +2263,10 @@ private:
             return;
         }
         physicsReady_=true;
+        cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Essential,
+            QStringLiteral("Verrière prête : 3 vantaux repérés, 2 coulissants, courses %1 m / %2 m.")
+                .arg(std::abs(physicsOpenOffsets_[0]),0,'f',3)
+                .arg(std::abs(physicsOpenOffsets_[1]),0,'f',3));
         updatePhysicsPanel();
         statusBar()->showMessage(
             QStringLiteral("Verrière prête : 1 fixe, 2 coulissants; courses %1 m / %2 m (%3).")
@@ -2240,6 +2288,11 @@ private:
             statusBar()->showMessage(QStringLiteral("Commande des moteurs de la verrière refusée."),5000);return;
         }
         physicsTargetOpen_=physicsWorker_.snapshot().targetOpen;
+        cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Essential,
+            QStringLiteral("Commande verrière : %1. Courses cibles %2 m / %3 m.")
+                .arg(physicsTargetOpen_?QStringLiteral("ouverture"):QStringLiteral("fermeture"))
+                .arg(physicsTargetOpen_?std::abs(physicsOpenOffsets_[0]):0.f,0,'f',3)
+                .arg(physicsTargetOpen_?std::abs(physicsOpenOffsets_[1]):0.f,0,'f',3));
         physicsEndStopSignals_={{false,false}};
         physicsClock_.restart();
         physicsGeometryLastSubmitMs_=-1000;
@@ -2254,7 +2307,14 @@ private:
         const auto physics=physicsWorker_.snapshot();
         if(!physics.configured){physicsTimer_.stop();return;}
         physicsTargetOpen_=physics.targetOpen;
+        const auto previousEndStops=physicsEndStopSignals_;
         physicsEndStopSignals_=physics.atLimit;
+        for(size_t panel=0;panel<physicsEndStopSignals_.size();++panel)
+            if(physicsEndStopSignals_[panel]&&!previousEndStops[panel])
+                cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Detailed,
+                    QStringLiteral("Butée %1 atteinte sur le vantail coulissant %2 ; moteur arrêté.")
+                        .arg(physicsTargetOpen_?QStringLiteral("ouverte"):QStringLiteral("fermée"))
+                        .arg(static_cast<int>(panel+1)));
         const auto offsets=physics.offsets;
         bool atTarget=true;
         bool allMotorsStoppedAtLimit=true;
@@ -2285,6 +2345,10 @@ private:
                 return;
             }
             physicsGeometryLastSubmitMs_=physicsClock_.isValid()?physicsClock_.elapsed():0;
+            if(cse::runtime_log::enabled(cse::runtime_log::Level::Deep))
+                cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Deep,
+                    QStringLiteral("Requête de déplacement/refit BVH : vantaux à %1 m / %2 m.")
+                        .arg(offsets[0],0,'f',3).arg(offsets[1],0,'f',3));
             const auto snapshot=runtime_;
             const auto objectIds=physicsObjectIds_;
             const auto firstTriangles=physicsFirstTriangles_;
@@ -3110,6 +3174,13 @@ private:
         settings.setValue(QStringLiteral("Raster/LODPercent"),q.lodQualityPercent);
         settings.setValue(QStringLiteral("Raster/Culling"),q.frustumCulling);
         settings.setValue(QStringLiteral("Raster/DynamicLOD"),q.dynamicLod);
+        cse::runtime_log::write(QStringLiteral("Fonctionnalités"),
+            userCustom?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Deep,
+            QStringLiteral("Qualité raster : %1, MSAA %2×, anisotropie %3×, LOD %4 %, culling %5, LOD dynamique %6.")
+                .arg(rasterPresetBox_->currentText()).arg(q.msaaSamples).arg(q.anisotropy)
+                .arg(q.lodQualityPercent)
+                .arg(q.frustumCulling?QStringLiteral("ON"):QStringLiteral("OFF"))
+                .arg(q.dynamicLod?QStringLiteral("ON"):QStringLiteral("OFF")));
         if(runtime_&&backendBox_&&
            (backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||
             backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)))requestRender();
@@ -3166,6 +3237,8 @@ private:
     }
     void fallbackToLocalRadio(const QString& reason){
         if(!radioStreamPending_&&!radioUsingStream_)return;
+        cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Essential,
+            QStringLiteral("Flux radio indisponible : %1. Bascule vers l’audio local.").arg(reason));
         ++radioAttempt_;
         radioStreamPending_=false;
         radioUsingStream_=false;
@@ -3216,6 +3289,8 @@ private:
                     radioStreamPending_=false;
                     radioUsingStream_=true;
                     radioPlaying_=true;
+                    cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Essential,
+                        QStringLiteral("Flux radio Internet actif."));
                     if(radioToggleButton_)radioToggleButton_->setText(QStringLiteral("Arrêter la radio"));
                     if(radioStatusLabel_)radioStatusLabel_->setText(
                         QStringLiteral("Radio soviétique en direct · flux Internet actif."));
@@ -3242,11 +3317,19 @@ private:
             QStringLiteral("CSE-WARP-V17/1.0"));
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
             QNetworkRequest::NoLessSafeRedirectPolicy);
+        cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Detailed,
+            QStringLiteral("GET %1").arg(request.url().toString(QUrl::RemoveQuery)));
         QNetworkReply* reply=radioNetwork_->get(request);
         radioReply_=reply;
         connect(reply,&QNetworkReply::finished,this,[this,attempt,reply]{
             if(radioReply_==reply)radioReply_=nullptr;
             const auto error=reply->error();
+            const int httpStatus=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            cse::runtime_log::write(QStringLiteral("Réseau"),
+                error==QNetworkReply::NoError?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Essential,
+                QStringLiteral("GET playlist terminé : HTTP %1, %2%3.")
+                    .arg(httpStatus).arg(error==QNetworkReply::NoError?QStringLiteral("succès"):QStringLiteral("erreur"))
+                    .arg(error==QNetworkReply::NoError?QString():QStringLiteral(" — ")+reply->errorString()));
             const QString payload=QString::fromUtf8(reply->readAll());
             const QUrl playlistUrl=reply->url();
             reply->deleteLater();
@@ -3706,6 +3789,8 @@ private:
         physicsSimulationBox_->setToolTip(QStringLiteral("Suspend ou reprend le moteur physique de la verrière."));
         vertical->addWidget(physicsSimulationBox_);
         connect(physicsSimulationBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Essential,
+                enabled?QStringLiteral("Moteur physique activé."):QStringLiteral("Moteur physique suspendu."));
             setPhysicsSimulationEnabled(enabled);
         });
 
@@ -3714,6 +3799,8 @@ private:
         physicsWalkingCollisionBox_->setChecked(walkingModeBox_&&walkingModeBox_->isChecked());
         vertical->addWidget(physicsWalkingCollisionBox_);
         connect(physicsWalkingCollisionBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Physique"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Collisions de marche activées."):QStringLiteral("Collisions de marche désactivées."));
             if(walkingModeBox_)walkingModeBox_->setChecked(enabled);
         });
         if(walkingModeBox_)
@@ -3740,6 +3827,8 @@ private:
         sceneScriptsStatusLabel_->setWordWrap(true);
         scriptsLayout->addWidget(sceneScriptsStatusLabel_);
         connect(sceneScriptsEnabledBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Scripts"),cse::runtime_log::Level::Essential,
+                enabled?QStringLiteral("Scripts de scène activés."):QStringLiteral("Scripts de scène désactivés."));
             sceneScripts_.setEnabled(enabled);
             if(enabled)dayNightTimer_.stop();
             else if(dayNightCycleBox_&&dayNightCycleBox_->isChecked())dayNightTimer_.start();
@@ -4015,6 +4104,8 @@ private:
         form->addRow(escargotBox_);
         connect(ltProfileBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
             if(!backendBox_||backendBox_->currentIndex()!=int(cse::v17render::Backend::LumaTrace))return;
+            cse::runtime_log::write(QStringLiteral("Backend"),cse::runtime_log::Level::Essential,
+                QStringLiteral("Profil LumaTrace sélectionné : %1.").arg(ltProfileBox_->currentText()));
 #ifdef _WIN32
             m3d::setLumaTrace2Enabled(selectedLtProfile()!=1);
 #endif
@@ -4031,6 +4122,10 @@ private:
         connect(escargotBox_,&QCheckBox::toggled,this,[this](bool checked){
             if(!backendBox_||!supportsEscargotBackend(backendBox_->currentIndex()))return;
             const int backend=backendBox_->currentIndex();
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Essential,
+                QStringLiteral("Z Escargot %1 sur %2.")
+                    .arg(checked?QStringLiteral("activé"):QStringLiteral("désactivé"),
+                         backendBox_->itemText(backend)));
             if(backend==int(cse::v17render::Backend::LumaTrace)){
                 if(selectedLtProfile()==2)lt2EscargotPreference_=checked;
                 else if(selectedLtProfile()==25)lt25EscargotPreference_=checked;
@@ -4318,6 +4413,14 @@ private:
         for(auto* view:backendWindows_)if(view)view->addAction(snailAction);
         connect(snailAction,&QAction::triggered,this,[this]{toggleSnailVision();});
         auto* viewMenu=menuBar()->addMenu(QStringLiteral("Affichage"));
+        auto* runtimeLogAction=viewMenu->addAction(QStringLiteral("Journal d’exécution…"));
+        runtimeLogAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+L")));
+        connect(runtimeLogAction,&QAction::triggered,this,[this]{
+            if(!runtimeLogWindow_)runtimeLogWindow_=new cse::runtime_log::Window(this);
+            runtimeLogWindow_->show();
+            runtimeLogWindow_->raise();
+            runtimeLogWindow_->activateWindow();
+        });
         if(physicsDock_)viewMenu->addAction(physicsDock_->toggleViewAction());
         auto* rendererHudAction=viewMenu->addAction(QStringLiteral("Afficher le HUD de la fenêtre de rendu (F2)"));
         rendererHudAction->setCheckable(true);
@@ -4378,6 +4481,10 @@ private:
             requestRender();
         });
         connect(backendBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){
+            if(index>=0&&index<backendBox_->count())
+                cse::runtime_log::write(QStringLiteral("Backend"),cse::runtime_log::Level::Essential,
+                    QStringLiteral("Backend sélectionné : %1 (%2).")
+                        .arg(backendBox_->itemText(index),backendBox_->itemData(index,Qt::UserRole).toString()));
             preserveProfileViewForBackend(index);
             if(exploring_ && !supportsExplorationBackend(index))stopExploration();
             if(ltProfileBox_)ltProfileBox_->setEnabled(index==int(cse::v17render::Backend::LumaTrace));
@@ -4418,7 +4525,9 @@ private:
             restoreExplorationViewportFocus();
             requestRender();
         });
-        connect(directDisplayBox_,&QCheckBox::toggled,this,[this](bool){
+        connect(directDisplayBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Essential,
+                enabled?QStringLiteral("Présentation GPU directe activée."):QStringLiteral("Présentation GPU directe désactivée."));
             if(backendBox_){
                 const int index=backendBox_->currentIndex();
                 if(index>=0&&index<int(nativeDirectFailed_.size())){
@@ -4434,6 +4543,8 @@ private:
         });
         connect(qualityBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){requestRender();});
         connect(computeGiProfileBox_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                QStringLiteral("Profil GI Compute : %1.").arg(computeGiProfileBox_->currentText()));
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Compute/GIProfile"),computeGiProfileBox_->currentData());
             if(backendBox_&&backendBox_->currentIndex()==
@@ -4441,23 +4552,41 @@ private:
         });
         connect(giSamples_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(cse::v17render::isCpu(backendBox_->currentIndex()))requestRender();});
         connect(giBounces_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int){if(cse::v17render::isCpu(backendBox_->currentIndex()))requestRender();});
-        connect(progressiveGi_,&QCheckBox::toggled,this,[this](bool){if(cse::v17render::isCpu(backendBox_->currentIndex()))requestRender();});
-        connect(denoiseGi_,&QCheckBox::toggled,this,[this](bool){if(cse::v17render::isCpu(backendBox_->currentIndex()))requestRender();});
-        connect(edgeAa_,&QCheckBox::toggled,this,[this](bool){requestRender();});
+        connect(progressiveGi_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Rendu GI progressif activé."):QStringLiteral("Rendu GI progressif désactivé."));
+            if(cse::v17render::isCpu(backendBox_->currentIndex()))requestRender();
+        });
+        connect(denoiseGi_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Dénoyautage GI activé."):QStringLiteral("Dénoyautage GI désactivé."));
+            if(cse::v17render::isCpu(backendBox_->currentIndex()))requestRender();
+        });
+        connect(edgeAa_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Antialiasing des contours activé."):QStringLiteral("Antialiasing des contours désactivé."));
+            requestRender();
+        });
         connect(azimuth_,&QSlider::sliderReleased,this,[this]{updateCameraHud();requestRender();});
         connect(exteriorLightsBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Essential,
+                enabled?QStringLiteral("Éclairage extérieur automatique activé."):QStringLiteral("Éclairage extérieur automatique désactivé."));
             m3d::setExteriorLightingEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Lighting/ExteriorAuto"),enabled);
             if(runtime_)requestRender();
         });
         connect(hybridLightBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Rebonds indirects 3D activés."):QStringLiteral("Rebonds indirects 3D désactivés."));
             m3d::setRasterHybridLightingEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/HybridLighting"),enabled);
             if(backendBox_&&(backendBox_->currentIndex()==int(cse::v17render::Backend::D3D11Raster)||backendBox_->currentIndex()==int(cse::v17render::Backend::Vulkan)||backendBox_->currentIndex()==int(cse::v17render::Backend::LumaTrace)))requestRender();
         });
         connect(colorEnergyBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Équilibrage de couleur et d’énergie activé."):QStringLiteral("Équilibrage de couleur et d’énergie désactivé."));
             m3d::setRasterColorEnergyBalanceEnabled(enabled);
             colorExposureBox_->setEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
@@ -4466,6 +4595,8 @@ private:
         });
         connect(colorExposureBox_,qOverload<double>(&QDoubleSpinBox::valueChanged),
                 this,[this](double value){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                QStringLiteral("Exposition linéaire réglée à %1.").arg(value,0,'f',2));
             m3d::setRasterColorExposure(float(value));
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/ColorExposure"),value);
@@ -4473,6 +4604,8 @@ private:
                 requestRender();
         });
         connect(filmicToneBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Compression tonale filmique activée."):QStringLiteral("Compression tonale filmique désactivée."));
             m3d::setRasterFilmicTonemapEnabled(enabled);
             QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
             settings.setValue(QStringLiteral("Raster/FilmicTonemap"),enabled);
@@ -4517,6 +4650,8 @@ private:
         // Weather animation deliberately faster than the old almost-static sky.
         m3d::setRasterCloudTimeScale(24.f);
         connect(cloudAnimationBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                enabled?QStringLiteral("Animation des nuages activée."):QStringLiteral("Animation des nuages désactivée."));
             m3d::setRasterCloudsEnabled(enabled);
             m3d::setRasterCloudTimeScale(!enabled?0.f:
                 (dayNightCycleBox_->isChecked()?240.f:24.f));
@@ -4540,6 +4675,8 @@ private:
             applyingDayNightTick_=false;
         });
         connect(dayNightCycleBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Essential,
+                enabled?QStringLiteral("Cycle jour/nuit activé."):QStringLiteral("Cycle jour/nuit désactivé."));
             if(enabled){
                 dayNightOriginHour_=sunHour_->value();
                 dayNightClock_.start();
@@ -4556,6 +4693,9 @@ private:
         });
         connect(sunHour_,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double hour){
             // A deliberate manual time change reanchors the running clock.
+            if(!applyingDayNightTick_)
+                cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+                    QStringLiteral("Heure solaire réglée à %1 h.").arg(hour,0,'f',2));
             if(dayNightCycleBox_ && dayNightCycleBox_->isChecked() &&
                !applyingDayNightTick_){
                 dayNightOriginHour_=hour;
@@ -4615,6 +4755,9 @@ private:
         auto& m=runtime_->renderScene.mat[size_t(selectedMaterial_)];
         m.roughnessScale=float(roughness_->value());
         m.metallic=float(metallic_->value());
+        cse::runtime_log::write(QStringLiteral("Fonctionnalités"),cse::runtime_log::Level::Detailed,
+            QStringLiteral("Matériau %1 modifié : rugosité %2, métallicité %3.")
+                .arg(materialLabel_->text()).arg(m.roughnessScale,0,'f',3).arg(m.metallic,0,'f',3));
         // Required for GPU fast-path cache invalidation. The shadow map itself
         // depends only on geometry/sun, not on metallicity or roughness.
         runtime_->renderScene.markGpuParametersChanged();
@@ -4652,6 +4795,8 @@ private:
     }
     void openScene(const QString& path,const QString& fallbackPath={}){
         if(path.isEmpty())return;
+        cse::runtime_log::write(QStringLiteral("Scène"),cse::runtime_log::Level::Essential,
+            QStringLiteral("Chargement demandé : %1").arg(QDir::toNativeSeparators(path)));
         startupFallbackPath_=fallbackPath;
         lt2Preparation_.discard();lt2VisibilityExchange_->publishOptical({});
         if(exploring_)stopExploration();
@@ -4962,6 +5107,12 @@ private:
         }
         if(qEnvironmentVariable("CSE_WARP_NRU_DX11")==QStringLiteral("1"))backendBox_->setCurrentIndex(int(cse::v17render::Backend::D3D11Raster));
         sceneLoading_=false;
+        cse::runtime_log::write(QStringLiteral("Scène"),cse::runtime_log::Level::Essential,
+            QStringLiteral("Scène %1 chargée : %2 objets, %3 triangles, descripteur objet %4.")
+                .arg(sceneRevision)
+                .arg(static_cast<qulonglong>(runtime_->objects.size()))
+                .arg(static_cast<qulonglong>(runtime_->renderScene.obj.size()))
+                .arg(sceneObjectDescriptorPresent_?QStringLiteral("présent"):QStringLiteral("absent")));
         selectBackendOutputWindow();
         canvas_->setPlaceholder(extremeStress
             ?QStringLiteral("Scène extrême chargée. Cliquez sur Calculer l'image pour lancer le rendu.")
@@ -5741,6 +5892,18 @@ private:
         const bool progressive=globalIllumination&&progressiveGi_->isChecked();
         const bool denoise=globalIllumination&&denoiseGi_->isChecked();
         const QString requestStamp=requestedRendererStamp();
+        if(cse::runtime_log::enabled(cse::runtime_log::Level::Detailed))
+            cse::runtime_log::write(QStringLiteral("Rendu"),cse::runtime_log::Level::Detailed,
+                QStringLiteral("Requête #%1 : %2, %3 × %4, %5, LT%6, Z Escargot=%7, MSAA=%8×.")
+                    .arg(static_cast<qulonglong>(token)).arg(backendBox_->currentText()).arg(w).arg(h)
+                    .arg(directPresent?QStringLiteral("GPU direct"):QStringLiteral("QImage"))
+                    .arg(selectedLtProfile()).arg(escargotSelected()?QStringLiteral("ON"):QStringLiteral("OFF"))
+                    .arg(rasterMsaaBox_?rasterMsaaBox_->currentData().toInt():1));
+        if(cse::runtime_log::enabled(cse::runtime_log::Level::Deep))
+            cse::runtime_log::write(QStringLiteral("Rendu"),cse::runtime_log::Level::Deep,
+                QStringLiteral("Requête #%1 : GI %2 rebonds / %3 échantillons, antialiasing %4.")
+                    .arg(static_cast<qulonglong>(token)).arg(maxBounces).arg(sampleCount)
+                    .arg(edgeAA?QStringLiteral("ON"):QStringLiteral("OFF")));
         statusBar()->showMessage(QStringLiteral("Calcul de l'image…"));
         // An elapsed-time notice is not evidence of a driver hang.
         // Reuse a single timer: completed frames must not leave 30-second events behind.

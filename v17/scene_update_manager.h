@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime_log_window.h"
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -57,6 +59,8 @@ public:
         if(revisionNumber(currentRevision_)<0)currentRevision_.clear();
         checking_=true;
         setStatus(QStringLiteral("Vérification de la scène de référence…"));
+        cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Detailed,
+            QStringLiteral("GET https://api.github.com/repos/glaby91/moteur3d-scene/releases?per_page=100"));
         QNetworkRequest request(QUrl(QStringLiteral(
             "https://api.github.com/repos/glaby91/moteur3d-scene/releases?per_page=100")));
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -66,6 +70,12 @@ public:
         auto* releaseReply=network_->get(request);
         connect(releaseReply,&QNetworkReply::finished,this,[this,releaseReply]{
             const QByteArray releaseBytes=releaseReply->readAll();
+            const int httpStatus=releaseReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            cse::runtime_log::write(QStringLiteral("Réseau"),
+                releaseReply->error()==QNetworkReply::NoError?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Essential,
+                QStringLiteral("GET versions de scène terminé : HTTP %1, %2 octets, %3.")
+                    .arg(httpStatus).arg(releaseBytes.size())
+                    .arg(releaseReply->error()==QNetworkReply::NoError?QStringLiteral("succès"):releaseReply->errorString()));
             const auto networkError=releaseReply->error();
             const QString error=releaseReply->errorString();
             releaseReply->deleteLater();
@@ -138,11 +148,19 @@ public:
             manifestRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                                          QNetworkRequest::NoLessSafeRedirectPolicy);
             manifestRequest.setTransferTimeout(5000);
+            cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Detailed,
+                QStringLiteral("GET %1").arg(QUrl(manifestUrl).toString(QUrl::RemoveQuery)));
             auto* manifestReply=network_->get(manifestRequest);
             connect(manifestReply,&QNetworkReply::finished,this,
                     [this,manifestReply,archiveUrl,tag,manifestDigest,archiveDigest,objectArchiveUrl,objectArchiveDigest,objectArchiveAvailable]{
                 const QByteArray bytes=manifestReply->readAll();
                 const auto manifestError=manifestReply->error();
+                const int httpStatus=manifestReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                cse::runtime_log::write(QStringLiteral("Réseau"),
+                    manifestError==QNetworkReply::NoError?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Essential,
+                    QStringLiteral("GET manifeste scène terminé : HTTP %1, %2 octets, %3.")
+                        .arg(httpStatus).arg(bytes.size())
+                        .arg(manifestError==QNetworkReply::NoError?QStringLiteral("succès"):manifestReply->errorString()));
                 const QString manifestErrorText=manifestReply->errorString();
                 manifestReply->deleteLater();
                 checking_=false;
@@ -257,6 +275,8 @@ private:
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                              QNetworkRequest::NoLessSafeRedirectPolicy);
         request.setTransferTimeout(30000); // inactivity timeout, not total download duration
+        cse::runtime_log::write(QStringLiteral("Réseau"),cse::runtime_log::Level::Detailed,
+            QStringLiteral("GET archive de scène : %1").arg(QUrl(latestArchiveUrl_).toString(QUrl::RemoveQuery)));
         auto* reply=network_->get(request);
         connect(reply,&QNetworkReply::readyRead,this,[this,reply]{
             if(archiveFile_ && archiveFile_->isOpen()){
@@ -276,6 +296,11 @@ private:
             }
             const bool networkOk=reply->error()==QNetworkReply::NoError;
             const QString networkMessage=reply->errorString();
+            const int httpStatus=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            cse::runtime_log::write(QStringLiteral("Réseau"),
+                networkOk?cse::runtime_log::Level::Detailed:cse::runtime_log::Level::Essential,
+                QStringLiteral("GET archive terminé : HTTP %1, %2.")
+                    .arg(httpStatus).arg(networkOk?QStringLiteral("succès"):networkMessage));
             reply->deleteLater();
             const bool fileOk=archiveFile_ && archiveFile_->commit();
             if(archiveFile_){archiveFile_->deleteLater();archiveFile_=nullptr;}
