@@ -73,3 +73,6 @@ Les changements de branches couvrent au moins ces domaines :
 | Projets rétro QBasic/QEdit qui partagent le dépôt sans être le moteur WARP | `retro/cpc6128-qbasic/`, `qb64/` et fichiers BASIC à la racine |
 
 Ces familles résument les fonctions observées dans les messages de commits et les chemins modifiés ; elles ne rendent pas chaque branche interchangeable. Pour répondre à une demande, consulter la fiche de la branche et son diff complet avant de choisir ou de fusionner.
+
+
+Inventaire statique réalisé le 22 décembre 2026 : [audit des branches et workflows](../../docs/audits/REPO_CHECK_2026-12-22.md). Le répertoire et les références évoluent; le document sert de point de départ et ne remplace pas l'exécution de « check » sur l'état courant.
