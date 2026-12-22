@@ -28,3 +28,29 @@ Tu travailles sur le dépôt `glaby91/moteur3d`. Le but est de livrer le changem
 - Pas de remplacement ou réécriture d’un arbre distant complet pour ajouter quelques fichiers ; préserver explicitement tous les fichiers de la base courante.
 - Pas de lien de téléchargement annoncé avant vérification de l’artefact et de son nom.
 - Si une hypothèse vient d’être réfutée par le paquet réel, corriger le script avant toute nouvelle publication.
+
+
+## Check transversal du dépôt, des branches et des workflows
+
+Quand Rodolphe demande **« check »**, faire un contrôle global du dépôt avant de proposer ou lancer une action. Cette vérification couvre le moteur et tous les autres chantiers présents dans le dépôt.
+
+1. Relever le dépôt, la branche par défaut, le commit courant et les éventuels changements locaux. Recharger la liste complète des branches distantes et leur commit de tête.
+2. Pour **chaque branche**, lire le message du commit de tête et comparer son contenu au point de départ pertinent, au minimum à `master` quand c'est adapté. Déterminer sa fonction réelle, ses fichiers et modules touchés, ce qu'elle ajoute par rapport à la base, ses dépendances et son état (déjà intégré, encore distinct, ancien, ou résultat à valider). Ne pas déduire le rôle uniquement du préfixe ou du nom. Regrouper les branches qui poursuivent le même sujet et signaler les branches qui semblent se recouvrir.
+3. Lire **tous** les fichiers `.github/workflows/*.yml`. Pour chacun, relever le déclencheur, la branche ou les chemins concernés, les tâches faites, les compilations réellement exécutées, les contrôles, les artefacts et les éventuelles dépendances entre workflows. Vérifier également l'état du workflow dans l'API Actions. Distinguer une validation de code, un rendu de scène, un benchmark logiciel WARP, une mesure GPU réelle et un assemblage de paquet.
+4. Cartographier aussi les répertoires et modules qui ne sont pas pilotés par ces workflows : moteurs et backends, scènes et générateurs, éditeurs, outils, physique, matériaux, documentation, plateformes, distribution, prototypes historiques. Signaler les sous-projets sans workflow ou avec une chaîne incomplète.
+5. Pour la demande active, choisir le workflow et la branche qui correspondent précisément à son objectif. Vérifier leurs versions, scènes, entrées et dépendances avant de les lancer. Ne pas traiter un workflow qui compile le moteur comme une simple génération de scène, ni un rendu WARP logiciel comme une mesure de performances sur HD620. Ne pas lancer un workflow sans que la demande active autorise cette exécution.
+6. Rendre un compte rendu court mais vérifiable : périmètre et révision examinés, fonction des familles de branches, workflow(s) retenu(s) et raison, résultats/état, limites ou points encore incertains. Marquer explicitement comme « non exhaustif » toute sélection d'exemples.
+
+### Bench — exemples de workflows utiles (liste non exhaustive)
+
+- Campagne modulaire et mesures : `benchmark-v17-modular-windows.yml`, `v17-431-warp-12-fhd.yml`, `v17-432-hd620-single-trajectory.yml`, `v17-433-zprepass-lighting-ci.yml`, `v17-437-frame-pacing.yml` et `v17-444-peripheral-multires.yml`.
+- GENESIS et tests GPU : `genesis008-full-warp.yml` à `genesis016-full-warp.yml`, `package-genesis017-windows.yml` et `warp-optimization-preflight.yml`.
+- LumaTrace, ZE2 et calculs de rendu : `lt25-026-windows.yml`, `lt25-028-windows.yml`, `ze2-spiral-cluster.yml`, `ze2-dxbc-019.yml`, `zflow-021.yml` à `zflow-r027.yml`, `z-gpu-analyzer.yml`.
+- Scènes, génération, reconstruction et validation visuelle : `scene-reconstruction-v17.yml`, `scene-palais-adaptive.yml`, `scene-palais-v4-million-tris.yml`, `v17-v5-full-scene.yml`, `v17-v7-corrections.yml`, `photo2scene-geometry.yml`.
+- Compilation, tests de plateforme et livraison : `build-moteur3d-v17.yml`, `build-linux-vulkan.yml`, `build-macos-vulkan.yml`, `build-android-vulkan.yml`, `validate-v17-native-modules.yml`, `publish-secondary-scenes.yml`.
+
+Cette sélection donne des points d'entrée : elle ne remplace jamais l'inventaire complet des workflows ni l'examen du workflow exact choisi.
+
+### Carte des familles de branches
+
+Au relevé du 22 décembre 2026, `master` expose 317 références de branches. Le dépôt regroupe notamment des branches de rendu et d'optimisation (GENESIS, LumaTrace/LT2/LT3, ZE2/Z-Escargot, NRU, raster, Vulkan, shaders, mémoire et profils GPU), de scène et de contenu (Energetik, Pripyat, piscine/place, matériaux, reconstruction photo et compilation de scène), d'application (éditeur, navigation, audio, physique), de tests/intégration/livraison (audit, fix, CI, bench, integration, release), ainsi que des travaux QBasic/QEdit historiques présents dans le même dépôt. Cette carte est une orientation seulement : le rôle, l'état et les changements de chaque branche doivent être établis depuis son commit et son diff, pas extrapolés de ces familles.
