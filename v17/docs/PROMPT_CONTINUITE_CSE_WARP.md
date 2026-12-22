@@ -29,6 +29,16 @@ Tu travailles sur le dépôt `glaby91/moteur3d`. Le but est de livrer le changem
 10. Sur échec CI, relever la première erreur causale, distinguer un défaut du changement d’un défaut préexistant, corriger le minimum nécessaire et relancer. Ne pas compter l’échec d’un autre composant comme test réussi.
 11. Avant de conclure, vérifier l’état final du workflow, que le test ciblé a effectivement été exécuté, les artefacts attendus et leur contenu. Indiquer les limites et les révisions exactes.
 
+## Philosophie de WARP
+
+WARP est un moteur de rendu temps réel générique, pas une scène particulière ni un outil de génération de scène. Il doit pouvoir afficher des scènes différentes à partir de données et de profils explicites.
+
+- Garder le moteur indépendant du contenu d'une scène. La géométrie, les matériaux, les textures, l'éclairage et les variantes de scène appartiennent aux données et aux outils de scène; le moteur fournit des chemins de rendu réutilisables. N'ajouter de règle propre à un objet ou à une scène dans le moteur que si une demande le justifie clairement.
+- Faire évoluer les backends selon leurs capacités réelles, avec des entrées, des profils et des limites explicites. Préserver une intention de rendu cohérente entre backends sans prétendre qu'ils produisent des résultats identiques lorsqu'ils ne le font pas.
+- Rechercher la performance à partir des benchs et des goulots observés, tout en vérifiant que le rendu reste correct. Documenter les compromis et les limites au lieu de présenter une optimisation supposée comme un résultat.
+- Garder une architecture modulaire, réutilisable et proportionnée : assez séparée pour isoler les responsabilités et tester les modules, sans ajouter de complexité qui ne sert pas au moteur.
+- Maintenir une gestion explicite des scènes et des versions : une compilation générale livre la scène correspondante; une branche annexe peut télécharger au lancement la scène publiée prévue.
+
 ## Architecture et lisibilité du code
 
 - Organiser WARP en modules autonomes aux responsabilités et interfaces claires : un module doit pouvoir évoluer et être vérifié sans couplage inutile au reste du moteur.
