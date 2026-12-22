@@ -1249,7 +1249,12 @@ private:
     int nativeReadyAttempts_=0;
     QDockWidget* sceneExplorerDock_=nullptr;
     QDockWidget* renderControlsDock_=nullptr;
+    QDockWidget* physicsDock_=nullptr;
     QDockWidget* anomalyReviewDock_=nullptr;
+    QCheckBox* physicsSimulationBox_=nullptr;
+    QCheckBox* physicsWalkingCollisionBox_=nullptr;
+    QPushButton* verriereToggleButton_=nullptr;
+    QLabel* physicsStatusLabel_=nullptr;
     QRect explorationSavedMainGeometry_;
     QRect explorationSavedRenderGeometry_;
     QSize explorationSavedMinimumSize_;
@@ -1270,6 +1275,7 @@ private:
     int physicsFirstTriangle_=0,physicsTriangleCount_=0;
     float physicsAppliedOffset_=0.f,physicsTarget_=0.f;
     bool physicsReady_=false;
+    bool physicsSimulationEnabled_=true;
     QTimer skyAnimationTimer_;
     QElapsedTimer skyMotionClock_;
     qint64 lastVulkanIdleSkyRequestMs_=-1000;
@@ -1688,9 +1694,55 @@ private:
         node.mn=lo;node.mx=hi;
         return std::isfinite(lo.x)&&std::isfinite(lo.y)&&std::isfinite(lo.z)&&std::isfinite(hi.x)&&std::isfinite(hi.y)&&std::isfinite(hi.z);
     }
+    void updatePhysicsPanel(){
+        if(physicsSimulationBox_){
+            const QSignalBlocker block(physicsSimulationBox_);
+            physicsSimulationBox_->setChecked(physicsSimulationEnabled_);
+        }
+        if(physicsWalkingCollisionBox_&&walkingModeBox_){
+            const QSignalBlocker block(physicsWalkingCollisionBox_);
+            physicsWalkingCollisionBox_->setChecked(walkingModeBox_->isChecked());
+        }
+        if(physicsStatusLabel_){
+            if(!physicsReady_)
+                physicsStatusLabel_->setText(QStringLiteral("Verrière indisponible : objet verriere.01 absent de la scène."));
+            else if(!physicsSimulationEnabled_)
+                physicsStatusLabel_->setText(QStringLiteral("Simulation physique suspendue."));
+            else if(physicsTimer_.isActive())
+                physicsStatusLabel_->setText(physicsTarget_>0.f?QStringLiteral("Ouverture de la verrière en cours…"):QStringLiteral("Fermeture de la verrière en cours…"));
+            else
+                physicsStatusLabel_->setText(physicsAppliedOffset_>2.f?QStringLiteral("Verrière ouverte."):QStringLiteral("Verrière fermée."));
+        }
+        if(verriereToggleButton_){
+            verriereToggleButton_->setEnabled(physicsReady_&&physicsSimulationEnabled_);
+            verriereToggleButton_->setText(physicsTarget_>2.f
+                ?QStringLiteral("Fermer la verrière (O)")
+                :QStringLiteral("Ouvrir la verrière (O)"));
+        }
+    }
+    void setPhysicsSimulationEnabled(bool enabled){
+        if(physicsSimulationEnabled_==enabled){updatePhysicsPanel();return;}
+        physicsSimulationEnabled_=enabled;
+        if(!enabled){
+            physicsTimer_.stop();
+            if(physicsReady_)physicsWorld_.enableMotor("verriere.rail",false);
+            statusBar()->showMessage(QStringLiteral("Simulation physique suspendue."),3000);
+        }else if(physicsReady_){
+            const auto* body=physicsWorld_.body(physicsObjectId_);
+            if(body&&std::abs(body->transform.position.x-physicsTarget_)>.005f){
+                if(physicsWorld_.enableMotor("verriere.rail",true)){
+                    physicsClock_.restart();
+                    physicsTimer_.start();
+                }else{
+                    statusBar()->showMessage(QStringLiteral("Impossible de reprendre le moteur de la verrière."),5000);
+                }
+            }
+        }
+        updatePhysicsPanel();
+    }
     void bindVerrierePhysics(){
         physicsTimer_.stop();physicsReady_=false;physicsObjectId_.clear();physicsAppliedOffset_=0.f;physicsTarget_=0.f;
-        if(!runtime_)return;
+        if(!runtime_){updatePhysicsPanel();return;}
         const v16::ObjectInfo* object=nullptr;
         for(const auto& candidate:runtime_->objects)
             if(candidate.id.compare(QStringLiteral("verriere.01"),Qt::CaseInsensitive)==0){object=&candidate;break;}
@@ -1699,6 +1751,7 @@ private:
         if(!object||object->firstTriangle<0||object->triangleCount<=0||
            object->firstTriangle+object->triangleCount>int(runtime_->renderScene.obj.size())){
             statusBar()->showMessage(QStringLiteral("Verrière physique indisponible : objet verriere.01 absent de cette scène."),7000);
+            updatePhysicsPanel();
             return;
         }
         physicsObjectId_=object->id.toStdString();
@@ -1706,20 +1759,30 @@ private:
         physicsWorld_=warp::physics::World{};physicsWorld_.setGravity({0,0,0});
         if(!physicsWorld_.addBody({physicsObjectId_,{}, {}, {},1200.f,warp::physics::BodyMode::Kinematic})||
            !physicsWorld_.addSlider({"verriere.rail",physicsObjectId_,{1,0,0},0.f,4.f,0.f,0.f,2.f,800.f,0.f,8.f})){
-            statusBar()->showMessage(QStringLiteral("Initialisation de la verrière physique impossible."),7000);return;
+            statusBar()->showMessage(QStringLiteral("Initialisation de la verrière physique impossible."),7000);
+            updatePhysicsPanel();
+            return;
         }
         physicsReady_=true;
+        updatePhysicsPanel();
         statusBar()->showMessage(QStringLiteral("Verrière physique prête — O pour ouvrir ou fermer."),5000);
     }
     void toggleVerriere(){
         if(!physicsReady_){
-            statusBar()->showMessage(QStringLiteral("Verrière indisponible : chargez une scène contenant verriere.01."),5000);return;
+            statusBar()->showMessage(QStringLiteral("Verrière indisponible : chargez une scène contenant verriere.01."),5000);
+            updatePhysicsPanel();
+            return;
+        }
+        if(!physicsSimulationEnabled_){
+            statusBar()->showMessage(QStringLiteral("Activez la simulation physique dans l’onglet Physique."),5000);
+            return;
         }
         physicsTarget_=physicsTarget_<2.f?4.f:0.f;
         if(!physicsWorld_.setTarget("verriere.rail",physicsTarget_)||!physicsWorld_.enableMotor("verriere.rail",true)){
             statusBar()->showMessage(QStringLiteral("Commande moteur de la verrière refusée."),5000);return;
         }
         physicsClock_.restart();physicsTimer_.start();
+        updatePhysicsPanel();
         statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Ouverture de la verrière…"):QStringLiteral("Fermeture de la verrière…"),3000);
     }
     void advanceVerrierePhysics(){
@@ -1765,6 +1828,7 @@ private:
         }
         if(atTarget&&std::abs(offset-physicsAppliedOffset_)<1.e-4f){
             physicsTimer_.stop();
+            updatePhysicsPanel();
             statusBar()->showMessage(physicsTarget_>0.f?QStringLiteral("Verrière ouverte."):QStringLiteral("Verrière fermée."),4000);
         }
     }
@@ -1927,6 +1991,13 @@ protected:
         // Direct-render mode uses a separate top-level HWND. Its focus can move
         // between the Qt shell and renderer, and Qt also treats Tab as focus
         // traversal. Catch it at QApplication level while exploration is active.
+        if(watched==canvas_&&event->type()==QEvent::KeyPress){
+            auto* key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_O&&key->modifiers()==Qt::NoModifier){
+                if(!key->isAutoRepeat())toggleVerriere();
+                key->accept();return true;
+            }
+        }
         if(exploring_ && (event->type()==QEvent::KeyPress ||
                           event->type()==QEvent::KeyRelease)){
             auto* key=static_cast<QKeyEvent*>(event);
@@ -3098,6 +3169,54 @@ private:
         });
 
     }
+    void createPhysicsDock(){
+        physicsDock_=new QDockWidget(QStringLiteral("Moteur physique"),this);
+        physicsDock_->setObjectName(QStringLiteral("v17PhysicsDock"));
+        physicsDock_->setFeatures(QDockWidget::DockWidgetMovable|
+                                  QDockWidget::DockWidgetFloatable|
+                                  QDockWidget::DockWidgetClosable);
+        auto* panel=new QWidget(physicsDock_);
+        auto* vertical=new QVBoxLayout(panel);
+        vertical->setContentsMargins(10,10,10,10);
+
+        vertical->addWidget(new QLabel(QStringLiteral("Simulation et commandes physiques de la scène."),panel));
+        physicsSimulationBox_=new QCheckBox(QStringLiteral("Activer la simulation physique"),panel);
+        physicsSimulationBox_->setChecked(physicsSimulationEnabled_);
+        physicsSimulationBox_->setToolTip(QStringLiteral("Suspend ou reprend le moteur physique de la verrière."));
+        vertical->addWidget(physicsSimulationBox_);
+        connect(physicsSimulationBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            setPhysicsSimulationEnabled(enabled);
+        });
+
+        physicsWalkingCollisionBox_=new QCheckBox(QStringLiteral("Collisions au sol en mode marche"),panel);
+        physicsWalkingCollisionBox_->setToolTip(QStringLiteral("Active les collisions avec le sol, les marches et les obstacles pendant la marche."));
+        physicsWalkingCollisionBox_->setChecked(walkingModeBox_&&walkingModeBox_->isChecked());
+        vertical->addWidget(physicsWalkingCollisionBox_);
+        connect(physicsWalkingCollisionBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            if(walkingModeBox_)walkingModeBox_->setChecked(enabled);
+        });
+        if(walkingModeBox_)
+            connect(walkingModeBox_,&QCheckBox::toggled,physicsWalkingCollisionBox_,&QCheckBox::setChecked);
+
+        auto* verriereGroup=new QGroupBox(QStringLiteral("Verrière motorisée"),panel);
+        auto* verriereLayout=new QVBoxLayout(verriereGroup);
+        physicsStatusLabel_=new QLabel(QStringLiteral("Chargement de la scène…"),verriereGroup);
+        physicsStatusLabel_->setWordWrap(true);
+        verriereLayout->addWidget(physicsStatusLabel_);
+        verriereToggleButton_=new QPushButton(QStringLiteral("Ouvrir la verrière (O)"),verriereGroup);
+        verriereToggleButton_->setEnabled(false);
+        verriereLayout->addWidget(verriereToggleButton_);
+        connect(verriereToggleButton_,&QPushButton::clicked,this,[this]{toggleVerriere();});
+        vertical->addWidget(verriereGroup);
+        vertical->addWidget(new QLabel(QStringLiteral("Le panneau peut être déplacé ou détaché en glissant son onglet."),panel));
+        vertical->addStretch(1);
+
+        physicsDock_->setWidget(panel);
+        addDockWidget(Qt::RightDockWidgetArea,physicsDock_);
+        if(renderControlsDock_)tabifyDockWidget(renderControlsDock_,physicsDock_);
+        physicsDock_->raise();
+        updatePhysicsPanel();
+    }
     void createSceneExplorerDock(){
         auto* left=new QDockWidget(QStringLiteral("Explorateur de scène"),this);
         sceneExplorerDock_=left;
@@ -3659,6 +3778,7 @@ private:
         for(auto* view:backendWindows_)if(view)view->addAction(snailAction);
         connect(snailAction,&QAction::triggered,this,[this]{toggleSnailVision();});
         auto* viewMenu=menuBar()->addMenu(QStringLiteral("Affichage"));
+        if(physicsDock_)viewMenu->addAction(physicsDock_->toggleViewAction());
         auto* rendererHudAction=viewMenu->addAction(QStringLiteral("Afficher le HUD de la fenêtre de rendu (F2)"));
         rendererHudAction->setCheckable(true);
         QSettings rendererHudSettings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
@@ -3931,6 +4051,7 @@ private:
         createMenusAndToolbar();
         createSceneExplorerDock();
         createRenderSettingsDock();
+        createPhysicsDock();
         connectUiActions();
     }
     QImage lastImage_;
