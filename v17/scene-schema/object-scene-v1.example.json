@@ -6,10 +6,10 @@
     {
       "id": "geode.mirrored-mural",
       "parts": [
-        { "id": "mirror-panels", "mesh": "geode/mirror-panels.mesh", "material": "mat.mirror", "semantic": ["reflector"] },
-        { "id": "inner-mural", "mesh": "geode/inner-mural.mesh", "material": "mat.mural", "semantic": ["interior-surface"] },
-        { "id": "frame", "mesh": "geode/frame.mesh", "material": "mat.steel" },
-        { "id": "base", "mesh": "geode/base.mesh", "material": "mat.concrete" }
+        { "id": "mirror-panels", "mesh": "geode/mirror-panels.mesh", "materialSlot": "mat.mirror", "semantic": ["reflector"] },
+        { "id": "inner-mural", "mesh": "geode/inner-mural.mesh", "materialSlot": "mat.mural", "semantic": ["interior-surface"] },
+        { "id": "frame", "mesh": "geode/frame.mesh", "materialSlot": "mat.steel" },
+        { "id": "base", "mesh": "geode/base.mesh", "materialSlot": "mat.concrete" }
       ],
       "materials": {
         "mat.mirror": "materials/mirror.json",
@@ -26,8 +26,8 @@
     {
       "id": "verriere.panel",
       "parts": [
-        { "id": "glass", "mesh": "verriere/panel.mesh", "material": "mat.glass", "semantic": ["glass"] },
-        { "id": "frame", "mesh": "verriere/panel-frame.mesh", "material": "mat.steel" }
+        { "id": "glass", "mesh": "verriere/panel.mesh", "materialSlot": "mat.glass", "semantic": ["glass"] },
+        { "id": "frame", "mesh": "verriere/panel-frame.mesh", "materialSlot": "mat.steel" }
       ],
       "properties": { "semantic": ["movable", "roof-panel"] },
       "extensions": [
