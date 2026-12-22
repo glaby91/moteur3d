@@ -1,5 +1,53 @@
 # CSE WARP Beta X — V17
 
+## WARP V17.050 — comparaison visuelle des backends (captures de la scène V17.651)
+
+Les cinq images ci-dessous montrent la vue « comparaison backend » de la scène V17.651, autour de la piscine. Elles donnent un bon aperçu des différences de lumière, de couleur et de traitement de l’eau. Les chiffres sont recopiés tels qu’ils apparaissent dans chaque capture.
+
+| Backend | FPS affichés | Temps affiché | Lecture visuelle |
+|---|---:|---:|---|
+| DX11 Raster — capture A | 6,4 | 115,9 ms | Image assez neutre et mate. Le dallage beige tire vers le gris; l’eau reste bleu-gris et les reflets sont discrets. |
+| DX11 Compute | 0,3 | 2 983,6 ms | Contraste et relief plus marqués, dalle plus chaude, eau plus sombre et plus réfléchissante. Un grain très visible couvre l’eau et certaines surfaces. |
+| DX11 Raster — capture B | 4,8 | 122,4 ms | Aspect proche de l’autre capture DX11 Raster; les matériaux restent doux et relativement peu contrastés. |
+| Vulkan Raster | 2,8 | 131,5 ms | Rendu global proche du raster DX11, avec une impression un peu plus claire et chaude sur le sol; l’eau garde une teinte cyan assez douce. |
+| LumaTrace LT2.5 | 6,4 | 45,4 ms | Rendu toujours proche du raster, avec une eau légèrement plus claire et uniforme. Pas de grain comparable à celui du Compute sur cette image. |
+
+### Ce que montrent les images
+
+Le **DX11 Raster et Vulkan Raster se ressemblent le plus** : ils gardent une palette sobre, des ombres lisibles et une eau assez uniforme. Dans ces captures, le DX11 paraît légèrement plus gris; Vulkan donne au dallage une nuance un peu plus chaude. La différence reste modeste.
+
+Le **DX11 Compute se distingue nettement**. Les textures et le contraste donnent plus de matière au dallage, tandis que le bassin paraît plus profond et plus réfléchissant. En contrepartie, le bruit moucheté est fort, surtout sur l’eau et le sol. La capture utilise le profil Compute « HighEnd », avec 3 rebonds et 4 échantillons; elle affiche aussi 0,3 FPS et environ 3 secondes de calcul. Le relief visible ne constitue donc pas encore un résultat propre ou fluide.
+
+**LumaTrace LT2.5 reste plus proche des deux rasters** que du Compute dans cette vue. L’eau est un peu plus claire, et le rendu est propre sur cette image; la capture seule ne permet cependant pas de conclure à une parité des reflets, ni à une qualité identique sur les miroirs de la scène.
+
+Ces valeurs d’écran ne forment pas un benchmark normalisé : le Compute est affiché en 1440×900 via Qt/QImage avec son profil à 4 échantillons, Vulkan utilise ici la présentation GPU directe en 1440×1040, et les autres vues sont en résolution adaptative. Les FPS et le temps de rendu affichés ne sont pas nécessairement le même compteur. Il faut donc lire les images comme une comparaison visuelle qualitative, sans en tirer un classement de performances.
+
+<details>
+<summary>Afficher les cinq captures originales</summary>
+
+#### DX11 Raster — capture A
+
+<img src="docs/assets/v17.050/dx11-raster-a.webp" alt="WARP V17.050 — DirectX 11 Raster, capture A" width="1100">
+
+#### DX11 Compute — profil HighEnd, 3 rebonds et 4 échantillons
+
+<img src="docs/assets/v17.050/dx11-compute.webp" alt="WARP V17.050 — DirectX 11 Compute, profil HighEnd" width="1100">
+
+#### DX11 Raster — capture B
+
+<img src="docs/assets/v17.050/dx11-raster-b.webp" alt="WARP V17.050 — DirectX 11 Raster, capture B" width="1100">
+
+#### Vulkan Raster
+
+<img src="docs/assets/v17.050/vulkan-raster.webp" alt="WARP V17.050 — Vulkan Raster" width="1100">
+
+#### LumaTrace LT2.5
+
+<img src="docs/assets/v17.050/lumatrace-lt25.webp" alt="WARP V17.050 — LumaTrace LT2.5" width="1100">
+
+</details>
+
+
 ## GENESIS 008 / WARP V17.039 — état candidat
 - Interface 014, gestion des profils 001, cache DXBC 001, laboratoire GENESIS 008. [Index des modules](tools/MODULE_INDEX_GENESIS008.json).
 - Sous Windows, LumaTrace démarre par défaut. Chaque backend charge son profil dédié (DX11 Compute/Raster → dx11, Vulkan → vulkan, LT → lt, CPU → master). Les profils sont isolés dans `scene-profiles/<profil>/scene.json`; mise à jour des archives indépendantes depuis moteur3d-scene, SHA-256 vérifié, repli sur MASTER locale si aucun profil utilisable. NRU012 reste visible mais grisé (non sélectionnable) ; aucun dictionnaire ni lanceur NRU012 dans le package WARP. NRU018 reste un développement séparé.
