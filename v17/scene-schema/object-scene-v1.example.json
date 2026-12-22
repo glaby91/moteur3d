@@ -6,10 +6,32 @@
     {
       "id": "geode.mirrored-mural",
       "parts": [
-        { "id": "mirror-panels", "mesh": "geode/mirror-panels.mesh", "materialSlot": "mat.mirror", "semantic": ["reflector"] },
-        { "id": "inner-mural", "mesh": "geode/inner-mural.mesh", "materialSlot": "mat.mural", "semantic": ["interior-surface"] },
-        { "id": "frame", "mesh": "geode/frame.mesh", "materialSlot": "mat.steel" },
-        { "id": "base", "mesh": "geode/base.mesh", "materialSlot": "mat.concrete" }
+        {
+          "id": "mirror-panels",
+          "mesh": "geode/mirror-panels.mesh",
+          "materialSlot": "mat.mirror",
+          "semantic": [
+            "reflector"
+          ]
+        },
+        {
+          "id": "inner-mural",
+          "mesh": "geode/inner-mural.mesh",
+          "materialSlot": "mat.mural",
+          "semantic": [
+            "interior-surface"
+          ]
+        },
+        {
+          "id": "frame",
+          "mesh": "geode/frame.mesh",
+          "materialSlot": "mat.steel"
+        },
+        {
+          "id": "base",
+          "mesh": "geode/base.mesh",
+          "materialSlot": "mat.concrete"
+        }
       ],
       "materials": {
         "mat.mirror": "materials/mirror.json",
@@ -17,41 +39,187 @@
         "mat.steel": "materials/steel.json",
         "mat.concrete": "materials/concrete.json"
       },
-      "properties": { "semantic": ["geode", "movable-assembly"] },
+      "properties": {
+        "semantic": [
+          "geode",
+          "movable-assembly"
+        ]
+      },
       "extensions": [
-        { "id": "warp.reflection", "version": "1.0", "data": { "mode": "planar" } },
-        { "id": "warp.audio-zone", "version": "1.0", "data": { "profile": "muffled-interior" } }
+        {
+          "id": "warp.reflection",
+          "version": "1.0",
+          "data": {
+            "mode": "planar"
+          }
+        },
+        {
+          "id": "warp.audio-zone",
+          "version": "1.0",
+          "data": {
+            "profile": "muffled-interior"
+          }
+        }
       ]
     },
     {
       "id": "verriere.panel",
       "parts": [
-        { "id": "glass", "mesh": "verriere/panel.mesh", "materialSlot": "mat.glass", "semantic": ["glass"] },
-        { "id": "frame", "mesh": "verriere/panel-frame.mesh", "materialSlot": "mat.steel" }
+        {
+          "id": "glass",
+          "mesh": "verriere/panel.mesh",
+          "materialSlot": "mat.glass",
+          "semantic": [
+            "glass"
+          ]
+        },
+        {
+          "id": "frame",
+          "mesh": "verriere/panel-frame.mesh",
+          "materialSlot": "mat.steel"
+        }
       ],
-      "properties": { "semantic": ["movable", "roof-panel"] },
+      "properties": {
+        "semantic": [
+          "movable",
+          "roof-panel"
+        ]
+      },
       "extensions": [
-        { "id": "warp.physics.slider", "version": "1.0", "data": { "axisLocal": [1, 0, 0], "travelMeters": 4.0, "durationSeconds": 30, "limits": [0, 1] } }
-      ]
+        {
+          "id": "warp.physics.slider",
+          "version": "1.0",
+          "data": {
+            "axisLocal": [
+              1,
+              0,
+              0
+            ],
+            "travelMeters": 4,
+            "durationSeconds": 30,
+            "limits": [
+              0,
+              1
+            ]
+          }
+        }
+      ],
+      "materials": {
+        "mat.glass": "materials/glass.json",
+        "mat.steel": "materials/steel.json"
+      }
+    },
+    {
+      "id": "verriere.assembly",
+      "parts": [
+        {
+          "id": "roof-frame",
+          "mesh": "verriere/roof-frame.mesh",
+          "materialSlot": "mat.steel"
+        }
+      ],
+      "materials": {
+        "mat.steel": "materials/steel.json"
+      },
+      "properties": {
+        "semantic": [
+          "roof-assembly"
+        ]
+      }
     }
   ],
   "instances": [
     {
       "id": "geode.right",
       "asset": "geode.mirrored-mural",
-      "transform": { "translation": [44, 0, 25], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] }
+      "transform": {
+        "translation": [
+          44,
+          0,
+          25
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
     },
     {
       "id": "geode.left",
       "asset": "geode.mirrored-mural",
-      "transform": { "translation": [-44, 0, 25], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] }
+      "transform": {
+        "translation": [
+          -44,
+          0,
+          25
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "verriere",
+      "asset": "verriere.assembly",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      }
     },
     {
       "id": "verriere.panel.01",
       "asset": "verriere.panel",
       "parent": "verriere",
-      "transform": { "translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] },
-      "materialOverrides": { "mat.glass": "mat.glass.tinted" }
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "materialOverrides": {
+        "mat.glass": "mat.glass.tinted"
+      }
     }
   ],
   "extensions": []
