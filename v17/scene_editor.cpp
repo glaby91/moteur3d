@@ -1146,10 +1146,39 @@ private:
             for (const QJsonValue& value : catalogue.value(QStringLiteral("verifiedProducts")).toArray())
                 appendLibraryMaterial(value.toObject(), QStringLiteral("product"));
         }
+        QJsonArray pbrSets;
+        for (int i = 0; i < defaultMaterials.size(); ++i) {
+            QJsonObject material = defaultMaterials[i].toObject();
+            const QString category = material.value(QStringLiteral("category")).toString();
+            const QString name = material.value(QStringLiteral("id")).toString().toLower();
+            QString pattern = QStringLiteral("plaster");
+            if (category == QStringLiteral("structure") || category == QStringLiteral("mortar-and-cement") ||
+                name.contains(QStringLiteral("béton"))) pattern = QStringLiteral("concrete");
+            else if (category == QStringLiteral("masonry") || name.contains(QStringLiteral("brique")))
+                pattern = QStringLiteral("brick");
+            else if (category == QStringLiteral("roof") || category == QStringLiteral("roof-finish") ||
+                     category == QStringLiteral("roofing") || name.contains(QStringLiteral("tuile")))
+                pattern = QStringLiteral("roof");
+            else if (category == QStringLiteral("wood") || name.contains(QStringLiteral("bois")))
+                pattern = QStringLiteral("wood");
+            else if (category == QStringLiteral("metal")) pattern = QStringLiteral("metal");
+            else if (category == QStringLiteral("glass") || name.contains(QStringLiteral("verre")))
+                pattern = QStringLiteral("glass");
+
+            const QString textureSetId = QStringLiteral("editor_pbr_%1").arg(i);
+            material.insert(QStringLiteral("textureSet"), textureSetId);
+            defaultMaterials[i] = material;
+            pbrSets.append(QJsonObject{
+                {QStringLiteral("id"), textureSetId},
+                {QStringLiteral("material"), material.value(QStringLiteral("id"))},
+                {QStringLiteral("pattern"), pattern},
+                {QStringLiteral("recipe"), pattern},
+                {QStringLiteral("resolution"), 512}});
+        }
         const QJsonObject materials{{QStringLiteral("format"), QStringLiteral("m3d-materials-v1")},
             {QStringLiteral("materials"), defaultMaterials}};
         const QJsonObject pbr{{QStringLiteral("format"), QStringLiteral("m3d-pbr-v1")},
-            {QStringLiteral("sets"), QJsonArray{}}};
+            {QStringLiteral("sets"), pbrSets}};
         const QJsonObject lighting{{QStringLiteral("format"), QStringLiteral("m3d-lighting-v1")},
             {QStringLiteral("hour"), 14.75}, {QStringLiteral("lights"), QJsonArray{}}};
         const QJsonObject cameras{{QStringLiteral("format"), QStringLiteral("m3d-cameras-v1")},
