@@ -25,11 +25,13 @@ Static asset geometry gets a local-space acceleration structure built once and r
 
 The object-first sidecar has been generated from the V17.653 scene and passed the world-space geometry parity audit: 7,215 legacy instance IDs map to 5,108 object placements and 249 reusable assets; the two geodes share one 639-part asset, and the pool cupola is a 12-part assembly with one fixed and two prismatic glass leaves. The parity sample covered 1,499,915 vertices, with maximum positional error 5.69e-14 m.
 
-The engine development branch now reads a sibling `object-scene-v1.json`, checks that its revision matches the native scene, reads the two `warp.articulation/1.0` travel limits, and cross-checks them against the native panel bounds. The official V17.653 scene release does not yet include this sidecar, so the current executable will still take its legacy geometry-derived path until a companion scene package carries the descriptor.
+The official V17.653 release now carries the companion asset `V17.653-object-scene-v1.zip`. It contains the unchanged native scene, `benchmark-civic/object-scene-v1.json`, and the revision-bound WOS scripts. The object conversion passed the parity audit: 7,215 legacy IDs map to 5,108 placements and 249 assets; maximum sampled positional error is 5.69e-14 m.
 
-This integration does **not** make animation smooth yet. The active renderer still stores flattened triangles; the physics path changes panel triangles and refits affected BVH nodes, with geometry publication capped at 10 Hz. The next implementation step is a per-object transform path with instance-level bounds and a separate dynamic acceleration structure, then render-thread snapshots of the physics state. Until that is in place, the known frame stalls remain.
+The development branch updater now downloads the companion package when a newer native scene is found, or when V17.653 is already installed without the object sidecar. It verifies the release ZIP digest, package manifest, object descriptor SHA-256, schema, revision, and script files before installing the package into the user data directory. The asynchronous release check is queued one second after the first scene render request; installation is selected on the next launch.
 
-No compilation or workflow run was started for this change.
+This still does **not** make the verrière animation smooth. The active renderer stores flattened triangles; the physics path changes panel triangles and refits affected BVH nodes, then `markGpuGeometryChanged()` invalidates the shared GPU cache. DX11 rebuilds scene resources on publication, so visible pauses remain. Per-instance transforms and selective dynamic acceleration updates are still required.
+
+No WARP compilation was run.
 
 ## Migration from V17.653
 V17.653's native sector archive still stores geode facets as separate scene instances. The generated object-scene sidecar groups them under one reusable geode asset with one root placement per geode, retaining material and facet boundaries as internal parts. The greenhouse/pool and other scene regions must be audited separately before grouping; visual overlap alone does not prove duplicate triangles. Existing sector files remain importable through an adapter until all runtime backends reach parity.
