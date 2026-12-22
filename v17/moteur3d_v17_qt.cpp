@@ -97,6 +97,7 @@
 #include <QStackedLayout>
 #include <QWindow>
 #include <QtConcurrent/QtConcurrentRun>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
