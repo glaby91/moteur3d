@@ -22,7 +22,8 @@
 #include "escargot/snail_vision.h"
 #include "src/m3d_scene_v16.h"
 #include "src/m3d_v16_bridge.h"
-#include "physics/physics_core.h"
+#include "physics/verriere_worker.h"
+#include "scripts/wos_scene_runtime.h"
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -62,6 +63,7 @@
 #include <QMouseEvent>
 #include <QSet>
 #include <QTimer>
+#include <QVector3D>
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QNetworkAccessManager>
@@ -407,6 +409,25 @@ public:
         connect(&frameTimer_, &QTimer::timeout, this, [this]{ frameTick(); });
         physicsTimer_.setInterval(16);
         connect(&physicsTimer_,&QTimer::timeout,this,[this]{advanceVerrierePhysics();});
+        connect(&physicsGeometryWatcher_,&QFutureWatcher<bool>::finished,this,[this]{
+            bool ok=false;
+            try { ok=physicsGeometryWatcher_.result(); } catch(...) { ok=false; }
+            if(physicsGeometryGeneration_==physicsGeneration_){
+                if(ok){
+                    physicsAppliedOffsets_=physicsGeometryPendingOffsets_;
+                    if(runtime_)runtime_->renderScene.markGpuGeometryChanged();
+                }else{
+                    physicsTimer_.stop();
+                    statusBar()->showMessage(QStringLiteral("Erreur lors de la mise à jour asynchrone de la verrière."),7000);
+                }
+                updatePhysicsPanel();
+            }
+            if(closingRequested_){
+                QTimer::singleShot(0,this,[this]{close();});
+                return;
+            }
+            if(runtime_&&!sceneLoading_)requestRender();
+        });
         // The D3D11 preview owns a thread_local device and texture cache.
         // A single persistent QtConcurrent worker keeps GPU resources on
         // the SAME thread across all subsequent renders and camera changes.
@@ -414,6 +435,13 @@ public:
         renderPool_.setMaxThreadCount(1);
         renderPool_.setExpiryTimeout(-1);
         createUi();
+        sceneScripts_.setActionSink([this](const cse::wos::Action& action){
+            QMetaObject::invokeMethod(this,[this,action]{
+                if(action.name=="verriere.toggle")toggleVerriere();
+                else if(action.name=="scene.environment.tick")advanceSceneEnvironmentFromScript();
+                else if(action.name=="scene.audio.tick")updateSceneAudioFromScript(action.snapshot);
+            },Qt::QueuedConnection);
+        });
         updateRendererStamp();
         // The combo box selected DirectX BEFORE its currentIndexChanged signal
         // was connected. Select its dedicated output window now, before show() and
@@ -442,8 +470,14 @@ public:
         setRasterPeripheralMultiresOverride(0);
         pacingClock_.start();
         skyMotionClock_.start();
-        audioTimer_.setInterval(50); // 20 Hz spatial updates, independent from GPU images.
+        audioTimer_.setInterval(50); // Snapshot bridge for the independent WOS scene thread.
         connect(&audioTimer_,&QTimer::timeout,this,[this]{
+            if(sceneScripts_.loaded()&&sceneScripts_.enabled()&&runtime_){
+                const auto pose=activeCameraPose();
+                sceneScripts_.setSnapshot({QVector3D(pose.eye.x,pose.eye.y,pose.eye.z),
+                                           runtime_->daylightHour});
+                return;
+            }
             if(!radioPlaying_ || !runtime_)return;
 #if defined(__linux__) || defined(__APPLE__)
             if(!radioStreamPending_&&!radioUsingStream_&&!radioAudio_.playing()){
@@ -456,6 +490,17 @@ public:
             const auto pose=activeCameraPose();
             const float eye[3]{pose.eye.x,pose.eye.y,pose.eye.z};
             const float target[3]{pose.target.x,pose.target.y,pose.target.z};
+            bool insideGeode=false;
+        const QVector3D listener(eye[0],eye[1],eye[2]);
+            if(sceneAudioGeodesValid_)
+                for(const auto& center:sceneAudioGeodeCenters_)
+                    insideGeode=insideGeode||(listener-center).length()<5.15f;
+            const bool insideBuilding=sceneAudioBuildingValid_&&
+                listener.x()>sceneAudioBuildingMin_.x()&&listener.x()<sceneAudioBuildingMax_.x()&&
+                listener.y()>sceneAudioBuildingMin_.y()&&listener.y()<sceneAudioBuildingMax_.y()&&
+                listener.z()>sceneAudioBuildingMin_.z()&&listener.z()<sceneAudioBuildingMax_.z();
+            radioAudio_.setSceneAcoustics(insideGeode?.42f:(insideBuilding?.68f:1.f),
+                                          insideGeode?.78f:(insideBuilding?.16f:0.f));
             radioAudio_.update(eye,target);
         });
         audioTimer_.start();
@@ -1264,6 +1309,12 @@ private:
     QCheckBox* physicsWalkingCollisionBox_=nullptr;
     QPushButton* verriereToggleButton_=nullptr;
     QLabel* physicsStatusLabel_=nullptr;
+    QCheckBox* sceneScriptsEnabledBox_=nullptr;
+    QLabel* sceneScriptsStatusLabel_=nullptr;
+    std::array<QVector3D,2> sceneAudioGeodeCenters_{};
+    QVector3D sceneAudioBuildingMin_{},sceneAudioBuildingMax_{};
+    bool sceneAudioGeodesValid_=false,sceneAudioBuildingValid_=false;
+    cse::wos::SceneRuntime sceneScripts_;
     QRect explorationSavedMainGeometry_;
     QRect explorationSavedRenderGeometry_;
     QSize explorationSavedMinimumSize_;
@@ -1278,8 +1329,12 @@ private:
     bool explorationWindowLayoutActive_=false;
     QTimer frameTimer_;
     QTimer physicsTimer_;
+    QFutureWatcher<bool> physicsGeometryWatcher_;
     QElapsedTimer physicsClock_;
-    warp::physics::World physicsWorld_;
+    warp::physics::VerriereWorker physicsWorker_;
+    std::array<float,2> physicsGeometryPendingOffsets_{};
+    uint64_t physicsGeneration_=0,physicsGeometryGeneration_=0;
+    qint64 physicsGeometryLastSubmitMs_=-1000;
     std::array<std::string,2> physicsObjectIds_{};
     std::array<std::string,2> physicsSliderIds_{{"verriere.rail.1","verriere.rail.2"}};
     std::array<int,2> physicsFirstTriangles_{},physicsTriangleCounts_{};
@@ -1748,7 +1803,106 @@ private:
         }
         return true;
     }
+    void advanceSceneEnvironmentFromScript(){
+        if(!runtime_||sceneLoading_||!dayNightCycleBox_||!dayNightCycleBox_->isChecked())return;
+        const double seconds=double(dayNightClock_.elapsed())/1000.0;
+        const double next=cse::weather::cycleHour(dayNightOriginHour_,seconds,
+                                                   runtime_->solarPolicy.cycleSeconds);
+        if(std::abs(next-sunHour_->value())<.05)return;
+        applyingDayNightTick_=true;
+        sunHour_->setValue(next);
+        applyingDayNightTick_=false;
+    }
+    void updateSceneAudioFromScript(const cse::wos::Snapshot& snapshot){
+        if(!radioPlaying_||!runtime_)return;
+        const auto pose=activeCameraPose();
+        const float eye[3]{snapshot.cameraPosition.x(),snapshot.cameraPosition.y(),
+                           snapshot.cameraPosition.z()};
+        const float target[3]{pose.target.x,pose.target.y,pose.target.z};
+        bool insideGeode=false;
+            const QVector3D listener(eye[0],eye[1],eye[2]);
+            if(sceneAudioGeodesValid_)
+                for(const auto& center:sceneAudioGeodeCenters_)
+                    insideGeode=insideGeode||(listener-center).length()<5.15f;
+            const bool insideBuilding=sceneAudioBuildingValid_&&
+                listener.x()>sceneAudioBuildingMin_.x()&&listener.x()<sceneAudioBuildingMax_.x()&&
+                listener.y()>sceneAudioBuildingMin_.y()&&listener.y()<sceneAudioBuildingMax_.y()&&
+                listener.z()>sceneAudioBuildingMin_.z()&&listener.z()<sceneAudioBuildingMax_.z();
+            radioAudio_.setSceneAcoustics(insideGeode?.42f:(insideBuilding?.68f:1.f),
+                                          insideGeode?.78f:(insideBuilding?.16f:0.f));
+            radioAudio_.update(eye,target);
+    }
+    void loadSceneScripts(const QString& scenePath,const QString& sceneRevision){
+        std::string error;
+        const QString root=QDir(QFileInfo(scenePath).absolutePath()).filePath(QStringLiteral("scripts"));
+        sceneAudioGeodesValid_=false;
+        sceneAudioBuildingValid_=false;
+        std::array<QVector3D,2> audioLo{{
+            QVector3D(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()),
+            QVector3D(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity())}};
+        std::array<QVector3D,2> audioHi{{
+            QVector3D(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()),
+            QVector3D(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity())}};
+        std::array<bool,2> audioFound{{false,false}};
+        QVector3D buildingLo(std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity());
+        QVector3D buildingHi(-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity());
+        if(runtime_){
+            const auto& scene=runtime_->renderScene;
+            for(const auto& object:runtime_->objects){
+                const QString id=object.id;
+                const QString parent=object.parent.toLower();
+                const bool acousticBuilding=parent.contains(QStringLiteral("building"))||
+                    parent.contains(QStringLiteral("palace"))||parent.contains(QStringLiteral("hall"))||
+                    parent.contains(QStringLiteral("batiment"))||parent.contains(QStringLiteral("bâtiment"))||
+                    parent.contains(QStringLiteral("pavillon"))||parent.contains(QStringLiteral("facade"))||
+                    parent.contains(QStringLiteral("colonnade"))||parent.contains(QStringLiteral("piscine"));
+                const int begin=object.firstTriangle;
+                const int end=begin+object.triangleCount;
+                if(acousticBuilding&&begin>=0&&object.triangleCount>0&&end<=int(scene.obj.size())){
+                    for(int i=begin;i<end;++i){
+                        const auto& tri=scene.obj[size_t(i)];
+                        buildingLo=QVector3D(std::min(buildingLo.x(),tri.mn.x),std::min(buildingLo.y(),tri.mn.y),std::min(buildingLo.z(),tri.mn.z));
+                        buildingHi=QVector3D(std::max(buildingHi.x(),tri.mx.x),std::max(buildingHi.y(),tri.mx.y),std::max(buildingHi.z(),tri.mx.z));
+                        sceneAudioBuildingValid_=true;
+                    }
+                }
+                if(!id.startsWith(QStringLiteral("v653_zorb_facet_"))||!id.contains(QStringLiteral("_out")))continue;
+                const int zone=id.endsWith(QStringLiteral("_left"))?1:0;
+                const int begin=object.firstTriangle;
+                const int end=begin+object.triangleCount;
+                if(begin<0||object.triangleCount<=0||end>int(scene.obj.size()))continue;
+                for(int i=begin;i<end;++i){
+                    const auto& tri=scene.obj[size_t(i)];
+                    audioLo[size_t(zone)]=QVector3D(std::min(audioLo[size_t(zone)].x(),tri.mn.x),
+                        std::min(audioLo[size_t(zone)].y(),tri.mn.y),std::min(audioLo[size_t(zone)].z(),tri.mn.z));
+                    audioHi[size_t(zone)]=QVector3D(std::max(audioHi[size_t(zone)].x(),tri.mx.x),
+                        std::max(audioHi[size_t(zone)].y(),tri.mx.y),std::max(audioHi[size_t(zone)].z(),tri.mx.z));
+                    audioFound[size_t(zone)]=true;
+                }
+            }
+        }
+        sceneAudioGeodesValid_=audioFound[0]&&audioFound[1];
+        if(sceneAudioGeodesValid_)
+            for(size_t zone=0;zone<2;++zone)
+                sceneAudioGeodeCenters_[zone]=(audioLo[zone]+audioHi[zone])*.5f;
+        if(sceneAudioBuildingValid_){
+            sceneAudioBuildingMin_=buildingLo;
+            sceneAudioBuildingMax_=buildingHi;
+        }
+        const bool ok=sceneScripts_.load(root.toStdString(),sceneRevision.toStdString(),&error);
+        sceneScripts_.setEnabled(ok);
+        if(sceneScriptsEnabledBox_){
+            const QSignalBlocker block(sceneScriptsEnabledBox_);
+            sceneScriptsEnabledBox_->setEnabled(ok);
+            sceneScriptsEnabledBox_->setChecked(ok);
+        }
+        if(sceneScriptsStatusLabel_)
+            sceneScriptsStatusLabel_->setText(ok?QString::fromStdString(sceneScripts_.status())
+                :QStringLiteral("Scripts désactivés : %1").arg(QString::fromStdString(error)));
+        if(ok)dayNightTimer_.stop();
+    }
     void updatePhysicsPanel(){
+        const auto snapshot=physicsWorker_.snapshot();
         if(physicsSimulationBox_){
             const QSignalBlocker block(physicsSimulationBox_);
             physicsSimulationBox_->setChecked(physicsSimulationEnabled_);
@@ -1757,39 +1911,32 @@ private:
             const QSignalBlocker block(physicsWalkingCollisionBox_);
             physicsWalkingCollisionBox_->setChecked(walkingModeBox_->isChecked());
         }
-        bool atTarget=physicsReady_;
-        bool allMotorsStoppedAtLimit=physicsReady_;
-        for(size_t i=0;i<physicsSliderIds_.size();++i){
-            const auto* slider=physicsWorld_.slider(physicsSliderIds_[i]);
-            const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
-            if(!slider){
-                atTarget=false;
-                allMotorsStoppedAtLimit=false;
-                continue;
-            }
-            atTarget=atTarget&&std::abs(slider->offset-target)<.005f;
-            allMotorsStoppedAtLimit=allMotorsStoppedAtLimit&&physicsEndStopSignals_[i]
-                &&slider->motor!=warp::physics::MotorState::Enabled;
+        bool atTarget=snapshot.configured;
+        bool allMotorsStoppedAtLimit=snapshot.configured;
+        for(size_t i=0;i<snapshot.offsets.size();++i){
+            const float target=snapshot.targetOpen?physicsOpenOffsets_[i]:0.f;
+            atTarget=atTarget&&std::abs(snapshot.offsets[i]-target)<.005f;
+            allMotorsStoppedAtLimit=allMotorsStoppedAtLimit&&snapshot.atLimit[i];
         }
         if(physicsStatusLabel_){
             if(!physicsReady_)
                 physicsStatusLabel_->setText(QStringLiteral("Verrière indisponible : les trois vantaux de la coupole sont absents ou incomplets."));
             else if(!physicsSimulationEnabled_)
                 physicsStatusLabel_->setText(QStringLiteral("Simulation physique suspendue."));
-            else if(physicsTimer_.isActive()){
-                QString status=physicsTargetOpen_
+            else if(snapshot.moving){
+                QString status=snapshot.targetOpen
                     ?QStringLiteral("Ouverture de la verrière en cours…")
                     :QStringLiteral("Fermeture de la verrière en cours…");
-                for(size_t i=0;i<physicsEndStopSignals_.size();++i)
-                    if(physicsEndStopSignals_[i])
+                for(size_t i=0;i<snapshot.atLimit.size();++i)
+                    if(snapshot.atLimit[i])
                         status+=QStringLiteral(" — panneau coulissant %1 en butée").arg(int(i+1));
                 physicsStatusLabel_->setText(status);
             }else if(atTarget&&allMotorsStoppedAtLimit){
-                physicsStatusLabel_->setText(physicsTargetOpen_
+                physicsStatusLabel_->setText(snapshot.targetOpen
                     ?QStringLiteral("Butée ouverte atteinte — moteurs coupés.")
                     :QStringLiteral("Butée fermée atteinte — moteurs coupés."));
             }else if(atTarget){
-                physicsStatusLabel_->setText(physicsTargetOpen_
+                physicsStatusLabel_->setText(snapshot.targetOpen
                     ?QStringLiteral("Verrière ouverte — moteurs à l’arrêt.")
                     :QStringLiteral("Verrière fermée — moteurs à l’arrêt."));
             }else
@@ -1797,40 +1944,20 @@ private:
         }
         if(verriereToggleButton_){
             verriereToggleButton_->setEnabled(physicsReady_&&physicsSimulationEnabled_);
-            verriereToggleButton_->setText(physicsTargetOpen_
+            verriereToggleButton_->setText(snapshot.targetOpen
                 ?QStringLiteral("Fermer la verrière (O)")
                 :QStringLiteral("Ouvrir la verrière (O)"));
         }
     }
     void setPhysicsSimulationEnabled(bool enabled){
-        if(physicsSimulationEnabled_==enabled){updatePhysicsPanel();return;}
         physicsSimulationEnabled_=enabled;
-        if(!enabled){
-            physicsTimer_.stop();
-            if(physicsReady_)
-                for(const auto& sliderId:physicsSliderIds_)physicsWorld_.enableMotor(sliderId,false);
-            statusBar()->showMessage(QStringLiteral("Simulation physique suspendue."),3000);
-        }else if(physicsReady_){
-            bool needsMotion=false;
-            bool commandReady=true;
-            for(size_t i=0;i<physicsSliderIds_.size();++i){
-                const auto* slider=physicsWorld_.slider(physicsSliderIds_[i]);
-                const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
-                if(slider&&std::abs(slider->offset-target)>.005f){
-                    commandReady=physicsWorld_.enableMotor(physicsSliderIds_[i],true)&&commandReady;
-                    needsMotion=true;
-                }
-            }
-            if(needsMotion&&commandReady){
-                physicsClock_.restart();
-                physicsTimer_.start();
-            }else if(needsMotion){
-                statusBar()->showMessage(QStringLiteral("Impossible de reprendre les moteurs de la verrière."),5000);
-            }
-        }
+        if(!physicsWorker_.setEnabled(enabled)&&physicsReady_)
+            statusBar()->showMessage(QStringLiteral("Impossible de modifier l’état du moteur physique."),5000);
+        if(!enabled)statusBar()->showMessage(QStringLiteral("Simulation physique suspendue."),3000);
         updatePhysicsPanel();
     }
     void bindVerrierePhysics(){
+        ++physicsGeneration_;
         physicsTimer_.stop();
         physicsReady_=false;
         physicsTargetOpen_=false;
@@ -1989,22 +2116,11 @@ private:
             }
         }
 
-        physicsWorld_=warp::physics::World{};
-        physicsWorld_.setGravity({0,0,0});
-        physicsWorld_.setEventSink([this](const warp::physics::Event& event){
-            if(event.type!=warp::physics::EventType::LimitReached)return;
-            for(size_t i=0;i<physicsObjectIds_.size();++i)
-                if(event.objectId==physicsObjectIds_[i])physicsEndStopSignals_[i]=true;
-        });
-        for(size_t i=0;i<physicsSliderIds_.size();++i){
-            if(!physicsWorld_.addBody({physicsObjectIds_[i],{}, {}, {},1200.f,warp::physics::BodyMode::Kinematic})||
-               !physicsWorld_.addSlider({physicsSliderIds_[i],physicsObjectIds_[i],{0,0,-1},
-                                         physicsOpenOffsets_[i],0.f,0.f,0.f,std::abs(physicsOpenOffsets_[i])/30.f,800.f,0.f,8.f})){
-                physicsReady_=false;
-                statusBar()->showMessage(QStringLiteral("Initialisation des rails de la verrière impossible."),7000);
-                updatePhysicsPanel();
-                return;
-            }
+        if(!physicsWorker_.configure(physicsObjectIds_,physicsSliderIds_,physicsOpenOffsets_)){
+            physicsReady_=false;
+            statusBar()->showMessage(QStringLiteral("Initialisation des rails de la verrière impossible."),7000);
+            updatePhysicsPanel();
+            return;
         }
         physicsReady_=true;
         updatePhysicsPanel();
@@ -2023,19 +2139,13 @@ private:
             statusBar()->showMessage(QStringLiteral("Activez la simulation physique dans l’onglet Physique."),5000);
             return;
         }
-        physicsTargetOpen_=!physicsTargetOpen_;
-        physicsEndStopSignals_={{false,false}};
-        bool commandReady=true;
-        for(size_t i=0;i<physicsSliderIds_.size();++i){
-            const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
-            commandReady=physicsWorld_.setTarget(physicsSliderIds_[i],target)&&commandReady;
-        }
-        for(const auto& sliderId:physicsSliderIds_)
-            commandReady=physicsWorld_.enableMotor(sliderId,true)&&commandReady;
-        if(!commandReady){
+        if(!physicsWorker_.toggleTarget()){
             statusBar()->showMessage(QStringLiteral("Commande des moteurs de la verrière refusée."),5000);return;
         }
+        physicsTargetOpen_=physicsWorker_.snapshot().targetOpen;
+        physicsEndStopSignals_={{false,false}};
         physicsClock_.restart();
+        physicsGeometryLastSubmitMs_=-1000;
         physicsTimer_.start();
         updatePhysicsPanel();
         statusBar()->showMessage(physicsTargetOpen_
@@ -2044,76 +2154,94 @@ private:
     }
     void advanceVerrierePhysics(){
         if(!physicsReady_||!runtime_){physicsTimer_.stop();return;}
-        const float dt=std::clamp(float(physicsClock_.restart())/1000.f,0.f,.05f);
-        physicsWorld_.step(dt);
-
+        const auto physics=physicsWorker_.snapshot();
+        if(!physics.configured){physicsTimer_.stop();return;}
+        physicsTargetOpen_=physics.targetOpen;
+        physicsEndStopSignals_=physics.atLimit;
+        const auto offsets=physics.offsets;
         bool atTarget=true;
         bool allMotorsStoppedAtLimit=true;
-        std::array<float,2> offsets{};
         for(size_t i=0;i<physicsSliderIds_.size();++i){
-            const auto* slider=physicsWorld_.slider(physicsSliderIds_[i]);
-            if(!slider){physicsTimer_.stop();return;}
-            offsets[i]=slider->offset;
             const float target=physicsTargetOpen_?physicsOpenOffsets_[i]:0.f;
             atTarget=atTarget&&std::abs(offsets[i]-target)<.005f;
-            allMotorsStoppedAtLimit=allMotorsStoppedAtLimit&&physicsEndStopSignals_[i]
-                &&slider->motor==warp::physics::MotorState::AtLimit;
+            allMotorsStoppedAtLimit=allMotorsStoppedAtLimit&&physics.atLimit[i];
         }
 
-        // requestRender() shares runtime_ with its worker. Defer every geometry
-        // edit until that worker finishes, then apply both panel offsets together.
-        if(watcher_.isRunning()){
+        // Keep the Qt thread free while a renderer owns the shared scene. The
+        // costly triangle edits and BVH refit run on the same serialized pool
+        // as rendering, so no renderer can observe a half-updated geometry.
+        if(watcher_.isRunning()||physicsGeometryWatcher_.isRunning()){
             updatePhysicsPanel();
             return;
         }
-        Scene& scene=runtime_->renderScene;
         bool geometryChanged=false;
-        for(size_t panel=0;panel<physicsObjectIds_.size();++panel){
-            const float delta=offsets[panel]-physicsAppliedOffsets_[panel];
-            if(std::abs(delta)<=1.e-5f)continue;
-            const int first=physicsFirstTriangles_[panel];
-            const int end=first+physicsTriangleCounts_[panel];
-            for(int i=first;i<end;++i){
-                Obj& triangle=scene.obj[size_t(i)];
-                triangle.mn.z+=delta;triangle.mx.z+=delta;
-                triangle.a.z+=delta;triangle.b.z+=delta;triangle.c.z+=delta;
-                triangle.center.z+=delta;triangle.core.z+=delta;
-            }
-            for(auto& box:scene.sourceBoxes)
-                if(int(box.firstTriangle)<end&&int(box.firstTriangle+box.triangleCount)>first){
-                    box.mn.z+=delta;box.mx.z+=delta;
-                }
-            for(auto& plane:scene.opticalPlanes){
-                const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),[&](uint32_t id){
-                    return id>=uint32_t(first)&&id<uint32_t(end);
-                });
-                if(affected){
-                    plane.lo.z+=delta;plane.hi.z+=delta;
-                    plane.offset+=plane.normal.z*delta;
-                }
-            }
-            physicsAppliedOffsets_[panel]=offsets[panel];
-            geometryChanged=true;
-        }
+        for(size_t panel=0;panel<physicsObjectIds_.size();++panel)
+            geometryChanged=geometryChanged||
+                std::abs(offsets[panel]-physicsAppliedOffsets_[panel])>1.e-5f;
         if(geometryChanged){
-            if(scene.root>=0&&!refitPhysicsBvhNodes(scene,physicsBvhRefitOrder_)){
-                physicsTimer_.stop();
-                statusBar()->showMessage(QStringLiteral("Erreur de recalcul ciblé BVH de la verrière."),7000);
+            // Keep the 60 Hz physics integration independent from scene geometry
+            // publication. Full BVH refits and GPU invalidation are costly; cap
+            // publication at 10 Hz so the renderer can show motion between updates.
+            if(physicsClock_.isValid()&&
+               physicsClock_.elapsed()-physicsGeometryLastSubmitMs_<100){
+                updatePhysicsPanel();
                 return;
             }
-            if(runtime_->lumaTraceBvh4.primitiveCount&&
-               !refitPhysicsLumaTraceBvh4(scene,runtime_->lumaTraceBvh4,physicsLumaTraceBvh4RefitOrder_)){
-                physicsTimer_.stop();
-                statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH LumaTrace de la verrière."),7000);
-                return;
-            }
-            scene.markGpuGeometryChanged();
-            requestRender();
+            physicsGeometryLastSubmitMs_=physicsClock_.isValid()?physicsClock_.elapsed():0;
+            const auto snapshot=runtime_;
+            const auto objectIds=physicsObjectIds_;
+            const auto firstTriangles=physicsFirstTriangles_;
+            const auto triangleCounts=physicsTriangleCounts_;
+            const auto previousOffsets=physicsAppliedOffsets_;
+            const auto bvhOrder=physicsBvhRefitOrder_;
+            const auto bvh4Order=physicsLumaTraceBvh4RefitOrder_;
+            const uint64_t generation=physicsGeneration_;
+            physicsGeometryPendingOffsets_=offsets;
+            physicsGeometryGeneration_=generation;
+            physicsGeometryWatcher_.setFuture(QtConcurrent::run(&renderPool_,
+                [this,snapshot,objectIds,firstTriangles,triangleCounts,previousOffsets,
+                 bvhOrder,bvh4Order,offsets]{
+                    if(!snapshot)return false;
+                    Scene& scene=snapshot->renderScene;
+                    bool moved=false;
+                    for(size_t panel=0;panel<objectIds.size();++panel){
+                        const float delta=offsets[panel]-previousOffsets[panel];
+                        if(std::abs(delta)<=1.e-5f)continue;
+                        const int first=firstTriangles[panel];
+                        const int end=first+triangleCounts[panel];
+                        if(first<0||end>int(scene.obj.size()))return false;
+                        for(int i=first;i<end;++i){
+                            Obj& triangle=scene.obj[size_t(i)];
+                            triangle.mn.z+=delta;triangle.mx.z+=delta;
+                            triangle.a.z+=delta;triangle.b.z+=delta;triangle.c.z+=delta;
+                            triangle.center.z+=delta;triangle.core.z+=delta;
+                        }
+                        for(auto& box:scene.sourceBoxes)
+                            if(int(box.firstTriangle)<end&&
+                               int(box.firstTriangle+box.triangleCount)>first){
+                                box.mn.z+=delta;box.mx.z+=delta;
+                            }
+                        for(auto& plane:scene.opticalPlanes){
+                            const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),
+                                [&](uint32_t id){return id>=uint32_t(first)&&id<uint32_t(end);});
+                            if(affected){
+                                plane.lo.z+=delta;plane.hi.z+=delta;
+                                plane.offset+=plane.normal.z*delta;
+                            }
+                        }
+                        moved=true;
+                    }
+                    if(!moved)return true;
+                    if(scene.root>=0&&!refitPhysicsBvhNodes(scene,bvhOrder))return false;
+                    if(snapshot->lumaTraceBvh4.primitiveCount&&
+                       !refitPhysicsLumaTraceBvh4(scene,snapshot->lumaTraceBvh4,bvh4Order))return false;
+                    scene.markGpuGeometryChanged();
+                    return true;
+                }));
+            updatePhysicsPanel();
+            return;
         }
-        bool geometryAtTarget=true;
-        for(size_t i=0;i<offsets.size();++i)
-            geometryAtTarget=geometryAtTarget&&std::abs(offsets[i]-physicsAppliedOffsets_[i])<1.e-4f;
-        if(atTarget&&allMotorsStoppedAtLimit&&geometryAtTarget){
+        if(atTarget&&allMotorsStoppedAtLimit){
             physicsTimer_.stop();
             updatePhysicsPanel();
             statusBar()->showMessage(physicsTargetOpen_
@@ -2244,7 +2372,7 @@ protected:
         // A synchronous D3D11 Map/readback cannot be forcibly cancelled.
         // Keep the UI visible while a worker is winding down instead of
         // leaving a hidden "zombie" process in Task Manager.
-        if(watcher_.isRunning()||loadWatcher_.isRunning()){
+        if(watcher_.isRunning()||loadWatcher_.isRunning()||physicsGeometryWatcher_.isRunning()){
             closingRequested_=true;
             stopExploration();
             renderSerial_->fetch_add(1);
@@ -2284,7 +2412,10 @@ protected:
         if(watched==canvas_&&event->type()==QEvent::KeyPress){
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_O&&key->modifiers()==Qt::NoModifier){
-                if(!key->isAutoRepeat())toggleVerriere();
+                if(!key->isAutoRepeat()){
+                    if(sceneScripts_.loaded()&&sceneScripts_.enabled())sceneScripts_.postInputKeyO();
+                    else toggleVerriere();
+                }
                 key->accept();return true;
             }
         }
@@ -2394,7 +2525,10 @@ protected:
     }
     void keyPressEvent(QKeyEvent* e) override{
         if(e->key()==Qt::Key_O&&e->modifiers()==Qt::NoModifier){
-            if(!e->isAutoRepeat())toggleVerriere();
+            if(!e->isAutoRepeat()){
+                if(sceneScripts_.loaded()&&sceneScripts_.enabled())sceneScripts_.postInputKeyO();
+                else toggleVerriere();
+            }
             e->accept();return;
         }
         if(e->key()==Qt::Key_F1&&e->modifiers()==Qt::NoModifier){
@@ -3498,6 +3632,28 @@ private:
         verriereLayout->addWidget(verriereToggleButton_);
         connect(verriereToggleButton_,&QPushButton::clicked,this,[this]{toggleVerriere();});
         vertical->addWidget(verriereGroup);
+        auto* scriptsGroup=new QGroupBox(QStringLiteral("Scripts et environnement de scène"),panel);
+        auto* scriptsLayout=new QVBoxLayout(scriptsGroup);
+        scriptsLayout->addWidget(new QLabel(QStringLiteral(
+            "WOS v0.2 — scripts de la scène, exécutés sur leur propre thread."),scriptsGroup));
+        sceneScriptsEnabledBox_=new QCheckBox(QStringLiteral("Activer les scripts de scène"),scriptsGroup);
+        sceneScriptsEnabledBox_->setEnabled(false);
+        scriptsLayout->addWidget(sceneScriptsEnabledBox_);
+        sceneScriptsStatusLabel_=new QLabel(QStringLiteral("Aucun bundle WOS trouvé."),scriptsGroup);
+        sceneScriptsStatusLabel_->setWordWrap(true);
+        scriptsLayout->addWidget(sceneScriptsStatusLabel_);
+        connect(sceneScriptsEnabledBox_,&QCheckBox::toggled,this,[this](bool enabled){
+            sceneScripts_.setEnabled(enabled);
+            if(enabled)dayNightTimer_.stop();
+            else if(dayNightCycleBox_&&dayNightCycleBox_->isChecked())dayNightTimer_.start();
+            if(sceneScriptsStatusLabel_)
+                sceneScriptsStatusLabel_->setText(QString::fromStdString(sceneScripts_.status()));
+        });
+        scriptsLayout->addWidget(new QLabel(QStringLiteral("Heure solaire"),scriptsGroup));
+        scriptsLayout->addWidget(sunHour_);
+        scriptsLayout->addWidget(dayNightCycleBox_);
+        scriptsLayout->addWidget(exteriorLightsBox_);
+        vertical->addWidget(scriptsGroup);
         vertical->addWidget(new QLabel(QStringLiteral("Le panneau peut être déplacé ou détaché en glissant son onglet."),panel));
         vertical->addStretch(1);
 
@@ -3793,13 +3949,10 @@ private:
         form->addRow(QStringLiteral("Échantillons CPU PBR + GI"),giSamples_);
         form->addRow(QStringLiteral("Nombre de rebonds CPU"),giBounces_);
         form->addRow(QStringLiteral("Profil GI Compute"),computeGiProfileBox_);
-        form->addRow(QStringLiteral("Heure solaire"),sunHour_);
         form->addRow(cloudAnimationBox_);
-        form->addRow(dayNightCycleBox_);
         QSettings exteriorPrefs(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
         exteriorLightsBox_->setChecked(exteriorPrefs.value(QStringLiteral("Lighting/ExteriorAuto"),true).toBool());
         m3d::setExteriorLightingEnabled(exteriorLightsBox_->isChecked());
-        form->addRow(exteriorLightsBox_);
         form->addRow(hybridLightBox_);
         form->addRow(colorEnergyBox_);
         form->addRow(QStringLiteral("Exposition linéaire"),colorExposureBox_);
@@ -4293,7 +4446,8 @@ private:
             if(enabled){
                 dayNightOriginHour_=sunHour_->value();
                 dayNightClock_.start();
-                dayNightTimer_.start();
+                if(sceneScripts_.loaded()&&sceneScripts_.enabled())dayNightTimer_.stop();
+                else dayNightTimer_.start();
             }else dayNightTimer_.stop();
             m3d::setRasterCloudTimeScale(!cloudAnimationBox_->isChecked()?0.f:
                 (enabled?240.f:24.f));
@@ -4564,6 +4718,7 @@ private:
         dayNightCycleBox_->setText(QStringLiteral("Simulation jour/nuit (24 h en %1 min)").arg(runtime_->solarPolicy.cycleSeconds/60.0,0,'g',4));
         sunHour_->blockSignals(false);
         scenePath_=outcome.path;
+        loadSceneScripts(scenePath_,sceneRevision);
         const QString pendingScene=property("v17.pendingSceneUpdatePath").toString();
         if(!pendingScene.isEmpty() &&
            QFileInfo(pendingScene).absoluteFilePath()==QFileInfo(scenePath_).absoluteFilePath()){
@@ -5409,6 +5564,10 @@ private:
             nativeReadyAttempts_=0;
         }
         const auto serial=renderSerial_;
+        if(physicsGeometryWatcher_.isRunning()){
+            pending_=true;
+            return;
+        }
         if(watcher_.isRunning()){
             pending_=true; // Camera movement must not invalidate a finished image.
             ++pacingQueued_;
