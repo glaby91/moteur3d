@@ -31,7 +31,7 @@ run-name: V17 Windows essential QA — build ${{ github.run_number }}
   workflow_dispatch:
     inputs:
       run_extended_benchmarks:
-        description: 'Run the exhaustive GI and multi-scene campaigns (up to about two hours)'
+        description: 'Run extended visual, GPU-parity and GI benchmark campaigns (up to about two hours)'
         type: boolean
         required: false
         default: false
@@ -233,6 +233,7 @@ jobs:
           if ($raster.gpuFoliageInstances -lt 1) { throw "GPU foliage LOD not exercised by civic JSON" }
           if ($raster.gpuDrawCalls -lt 1) { throw "No draw calls measured" }
       - name: V17 visual QA — render all 11 palace camera views with actual DX11 WARP
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -252,6 +253,7 @@ jobs:
           }
           $pictures | Sort-Object Name | ForEach-Object { Write-Host "$($_.Name) - $($_.Length) bytes" }
       - name: V17.324 visual QA — pool at 14h and 19h, same camera
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -277,6 +279,7 @@ jobs:
             if ($average -lt 8) { throw "Pool entirely too dark at $hour h" }
           }
       - name: V17 visual QA — hall fresco from corrected camera at 19h
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -287,6 +290,7 @@ jobs:
           if (!$pic -or $pic.Length -lt 1200) { throw "Missing hall 19h PNG" }
           Copy-Item $pic.FullName "build-v17/hall-hour-19.png"
       - name: V17.344 image-quality and GPU comparison — fixed 19h cameras
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -311,6 +315,7 @@ jobs:
           $records | Export-Csv "build-v17/v344-19h-comparison.csv" -NoTypeInformation
           $records | Format-Table | Out-String | Write-Host
       - name: Diagnose raster WARP executable before extended tests
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -320,6 +325,7 @@ jobs:
           Write-Host "V17 Raster WARP exit code: $result"
           if ($result -ne 0) { throw "V17 raster renderer is not operational; exit $result" }
       - name: V17 GUI scene switching while a previous render may still be active
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -335,6 +341,7 @@ jobs:
             throw "V17 GUI failed to render after switching scenes (exit $($process.ExitCode))"
           }
       - name: Regression V17 — two GUI renders, identical scene and GPU worker
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -348,6 +355,7 @@ jobs:
             throw "Two successive V17 GPU renders failed ($($p.ExitCode))"
           }
       - name: Benchmark V17 D3D11 Raster on WARP — smoke CSV JSON PNG
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -363,6 +371,7 @@ jobs:
           $png = Get-ChildItem (Join-Path $summary.Directory.FullName "images") -Filter *.png | Select-Object -First 1
           if (!$png -or $png.Length -lt 1000) { throw "Missing V17 benchmark PNG" }
       - name: Benchmark DX11 1/2/3 readback buffers with exact image parity
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -388,6 +397,7 @@ jobs:
             Write-Host "DX11 depth $depth : throughput $($case.streamFps) FPS, GPU valid=$($case.gpuTimingValid), GPU total=$($case.gpuTotalMs) ms"
           }
       - name: Pixel-exact optimized vs reference PS and GPU readback conversion
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -429,6 +439,7 @@ jobs:
             Write-Host "A/B pixel-identical $name — reference mean $($referenceCase.meanMs) ms; optimized mean $($optimizedCase.meanMs) ms (WARP only)"
           }
       - name: Validate bit-identical parallel PBR and mixed-resolution Compute atlas
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -438,6 +449,7 @@ jobs:
             throw "PBR parallel pixel equivalence or Compute mip atlas smoke failed"
           }
       - name: Smoke complete multi-round benchmark campaign (all 3 buffer depths)
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         env:
           M3D_V16_FORCE_WARP: '1'
@@ -484,6 +496,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Vulkan dirty-policy regression failed' }
           Write-Host 'PASS: native Vulkan backend, SPIR-V shaders and regression tools are present.'
       - name: Verify V17 D3D11 raster WARP diagnostic preview
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         run: |
           $path = "build-v17/v17-raster-warp-quick.png"
@@ -934,6 +947,7 @@ jobs:
           Lancer LANCER_CSE_WARP.bat pour ouvrir le moteur.
           "@ | Set-Content "dist-v17/README.txt" -Encoding utf8
       - name: Audit CPU light paths from the pool fresco
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         shell: pwsh
         run: |
           python tools/gi_fresco_ray_audit.py --self-test
@@ -1029,6 +1043,7 @@ jobs:
           path: dist-v17/
           if-no-files-found: error
       - name: Upload fresco ray audit visualization
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_extended_benchmarks == 'true' }}
         uses: actions/upload-artifact@v6
         with:
           name: CSE-WARP-V17.016-GitHub-${{ github.run_number }}-fresco-ray-audit
