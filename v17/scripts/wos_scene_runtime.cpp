@@ -63,7 +63,7 @@ SceneRuntime::~SceneRuntime(){
 bool SceneRuntime::load(const std::string& directory,const std::string& expectedRevision,
                         std::string* error){
     const QString root=QString::fromStdString(directory);
-    const QString manifestPath=QFileInfo(root,QStringLiteral("manifest.json")).absoluteFilePath();
+    const QString manifestPath=QDir(root).filePath(QStringLiteral("manifest.json"));
     QString raw;
     auto fail=[&](const QString& message){
         if(error)*error=message.toStdString();
