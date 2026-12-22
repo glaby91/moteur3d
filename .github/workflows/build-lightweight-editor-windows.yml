@@ -51,7 +51,9 @@ jobs:
           $items = @(Get-ChildItem build-windows-editor -Recurse -File -Filter CSE_WARP_Scene_Editor.exe)
           if ($items.Count -ne 1) { throw "Expected one editor executable; found $($items.Count)" }
           $source = $items[0].DirectoryName
-          $dist = Join-Path $PWD 'dist-editor-windows'
+          $revision = 'WARP-Editor-1'
+          $distRoot = Join-Path $PWD 'dist-editor-windows'
+          $dist = Join-Path $distRoot $revision
           New-Item -ItemType Directory -Force $dist | Out-Null
           Copy-Item -LiteralPath $items[0].FullName -Destination $dist
           $core = Get-ChildItem build-windows-editor -Recurse -File -Filter moteur3d_v16_core.dll | Select-Object -First 1
@@ -64,7 +66,7 @@ jobs:
           Copy-Item v17/materials/shared_material_catalogue.json (Join-Path $dist 'materials')
       - uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-Scene-Editor-Windows-x64
+          name: CSE-WARP-Scene-Editor-Windows-x64-WARP-Editor-1
           path: dist-editor-windows/
           if-no-files-found: error
           compression-level: 1
