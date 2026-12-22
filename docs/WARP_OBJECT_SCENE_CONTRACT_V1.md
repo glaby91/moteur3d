@@ -31,7 +31,9 @@ The development branch updater now downloads the companion package when a newer 
 
 This still does **not** make the verrière animation smooth. The active renderer stores flattened triangles; the physics path changes panel triangles and refits affected BVH nodes, then `markGpuGeometryChanged()` invalidates the shared GPU cache. DX11 rebuilds scene resources on publication, so visible pauses remain. Per-instance transforms and selective dynamic acceleration updates are still required.
 
-No WARP compilation was run.
+The development branch now retains the descriptor's full asset and instance properties, supports semantic/material lookup and affine parent/part transform composition, and validates the legacy source map. The cupola is found by semantic plus articulation extension; physics receives source panel IDs through the map and checks both end stops and the corresponding runtime triangle ranges. These checks do not change triangle ownership or renderer submission.
+
+No WARP compilation or workflow was run for these changes. Runtime behavior and descriptor-to-render parity remain unverified.
 
 ## Migration from V17.653
 V17.653's native sector archive still stores geode facets as separate scene instances. The generated object-scene sidecar groups them under one reusable geode asset with one root placement per geode, retaining material and facet boundaries as internal parts. The greenhouse/pool and other scene regions must be audited separately before grouping; visual overlap alone does not prove duplicate triangles. Existing sector files remain importable through an adapter until all runtime backends reach parity.
