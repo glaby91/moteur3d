@@ -407,6 +407,21 @@ public:
         connect(&frameTimer_, &QTimer::timeout, this, [this]{ frameTick(); });
         physicsTimer_.setInterval(16);
         connect(&physicsTimer_,&QTimer::timeout,this,[this]{advanceVerrierePhysics();});
+        connect(&physicsGeometryWatcher_,&QFutureWatcher<bool>::finished,this,[this]{
+            bool ok=false;
+            try { ok=physicsGeometryWatcher_.result(); } catch(...) { ok=false; }
+            if(physicsGeometryGeneration_==physicsGeneration_){
+                if(ok){
+                    physicsAppliedOffsets_=physicsGeometryPendingOffsets_;
+                    if(runtime_)runtime_->renderScene.markGpuGeometryChanged();
+                }else{
+                    physicsTimer_.stop();
+                    statusBar()->showMessage(QStringLiteral("Erreur lors de la mise à jour asynchrone de la verrière."),7000);
+                }
+                updatePhysicsPanel();
+            }
+            if(!closingRequested_&&runtime_&&!sceneLoading_)requestRender();
+        });
         // The D3D11 preview owns a thread_local device and texture cache.
         // A single persistent QtConcurrent worker keeps GPU resources on
         // the SAME thread across all subsequent renders and camera changes.
@@ -1278,8 +1293,11 @@ private:
     bool explorationWindowLayoutActive_=false;
     QTimer frameTimer_;
     QTimer physicsTimer_;
+    QFutureWatcher<bool> physicsGeometryWatcher_;
     QElapsedTimer physicsClock_;
     warp::physics::World physicsWorld_;
+    std::array<float,2> physicsGeometryPendingOffsets_{};
+    uint64_t physicsGeneration_=0,physicsGeometryGeneration_=0;
     std::array<std::string,2> physicsObjectIds_{};
     std::array<std::string,2> physicsSliderIds_{{"verriere.rail.1","verriere.rail.2"}};
     std::array<int,2> physicsFirstTriangles_{},physicsTriangleCounts_{};
@@ -1831,7 +1849,9 @@ private:
         updatePhysicsPanel();
     }
     void bindVerrierePhysics(){
+        ++physicsGeneration_;
         physicsTimer_.stop();
+        if(physicsGeometryWatcher_.isRunning())physicsGeometryWatcher_.waitForFinished();
         physicsReady_=false;
         physicsTargetOpen_=false;
         physicsObjectIds_={};
@@ -2060,60 +2080,72 @@ private:
                 &&slider->motor==warp::physics::MotorState::AtLimit;
         }
 
-        // requestRender() shares runtime_ with its worker. Defer every geometry
-        // edit until that worker finishes, then apply both panel offsets together.
-        if(watcher_.isRunning()){
+        // Keep the Qt thread free while a renderer owns the shared scene. The
+        // costly triangle edits and BVH refit run on the same serialized pool
+        // as rendering, so no renderer can observe a half-updated geometry.
+        if(watcher_.isRunning()||physicsGeometryWatcher_.isRunning()){
             updatePhysicsPanel();
             return;
         }
-        Scene& scene=runtime_->renderScene;
         bool geometryChanged=false;
-        for(size_t panel=0;panel<physicsObjectIds_.size();++panel){
-            const float delta=offsets[panel]-physicsAppliedOffsets_[panel];
-            if(std::abs(delta)<=1.e-5f)continue;
-            const int first=physicsFirstTriangles_[panel];
-            const int end=first+physicsTriangleCounts_[panel];
-            for(int i=first;i<end;++i){
-                Obj& triangle=scene.obj[size_t(i)];
-                triangle.mn.z+=delta;triangle.mx.z+=delta;
-                triangle.a.z+=delta;triangle.b.z+=delta;triangle.c.z+=delta;
-                triangle.center.z+=delta;triangle.core.z+=delta;
-            }
-            for(auto& box:scene.sourceBoxes)
-                if(int(box.firstTriangle)<end&&int(box.firstTriangle+box.triangleCount)>first){
-                    box.mn.z+=delta;box.mx.z+=delta;
-                }
-            for(auto& plane:scene.opticalPlanes){
-                const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),[&](uint32_t id){
-                    return id>=uint32_t(first)&&id<uint32_t(end);
-                });
-                if(affected){
-                    plane.lo.z+=delta;plane.hi.z+=delta;
-                    plane.offset+=plane.normal.z*delta;
-                }
-            }
-            physicsAppliedOffsets_[panel]=offsets[panel];
-            geometryChanged=true;
-        }
+        for(size_t panel=0;panel<physicsObjectIds_.size();++panel)
+            geometryChanged=geometryChanged||
+                std::abs(offsets[panel]-physicsAppliedOffsets_[panel])>1.e-5f;
         if(geometryChanged){
-            if(scene.root>=0&&!refitPhysicsBvhNodes(scene,physicsBvhRefitOrder_)){
-                physicsTimer_.stop();
-                statusBar()->showMessage(QStringLiteral("Erreur de recalcul ciblé BVH de la verrière."),7000);
-                return;
-            }
-            if(runtime_->lumaTraceBvh4.primitiveCount&&
-               !refitPhysicsLumaTraceBvh4(scene,runtime_->lumaTraceBvh4,physicsLumaTraceBvh4RefitOrder_)){
-                physicsTimer_.stop();
-                statusBar()->showMessage(QStringLiteral("Erreur de recalcul BVH LumaTrace de la verrière."),7000);
-                return;
-            }
-            scene.markGpuGeometryChanged();
-            requestRender();
+            const auto snapshot=runtime_;
+            const auto objectIds=physicsObjectIds_;
+            const auto firstTriangles=physicsFirstTriangles_;
+            const auto triangleCounts=physicsTriangleCounts_;
+            const auto previousOffsets=physicsAppliedOffsets_;
+            const auto bvhOrder=physicsBvhRefitOrder_;
+            const auto bvh4Order=physicsLumaTraceBvh4RefitOrder_;
+            const uint64_t generation=physicsGeneration_;
+            physicsGeometryPendingOffsets_=offsets;
+            physicsGeometryGeneration_=generation;
+            physicsGeometryWatcher_.setFuture(QtConcurrent::run(&renderPool_,
+                [this,snapshot,objectIds,firstTriangles,triangleCounts,previousOffsets,
+                 bvhOrder,bvh4Order,offsets]{
+                    if(!snapshot)return false;
+                    Scene& scene=snapshot->renderScene;
+                    bool moved=false;
+                    for(size_t panel=0;panel<objectIds.size();++panel){
+                        const float delta=offsets[panel]-previousOffsets[panel];
+                        if(std::abs(delta)<=1.e-5f)continue;
+                        const int first=firstTriangles[panel];
+                        const int end=first+triangleCounts[panel];
+                        if(first<0||end>int(scene.obj.size()))return false;
+                        for(int i=first;i<end;++i){
+                            Obj& triangle=scene.obj[size_t(i)];
+                            triangle.mn.z+=delta;triangle.mx.z+=delta;
+                            triangle.a.z+=delta;triangle.b.z+=delta;triangle.c.z+=delta;
+                            triangle.center.z+=delta;triangle.core.z+=delta;
+                        }
+                        for(auto& box:scene.sourceBoxes)
+                            if(int(box.firstTriangle)<end&&
+                               int(box.firstTriangle+box.triangleCount)>first){
+                                box.mn.z+=delta;box.mx.z+=delta;
+                            }
+                        for(auto& plane:scene.opticalPlanes){
+                            const bool affected=std::any_of(plane.triangles.begin(),plane.triangles.end(),
+                                [&](uint32_t id){return id>=uint32_t(first)&&id<uint32_t(end);});
+                            if(affected){
+                                plane.lo.z+=delta;plane.hi.z+=delta;
+                                plane.offset+=plane.normal.z*delta;
+                            }
+                        }
+                        moved=true;
+                    }
+                    if(!moved)return true;
+                    if(scene.root>=0&&!refitPhysicsBvhNodes(scene,bvhOrder))return false;
+                    if(snapshot->lumaTraceBvh4.primitiveCount&&
+                       !refitPhysicsLumaTraceBvh4(scene,snapshot->lumaTraceBvh4,bvh4Order))return false;
+                    scene.markGpuGeometryChanged();
+                    return true;
+                }));
+            updatePhysicsPanel();
+            return;
         }
-        bool geometryAtTarget=true;
-        for(size_t i=0;i<offsets.size();++i)
-            geometryAtTarget=geometryAtTarget&&std::abs(offsets[i]-physicsAppliedOffsets_[i])<1.e-4f;
-        if(atTarget&&allMotorsStoppedAtLimit&&geometryAtTarget){
+        if(atTarget&&allMotorsStoppedAtLimit){
             physicsTimer_.stop();
             updatePhysicsPanel();
             statusBar()->showMessage(physicsTargetOpen_
@@ -5409,6 +5441,10 @@ private:
             nativeReadyAttempts_=0;
         }
         const auto serial=renderSerial_;
+        if(physicsGeometryWatcher_.isRunning()){
+            pending_=true;
+            return;
+        }
         if(watcher_.isRunning()){
             pending_=true; // Camera movement must not invalidate a finished image.
             ++pacingQueued_;
