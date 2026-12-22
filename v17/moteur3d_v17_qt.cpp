@@ -1275,7 +1275,7 @@ private:
     std::array<std::string,2> physicsSliderIds_{{"verriere.rail.1","verriere.rail.2"}};
     std::array<int,2> physicsFirstTriangles_{},physicsTriangleCounts_{};
     std::array<float,2> physicsAppliedOffsets_{},physicsOpenOffsets_{};
-    std::array<bool,2> physicsEndStopSignals_{{true,true}};
+    std::array<bool,2> physicsEndStopSignals_{{false,false}};
     bool physicsTargetOpen_=false;
     bool physicsReady_=false;
     bool physicsSimulationEnabled_=true;
@@ -3316,7 +3316,7 @@ private:
         auto* vertical=new QVBoxLayout(panel);
         vertical->setContentsMargins(10,10,10,10);
 
-        vertical->addWidget(new QLabel(QStringLiteral("Simulation et commandes physiques de la scène."),panel));
+        vertical->addWidget(new QLabel(QStringLiteral("Simulation logicielle : 1 vantail fixe et 2 coulissants sur rails; aucun matériel réel n’est commandé."),panel));
         physicsSimulationBox_=new QCheckBox(QStringLiteral("Activer la simulation physique"),panel);
         physicsSimulationBox_->setChecked(physicsSimulationEnabled_);
         physicsSimulationBox_->setToolTip(QStringLiteral("Suspend ou reprend le moteur physique de la verrière."));
