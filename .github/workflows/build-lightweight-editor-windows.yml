@@ -1,0 +1,67 @@
+name: WARP Scene Editor — Windows x64
+run-name: WARP Scene Editor Windows compile — ${{ github.ref_name }} (${{ github.run_number }})
+on:
+  push:
+    branches: [feature/v17-lightweight-scene-editor]
+    paths:
+      - '.github/workflows/build-lightweight-editor-windows.yml'
+      - 'v17/**'
+      - 'v16/**'
+      - 'engine/**'
+      - 'cmake/**'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Configure editor
+        shell: pwsh
+        run: |
+          cmake -S v17 -B build-windows-editor -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DM3D_REQUIRE_VULKAN=ON -DCSE_WARP_NATIVE_BACKENDS=OFF -DCSE_WARP_EXTERNAL_BACKENDS=OFF -DCSE_WARP_BACKEND_TESTS=OFF
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile WARP scene editor
+        shell: pwsh
+        run: |
+          cmake --build build-windows-editor --config Release --target v17_scene_editor --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble portable editor
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $items = @(Get-ChildItem build-windows-editor -Recurse -File -Filter CSE_WARP_Scene_Editor.exe)
+          if ($items.Count -ne 1) { throw "Expected one editor executable; found $($items.Count)" }
+          $source = $items[0].DirectoryName
+          $dist = Join-Path $PWD 'dist-editor-windows'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item -LiteralPath $items[0].FullName -Destination $dist
+          windeployqt --release --no-translations --dir $dist (Join-Path $dist 'CSE_WARP_Scene_Editor.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force (Join-Path $dist 'materials') | Out-Null
+          Copy-Item v17/materials/zmaterial8192.json (Join-Path $dist 'materials')
+          Copy-Item v17/materials/shared_material_catalogue.json (Join-Path $dist 'materials')
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CSE-WARP-Scene-Editor-Windows-x64
+          path: dist-editor-windows/
+          if-no-files-found: error
+          compression-level: 1

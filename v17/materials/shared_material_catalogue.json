@@ -1,0 +1,508 @@
+{
+  "schema": "warp-shared-material-library-v1",
+  "language": "fr-FR",
+  "purpose": "Base commune WARP et WARP Architect : profils generiques, references commerciales et documents associes. Les donnees de calcul avancees sont consommees par WARP Architect; WARP utilise les materiaux pour leur apparence et leur identification.",
+  "source": {
+    "title": "Regles Th-Bat - Fascicule materiaux",
+    "url": "https://rt-re-batiment.developpement-durable.gouv.fr/IMG/pdf/2-fascicule_materiaux.pdf",
+    "publisher": "Ministere de la Transition ecologique",
+    "published": "2017-12-20",
+    "accessed": "2026-12-22",
+    "notes": "Valeurs thermiques par defaut. Pour un produit identifie, privilegier les valeurs declarees/certifiees applicables et le document produit. Les maçonneries et parois multicouches se traitent au niveau de la paroi, pas par simple assimilation au materiau brut. Les fiches de negoce servent a identifier les references et dimensions; les caracteristiques techniques sont retenues a partir des fiches fabricant, declarations de performances, certificats ou FDES associes."
+  },
+  "profiles": [
+    {
+      "id": "concrete.normal.2300-2600",
+      "name": "Beton plein courant (2300-2600 kg/m3)",
+      "category": "structure",
+      "applications": [
+        "dalle",
+        "voile",
+        "fondation"
+      ],
+      "thermal": {
+        "density_kg_m3": {
+          "minExclusive": 2300,
+          "maxInclusive": 2600
+        },
+        "conductivity_W_mK": 2.0,
+        "specificHeat_J_kgK": 1000,
+        "vapourResistance_mu": {
+          "dry": 130,
+          "humid": 80
+        }
+      },
+      "valueType": "default",
+      "sourceSection": "2.2.1.1"
+    },
+    {
+      "id": "concrete.normal.2000-2300",
+      "name": "Beton plein courant (2000-2300 kg/m3)",
+      "category": "structure",
+      "applications": [
+        "dalle",
+        "voile",
+        "fondation"
+      ],
+      "thermal": {
+        "density_kg_m3": {
+          "minExclusive": 2000,
+          "maxInclusive": 2300
+        },
+        "conductivity_W_mK": 1.65,
+        "specificHeat_J_kgK": 1000,
+        "vapourResistance_mu": {
+          "dry": 120,
+          "humid": 70
+        }
+      },
+      "valueType": "default",
+      "sourceSection": "2.2.1.1"
+    },
+    {
+      "id": "masonry.fired-clay.nominal-1800",
+      "name": "Terre cuite de maconnerie (masse volumique nominale 1800)",
+      "category": "masonry",
+      "applications": [
+        "brique",
+        "bloc terre cuite"
+      ],
+      "thermal": {
+        "density_kg_m3": {
+          "minExclusive": 1700,
+          "maxInclusive": 1800
+        },
+        "conductivity_W_mK": 0.69,
+        "specificHeat_J_kgK": 1000,
+        "vapourResistance_mu": {
+          "dry": 16,
+          "humid": 10
+        }
+      },
+      "valueType": "default",
+      "sourceSection": "2.4",
+      "warning": "Profil de terre cuite utilisee en maconnerie; ne pas reutiliser comme valeur d'une tuile de couverture."
+    },
+    {
+      "id": "wood.spruce",
+      "name": "Bois - epicea",
+      "category": "wood",
+      "applications": [
+        "ossature",
+        "charpente",
+        "menuiserie"
+      ],
+      "thermal": {
+        "conductivity_W_mK": 0.11
+      },
+      "valueType": "default",
+      "sourceSection": "2.5.1.1"
+    },
+    {
+      "id": "wood.oak",
+      "name": "Bois - chene",
+      "category": "wood",
+      "applications": [
+        "menuiserie",
+        "structure"
+      ],
+      "thermal": {
+        "conductivity_W_mK": 0.18
+      },
+      "valueType": "default",
+      "sourceSection": "2.5.1.1"
+    },
+    {
+      "id": "insulation.rock-wool.40-100",
+      "name": "Laine de roche (40-100 kg/m3)",
+      "category": "insulation",
+      "applications": [
+        "mur",
+        "toiture",
+        "plancher"
+      ],
+      "thermal": {
+        "density_kg_m3": {
+          "minInclusive": 40,
+          "maxExclusive": 100
+        },
+        "conductivity_W_mK": 0.042,
+        "specificHeat_J_kgK": 1030,
+        "vapourResistance_mu": {
+          "dry": 1,
+          "humid": 1
+        }
+      },
+      "valueType": "default",
+      "sourceSection": "2.6.2.1"
+    },
+    {
+      "id": "insulation.glass-wool.40-80",
+      "name": "Laine de verre (40-80 kg/m3)",
+      "category": "insulation",
+      "applications": [
+        "mur",
+        "toiture",
+        "plancher"
+      ],
+      "thermal": {
+        "density_kg_m3": {
+          "minInclusive": 40,
+          "maxExclusive": 80
+        },
+        "conductivity_W_mK": 0.038,
+        "specificHeat_J_kgK": 1030,
+        "vapourResistance_mu": {
+          "dry": 1,
+          "humid": 1
+        }
+      },
+      "valueType": "default",
+      "sourceSection": "2.6.2.2"
+    },
+    {
+      "id": "lining.gypsum-board.750-900",
+      "name": "Plaque de platre standard (750-900 kg/m3)",
+      "category": "lining",
+      "applications": [
+        "cloison",
+        "doublage",
+        "plafond"
+      ],
+      "thermal": {
+        "density_kg_m3": {
+          "minInclusive": 750,
+          "maxInclusive": 900
+        },
+        "conductivity_W_mK": 0.25,
+        "specificHeat_J_kgK": 1000,
+        "vapourResistance_mu": {
+          "dry": 10,
+          "humid": 4
+        }
+      },
+      "valueType": "default",
+      "sourceSection": "2.3.1"
+    },
+    {
+      "id": "finish.roof-tile.generic",
+      "name": "Tuile de couverture (apparence seulement)",
+      "category": "roof-finish",
+      "applications": [
+        "couverture"
+      ],
+      "thermal": null,
+      "valueType": "unspecified",
+      "warning": "Aucune valeur thermique generique n'est affectee ici. La couche de toiture et le produit retenu doivent fournir leur propre fiche technique."
+    },
+    {
+      "id": "finish.concrete-paver.generic",
+      "name": "Dalle / pave beton (apparence seulement)",
+      "category": "finish",
+      "applications": [
+        "sol",
+        "terrasse",
+        "amenagement exterieur"
+      ],
+      "thermal": null,
+      "valueType": "unspecified",
+      "warning": "Choisir un profil technique adapte au produit et a la construction de la paroi ou du sol."
+    }
+  ],
+  "libraryPolicy": {
+    "renderingMaterial": "Les parametres PBR (couleur, rugosite, relief, transmission) sont stockes dans le materiau de rendu WARP.",
+    "technicalProfile": "Le profil thermique est une fiche distincte liee au materiau ou a la couche de paroi dans WARP Architect.",
+    "productOverride": "Lorsqu'une reference produit est selectionnee, conserver sa source, son identifiant, sa date de validite et les proprietes declarees au lieu d'ecraser le profil generique.",
+    "unknownData": "Une valeur non documentee reste absente; elle n'est pas remplacee par une estimation silencieuse.",
+    "sharedBase": "Les identifiants, ressources visuelles, formats, documents et propriétés génériques appartiennent à la base commune. WARP Architect ajoute ses assemblages de parois et évaluations au-dessus de cette base.",
+    "documentSeparation": "FDS, FDES, fiche technique, certificat ACERMI et DoP sont des documents distincts et ne sont pas interchangeables."
+  },
+  "verifiedProducts": [
+    {
+      "id": "bouyer-leroux.bgv-thermo-plus.20cm",
+      "name": "Bio'bric BGV'Thermo+",
+      "manufacturer": "Bouyer Leroux",
+      "distributors": [
+        "Gedimat"
+      ],
+      "category": "masonry",
+      "nominalSize_mm": [
+        500,
+        200,
+        314
+      ],
+      "declaredProperties": {
+        "wallThickness_mm": 200,
+        "thermalResistance_m2K_W": 1.5,
+        "piecesPerM2": 6.35,
+        "unitMass_kg": 23.0
+      },
+      "documents": {
+        "productPage": "https://www.gedimat.fr/brique-bgv-thermo-500-x-200-x-314-mm-,1700467,1,1,3.htm",
+        "manufacturerPage": "https://www.bouyer-leroux.com/produits/bgvthermo-plus",
+        "technicalSheet": "https://uploads.gedimat.fr/DOCUMENT/TYPE1/0000124636476.pdf",
+        "declarationOfPerformance": "https://www.gedimat.fr/brique-bgv-thermo-500-x-200-x-314-mm-,1700467,1,1,3.htm",
+        "fdes": [
+          {
+            "id": "43707",
+            "url": "https://base-inies.fr/consultation/infos-produit/43707",
+            "variant": "pose colle Fixbric"
+          },
+          {
+            "id": "34981",
+            "url": "https://base-inies.fr/consultation/infos-produit/34981",
+            "variant": "pose mortier joint mince"
+          }
+        ],
+        "fds": null
+      },
+      "status": "manufacturer and retailer values cross-checked",
+      "notes": "R concerne le produit de maçonnerie de 200 mm présenté par le fabricant; conserver le mode de pose associé à la FDES."
+    },
+    {
+      "id": "bouyer-leroux.ecobric.20cm",
+      "name": "Bio'bric ECO'BRIC 20 cm",
+      "manufacturer": "Bouyer Leroux",
+      "distributors": [
+        "Gedimat"
+      ],
+      "category": "masonry",
+      "nominalSize_mm": [
+        500,
+        200,
+        200
+      ],
+      "declaredProperties": {
+        "wallThickness_mm": 200,
+        "thermalResistance_m2K_W": 0.63,
+        "piecesPerM2": 9.3,
+        "installation": "mortier traditionnel"
+      },
+      "documents": {
+        "productPage": "https://www.gedimat.fr/brique-eco-bric-500x200x200mm-,1187761,1,1,3.htm",
+        "declarationOfPerformance": "https://www.gedimat.fr/brique-eco-bric-500x200x200mm-,1187761,1,1,3.htm",
+        "technicalSheet": null,
+        "fdes": null,
+        "fds": null
+      },
+      "status": "retailer page values; product declaration linked; FDES not yet matched",
+      "notes": "Do not infer thermal conductivity of the ceramic material from the whole masonry R."
+    },
+    {
+      "id": "isover.ibr-nu.200mm",
+      "name": "Isover IBR Nu 200 mm",
+      "manufacturer": "Saint-Gobain Isover",
+      "distributors": [
+        "Gedimat",
+        "Point.P"
+      ],
+      "category": "insulation",
+      "declaredProperties": {
+        "thickness_mm": 200,
+        "conductivity_W_mK": 0.04,
+        "thermalResistance_m2K_W": 5.0,
+        "vapourResistance_mu": 1,
+        "fireEuroclass": "A1",
+        "acermi": "02/018/050",
+        "manufacturerReference": "71910"
+      },
+      "documents": {
+        "productPage": "https://www.isover.fr/produits/laine-de-verre/ibr-nu",
+        "technicalSheet": "https://uploads.gedimat.fr/DOCUMENT/TYPE1/0000124648530.pdf",
+        "declarationOfPerformance": "https://uploads.gedimat.fr/DOCUMENT/TYPE3/0000324648530.pdf",
+        "fdes": {
+          "registration": "20250242713",
+          "validThrough": "2030-12-31",
+          "url": "https://www.isover.fr/documents/fdes/fdes-ibr-nu-200mm.pdf"
+        },
+        "fds": null
+      },
+      "status": "manufacturer technical sheet, DoP and FDES verified; retailer listing cross-check",
+      "notes": "The identified FDES is for the 200 mm variant and its declared functional unit; do not apply it to all IBR thicknesses."
+    },
+    {
+      "id": "rockwool.rockcomble-nu.210mm",
+      "name": "Rockwool Rockcomble Nu 210 mm",
+      "manufacturer": "Rockwool",
+      "distributors": [
+        "Gedimat"
+      ],
+      "category": "insulation",
+      "declaredProperties": {
+        "thickness_mm": 210,
+        "conductivity_W_mK": 0.035,
+        "thermalResistance_m2K_W": 6.0,
+        "density_kg_m3": 32,
+        "acermi": "02/015/021",
+        "manufacturerReference": "285332"
+      },
+      "documents": {
+        "productPage": "https://www.gedimat.fr/laine-de-roche-rockcomble-nu-1-35-x-0-60-m-ep-210-mm-r-6-00m-k-w-rockwool,1727374,3,17,70.htm",
+        "technicalSheet": "https://uploads.gedimat.fr/DOCUMENT/TYPE1/0000130056406.pdf",
+        "declarationOfPerformance": "https://uploads.gedimat.fr/DOCUMENT/TYPE3/0000330139737.pdf",
+        "fdes": null,
+        "fds": null
+      },
+      "status": "manufacturer technical sheet and DoP verified; retailer page cross-check",
+      "notes": "Search the current INIES entry before using environmental impacts; no FDES was matched in this pass."
+    },
+    {
+      "id": "monier.chartreuse.terracotta",
+      "name": "Monier Chartreuse brun masse",
+      "manufacturer": "BMI Monier",
+      "distributors": [
+        "Gedimat"
+      ],
+      "category": "roofing",
+      "declaredProperties": {
+        "material": "terre cuite",
+        "unitMass_kg": 2.2,
+        "unitsPerM2": 19.5,
+        "massPerM2_kg": 43.3,
+        "length_mm": 330,
+        "usefulWidth_mm": [
+          186,
+          190
+        ]
+      },
+      "documents": {
+        "manufacturerPage": "https://www.bmigroup.com/fr/p/tuile-chartreuse-brun-masse-terre-cuite-511513561/",
+        "retailerPage": "https://www.gedimat.fr/tuile-chartreuse-brun-masse-ch001-monier,1718241,2,8,38.htm",
+        "productSheet": "https://store.bmigroup.com/medias/CHARTREUSE.pdf",
+        "declarationOfPerformance": "https://store.bmigroup.com/medias/CHARTREUSE.pdf",
+        "fdes": {
+          "id": "3-250:2020",
+          "url": "https://store.bmigroup.com/medias/FDES-tuile-emboitement-autres-lignes-.pdf"
+        },
+        "fds": null
+      },
+      "status": "manufacturer and retailer description cross-checked",
+      "notes": "Roof finish reference; no generic thermal conductivity assigned."
+    },
+    {
+      "id": "placo.ba13.standard.2800",
+      "name": "Placoplatre BA13 standard 2.80 x 1.20 m",
+      "manufacturer": "Placoplatre",
+      "distributors": [
+        "Gedimat"
+      ],
+      "category": "lining",
+      "nominalSize_mm": [
+        2800,
+        1200,
+        12.5
+      ],
+      "declaredProperties": {
+        "thickness_mm": 12.5,
+        "format_mm": [
+          2800,
+          1200
+        ]
+      },
+      "documents": {
+        "productPage": "https://www.gedimat.fr/plaque-de-ple-tre-standard-placoplatre-nf-ba13-2-80-x-1-20-m-placo,1724780,3,19,77.htm",
+        "technicalSheet": "https://uploads.gedimat.fr/DOCUMENT/TYPE1/0000124548090.pdf",
+        "declarationOfPerformance": "https://uploads.gedimat.fr/DOCUMENT/TYPE3/0000324548090.pdf",
+        "fds": {
+          "type": "declaration volontaire de donnees de securite",
+          "url": "https://uploads.gedimat.fr/DOCUMENT/TYPE4/0000424548090.pdf"
+        },
+        "fdes": null
+      },
+      "status": "retailer product sheet and voluntary safety declaration verified",
+      "notes": "Plaque BA13, épaisseur nominale de 12,5 mm."
+    },
+    {
+      "id": "albon-prefa.block-creux-b40.20cm",
+      "name": "Albon Prefa bloc béton creux B40 20 x 20 x 50 cm",
+      "manufacturer": "Albon Prefa",
+      "distributors": [
+        "Gedimat"
+      ],
+      "category": "masonry",
+      "nominalSize_mm": [
+        500,
+        200,
+        200
+      ],
+      "declaredProperties": {
+        "thickness_mm": 200,
+        "strengthClass": "B40",
+        "unitMass_kg": 18,
+        "piecesPerM2": 10,
+        "cavities": 2
+      },
+      "documents": {
+        "productPage": "https://www.gedimat.fr/bloc-beeton-creux-2-alveeoles-b40-ce-nf-20x20x50cm-albon-prefa,1697935,1,1,1.htm",
+        "technicalSheet": "https://uploads.gedimat.fr/DOCUMENT/TYPE1/0000126587097.pdf",
+        "declarationOfPerformance": null,
+        "fdes": null,
+        "fds": null
+      },
+      "status": "retailer product dimensions, mass and strength class verified",
+      "notes": "Hollow masonry unit. No thermal value assigned to the block itself; use the relevant masonry wall assembly data."
+    },
+    {
+      "id": "bostik.ciment-tous-travaux.5kg",
+      "name": "Bostik Ciment Tous Travaux 5 kg",
+      "manufacturer": "Bostik",
+      "distributors": [
+        "Gedimat"
+      ],
+      "category": "mortar-and-cement",
+      "declaredProperties": {
+        "packaging_kg": 5,
+        "uses": [
+          "enduit",
+          "reparation",
+          "rebouchage",
+          "chape",
+          "jointoiement",
+          "scellement"
+        ]
+      },
+      "documents": {
+        "productPage": "https://www.gedimat.fr/ciment-tous-travaux-blanc-sac-papier-de-5kg-,1753350,1,3,16.htm",
+        "technicalSheet": "https://uploads.gedimat.fr/DOCUMENT/TYPE1/0000123906631.pdf",
+        "fds": "https://uploads.gedimat.fr/DOCUMENT/TYPE4/0000423906631.pdf",
+        "fdes": null
+      },
+      "status": "retailer listing and product FDS/technical sheet linked",
+      "notes": "Keep safety document separate from environmental FDES."
+    },
+    {
+      "id": "isover.isoconfort-35-kraft.200mm",
+      "name": "Isover Isoconfort 35 revêtu kraft 200 mm",
+      "manufacturer": "Saint-Gobain Isover",
+      "distributors": [
+        "Point.P"
+      ],
+      "category": "insulation",
+      "declaredProperties": {
+        "thickness_mm": 200,
+        "conductivity_W_mK": 0.035,
+        "thermalResistance_m2K_W": 5.7,
+        "density_kg_m3": 17,
+        "acermi": "05/018/408"
+      },
+      "documents": {
+        "productPage": "https://www.gedimat.fr/laine-de-verre-isoconfort-35-revetue-kraft-3x1-20m-ep-200mm-r-5-70m-k-w-isover,1837325,3,17,69.htm",
+        "manufacturerPage": "https://www.isover.fr/produits/laine-de-verre/isoconfort-35-revetu-kraft",
+        "technicalSheet": "https://uploads.gedimat.fr/DOCUMENT/TYPE1/0000125966275.pdf",
+        "fdes": "https://www.isover.fr/documents/fdes/FDES_ISOCONFORT_35_REVETU_KRAFT_200MM.pdf",
+        "fds": {
+          "availability": "Point.P product page lists a FDS; direct document URL not yet captured",
+          "url": "https://www.pointp.fr/p/platre-isolation-ite/laine-de-verre-revetue-kraft-isoconfort-35-ep-200-mm-3-0x1-2-m-r-5-7-m2-k-w-A3114902"
+        }
+      },
+      "status": "Gedimat and Point.P values match; manufacturer ACERMI and FDES data found",
+      "notes": "The corresponding 200 mm kraft variant is R=5.70 m².K/W. This is separate from the uncoated Isoconfort 35 product."
+    }
+  ],
+  "documentPolicy": {
+    "fds": "Fiche de données de sécurité (ou déclaration volontaire de données de sécurité pour certains articles). Sécurité de manipulation; ne remplace ni fiche technique ni déclaration de performance.",
+    "fdes": "Fiche de déclaration environnementale et sanitaire vérifiée, identifiée par produit/variante, unité déclarée, version et période de validité.",
+    "doP": "Déclaration de performances du fabricant; conserver le lien et les caractéristiques normalisées.",
+    "missing": "Une absence de document est enregistrée comme non trouvée/non applicable, jamais comme document disponible."
+  }
+}
