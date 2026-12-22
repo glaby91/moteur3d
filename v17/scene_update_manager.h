@@ -38,6 +38,8 @@ public:
                         QWidget* window,std::function<void(const QString&)> integrate,
                         bool allowMissingScene=false,std::function<void()> keepLocal={}) {
         if(checking_||downloading_)return;
+        expectedObjectScenePackage_=false;
+        currentObjectScenePresent_=false;
         const bool isCivicScene=currentScene.endsWith(QStringLiteral("/benchmark-civic/scene.json"),
                                   Qt::CaseInsensitive) ||
            currentScene.endsWith(QStringLiteral("\\benchmark-civic\\scene.json"),
@@ -47,6 +49,9 @@ public:
         integrate_=std::move(integrate);
         keepLocal_=std::move(keepLocal);
         currentRevision_=isCivicScene?currentRevision.trimmed():QString{};
+        currentObjectScenePresent_=isCivicScene&&QFileInfo(
+            QDir(QFileInfo(currentScene).absolutePath()).filePath(
+                QStringLiteral("object-scene-v1.json"))).isFile();
         // A missing, unreadable or malformed local revision is not a valid
         // installed reference scene. It must not block a valid remote offer.
         if(revisionNumber(currentRevision_)<0)currentRevision_.clear();
@@ -93,6 +98,9 @@ public:
             }
             const QString tag=release.value(QStringLiteral("tag_name")).toString().trimmed();
             QString manifestUrl,archiveUrl,manifestDigest,archiveDigest;
+            QString objectArchiveUrl,objectArchiveDigest;
+            const QString objectArchiveName=tag.mid(QStringLiteral("scene-reflect-").size())+
+                QStringLiteral("-object-scene-v1.zip");
             const auto assets=release.value(QStringLiteral("assets")).toArray();
             for(const auto& value:assets){
                 const auto asset=value.toObject();
@@ -100,9 +108,14 @@ public:
                 const QString url=asset.value(QStringLiteral("browser_download_url")).toString();
                 if(name==QStringLiteral("SCENE_VERSION.json")){manifestUrl=url;manifestDigest=asset.value("digest").toString();}
                 else if(name==QStringLiteral("V17-scene.zip")){archiveUrl=url;archiveDigest=asset.value("digest").toString();}
+                else if(name==objectArchiveName){objectArchiveUrl=url;objectArchiveDigest=asset.value("digest").toString();}
             }
             const QString releasePrefix=QStringLiteral(
                 "https://github.com/glaby91/moteur3d-scene/releases/download/");
+            const bool objectArchiveAvailable=
+                objectArchiveUrl==releasePrefix+tag+"/"+objectArchiveName &&
+                QRegularExpression(QStringLiteral("^sha256:[a-f0-9]{64}$"))
+                    .match(objectArchiveDigest).hasMatch();
             if(parsing.error!=QJsonParseError::NoError ||
                !QRegularExpression(QStringLiteral("^scene-reflect-V17\\.\\d+$")).match(tag).hasMatch() ||
                !QRegularExpression(QStringLiteral("^sha256:[a-f0-9]{64}$")).match(manifestDigest).hasMatch() ||
@@ -163,20 +176,38 @@ public:
                 }
                 const int latestNumber=revisionNumber(latest);
                 const int currentNumber=revisionNumber(currentRevision_);
-                if(!currentRevision_.isEmpty() && latestNumber<=currentNumber){
+                const bool sameRevisionNeedsObjectPackage=
+                    !currentRevision_.isEmpty()&&latestNumber==currentNumber&&
+                    !currentObjectScenePresent_;
+                if(!currentRevision_.isEmpty() &&
+                   (latestNumber<currentNumber||
+                    (latestNumber==currentNumber&&!sameRevisionNeedsObjectPackage))){
                     setStatus(QStringLiteral("Scène à jour (%1).").arg(currentRevision_),8000);
                     finishKeepLocal();
                     return;
                 }
-                // Reference-scene releases are installed automatically at startup.
-                // A stale "deferred" preference from the old confirmation dialog
-                // must never keep launching an obsolete scene.
+                if(sameRevisionNeedsObjectPackage&&!objectArchiveAvailable){
+                    setStatus(QStringLiteral(
+                        "Scène %1 présente, mais son paquet objet n’est pas publié.")
+                        .arg(currentRevision_),15000);
+                    finishKeepLocal();
+                    return;
+                }
+                // Prefer the full companion package when advancing the native scene,
+                // or when the installed revision lacks its object-scene sidecar.
+                // It contains the exact native archive plus the descriptor and WOS scripts.
+                const bool useObjectArchive=objectArchiveAvailable&&
+                    (latestNumber>currentNumber||sameRevisionNeedsObjectPackage);
                 QSettings settings(QStringLiteral("CSE WARP"),QStringLiteral("CSE WARP V17"));
                 settings.remove(QStringLiteral("SceneReflect/DeferredRevision"));
-                latestArchiveUrl_=archiveUrl;
-                expectedArchiveDigest_=archiveDigest;expectedManifestDigest_=manifestDigest;
+                latestArchiveUrl_=useObjectArchive?objectArchiveUrl:archiveUrl;
+                expectedArchiveDigest_=useObjectArchive?objectArchiveDigest:archiveDigest;
+                expectedManifestDigest_=manifestDigest;
+                expectedObjectScenePackage_=useObjectArchive;
                 downloading_=true;
-                setStatus(QStringLiteral("Téléchargement automatique de la scène %1…").arg(latest));
+                setStatus(useObjectArchive
+                    ?QStringLiteral("Téléchargement automatique de la scène %1 et de son paquet objet…").arg(latest)
+                    :QStringLiteral("Téléchargement automatique de la scène %1…").arg(latest));
                 beginDownload(latest,window_);
             });
         });
@@ -353,6 +384,56 @@ private:
             fail(QStringLiteral("La révision de scene.json ne correspond pas au manifeste téléchargé."));
             return;
         }
+        if(expectedObjectScenePackage_){
+            QFile packageFile(QDir(stagingPath_).filePath(QStringLiteral("OBJECT_SCENE_PACKAGE.json")));
+            if(!packageFile.open(QIODevice::ReadOnly)){
+                fail(QStringLiteral("Le paquet objet ne contient pas OBJECT_SCENE_PACKAGE.json."));
+                return;
+            }
+            QJsonParseError packageParsing;
+            const auto packageBytes=packageFile.readAll();
+            const auto package=QJsonDocument::fromJson(packageBytes,&packageParsing).object();
+            const QString objectRelative=package.value(QStringLiteral("objectScenePath")).toString();
+            const QString scriptsRelative=package.value(QStringLiteral("sceneScriptsPath")).toString();
+            const QString objectDigest=package.value(QStringLiteral("objectSceneSha256")).toString();
+            if(packageParsing.error!=QJsonParseError::NoError||
+               package.value(QStringLiteral("schema")).toInt()!=1||
+               package.value(QStringLiteral("sceneRevision")).toString()!=expectedRevision_||
+               package.value(QStringLiteral("objectSceneSchema")).toString()!=
+                   QStringLiteral("warp.object-scene/1")||
+               package.value(QStringLiteral("nativeSceneChanged")).toBool(true)||
+               objectRelative!=QStringLiteral("benchmark-civic/object-scene-v1.json")||
+               scriptsRelative!=QStringLiteral("benchmark-civic/scripts/manifest.json")||
+               !QRegularExpression(QStringLiteral("^[a-f0-9]{64}$")).match(objectDigest).hasMatch()){
+                fail(QStringLiteral("Le manifeste du paquet objet est invalide ou incompatible."));
+                return;
+            }
+            QFile objectFile(QDir(stagingPath_).filePath(objectRelative));
+            if(!objectFile.open(QIODevice::ReadOnly)){
+                fail(QStringLiteral("Le paquet objet ne contient pas son descripteur de scène."));
+                return;
+            }
+            const auto objectBytes=objectFile.readAll();
+            const QString actualObjectDigest=QString::fromLatin1(
+                QCryptographicHash::hash(objectBytes,QCryptographicHash::Sha256).toHex());
+            QJsonParseError objectParsing;
+            const auto objectScene=QJsonDocument::fromJson(objectBytes,&objectParsing).object();
+            if(actualObjectDigest!=objectDigest||
+               objectParsing.error!=QJsonParseError::NoError||
+               objectScene.value(QStringLiteral("schema")).toString()!=
+                   QStringLiteral("warp.object-scene/1")||
+               objectScene.value(QStringLiteral("revision")).toString()!=expectedRevision_){
+                fail(QStringLiteral("Le descripteur objet ne correspond pas au manifeste du paquet."));
+                return;
+            }
+            const QString scriptsManifest=QDir(stagingPath_).filePath(scriptsRelative);
+            const QString scriptsRuntime=QDir(QFileInfo(scriptsManifest).absolutePath())
+                .filePath(QStringLiteral("scene_runtime.wos"));
+            if(!QFileInfo(scriptsManifest).isFile()||!QFileInfo(scriptsRuntime).isFile()){
+                fail(QStringLiteral("Le paquet objet ne contient pas le bundle de scripts de scène."));
+                return;
+            }
+        }
         const QString sourceDirectory=QFileInfo(extractedScene).absolutePath();
         const QString destination=QDir(dataRoot()).filePath(
             QStringLiteral("reflect-scenes/%1/benchmark-civic").arg(expectedRevision_));
@@ -370,6 +451,8 @@ private:
         QFile::remove(archivePath_);
         QDir(stagingPath_).removeRecursively();
         downloading_=false;
+        expectedObjectScenePackage_=false;
+        currentObjectScenePresent_=true;
         setStatus(QStringLiteral("Scène %1 téléchargée et validée.")
                   .arg(expectedRevision_),15000);
         keepLocal_={};
@@ -380,6 +463,7 @@ private:
     void fail(const QString& message) {
         checking_=false;
         downloading_=false;
+        expectedObjectScenePackage_=false;
         setStatus(message,20000);
         qWarning().noquote()<<message;
         if(window_)QMessageBox::warning(window_,QStringLiteral("Mise à jour de la scène"),message);
@@ -395,6 +479,8 @@ private:
     QString latestArchiveUrl_;
     QString expectedArchiveDigest_,expectedManifestDigest_;
     QString expectedRevision_;
+    bool expectedObjectScenePackage_=false;
+    bool currentObjectScenePresent_=false;
     QString archivePath_;
     QString stagingPath_;
     bool checking_=false;
