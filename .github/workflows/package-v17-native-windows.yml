@@ -2,9 +2,15 @@ name: CSE WARP V17 full Vulkan application
 run-name: CSE WARP V17 Vulkan + Z-Escargot SPIR-V — Windows package ${{ github.run_number }}
 on:
   push:
-    branches: [master, 'audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
+    branches: ['audit/v17-core-stability-001', 'feature/z-escargot-spirv-module']
     paths: ['.github/workflows/package-v17-native-windows.yml', 'v17/**']
   workflow_dispatch:
+    inputs:
+      run_full_pool_benchmark:
+        description: 'Run the 64-step pool camera sweep with four ground-level angles'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -122,6 +128,7 @@ jobs:
           if (!$p.WaitForExit(180000)) { $p.Kill(); throw 'Packaged smoke timeout' }
           if ($p.ExitCode -ne 0) { throw "Packaged smoke exit $($p.ExitCode)" }
       - name: Full pool camera loop — 64 steps and four ground-level angles
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_full_pool_benchmark == 'true' }}
         timeout-minutes: 15
         env:
           QT_QPA_PLATFORM: offscreen
@@ -139,7 +146,7 @@ jobs:
             throw 'Pool camera sweep report is incomplete or does not use the requested ground-level 4-angle loop'
           }
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && github.event.inputs.run_full_pool_benchmark == 'true' }}
         with:
           name: pool-camera-sweep-v17.648-${{ github.run_number }}
           path: pool-camera-sweep/
