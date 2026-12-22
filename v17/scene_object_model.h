@@ -89,7 +89,7 @@ inline bool transformPoint(const Matrix4& matrix, const Vec3& point, Vec3& resul
         !std::isfinite(w) || std::abs(w) < 1e-15)
         return false;
     result = {x/w, y/w, z/w};
-    return finite(result);
+    return std::isfinite(result.x) && std::isfinite(result.y) && std::isfinite(result.z);
 }
 
 struct Extension {
