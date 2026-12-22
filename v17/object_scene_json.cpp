@@ -107,12 +107,128 @@ bool parseMaterials(const QJsonValue& value, std::unordered_map<std::string, std
     return true;
 }
 
-std::vector<std::string> semantic(const QJsonValue& properties) {
-    return properties.isObject()
-        ? strings(properties.toObject().value(QStringLiteral("semantic")))
-        : std::vector<std::string>{};
+bool parseProperties(const QJsonValue& value, std::vector<std::string>& semanticOut,
+                     std::string& rawOut, QString& error, const QString& path) {
+    if (value.isUndefined()) {
+        semanticOut.clear();
+        rawOut = "{}";
+        return true;
+    }
+    if (!value.isObject()) {
+        error = path + QStringLiteral(": properties must be an object");
+        return false;
+    }
+    const QJsonObject properties = value.toObject();
+    const QJsonValue semanticValue = properties.value(QStringLiteral("semantic"));
+    if (!semanticValue.isUndefined() && !semanticValue.isArray()) {
+        error = path + QStringLiteral(".semantic: expected an array of strings");
+        return false;
+    }
+    semanticOut.clear();
+    if (semanticValue.isArray()) {
+        for (const QJsonValue& item : semanticValue.toArray()) {
+            if (!item.isString()) {
+                error = path + QStringLiteral(".semantic: expected an array of strings");
+                return false;
+            }
+            semanticOut.push_back(utf8(item.toString()));
+        }
+    }
+    rawOut = QJsonDocument(properties).toJson(QJsonDocument::Compact).toStdString();
+    return true;
 }
 } // namespace
+
+bool legacySourceBindings(const Scene& scene, std::vector<LegacySourceBinding>& out,
+                          QString& error) {
+    out.clear();
+    const Extension* sourceMap = nullptr;
+    for (const auto& extension : scene.extensions) {
+        if (extension.id != "warp.legacy-source-map") continue;
+        if (extension.version != "1.0" || sourceMap) {
+            error = QStringLiteral("extension warp.legacy-source-map absente, dupliquée ou version non prise en charge");
+            return false;
+        }
+        sourceMap = &extension;
+    }
+    if (!sourceMap) {
+        error = QStringLiteral("extension warp.legacy-source-map/1.0 absente");
+        return false;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(
+        QByteArray::fromStdString(sourceMap->dataJson), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        error = QStringLiteral("données warp.legacy-source-map invalides");
+        return false;
+    }
+    const QJsonObject data = document.object();
+    const QJsonValue mapValue = data.value(QStringLiteral("instanceToObjectPart"));
+    if (!mapValue.isObject()) {
+        error = QStringLiteral("instanceToObjectPart doit être un objet");
+        return false;
+    }
+    const QJsonObject map = mapValue.toObject();
+    const QJsonValue declaredCount = data.value(QStringLiteral("sourceInstanceCount"));
+    if (!declaredCount.isUndefined() &&
+        (!declaredCount.isDouble() || declaredCount.toInt(-1) != map.size())) {
+        error = QStringLiteral("sourceInstanceCount ne correspond pas à instanceToObjectPart");
+        return false;
+    }
+
+    out.reserve(size_t(map.size()));
+    for (auto it = map.begin(); it != map.end(); ++it) {
+        if (it.key().isEmpty() || !it.value().isObject()) {
+            error = QStringLiteral("liaison legacy vide ou mal formée");
+            out.clear();
+            return false;
+        }
+        const QJsonObject target = it.value().toObject();
+        const QString objectId = target.value(QStringLiteral("object")).toString();
+        const QString partId = target.value(QStringLiteral("part")).toString();
+        if (objectId.isEmpty() || partId.isEmpty()) {
+            error = QStringLiteral("liaison legacy sans objet ou pièce : %1").arg(it.key());
+            out.clear();
+            return false;
+        }
+        const auto instance = scene.instances.find(utf8(objectId));
+        if (instance == scene.instances.end()) {
+            error = QStringLiteral("objet de la liaison legacy absent : %1").arg(objectId);
+            out.clear();
+            return false;
+        }
+        const auto asset = scene.assets.find(instance->second.asset);
+        if (asset == scene.assets.end() ||
+            std::none_of(asset->second.parts.begin(), asset->second.parts.end(),
+                [&](const Part& value) { return value.id == utf8(partId); })) {
+            error = QStringLiteral("pièce de la liaison legacy absente : %1/%2")
+                .arg(objectId, partId);
+            out.clear();
+            return false;
+        }
+        out.push_back({utf8(it.key()), utf8(objectId), utf8(partId)});
+    }
+    std::sort(out.begin(), out.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.sourceInstanceId < rhs.sourceInstanceId;
+    });
+    return true;
+}
+
+bool legacySourceIdsForPart(const Scene& scene, const std::string& objectId,
+                            const std::string& partId, std::vector<std::string>& out,
+                            QString& error) {
+    std::vector<LegacySourceBinding> bindings;
+    if (!legacySourceBindings(scene, bindings, error)) {
+        out.clear();
+        return false;
+    }
+    out.clear();
+    for (const auto& binding : bindings)
+        if (binding.objectId == objectId && binding.partId == partId)
+            out.push_back(binding.sourceInstanceId);
+    return true;
+}
 
 JsonLoadResult loadJsonScene(const QString& path) {
     JsonLoadResult result;
@@ -145,8 +261,11 @@ JsonLoadResult loadJsonScene(const QString& path) {
         const QJsonObject object = value.toObject();
         Asset asset;
         asset.id = utf8(object.value(QStringLiteral("id")).toString());
-        asset.semantic = semantic(object.value(QStringLiteral("properties")));
-        if (!parseMaterials(object.value(QStringLiteral("materials")), asset.materials,
+        if (!parseProperties(object.value(QStringLiteral("properties")), asset.semantic,
+                             asset.propertiesJson, result.error,
+                             QStringLiteral("assets.") + QString::fromStdString(asset.id) +
+                                 QStringLiteral(".properties")) ||
+            !parseMaterials(object.value(QStringLiteral("materials")), asset.materials,
                             result.error, QStringLiteral("assets.") + QString::fromStdString(asset.id) + QStringLiteral(".materials")) ||
             !parseExtensions(object.value(QStringLiteral("extensions")), asset.extensions,
                              result.error, QStringLiteral("assets.") + QString::fromStdString(asset.id) + QStringLiteral(".extensions")))
@@ -186,8 +305,11 @@ JsonLoadResult loadJsonScene(const QString& path) {
         instance.id = utf8(object.value(QStringLiteral("id")).toString());
         instance.asset = utf8(object.value(QStringLiteral("asset")).toString());
         instance.parent = utf8(object.value(QStringLiteral("parent")).toString());
-        instance.semantic = semantic(object.value(QStringLiteral("properties")));
-        if (!parseTransform(object.value(QStringLiteral("transform")), instance.transform,
+        if (!parseProperties(object.value(QStringLiteral("properties")), instance.semantic,
+                             instance.propertiesJson, result.error,
+                             QStringLiteral("instances.") + QString::fromStdString(instance.id) +
+                                 QStringLiteral(".properties")) ||
+            !parseTransform(object.value(QStringLiteral("transform")), instance.transform,
                             result.error, QStringLiteral("instances.") + QString::fromStdString(instance.id) + QStringLiteral(".transform")) ||
             !parseMaterials(object.value(QStringLiteral("materialOverrides")), instance.materialOverrides,
                             result.error, QStringLiteral("instances.") + QString::fromStdString(instance.id) + QStringLiteral(".materialOverrides")) ||
