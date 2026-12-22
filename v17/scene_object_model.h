@@ -109,7 +109,7 @@ inline std::vector<ValidationIssue> validate(const Scene& scene) {
             if (part.mesh.empty()) issues.push_back({path + ".mesh", "mesh resource id is empty"});
             if (part.materialSlot.empty())
                 issues.push_back({path + ".materialSlot", "material slot is empty"});
-            else if (!asset.materials.find(part.materialSlot) != asset.materials.end())
+            else if (asset.materials.find(part.materialSlot) == asset.materials.end())
                 issues.push_back({path + ".materialSlot", "material slot has no asset material"});
         }
     }
@@ -117,14 +117,14 @@ inline std::vector<ValidationIssue> validate(const Scene& scene) {
     for (const auto& [instanceId, instance] : scene.instances) {
         const std::string base = "instances." + instanceId;
         if (instance.id != instanceId) issues.push_back({base, "map key differs from instance id"});
-        if (!scene.assets.find(instance.asset) != scene.assets.end())
+        if (scene.assets.find(instance.asset) == scene.assets.end())
             issues.push_back({base + ".asset", "referenced asset does not exist"});
         if (!validTransform(instance.transform))
             issues.push_back({base + ".transform", "transform is non-finite, singular, or has a zero quaternion"});
         auto assetIt = scene.assets.find(instance.asset);
         if (assetIt != scene.assets.end()) {
             for (const auto& [slot, material] : instance.materialOverrides) {
-                if (!assetIt->second.materials.find(slot) != assetIt->second.materials.end())
+                if (assetIt->second.materials.find(slot) == assetIt->second.materials.end())
                     issues.push_back({base + ".materialOverrides." + slot,
                                       "override does not name an asset material slot"});
                 if (material.empty())
@@ -132,7 +132,7 @@ inline std::vector<ValidationIssue> validate(const Scene& scene) {
                                       "override material resource id is empty"});
             }
         }
-        if (!instance.parent.empty() && !scene.instances.find(instance.parent) != scene.instances.end())
+        if (!instance.parent.empty() && scene.instances.find(instance.parent) == scene.instances.end())
             issues.push_back({base + ".parent", "parent instance does not exist"});
     }
 
