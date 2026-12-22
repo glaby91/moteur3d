@@ -51,11 +51,11 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "mesh", "material"],
+            "required": ["id", "mesh", "materialSlot"],
             "properties": {
               "id": { "type": "string" },
               "mesh": { "type": "string", "description": "Mesh path or stable mesh resource id; vertices are in asset-local coordinates." },
-              "material": { "type": "string" },
+              "materialSlot": { "type": "string" },
               "semantic": { "type": "array", "items": { "type": "string" } }
             },
             "additionalProperties": false
