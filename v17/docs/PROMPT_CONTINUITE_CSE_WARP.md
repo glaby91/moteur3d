@@ -31,7 +31,7 @@ Tu travailles sur le dépôt `glaby91/moteur3d`. Le but est de livrer le changem
 
 ## Philosophie globale de WARP
 
-Le principe directeur est **de ne pas calculer ce qui peut être évité**, tout en évitant aussi le cache systématique. Éliminer le travail redondant, puis choisir avec les mesures entre recalcul, réutilisation et cache. Un cache n'est utile que si la réutilisation compense son coût d'accès, de mémoire, de construction, de synchronisation et d'invalidation. Si recalculer est plus simple ou moins cher, recalculer.
+Le principe directeur est **de ne pas calculer ce qui peut être évité**. Si un bench révèle trop de calcul, remettre d'abord en cause la méthode : chercher une formulation plus simple, réduire les données ou étapes nécessaires, et éviter le travail avant d'optimiser son exécution. Le cache ne corrige pas une méthode inutilement coûteuse. Après simplification, choisir avec les mesures entre recalcul, réutilisation et cache. Un cache n'est utile que si la réutilisation compense son coût d'accès, de mémoire, de construction, de synchronisation et d'invalidation. Si recalculer est plus simple ou moins cher, recalculer.
 
 WARP accueille plusieurs approches de rendu et ne force pas tous les backends à adopter le même algorithme :
 
