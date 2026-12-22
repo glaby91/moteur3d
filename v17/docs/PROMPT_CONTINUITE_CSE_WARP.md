@@ -54,3 +54,22 @@ Cette sélection donne des points d'entrée : elle ne remplace jamais l'inventai
 ### Carte des familles de branches
 
 Au relevé du 22 décembre 2026, `master` expose 317 références de branches. Le dépôt regroupe notamment des branches de rendu et d'optimisation (GENESIS, LumaTrace/LT2/LT3, ZE2/Z-Escargot, NRU, raster, Vulkan, shaders, mémoire et profils GPU), de scène et de contenu (Energetik, Pripyat, piscine/place, matériaux, reconstruction photo et compilation de scène), d'application (éditeur, navigation, audio, physique), de tests/intégration/livraison (audit, fix, CI, bench, integration, release), ainsi que des travaux QBasic/QEdit historiques présents dans le même dépôt. Cette carte est une orientation seulement : le rôle, l'état et les changements de chaque branche doivent être établis depuis son commit et son diff, pas extrapolés de ces familles.
+
+
+### Résultat de l'audit global du 22 décembre 2026
+
+Le contrôle a lu les 100 workflows présents dans `.github/workflows` et vérifié leur état Actions : les 100 sont activés. Les branches ont été comparées à `master` par leur commit et les chemins modifiés : 317 références au total, dont 130 en retard sur `master`, 186 divergentes et une identique (`master`). « Divergente » signifie que les deux côtés ont des commits propres ; cela ne prouve ni qu'une branche est valide, ni qu'elle est intégrée. Toujours refaire ce relevé avant une nouvelle décision.
+
+Les changements de branches couvrent au moins ces domaines :
+
+| Domaine constaté dans les commits et diffs | Repères dans le dépôt |
+|---|---|
+| Moteur V17, backends, rendu, éclairage, mémoire, outils GPU et tests | `v17/`, `engine/`, `tools/` |
+| Prototypes de rendu et historiques V14/V16 | `experiments/2026-10-30-cote-ete-gt/`, `v16/` |
+| LumaTrace, ZE2/Z-Escargot, NRU, GENESIS et Vulkan | `v17/escargot/`, `v17/nru/`, `v17/vulkan/`, `v17/backends/` |
+| Relevés et génération de scènes, matériaux et reconstructions | `scenes/`, `tools/photo2scene/`, `tools/z_scene_compiler/`, `experiments/pripyat-survey/` |
+| Documentation, consignes, audits et résultats | `docs/`, `v17/docs/`, `BENCHMARK_DATABASE/` |
+| CI, compilation multi-plateforme, contrôles et packaging | `.github/workflows/`, scripts sous `tools/` et `v17/tools/` |
+| Projets rétro QBasic/QEdit qui partagent le dépôt sans être le moteur WARP | `retro/cpc6128-qbasic/`, `qb64/` et fichiers BASIC à la racine |
+
+Ces familles résument les fonctions observées dans les messages de commits et les chemins modifiés ; elles ne rendent pas chaque branche interchangeable. Pour répondre à une demande, consulter la fiche de la branche et son diff complet avant de choisir ou de fusionner.
