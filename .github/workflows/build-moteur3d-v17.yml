@@ -979,18 +979,40 @@ jobs:
         run: |
           python v17/tests/packaged_scene_startup.py dist-v17/moteur3d_v17.exe scenes/v16/pavillon01
           if ($LASTEXITCODE -ne 0) { throw "Packaged Windows startup regression." }
+      - name: Organize Windows package under engine revision
+        if: ${{ always() && hashFiles('dist-v17/moteur3d_v17.exe') != '' }}
+        shell: pwsh
+        run: |
+          $engine = Get-Content "v17/version.json" -Raw | ConvertFrom-Json
+          $revision = "V$($engine.engine.major).$('\{0:D3\}' -f [int]$engine.engine.build)"
+          $packageRoot = Join-Path "dist-v17" $revision
+          if (Test-Path $packageRoot) { throw "Revision package folder already exists: $packageRoot" }
+          New-Item -ItemType Directory -Force $packageRoot | Out-Null
+          $rootPath = (Resolve-Path "dist-v17").Path
+          $targetPath = (Resolve-Path $packageRoot).Path
+          Get-ChildItem -LiteralPath $rootPath -Force |
+            Where-Object { $_.FullName -ne $targetPath } |
+            ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination $targetPath -Force }
+          foreach ($required in @(
+            "$packageRoot/moteur3d_v17.exe",
+            "$packageRoot/LANCER_CSE_WARP.bat",
+            "$packageRoot/benchmark-civic/scene.json"
+          )) {
+            if (!(Test-Path $required -PathType Leaf)) { throw "Revision package is incomplete: $required" }
+          }
+          Write-Host "Windows package organized as $revision."
       - name: Upload validated V17 Windows application
         if: success()
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.016-GitHub-${{ github.run_number }}-Windows-x64
+          name: CSE-WARP-V17.050-GitHub-${{ github.run_number }}-Windows-x64
           path: dist-v17/
           if-no-files-found: error
       - name: Upload unverified V17 Windows diagnostic application after QA failure
-        if: ${{ failure() && hashFiles('dist-v17/moteur3d_v17.exe') != '' }}
+        if: ${{ failure() && hashFiles('dist-v17/V17.050/moteur3d_v17.exe') != '' }}
         uses: actions/upload-artifact@v6
         with:
-          name: CSE-WARP-V17.016-GitHub-${{ github.run_number }}-Windows-x64-UNVERIFIED
+          name: CSE-WARP-V17.050-GitHub-${{ github.run_number }}-Windows-x64-UNVERIFIED
           path: dist-v17/
           if-no-files-found: error
       - name: Upload fresco ray audit visualization
