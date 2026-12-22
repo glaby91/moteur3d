@@ -4035,8 +4035,16 @@ private:
             const QString details=QStringLiteral("%1\n%2")
                 .arg(QDir::toNativeSeparators(outcome.path),outcome.error);
             qWarning().noquote()<<details;
-            if(!startupFallbackPath_.isEmpty()){
-                const QString fallback=std::exchange(startupFallbackPath_,QString{});
+            QString fallback=std::exchange(startupFallbackPath_,QString{});
+            // Keep a second, one-shot fallback for the bundled civic scene.
+            // Startup scene resolution can pass through the asynchronous
+            // release checker before openScene() receives its fallback arg.
+            // A newer but corrupt user cache must never prevent the packaged
+            // scene from opening.
+            if(fallback.isEmpty()&&profileRoot_.isEmpty())
+                fallback=std::exchange(commonScenePath_,QString{});
+            if(!fallback.isEmpty()&&QFileInfo(fallback).isFile()&&
+               QFileInfo(fallback).absoluteFilePath()!=QFileInfo(outcome.path).absoluteFilePath()){
                 qWarning().noquote()<<"Retrying startup with"<<fallback;
                 if(!profileRoot_.isEmpty())profileNotice_=QStringLiteral("Profil invalide — MASTER locale de secours");
                 openScene(fallback);
