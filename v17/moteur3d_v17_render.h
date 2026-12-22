@@ -106,6 +106,7 @@ struct Result {
     QString requestStamp;
     uint64_t generation=0;
     int backendIndex=-1;
+    int lumaProfile=0;
     quintptr renderThread=0;
 };
 
@@ -143,6 +144,7 @@ struct Request {
     int width=0;
     int height=0;
     int backend=0;
+    int lumaProfile=0; // 0 keeps environment-controlled benchmark behavior; 1, 2, 25 are UI profiles.
     bool directPresent=false;
     quintptr nativeHandle=0;
     void* sharedVulkanInstance=nullptr;

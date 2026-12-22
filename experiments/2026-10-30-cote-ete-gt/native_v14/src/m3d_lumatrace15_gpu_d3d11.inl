@@ -95,7 +95,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
     CacheKey sk{};std::memcpy(sk.data(),&key,sizeof(key));
     const bool sameResources=surfaceVertexKey_==vertices&&surfaceIndexKey_==indices&&surfaceRayKey_==sharedRaySrv_.Get();
     if(!surfaceCacheValid_||sk!=surfaceKey_||!sameResources){
-        static const bool reuse=[](){const char* v=std::getenv("CSE_WARP_LT25_OPT_SURFACE_REUSE");if(v)return std::strcmp(v,"0")!=0;const char* g=std::getenv("CSE_WARP_LT25_GLOBAL");return !g||std::strcmp(g,"0")!=0;}();
+        const bool reuse=m3d::lt25::profileOverride?m3d::lt25::profileOverride==25:[](){const char* v=std::getenv("CSE_WARP_LT25_OPT_SURFACE_REUSE");if(v)return std::strcmp(v,"0")!=0;const char* g=std::getenv("CSE_WARP_LT25_GLOBAL");return !g||std::strcmp(g,"0")!=0;}();
         const uint32_t oldVisibility=surfacePlan_.visibility;
         const bool sameGeometry=reuse&&surfaceCacheValid_&&sameResources&&scene.gpuCacheIdentity&&scene.gpuCacheRevision&&
             cpu->sceneIdentity==scene.gpuCacheIdentity&&cpu->sceneRevision==scene.gpuCacheRevision&&

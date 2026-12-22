@@ -100,6 +100,11 @@ void setRasterPeripheralMultiresOverride(int mode){
     peripheralOverride.store(std::clamp(mode,-1,1),std::memory_order_release);
 }
 void setLumaTrace2Enabled(bool enabled){lumaTrace2Override.store(enabled?1:0,std::memory_order_relaxed);}
+int setLumaTraceProfileForCurrentThread(int profile) noexcept {
+    const int old=lt25::profileOverride;
+    lt25::profileOverride=profile;
+    return old;
+}
 void setRasterCloudTimeScale(float x){
     cloudTimeScale.store(std::clamp(x,0.f,480.f),std::memory_order_release);
 }
@@ -740,10 +745,11 @@ public:
         if(slot.queryReady){context_->Begin(slot.disjoint.Get());context_->End(slot.start.Get());}
         const char* lt2=std::getenv("M3D_V17_LUMATRACE2");
         const int lt2Override=lumaTrace2Override.load(std::memory_order_relaxed);
-        const bool lt2Enabled=lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0;
+        const int profile=m3d::lt25::profileOverride;
+        const bool lt2Enabled=profile?profile!=1:(lt2Override>=0?lt2Override!=0:lt2&&std::strcmp(lt2,"1")==0);
         if(!lumaBvh||!lt2Enabled){ID3D11ShaderResourceView* clearLt2[6]{};context_->PSSetShaderResources(30,6,clearLt2);}
         const char* v15Opt=std::getenv("M3D_V17_LUMATRACE2_V15");
-        const bool v15Requested=lt2Enabled&&(!v15Opt||std::strcmp(v15Opt,"0")!=0);
+        const bool v15Requested=lt2Enabled&&(profile?profile==25:(!v15Opt||std::strcmp(v15Opt,"0")!=0));
         if(!lumaBvh||!v15Requested){ID3D11ShaderResourceView* clearSurface[3]{};context_->PSSetShaderResources(36,3,clearSurface);}
         const char* lt2Policy=std::getenv("M3D_V17_LUMATRACE2_AREA_POLICY");
         if(lumaBvh&&!lumaTraceCompute_.configureExtended(device_.Get(),scene,*lumaBvh,lumaCpuScene_,lt2Enabled&&!v15Requested,

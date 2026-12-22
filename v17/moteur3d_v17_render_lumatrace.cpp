@@ -190,9 +190,14 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
 #ifdef _WIN32
     // Scoped bridge to the native renderer; only the permanent submission
     // thread sets it. The CPU worker never touches the immediate context.
+    struct ProfileScope {
+        int previous;
+        explicit ProfileScope(int profile):previous(m3d::setLumaTraceProfileForCurrentThread(profile)){}
+        ~ProfileScope(){m3d::setLumaTraceProfileForCurrentThread(previous);}
+    } profileScope(request.lumaProfile);
     const auto expected=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,request.generation,
         request.lt2Prepared?request.lt2Prepared->key.catalogue:nullptr,
-        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr);
+        request.lt2Prepared?request.lt2Prepared->key.optical:nullptr,request.lumaProfile);
     const m3d::lt2::FrameContext preparation{
         request.lt2VisibilityExchange.get(),
         request.lt2Prepared&&request.lt2Prepared->key==expected?&request.lt2Prepared->value:nullptr};
@@ -210,7 +215,7 @@ BackendResult renderLumaTrace(const Request& request,const m3d::Camera& camera,
         result.reason=L"Le BVH4 LumaTrace n’a pas été construit pour cette scène.";
     }
 #ifdef _WIN32
-    else if(request.escargot){
+    else if(request.escargot&&request.lumaProfile!=1){
         if(!request.directPresent)m3d::releaseDirectX11NativeForCurrentThread();
         result=renderEscargotF16(request,camera,shadow);
         if(!result.ok){
