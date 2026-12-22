@@ -4047,7 +4047,11 @@ private:
                QFileInfo(fallback).absoluteFilePath()!=QFileInfo(outcome.path).absoluteFilePath()){
                 qWarning().noquote()<<"Retrying startup with"<<fallback;
                 if(!profileRoot_.isEmpty())profileNotice_=QStringLiteral("Profil invalide — MASTER locale de secours");
-                openScene(fallback);
+                // Do not replace loadWatcher_'s future from inside its own
+                // finished callback. Queue the retry after that signal unwinds.
+                QTimer::singleShot(0,this,[this,fallback]{
+                    if(!closingRequested_)openScene(fallback);
+                });
                 return;
             }
             const QString pendingScene=property("v17.pendingSceneUpdatePath").toString();
