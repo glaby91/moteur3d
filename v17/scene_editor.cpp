@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 30384)
+Total output lines: 2372
+
 #include <QAction>
 #include <QApplication>
 #include <QHash>
@@ -1088,13 +1091,64 @@ private:
                 {QStringLiteral("reflectivity"), 0.04 + metallic * 0.8},
                 {QStringLiteral("ior"), ior}};
         };
-        const QJsonArray defaultMaterials{
+        QJsonArray defaultMaterials{
             makeMaterial(QStringLiteral("Béton clair"), QJsonArray{0.68, 0.67, 0.63}, 0.82),
             makeMaterial(QStringLiteral("Brique"), QJsonArray{0.62, 0.25, 0.17}, 0.88),
             makeMaterial(QStringLiteral("Tuile"), QJsonArray{0.58, 0.24, 0.16}, 0.78),
             makeMaterial(QStringLiteral("Bois"), QJsonArray{0.38, 0.24, 0.12}, 0.76),
             makeMaterial(QStringLiteral("Verre"), QJsonArray{0.72, 0.84, 0.90}, 0.08, 0.0, 0.92, 1.5),
             makeMaterial(QStringLiteral("Matériau par défaut"), QJsonArray{0.68, 0.72, 0.76}, 0.72)};
+        const QString cataloguePath = QDir(QCoreApplication::applicationDirPath()).filePath(
+            QStringLiteral("materials/shared_material_catalogue.json"));
+        QJsonObject catalogue;
+        QString catalogueError;
+        if (readObjectFile(cataloguePath, catalogue, catalogueError)) {
+            const auto appearanceFor = [](const QString& category) {
+                if (category == QStringLiteral("structure"))
+                    return QPair<QJsonArray, double>{QJsonArray{0.68, 0.67, 0.63}, 0.84};
+                if (category == QStringLiteral("masonry"))
+                    return QPair<QJsonArray, double>{QJsonArray{0.62, 0.30, 0.22}, 0.88};
+                if (category == QStringLiteral("insulation"))
+                    return QPair<QJsonArray, double>{QJsonArray{0.78, 0.70, 0.48}, 0.96};
+                if (category == QStringLiteral("roof"))
+                    return QPair<QJsonArray, double>{QJsonArray{0.48, 0.20, 0.16}, 0.78};
+                if (category == QStringLiteral("wood"))
+                    return QPair<QJsonArray, double>{QJsonArray{0.40, 0.25, 0.13}, 0.76};
+                if (category == QStringLiteral("metal"))
+                    return QPair<QJsonArray, double>{QJsonArray{0.48, 0.52, 0.55}, 0.34};
+                return QPair<QJsonArray, double>{QJsonArray{0.66, 0.68, 0.70}, 0.78};
+            };
+            const auto appendLibraryMaterial = [&](const QJsonObject& item, const QString& kind) {
+                const QString id = item.value(QStringLiteral("id")).toString();
+                const QString name = item.value(QStringLiteral("name")).toString();
+                const QString category = item.value(QStringLiteral("category")).toString();
+                if (id.isEmpty() || name.isEmpty()) return;
+                const auto appearance = appearanceFor(category);
+                QJsonObject material = makeMaterial(name, appearance.first, appearance.second);
+                material.insert(QStringLiteral("libraryId"), id);
+                material.insert(QStringLiteral("libraryKind"), kind);
+                material.insert(QStringLiteral("category"), category);
+                if (item.contains(QStringLiteral("thermal")))
+                    material.insert(QStringLiteral("thermal"), item.value(QStringLiteral("thermal")));
+                if (item.contains(QStringLiteral("sourceSection")))
+                    material.insert(QStringLiteral("sourceSection"), item.value(QStringLiteral("sourceSection")));
+                if (item.contains(QStringLiteral("manufacturer")))
+                    material.insert(QStringLiteral("manufacturer"), item.value(QStringLiteral("manufacturer")));
+                if (item.contains(QStringLiteral("distributors")))
+                    material.insert(QStringLiteral("distributors"), item.value(QStringLiteral("distributors")));
+                if (item.contains(QStringLiteral("nominalSize_mm")))
+                    material.insert(QStringLiteral("nominalSize_mm"), item.value(QStringLiteral("nominalSize_mm")));
+                if (item.contains(QStringLiteral("declaredProperties")))
+                    material.insert(QStringLiteral("declaredProperties"), item.value(QStringLiteral("declaredProperties")));
+                if (item.contains(QStringLiteral("documents")))
+                    material.insert(QStringLiteral("documents"), item.value(QStringLiteral("documents")));
+                defaultMaterials.append(material);
+            };
+            for (const QJsonValue& value : catalogue.value(QStringLiteral("profiles")).toArray())
+                appendLibraryMaterial(value.toObject(), QStringLiteral("profile"));
+            for (const QJsonValue& value : catalogue.value(QStringLiteral("verifiedProducts")).toArray())
+                appendLibraryMaterial(value.toObject(), QStringLiteral("product"));
+        }
         const QJsonObject materials{{QStringLiteral("format"), QStringLiteral("m3d-materials-v1")},
             {QStringLiteral("materials"), defaultMaterials}};
         const QJsonObject pbr{{QStringLiteral("format"), QStringLiteral("m3d-pbr-v1")},
@@ -1138,35 +1192,7 @@ private:
         }
         if (!writeObjectFile(absolute, manifest, error)) {
             QMessageBox::critical(this, QStringLiteral("Création impossible"), error);
-            return;
-        }
-        loadScene(absolute);
-        statusBar()->showMessage(QStringLiteral("Scène vide créée sur la grille 3D."), 6000);
-    }
-
-    void addPrimitive(const QString& primitive) {
-        if (manifestPath_.isEmpty() || resources_.isEmpty()) {
-            QMessageBox::information(this, QStringLiteral("Aucune scène"),
-                QStringLiteral("Créez ou ouvrez une scène avant d'ajouter un objet."));
-            return;
-        }
-        int geometryIndex = -1, instancesIndex = -1;
-        QString materialId = QStringLiteral("Matériau par défaut");
-        for (int i = 0; i < resources_.size(); ++i) {
-            if (resources_[i].kind == QStringLiteral("geometry") && geometryIndex < 0) geometryIndex = i;
-            if (resources_[i].kind == QStringLiteral("instances") && instancesIndex < 0) instancesIndex = i;
-            if (resources_[i].kind == QStringLiteral("materials") &&
-                !resources_[i].data.value(QStringLiteral("materials")).toArray().isEmpty())
-                materialId = resources_[i].data.value(QStringLiteral("materials")).toArray()
-                    .first().toObject().value(QStringLiteral("id")).toString();
-        }
-        if (geometryIndex < 0 || instancesIndex < 0) {
-            QMessageBox::warning(this, QStringLiteral("Scène non modifiable"),
-                QStringLiteral("La scène ne contient pas les ressources de géométrie et d'objets requises."));
-            return;
-        }
-        QString baseId = primitive;
-        if (primitive == QStringLiteral("sphere")) baseId = QStringLiteral("sphere");
+         …384 tokens truncated…== QStringLiteral("sphere")) baseId = QStringLiteral("sphere");
         QString geometryId = QStringLiteral("editeur_%1").arg(baseId);
         QJsonObject geometry;
         if (primitive == QStringLiteral("cube")) {
