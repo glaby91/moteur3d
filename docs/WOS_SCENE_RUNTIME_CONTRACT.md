@@ -16,7 +16,8 @@ The detachable **Moteur physique** panel now contains simulation controls, the s
 - The WOS scheduler owns a dedicated script thread.
 - PhysicsCore owns a separate simulation thread and reports slider travel and end-stop state.
 - The UI forwards the WOS action to PhysicsCore without waiting for the render.
-- Triangle updates and BVH refits remain serialized with rendering on the persistent render worker. Geometry publication is capped at 10 Hz; physics integration remains at 60 Hz. This reduces repeated full-scene invalidation while the roof moves.
+- The physics worker advances at 60 Hz. The current render path edits only the moving panel triangles and refits the affected CPU BVH nodes, but publishes geometry at 10 Hz on the render worker. Each publication calls `markGpuGeometryChanged()`, which increments the shared scene cache revision; DirectX 11 uses that revision to invalidate its immutable vertex/index buffers and rebuild scene resources. This is a source-confirmed full-scene rebuild on each published step, so the current path still explains the image pauses and is not the fluid fix.
+- The required fix is a per-object transform update with instance-level bounds and incremental GPU data, plus a separate dynamic acceleration structure for LumaTrace and the reflection paths. Do not remove the conservative invalidation until those backends consume the dynamic-object state.
 
 ## Scene acoustics
 
