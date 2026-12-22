@@ -1,25 +1,13 @@
-name: CSE WARP Windows modular benchmark
+name: CSE WARP Windows modular compile and optional benchmark
 run-name: CSE WARP V17.037 — Beta 56 source + Modular 003 — Windows ${{ github.run_number }}
 on:
-  push:
-    branches: [master]
-    paths:
-      - '.github/workflows/benchmark-v17-modular-windows.yml'
-      - 'engine/**'
-      - 'cmake/**'
-      - 'v16/CMakeLists.txt'
-      - 'v17/CMakeLists.txt'
-      - 'v17/version.json'
-      - 'v17/moteur3d_v17_*.cpp'
-      - 'v17/moteur3d_v17_*.h'
-      - 'v17/vulkan/**'
-      - 'v17/backends/*.cpp'
-      - 'v17/backends/*.h'
-      - 'v17/backends/BUILD_REQUEST_003.txt'
-      - 'v17/tests/**'
-      - 'v17/materials/test_zmaterial.py'
-      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/**'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      run_modular_benchmark:
+        description: 'Run the 18-frame DX11, LT2 and Vulkan comparison (up to 20 minutes)'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -97,6 +85,7 @@ jobs:
           cmake --build build-bench --config Release --target moteur3d_v17 v17_modular_benchmark --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run selected modular benchmark
+        if: ${{ github.event.inputs.run_modular_benchmark == 'true' }}
         timeout-minutes: 25
         env:
           QT_QPA_PLATFORM: windows
@@ -130,7 +119,7 @@ jobs:
             if ($count -ne 6) { throw "Expected six frames for $profile, got $count" }
           }
       - name: Summarize and preserve telemetry
-        if: always()
+        if: ${{ always() && github.event.inputs.run_modular_benchmark == 'true' }}
         run: |
           New-Item -ItemType Directory -Force benchmark-results | Out-Null
           [pscustomobject]@{
@@ -159,7 +148,7 @@ jobs:
             $rows | Where-Object { $_.type -ne 'frame' -or $_.ok -eq $false } | ConvertTo-Json -Depth 10 | Set-Content benchmark-results/events.json
           }
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: ${{ always() && github.event.inputs.run_modular_benchmark == 'true' }}
         with:
           name: CSE-WARP-V17.037-Beta56-Modular003-Windows-${{ github.run_number }}
           path: benchmark-results/
