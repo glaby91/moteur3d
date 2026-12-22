@@ -4981,10 +4981,11 @@ private:
         const auto arguments=QCoreApplication::arguments();
         const bool smokeRun=std::any_of(arguments.cbegin(),arguments.cend(),
             [](const QString& arg){return arg.startsWith(QStringLiteral("--smoke-"));});
-        // Let the already-installed scene settle and remain immediately usable.
-        // The first network check is deliberately deferred; later checks run
-        // on the updater's 30-minute timer without switching scenes in-place.
-        if(!smokeRun&&!qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT"))QTimer::singleShot(10*60*1000,this,[this]{checkForLatestScene();});
+        // Queue the asynchronous release check immediately after the first scene
+        // render is requested. Network work does not block the first image; an
+        // installed update is selected automatically on the next launch.
+        if(!smokeRun&&!qEnvironmentVariableIsSet("CSE_WARP_LT2_BENCH_OUTPUT"))
+            QTimer::singleShot(1000,this,[this]{checkForLatestScene();});
     }
     void populateTrees(const v16::SceneDatabase& database){
         sceneTree_->clear();resourceTree_->clear();
