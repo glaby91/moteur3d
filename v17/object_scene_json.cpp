@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <utility>
 
 namespace cse::v17::scene_object {
 namespace {
@@ -90,6 +91,7 @@ bool parseTransform(const QJsonValue& value, Transform& out, QString& error, con
 
 bool parseMaterials(const QJsonValue& value, std::unordered_map<std::string, std::string>& out,
                     QString& error, const QString& path) {
+    if (value.isUndefined()) return true;
     if (!value.isObject()) {
         error = path + QStringLiteral(": materials must be an object");
         return false;
