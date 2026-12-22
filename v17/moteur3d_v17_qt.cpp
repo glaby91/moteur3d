@@ -5831,8 +5831,18 @@ QStringList defaultScenePaths(){
         if(!QFileInfo(bundledScene).isFile()||QFileInfo(bundledScene)==QFileInfo(installedScene))
             return {installedScene};
         // Read the two small descriptors before building any geometry or textures.
-        // A newer user update wins. The packaged copy wins a revision tie.
-        if(localSceneRevision(installedScene)>localSceneRevision(bundledScene))
+        // The user package wins if it is newer, or if it adds the object sidecar
+        // for the same native revision as the bundled scene.
+        const int installedRevision=localSceneRevision(installedScene);
+        const int bundledRevision=localSceneRevision(bundledScene);
+        const auto hasObjectSidecar=[](const QString& scenePath){
+            return QFileInfo(QDir(QFileInfo(scenePath).absolutePath()).filePath(
+                QStringLiteral("object-scene-v1.json"))).isFile();
+        };
+        const bool installedHasObjectSidecar=hasObjectSidecar(installedScene);
+        const bool bundledHasObjectSidecar=hasObjectSidecar(bundledScene);
+        if(installedRevision>bundledRevision||
+           (installedRevision==bundledRevision&&installedHasObjectSidecar&&!bundledHasObjectSidecar))
             return {installedScene,bundledScene};
         return {bundledScene,installedScene};
     }
