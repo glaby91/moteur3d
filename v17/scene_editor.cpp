@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 30384)
-Total output lines: 2372
-
 #include <QAction>
 #include <QApplication>
 #include <QHash>
@@ -1192,7 +1189,35 @@ private:
         }
         if (!writeObjectFile(absolute, manifest, error)) {
             QMessageBox::critical(this, QStringLiteral("Création impossible"), error);
-         …384 tokens truncated…== QStringLiteral("sphere")) baseId = QStringLiteral("sphere");
+            return;
+        }
+        loadScene(absolute);
+        statusBar()->showMessage(QStringLiteral("Scène vide créée sur la grille 3D."), 6000);
+    }
+
+    void addPrimitive(const QString& primitive) {
+        if (manifestPath_.isEmpty() || resources_.isEmpty()) {
+            QMessageBox::information(this, QStringLiteral("Aucune scène"),
+                QStringLiteral("Créez ou ouvrez une scène avant d'ajouter un objet."));
+            return;
+        }
+        int geometryIndex = -1, instancesIndex = -1;
+        QString materialId = QStringLiteral("Matériau par défaut");
+        for (int i = 0; i < resources_.size(); ++i) {
+            if (resources_[i].kind == QStringLiteral("geometry") && geometryIndex < 0) geometryIndex = i;
+            if (resources_[i].kind == QStringLiteral("instances") && instancesIndex < 0) instancesIndex = i;
+            if (resources_[i].kind == QStringLiteral("materials") &&
+                !resources_[i].data.value(QStringLiteral("materials")).toArray().isEmpty())
+                materialId = resources_[i].data.value(QStringLiteral("materials")).toArray()
+                    .first().toObject().value(QStringLiteral("id")).toString();
+        }
+        if (geometryIndex < 0 || instancesIndex < 0) {
+            QMessageBox::warning(this, QStringLiteral("Scène non modifiable"),
+                QStringLiteral("La scène ne contient pas les ressources de géométrie et d'objets requises."));
+            return;
+        }
+        QString baseId = primitive;
+        if (primitive == QStringLiteral("sphere")) baseId = QStringLiteral("sphere");
         QString geometryId = QStringLiteral("editeur_%1").arg(baseId);
         QJsonObject geometry;
         if (primitive == QStringLiteral("cube")) {
