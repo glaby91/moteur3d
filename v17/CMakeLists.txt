@@ -211,6 +211,7 @@ if(WIN32)
                    "${CMAKE_CURRENT_BINARY_DIR}/v17_benchmark_runner.rc" @ONLY)
     qt_add_executable(moteur3d_v17 WIN32
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_qt.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/object_scene_json.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/wos_scene_runtime.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/radio_audio.cpp"
@@ -221,6 +222,7 @@ if(WIN32)
 else()
     qt_add_executable(moteur3d_v17
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_qt.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/object_scene_json.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/scripts/wos_scene_runtime.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/moteur3d_v17_render.cpp"
         )
