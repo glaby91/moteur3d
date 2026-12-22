@@ -666,7 +666,8 @@ private:
         toolbar->setMovable(false);
         toolbar->addAction(openAction);
         toolbar->addAction(newAction);
-        auto* addMenu = toolbar->addMenu(QStringLiteral("Ajouter"));
+        auto* addMenu = new QMenu(QStringLiteral("Ajouter"), toolbar);
+        toolbar->addAction(addMenu->menuAction());
         addMenu->addAction(QStringLiteral("Cube"), this, [this] { addPrimitive(QStringLiteral("cube")); });
         addMenu->addAction(QStringLiteral("Sphère"), this, [this] { addPrimitive(QStringLiteral("sphere")); });
         addMenu->addAction(QStringLiteral("Cylindre"), this, [this] { addPrimitive(QStringLiteral("cylinder")); });
