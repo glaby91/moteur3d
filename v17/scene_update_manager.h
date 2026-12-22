@@ -140,7 +140,7 @@ public:
             manifestRequest.setTransferTimeout(5000);
             auto* manifestReply=network_->get(manifestRequest);
             connect(manifestReply,&QNetworkReply::finished,this,
-                    [this,manifestReply,archiveUrl,tag,manifestDigest,archiveDigest]{
+                    [this,manifestReply,archiveUrl,tag,manifestDigest,archiveDigest,objectArchiveUrl,objectArchiveDigest,objectArchiveAvailable]{
                 const QByteArray bytes=manifestReply->readAll();
                 const auto manifestError=manifestReply->error();
                 const QString manifestErrorText=manifestReply->errorString();
