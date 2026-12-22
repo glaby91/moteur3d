@@ -29,15 +29,17 @@ Tu travailles sur le dépôt `glaby91/moteur3d`. Le but est de livrer le changem
 10. Sur échec CI, relever la première erreur causale, distinguer un défaut du changement d’un défaut préexistant, corriger le minimum nécessaire et relancer. Ne pas compter l’échec d’un autre composant comme test réussi.
 11. Avant de conclure, vérifier l’état final du workflow, que le test ciblé a effectivement été exécuté, les artefacts attendus et leur contenu. Indiquer les limites et les révisions exactes.
 
-## Philosophie de WARP
+## Philosophie globale de WARP
 
-WARP est un moteur de rendu temps réel générique, pas une scène particulière ni un outil de génération de scène. Il doit pouvoir afficher des scènes différentes à partir de données et de profils explicites.
+Le principe directeur est **de ne pas calculer ce qui peut être évité**, tout en évitant aussi le cache systématique. Éliminer le travail redondant, puis choisir avec les mesures entre recalcul, réutilisation et cache. Un cache n'est utile que si la réutilisation compense son coût d'accès, de mémoire, de construction, de synchronisation et d'invalidation. Si recalculer est plus simple ou moins cher, recalculer.
 
-- Garder le moteur indépendant du contenu d'une scène. La géométrie, les matériaux, les textures, l'éclairage et les variantes de scène appartiennent aux données et aux outils de scène; le moteur fournit des chemins de rendu réutilisables. N'ajouter de règle propre à un objet ou à une scène dans le moteur que si une demande le justifie clairement.
-- Faire évoluer les backends selon leurs capacités réelles, avec des entrées, des profils et des limites explicites. Préserver une intention de rendu cohérente entre backends sans prétendre qu'ils produisent des résultats identiques lorsqu'ils ne le font pas.
-- Rechercher la performance à partir des benchs et des goulots observés, tout en vérifiant que le rendu reste correct. Documenter les compromis et les limites au lieu de présenter une optimisation supposée comme un résultat.
-- Garder une architecture modulaire, réutilisable et proportionnée : assez séparée pour isoler les responsabilités et tester les modules, sans ajouter de complexité qui ne sert pas au moteur.
-- Maintenir une gestion explicite des scènes et des versions : une compilation générale livre la scène correspondante; une branche annexe peut télécharger au lancement la scène publiée prévue.
+WARP accueille plusieurs approches de rendu et ne force pas tous les backends à adopter le même algorithme :
+
+- **Raster DX11/Vulkan :** référence de rendu par triangles, utile pour comparer qualité, coûts et comportement des backends.
+- **LumaTrace (LT) :** pousser le transport de lumière et la qualité d'éclairage/réflexion, en évitant les rayons ou dispatchs répétés quand les données peuvent être réutilisées à bon compte. Un cache ne doit pas introduire de coût ou d'artefact supérieur au calcul évité.
+- **NRU :** explorer une représentation centrée sur les surfaces d'objets et leurs données canoniques, pour composer la scène sans soumettre les maillages comme un flux traditionnel de triangles. Cette voie reste une recherche distincte; ses gains de qualité et de coût doivent être établis face à une référence.
+- **Optimisation commune :** utiliser les benchs pour identifier le travail évitable et comparer recalcul/cache/réutilisation à rendu comparable. Mesurer aussi mémoire, transferts, synchronisation, invalidations et coût de préparation; ne pas annoncer un gain à partir d'une charge GPU ou d'un modèle isolé.
+- Garder chaque approche et ses limites explicites. Une technique propre à LT ou NRU ne devient pas une règle universelle du moteur sans preuve qu'elle convient aux autres chemins.
 
 ## Architecture et lisibilité du code
 
