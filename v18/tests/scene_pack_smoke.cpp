@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QString>
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -52,19 +53,42 @@ int main(int argc, char** argv) {
         return fail("render view does not expose all 7215 parts with the loaded catalog");
     bool leftMural = false;
     bool rightMural = false;
+    std::size_t upright = 0;
     for (std::size_t i = 0; i < view.itemCount; ++i) {
         const auto& item = view.items[i];
         if (!item.mesh || !item.material)
             return fail("runtime published a draw item with an unresolved resource");
-        if (item.material->baseColorTexture == "tex_v653_zorb_mural") {
+        const auto& texture = item.material->baseColorTexture;
+        if (texture == "tex_v653_zorb_mural") {
             if (item.instanceId == left->first) leftMural = true;
             if (item.instanceId == right->first) rightMural = true;
+        }
+        // Check the published geometry, independently of the importer's mesh IDs.
+        // These particular local meshes all have +Y up, with row 0 at the top.
+        if (texture == "tex_cse_energetik_fresco" || texture == "tex_v653_zorb_mural" ||
+            texture == "tex_v604_mosaic_panel" || texture == "tex_cse_icecream_side_sign" ||
+            texture.rfind("tex_v7_engraving_", 0) == 0 || texture.rfind("tex_v8_swim_number_", 0) == 0) {
+            const auto& vertices = item.mesh->vertices;
+            const auto [low, high] = std::minmax_element(vertices.begin(), vertices.end(),
+                [](const auto& a, const auto& b) { return a.position[1] < b.position[1]; });
+            if (vertices.empty() || !(low->uv[1] > high->uv[1]))
+                return fail("invalid vertical UV orientation on " + item.instanceId + "/" + item.partId);
+            if (texture == "tex_cse_energetik_fresco") {
+                const float firstRow = low->position[1] < 1.f ? 0.5f : 0.f;
+                if (high->uv[1] != firstRow || low->uv[1] != firstRow + 0.5f)
+                    return fail("pool mural panels do not meet at the texture midpoint");
+            }
+            ++upright;
         }
     }
     if (!leftMural || !rightMural)
         return fail("the mural texture must be bound to both geodes");
+    // Two geodes with 310 facets each, 8 mural panels, 8 inscriptions,
+    // 10 lane signs, 2 facade mosaics and the 2 sides of the truck.
+    if (upright != 650) return fail("unexpected number of oriented surfaces");
 
     std::cout << "V18 scene-pack smoke passed: 249 assets, 5108 placements, "
-              << view.itemCount << " resolved draw items, mural on both geodes.\n";
+              << view.itemCount << " resolved draw items, mural on both geodes, "
+              << upright << " upright textured parts.\n";
     return 0;
 }

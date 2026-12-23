@@ -28,6 +28,22 @@ MATERIAL_SCHEMA = "warp.material/1"
 PACK_SCHEMA = "warp.resource-pack/1"
 SOURCE_SCENE = "benchmark-civic/object-scene-v1.json"
 
+# These surfaces were authored with the origin at the bottom of the image.
+# Other meshes in the same documents (notably the facade mosaics) use the
+# top-left origin, as do the geodes and the truck's near-side sign.
+BOTTOM_UP_UVS = {
+    *(f"geometry/v7-corrections.json#v7_fresco_quad_{row}_{column}"
+      for row in range(2) for column in range(4)),
+    *(f"geometry/v7-corrections.json#v7_engraving_quad_{side}_{column}"
+      for side in ("fr", "uk") for column in range(4)),
+    *(f"geometry/v8-nine-anomalies.json#v8_start_plot_number_{lane:02d}"
+      for lane in range(1, 11)),
+    "geometry/camion-icecream-v17-627.json#geo_icecream_sign_far",
+}
+
+PREVIEW_CAMERAS = {"v6_monument_front", "v7_pool_fresco", "v8_pool_blocks",
+                   "v653_zorb_facade", "v653_zorb_interieur"}
+
 
 def canonical_json(value: Any) -> bytes:
     return (json.dumps(value, ensure_ascii=False, sort_keys=True,
@@ -172,10 +188,17 @@ def sphere_mesh(mesh: dict[str, Any]) -> tuple[list[list[float]], list[int]]:
     return vertices, indices
 
 
-def convert_mesh(mesh: dict[str, Any]) -> tuple[list[list[float]], list[int]]:
+def convert_mesh(mesh: dict[str, Any], source_ref: str) -> tuple[list[list[float]], list[int]]:
     kind = mesh.get("type")
     if kind == "triangle_mesh":
-        return triangle_mesh(mesh)
+        vertices, indices = triangle_mesh(mesh)
+        if source_ref in BOTTOM_UP_UVS:
+            if not mesh.get("uv"):
+                raise ValueError(f"missing UVs for {source_ref}")
+            # Flip across the full image, including the two rows of the fresco.
+            for vertex in vertices:
+                vertex[7] = 1.0 - vertex[7]
+        return vertices, indices
     if kind == "box":
         return box_mesh(mesh)
     if kind == "uv_sphere":
@@ -246,7 +269,7 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
             source_units = geometry_docs[source_geometry_path].get("units", "m")
             if source_units not in ("m", "meters"):
                 raise ValueError(f"unsupported geometry units {source_units!r} in {source_geometry_path}")
-            vertices, indices = convert_mesh(mesh)
+            vertices, indices = convert_mesh(mesh, old_ref)
             identity = {"schema": MESH_SCHEMA, "vertices": vertices, "indices": indices}
             resource_id = "mesh." + sha256(canonical_json(identity))[:24]
             if resource_id not in mesh_payloads:
@@ -395,9 +418,17 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
                     raise ValueError(f"camera ID collision remains after normalization: {value['id']}")
                 seen_camera_ids.add(value["id"])
                 value["sourceDocument"] = relative
+                if value["id"] in PREVIEW_CAMERAS:
+                    value["preview"] = True
                 camera_entries.append(value)
+        if "overview" in seen_camera_ids or not PREVIEW_CAMERAS.issubset(seen_camera_ids):
+            raise ValueError("the civic preview camera set has changed")
+        # Keep the 45 authored views separate from the application's opening shot.
+        opening = {"id": "overview", "name": "Parvis · les deux géodes",
+                   "position": [0, 15.5, 94], "target": [0, 6, 0],
+                   "fovDegrees": 50, "preview": True}
         camera_document = {"schema": "warp.camera-set/1", "sceneRevision": "V17.653",
-                           "cameras": camera_entries}
+                           "openingView": opening, "cameras": camera_entries}
         camera_bytes = canonical_json(camera_document)
         camera_record = write_file(output, "cameras.json", camera_bytes)
 

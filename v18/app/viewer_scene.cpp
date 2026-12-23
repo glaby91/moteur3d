@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 #include <cmath>
 #include <stdexcept>
@@ -73,22 +74,24 @@ Scene load(const QString& folder) {
             fail("Document de scène incompatible — " + name);
         return object;
     };
-    const auto cameras = document("cameras", "warp.camera-set/1").value("cameras").toArray();
+    const auto cameraSet = document("cameras", "warp.camera-set/1");
+    auto cameras = cameraSet.value("cameras").toArray();
+    if (cameraSet.contains("openingView")) cameras.prepend(cameraSet.value("openingView"));
     if (cameras.isEmpty()) fail("Aucune caméra dans le fichier de scène");
-    // A centred opening view, in addition to the cameras authored in the civic scene.
-    if (revision == "V17.653")
-        result.viewpoints.push_back({"overview", "Parvis · les deux géodes",
-            {{0, 15.5, 94}, {0, 6, 0}, {0, 1, 0}, 50}});
+    QSet<QString> ids;
     for (const auto& value : cameras) {
         const auto obj = value.toObject();
         Viewpoint p;
         p.id = obj.value("id").toString();
         p.title = obj.value("name").toString(p.id);
+        p.preview = obj.value("preview").toBool();
         p.camera.position = vector3(obj.value("position"));
         p.camera.target = vector3(obj.value("target"));
         p.camera.verticalFovDegrees = obj.value("fovDegrees").toDouble();
-        if (p.id.isEmpty() || p.camera.verticalFovDegrees <= 1 || p.camera.verticalFovDegrees >= 179)
+        if (p.id.isEmpty() || ids.contains(p.id) ||
+            p.camera.verticalFovDegrees <= 1 || p.camera.verticalFovDegrees >= 179)
             fail("Caméra invalide — " + p.id);
+        ids.insert(p.id);
         result.viewpoints.push_back(std::move(p));
     }
     const auto defaults = document("lighting", "warp.scene-lighting/1").value("defaults").toObject();

@@ -22,13 +22,16 @@ adapter. That adapter must emit the neutral object, mesh and material formats;
 the renderer and V18 runtime must not call a V16/V17 scene builder or store a
 V16/V17 scene object.
 
-## Windows preview · V18.001
+## Windows preview · V18.002
 
 Extract the versioned folder and run **CSE_WARP.exe**. The first view frames the
 two geodes. The camera menu also exposes the scene's 45 authored views. Drag with
 the left button to look around, use ZQSD/WASD or arrows to fly, Space/Ctrl for
 height, Shift for speed and the wheel for field of view. R returns to the
 selected view. F11 toggles full screen and F12 saves the DX11 frame as PNG.
+The initial window fits the available desktop, including 1366 × 768 displays.
+The camera document supplies an optional `openingView` and `preview` flags.
+Without them the viewer opens and captures the first authored camera.
 
 The optional `warp_viewer` target uses the public frame contract in
 `engine/render/render_request.h`. DX11 uploads local geometry once, groups
@@ -51,6 +54,11 @@ local directory. It deduplicates 1,080 meshes by content, keeps the transforms
 for 5,108 placements, and verifies resource references and SHA-256 digests.
 Both geodes share one asset.
 
+The civic archive mixes UV origins. The offline converter normalizes the
+bottom-origin mural panels, engravings, lane numbers and far-side truck sign
+before hashing the meshes. No per-frame correction or texture copy is needed.
+The upright geode and facade mosaics keep their original UVs.
+
 The source-scene sidecar may retain source revision labels for traceability.
 Those labels are metadata and do not determine the V18 engine ABI or runtime.
 
@@ -61,14 +69,18 @@ release archive against the pinned SHA-256, converts it in the runner's
 temporary directory and builds the smoke executable with its V18 library.
 The job has a 20-minute ceiling. CTest allows 180 seconds for the smoke,
 which checks the revision, 249 assets, 5,108 placements, 7,215 resolved
-parts and the mural binding on both geodes. This exercises the render
+parts, the mural binding on both geodes and the vertical orientation of 650
+textured parts, including the seam between the two mural rows. This exercises the render
 request's draw view without a GPU or a graphical application.
 
 Pushes on `feature/warp-v18-object-runtime` also build the viewer, deploy Qt
-and the converted scene, and capture four PNGs from the packaged executable
-using Microsoft's software D3D11 driver. The same runner reuses the scene
+and the converted scene, and run the packaged executable with Microsoft's
+software D3D11 driver. The check reads back the opening shot and all 45
+authored cameras, rejects uniform frames and retains six PNGs plus a log.
+The same runner reuses the scene
 conversion and library. A manual run can disable the viewer. The output ZIP
-has one versioned directory with the executable, launcher and build metadata.
+has one versioned directory with the executable, launcher, x64 Visual C++
+runtime libraries, scene and build metadata.
 
 To reproduce from the repository root with Qt Core, CMake and Python installed,
 place the verified archive in the root and use a fresh output directory.
@@ -84,4 +96,5 @@ For the viewer add `-DWARP_BUILD_DX11_VIEWER=ON` to the configure command
 with Qt Widgets, MSVC 2022 and the Windows SDK installed. Build the target
 `warp_viewer` and start `CSE_WARP.exe --scene <converted scene directory>`.
 The Windows SDK compiles the shaders into the executable. Use `--software`
-to force WARP and `--capture-dir <output directory>` for the four preview views.
+to force WARP and `--capture-dir <output directory>` for the six preview views.
+Add `--check-all-views` to also check all the other cameras without saving extra PNGs.

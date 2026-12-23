@@ -894,7 +894,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "001",
+      "revision": "002",
       "engines": ["v18"],
       "optional": true,
       "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",

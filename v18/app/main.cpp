@@ -18,6 +18,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScreen>
 #include <QSet>
 #include <QShortcut>
 #include <QStandardPaths>
@@ -287,25 +288,44 @@ public:
             view_->setFixedSize(1440,810);
             setFixedSize(1440,810);
         } else {
-            resize(1280, 800);
+            const auto area = screen()->availableGeometry().size();
+            resize(QSize(1280, 800).boundedTo(area - QSize(32, 64)));
         }
         view_->setFocus();
     }
 
-    void exportViews(const QDir& output, QFile& log) {
-        const QStringList ids{"overview", "v7_pool_fresco", "v653_zorb_facade", "v653_zorb_interieur"};
-        for (const auto& id : ids) {
-            const auto& cameras = scene_.viewpoints;
-            const auto it = std::find_if(cameras.begin(), cameras.end(), [&](const Viewpoint& p) {
-                return p.id == id;
-            });
-            if (it == cameras.end()) throw std::runtime_error("Missing camera " + id.toStdString());
-            view_->setCamera(int(it - cameras.begin()));
+    void exportViews(const QDir& output, QFile& log, bool checkAll) {
+        const auto& cameras = scene_.viewpoints;
+        const bool hasPreviews = std::any_of(cameras.begin(), cameras.end(),
+            [](const Viewpoint& p) { return p.preview; });
+        for (std::size_t i = 0; i < cameras.size(); ++i) {
+            const auto& id = cameras[i].id;
+            const bool save = hasPreviews ? cameras[i].preview : i == 0;
+            if (!save && !checkAll) continue;
+            view_->setCamera(int(i));
             QImage image;
             const auto message = view_->renderFrame(&image);
-            if (!message.isEmpty()) throw std::runtime_error(message.toStdString());
-            if (!image.save(output.filePath(id + ".png")))
-                throw std::runtime_error("Cannot write PNG for " + id.toStdString());
+            if (!message.isEmpty()) throw std::runtime_error((id + " - " + message).toStdString());
+            if (image.isNull()) throw std::runtime_error("Empty frame for " + id.toStdString());
+            if (checkAll) {
+                const auto first = image.pixel(0, 0);
+                bool varied = false;
+                for (int y = 0; y < image.height() && !varied; y += 16) {
+                    for (int x = 0; x < image.width(); x += 16) {
+                        if (image.pixel(x, y) != first) { varied = true; break; }
+                    }
+                }
+                if (!varied) throw std::runtime_error("Uniform frame for " + id.toStdString());
+            }
+            if (save) {
+                // Camera IDs in imported scenes need not be valid filenames.
+                const bool simple = std::all_of(id.cbegin(), id.cend(), [](QChar c) {
+                    return c.isLetterOrNumber() || c == '_' || c == '-';
+                });
+                const auto name = simple ? id : QString("view-%1").arg(i);
+                if (!image.save(output.filePath(name + ".png")))
+                    throw std::runtime_error("Cannot write PNG for " + id.toStdString());
+            }
             log.write((id + "  " + view_->lastFrame + "\n").toUtf8());
             log.flush();
         }
@@ -354,7 +374,7 @@ int main(int argc, char** argv) {
         window.show();
         if (exporting) {
             app.processEvents();
-            window.exportViews(output, log);
+            window.exportViews(output, log, args.contains("--check-all-views"));
             return 0;
         }
         return app.exec();

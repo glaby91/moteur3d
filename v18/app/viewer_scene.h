@@ -11,6 +11,7 @@ struct Viewpoint {
     QString id;
     QString title;
     render::CameraView camera;
+    bool preview = false;
 };
 
 struct Scene {

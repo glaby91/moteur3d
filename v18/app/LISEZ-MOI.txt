@@ -23,3 +23,7 @@ Les images sont recalculées lorsqu’une vue ou une option change.
 
 En cas d’indisponibilité du pilote matériel, le programme peut aussi démarrer
 avec le moteur logiciel de Microsoft via CSE_WARP.exe --software.
+
+Pour contrôler les 46 vues, ouvrir un terminal dans le dossier du programme
+et lancer .\CSE_WARP.exe --capture-dir vues --check-all-views
+Le dossier vues contient six captures PNG et le journal render.log.

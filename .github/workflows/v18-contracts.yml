@@ -95,10 +95,22 @@ jobs:
           New-Item -ItemType Directory -Force $root | Out-Null
           Copy-Item build-v18/Release/CSE_WARP.exe $root
           Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
-          windeployqt --release --no-translations --compiler-runtime --dir $root "$root/CSE_WARP.exe"
+          windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --dir $root "$root/CSE_WARP.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The runner has the CRT system-wide, which can hide an incomplete ZIP.
+          # Use the redistributable x64 runtime from the VS 2022 installation.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 C++ tools not found' }
+          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory |
+            Where-Object { $_.Parent.Parent.Name -as [version] } |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
+          if (!$crt) { throw 'MSVC x64 redistributable not found' }
+          Copy-Item "$($crt.FullName)/*.dll" $root
           foreach ($item in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','platforms/qwindows.dll',
-                              'imageformats/qjpeg.dll','scene/scene.json','scene/scene-resources.json')) {
+                              'msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll',
+                              'iconengines/qsvgicon.dll','imageformats/qjpeg.dll','scene/scene.json',
+                              'scene/scene-resources.json','scene/cameras.json','scene/lighting.json')) {
             if (!(Test-Path "$root/$item" -PathType Leaf)) { throw "Missing $item" }
           }
           $scene = Get-Content "$root/scene/scene-resources.json" -Raw | ConvertFrom-Json
@@ -111,7 +123,7 @@ jobs:
           Copy-Item v18/app/LISEZ-MOI.txt $root
           "name=$name" >> $env:GITHUB_OUTPUT
           "root=$root" >> $env:GITHUB_OUTPUT
-      - name: Capture the packaged DX11 window using Microsoft WARP
+      - name: Render all 46 viewpoints with the packaged DX11 viewer using Microsoft WARP
         if: env.BUILD_VIEWER == 'true'
         timeout-minutes: 3
         run: |
@@ -120,10 +132,15 @@ jobs:
           $env:QT_QPA_PLATFORM = 'windows'
           $env:QT_PLUGIN_PATH = $root
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $p = Start-Process -FilePath "$root/CSE_WARP.exe" -WorkingDirectory $root -PassThru -ArgumentList @('--software', '--capture-dir', ('"{0}"' -f $out))
+          $p = Start-Process -FilePath "$root/CSE_WARP.exe" -WorkingDirectory $root -PassThru -ArgumentList @('--software', '--check-all-views', '--capture-dir', ('"{0}"' -f $out))
           if (!$p.WaitForExit(120000)) { $p.Kill(); throw 'DX11 capture timed out' }
           if (Test-Path "$out/render.log") { Get-Content "$out/render.log" }
           if ($p.ExitCode -ne 0) { throw "Viewer exited with $($p.ExitCode)" }
+          $rendered = @(Get-Content "$out/render.log" | ForEach-Object { ($_ -split '  ')[0] } | Sort-Object -Unique)
+          if ($rendered.Count -ne 46) { throw "Expected 46 distinct views, got $($rendered.Count)" }
+          foreach ($view in @('overview','v6_monument_front','v7_pool_fresco','v8_pool_blocks','v653_zorb_facade','v653_zorb_interieur')) {
+            if (!(Test-Path "$out/$view.png" -PathType Leaf)) { throw "Missing $view.png" }
+          }
       - uses: actions/upload-artifact@v6
         if: always() && env.BUILD_VIEWER == 'true' && steps.package.outcome == 'success'
         with:
