@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 project(CSE_WARP_V18 VERSION 18.0 LANGUAGES CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -21,17 +23,37 @@ m3d_validate_render_modules("${V18_MODULE_MANIFEST}" "${V18_REPOSITORY_ROOT}")
 m3d_render_module_revision("${V18_MODULE_MANIFEST}" object_scene_model V18_OBJECT_MODEL_REVISION)
 m3d_render_module_revision("${V18_MODULE_MANIFEST}" object_scene_runtime V18_OBJECT_RUNTIME_REVISION)
 m3d_render_module_revision("${V18_MODULE_MANIFEST}" scene_resources V18_SCENE_RESOURCES_REVISION)
+m3d_render_module_revision("${V18_MODULE_MANIFEST}" render_request V18_RENDER_REQUEST_REVISION)
 m3d_render_module_sources("${V18_MODULE_MANIFEST}" v18 "${V18_REPOSITORY_ROOT}" V18_MODULE_SOURCES)
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core)
 
 add_library(warp_v18_scene_runtime STATIC ${V18_MODULE_SOURCES})
 target_include_directories(warp_v18_scene_runtime PUBLIC
-    "${V18_REPOSITORY_ROOT}/engine/scene")
+    "${V18_REPOSITORY_ROOT}/engine/scene"
+    "${V18_REPOSITORY_ROOT}/engine/render")
 target_link_libraries(warp_v18_scene_runtime PUBLIC Qt6::Core)
+if(MSVC)
+    target_compile_options(warp_v18_scene_runtime PRIVATE /utf-8 /MP)
+endif()
 target_compile_definitions(warp_v18_scene_runtime PUBLIC
     CSE_WARP_ENGINE_MAJOR=${V18_ENGINE_MAJOR}
     CSE_WARP_ENGINE_BUILD=${V18_ENGINE_BUILD}
     CSE_WARP_OBJECT_MODEL_REVISION=${V18_OBJECT_MODEL_REVISION}
     CSE_WARP_OBJECT_RUNTIME_REVISION=${V18_OBJECT_RUNTIME_REVISION}
-    CSE_WARP_SCENE_RESOURCES_REVISION=${V18_SCENE_RESOURCES_REVISION})
+    CSE_WARP_SCENE_RESOURCES_REVISION=${V18_SCENE_RESOURCES_REVISION}
+    CSE_WARP_RENDER_REQUEST_REVISION=${V18_RENDER_REQUEST_REVISION})
+
+if(BUILD_TESTING)
+    set(V18_TEST_SCENE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/scenes/V17.653" CACHE PATH
+        "Directory containing the converted V17.653 scene and resource manifest")
+    add_executable(warp_v18_scene_pack_smoke tests/scene_pack_smoke.cpp)
+    target_link_libraries(warp_v18_scene_pack_smoke PRIVATE warp_v18_scene_runtime)
+    add_test(NAME warp_v18_scene_pack_smoke
+        COMMAND warp_v18_scene_pack_smoke
+            "${V18_TEST_SCENE_DIR}/scene.json"
+            "${V18_TEST_SCENE_DIR}/scene-resources.json")
+    set_tests_properties(warp_v18_scene_pack_smoke PROPERTIES
+        LABELS "quick;v18;scene-pack"
+        TIMEOUT 180)
+endif()

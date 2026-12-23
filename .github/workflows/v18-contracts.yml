@@ -1,0 +1,71 @@
+name: CSE WARP V18 quick contracts
+run-name: V18 scene/runtime smoke — ${{ github.event_name }} ${{ github.run_number }}
+on:
+  push:
+    paths:
+      - '.github/workflows/v18-contracts.yml'
+      - 'cmake/RenderModules.cmake'
+      - 'engine/render_modules.json'
+      - 'engine/scene/**'
+      - 'engine/render/render_request.*'
+      - 'v18/**'
+  pull_request:
+    paths:
+      - '.github/workflows/v18-contracts.yml'
+      - 'cmake/RenderModules.cmake'
+      - 'engine/render_modules.json'
+      - 'engine/scene/**'
+      - 'engine/render/render_request.*'
+      - 'v18/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v18-contracts-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scene-runtime-smoke:
+    name: Windows x64 / V18 runtime and V17.653 scene
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch and verify the official V17.653 object archive
+        timeout-minutes: 3
+        env:
+          SCENE_URL: https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip
+          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f39279793e4bf0d24c3081b14
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'V17.653-object-scene-v1.zip'
+          curl.exe --fail --location --silent --show-error --retry 2 --output $archive $env:SCENE_URL
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($digest -ne $env:SCENE_SHA256) { throw "Unexpected V17.653 archive SHA-256 $digest" }
+          Write-Host "Verified V17.653 archive SHA-256 $digest"
+      - name: Convert the scene to WARP object and resource files
+        timeout-minutes: 3
+        run: python v18/tools/import_legacy_scene.py "$env:RUNNER_TEMP/V17.653-object-scene-v1.zip" "$env:RUNNER_TEMP/scene-v18"
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Configure the V18 scene/runtime contracts
+        run: >-
+          cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64
+          "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON
+          "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18"
+      - name: Build only the V18 runtime and smoke target
+        run: cmake --build build-v18 --config Release --target warp_v18_scene_pack_smoke --parallel 4
+      - name: Verify the V17.653 neutral package
+        run: ctest --test-dir build-v18 -C Release --verbose --no-tests=error -L '^v18$' -L '^quick$'

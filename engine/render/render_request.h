@@ -1,0 +1,185 @@
+#pragma once
+
+#include "../scene/object_scene_runtime.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace cse::warp::render {
+
+enum class GraphicsApi : std::uint8_t {
+    None,
+    Direct3D11,
+    Vulkan,
+    Metal,
+    OpenGL,
+    Software
+};
+
+enum class OutputKind : std::uint8_t {
+    CpuPixels,
+    NativeTarget
+};
+
+enum class PixelFormat : std::uint8_t {
+    Rgba8Unorm,
+    Bgra8Unorm,
+    Rgba16Float,
+    Rgba32Float
+};
+
+struct Extent {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+struct CameraView {
+    scene::Vec3 position{};
+    scene::Vec3 target{0.0, 0.0, -1.0};
+    scene::Vec3 up{0.0, 1.0, 0.0};
+    double verticalFovDegrees = 60.0;
+    double nearPlane = 0.05;
+    double farPlane = 10000.0;
+};
+
+// Handles are opaque integer tokens here. Only the matching backend adapter
+// may interpret them as HWND/D3D objects, Vulkan handles or a Metal layer.
+// The request itself has no dependency on a platform UI or graphics header.
+struct NativeTargetHandles {
+    std::uint64_t window = 0;
+    std::uint64_t display = 0;
+    std::uint64_t instance = 0;
+    std::uint64_t physicalDevice = 0;
+    std::uint64_t device = 0;
+    std::uint64_t graphicsQueue = 0;
+    std::uint64_t presentQueue = 0;
+    std::uint64_t surface = 0;
+    std::uint64_t swapchain = 0;
+    std::uint64_t renderTarget = 0;
+    std::uint64_t commandContext = 0;
+    std::uint64_t platformLayer = 0;
+};
+
+struct OutputTarget {
+    OutputKind kind = OutputKind::CpuPixels;
+    Extent extent{};
+    PixelFormat format = PixelFormat::Rgba8Unorm;
+
+    // Caller-owned memory, valid until render() returns. Row stride is bytes.
+    std::uint8_t* pixels = nullptr;
+    std::size_t rowStrideBytes = 0;
+
+    GraphicsApi nativeApi = GraphicsApi::None;
+    NativeTargetHandles native{};
+};
+
+enum class ColorEncoding : std::uint8_t {
+    LinearSrgb,
+    SrgbEncoded
+};
+
+struct LightColor {
+    double red = 1.0;
+    double green = 1.0;
+    double blue = 1.0;
+};
+
+struct DirectionalLight {
+    scene::Vec3 direction{0.0, -1.0, 0.0};
+    LightColor color{};
+    double intensity = 1.0;
+    bool enabled = true;
+};
+
+struct PointLight {
+    std::string id;
+    scene::Vec3 position{};
+    LightColor color{};
+    double intensity = 1.0;
+    double radius = 1.0;
+    bool enabled = true;
+};
+
+// Environment state comes from the scene/script layer. Rendering backends
+// consume it but do not own day/night, sound or other scene scripts.
+struct LightingState {
+    ColorEncoding colorEncoding = ColorEncoding::LinearSrgb;
+    LightColor ambientColor{0.03, 0.03, 0.03};
+    double ambientIntensity = 1.0;
+    DirectionalLight sun{};
+    bool hasSun = false;
+    double hourOfDay = 12.0;
+    std::vector<PointLight> localLights;
+};
+
+struct RenderOptions {
+    double exposure = 1.0;
+    std::uint32_t sampleCount = 1;
+    std::uint32_t maximumRayBounces = 1;
+    bool shadows = true;
+    bool reflections = true;
+    bool edgeAntialiasing = true;
+    bool denoising = false;
+    bool progressive = false;
+};
+
+// C++17 read-only span over the published draw list. `owner` keeps the draw
+// list and its resources alive; a render caller must not apply transforms to
+// it until the request has completed.
+struct SceneDrawView {
+    std::shared_ptr<const scene::Runtime> owner;
+    std::shared_ptr<const scene::ResourceCatalog> resources;
+    const scene::DrawItem* items = nullptr;
+    std::size_t itemCount = 0;
+    std::uint64_t transformRevision = 0;
+};
+
+SceneDrawView makeSceneDrawView(std::shared_ptr<const scene::Runtime> runtime);
+
+struct RenderRequest {
+    std::uint64_t frameId = 0;
+    std::string backendId;
+    SceneDrawView scene{};
+    CameraView camera{};
+    OutputTarget output{};
+    LightingState lighting{};
+    RenderOptions options{};
+    // Backend-owned settings stay opaque to the neutral request contract.
+    std::string backendOptionsJson = "{}";
+};
+
+enum class RenderStatus : std::uint8_t {
+    Success,
+    InvalidRequest,
+    BackendUnavailable,
+    DeviceLost,
+    Cancelled,
+    Failed
+};
+
+struct RenderTelemetry {
+    double cpuMilliseconds = 0.0;
+    double gpuMilliseconds = 0.0;
+    bool gpuTimingAvailable = false;
+    std::uint64_t drawCalls = 0;
+    std::uint64_t trianglesSubmitted = 0;
+    std::uint64_t trianglesSkipped = 0;
+    std::uint64_t raysTraced = 0;
+    std::uint64_t bytesUploaded = 0;
+};
+
+struct RenderResult {
+    RenderStatus status = RenderStatus::Failed;
+    std::uint64_t frameId = 0;
+    std::uint64_t sceneRevision = 0;
+    std::string backendId;
+    std::string message;
+    RenderTelemetry telemetry{};
+};
+
+bool validateRenderRequest(const RenderRequest& request, std::string& error);
+
+} // namespace cse::warp::render

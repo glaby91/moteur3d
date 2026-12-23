@@ -831,25 +831,26 @@
     },
     {
       "id": "scene_resources",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Version-neutral immutable mesh and PBR material resources resolved by object placements.",
+      "description": "Version-neutral immutable mesh, PBR material and encoded texture resources; SHA-256 checked resource-pack loader.",
       "sources": [
+        "engine/scene/scene_resource_model.h",
         "engine/scene/scene_resources.h",
         "engine/scene/scene_resources.cpp"
       ]
     },
     {
       "id": "object_scene_runtime",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Version-neutral object placements, resource resolution and per-instance transform command queue; draw items expose stable mesh/material resources.",
+      "description": "Version-neutral object placements, resource resolution and per-instance transform command queue; draw items expose stable mesh/material resources and the catalog lifetime.",
       "dependencies": [
         "object_scene_model",
         "scene_resources"
@@ -857,6 +858,23 @@
       "sources": [
         "engine/scene/object_scene_runtime.h",
         "engine/scene/object_scene_runtime.cpp"
+      ]
+    },
+    {
+      "id": "render_request",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": false,
+      "description": "Backend-neutral immutable frame request, target, camera, environment-lighting, options and telemetry contract.",
+      "dependencies": [
+        "object_scene_runtime",
+        "scene_resources"
+      ],
+      "sources": [
+        "engine/render/render_request.h",
+        "engine/render/render_request.cpp"
       ]
     }
   ]

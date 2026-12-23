@@ -1,7 +1,7 @@
 #pragma once
 
 #include "object_scene_model.h"
-#include "scene_resources.h"
+#include "scene_resource_model.h"
 
 #include <cstdint>
 #include <memory>
@@ -43,6 +43,7 @@ public:
     bool applyPendingTransforms(std::string& error);
 
     const std::vector<DrawItem>& drawItems() const noexcept { return drawItems_; }
+    std::shared_ptr<const ResourceCatalog> resourceCatalog() const noexcept { return resources_; }
     uint64_t revision() const noexcept { return revision_; }
     const Scene& scene() const noexcept { return scene_; }
 

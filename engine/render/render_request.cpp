@@ -1,0 +1,152 @@
+#include "render_request.h"
+
+#include <cmath>
+#include <limits>
+
+namespace cse::warp::render {
+namespace {
+
+bool finite(const LightColor& color) {
+    return std::isfinite(color.red) && std::isfinite(color.green) &&
+           std::isfinite(color.blue) && color.red >= 0.0 &&
+           color.green >= 0.0 && color.blue >= 0.0;
+}
+
+bool nonZero(const scene::Vec3& value) {
+    return value.x * value.x + value.y * value.y + value.z * value.z > 1.0e-20;
+}
+
+std::size_t bytesPerPixel(PixelFormat format) {
+    switch (format) {
+    case PixelFormat::Rgba8Unorm:
+    case PixelFormat::Bgra8Unorm: return 4;
+    case PixelFormat::Rgba16Float: return 8;
+    case PixelFormat::Rgba32Float: return 16;
+    }
+    return 0;
+}
+
+bool anyNativeHandle(const NativeTargetHandles& handles) {
+    return handles.window || handles.display || handles.instance || handles.physicalDevice ||
+           handles.device || handles.graphicsQueue || handles.presentQueue || handles.surface ||
+           handles.swapchain || handles.renderTarget || handles.commandContext || handles.platformLayer;
+}
+
+} // namespace
+
+SceneDrawView makeSceneDrawView(std::shared_ptr<const scene::Runtime> runtime) {
+    SceneDrawView view;
+    if (!runtime) return view;
+    const std::vector<scene::DrawItem>& items = runtime->drawItems();
+    view.owner = std::move(runtime);
+    view.resources = view.owner->resourceCatalog();
+    view.items = items.data();
+    view.itemCount = items.size();
+    view.transformRevision = view.owner->revision();
+    return view;
+}
+
+bool validateRenderRequest(const RenderRequest& request, std::string& error) {
+    error.clear();
+    if (request.backendId.empty()) {
+        error = "backendId is empty";
+        return false;
+    }
+    if (!request.scene.owner || !request.scene.resources) {
+        error = "scene draw view is missing its runtime owner or resources";
+        return false;
+    }
+    if (!request.scene.resources->sealed() ||
+        request.scene.resources != request.scene.owner->resourceCatalog()) {
+        error = "scene draw view has no published, sealed resource catalog";
+        return false;
+    }
+    const std::vector<scene::DrawItem>& currentItems = request.scene.owner->drawItems();
+    if (request.scene.transformRevision != request.scene.owner->revision() ||
+        request.scene.items != currentItems.data() || request.scene.itemCount != currentItems.size()) {
+        error = "scene draw view is stale; rebuild it after the frame-boundary transform update";
+        return false;
+    }
+    if (request.output.extent.width == 0 || request.output.extent.height == 0) {
+        error = "output extent must be non-zero";
+        return false;
+    }
+    if (request.output.extent.width > 32768 || request.output.extent.height > 32768) {
+        error = "output extent exceeds the neutral contract limit";
+        return false;
+    }
+
+    const std::size_t pixelBytes = bytesPerPixel(request.output.format);
+    if (pixelBytes == 0 || request.output.extent.width >
+        std::numeric_limits<std::size_t>::max() / pixelBytes) {
+        error = "output pixel format or row size is invalid";
+        return false;
+    }
+    const std::size_t minimumRowBytes = std::size_t(request.output.extent.width) * pixelBytes;
+    if (request.output.kind == OutputKind::CpuPixels) {
+        if (!request.output.pixels || request.output.rowStrideBytes < minimumRowBytes) {
+            error = "CPU output requires a pixel buffer and a row stride large enough for the format";
+            return false;
+        }
+    } else if (request.output.kind == OutputKind::NativeTarget) {
+        if (request.output.nativeApi == GraphicsApi::None ||
+            request.output.nativeApi == GraphicsApi::Software ||
+            !anyNativeHandle(request.output.native)) {
+            error = "native output requires a graphics API and at least one target handle";
+            return false;
+        }
+    } else {
+        error = "unknown output kind";
+        return false;
+    }
+
+    const scene::Vec3 view = {
+        request.camera.target.x - request.camera.position.x,
+        request.camera.target.y - request.camera.position.y,
+        request.camera.target.z - request.camera.position.z
+    };
+    if (!scene::finite(request.camera.position) || !scene::finite(request.camera.target) ||
+        !scene::finite(request.camera.up) || !nonZero(view) || !nonZero(request.camera.up) ||
+        !std::isfinite(request.camera.verticalFovDegrees) ||
+        request.camera.verticalFovDegrees <= 1.0 || request.camera.verticalFovDegrees >= 179.0 ||
+        !std::isfinite(request.camera.nearPlane) || request.camera.nearPlane <= 0.0 ||
+        !std::isfinite(request.camera.farPlane) || request.camera.farPlane <= request.camera.nearPlane) {
+        error = "camera pose or projection is invalid";
+        return false;
+    }
+
+    if (!std::isfinite(request.options.exposure) || request.options.exposure < 0.0 ||
+        request.options.exposure > 10000.0 || request.options.sampleCount == 0 ||
+        request.options.sampleCount > 65536 || request.options.maximumRayBounces > 64) {
+        error = "render options are outside the neutral contract limits";
+        return false;
+    }
+    if (!std::isfinite(request.lighting.hourOfDay) || request.lighting.hourOfDay < 0.0 ||
+        request.lighting.hourOfDay >= 24.0 || !finite(request.lighting.ambientColor) ||
+        !std::isfinite(request.lighting.ambientIntensity) || request.lighting.ambientIntensity < 0.0) {
+        error = "environment lighting values are invalid";
+        return false;
+    }
+    if (request.lighting.hasSun &&
+        (!scene::finite(request.lighting.sun.direction) || !nonZero(request.lighting.sun.direction) ||
+         !finite(request.lighting.sun.color) || !std::isfinite(request.lighting.sun.intensity) ||
+         request.lighting.sun.intensity < 0.0)) {
+        error = "sun light values are invalid";
+        return false;
+    }
+    for (const PointLight& light : request.lighting.localLights) {
+        if (light.id.empty() || !scene::finite(light.position) || !finite(light.color) ||
+            !std::isfinite(light.intensity) || light.intensity < 0.0 ||
+            !std::isfinite(light.radius) || light.radius <= 0.0) {
+            error = "a local light has invalid ID, position, color, intensity or radius";
+            return false;
+        }
+    }
+    if (request.backendOptionsJson.empty()) {
+        error = "backendOptionsJson must contain an object, normally {}";
+        return false;
+    }
+    return true;
+}
+
+} // namespace cse::warp::render

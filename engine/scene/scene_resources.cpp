@@ -1,6 +1,9 @@
 #include "scene_resources.h"
 
+#include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -33,6 +36,54 @@ bool readJsonObject(const QString& path, QJsonObject& out, QString& error) {
         return false;
     }
     out = document.object();
+    return true;
+}
+
+bool readBytes(const QString& path, QByteArray& out, QString& error) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = QStringLiteral("Cannot open resource %1: %2").arg(path, file.errorString());
+        return false;
+    }
+    out = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        error = QStringLiteral("Cannot read resource %1: %2").arg(path, file.errorString());
+        return false;
+    }
+    return true;
+}
+
+bool resolvePackPath(const QString& baseDirectory, const QJsonObject& record,
+                     QString& path, QString& error) {
+    const QString uri = record.value(QStringLiteral("uri")).toString();
+    if (uri.isEmpty() || uri.contains(QLatin1Char('\\')) || QDir::isAbsolutePath(uri) ||
+        uri.contains(QLatin1Char(':'))) {
+        error = QStringLiteral("Resource pack contains an invalid relative URI: %1").arg(uri);
+        return false;
+    }
+    const QString cleanUri = QDir::cleanPath(uri);
+    if (cleanUri == QStringLiteral("..") || cleanUri.startsWith(QStringLiteral("../")) ||
+        cleanUri != uri) {
+        error = QStringLiteral("Resource pack URI escapes its directory: %1").arg(uri);
+        return false;
+    }
+    path = QDir(baseDirectory).filePath(cleanUri);
+    return true;
+}
+
+bool verifySha256(const QByteArray& bytes, const QJsonObject& record,
+                  const QString& path, QString& error) {
+    const QByteArray expected = record.value(QStringLiteral("sha256")).toString()
+        .toLatin1().toLower();
+    if (expected.size() != 64) {
+        error = QStringLiteral("Resource pack has no valid SHA-256 for %1").arg(path);
+        return false;
+    }
+    const QByteArray actual = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+    if (actual != expected) {
+        error = QStringLiteral("SHA-256 mismatch for resource %1").arg(path);
+        return false;
+    }
     return true;
 }
 
@@ -164,6 +215,38 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
     candidate.metallicRoughnessTexture =
         utf8(root.value(QStringLiteral("metallicRoughnessTexture")).toString());
     candidate.emissionTexture = utf8(root.value(QStringLiteral("emissionTexture")).toString());
+    const QJsonValue sourceProperties = root.value(QStringLiteral("sourceProperties"));
+    if (!sourceProperties.isUndefined()) {
+        if (!sourceProperties.isObject()) {
+            error = QStringLiteral("Material sourceProperties must be an object: %1").arg(path);
+            return false;
+        }
+        candidate.sourcePropertiesJson = QString::fromUtf8(
+            QJsonDocument(sourceProperties.toObject()).toJson(QJsonDocument::Compact)).toStdString();
+    }
+    out = std::move(candidate);
+    return true;
+}
+
+bool loadTextureResource(const QString& path, const std::string& id,
+                         const std::string& uri, const std::string& mimeType,
+                         TextureResource& out, QString& error) {
+    if (id.empty() || uri.empty()) {
+        error = QStringLiteral("Texture resource requires a non-empty ID and URI");
+        return false;
+    }
+    QByteArray bytes;
+    if (!readBytes(path, bytes, error)) return false;
+    if (bytes.isEmpty()) {
+        error = QStringLiteral("Texture resource is empty: %1").arg(path);
+        return false;
+    }
+    TextureResource candidate;
+    candidate.id = id;
+    candidate.uri = uri;
+    candidate.mimeType = mimeType;
+    candidate.encodedData.assign(reinterpret_cast<const std::uint8_t*>(bytes.constData()),
+                                 reinterpret_cast<const std::uint8_t*>(bytes.constData()) + bytes.size());
     out = std::move(candidate);
     return true;
 }
@@ -255,6 +338,25 @@ bool ResourceCatalog::addMaterial(MaterialResource resource, std::string& error)
     return true;
 }
 
+bool ResourceCatalog::addTexture(TextureResource resource, std::string& error) {
+    error.clear();
+    if (sealed_) {
+        error = "resource catalog is sealed";
+        return false;
+    }
+    if (resource.id.empty() || resource.uri.empty() || resource.encodedData.empty()) {
+        error = "texture resource requires an ID, URI and encoded image data";
+        return false;
+    }
+    const std::string resourceId = resource.id;
+    auto [it, inserted] = textures_.emplace(resourceId, std::move(resource));
+    if (!inserted) {
+        error = "duplicate texture resource id '" + it->first + "'";
+        return false;
+    }
+    return true;
+}
+
 const MeshResource* ResourceCatalog::mesh(const std::string& id) const noexcept {
     const auto found = meshes_.find(id);
     return found == meshes_.end() ? nullptr : &found->second;
@@ -263,6 +365,122 @@ const MeshResource* ResourceCatalog::mesh(const std::string& id) const noexcept 
 const MaterialResource* ResourceCatalog::material(const std::string& id) const noexcept {
     const auto found = materials_.find(id);
     return found == materials_.end() ? nullptr : &found->second;
+}
+
+const TextureResource* ResourceCatalog::texture(const std::string& id) const noexcept {
+    const auto found = textures_.find(id);
+    return found == textures_.end() ? nullptr : &found->second;
+}
+
+ResourcePackLoadResult loadResourcePack(const QString& manifestPath) {
+    ResourcePackLoadResult result;
+    QJsonObject root;
+    if (!readJsonObject(manifestPath, root, result.error)) return result;
+    if (root.value(QStringLiteral("schema")).toString() != QStringLiteral("warp.resource-pack/1")) {
+        result.error = QStringLiteral("Unsupported resource pack schema in %1").arg(manifestPath);
+        return result;
+    }
+    const QJsonObject resources = root.value(QStringLiteral("resources")).toObject();
+    const QJsonValue meshesValue = resources.value(QStringLiteral("meshes"));
+    const QJsonValue materialsValue = resources.value(QStringLiteral("materials"));
+    const QJsonValue texturesValue = resources.value(QStringLiteral("textures"));
+    if (!meshesValue.isArray() || !materialsValue.isArray() || !texturesValue.isArray()) {
+        result.error = QStringLiteral("Resource pack requires mesh, material and texture arrays");
+        return result;
+    }
+
+    const QString baseDirectory = QFileInfo(manifestPath).absolutePath();
+    auto catalog = std::make_shared<ResourceCatalog>();
+    std::vector<std::string> materialIds;
+    const auto loadResourceFile = [&](const QJsonObject& record, QByteArray& bytes,
+                                      QString& path) -> bool {
+        if (!resolvePackPath(baseDirectory, record, path, result.error) ||
+            !readBytes(path, bytes, result.error))
+            return false;
+        return verifySha256(bytes, record, path, result.error);
+    };
+
+    for (const QJsonValue& value : meshesValue.toArray()) {
+        if (!value.isObject()) {
+            result.error = QStringLiteral("Resource pack mesh entry must be an object");
+            return result;
+        }
+        const QJsonObject record = value.toObject();
+        QByteArray bytes;
+        QString path;
+        if (!loadResourceFile(record, bytes, path)) return result;
+        MeshResource mesh;
+        if (!loadMeshResource(path, mesh, result.error)) return result;
+        if (utf8(record.value(QStringLiteral("id")).toString()) != mesh.id) {
+            result.error = QStringLiteral("Mesh ID mismatch in resource pack entry %1").arg(path);
+            return result;
+        }
+        std::string addError;
+        if (!catalog->addMesh(std::move(mesh), addError)) {
+            result.error = QString::fromStdString(addError);
+            return result;
+        }
+    }
+
+    for (const QJsonValue& value : texturesValue.toArray()) {
+        if (!value.isObject()) {
+            result.error = QStringLiteral("Resource pack texture entry must be an object");
+            return result;
+        }
+        const QJsonObject record = value.toObject();
+        QByteArray bytes;
+        QString path;
+        if (!loadResourceFile(record, bytes, path)) return result;
+        TextureResource texture;
+        const std::string id = utf8(record.value(QStringLiteral("id")).toString());
+        const std::string uri = utf8(record.value(QStringLiteral("uri")).toString());
+        const std::string mimeType = utf8(record.value(QStringLiteral("mimeType")).toString());
+        if (!loadTextureResource(path, id, uri, mimeType, texture, result.error)) return result;
+        std::string addError;
+        if (!catalog->addTexture(std::move(texture), addError)) {
+            result.error = QString::fromStdString(addError);
+            return result;
+        }
+    }
+
+    for (const QJsonValue& value : materialsValue.toArray()) {
+        if (!value.isObject()) {
+            result.error = QStringLiteral("Resource pack material entry must be an object");
+            return result;
+        }
+        const QJsonObject record = value.toObject();
+        QByteArray bytes;
+        QString path;
+        if (!loadResourceFile(record, bytes, path)) return result;
+        MaterialResource material;
+        if (!loadMaterialResource(path, material, result.error)) return result;
+        if (utf8(record.value(QStringLiteral("id")).toString()) != material.id) {
+            result.error = QStringLiteral("Material ID mismatch in resource pack entry %1").arg(path);
+            return result;
+        }
+        materialIds.push_back(material.id);
+        std::string addError;
+        if (!catalog->addMaterial(std::move(material), addError)) {
+            result.error = QString::fromStdString(addError);
+            return result;
+        }
+    }
+
+    for (const std::string& id : materialIds) {
+        const MaterialResource* material = catalog->material(id);
+        const std::string* textureIds[] = {&material->baseColorTexture, &material->normalTexture,
+                                           &material->metallicRoughnessTexture, &material->emissionTexture};
+        for (const std::string* textureId : textureIds) {
+            if (!textureId->empty() && !catalog->texture(*textureId)) {
+                result.error = QStringLiteral("Material %1 refers to missing texture %2")
+                    .arg(QString::fromStdString(id), QString::fromStdString(*textureId));
+                return result;
+            }
+        }
+    }
+    catalog->seal();
+    result.catalog = std::move(catalog);
+    return result;
 }
 
 } // namespace cse::warp::scene
