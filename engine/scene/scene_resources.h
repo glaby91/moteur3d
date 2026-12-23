@@ -19,7 +19,7 @@ struct MeshVertex {
 struct MeshResource {
     std::string id;
     std::vector<MeshVertex> vertices;
-    std::vector<uint32_t> indices;
+    std::vector<std::uint32_t> indices;
 };
 
 struct MaterialResource {

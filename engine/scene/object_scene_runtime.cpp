@@ -8,6 +8,7 @@ namespace cse::warp::scene {
 
 bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> resources,
                          std::string& error) {
+    error.clear();
     if (!resources) {
         error = "scene runtime requires a resource catalog";
         return false;

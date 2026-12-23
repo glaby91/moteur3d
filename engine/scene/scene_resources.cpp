@@ -168,6 +168,7 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
 }
 
 bool ResourceCatalog::addMesh(MeshResource resource, std::string& error) {
+    error.clear();
     if (sealed_) {
         error = "resource catalog is sealed";
         return false;
@@ -205,7 +206,8 @@ bool ResourceCatalog::addMesh(MeshResource resource, std::string& error) {
             return false;
         }
     }
-    auto [it, inserted] = meshes_.emplace(resource.id, std::move(resource));
+    const std::string resourceId = resource.id;
+    auto [it, inserted] = meshes_.emplace(resourceId, std::move(resource));
     if (!inserted) {
         error = "duplicate mesh resource id '" + it->first + "'";
         return false;
@@ -214,6 +216,7 @@ bool ResourceCatalog::addMesh(MeshResource resource, std::string& error) {
 }
 
 bool ResourceCatalog::addMaterial(MaterialResource resource, std::string& error) {
+    error.clear();
     if (sealed_) {
         error = "resource catalog is sealed";
         return false;
@@ -242,7 +245,8 @@ bool ResourceCatalog::addMaterial(MaterialResource resource, std::string& error)
         error = "material parameter is outside its supported range";
         return false;
     }
-    auto [it, inserted] = materials_.emplace(resource.id, std::move(resource));
+    const std::string resourceId = resource.id;
+    auto [it, inserted] = materials_.emplace(resourceId, std::move(resource));
     if (!inserted) {
         error = "duplicate material resource id '" + it->first + "'";
         return false;
