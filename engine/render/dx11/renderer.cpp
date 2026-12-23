@@ -297,10 +297,10 @@ void Renderer::Impl::draw(const RenderRequest& request, RenderTelemetry& stats) 
     ctx->IASetInputLayout(layout.Get());
     ctx->VSSetShader(vs.Get(), nullptr, 0);
     ctx->OMSetDepthStencilState(nullptr, 0);
-    scene.draw(ctx, request.camera, false, false, frame.viewProjection, false, ps.Get(), stats);
+    scene.draw(ctx, request.camera, false, false, frame.viewProjection, true, ps.Get(), stats);
     ctx->OMSetDepthStencilState(readDepth.Get(), 0);
     ctx->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
-    scene.draw(ctx, request.camera, true, false, frame.viewProjection, false, ps.Get(), stats);
+    scene.draw(ctx, request.camera, true, false, frame.viewProjection, true, ps.Get(), stats);
 }
 
 void Renderer::Impl::readback(QImage& image) {

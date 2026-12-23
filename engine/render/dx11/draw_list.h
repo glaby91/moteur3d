@@ -57,7 +57,7 @@ private:
                const SceneDrawView& view, RenderTelemetry& stats);
     static Placement place(const scene::Matrix4& world);
     SceneDrawView source_;
-    ComPtr<ID3D11Buffer> vertices_, indices_, instances_;
+    ComPtr<ID3D11Buffer> vertices_, indices_, instances_, glassInstances_;
     std::vector<Surface> surfaces_;
     std::vector<Batch> opaque_;
     std::vector<Glass> glass_;
