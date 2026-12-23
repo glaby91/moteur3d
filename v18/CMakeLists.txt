@@ -57,3 +57,11 @@ if(BUILD_TESTING)
         LABELS "quick;v18;scene-pack"
         TIMEOUT 180)
 endif()
+
+option(WARP_BUILD_DX11_VIEWER "Build the Windows object viewer and its shaders" OFF)
+if(WARP_BUILD_DX11_VIEWER)
+    if(NOT WIN32)
+        message(FATAL_ERROR "The DX11 viewer needs Windows and the Windows SDK")
+    endif()
+    include(cmake/Dx11Viewer.cmake)
+endif()

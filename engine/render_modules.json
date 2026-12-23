@@ -876,6 +876,34 @@
         "engine/render/render_request.h",
         "engine/render/render_request.cpp"
       ]
+    },
+    {
+      "id": "dx11_object_renderer",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Windows DX11 raster backend for instanced placements, materials and native presentation.",
+      "dependencies": ["render_request"],
+      "sources": [
+        "engine/render/dx11/renderer.h",
+        "engine/render/dx11/renderer.cpp",
+        "engine/render/dx11/draw_list.h",
+        "engine/render/dx11/draw_list.cpp",
+        "engine/render/dx11/scene.hlsl"
+      ]
+    },
+    {
+      "id": "v18_viewer",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",
+      "dependencies": ["dx11_object_renderer"],
+      "sources": [
+        "v18/app/viewer_scene.h",
+        "v18/app/viewer_scene.cpp",
+        "v18/app/main.cpp"
+      ]
     }
   ]
 }

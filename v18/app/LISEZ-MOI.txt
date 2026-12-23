@@ -1,0 +1,25 @@
+CSE WARP 18   /   Aperçu DirectX 11   /   Windows x64
+
+Extraire le dossier entier, puis ouvrir CSE_WARP.exe ou LANCER_WARP.bat.
+La scène d’objets V17.653 se trouve dans le sous-dossier scene.
+BUILD_INFO.json indique la révision du moteur, le commit et la révision de la scène.
+
+Choisir une caméra dans le bandeau. La vue de départ cadre les deux géodes.
+Cliquer dans la vue pour reprendre la navigation au clavier.
+
+ZQSD ou flèches     Se déplacer en vol libre
+Souris              Maintenir le bouton gauche de la souris et orienter la caméra
+Molette             Régler le champ de vision
+Espace / Ctrl       Monter / descendre
+Maj                 Accélérer
+R                   Revenir à la caméra sélectionnée
+F11 / Échap         Basculer le plein écran / en sortir
+F12                 Enregistrer une image PNG sans l’interface
+
+Le bouton Ombres active les ombres directionnelles du soleil.
+Les surfaces métalliques utilisent un environnement simplifié.
+Le temps affiché comprend la présentation de l’image, synchronisée avec l’écran.
+Les images sont recalculées lorsqu’une vue ou une option change.
+
+En cas d’indisponibilité du pilote matériel, le programme peut aussi démarrer
+avec le moteur logiciel de Microsoft via CSE_WARP.exe --software.

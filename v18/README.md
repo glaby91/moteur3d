@@ -22,13 +22,25 @@ adapter. That adapter must emit the neutral object, mesh and material formats;
 the renderer and V18 runtime must not call a V16/V17 scene builder or store a
 V16/V17 scene object.
 
-The current V18 target is still the scene contract/runtime library. Existing
-raster and LumaTrace backends have not yet been ported to draw these items, so a
-complete WARP renderer is not claimed. The version-neutral frame contract is in
-`engine/render/render_request.h`: it carries an object runtime, camera, output
-target, scene-script lighting, render options and telemetry. It has no Qt, V16
-or V17 public types. The next backend step is a DX11 raster adapter that
-consumes the draw list, followed by Vulkan and LumaTrace adapters.
+## Windows preview · V18.001
+
+Extract the versioned folder and run **CSE_WARP.exe**. The first view frames the
+two geodes. The camera menu also exposes the scene's 45 authored views. Drag with
+the left button to look around, use ZQSD/WASD or arrows to fly, Space/Ctrl for
+height, Shift for speed and the wheel for field of view. R returns to the
+selected view. F11 toggles full screen and F12 saves the DX11 frame as PNG.
+
+The optional `warp_viewer` target uses the public frame contract in
+`engine/render/render_request.h`. DX11 uploads local geometry once, groups
+opaque placements by material and mesh, and sorts transmissive surfaces by
+depth. A new transform revision updates changed instance ranges. A camera
+move reuses the geometry, material textures and directional shadow map.
+The frame timer includes Present. It is not a GPU benchmark.
+
+The preview uses the scene's ambient and solar defaults, albedo, metallic,
+roughness, emission, alpha cutouts and simple transmission. Glossy surfaces
+sample an analytic sky and ground. Local lights, true scene reflections,
+Vulkan, LumaTrace, physics and scripts are outside this first viewer.
 
 ## V17.653 scene conversion
 
@@ -52,6 +64,12 @@ which checks the revision, 249 assets, 5,108 placements, 7,215 resolved
 parts and the mural binding on both geodes. This exercises the render
 request's draw view without a GPU or a graphical application.
 
+Pushes on `feature/warp-v18-object-runtime` also build the viewer, deploy Qt
+and the converted scene, and capture four PNGs from the packaged executable
+using Microsoft's software D3D11 driver. The same runner reuses the scene
+conversion and library. A manual run can disable the viewer. The output ZIP
+has one versioned directory with the executable, launcher and build metadata.
+
 To reproduce from the repository root with Qt Core, CMake and Python installed,
 place the verified archive in the root and use a fresh output directory.
 
@@ -61,3 +79,9 @@ cmake -S v18 -B build-v18 -DBUILD_TESTING=ON -DV18_TEST_SCENE_DIR:PATH="$PWD/bui
 cmake --build build-v18 --config Release --target warp_v18_scene_pack_smoke --parallel 4
 ctest --test-dir build-v18 -C Release --verbose --no-tests=error -L '^v18$' -L '^quick$'
 ```
+
+For the viewer add `-DWARP_BUILD_DX11_VIEWER=ON` to the configure command
+with Qt Widgets, MSVC 2022 and the Windows SDK installed. Build the target
+`warp_viewer` and start `CSE_WARP.exe --scene <converted scene directory>`.
+The Windows SDK compiles the shaders into the executable. Use `--software`
+to force WARP and `--capture-dir <output directory>` for the four preview views.

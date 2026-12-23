@@ -1,9 +1,11 @@
-name: CSE WARP V18 quick contracts
-run-name: V18 scene/runtime smoke — ${{ github.event_name }} ${{ github.run_number }}
+name: CSE WARP V18 Windows
+run-name: V18 Windows — ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
     paths:
       - '.github/workflows/v18-contracts.yml'
+      - 'assets/branding/warp-v18-icon-01.svg'
+      - 'engine/render/dx11/**'
       - 'cmake/RenderModules.cmake'
       - 'engine/render_modules.json'
       - 'engine/scene/**'
@@ -12,12 +14,19 @@ on:
   pull_request:
     paths:
       - '.github/workflows/v18-contracts.yml'
+      - 'assets/branding/warp-v18-icon-01.svg'
+      - 'engine/render/dx11/**'
       - 'cmake/RenderModules.cmake'
       - 'engine/render_modules.json'
       - 'engine/scene/**'
       - 'engine/render/render_request.*'
       - 'v18/**'
   workflow_dispatch:
+    inputs:
+      viewer:
+        description: Build the DX11 viewer, capture views and publish the Windows ZIP
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -28,6 +37,8 @@ jobs:
     name: Windows x64 / V18 runtime and V17.653 scene
     runs-on: windows-2022
     timeout-minutes: 20
+    env:
+      BUILD_VIEWER: ${{ (github.event_name == 'push' && github.ref_name == 'feature/warp-v18-object-runtime') || (github.event_name == 'workflow_dispatch' && inputs.viewer) }}
     defaults:
       run:
         shell: pwsh
@@ -60,12 +71,69 @@ jobs:
           target: desktop
           arch: win64_msvc2022_64
           cache: true
-      - name: Configure the V18 scene/runtime contracts
+      - name: Configure V18
         run: >-
           cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64
           "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON
           "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18"
+          "-DWARP_BUILD_DX11_VIEWER=$env:BUILD_VIEWER" "-DWARP_GIT_SHA=$env:GITHUB_SHA"
       - name: Build only the V18 runtime and smoke target
         run: cmake --build build-v18 --config Release --target warp_v18_scene_pack_smoke --parallel 4
       - name: Verify the V17.653 neutral package
         run: ctest --test-dir build-v18 -C Release --verbose --no-tests=error -L '^v18$' -L '^quick$'
+      - name: Build DX11 viewer and precompile shaders
+        if: env.BUILD_VIEWER == 'true'
+        run: cmake --build build-v18 --config Release --target warp_viewer --parallel 4
+      - name: Assemble portable versioned folder
+        if: env.BUILD_VIEWER == 'true'
+        id: package
+        run: |
+          $version = (Get-Content v18/version.json -Raw | ConvertFrom-Json).engine
+          $product = 'V{0}.{1:D3}' -f $version.major, $version.build
+          $name = "CSE-WARP-$product-DX11-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $root = Join-Path $PWD "package/$name"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Copy-Item build-v18/Release/CSE_WARP.exe $root
+          Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
+          windeployqt --release --no-translations --compiler-runtime --dir $root "$root/CSE_WARP.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($item in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','platforms/qwindows.dll',
+                              'imageformats/qjpeg.dll','scene/scene.json','scene/scene-resources.json')) {
+            if (!(Test-Path "$root/$item" -PathType Leaf)) { throw "Missing $item" }
+          }
+          $scene = Get-Content "$root/scene/scene-resources.json" -Raw | ConvertFrom-Json
+          if ($scene.sceneRevision -ne 'V17.653') { throw 'Incorrect scene revision' }
+          @{product=$product; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME;
+            build=$env:GITHUB_RUN_NUMBER; scene=$scene.sceneRevision; archiveSha256=$scene.sourceArchiveSha256
+          } | ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
+          @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP.exe"') |
+            Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
+          Copy-Item v18/app/LISEZ-MOI.txt $root
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - name: Capture the packaged DX11 window using Microsoft WARP
+        if: env.BUILD_VIEWER == 'true'
+        timeout-minutes: 3
+        run: |
+          $root = '${{ steps.package.outputs.root }}'
+          $out = Join-Path $PWD 'views'
+          $env:QT_QPA_PLATFORM = 'windows'
+          $env:QT_PLUGIN_PATH = $root
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process -FilePath "$root/CSE_WARP.exe" -WorkingDirectory $root -PassThru -ArgumentList @('--software', '--capture-dir', ('"{0}"' -f $out))
+          if (!$p.WaitForExit(120000)) { $p.Kill(); throw 'DX11 capture timed out' }
+          if (Test-Path "$out/render.log") { Get-Content "$out/render.log" }
+          if ($p.ExitCode -ne 0) { throw "Viewer exited with $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v6
+        if: always() && env.BUILD_VIEWER == 'true' && steps.package.outcome == 'success'
+        with:
+          name: WARP-V18-DX11-views-${{ github.run_number }}
+          path: views/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: env.BUILD_VIEWER == 'true'
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: package/
+          if-no-files-found: error
+          compression-level: 1

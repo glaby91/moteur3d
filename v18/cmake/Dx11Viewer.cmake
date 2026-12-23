@@ -1,0 +1,67 @@
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets)
+set(WARP_GIT_SHA "local" CACHE STRING "Git commit used for the Windows viewer")
+string(SUBSTRING "${WARP_GIT_SHA}" 0 12 WARP_SHORT_SHA)
+
+# The shared registry skips optional modules in the portable runtime target.
+function(warp_optional_sources module out)
+    file(READ "${V18_MODULE_MANIFEST}" manifest)
+    string(JSON count LENGTH "${manifest}" modules)
+    math(EXPR last "${count} - 1")
+    foreach(i RANGE 0 ${last})
+        string(JSON id GET "${manifest}" modules ${i} id)
+        if(id STREQUAL module)
+            string(JSON count LENGTH "${manifest}" modules ${i} sources)
+            math(EXPR source_last "${count} - 1")
+            set(paths)
+            foreach(j RANGE 0 ${source_last})
+                string(JSON path GET "${manifest}" modules ${i} sources ${j})
+                list(APPEND paths "${V18_REPOSITORY_ROOT}/${path}")
+            endforeach()
+            set(${out} "${paths}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    message(FATAL_ERROR "Unknown V18 module ${module}")
+endfunction()
+
+warp_optional_sources(dx11_object_renderer dx_sources)
+warp_optional_sources(v18_viewer viewer_sources)
+file(GLOB sdk_bins "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64")
+list(SORT sdk_bins COMPARE NATURAL ORDER DESCENDING)
+find_program(WARP_FXC NAMES fxc.exe HINTS
+    "$ENV{WindowsSdkDir}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+    ${sdk_bins} REQUIRED)
+
+set(shader "${V18_REPOSITORY_ROOT}/engine/render/dx11/scene.hlsl")
+set_source_files_properties("${shader}" PROPERTIES HEADER_FILE_ONLY TRUE VS_TOOL_OVERRIDE "None")
+set(shader_headers)
+foreach(entry sceneVS scenePS skyVS skyPS shadowVS shadowPS)
+    if(entry MATCHES "VS$")
+        set(profile vs_5_0)
+    else()
+        set(profile ps_5_0)
+    endif()
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/${entry}.h")
+    add_custom_command(OUTPUT "${header}"
+        COMMAND "${WARP_FXC}" /nologo /O3 /T "${profile}" /E "${entry}"
+            /Fh "${header}" /Vn "${entry}" "${shader}"
+        DEPENDS "${shader}" VERBATIM)
+    list(APPEND shader_headers "${header}")
+endforeach()
+
+add_library(warp_dx11_objects STATIC ${dx_sources} ${shader_headers})
+target_include_directories(warp_dx11_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(warp_dx11_objects PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(warp_dx11_objects PUBLIC warp_v18_scene_runtime
+    PRIVATE Qt6::Gui d3d11 dxgi)
+add_executable(warp_viewer WIN32 ${viewer_sources})
+target_compile_definitions(warp_viewer PRIVATE WARP_GIT_SHA="${WARP_SHORT_SHA}")
+target_link_libraries(warp_viewer PRIVATE Qt6::Widgets warp_dx11_objects)
+set_target_properties(warp_viewer PROPERTIES OUTPUT_NAME "CSE_WARP")
+set(branding "${V18_REPOSITORY_ROOT}/assets/branding")
+qt_add_resources(warp_viewer viewer_branding PREFIX "/branding"
+    BASE "${branding}" FILES "${branding}/warp-v18-icon-01.svg")
+if(MSVC)
+    target_compile_options(warp_dx11_objects PRIVATE /utf-8 /MP)
+    target_compile_options(warp_viewer PRIVATE /utf-8 /MP)
+endif()
