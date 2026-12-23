@@ -18,6 +18,7 @@ struct DrawItem {
     std::string partId;
     std::string meshId;
     std::string materialId;
+    Matrix4 partTransform;
     Matrix4 worldTransform;
     uint64_t transformRevision = 0;
 };
