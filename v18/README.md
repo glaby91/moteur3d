@@ -22,7 +22,7 @@ adapter. That adapter must emit the neutral object, mesh and material formats;
 the renderer and V18 runtime must not call a V16/V17 scene builder or store a
 V16/V17 scene object.
 
-## Windows preview · V18.003
+## Windows preview · V18.004
 
 Extract the versioned folder and run **CSE_WARP.exe**. The first view frames the
 two geodes. The camera menu also exposes the scene's 45 authored views. Drag with
