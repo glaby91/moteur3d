@@ -63,6 +63,7 @@ private:
     std::vector<Glass> glass_;
     std::vector<Placement> placements_;
     std::vector<std::size_t> itemForSlot_;
+    std::vector<Geometry> geometryForSlot_;
 };
 
 } // namespace cse::warp::render::dx11
