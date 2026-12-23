@@ -251,6 +251,12 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         ++stats.drawCalls;
         stats.trianglesSubmitted += std::uint64_t(g.indexCount/3) * batch.count;
     };
+    // The shadow stream stays in the source slot order. Preserve the original
+    // batch indices; camera-space compaction is only valid for color passes.
+    if (shadow) {
+        for (const auto& batch : opaque_) submit(batch);
+        return;
+    }
     // Keep the established submission path when visibility is disabled. The
     // frustum experiment must not reorder or rewrite the live instance stream.
     if (!enableCulling && !shadow) {
