@@ -181,7 +181,10 @@ void DrawList::build(ID3D11Device* device, ID3D11DeviceContext* context,
     indices_ = buffer(device, D3D11_BIND_INDEX_BUFFER, indexBytes, indices.data());
     instances_ = buffer(device, D3D11_BIND_VERTEX_BUFFER, placementBytes);
     glassInstances_ = buffer(device, D3D11_BIND_VERTEX_BUFFER, placementBytes);
+    shadowInstances_ = buffer(device, D3D11_BIND_VERTEX_BUFFER, placementBytes);
     context->UpdateSubresource(instances_.Get(), 0, nullptr, placements_.data(), 0, 0);
+    context->UpdateSubresource(glassInstances_.Get(), 0, nullptr, placements_.data(), 0, 0);
+    context->UpdateSubresource(shadowInstances_.Get(), 0, nullptr, placements_.data(), 0, 0);
     stats.bytesUploaded += vertexBytes + indexBytes + placementBytes;
     source_ = view;
 }
@@ -211,6 +214,8 @@ bool DrawList::sync(ID3D11Device* device, ID3D11DeviceContext* context,
         } while (i < placements_.size() && changed(i));
         const D3D11_BOX range{UINT(first*sizeof(Placement)), 0, 0, UINT(i*sizeof(Placement)), 1, 1};
         context->UpdateSubresource(instances_.Get(), 0, &range, placements_.data()+first, 0, 0);
+        context->UpdateSubresource(glassInstances_.Get(), 0, &range, placements_.data()+first, 0, 0);
+        context->UpdateSubresource(shadowInstances_.Get(), 0, &range, placements_.data()+first, 0, 0);
         stats.bytesUploaded += range.right - range.left;
     }
     source_ = view;
@@ -223,7 +228,9 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
                     ID3D11PixelShader* pixelShader,
                     RenderTelemetry& stats) {
     static_assert(sizeof(scene::MeshVertex) == 32 && sizeof(Placement) == 96);
-    ID3D11Buffer* buffers[] = {vertices_.Get(), glass ? glassInstances_.Get() : instances_.Get()};
+    ID3D11Buffer* instanceBuffer = shadow ? shadowInstances_.Get() :
+        (glass ? glassInstances_.Get() : instances_.Get());
+    ID3D11Buffer* buffers[] = {vertices_.Get(), instanceBuffer};
     constexpr UINT strides[] = {sizeof(scene::MeshVertex), sizeof(Placement)};
     constexpr UINT offsets[] = {0, 0};
     context->IASetVertexBuffers(0, 2, buffers, strides, offsets);
