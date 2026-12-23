@@ -23,7 +23,8 @@ public:
     bool sync(ID3D11Device* device, ID3D11DeviceContext* context,
               const SceneDrawView& view, RenderTelemetry& stats);
     void draw(ID3D11DeviceContext* context, const CameraView& camera,
-              bool transparent, bool shadow, ID3D11PixelShader* pixelShader,
+              bool transparent, bool shadow, const DirectX::XMFLOAT4X4& viewProjection,
+              ID3D11PixelShader* pixelShader,
               RenderTelemetry& stats);
 
 private:
@@ -40,6 +41,7 @@ private:
         UINT firstIndex, indexCount;
         INT baseVertex;
         DirectX::XMFLOAT3 center;
+        DirectX::XMFLOAT3 minimum, maximum;
     };
     struct Batch {
         Geometry geometry;

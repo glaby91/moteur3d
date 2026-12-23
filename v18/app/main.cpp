@@ -91,9 +91,10 @@ public:
         const auto result = renderer_.render(request_, image);
         if (result.status != render::RenderStatus::Success) return QString::fromStdString(result.message);
         const auto& t = result.telemetry;
-        lastFrame = QString("%1 × %2   ·   %3 appels   ·   %4 ms   ·   %5")
+        lastFrame = QString("%1 × %2   ·   %3 appels   ·   %4 triangles écartés   ·   %5 ms   ·   %6")
             .arg(output.extent.width).arg(output.extent.height).arg(t.drawCalls)
-            .arg(t.cpuMilliseconds, 0, 'f', 1).arg(QString::fromStdString(renderer_.adapter()));
+            .arg(t.trianglesSkipped).arg(t.cpuMilliseconds, 0, 'f', 1)
+            .arg(QString::fromStdString(renderer_.adapter()));
         if (status && (!statusTime_.isValid() || statusTime_.elapsed() > 200 || image)) {
             status(lastFrame);
             statusTime_.start();

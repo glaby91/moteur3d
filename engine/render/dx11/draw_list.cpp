@@ -3,6 +3,7 @@
 #include <QImage>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -122,14 +123,22 @@ void DrawList::build(ID3D11Device* device, ID3D11DeviceContext* context,
                 indices.size() + mesh.indices.size() > UINT_MAX / sizeof(UINT))
                 throw std::runtime_error("Geometry exceeds DX11 buffer capacity");
             XMFLOAT3 center{};
+            XMFLOAT3 minimum{FLT_MAX, FLT_MAX, FLT_MAX};
+            XMFLOAT3 maximum{-FLT_MAX, -FLT_MAX, -FLT_MAX};
             for (const auto& v : mesh.vertices) {
                 center.x += v.position[0];
                 center.y += v.position[1];
                 center.z += v.position[2];
+                minimum.x = std::min(minimum.x, v.position[0]);
+                minimum.y = std::min(minimum.y, v.position[1]);
+                minimum.z = std::min(minimum.z, v.position[2]);
+                maximum.x = std::max(maximum.x, v.position[0]);
+                maximum.y = std::max(maximum.y, v.position[1]);
+                maximum.z = std::max(maximum.z, v.position[2]);
             }
             const float scale = 1.f / float(mesh.vertices.size());
             geometry->second = {UINT(indices.size()), UINT(mesh.indices.size()), INT(vertices.size()),
-                                {center.x*scale, center.y*scale, center.z*scale}};
+                                {center.x*scale, center.y*scale, center.z*scale}, minimum, maximum};
             vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
             indices.insert(indices.end(), mesh.indices.begin(), mesh.indices.end());
         }
@@ -208,7 +217,8 @@ bool DrawList::sync(ID3D11Device* device, ID3D11DeviceContext* context,
 }
 
 void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
-                    bool glass, bool shadow, ID3D11PixelShader* pixelShader,
+                    bool glass, bool shadow, const XMFLOAT4X4& viewProjection,
+                    ID3D11PixelShader* pixelShader,
                     RenderTelemetry& stats) {
     static_assert(sizeof(scene::MeshVertex) == 32 && sizeof(Placement) == 96);
     ID3D11Buffer* buffers[] = {vertices_.Get(), instances_.Get()};
@@ -230,8 +240,60 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         ++stats.drawCalls;
         stats.trianglesSubmitted += std::uint64_t(g.indexCount/3) * batch.count;
     };
+    // Test each draw item's local mesh box in homogeneous clip space. The
+    // eight corners make the test conservative under rotation and shear.
+    const auto vp = XMLoadFloat4x4(&viewProjection);
+    auto visible = [&](const Batch& batch, UINT slot) {
+        const auto& g = batch.geometry;
+        const auto& p = placements_[slot];
+        const auto world = XMMatrixSet(
+            p.world[0].x,p.world[0].y,p.world[0].z,p.world[0].w,
+            p.world[1].x,p.world[1].y,p.world[1].z,p.world[1].w,
+            p.world[2].x,p.world[2].y,p.world[2].z,p.world[2].w,
+            0,0,0,1);
+        bool outsideLeft=true, outsideRight=true, outsideBottom=true,
+             outsideTop=true, outsideNear=true, outsideFar=true;
+        for (unsigned corner=0; corner<8; ++corner) {
+            const auto local=XMVectorSet(corner&1 ? g.maximum.x:g.minimum.x,
+                                         corner&2 ? g.maximum.y:g.minimum.y,
+                                         corner&4 ? g.maximum.z:g.minimum.z,1);
+            XMFLOAT4 clip;
+            XMStoreFloat4(&clip,XMVector4Transform(XMVector4Transform(local,world),vp));
+            outsideLeft   &= clip.x < -clip.w;
+            outsideRight  &= clip.x >  clip.w;
+            outsideBottom &= clip.y < -clip.w;
+            outsideTop    &= clip.y >  clip.w;
+            outsideNear   &= clip.z < 0;
+            outsideFar    &= clip.z > clip.w;
+        }
+        return !(outsideLeft || outsideRight || outsideBottom || outsideTop ||
+                 outsideNear || outsideFar);
+    };
+
+    // Compact visible instance transforms once per pass so each existing
+    // material/mesh batch stays a single draw call.
+    std::vector<Placement> visiblePlacements;
+    std::vector<Batch> visibleBatches;
+    visiblePlacements.reserve(placements_.size());
+    auto append = [&](const Batch& source) {
+        const auto first=UINT(visiblePlacements.size());
+        std::uint64_t skipped=0;
+        for (UINT n=0;n<source.count;++n) {
+            const auto slot=source.first+n;
+            if (shadow || visible(source,slot)) visiblePlacements.push_back(placements_[slot]);
+            else ++skipped;
+        }
+        if (shadow) skipped=0;
+        stats.trianglesSkipped += std::uint64_t(source.geometry.indexCount/3)*skipped;
+        if (visiblePlacements.size()!=first)
+            visibleBatches.push_back({source.geometry,source.material,first,
+                                      UINT(visiblePlacements.size())-first});
+    };
     if (!glass) {
-        for (const auto& batch : opaque_) submit(batch);
+        for (const auto& batch:opaque_) append(batch);
+        if (!shadow && !visiblePlacements.empty())
+            context->UpdateSubresource(instances_.Get(),0,nullptr,visiblePlacements.data(),0,0);
+        for (const auto& batch:visibleBatches) submit(batch);
         return;
     }
     const auto& eye = camera.position;
@@ -249,7 +311,10 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         if (a.depth == b.depth) return a.batch.first < b.batch.first;
         return a.depth > b.depth;
     });
-    for (const auto& entry : glass_) submit(entry.batch);
+    for (const auto& entry:glass_) append(entry.batch);
+    if (!visiblePlacements.empty())
+        context->UpdateSubresource(instances_.Get(),0,nullptr,visiblePlacements.data(),0,0);
+    for (const auto& batch:visibleBatches) submit(batch);
 }
 
 } // namespace cse::warp::render::dx11

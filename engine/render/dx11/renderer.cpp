@@ -275,7 +275,7 @@ void Renderer::Impl::draw(const RenderRequest& request, RenderTelemetry& stats) 
         ctx->RSSetState(shadowRaster.Get());
         ctx->IASetInputLayout(layout.Get());
         ctx->VSSetShader(shadowVertex.Get(), nullptr, 0);
-        scene.draw(ctx, request.camera, false, true, shadowPixel.Get(), stats);
+        scene.draw(ctx, request.camera, false, true, frame.viewProjection, shadowPixel.Get(), stats);
         lastSun = frame.sun;
         shadowReady = true;
     }
@@ -297,10 +297,10 @@ void Renderer::Impl::draw(const RenderRequest& request, RenderTelemetry& stats) 
     ctx->IASetInputLayout(layout.Get());
     ctx->VSSetShader(vs.Get(), nullptr, 0);
     ctx->OMSetDepthStencilState(nullptr, 0);
-    scene.draw(ctx, request.camera, false, false, ps.Get(), stats);
+    scene.draw(ctx, request.camera, false, false, frame.viewProjection, ps.Get(), stats);
     ctx->OMSetDepthStencilState(readDepth.Get(), 0);
     ctx->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
-    scene.draw(ctx, request.camera, true, false, ps.Get(), stats);
+    scene.draw(ctx, request.camera, true, false, frame.viewProjection, ps.Get(), stats);
 }
 
 void Renderer::Impl::readback(QImage& image) {
