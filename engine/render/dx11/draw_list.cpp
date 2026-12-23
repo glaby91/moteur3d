@@ -249,6 +249,30 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         ++stats.drawCalls;
         stats.trianglesSubmitted += std::uint64_t(g.indexCount/3) * batch.count;
     };
+    // Keep the established submission path when visibility is disabled. The
+    // frustum experiment must not reorder or rewrite the live instance stream.
+    if (!enableCulling && !shadow) {
+        if (!glass) {
+            for (const auto& batch : opaque_) submit(batch);
+            return;
+        }
+        const auto& eye = camera.position;
+        const auto& at = camera.target;
+        for (auto& entry : glass_) {
+            const auto& p = entry.batch.geometry.center;
+            const auto* r = placements_[entry.batch.first].world;
+            auto coord = [&](unsigned i) {
+                return r[i].x*p.x + r[i].y*p.y + r[i].z*p.z + r[i].w;
+            };
+            entry.depth = float(coord(0)*(at.x-eye.x) + coord(1)*(at.y-eye.y) +
+                                coord(2)*(at.z-eye.z));
+        }
+        std::sort(glass_.begin(), glass_.end(), [](const auto& a, const auto& b) {
+            return a.depth == b.depth ? a.batch.first < b.batch.first : a.depth > b.depth;
+        });
+        for (const auto& entry : glass_) submit(entry.batch);
+        return;
+    }
     // Test each draw item's local mesh box in homogeneous clip space. The
     // eight corners make the test conservative under rotation and shear.
     const auto vp = XMLoadFloat4x4(&viewProjection);
