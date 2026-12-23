@@ -254,7 +254,7 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
             p.world[2].x,p.world[2].y,p.world[2].z,p.world[2].w,
             0,0,0,1);
         bool outsideLeft=true, outsideRight=true, outsideBottom=true,
-             outsideTop=true, outsideNear=true, outsideFar=true;
+             outsideTop=true;
         for (unsigned corner=0; corner<8; ++corner) {
             const auto local=XMVectorSet(corner&1 ? g.maximum.x:g.minimum.x,
                                          corner&2 ? g.maximum.y:g.minimum.y,
@@ -265,11 +265,10 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
             outsideRight  &= clip.x >  clip.w;
             outsideBottom &= clip.y < -clip.w;
             outsideTop    &= clip.y >  clip.w;
-            outsideNear   &= clip.z < 0;
-            outsideFar    &= clip.z > clip.w;
         }
-        return !(outsideLeft || outsideRight || outsideBottom || outsideTop ||
-                 outsideNear || outsideFar);
+        // Keep depth clipping to the rasterizer. Side-plane rejection alone
+        // avoids conservative near/far false positives on boxes crossing the eye.
+        return !(outsideLeft || outsideRight || outsideBottom || outsideTop);
     };
 
     // Compact visible instance transforms once per pass so each existing
