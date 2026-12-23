@@ -814,6 +814,36 @@
         "d3d11_compute",
         "scene_runtime"
       ]
+    },
+    {
+      "id": "object_scene_model",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": false,
+      "description": "Version-neutral object, asset, part, transform and material-slot contract with validated JSON and legacy source bindings.",
+      "sources": [
+        "engine/scene/object_scene_model.h",
+        "engine/scene/object_scene_json.h",
+        "engine/scene/object_scene_json.cpp"
+      ]
+    },
+    {
+      "id": "object_scene_runtime",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": false,
+      "description": "Version-neutral object placements and per-instance transform command queue; backends consume stable mesh/material draw items.",
+      "dependencies": [
+        "object_scene_model"
+      ],
+      "sources": [
+        "engine/scene/object_scene_runtime.h",
+        "engine/scene/object_scene_runtime.cpp"
+      ]
     }
   ]
 }
