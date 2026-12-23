@@ -295,11 +295,14 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         auto& bounds = objectBounds[item.instanceId];
         const auto& g = geometryForSlot_[slot];
         const auto& p = placements_[slot];
-        const auto world = XMMatrixSet(
+        // Placement rows are consumed as row vectors in HLSL via dot(row,p).
+        // Transpose here so DirectXMath's row-vector transform produces the
+        // exact same world point as the vertex shader.
+        const auto world = XMMatrixTranspose(XMMatrixSet(
             p.world[0].x,p.world[0].y,p.world[0].z,p.world[0].w,
             p.world[1].x,p.world[1].y,p.world[1].z,p.world[1].w,
             p.world[2].x,p.world[2].y,p.world[2].z,p.world[2].w,
-            0,0,0,1);
+            0,0,0,1));
         for (unsigned corner=0; corner<8; ++corner) {
             const auto local=XMVectorSet(corner&1 ? g.maximum.x:g.minimum.x,
                                          corner&2 ? g.maximum.y:g.minimum.y,
