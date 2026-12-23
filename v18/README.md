@@ -22,7 +22,7 @@ adapter. That adapter must emit the neutral object, mesh and material formats;
 the renderer and V18 runtime must not call a V16/V17 scene builder or store a
 V16/V17 scene object.
 
-## Windows preview · V18.002
+## Windows preview · V18.003
 
 Extract the versioned folder and run **CSE_WARP.exe**. The first view frames the
 two geodes. The camera menu also exposes the scene's 45 authored views. Drag with
@@ -39,6 +39,12 @@ opaque placements by material and mesh, and sorts transmissive surfaces by
 depth. A new transform revision updates changed instance ranges. A camera
 move reuses the geometry, material textures and directional shadow map.
 The frame timer includes Present. It is not a GPU benchmark.
+Each draw-item mesh has one local axis-aligned box. The DX11 camera pass
+transforms its eight corners and skips an instance when the whole box lies
+outside one clip plane. Visible instance transforms are compacted by the
+existing material and mesh batches. The directional shadow pass still includes
+off-camera objects so their cast shadows remain visible. Objects whose boxes
+intersect the view are drawn in full. This pass does not resolve occlusion.
 
 The preview uses the scene's ambient and solar defaults, albedo, metallic,
 roughness, emission, alpha cutouts and simple transmission. Glossy surfaces

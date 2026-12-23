@@ -879,10 +879,10 @@
     },
     {
       "id": "dx11_object_renderer",
-      "revision": "001",
+      "revision": "002",
       "engines": ["v18"],
       "optional": true,
-      "description": "Windows DX11 raster backend for instanced placements, materials and native presentation.",
+      "description": "Windows DX11 raster backend for instanced placements, conservative per-placement mesh-box frustum culling, materials and native presentation.",
       "dependencies": ["render_request"],
       "sources": [
         "engine/render/dx11/renderer.h",
