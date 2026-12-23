@@ -291,8 +291,10 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
     };
     if (!glass) {
         for (const auto& batch:opaque_) append(batch);
-        if (!shadow && !visiblePlacements.empty())
-            context->UpdateSubresource(instances_.Get(),0,nullptr,visiblePlacements.data(),0,0);
+        if (!shadow && !visiblePlacements.empty()) {
+            const D3D11_BOX range{0,0,0,UINT(visiblePlacements.size()*sizeof(Placement)),1,1};
+            context->UpdateSubresource(instances_.Get(),0,&range,visiblePlacements.data(),0,0);
+        }
         for (const auto& batch:visibleBatches) submit(batch);
         return;
     }
@@ -312,8 +314,10 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         return a.depth > b.depth;
     });
     for (const auto& entry:glass_) append(entry.batch);
-    if (!visiblePlacements.empty())
-        context->UpdateSubresource(instances_.Get(),0,nullptr,visiblePlacements.data(),0,0);
+    if (!visiblePlacements.empty()) {
+        const D3D11_BOX range{0,0,0,UINT(visiblePlacements.size()*sizeof(Placement)),1,1};
+        context->UpdateSubresource(instances_.Get(),0,&range,visiblePlacements.data(),0,0);
+    }
     for (const auto& batch:visibleBatches) submit(batch);
 }
 
