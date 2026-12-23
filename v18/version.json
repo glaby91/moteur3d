@@ -1,0 +1,7 @@
+{
+  "engine": {
+    "major": 18,
+    "build": 0
+  },
+  "renderModules": "../engine/render_modules.json"
+}
