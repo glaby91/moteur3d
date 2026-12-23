@@ -218,6 +218,7 @@ bool DrawList::sync(ID3D11Device* device, ID3D11DeviceContext* context,
 
 void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
                     bool glass, bool shadow, const XMFLOAT4X4& viewProjection,
+                    bool enableCulling,
                     ID3D11PixelShader* pixelShader,
                     RenderTelemetry& stats) {
     static_assert(sizeof(scene::MeshVertex) == 32 && sizeof(Placement) == 96);
@@ -280,7 +281,8 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         std::uint64_t skipped=0;
         for (UINT n=0;n<source.count;++n) {
             const auto slot=source.first+n;
-            if (shadow || visible(source,slot)) visiblePlacements.push_back(placements_[slot]);
+            if (shadow || !enableCulling || visible(source,slot))
+                visiblePlacements.push_back(placements_[slot]);
             else ++skipped;
         }
         if (shadow) skipped=0;

@@ -24,6 +24,7 @@ public:
               const SceneDrawView& view, RenderTelemetry& stats);
     void draw(ID3D11DeviceContext* context, const CameraView& camera,
               bool transparent, bool shadow, const DirectX::XMFLOAT4X4& viewProjection,
+              bool enableCulling,
               ID3D11PixelShader* pixelShader,
               RenderTelemetry& stats);
 
