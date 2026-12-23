@@ -12,6 +12,20 @@ the existing V16/V17 targets and two were V18 scene-contract modules. With
 scene_resources registered, the V18 slice consists of three modules. This is a
 deliberately small boundary, not a claim that the renderer has been ported.
 
+## V17.653 scene package boundary
+
+The current V17.653 object sidecar describes 249 reusable asset definitions and
+5,108 object placements. It still points to 15 legacy geometry documents by
+document-and-mesh key; its source map records 7,215 original scene instances.
+The triangle and source-format documents are not themselves neutral
+warp.mesh/1 files.
+
+That makes the import boundary explicit: an offline converter must resolve the
+old document-and-mesh references, write neutral mesh/material resources, and
+preserve object placement and part transforms. The V18 runtime then loads only
+the converted files. Counts and image parity must be compared before the old
+scene reader is removed.
+
 ## What is neutral now
 
 | Module | Contract |

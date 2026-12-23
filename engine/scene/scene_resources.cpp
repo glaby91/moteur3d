@@ -8,6 +8,7 @@
 #include <QJsonValue>
 
 #include <cmath>
+#include <cstddef>
 #include <utility>
 
 namespace cse::warp::scene {
@@ -15,7 +16,7 @@ namespace {
 
 std::string utf8(const QString& value) {
     const QByteArray bytes = value.toUtf8();
-    return std::string(bytes.constData(), size_t(bytes.size()));
+    return std::string(bytes.constData(), std::size_t(bytes.size()));
 }
 
 bool readJsonObject(const QString& path, QJsonObject& out, QString& error) {
@@ -74,7 +75,7 @@ bool loadMeshResource(const QString& path, MeshResource& out, QString& error) {
 
     MeshResource candidate;
     candidate.id = utf8(id);
-    candidate.vertices.reserve(size_t(vertices.size()));
+    candidate.vertices.reserve(std::size_t(vertices.size()));
     for (const QJsonValue& value : vertices) {
         if (!value.isArray() || value.toArray().size() != 8) {
             error = QStringLiteral("Mesh vertex must be [px,py,pz,nx,ny,nz,u,v]: %1").arg(path);
@@ -98,7 +99,7 @@ bool loadMeshResource(const QString& path, MeshResource& out, QString& error) {
         }
         candidate.vertices.push_back(vertex);
     }
-    candidate.indices.reserve(size_t(indices.size()));
+    candidate.indices.reserve(std::size_t(indices.size()));
     for (const QJsonValue& value : indices) {
         if (!value.isDouble()) {
             error = QStringLiteral("Mesh index is not numeric: %1").arg(path);
@@ -110,7 +111,7 @@ bool loadMeshResource(const QString& path, MeshResource& out, QString& error) {
             error = QStringLiteral("Mesh index is out of range: %1").arg(path);
             return false;
         }
-        candidate.indices.push_back(uint32_t(index));
+        candidate.indices.push_back(std::uint32_t(index));
     }
     out = std::move(candidate);
     return true;
@@ -200,7 +201,7 @@ bool ResourceCatalog::addMesh(MeshResource resource, std::string& error) {
             return false;
         }
     }
-    for (uint32_t index : resource.indices) {
+    for (std::uint32_t index : resource.indices) {
         if (index >= resource.vertices.size()) {
             error = "mesh index is outside the vertex array";
             return false;
