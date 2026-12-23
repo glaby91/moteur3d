@@ -1,0 +1,65 @@
+#pragma once
+
+#include "object_scene_model.h"
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace cse::warp::scene {
+
+// One backend-visible placement. Mesh and material resources are shared;
+// only the instance matrix changes when an object moves.
+struct DrawItem {
+    std::string instanceId;
+    std::string assetId;
+    std::string partId;
+    std::string meshId;
+    std::string materialId;
+    Matrix4 worldTransform;
+    uint64_t transformRevision = 0;
+};
+
+struct TransformCommand {
+    std::string instanceId;
+    Transform localTransform;
+};
+
+// Version-neutral object runtime. Construction and draw-list mutation belong
+// to the renderer thread. Other threads may only enqueue transform commands.
+// Backends read the stable draw list after applyPendingTransforms().
+class Runtime final {
+public:
+    bool initialize(Scene scene, std::string& error);
+    bool queueTransform(std::string instanceId, Transform localTransform);
+    bool applyPendingTransforms(std::string& error);
+
+    const std::vector<DrawItem>& drawItems() const noexcept { return drawItems_; }
+    uint64_t revision() const noexcept { return revision_; }
+    const Scene& scene() const noexcept { return scene_; }
+
+private:
+    struct InstanceState {
+        std::string assetId;
+        std::string parentId;
+        Transform localTransform;
+        Matrix4 worldTransform;
+        uint64_t transformRevision = 0;
+    };
+
+    bool recomputeSubtree(const std::string& instanceId, std::string& error);
+    void updateDrawItems(const std::string& instanceId);
+
+    Scene scene_;
+    std::unordered_map<std::string, InstanceState> instances_;
+    std::unordered_map<std::string, std::vector<std::string>> children_;
+    std::unordered_map<std::string, std::vector<size_t>> drawItemsByInstance_;
+    std::vector<DrawItem> drawItems_;
+    mutable std::mutex pendingMutex_;
+    std::vector<TransformCommand> pending_;
+    uint64_t revision_ = 0;
+};
+
+} // namespace cse::warp::scene
