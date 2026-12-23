@@ -29,6 +29,7 @@ on:
         default: true
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: v18-contracts-${{ github.ref }}
   cancel-in-progress: true
@@ -141,11 +142,55 @@ jobs:
           foreach ($view in @('overview','v6_monument_front','v7_pool_fresco','v8_pool_blocks','v653_zorb_facade','v653_zorb_interieur')) {
             if (!(Test-Path "$out/$view.png" -PathType Leaf)) { throw "Missing $view.png" }
           }
+      - name: Render matching V17.050 reference views from the same V17.653 scene
+        if: env.BUILD_VIEWER == 'true'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          M3D_V16_FORCE_WARP: '1'
+          QT_QPA_PLATFORM: windows
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'V17.050-build-888.zip'
+          Invoke-WebRequest -Headers $headers -Uri 'https://api.github.com/repos/glaby91/moteur3d/actions/artifacts/17566858782/zip' -OutFile $archive
+          $legacy = Join-Path $env:RUNNER_TEMP 'V17.050-build-888'
+          Expand-Archive -LiteralPath $archive -DestinationPath $legacy -Force
+          $root = Join-Path $legacy 'V17.050'
+          $manifest = Get-Content (Join-Path $root 'SCENE_VERSION.json') -Raw | ConvertFrom-Json
+          if ($manifest.revision -ne 'V17.653') { throw "Expected V17.653, got $($manifest.revision)" }
+          $exe = Join-Path $root 'moteur3d_v17_benchmark.exe'
+          $scene = Join-Path $root 'benchmark-civic/scene.json'
+          $out = Join-Path $PWD 'v17-views'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $env:QT_PLUGIN_PATH = $root
+          $env:PATH = "$root;$env:SystemRoot\System32;$env:SystemRoot"
+          Push-Location $root
+          try {
+            foreach ($camera in @('v7_pool_fresco','v8_pool_blocks','v653_zorb_facade','v653_zorb_interieur')) {
+              $folder = Join-Path $out $camera
+              & $exe $scene $folder --quick --camera-id $camera --hour 14.75 --raster-msaa 1 --raster-lod-percent 100 --raster-lod-enabled 0
+              if ($LASTEXITCODE -ne 0) { throw "V17.050 render failed: $camera" }
+              $image = Get-ChildItem $folder -Recurse -Filter "raster_${camera}_1366x768_depth1.png" | Select-Object -First 1
+              if (!$image -or $image.Length -lt 1000) { throw "Missing V17.050 capture: $camera" }
+              Copy-Item $image.FullName (Join-Path $out "$camera.png") -Force
+              Write-Host "V17.050 $camera — $($image.Length) bytes"
+            }
+          } finally { Pop-Location }
       - uses: actions/upload-artifact@v6
         if: always() && env.BUILD_VIEWER == 'true' && steps.package.outcome == 'success'
         with:
           name: WARP-V18-DX11-views-${{ github.run_number }}
           path: views/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: always() && env.BUILD_VIEWER == 'true'
+        with:
+          name: WARP-V17.050-reference-views-${{ github.run_number }}
+          path: v17-views/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         if: env.BUILD_VIEWER == 'true'
