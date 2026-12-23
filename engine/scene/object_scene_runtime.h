@@ -1,8 +1,10 @@
 #pragma once
 
 #include "object_scene_model.h"
+#include "scene_resources.h"
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -18,6 +20,8 @@ struct DrawItem {
     std::string partId;
     std::string meshId;
     std::string materialId;
+    const MeshResource* mesh = nullptr;
+    const MaterialResource* material = nullptr;
     Matrix4 partTransform;
     Matrix4 worldTransform;
     uint64_t transformRevision = 0;
@@ -33,7 +37,8 @@ struct TransformCommand {
 // Backends read the stable draw list after applyPendingTransforms().
 class Runtime final {
 public:
-    bool initialize(Scene scene, std::string& error);
+    bool initialize(Scene scene, std::shared_ptr<const ResourceCatalog> resources,
+                    std::string& error);
     bool queueTransform(std::string instanceId, Transform localTransform);
     bool applyPendingTransforms(std::string& error);
 
@@ -54,6 +59,7 @@ private:
     void updateDrawItems(const std::string& instanceId);
 
     Scene scene_;
+    std::shared_ptr<const ResourceCatalog> resources_;
     std::unordered_map<std::string, InstanceState> instances_;
     std::unordered_map<std::string, std::vector<std::string>> children_;
     std::unordered_map<std::string, std::vector<size_t>> drawItemsByInstance_;

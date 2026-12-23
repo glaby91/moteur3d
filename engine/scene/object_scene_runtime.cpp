@@ -6,14 +6,51 @@
 
 namespace cse::warp::scene {
 
-bool Runtime::initialize(Scene scene, std::string& error) {
+bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> resources,
+                         std::string& error) {
+    if (!resources) {
+        error = "scene runtime requires a resource catalog";
+        return false;
+    }
+    if (!resources->sealed()) {
+        error = "resource catalog must be sealed before scene publication";
+        return false;
+    }
     const auto issues = validate(scene);
     if (!issues.empty()) {
         error = issues.front().path + ": " + issues.front().message;
         return false;
     }
 
+    std::vector<std::string> inputInstanceIds;
+    inputInstanceIds.reserve(scene.instances.size());
+    for (const auto& entry : scene.instances) inputInstanceIds.push_back(entry.first);
+    std::sort(inputInstanceIds.begin(), inputInstanceIds.end());
+    for (const std::string& instanceId : inputInstanceIds) {
+        const Instance& instance = scene.instances.at(instanceId);
+        const Asset& asset = scene.assets.at(instance.asset);
+        for (const Part& part : asset.parts) {
+            if (!resources->mesh(part.mesh)) {
+                error = "instance '" + instanceId + "' references missing mesh resource '" +
+                        part.mesh + "'";
+                return false;
+            }
+            std::string materialId;
+            if (!materialForInstance(scene, instanceId, part.materialSlot, materialId)) {
+                error = "cannot resolve material slot '" + part.materialSlot +
+                        "' for instance '" + instanceId + "'";
+                return false;
+            }
+            if (!resources->material(materialId)) {
+                error = "instance '" + instanceId + "' references missing material resource '" +
+                        materialId + "'";
+                return false;
+            }
+        }
+    }
+
     scene_ = std::move(scene);
+    resources_ = std::move(resources);
     instances_.clear();
     children_.clear();
     drawItemsByInstance_.clear();
@@ -59,6 +96,8 @@ bool Runtime::initialize(Scene scene, std::string& error) {
             item.partId = part.id;
             item.meshId = part.mesh;
             item.materialId = std::move(materialId);
+            item.mesh = resources_->mesh(item.meshId);
+            item.material = resources_->material(item.materialId);
             item.partTransform = matrixFromTransform(part.transform);
             item.worldTransform = multiplyMatrices(state.worldTransform, item.partTransform);
             item.transformRevision = state.transformRevision;

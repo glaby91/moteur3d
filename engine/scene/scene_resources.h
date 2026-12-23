@@ -46,11 +46,14 @@ class ResourceCatalog final {
 public:
     bool addMesh(MeshResource resource, std::string& error);
     bool addMaterial(MaterialResource resource, std::string& error);
+    void seal() noexcept { sealed_ = true; }
+    bool sealed() const noexcept { return sealed_; }
 
     const MeshResource* mesh(const std::string& id) const noexcept;
     const MaterialResource* material(const std::string& id) const noexcept;
 
 private:
+    bool sealed_ = false;
     std::unordered_map<std::string, MeshResource> meshes_;
     std::unordered_map<std::string, MaterialResource> materials_;
 };

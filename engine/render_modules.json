@@ -830,15 +830,29 @@
       ]
     },
     {
-      "id": "object_scene_runtime",
+      "id": "scene_resources",
       "revision": "001",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Version-neutral object placements and per-instance transform command queue; backends consume stable mesh/material draw items.",
+      "description": "Version-neutral immutable mesh and PBR material resources resolved by object placements.",
+      "sources": [
+        "engine/scene/scene_resources.h",
+        "engine/scene/scene_resources.cpp"
+      ]
+    },
+    {
+      "id": "object_scene_runtime",
+      "revision": "002",
+      "engines": [
+        "v18"
+      ],
+      "optional": false,
+      "description": "Version-neutral object placements, resource resolution and per-instance transform command queue; draw items expose stable mesh/material resources.",
       "dependencies": [
-        "object_scene_model"
+        "object_scene_model",
+        "scene_resources"
       ],
       "sources": [
         "engine/scene/object_scene_runtime.h",

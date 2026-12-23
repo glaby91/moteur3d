@@ -168,9 +168,42 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
 }
 
 bool ResourceCatalog::addMesh(MeshResource resource, std::string& error) {
-    if (resource.id.empty() || resource.vertices.empty() || resource.indices.empty()) {
-        error = "mesh resource requires an id, vertices and indices";
+    if (sealed_) {
+        error = "resource catalog is sealed";
         return false;
+    }
+    if (resource.id.empty() || resource.vertices.empty() || resource.indices.empty() ||
+        resource.indices.size() % 3 != 0) {
+        error = "mesh resource requires an id, vertices and triangle indices";
+        return false;
+    }
+    for (const MeshVertex& vertex : resource.vertices) {
+        for (float value : vertex.position)
+            if (!std::isfinite(value)) {
+                error = "mesh vertex position is non-finite";
+                return false;
+            }
+        for (float value : vertex.normal)
+            if (!std::isfinite(value)) {
+                error = "mesh vertex normal is non-finite";
+                return false;
+            }
+        for (float value : vertex.uv)
+            if (!std::isfinite(value)) {
+                error = "mesh vertex UV is non-finite";
+                return false;
+            }
+        if (std::hypot(double(vertex.normal[0]), double(vertex.normal[1]),
+                       double(vertex.normal[2])) < 1.e-12) {
+            error = "mesh vertex normal is zero";
+            return false;
+        }
+    }
+    for (uint32_t index : resource.indices) {
+        if (index >= resource.vertices.size()) {
+            error = "mesh index is outside the vertex array";
+            return false;
+        }
     }
     auto [it, inserted] = meshes_.emplace(resource.id, std::move(resource));
     if (!inserted) {
@@ -181,8 +214,32 @@ bool ResourceCatalog::addMesh(MeshResource resource, std::string& error) {
 }
 
 bool ResourceCatalog::addMaterial(MaterialResource resource, std::string& error) {
+    if (sealed_) {
+        error = "resource catalog is sealed";
+        return false;
+    }
     if (resource.id.empty()) {
         error = "material resource requires an id";
+        return false;
+    }
+    for (float value : resource.baseColor) {
+        if (!std::isfinite(value) || value < 0.f || value > 1.f) {
+            error = "material base color must be finite and within [0, 1]";
+            return false;
+        }
+    }
+    for (float value : resource.emissionColor) {
+        if (!std::isfinite(value) || value < 0.f) {
+            error = "material emission color must be finite and non-negative";
+            return false;
+        }
+    }
+    if (!std::isfinite(resource.metallic) || resource.metallic < 0.f || resource.metallic > 1.f ||
+        !std::isfinite(resource.roughness) || resource.roughness < .01f || resource.roughness > 1.f ||
+        !std::isfinite(resource.transmission) || resource.transmission < 0.f || resource.transmission > 1.f ||
+        !std::isfinite(resource.refractiveIndex) || resource.refractiveIndex < 1.f || resource.refractiveIndex > 4.f ||
+        !std::isfinite(resource.emissionIntensity) || resource.emissionIntensity < 0.f || resource.emissionIntensity > 100.f) {
+        error = "material parameter is outside its supported range";
         return false;
     }
     auto [it, inserted] = materials_.emplace(resource.id, std::move(resource));
