@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <unordered_set>
+#include <utility>
 
 namespace cse::warp::scene {
 
@@ -38,7 +39,7 @@ bool Runtime::initialize(Scene scene, std::string& error) {
     for (auto& entry : children_) std::sort(entry.second.begin(), entry.second.end());
 
     for (const std::string& id : instanceIds) {
-        if (!recomputeSubtree(id, error)) return false;
+        if (instances_.at(id).parentId.empty() && !recomputeSubtree(id, error)) return false;
     }
 
     for (const std::string& id : instanceIds) {
@@ -58,8 +59,8 @@ bool Runtime::initialize(Scene scene, std::string& error) {
             item.partId = part.id;
             item.meshId = part.mesh;
             item.materialId = std::move(materialId);
-            item.worldTransform = multiplyMatrices(
-                state.worldTransform, matrixFromTransform(part.transform));
+            item.partTransform = matrixFromTransform(part.transform);
+            item.worldTransform = multiplyMatrices(state.worldTransform, item.partTransform);
             item.transformRevision = state.transformRevision;
             drawItemsByInstance_[id].push_back(drawItems_.size());
             drawItems_.push_back(std::move(item));
@@ -166,12 +167,7 @@ void Runtime::updateDrawItems(const std::string& instanceId) {
     const InstanceState& state = instances_.at(instanceId);
     for (size_t index : range->second) {
         DrawItem& item = drawItems_[index];
-        const Asset& asset = scene_.assets.at(item.assetId);
-        const auto part = std::find_if(asset.parts.begin(), asset.parts.end(),
-            [&](const Part& candidate) { return candidate.id == item.partId; });
-        if (part == asset.parts.end()) continue;
-        item.worldTransform = multiplyMatrices(
-            state.worldTransform, matrixFromTransform(part->transform));
+        item.worldTransform = multiplyMatrices(state.worldTransform, item.partTransform);
         item.transformRevision = state.transformRevision;
     }
 }
