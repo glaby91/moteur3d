@@ -152,7 +152,7 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     out.transmissionPercent = uint8_t(std::lround(std::clamp(src.transmission, 0.f, 1.f) * 100.f));
     out.refractiveIndex = std::clamp(src.refractive_index, 1.f, 4.f);
     out.reflectivityPercent = uint8_t(std::lround((1.f - out.roughnessScale) * 35.f));
-    out.reflectivityOverride = true;
+    out.reflectivityOverride = src.transmission<=0.f;
     out.emissionColor = {src.emission_color[0], src.emission_color[1], src.emission_color[2]};
     out.emissionIntensity = std::max(0.f, src.emission_intensity);
     out.emissionAuthored = out.emissionIntensity > 0.f;
@@ -165,7 +165,8 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     authored.insert(QStringLiteral("opticalMirror"), (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) != 0);
     if (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR)
         authored.insert(QStringLiteral("planarReflection"),QStringLiteral("enabled"));
-    out.waterSurface = authored.value(QStringLiteral("waterSurface")).toBool() || out.name == "cse_pool_water";
+    out.waterSurface = authored.value(QStringLiteral("waterSurface")).toBool() ||
+        authored.value(QStringLiteral("surfaceModel")).toString()==QStringLiteral("water") || out.name == "cse_pool_water";
 
     const QImage albedo = textureImage(scene, src.base_color_texture, error);
     if (!error.empty()) return false;

@@ -67,6 +67,8 @@ public:
         request_.options.reflections = true;
         request_.options.edgeAntialiasing = false;
         request_.options.maximumRayBounces = 4;
+        for (const auto& camera:scene_.viewpoints)
+            if (request_.shadowFocusPoints.size()<64) request_.shadowFocusPoints.push_back(camera.camera.target);
         request_.options.exposure = 0.95;
         setCamera(0);
         tick_.setTimerType(Qt::PreciseTimer);

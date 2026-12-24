@@ -1,4 +1,4 @@
-CSE WARP V18.006 / Windows x64
+CSE WARP V18.007 / Windows x64
 
 Extraire le dossier entier, puis ouvrir CSE_WARP.exe ou LANCER_WARP.bat.
 Conserver les dossiers backends, vulkan, shaders, materials et scene à côté de

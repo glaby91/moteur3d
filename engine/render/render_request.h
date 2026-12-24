@@ -157,6 +157,7 @@ struct RenderRequest {
     CameraView camera{};
     OutputTarget output{};
     LightingState lighting{};
+    std::vector<scene::Vec3> shadowFocusPoints;
     RenderOptions options{};
     // Backend-owned settings stay opaque to the neutral request contract.
     std::string backendOptionsJson = "{}";

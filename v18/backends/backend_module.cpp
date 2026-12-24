@@ -59,7 +59,7 @@ constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP
 
 const char* const supportedExtensions[]={
     CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
-    CSE_WARP_EXT_COMPUTE_GI_PROFILE
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS
 };
 const CseWarpBackendInfoV1 info = {
     sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
@@ -101,6 +101,19 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL createScene(void* raw,
         if (!adaptScene(*desc, scene->adapted, error)) {
             writeMessage(message, cap, error);
             return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+        }
+        for (uint32_t i=0;desc->extensions && i<desc->extension_count;++i) {
+            const auto& ext=desc->extensions[i];
+            if (ext.struct_size<sizeof(CseWarpExtensionV1) || ext.version!=1 || !ext.id ||
+                std::strcmp(ext.id,CSE_WARP_EXT_SHADOW_FOCUS)!=0 || !ext.data ||
+                ext.data_size<sizeof(CseWarpShadowFocusV1)) continue;
+            const auto& focus=*static_cast<const CseWarpShadowFocusV1*>(ext.data);
+            if (focus.struct_size<sizeof(focus) || !focus.xyz) continue;
+            for (uint32_t n=0;n<std::min(focus.point_count,64u);++n) {
+                const auto* p=focus.xyz+n*3;
+                if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]))
+                    scene->adapted.runtime->renderScene.shadowFocusPoints.push_back({p[0],p[1],p[2]});
+            }
         }
         scene->resourceRevision = desc->resource_revision;
         scene->transformRevision = desc->transform_revision;

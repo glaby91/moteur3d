@@ -1,6 +1,6 @@
 # WARP V18 backend contract
 
-**ABI 1.2 is the V18 host-to-renderer boundary.** It is a render-facing
+**ABI 1.3 is the V18 host-to-renderer boundary.** It is a render-facing
 projection of the V18 scene model, not another scene model and not a V17
 runtime dependency. The contract is defined in
 `engine/render/backend_contract.h`.
@@ -28,7 +28,7 @@ requested_minor)`. The returned API and backend-info structures start with
 `struct_size`, `abi_major` and `abi_minor`. ABI major must match; a module may
 accept an older minor only when it supports every field the host uses. ABI 1.1
 adds borrowed source-property JSON and spot/exterior light data to ABI 1.0.
-ABI 1.2 adds the raster MSAA extension and capability bit.
+ABI 1.2 adds the raster MSAA extension and capability bit. ABI 1.3 adds scene shadow focus points.
 Unknown tail fields are ignored according to `struct_size`. Unsupported versions,
 undersized mandatory structures and invalid indices return a status code.
 
@@ -234,3 +234,5 @@ prismatic joints and end-stop policies. It exposes the command and joint events,
 with per-joint targets. General-purpose script execution is outside this
 implementation. The V17 NRU012 research compositor requires its own V17.650
 compiled data and is not included in the V18 module set.
+
+The scene shadow-focus extension transports up to 64 authored camera targets to the retained shadow-map fitting code.

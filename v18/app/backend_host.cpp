@@ -77,7 +77,7 @@ bool BackendHost::select(const QString& id, QString& error) {
     return true;
 }
 
-bool BackendHost::prepare(const render::SceneDrawView& view, QString& error) {
+bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<scene::Vec3>& shadowFocus, QString& error) {
     if (snapshot_ && snapshot_->view.owner == view.owner &&
         snapshot_->view.resources == view.resources && snapshot_->view.transformRevision == view.transformRevision)
         return true;
@@ -198,6 +198,13 @@ bool BackendHost::prepare(const render::SceneDrawView& view, QString& error) {
     desc.material_count=uint32_t(s->materials.size()); desc.draw_item_count=uint32_t(s->draws.size());
     desc.resource_revision=s->resourceRevision; desc.transform_revision=view.transformRevision;
     desc.meshes=s->meshes.data(); desc.textures=s->textures.data(); desc.materials=s->materials.data(); desc.draw_items=s->draws.data();
+    std::vector<float> focus;
+    for (size_t i=0;i<std::min<size_t>(shadowFocus.size(),64);++i) {
+        const auto p=shadowFocus[i]; focus.insert(focus.end(),{float(p.x),float(p.y),float(p.z)});
+    }
+    CseWarpShadowFocusV1 focusData{sizeof(focusData),uint32_t(focus.size()/3),focus.data()};
+    CseWarpExtensionV1 focusExtension{sizeof(focusExtension),1,CSE_WARP_EXT_SHADOW_FOCUS,&focusData,sizeof(focusData),0};
+    desc.extensions=&focusExtension; desc.extension_count=1;
     char message[2048]{};
     if (api_->create_scene(instance_, &desc, &scene_, message, sizeof(message)) != CSE_WARP_BACKEND_OK) {
         error = QString::fromUtf8(message); if (error.isEmpty()) error = QStringLiteral("Préparation de scène impossible"); return false;
@@ -207,7 +214,7 @@ bool BackendHost::prepare(const render::SceneDrawView& view, QString& error) {
 
 bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error) {
     error.clear();
-    if (!api_ || !prepare(request.scene, error)) return false;
+    if (!api_ || !prepare(request.scene, request.shadowFocusPoints, error)) return false;
     const auto extent=request.output.extent;
     if (!extent.width || !extent.height || extent.width > 16384 || extent.height > 16384) {
         error=QStringLiteral("Résolution invalide"); return false;

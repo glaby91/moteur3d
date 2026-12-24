@@ -20,7 +20,7 @@ public:
     void close();
 private:
     struct Snapshot;
-    bool prepare(const render::SceneDrawView& view, QString& error);
+    bool prepare(const render::SceneDrawView& view, const std::vector<scene::Vec3>& shadowFocus, QString& error);
     bool software_;
     QString id_;
     QLibrary library_;

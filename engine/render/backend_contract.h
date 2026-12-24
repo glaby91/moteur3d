@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define CSE_WARP_BACKEND_ABI_MAJOR 1u
-#define CSE_WARP_BACKEND_ABI_MINOR 2u
+#define CSE_WARP_BACKEND_ABI_MINOR 3u
 #define CSE_WARP_BACKEND_NO_INDEX UINT32_MAX
 
 #if defined(_WIN32)
@@ -165,6 +165,13 @@ typedef struct CseWarpExtensionV1 {
 #define CSE_WARP_EXT_LUMATRACE_PROFILE "org.cse.warp.lumatrace.profile"
 #define CSE_WARP_EXT_NRU_COMPOSITION "org.cse.warp.nru.composition"
 #define CSE_WARP_EXT_RASTER_MSAA "org.cse.warp.raster.msaa"
+#define CSE_WARP_EXT_SHADOW_FOCUS "org.cse.warp.scene.shadow-focus"
+/* Scene extension. Points are packed XYZ triples in world coordinates. */
+typedef struct CseWarpShadowFocusV1 {
+    uint32_t struct_size;
+    uint32_t point_count;
+    const float* xyz;
+} CseWarpShadowFocusV1;
 typedef struct CseWarpRasterMsaaV1 {
     uint32_t struct_size;
     uint32_t samples; /* 1, 2, 4 or 8 */
