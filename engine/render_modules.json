@@ -905,7 +905,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "004",
+      "revision": "005",
       "engines": ["v18"],
       "optional": true,
       "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",
@@ -913,7 +913,16 @@
       "sources": [
         "v18/app/viewer_scene.h",
         "v18/app/viewer_scene.cpp",
-        "v18/app/main.cpp"
+        "v18/app/main.cpp",
+        "v18/app/benchmark.h",
+        "v18/app/benchmark.cpp",
+        "v18/app/benchmark_window.h",
+        "v18/app/benchmark_window.cpp",
+        "v18/app/github_store.h",
+        "v18/app/github_store.cpp",
+        "v18/app/update_service.h",
+        "v18/app/update_service.cpp",
+        "v18/updater/install.ps1"
       ]
     }
   ]

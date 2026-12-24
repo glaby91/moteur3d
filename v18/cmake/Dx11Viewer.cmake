@@ -1,5 +1,9 @@
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Multimedia)
 set(WARP_GIT_SHA "local" CACHE STRING "Git commit used for the viewer")
+set(WARP_GIT_BRANCH "local" CACHE STRING "Exact Git branch used for the viewer")
+if(NOT WARP_GIT_BRANCH MATCHES "^[A-Za-z0-9._/-]+$")
+    message(FATAL_ERROR "WARP_GIT_BRANCH contains unsupported characters")
+endif()
 string(SUBSTRING "${WARP_GIT_SHA}" 0 12 WARP_SHORT_SHA)
 
 add_executable(warp_viewer WIN32
@@ -10,13 +14,22 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/scene_physics.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_audio.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/profile_window.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/benchmark.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/benchmark_window.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/github_store.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/update_service.cpp"
     "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
-target_compile_definitions(warp_viewer PRIVATE WARP_GIT_SHA="${WARP_SHORT_SHA}")
+target_compile_definitions(warp_viewer PRIVATE WARP_GIT_SHA="${WARP_SHORT_SHA}"
+    WARP_GIT_FULL_SHA="${WARP_GIT_SHA}" WARP_GIT_BRANCH="${WARP_GIT_BRANCH}")
 target_link_libraries(warp_viewer PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Threads::Threads warp_v18_scene_runtime cse_warp::core)
 set_target_properties(warp_viewer PROPERTIES OUTPUT_NAME "CSE_WARP")
 set(branding "${V18_REPOSITORY_ROOT}/assets/branding")
 qt_add_resources(warp_viewer viewer_branding PREFIX "/branding"
     BASE "${branding}" FILES "${branding}/warp-v18-icon-01.svg")
+
+# The installer is embedded in the executable.
+qt_add_resources(warp_viewer viewer_updater PREFIX "/updater"
+    BASE "${V18_REPOSITORY_ROOT}/v18/updater" FILES "${V18_REPOSITORY_ROOT}/v18/updater/install.ps1")
 
 foreach(backend IN ITEMS warp_v18_backend_cpu_gi warp_v18_backend_vulkan
     warp_v18_backend_dx11_raster warp_v18_backend_dx11_compute warp_v18_backend_lumatrace)
@@ -29,6 +42,7 @@ foreach(backend IN ITEMS warp_v18_backend_cpu_gi warp_v18_backend_vulkan
     endif()
 endforeach()
 if(WIN32)
+    target_link_libraries(warp_viewer PRIVATE dxgi)
     add_custom_command(TARGET warp_viewer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:moteur3d_v16_core>"
             "$<TARGET_FILE_DIR:warp_viewer>/" VERBATIM)

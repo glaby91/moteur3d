@@ -130,3 +130,73 @@ instrumentées sont des fonctions et passes choisies. Les boucles par pixel,
 triangle et instruction shader ne sont pas chronométrées individuellement.
 Les horodatages GPU dépendent du backend et du pilote. Le coût de l’instrumentation
 et la précision des mesures restent à vérifier sur la machine cible.
+
+## Laboratoire et mises à jour V18.011
+
+Le bouton **Laboratoire** ouvre une fenêtre séparée. Choisir les backends,
+la campagne rapide ou complète et, facultativement, un rapport JSON de
+référence. Les vues et réglages sont identiques entre les variantes Z-Escargot
+activé et désactivé sur DX11, Vulkan et LumaTrace. Les backends Compute et CPU
+ont une seule variante. Les mesures portent sur des images hors écran et
+incluent la lecture des pixels et les échanges avec le backend. Le CPU utilise
+une résolution réduite de 320 × 180. Les campagnes produisent JSON et CSV,
+les échantillons bruts et les percentiles p50, p95 et p99. Une campagne
+interrompue conserve les résultats partiels déjà écrits. Une erreur de backend
+est signalée dans le rapport et dans la fenêtre.
+
+La comparaison utilise la scène, le matériel système identifié et les
+paramètres du scénario. L’adaptateur système indiqué peut différer du GPU
+réellement choisi par un backend. Les comparaisons entre machines et pilotes
+restent à contrôler manuellement. Les temps de profilage par fonction sont
+accessibles séparément dans **Profilage**.
+
+L’envoi facultatif des deux rapports sur GitHub nécessite la variable
+d’environnement CSE_WARP_BENCH_GITHUB_TOKEN avec accès Contents en écriture
+au dépôt choisi. Les rapports sont ajoutés sur la branche
+warp-benchmark-data. Aucune image n’est envoyée par ce mécanisme. Vérifier
+les métadonnées matérielles et les identifiants de caméra avant un partage public.
+
+Le workflow [laboratoire V18](../.github/workflows/warp-v18-laboratory.yml)
+se lance manuellement dans Actions sur la branche choisie. Il peut exécuter
+une campagne sur un runner Windows hébergé, stocker les données et publier
+un paquet de mise à jour. Le matériel du runner peut limiter ou empêcher
+certains backends. Le mode logiciel demande le pilote logiciel quand le
+backend le permet. Les résultats signalent les erreurs. Pour mesurer une carte
+précise, utiliser le laboratoire local sur cette carte.
+
+## Mises à jour
+
+**Outils → Vérifier les mises à jour** et le bouton **Mises à jour** ouvrent
+la même fenêtre. Une vérification non bloquante est affichée au démarrage
+quand elle est activée. La progression du téléchargement est affichée dans
+cette fenêtre. Une mise à jour vérifiée est installée à la fermeture de WARP.
+Le bouton d’installation permet aussi de fermer puis redémarrer WARP.
+La vérification automatique peut être désactivée dans cette fenêtre.
+
+La branche est fixée à la compilation. Un exécutable de main accepte uniquement
+un paquet publié pour main. Un exécutable de branche accepte uniquement un
+paquet publié pour cette branche exacte. Le commit candidat doit descendre du
+commit installé et appartenir à l’historique actuel de la branche. Aucun
+changement de branche n’est proposé. Les compilations locales sans SHA et
+branche renseignés ne sont pas mises à jour automatiquement.
+
+Pour publier, lancer manuellement le workflow laboratoire sur la branche
+voulue avec publish_update activé. Le paquet de mise à jour contient
+l’exécutable et ses dépendances et omet la scène et ses images. La scène
+installée est conservée. Le premier passage nécessite une installation V18.011
+complète avec sa scène et son fichier BUILD_INFO.json. Les futures mises à jour
+doivent rester compatibles avec cette scène. Pour une nouvelle scène, installer
+séparément son paquet.
+
+Le manifeste de publication contient la branche, le commit et le SHA-256 du
+ZIP. Le téléchargement et l’installation vérifient ce SHA-256. Le programme
+d’installation vérifie aussi l’identité du paquet, sauvegarde les fichiers
+remplacés et tente une restauration en cas d’erreur. Le journal et les
+sauvegardes se trouvent dans le dossier local de mises à jour de WARP.
+Une installation dans un dossier protégé peut échouer faute de droits.
+Aucune élévation automatique n’est demandée.
+
+Le dépôt de publication est glaby91/moteur3d. Un dépôt privé peut nécessiter
+CSE_WARP_UPDATE_GITHUB_TOKEN en lecture. Le SHA-256 vérifie la cohérence du
+paquet avec le manifeste publié. Il ne constitue pas une signature indépendante.
+Les droits de publication sur le dépôt doivent rester contrôlés.

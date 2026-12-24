@@ -1,0 +1,233 @@
+#include "benchmark.h"
+#include "github_store.h"
+#include "viewer_scene.h"
+#include "render_worker.h"
+#include <QCryptographicHash>
+#include <QCoreApplication>
+#include <vector>
+#include <utility>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QSysInfo>
+#include <QUuid>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <numeric>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <dxgi1_2.h>
+#endif
+
+namespace cse::warp::viewer {
+namespace {
+QString progressFile;
+QString arg(const QStringList& args,const QString& key,const QString& fallback={}) {
+    int i=args.indexOf(key); return i<0 ? fallback : args.value(i+1,fallback);
+}
+QByteArray digest(const QByteArray& data) {
+    return QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex();
+}
+bool save(const QString& path,const QByteArray& data) {
+    QSaveFile f(path); return f.open(QIODevice::WriteOnly) && f.write(data)==data.size() && f.commit();
+}
+QByteArray read(const QString& path) {
+    QFile f(path); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+void progress(const QString& line) {
+    if(!progressFile.isEmpty())save(progressFile,line.toUtf8());
+}
+QJsonArray vector(scene::Vec3 p) { return {p.x,p.y,p.z}; }
+QJsonObject cameraJson(const render::CameraView& c) {
+    return {{"position",vector(c.position)},{"target",vector(c.target)},{"up",vector(c.up)},
+        {"fov",c.fieldOfViewDegrees},{"axis",int(c.fieldOfViewAxis)},
+        {"near",c.nearPlane},{"far",c.farPlane}};
+}
+QJsonObject hardware() {
+    QJsonObject h{{"os",QSysInfo::prettyProductName()},{"arch",QSysInfo::currentCpuArchitecture()},
+        {"cpu",qEnvironmentVariable("PROCESSOR_IDENTIFIER")}};
+    if(h.value("cpu").toString().isEmpty()) {
+        const auto info=QString::fromUtf8(read("/proc/cpuinfo")).split('\n');
+        for(const auto& l:info) if(l.startsWith("model name")) {h.insert("cpu",l.section(':',1).trimmed());break;}
+    }
+#ifdef _WIN32
+    IDXGIFactory1* factory=nullptr; IDXGIAdapter1* adapter=nullptr;
+    if(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),reinterpret_cast<void**>(&factory)))) {
+        if(SUCCEEDED(factory->EnumAdapters1(0,&adapter))) {
+            DXGI_ADAPTER_DESC1 d{};
+            if(SUCCEEDED(adapter->GetDesc1(&d))) {
+                h.insert("system_adapter",QString::fromWCharArray(d.Description));
+                h.insert("vendor",int(d.VendorId)); h.insert("device",int(d.DeviceId));
+                h.insert("subsystem",double(d.SubSysId)); h.insert("revision",int(d.Revision));
+            }
+            adapter->Release();
+        }
+        factory->Release();
+    }
+#endif
+    return h; // System adapter identity is indicative, not proof of the selected GPU.
+}
+double percentile(std::vector<double> v,double p) {
+    if(v.empty()) return 0;
+    std::sort(v.begin(),v.end()); const double x=p*(v.size()-1);
+    const size_t a=size_t(x),b=std::min(a+1,v.size()-1); return v[a]+(v[b]-v[a])*(x-a);
+}
+QJsonObject statistics(const std::vector<double>& v) {
+    if(v.empty())return {};
+    return {{"count",int(v.size())},{"mean_ms",std::accumulate(v.begin(),v.end(),0.)/v.size()},
+        {"p50_ms",percentile(v,.5)},{"p95_ms",percentile(v,.95)},
+        {"p99_ms",percentile(v,.99)},{"max_ms",*std::max_element(v.begin(),v.end())}};
+}
+QString csvCell(QString s) { s.replace('"',"\"\""); return '"'+s+'"'; }
+QByteArray csvReport(const QJsonArray& results) {
+    QString text="scenario,backend,camera,variant,width,height,status,count,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,baseline_p50_ms,speedup\n";
+    for(const auto& value:results) {
+        const auto r=value.toObject(), s=r.value("wall").toObject(), comparison=r.value("comparison").toObject();
+        QStringList cells;
+        for(const auto& k:{"key","backend","camera","variant"}) cells<<csvCell(r.value(k).toString());
+        cells<<QString::number(r.value("width").toInt())<<QString::number(r.value("height").toInt())
+             <<csvCell(r.value("status").toString());
+        for(const auto& k:{"count","mean_ms","p50_ms","p95_ms","p99_ms","max_ms"})
+            cells<<QString::number(s.value(k).toDouble(),'g',10);
+        cells<<QString::number(comparison.value("baseline_p50_ms").toDouble(),'g',10)
+             <<QString::number(comparison.value("speedup").toDouble(),'g',10);
+        text+=cells.join(',')+'\n';
+    }
+    return text.toUtf8();
+}
+QJsonObject compare(const QJsonObject& baseline,const QJsonObject& meta,const QJsonObject& row) {
+    if(baseline.isEmpty())return {};
+    const auto old=baseline.value("metadata").toObject();
+    if(old.value("scene_sha256")!=meta.value("scene_sha256"))return {{"status","scene_mismatch"}};
+    if(old.value("hardware")!=meta.value("hardware"))return {{"status","hardware_mismatch"}};
+    for(const auto& value:baseline.value("results").toArray()) {
+        const auto r=value.toObject();
+        if(r.value("key")!=row.value("key") || r.value("status")!="ok")continue;
+        const double before=r.value("wall").toObject().value("p50_ms").toDouble();
+        const double after=row.value("wall").toObject().value("p50_ms").toDouble();
+        if(before>0 && after>0)return {{"status","matched"},{"baseline_p50_ms",before},
+            {"speedup",before/after},{"change_percent",100*(after-before)/before}};
+    }
+    return {{"status","scenario_missing"}};
+}
+}
+int runBenchmark(const QStringList& args) {
+    const QString folder=arg(args,"--scene",QCoreApplication::applicationDirPath()+"/scene");
+    const QString out=arg(args,"--benchmark-dir");
+    if(out.isEmpty() || !QDir().mkpath(out)) {progress("ERROR Dossier de sortie invalide");return 1;}
+    QDir dir(out);
+    progressFile=dir.filePath("benchmark.progress.txt");
+    const bool full=arg(args,"--benchmark-mode","quick")=="full";
+    const QStringList permitted={"dx11_raster","vulkan","lumatrace","dx11_compute","cpu_gi"};
+    const auto backends=arg(args,"--benchmark-backends","dx11_raster,vulkan,lumatrace").split(',',Qt::SkipEmptyParts);
+    if(backends.isEmpty()) {progress("ERROR Aucun backend");return 1;}
+    for(const auto& b:backends)if(!permitted.contains(b)) {progress("ERROR Backend invalide");return 1;}
+    QJsonObject baseline;
+    const auto baselinePath=arg(args,"--benchmark-baseline");
+    if(!baselinePath.isEmpty()) {
+        baseline=QJsonDocument::fromJson(read(baselinePath)).object();
+        if(baseline.value("schema").toInt()!=1) {progress("ERROR Référence incompatible");return 1;}
+    }
+    try {
+        progress("INFO Chargement de scène");
+        auto scene=load(folder);
+        if(scene.viewpoints.empty() || !scene.runtime) {progress("ERROR Scène vide");return 1;}
+        const auto manifest=read(QDir(folder).filePath("scene-resources.json"));
+        if(manifest.isEmpty()) {progress("ERROR Manifeste absent");return 1;}
+        const QString sceneHash=QString::fromLatin1(digest(manifest));
+        QJsonObject meta{{"scene_sha256",sceneHash},{"hardware",hardware()},
+            {"build",QStringLiteral(WARP_GIT_FULL_SHA)},{"branch",QStringLiteral(WARP_GIT_BRANCH)},
+            {"mode",full ? "full" : "quick"},{"created_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
+            {"measurement","offscreen synchronous wall time including host and readback"},
+            {"gpu_identity","system adapter 0; actual backend adapter may differ"}};
+        QJsonArray results;
+        bool anyFailure=false;
+        auto writeReport=[&](const QString& name,const QString& status) {
+            QJsonObject report{{"schema",1},{"status",status},{"metadata",meta},{"results",results}};
+            return save(dir.filePath(name),QJsonDocument(report).toJson(QJsonDocument::Indented));
+        };
+        std::vector<size_t> preferred;
+        for(size_t i=0;i<scene.viewpoints.size();++i)if(scene.viewpoints[i].preview)preferred.push_back(i);
+        if(preferred.empty())for(size_t i=0;i<scene.viewpoints.size();++i)preferred.push_back(i);
+        const size_t n=std::min<size_t>(full ? 6 : 3,preferred.size());
+        std::vector<size_t> views;
+        for(size_t i=0;i<n;++i) views.push_back(preferred[i*preferred.size()/n]);
+        const int warmup=full?3:1, repeats=full?12:3;
+        const QString cancel=arg(args,"--benchmark-cancel-file");
+        auto cancelled=[&]{return !cancel.isEmpty() && QFile::exists(cancel);};
+        RenderWorker worker(args.contains("--software"));
+        uint64_t frameId=0;
+        for(const auto& backend:backends) for(const auto view:views) {
+            const bool optical=backend=="dx11_raster"||backend=="vulkan"||backend=="lumatrace";
+            const QStringList variants=optical ? QStringList{"escargot_off","escargot_on"} : QStringList{"default"};
+            for(const auto& variant:variants) {
+                if(cancelled()) {writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;}
+                const bool cpu=backend=="cpu_gi";
+                const int width=cpu ? 320 : full ? 1366 : 960;
+                const int height=cpu ? 180 : full ? 768 : 540;
+                render::RenderRequest request;
+                request.backendId=backend.toStdString(); request.scene=render::makeSceneDrawView(scene.runtime);
+                request.camera=scene.viewpoints[view].camera; request.lighting=scene.lighting;
+                request.output.extent={uint32_t(width),uint32_t(height)};
+                request.options.escargot=variant=="escargot_on";
+                request.options.msaaSamples=1; request.options.sampleCount=1;
+                request.options.maximumRayBounces=4; request.options.functionProfiling=false;
+                for(const auto& p:scene.viewpoints)if(request.shadowFocusPoints.size()<64)request.shadowFocusPoints.push_back(p.camera.target);
+                QJsonObject spec{{"backend",backend},{"camera",scene.viewpoints[view].id},{"pose",cameraJson(request.camera)},
+                    {"variant",variant},{"width",width},{"height",height},{"scene_sha256",sceneHash},
+                    {"software",args.contains("--software")},{"msaa",1},{"samples",1},{"bounces",4},{"shadows",true}};
+                const QString key=QString::fromLatin1(digest(QJsonDocument(spec).toJson(QJsonDocument::Compact)));
+                QJsonObject row=spec; row.insert("key",key);
+                std::vector<double> wall,renderTime; QJsonArray raw; QString failure,version;
+                progress("CASE "+backend+" "+scene.viewpoints[view].id+" "+variant);
+                for(int i=-warmup;i<repeats;++i) {
+                    if(cancelled()) {writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;}
+                    request.frameId=++frameId;
+                    const auto start=std::chrono::steady_clock::now();
+                    auto frame=worker.renderSync(request);
+                    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+                    const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
+                    version=diag.value("version").toString();
+                    if(!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
+                        failure=frame.error.isEmpty() ? "Image absente ou repli de fonctionnalité" : frame.error; break;
+                    }
+                    if(i>=0) {wall.push_back(ms);renderTime.push_back(frame.milliseconds);
+                        raw.append(QJsonObject{{"wall_ms",ms},{"worker_ms",frame.milliseconds}});}
+                }
+                if(!failure.isEmpty())anyFailure=true;
+                row.insert("status",failure.isEmpty() ? "ok" : "failed"); row.insert("error",failure);
+                row.insert("backend_version",version); row.insert("warmup",warmup); row.insert("repeats",repeats);
+                row.insert("wall",statistics(wall)); row.insert("worker",statistics(renderTime)); row.insert("samples",raw);
+                if(failure.isEmpty()) row.insert("comparison",compare(baseline,meta,row));
+                results.append(row);
+                if(!writeReport("benchmark.partial.json","running")) {progress("ERROR Écriture impossible");return 1;}
+            }
+        }
+        if(!writeReport("benchmark.json",anyFailure ? "completed_with_errors" : "complete") || !save(dir.filePath("benchmark.csv"),csvReport(results))) {
+            progress("ERROR Export impossible");return 1;
+        }
+        QFile::remove(dir.filePath("benchmark.partial.json"));
+        const auto upload=arg(args,"--benchmark-upload-repo");
+        if(!upload.isEmpty()) {
+            QString error;
+            if(!storeBenchmarkOnGitHub(upload,dir.absolutePath(),error)) {
+                progress("UPLOAD_ERROR "+error);return 3;
+            }
+            progress("UPLOADED "+upload);
+        }
+        progress(anyFailure ? "DONE_WITH_ERRORS" : "DONE");return anyFailure ? 4 : 0;
+    } catch(const std::exception& e) {progress("ERROR "+QString::fromUtf8(e.what()));return 1;}
+}
+}

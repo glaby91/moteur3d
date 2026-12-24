@@ -89,7 +89,7 @@ jobs:
           cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64
           "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON
           "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18"
-          "-DWARP_BUILD_DX11_VIEWER=$env:BUILD_VIEWER" "-DWARP_GIT_SHA=$env:GITHUB_SHA"
+          "-DWARP_BUILD_DX11_VIEWER=$env:BUILD_VIEWER" "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
           "-DM3D_REQUIRE_VULKAN=$env:BUILD_VIEWER" -DWARP_BUILD_BACKEND_MODULES=ON
       - name: Build only the V18 runtime and smoke target
         run: cmake --build build-v18 --config Release --target warp_v18_scene_pack_smoke warp_v18_physics_smoke --parallel 4

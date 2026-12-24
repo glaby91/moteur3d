@@ -1,0 +1,143 @@
+name: WARP V18 laboratory and update package
+run-name: WARP V18 laboratory - ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        description: Run the performance campaign
+        type: boolean
+        default: true
+      mode:
+        description: Campaign size
+        type: choice
+        options: [quick, full]
+        default: quick
+      software:
+        description: Use software rendering where supported
+        type: boolean
+        default: true
+      store_data:
+        description: Store JSON and CSV on the benchmark data branch
+        type: boolean
+        default: false
+      publish_update:
+        description: Publish a branch-specific Windows update release
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  laboratory:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Configure and build viewer
+        run: |
+          cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=OFF -DWARP_BUILD_DX11_VIEWER=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-v18 --config Release --target warp_viewer --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble portable runtime
+        run: |
+          $root = Join-Path $PWD 'warp-runtime'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Copy-Item build-v18/Release/CSE_WARP.exe,build-v18/Release/moteur3d_v16_core.dll $root
+          foreach ($dir in @('backends','vulkan','shaders','materials','audio')) {
+            Copy-Item "build-v18/Release/$dir" "$root/$dir" -Recurse
+          }
+          windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --dir $root "$root/CSE_WARP.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "$env:QT_ROOT_DIR/bin/Qt6Network.dll" $root
+          $vswhere = Join-Path (Get-Item 'Env:ProgramFiles(x86)').Value 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 tools not found' }
+          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory |
+            Where-Object { $_.Parent.Parent.Name -as [version] } |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
+          if (!$crt) { throw 'MSVC runtime not found' }
+          Copy-Item "$($crt.FullName)/*.dll" $root
+          @{product='CSE WARP V18'; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME;
+            build=$env:GITHUB_RUN_NUMBER} | ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
+      - name: Prepare reference scene for campaign
+        if: inputs.benchmark
+        env:
+          SCENE_URL: https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip
+          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f392797e4bf0d24c3081b14
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'scene.zip'
+          curl.exe --fail --location --silent --show-error --retry 2 --output $archive $env:SCENE_URL
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:SCENE_SHA256) { throw 'Scene checksum mismatch' }
+          python v18/tools/import_legacy_scene.py $archive "$env:RUNNER_TEMP/scene-v18"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run campaign
+        if: inputs.benchmark
+        env:
+          CAMPAIGN_MODE: ${{ inputs.mode }}
+          SOFTWARE: ${{ inputs.software }}
+          STORE_DATA: ${{ inputs.store_data }}
+          CSE_WARP_BENCH_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $out = Join-Path $PWD 'benchmark-results'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $arguments = @('--benchmark-run','--scene',('"{0}"' -f "$env:RUNNER_TEMP/scene-v18"),
+            '--benchmark-dir',('"{0}"' -f $out),'--benchmark-mode',$env:CAMPAIGN_MODE,
+            '--benchmark-backends','dx11_raster,vulkan,lumatrace')
+          if ($env:SOFTWARE -eq 'true') { $arguments += '--software' }
+          if ($env:STORE_DATA -eq 'true') { $arguments += @('--benchmark-upload-repo', $env:GITHUB_REPOSITORY) }
+          $p = Start-Process -FilePath "$PWD/warp-runtime/CSE_WARP.exe" -ArgumentList $arguments -WorkingDirectory "$PWD/warp-runtime" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Campaign exited with $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.benchmark
+        with:
+          name: warp-benchmark-${{ github.run_number }}
+          path: |
+            benchmark-results/benchmark.json
+            benchmark-results/benchmark.csv
+            benchmark-results/benchmark.partial.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Publish update package without scene images
+        if: inputs.publish_update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $root = (Resolve-Path 'warp-runtime').Path
+          $zip = Join-Path $PWD 'CSE-WARP-Windows-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory($root,$zip)
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sha = [Security.Cryptography.SHA256]::Create()
+          try { $branchHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($env:GITHUB_REF_NAME))).Replace('-','').ToLowerInvariant().Substring(0,12) }
+          finally { $sha.Dispose() }
+          $tag = "warp-v18-$branchHash-$env:GITHUB_SHA"
+          $manifest = @{schema=1; branch=$env:GITHUB_REF_NAME; commit=$env:GITHUB_SHA;
+            asset='CSE-WARP-Windows-x64.zip'; sha256=$hash} | ConvertTo-Json -Compress
+          $manifest | Set-Content update-manifest.json -Encoding utf8NoBOM
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'This commit already has an update release; releases are immutable' }
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "WARP V18 $env:GITHUB_REF_NAME $env:GITHUB_SHA" --notes-file update-manifest.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -3,6 +3,9 @@
 #include "scene_physics.h"
 #include "scene_audio.h"
 #include "profile_window.h"
+#include "benchmark.h"
+#include "benchmark_window.h"
+#include "update_service.h"
 #include "../../engine/render/function_profile.h"
 
 #include "../../v17/weather/solar_cycle.h"
@@ -24,6 +27,9 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMainWindow>
+#include <QMenuBar>
+#include <QMenu>
+#include <QAction>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -408,8 +414,9 @@ private:
 
 class Viewer final : public QMainWindow {
 public:
-    Viewer(Scene data, bool software, bool captureMode, const QString& initialBackend) : scene_(std::move(data)), physics_(scene_.runtime),
+    Viewer(Scene data, bool software, bool captureMode, const QString& initialBackend,const QString& sceneFolder, UpdateService& updates) : scene_(std::move(data)), physics_(scene_.runtime),
         authoredLighting_(scene_.lighting) {
+        sceneFolder_=sceneFolder;
         const auto revision = QString::fromStdString(scene_.runtime->scene().revision);
         setWindowTitle(QString("CSE WARP %1  ·  Scène %2  ·  %3")
             .arg(QApplication::applicationVersion(), revision, QStringLiteral(WARP_GIT_SHA)));
@@ -486,8 +493,14 @@ public:
         auto* environmentButton=new QPushButton("Environnement",settingsBar);
         auto* audioButton=new QPushButton("Audio",settingsBar);
         auto* profileButton=new QPushButton("Profilage",settingsBar);
+        auto* benchButton=new QPushButton("Laboratoire",settingsBar);
+        auto* updateButton=new QPushButton("Mises à jour",settingsBar);
         settingsRow->addStretch(); settingsRow->addWidget(modulesButton); settingsRow->addWidget(debugButton); settingsRow->addWidget(physicsButton);
         settingsRow->addWidget(environmentButton); settingsRow->addWidget(audioButton); settingsRow->addWidget(profileButton);
+        settingsRow->addWidget(benchButton); settingsRow->addWidget(updateButton);
+        connect(updateButton,&QPushButton::clicked,this,[this,&updates]{updates.showDialog(this);});
+        auto* updateAction=menuBar()->addMenu("Outils")->addAction("Vérifier les mises à jour…");
+        connect(updateAction,&QAction::triggered,this,[this,&updates]{updates.showDialog(this);});
         auto* bottom = new QWidget(panel);
         auto* info = new QHBoxLayout(bottom);
         info->setContentsMargins(14,7,14,7);
@@ -547,6 +560,10 @@ public:
         connect(environmentButton,&QPushButton::clicked,this,[this]{ showPanel(environmentDock_); });
         connect(audioButton,&QPushButton::clicked,this,[this]{ showPanel(soundDock_); });
         connect(profileButton,&QPushButton::clicked,this,[this]{ openProfiler(); });
+        connect(benchButton,&QPushButton::clicked,this,[this]{
+            if(!benchWindow_)benchWindow_=new BenchmarkWindow(sceneFolder_,this);
+            benchWindow_->show();benchWindow_->raise();benchWindow_->activateWindow();
+        });
         auto select = [this, cameras, fov] {
             view_->setCamera(cameras->currentIndex());
             const QSignalBlocker block(fov); fov->setValue(view_->fov());
@@ -899,6 +916,8 @@ private:
     Scene scene_;
     ScenePhysics physics_;
     SceneAudio audio_;
+    QString sceneFolder_;
+    BenchmarkWindow* benchWindow_=nullptr;
     ProfileWindow* profileWindow_=nullptr;
     render::LightingState authoredLighting_;
     Viewport* view_ = nullptr;
@@ -922,6 +941,9 @@ int main(int argc, char** argv) {
     app.setApplicationVersion(QString("V%1.%2").arg(CSE_WARP_ENGINE_MAJOR)
         .arg(int(CSE_WARP_ENGINE_BUILD), 3, 10, QLatin1Char('0')));
     const auto args = app.arguments();
+    if(args.contains("--benchmark-run"))return cse::warp::viewer::runBenchmark(args);
+    if(args.contains("--update-check"))return cse::warp::viewer::runUpdateCheck(args);
+    cse::warp::viewer::UpdateService updates;
     const bool profileAtStartup=args.contains("--profile");
     if(profileAtStartup) cse::warp::profile::setActivitiesEnabled(true);
     auto parameter = [&](const QString& name, const QString& fallback) {
@@ -941,7 +963,7 @@ int main(int argc, char** argv) {
         using namespace cse::warp::viewer;
         QStringList startupHistory;
         auto scene=exporting ? load(folder) : loadWithProgress(folder,startupHistory);
-        Viewer window(std::move(scene), args.contains("--software"), exporting, parameter("--backend",{}));
+        Viewer window(std::move(scene), args.contains("--software"), exporting, parameter("--backend",{}),folder,updates);
         window.addStartupLog(startupHistory);
         if (exporting && args.contains("--size")) {
             const auto parts=parameter("--size",{}).split('x');
@@ -956,7 +978,8 @@ int main(int argc, char** argv) {
             window.exportViews(output, log, args.contains("--check-all-views"),parameter("--camera",{}));
             return 0;
         }
-        return app.exec();
+        updates.startAutomatic();
+        const int result=app.exec(); updates.onExit(); return result;
     } catch (const std::exception& e) {
         if (exporting) log.write(e.what());
         else QMessageBox::critical(nullptr, "CSE WARP — démarrage", QString::fromUtf8(e.what()));

@@ -1,0 +1,294 @@
+#include "update_service.h"
+#include <QApplication>
+#include <QCheckBox>
+#include <QCryptographicHash>
+#include <QDialog>
+#include <QDir>
+#include <QEventLoop>
+#include <QElapsedTimer>
+#include <functional>
+#include <QFile>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLockFile>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QProcess>
+#include <QProgressBar>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
+
+namespace cse::warp::viewer {
+namespace {
+const QString repo="glaby91/moteur3d";
+const QString branch=QString::fromUtf8(WARP_GIT_BRANCH);
+const QString installed=QString::fromUtf8(WARP_GIT_FULL_SHA).toLower();
+bool shaValid(const QString& s) {
+    static const QRegularExpression re("^[0-9a-f]{40}$"); return re.match(s).hasMatch();
+}
+bool hashValid(const QString& s) {
+    static const QRegularExpression re("^[0-9a-f]{64}$"); return re.match(s).hasMatch();
+}
+QString branchPrefix() {
+    return "warp-v18-"+QString::fromLatin1(QCryptographicHash::hash(branch.toUtf8(),QCryptographicHash::Sha256).toHex().left(12))+"-";
+}
+QByteArray readFile(const QString& path) {
+    QFile f(path); return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();
+}
+QJsonObject readJson(const QString& path) { return QJsonDocument::fromJson(readFile(path)).object(); }
+bool writeJson(const QString& path,const QJsonObject& value) {
+    QSaveFile f(path); const auto bytes=QJsonDocument(value).toJson();
+    return f.open(QIODevice::WriteOnly) && f.write(bytes)==bytes.size() && f.commit();
+}
+QString fileHash(const QString& path) {
+    QFile f(path); if(!f.open(QIODevice::ReadOnly))return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    return hash.addData(&f)?QString::fromLatin1(hash.result().toHex()):QString();
+}
+struct Response { int code=0; QByteArray body; };
+Response get(QNetworkAccessManager& net,const QString& path) {
+    QNetworkRequest req(QUrl("https://api.github.com/repos/"+repo+path));
+    req.setRawHeader("Accept","application/vnd.github+json");
+    req.setRawHeader("User-Agent","CSE-WARP-updater");
+    const auto token=qgetenv("CSE_WARP_UPDATE_GITHUB_TOKEN");
+    if(!token.isEmpty())req.setRawHeader("Authorization","Bearer "+token);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+    auto* reply=net.get(req); QEventLoop loop; QTimer timer; timer.setSingleShot(true);
+    QObject::connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);
+    QObject::connect(&timer,&QTimer::timeout,&loop,&QEventLoop::quit);
+    timer.start(30000); loop.exec();
+    Response r;
+    if(reply->isFinished()) {r.code=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();r.body=reply->readAll();}
+    else reply->abort();
+    reply->deleteLater();return r;
+}
+bool allowedDownload(const QUrl& u) {
+    return u.scheme()=="https" && (u.host()=="release-assets.githubusercontent.com" ||
+        u.host()=="objects.githubusercontent.com" || u.host()=="github.com");
+}
+// The API request may carry a token. Redirected requests never carry it.
+bool download(QNetworkAccessManager& net,qint64 asset,const QString& path,const QString& expected,const std::function<void(qint64)>& progress) {
+    QUrl url("https://api.github.com/repos/"+repo+"/releases/assets/"+QString::number(asset));
+    for(int redirects=0;redirects<4;++redirects) {
+        QNetworkRequest req(url);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+        req.setRawHeader("Accept","application/octet-stream");req.setRawHeader("User-Agent","CSE-WARP-updater");
+        if(redirects==0) {const auto token=qgetenv("CSE_WARP_UPDATE_GITHUB_TOKEN");
+            if(!token.isEmpty())req.setRawHeader("Authorization","Bearer "+token);}
+        QSaveFile out(path); if(!out.open(QIODevice::WriteOnly))return false;
+        QCryptographicHash hash(QCryptographicHash::Sha256); qint64 size=0; bool failed=false;
+        QElapsedTimer clock; clock.start();
+        auto* reply=net.get(req); QEventLoop loop; QTimer timer; timer.setSingleShot(true);
+        auto consume=[&] {
+            const int code=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if(code!=200)return;
+            const auto data=reply->readAll(); size+=data.size();
+            if(size>qint64(2)*1024*1024*1024 || out.write(data)!=data.size()) {failed=true;reply->abort();return;}
+            hash.addData(data);
+            if(clock.elapsed()>=250) {progress(size);clock.restart();}
+        };
+        QObject::connect(reply,&QNetworkReply::readyRead,&loop,consume);
+        QObject::connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);
+        QObject::connect(&timer,&QTimer::timeout,&loop,&QEventLoop::quit);
+        timer.start(15*60*1000);loop.exec();
+        const int code=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto location=reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+        if(reply->isFinished() && code==200 && !failed)consume();
+        const bool ok=reply->isFinished() && reply->error()==QNetworkReply::NoError && code==200 &&
+            !failed && size>0 && QString::fromLatin1(hash.result().toHex())==expected;
+        if(!reply->isFinished())reply->abort();
+        reply->deleteLater();
+        if(ok)return out.commit();
+        out.cancelWriting();
+        url=url.resolved(location);
+        if(code<300 || code>=400 || !allowedDownload(url))return false;
+    }
+    return false;
+}
+}
+int runUpdateCheck(const QStringList& args) {
+    const int i=args.indexOf("--update-dir"); if(i<0)return 2;
+    const QString dir=args.value(i+1); if(dir.isEmpty() || !QDir().mkpath(dir))return 2;
+    const QString statusPath=QDir(dir).filePath("status.json"), package=QDir(dir).filePath("package.zip");
+    QLockFile lock(QDir(dir).filePath("check.lock"));
+    if(!lock.tryLock(0))return 2;
+    const auto stagedPath=QDir(dir).filePath("staged.json");
+    auto finish=[&](const QString& state,const QString& message,QJsonObject extra=QJsonObject{}) {
+        extra.insert("state",state);extra.insert("message",message);extra.insert("branch",branch);
+        extra.insert("installed",installed);writeJson(statusPath,extra);
+    };
+    if(!shaValid(installed) || branch=="local") {finish("disabled","Compilation locale sans branche et commit Git identifiés.");return 0;}
+    QNetworkAccessManager net;
+    const auto headResponse=get(net,"/commits/"+QString::fromLatin1(QUrl::toPercentEncoding(branch)));
+    const auto head=QJsonDocument::fromJson(headResponse.body).object().value("sha").toString().toLower();
+    if(headResponse.code!=200 || !shaValid(head)) {
+        finish("error","La branche de cette version est inaccessible sur GitHub.");return 1;
+    }
+    auto relation=[&](const QString& base,const QString& target) {
+        if(base==target)return QString("identical");
+        const auto response=get(net,"/compare/"+base+"..."+target);
+        return response.code==200 ? QJsonDocument::fromJson(response.body).object().value("status").toString() : QString();
+    };
+    QString bestCommit,bestDigest;
+    qint64 bestAsset=0,bestSize=0;
+    for(int page=1;page<=10;++page) {
+        const auto response=get(net,"/releases?per_page=100&page="+QString::number(page));
+        if(response.code!=200) {finish("error",QString("GitHub inaccessible (%1).").arg(response.code));return 1;}
+        const auto releases=QJsonDocument::fromJson(response.body).array();
+        for(const auto& item:releases) {
+            const auto release=item.toObject();
+            if(release.value("draft").toBool())continue;
+            const auto tag=release.value("tag_name").toString();
+            if(!tag.startsWith(branchPrefix()))continue;
+            const auto manifest=QJsonDocument::fromJson(release.value("body").toString().toUtf8()).object();
+            const auto commit=manifest.value("commit").toString().toLower();
+            const auto digest=manifest.value("sha256").toString().toLower();
+            if(manifest.value("schema").toInt()!=1 || manifest.value("branch").toString()!=branch ||
+               !shaValid(commit) || tag!=branchPrefix()+commit || !hashValid(digest) ||
+               manifest.value("asset").toString()!="CSE-WARP-Windows-x64.zip")continue;
+            if(relation(bestCommit.isEmpty()?installed:bestCommit,commit)!="ahead")continue;
+            const auto onBranch=relation(commit,head);
+            if(onBranch!="ahead" && onBranch!="identical")continue;
+            qint64 asset=0,size=0;
+            for(const auto& a:release.value("assets").toArray()) {
+                const auto o=a.toObject(); if(o.value("name").toString()==manifest.value("asset").toString()) {
+                    asset=o.value("id").toVariant().toLongLong();size=o.value("size").toVariant().toLongLong();
+                }
+            }
+            if(asset<=0)continue;
+            bestCommit=commit;bestDigest=digest;bestAsset=asset;bestSize=size;
+            if(bestCommit==head)break;
+        }
+        if(bestCommit==head || releases.size()<100)break;
+    }
+    if(!bestCommit.isEmpty()) {
+        auto progress=[&](qint64 received) {
+            finish("downloading","Téléchargement de la mise à jour…",
+                {{"received",double(received)},{"total",double(bestSize)}});
+        };
+        if(fileHash(package)!=bestDigest && !download(net,bestAsset,package,bestDigest,progress)) {
+            finish("error","Téléchargement ou vérification SHA-256 impossible.");return 1;
+        }
+        if(!writeJson(stagedPath,{{"state","ready"},{"branch",branch},{"installed",installed},
+                {"commit",bestCommit},{"sha256",bestDigest}})) {
+            finish("error","Impossible de mémoriser la mise à jour.");return 1;
+        }
+        finish("ready","Mise à jour vérifiée, prête pour la fermeture de WARP.",
+            {{"commit",bestCommit},{"sha256",bestDigest}});return 0;
+    }
+    QFile::remove(stagedPath);
+    finish("current","Aucune version plus récente publiée pour cette branche.");return 0;
+}
+
+UpdateService::UpdateService(QObject* parent):QObject(parent) {
+    directory_=QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+        .filePath("updates/"+QString::fromLatin1(QCryptographicHash::hash((branch+":"+installed).toUtf8(),
+            QCryptographicHash::Sha256).toHex().left(24)));
+    QDir().mkpath(directory_);
+    process_=new QProcess(this);
+    connect(process_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e) {
+        if(e==QProcess::FailedToStart) {
+            writeJson(QDir(directory_).filePath("status.json"),{{"state","error"},{"message","Démarrage du contrôle impossible."}});
+            refresh();
+        }
+    });
+    connect(process_,&QProcess::finished,this,[this](int,QProcess::ExitStatus){refresh();});
+    auto* timer=new QTimer(this);timer->setInterval(500);
+    connect(timer,&QTimer::timeout,this,[this]{if(process_->state()!=QProcess::NotRunning)refresh();});
+    timer->start();
+}
+void UpdateService::startAutomatic() {
+    if(QSettings().value("updates/automatic",true).toBool() && shaValid(installed) && branch!="local") {
+        showDialog(nullptr);
+        startupDialog_=true;
+        check();
+    }
+}
+void UpdateService::check() {
+    if(process_->state()!=QProcess::NotRunning)return;
+    writeJson(QDir(directory_).filePath("status.json"),{{"state","checking"},{"message","Vérification de la branche "+branch+"…"}});
+    refresh();
+    process_->start(QCoreApplication::applicationFilePath(),{"--update-check","--update-dir",directory_});
+}
+void UpdateService::refresh() {
+    const auto state=readJson(QDir(directory_).filePath("status.json"));
+    const auto message=state.value("message").toString("Aucune vérification effectuée.");
+    if(status_)status_->setText(message);
+    if(startupDialog_ && dialog_ && state.value("state")=="current") {
+        QTimer::singleShot(1800,this,[this]{if(startupDialog_ && dialog_) {dialog_->close();startupDialog_=false;}});
+    }
+    if(dialog_) {
+        auto* bar=dialog_->findChild<QProgressBar*>("updateProgress");
+        if(bar) {
+            const auto code=state.value("state").toString();
+            bar->setVisible(code=="checking" || code=="downloading");
+            const double total=state.value("total").toDouble();
+            if(total>0) {bar->setRange(0,100);bar->setValue(int(100*state.value("received").toDouble()/total));}
+            else bar->setRange(0,0);
+        }
+        auto* button=dialog_->findChild<QPushButton*>("installUpdate");
+        if(button)button->setEnabled(state.value("state")=="ready");
+    }
+}
+void UpdateService::showDialog(QWidget* parent) {
+    if(parent)startupDialog_=false;
+    if(dialog_) {dialog_->show();dialog_->raise();dialog_->activateWindow();return;}
+    dialog_=new QDialog(parent);dialog_->setAttribute(Qt::WA_DeleteOnClose);
+    dialog_->setWindowFlag(Qt::Window,true);dialog_->setWindowTitle("CSE WARP — Mises à jour");dialog_->resize(480,240);
+    auto* layout=new QVBoxLayout(dialog_);
+    auto* info=new QLabel("Branche fixe : "+branch+"\nCommit : "+installed,dialog_);info->setWordWrap(true);
+    layout->addWidget(info);
+    automatic_=new QCheckBox("Vérifier au démarrage et installer à la fermeture",dialog_);
+    automatic_->setChecked(QSettings().value("updates/automatic",true).toBool());
+    layout->addWidget(automatic_);
+    connect(automatic_,&QCheckBox::toggled,this,[](bool on){QSettings().setValue("updates/automatic",on);});
+    status_=new QLabel(dialog_);status_->setWordWrap(true);layout->addWidget(status_);
+    auto* bar=new QProgressBar(dialog_);bar->setObjectName("updateProgress");layout->addWidget(bar);
+    auto* buttons=new QHBoxLayout;auto* checkButton=new QPushButton("Vérifier maintenant",dialog_);
+    auto* installButton=new QPushButton("Installer et redémarrer",dialog_);installButton->setObjectName("installUpdate");
+    buttons->addWidget(checkButton);buttons->addWidget(installButton);layout->addLayout(buttons);
+    connect(checkButton,&QPushButton::clicked,this,[this]{check();});
+    connect(installButton,&QPushButton::clicked,this,[this]{
+        if(QMessageBox::question(dialog_,"Installer la mise à jour","Fermer WARP et le redémarrer après installation ?")==QMessageBox::Yes) {
+            installRequested_=true;restart_=true;QApplication::quit();
+        }
+    });
+    connect(dialog_,&QObject::destroyed,this,[this]{dialog_=nullptr;status_=nullptr;automatic_=nullptr;startupDialog_=false;});
+    refresh();dialog_->show();
+}
+void UpdateService::install(bool restart) {
+#ifdef _WIN32
+    const auto state=readJson(QDir(directory_).filePath("staged.json"));
+    const auto digest=state.value("sha256").toString(), commit=state.value("commit").toString();
+    const auto package=QDir(directory_).filePath("package.zip");
+    if(state.value("state")!="ready" || state.value("branch")!=branch || state.value("installed")!=installed ||
+       !shaValid(commit) || !hashValid(digest) || fileHash(package)!=digest)return;
+    QFile resource(":/updater/install.ps1");
+    if(!resource.open(QIODevice::ReadOnly))return;
+    const auto script=QDir(directory_).filePath("install.ps1");
+    QSaveFile out(script);const auto bytes=resource.readAll();
+    if(!out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit())return;
+    QStringList args{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",script,
+        "-ProcessId",QString::number(QCoreApplication::applicationPid()),"-InstallDir",QCoreApplication::applicationDirPath(),
+        "-StageDir",directory_,"-ExpectedHash",digest,"-Branch",branch,"-Commit",commit,"-Installed",installed};
+    if(restart)args<<"-Restart";
+    QProcess::startDetached("powershell.exe",args);
+#else
+    Q_UNUSED(restart);
+#endif
+}
+void UpdateService::onExit() {
+    if(installRequested_ || QSettings().value("updates/automatic",true).toBool())install(restart_);
+}
+}
