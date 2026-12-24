@@ -1,5 +1,6 @@
 #pragma once
 #include "sampling.h"
+#include "../../engine/render/optical_runtime_options.h"
 #include "prepared_footprint.h"
 #include "atlas010.h"
 #include "ze2_visibility.h"
@@ -109,10 +110,9 @@ struct TriangleRef{uint32_t id;float depth;};
 // order of equal-width blocks (the GPU's instance order is observable).
 inline void stableResidentWidthSort(std::vector<EscargotResidentBlock>& blocks,
                                     std::vector<EscargotResidentBlock>& scratch){
-    static const bool enabled=[](){
-        const char* v=std::getenv("CSE_WARP_ESCARGOT_OPT_WIDTH_BUCKET");
-        return !v||std::strcmp(v,"0")!=0;
-    }();
+    const int overrideValue=cse::warp::optical::currentOptions().widthBucket;
+    const char* widthOpt=std::getenv("CSE_WARP_ESCARGOT_OPT_WIDTH_BUCKET");
+    const bool enabled=overrideValue>=0 ? overrideValue!=0 : (!widthOpt||std::strcmp(widthOpt,"0")!=0);
     const auto compare=[](const EscargotResidentBlock& x,const EscargotResidentBlock& y){
         return escargotResidentWidth(x.count)<escargotResidentWidth(y.count);
     };
@@ -1054,9 +1054,10 @@ public:
     Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2){
         if(!objectMap(rt,owners_))return;
         const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
-        temporal_=ze2_&&(!temporal||std::strcmp(temporal,"0")!=0);
+        const auto& options=cse::warp::optical::currentOptions();
+        temporal_=ze2_&&(options.ze2Temporal>=0 ? options.ze2Temporal!=0 : (!temporal||std::strcmp(temporal,"0")!=0));
         const char* atomic=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
-        atomicSources_=ze2_&&atomic&&std::strcmp(atomic,"1")==0;
+        atomicSources_=ze2_&&(options.ze2AtomicSources>=0 ? options.ze2AtomicSources!=0 : (atomic&&std::strcmp(atomic,"1")==0));
         if(atomicSources_){
             const char* cap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
             if(cap&&std::strcmp(cap,"400000")==0){ze2MaxBudget_=400000;ze2AutoBudget_=false;}

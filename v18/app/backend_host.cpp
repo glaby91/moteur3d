@@ -212,7 +212,7 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
     snapshot_ = std::move(s); return true;
 }
 
-bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error) {
+bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error, QString* diagnostics) {
     error.clear();
     if (!api_ || !prepare(request.scene, request.shadowFocusPoints, error)) return false;
     const auto extent=request.output.extent;
@@ -252,20 +252,38 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     frame.lighting.light_count=uint32_t(lights.size()); frame.lighting.lights=lights.data();
     frame.render_hour=float(lighting.hourOfDay); frame.shadow_hour=float(lighting.shadowHour);
     frame.shadow_prefetch_hour=float(lighting.shadowPrefetchHour);
-    const bool opticalBackend=request.backendId=="lumatrace" || request.backendId=="vulkan";
-    CseWarpEscargotOptionsV1 esc{sizeof(esc), request.options.reflections && opticalBackend ? CSE_WARP_ESCARGOT_ENABLED : 0u};
+    const bool opticalBackend=request.backendId=="lumatrace" || request.backendId=="vulkan" || request.backendId=="dx11_raster";
+    const bool escActive=request.options.reflections && request.options.escargot && opticalBackend &&
+        !(request.backendId=="lumatrace" && request.options.lumaProfile==1);
+    CseWarpEscargotOptionsV1 esc{sizeof(esc), (escActive ? CSE_WARP_ESCARGOT_ENABLED : 0u) |
+        (escActive && request.options.snailVision ? CSE_WARP_ESCARGOT_SNAIL_VISION : 0u)};
     CseWarpExtensionV1 extension{sizeof(extension), 1, CSE_WARP_EXT_Z_ESCARGOT, &esc, sizeof(esc), 0};
     CseWarpRasterMsaaV1 msaa{sizeof(msaa), request.options.msaaSamples};
-    CseWarpLumaTraceOptionsV1 luma{sizeof(luma),25,0,0};
+    CseWarpLumaTraceOptionsV1 luma{sizeof(luma),request.options.lumaProfile,0,0};
+    CseWarpGiProfileOptionsV1 gi{sizeof(gi),request.options.computeGiProfile};
+    const auto flag=[](bool on,uint32_t bit){ return on ? bit : 0u; };
+    const auto& opt=request.options;
+    CseWarpOpticalOptionsV1 optical{sizeof(optical),
+        flag(opt.zReflect && !escActive && request.backendId=="lumatrace",CSE_WARP_OPT_ZREFLECT) |
+        flag(opt.reflectionCull,CSE_WARP_OPT_REFLECTION_CULL) |
+        flag(opt.reflectionPrepass,CSE_WARP_OPT_REFLECTION_PREPASS) |
+        flag(opt.ze2,CSE_WARP_OPT_ZE2) | flag(opt.ze2Temporal,CSE_WARP_OPT_ZE2_TEMPORAL) |
+        flag(opt.ze2SharedLight,CSE_WARP_OPT_ZE2_SHARED_LIGHT) |
+        flag(opt.ze2AtomicSources,CSE_WARP_OPT_ZE2_ATOMIC_SOURCES) |
+        flag(opt.widthBucket,CSE_WARP_OPT_WIDTH_BUCKET)};
     CseWarpExtensionV1 extensions[] = {extension,
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_MSAA, &msaa, sizeof(msaa), 0},
-        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0}};
-    frame.extensions=extensions; frame.extension_count=3;
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_COMPUTE_GI_PROFILE, &gi, sizeof(gi), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_OPTICAL_OPTIONS, &optical, sizeof(optical), 0}};
+    frame.extensions=extensions; frame.extension_count=5;
     CseWarpOutputV1 output{}; output.struct_size=sizeof(output); output.width=extent.width; output.height=extent.height;
     output.pixel_format=CSE_WARP_PIXEL_BGRA8; output.row_stride_bytes=uint64_t(image.bytesPerLine());
     output.pixels=image.bits(); output.flags=CSE_WARP_OUTPUT_READBACK;
     char message[2048]{}; CseWarpFrameResultV1 result{}; result.struct_size=sizeof(result);
     result.message=message; result.message_capacity=sizeof(message);
+    char metrics[8192]{};
+    result.backend_metrics_json=metrics; result.backend_metrics_capacity=sizeof(metrics);
     const bool rasterMsaa = (api_->get_info()->capabilities & CSE_WARP_CAP_RASTER_MSAA) != 0;
     const unsigned passes = rasterMsaa ? 1u : std::clamp(request.options.msaaSamples, 1u, 8u);
     std::vector<uint32_t> sum;
@@ -308,6 +326,8 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
         }
     }
+    if (diagnostics) *diagnostics=QString::fromUtf8(metrics,int(std::min<uint32_t>(
+        result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))));
     return true;
 }
 } // namespace cse::warp::viewer

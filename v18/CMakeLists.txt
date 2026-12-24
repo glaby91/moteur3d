@@ -26,7 +26,7 @@ m3d_render_module_revision("${V18_MODULE_MANIFEST}" scene_resources V18_SCENE_RE
 m3d_render_module_revision("${V18_MODULE_MANIFEST}" render_request V18_RENDER_REQUEST_REVISION)
 m3d_render_module_sources("${V18_MODULE_MANIFEST}" v18 "${V18_REPOSITORY_ROOT}" V18_MODULE_SOURCES)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network Multimedia)
 find_package(Threads REQUIRED)
 set(V17_REPOSITORY_ROOT "${V18_REPOSITORY_ROOT}/v17")
 set(CSE_WARP_EXTERNAL_BACKENDS ON)

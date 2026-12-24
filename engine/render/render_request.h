@@ -139,6 +139,12 @@ struct RenderOptions {
     bool edgeAntialiasing = true;
     bool denoising = false;
     bool progressive = false;
+    unsigned lumaProfile = 25; // 1, 2 or 25
+    unsigned computeGiProfile = 1; // low, premium, high end
+    bool escargot = true;
+    bool snailVision = false;
+    bool zReflect = false, reflectionCull = true, reflectionPrepass = false;
+    bool ze2 = true, ze2Temporal = true, ze2SharedLight = true, ze2AtomicSources = false, widthBucket = true;
 };
 
 // C++17 read-only span over the published draw list. `owner` keeps the draw

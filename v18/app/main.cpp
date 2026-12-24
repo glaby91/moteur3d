@@ -1,11 +1,13 @@
 #include "viewer_scene.h"
 #include "render_worker.h"
 #include "scene_physics.h"
+#include "scene_audio.h"
 #include "../../v17/weather/solar_cycle.h"
 
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QDir>
@@ -22,12 +24,16 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProgressBar>
 #include <QPlainTextEdit>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTreeWidget>
 #include <QFormLayout>
 #include <QCheckBox>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
 #include <QInputDialog>
 #include <QTextDocument>
 #include <QPushButton>
@@ -41,8 +47,11 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <functional>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -51,6 +60,80 @@ namespace {
 QVector3D vec(scene::Vec3 p) { return {float(p.x), float(p.y), float(p.z)}; }
 scene::Vec3 point(QVector3D p) { return {p.x(), p.y(), p.z()}; }
 constexpr float radians = 0.01745329252f;
+
+// Scene I/O and validation run off the GUI thread. The dialog only reads
+// progress snapshots and never touches scene data before the worker finishes.
+class LoadingDialog final : public QDialog {
+public:
+    explicit LoadingDialog(QWidget* parent=nullptr) : QDialog(parent) {
+        setWindowTitle("CSE WARP — Chargement");
+        setWindowFlag(Qt::WindowCloseButtonHint,false);
+        setMinimumWidth(440);
+        setStyleSheet("QDialog { background: #101923; color: #e2eaf4; }"
+                      "QLabel { color: #e2eaf4; }"
+                      "QProgressBar { border: 1px solid #3c5267; border-radius: 4px; text-align: center; }"
+                      "QProgressBar::chunk { background: #287e84; }");
+        auto* layout=new QVBoxLayout(this);
+        layout->setContentsMargins(24,22,24,22); layout->setSpacing(12);
+        auto* title=new QLabel("WARP   ·   Chargement de la scène",this);
+        title->setStyleSheet("font-size: 15pt; font-weight: bold; color: #7ee8e8;");
+        stage_=new QLabel("Démarrage…",this);
+        bar_=new QProgressBar(this); bar_->setRange(0,0);
+        detail_=new QLabel(this);
+        layout->addWidget(title); layout->addWidget(stage_);
+        layout->addWidget(bar_); layout->addWidget(detail_);
+        elapsed_.start();
+    }
+    void progress(const QString& stage,int done,int total) {
+        stage_->setText(stage);
+        if (total>0) {
+            bar_->setRange(0,total); bar_->setValue(done);
+            detail_->setText(QString("%1 / %2  ·  %3 s").arg(done).arg(total).arg(elapsed_.elapsed()/1000));
+        } else {
+            bar_->setRange(0,0);
+            detail_->setText(QString("Étape en cours  ·  %1 s").arg(elapsed_.elapsed()/1000));
+        }
+    }
+protected:
+    void reject() override {} // Loading cannot be interrupted safely mid-validation.
+private:
+    QLabel* stage_=nullptr;
+    QLabel* detail_=nullptr;
+    QProgressBar* bar_=nullptr;
+    QElapsedTimer elapsed_;
+};
+
+struct LoadSnapshot {
+    std::mutex mutex;
+    QString stage="Démarrage…";
+    int done=0,total=0;
+    QStringList history;
+};
+
+Scene loadWithProgress(const QString& folder, QStringList& history) {
+    LoadSnapshot state;
+    auto task=std::async(std::launch::async,[&] {
+        return load(folder,[&](const QString& stage,int done,int total) {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (state.stage!=stage) state.history.append(stage);
+            state.stage=stage; state.done=done; state.total=total;
+        });
+    });
+    LoadingDialog dialog;
+    QTimer poll;
+    QObject::connect(&poll,&QTimer::timeout,&dialog,[&] {
+        { std::lock_guard<std::mutex> lock(state.mutex);
+          dialog.progress(state.stage,state.done,state.total); }
+        if (task.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
+            poll.stop(); dialog.accept();
+        }
+    });
+    poll.start(80);
+    dialog.exec();
+    Scene scene=task.get();
+    { std::lock_guard<std::mutex> lock(state.mutex); history=state.history; }
+    return scene;
+}
 
 class Viewport final : public QWidget {
 public:
@@ -74,11 +157,17 @@ public:
         tick_.setTimerType(Qt::PreciseTimer);
         tick_.setInterval(16);
         connect(&tick_, &QTimer::timeout, this, [this] { moveCamera(); });
+        loadingPulse_.setInterval(80);
+        connect(&loadingPulse_,&QTimer::timeout,this,[this]{ ++pulse_; update(); });
+        loadingPulse_.start();
+        navigationIdle_.setSingleShot(true); navigationIdle_.setInterval(300);
+        connect(&navigationIdle_,&QTimer::timeout,this,[this]{ navigating_=false; invalidate(); });
     }
 
     std::function<void(const QString&)> status;
     std::function<void(const QString&)> error;
     std::function<void(const QString&)> log;
+    std::function<void(const QString&)> diagnostics;
     bool automated = false;
 
     void setCamera(int index) {
@@ -95,17 +184,33 @@ public:
     bool setBackend(const QString& id) {
         request_.backendId=id.toStdString();
         failed_=false;
+        loading_=true; loadingPulse_.start();
         if (log) log("Backend sélectionné : " + id);
         invalidate();
         return true;
     }
     void setResolution(QSize size) { renderSize_=size; invalidate(); }
-    void setMsaa(unsigned samples) { request_.options.msaaSamples=samples; invalidate(); }
+    void setMsaa(unsigned samples) { requestedMsaa_=samples; invalidate(); }
+    void setFastNavigation(bool enabled) {
+        fastNavigation_=enabled;
+        if (!enabled) { navigationIdle_.stop(); navigating_=false; }
+        invalidate();
+    }
     void setFov(double degrees) { request_.camera.fieldOfViewDegrees=degrees; invalidate(); }
     double fov() const { return request_.camera.fieldOfViewDegrees; }
     void setLighting(const render::LightingState& lighting) { request_.lighting=lighting; invalidate(); }
     void setExposure(double exposure) { request_.options.exposure=exposure; invalidate(); }
-    void refresh() { invalidate(); }
+    void setModuleOptions(const render::RenderOptions& o) {
+        auto& dst=request_.options;
+        dst.lumaProfile=o.lumaProfile; dst.computeGiProfile=o.computeGiProfile;
+        dst.escargot=o.escargot; dst.snailVision=o.snailVision;
+        dst.zReflect=o.zReflect; dst.reflectionCull=o.reflectionCull; dst.reflectionPrepass=o.reflectionPrepass;
+        dst.ze2=o.ze2; dst.ze2Temporal=o.ze2Temporal; dst.ze2SharedLight=o.ze2SharedLight;
+        dst.ze2AtomicSources=o.ze2AtomicSources; dst.widthBucket=o.widthBucket;
+        dst.sampleCount=o.sampleCount; dst.maximumRayBounces=o.maximumRayBounces;
+        invalidate();
+    }
+    void refresh() { navigationActivity(); invalidate(); }
 
     QString prepareFrame() {
         if (width()<1 || height()<1) return "Fenêtre de rendu vide";
@@ -114,7 +219,11 @@ public:
         request_.scene=render::makeSceneDrawView(scene_.runtime);
         const auto ratio=devicePixelRatioF();
         const QSize size=renderSize_.isEmpty() ? QSize(qRound(width()*ratio),qRound(height()*ratio)) : renderSize_;
-        request_.output.extent={std::uint32_t(size.width()),std::uint32_t(size.height())};
+        QSize renderSize=size;
+        if (fastNavigation_ && navigating_ && !automated && (size.width()>960 || size.height()>540))
+            renderSize=size.scaled(QSize(960,540),Qt::KeepAspectRatio);
+        request_.options.msaaSamples=fastNavigation_ && navigating_ && !automated ? 1u : requestedMsaa_;
+        request_.output.extent={std::uint32_t(renderSize.width()),std::uint32_t(renderSize.height())};
         ++request_.frameId;
         return {};
     }
@@ -123,12 +232,14 @@ public:
         presented_=frame.id;
         if (!frame.error.isEmpty()) {
             if (frame.id==request_.frameId) {
-                failed_=true; tick_.stop();
+                failed_=true; loading_=false; loadingPulse_.stop(); tick_.stop();
                 if (error) error(frame.error);
             }
             return;
         }
         lastImage_=std::move(frame.image);
+        loading_=false; loadingPulse_.stop();
+        if (diagnostics && !frame.diagnostics.isEmpty()) diagnostics(frame.diagnostics);
         lastFrame=QString("%1 × %2   ·   %3   ·   %4 ms")
             .arg(lastImage_.width()).arg(lastImage_.height()).arg(frame.backend).arg(frame.milliseconds,0,'f',1);
         if (status) status(lastFrame);
@@ -171,6 +282,20 @@ protected:
             painter.setRenderHint(QPainter::SmoothPixmapTransform);
             painter.drawImage(area,lastImage_);
         }
+        if (loading_) {
+            painter.fillRect(rect(),QColor(8,15,23,190));
+            const QRectF box((width()-360)*.5,(height()-106)*.5,360,106);
+            painter.setPen(QColor("#3c5267")); painter.setBrush(QColor("#101923"));
+            painter.drawRoundedRect(box,8,8);
+            const QRectF ring(box.left()+20,box.top()+27,42,42);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(QColor("#7ee8e8"),3,Qt::SolidLine,Qt::RoundCap));
+            painter.drawArc(ring,(pulse_*24%360)*16,250*16);
+            painter.setPen(QColor("#e2eaf4"));
+            painter.drawText(box.adjusted(78,12,-12,-48),Qt::AlignVCenter|Qt::TextWordWrap,"Préparation du backend");
+            painter.setPen(QColor("#9fb3c7"));
+            painter.drawText(box.adjusted(78,49,-12,-8),Qt::AlignVCenter|Qt::TextWordWrap,"Calcul de la première image…");
+        }
     }
     void keyPressEvent(QKeyEvent* event) override {
         const int key = event->key();
@@ -180,6 +305,7 @@ protected:
         case Qt::Key_Q: case Qt::Key_D: case Qt::Key_Space: case Qt::Key_Control:
         case Qt::Key_Left: case Qt::Key_Right: case Qt::Key_Down: case Qt::Key_Up:
             keys_.insert(key);
+            navigationActivity();
             if (!tick_.isActive()) { delta_.start(); tick_.start(); }
             break;
         default: QWidget::keyPressEvent(event); break;
@@ -206,6 +332,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override { unsetCursor(); }
     void mouseMoveEvent(QMouseEvent* event) override {
         if (!(event->buttons() & Qt::LeftButton)) return;
+        navigationActivity();
         const auto d = event->position() - last_;
         last_ = event->position();
         yaw_ += float(d.x()) * 0.004f;
@@ -214,16 +341,22 @@ protected:
         invalidate();
     }
     void wheelEvent(QWheelEvent* event) override {
+        navigationActivity();
         auto& fov = request_.camera.fieldOfViewDegrees;
         fov = std::clamp(fov - event->angleDelta().y()/40.0, 15.0, 170.0);
         invalidate();
     }
 
 private:
+    void navigationActivity() {
+        if (!fastNavigation_ || automated) return;
+        navigating_=true; navigationIdle_.start();
+    }
     QVector3D forward() const {
         return {std::sin(yaw_)*std::cos(pitch_), std::sin(pitch_), -std::cos(yaw_)*std::cos(pitch_)};
     }
     void moveCamera() {
+        navigationActivity();
         const float seconds = std::min(delta_.restart()*0.001f, 0.1f);
         auto down = [this](int key) { return keys_.contains(key); };
         const int ahead = (down(Qt::Key_Z) || down(Qt::Key_W) || down(Qt::Key_Up)) -
@@ -245,11 +378,17 @@ private:
     QSize renderSize_;
     QImage lastImage_;
     QTimer tick_;
+    QTimer loadingPulse_;
+    QTimer navigationIdle_;
     QElapsedTimer delta_;
     QSet<int> keys_;
     QPointF last_;
     float yaw_ = 0, pitch_ = 0;
     bool failed_ = false, dirty_=true;
+    bool loading_=true;
+    int pulse_=0;
+    unsigned requestedMsaa_=1;
+    bool fastNavigation_=true, navigating_=false;
     uint64_t presented_=0;
 };
 
@@ -283,12 +422,16 @@ public:
         auto* shadows = new QPushButton("Ombres", toolbar);
         shadows->setCheckable(true);
         shadows->setChecked(true);
+        auto* sound = new QPushButton("Son", toolbar);
+        sound->setCheckable(true);
+        sound->setToolTip("Activer ou couper la radio, quel que soit le backend");
         auto* capture = new QPushButton("Capture PNG", toolbar);
         capture->setToolTip("Enregistrer le rendu sans l’interface (F12)");
         auto* full = new QPushButton("Plein écran  F11", toolbar);
         row->addWidget(reset);
         row->addStretch();
         row->addWidget(shadows);
+        row->addWidget(sound);
         row->addWidget(capture);
         row->addWidget(full);
         view_ = new Viewport(scene_, software, panel);
@@ -324,10 +467,12 @@ public:
         auto* fov=new QDoubleSpinBox(settingsBar); fov->setRange(15,170); fov->setSuffix("°"); fov->setValue(view_->fov());
         settingsRow->addWidget(new QLabel("FOV",settingsBar)); settingsRow->addWidget(fov);
         auto* debugButton=new QPushButton("Debug",settingsBar);
+        auto* modulesButton=new QPushButton("Modules",settingsBar);
         auto* physicsButton=new QPushButton("Physique",settingsBar);
         auto* environmentButton=new QPushButton("Environnement",settingsBar);
-        settingsRow->addStretch(); settingsRow->addWidget(debugButton); settingsRow->addWidget(physicsButton);
-        settingsRow->addWidget(environmentButton);
+        auto* audioButton=new QPushButton("Audio",settingsBar);
+        settingsRow->addStretch(); settingsRow->addWidget(modulesButton); settingsRow->addWidget(debugButton); settingsRow->addWidget(physicsButton);
+        settingsRow->addWidget(environmentButton); settingsRow->addWidget(audioButton);
         auto* bottom = new QWidget(panel);
         auto* info = new QHBoxLayout(bottom);
         info->setContentsMargins(14,7,14,7);
@@ -353,12 +498,18 @@ public:
         )");
         view_->status = [stats](const QString& text) { stats->setText(text); };
         createPanels();
+        createAudioPanel(sound);
+        createModulesPanel(chosen);
+        view_->diagnostics=[this](const QString& json) { updateDiagnostics(json); };
         view_->log=[this](const QString& message){ appendLog(message); };
         view_->error = [this](const QString& message) {
             appendLog(message); QMessageBox::warning(this,"Rendu WARP",message);
         };
         connect(backend,&QComboBox::activated,this,[this,backend](int i){
-            if (view_->setBackend(backend->itemData(i).toString())) lastBackendIndex_=i;
+            if (view_->setBackend(backend->itemData(i).toString())) {
+                lastBackendIndex_=i;
+                if (moduleBackendChanged_) moduleBackendChanged_(backend->itemData(i).toString());
+            }
             else backend->setCurrentIndex(lastBackendIndex_);
         });
         lastBackendIndex_=chosenIndex;
@@ -376,8 +527,10 @@ public:
         connect(msaa,&QComboBox::activated,this,[this,msaa](int i){ view_->setMsaa(msaa->itemData(i).toUInt()); appendLog("AA " + msaa->itemText(i)); });
         connect(fov,&QDoubleSpinBox::valueChanged,this,[this](double value){ view_->setFov(value); });
         connect(debugButton,&QPushButton::clicked,this,[this]{ showPanel(debugDock_); });
+        connect(modulesButton,&QPushButton::clicked,this,[this]{ showPanel(modulesDock_); });
         connect(physicsButton,&QPushButton::clicked,this,[this]{ showPanel(physicsDock_); });
         connect(environmentButton,&QPushButton::clicked,this,[this]{ showPanel(environmentDock_); });
+        connect(audioButton,&QPushButton::clicked,this,[this]{ showPanel(soundDock_); });
         auto select = [this, cameras, fov] {
             view_->setCamera(cameras->currentIndex());
             const QSignalBlocker block(fov); fov->setValue(view_->fov());
@@ -421,6 +574,7 @@ public:
     }
 
     void setCaptureResolution(const QSize& size) { view_->setResolution(size); }
+    void addStartupLog(const QStringList& stages) { for (const auto& stage:stages) appendLog(stage); }
     void exportViews(const QDir& output, QFile& log, bool checkAll, const QString& onlyCamera) {
         const auto& cameras = scene_.viewpoints;
         const bool hasPreviews = std::any_of(cameras.begin(), cameras.end(),
@@ -460,6 +614,84 @@ public:
     }
 
 private:
+    void updateDiagnostics(const QString& json) {
+        const auto obj=QJsonDocument::fromJson(json.toUtf8()).object();
+        if (obj.isEmpty()) return;
+        const auto formatted=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+        if (formatted==lastDiagnostics_) return;
+        lastDiagnostics_=formatted;
+        if (debugDetails_) debugDetails_->setPlainText(formatted);
+        appendLog("Backend " + obj.value("backend").toString() + "  ·  " + obj.value("version").toString() +
+            (obj.value("feature_fallback").toBool() ? "  ·  repli de fonctionnalité" : ""));
+    }
+
+    void createModulesPanel(const QString& initial) {
+        auto* panel=new QWidget;
+        auto* form=new QFormLayout(panel);
+        auto* lt=new QComboBox(panel);
+        lt->addItem("LT1",1); lt->addItem("LT2",2); lt->addItem("LT2.5",25); lt->setCurrentIndex(2);
+        auto* gi=new QComboBox(panel);
+        gi->addItem("Low · 1 rebond / 1 échantillon",0);
+        gi->addItem("Premium · 2 rebonds / 2 échantillons",1);
+        gi->addItem("HighEnd · 3 rebonds / 4 échantillons",2); gi->setCurrentIndex(1);
+        auto* samples=new QSpinBox(panel); samples->setRange(1,64); samples->setValue(1);
+        auto* bounces=new QSpinBox(panel); bounces->setRange(1,8); bounces->setValue(4);
+        auto* esc=new QCheckBox("Z-Escargot",panel); esc->setChecked(true);
+        auto* snail=new QCheckBox("Snail Vision · diagnostic",panel);
+        auto* zr=new QCheckBox("Z Reflect · diagnostic LT",panel);
+        auto* cull=new QCheckBox("Z Reflect · filtrage CPU",panel); cull->setChecked(true);
+        auto* prepass=new QCheckBox("Z Reflect · pré-passe profondeur",panel);
+        auto* ze2=new QCheckBox("Z-Escargot 2 · ZE2",panel); ze2->setChecked(true);
+        auto* temporal=new QCheckBox("ZE2 · stabilité temporelle",panel); temporal->setChecked(true);
+        auto* shared=new QCheckBox("ZE2 · éclairage partagé GPU",panel); shared->setChecked(true);
+        auto* atomic=new QCheckBox("ZE2 · sources atomiques expérimentales",panel);
+        auto* width=new QCheckBox("Z-Escargot · tri par largeur R015",panel); width->setChecked(true);
+        auto* fast=new QCheckBox("Navigation rapide · résolution réduite en mouvement",panel);
+        fast->setChecked(true);
+        fast->setToolTip("Pendant la navigation, limite l’image à 960 × 540 et utilise AA 1×. La qualité choisie revient à l’arrêt.");
+        form->addRow("LumaTrace",lt); form->addRow("GI Compute",gi);
+        form->addRow("Échantillons CPU",samples); form->addRow("Rebonds CPU",bounces);
+        for (auto* box:{esc,snail,zr,cull,prepass,ze2,temporal,shared,atomic,width,fast}) form->addRow(box);
+        auto current=std::make_shared<QString>(initial);
+        auto apply=[=] {
+            const bool ltBackend=*current=="lumatrace";
+            const bool optical=(*current=="dx11_raster" || *current=="vulkan" || ltBackend) &&
+                (!ltBackend || lt->currentData().toUInt()!=1);
+            lt->setEnabled(ltBackend); gi->setEnabled(*current=="dx11_compute");
+            samples->setEnabled(*current=="cpu_gi"); bounces->setEnabled(*current=="cpu_gi");
+            esc->setEnabled(optical); snail->setEnabled(optical && esc->isChecked());
+            zr->setEnabled(ltBackend && (!esc->isChecked() || !optical));
+            cull->setEnabled(zr->isEnabled() && zr->isChecked());
+            prepass->setEnabled(cull->isEnabled());
+            const bool useEsc=optical && esc->isChecked();
+            ze2->setEnabled(useEsc);
+            temporal->setEnabled(useEsc && ze2->isChecked());
+            shared->setEnabled(useEsc && ze2->isChecked() && *current!="vulkan");
+            atomic->setEnabled(shared->isEnabled());
+            width->setEnabled(useEsc);
+            render::RenderOptions o;
+            o.lumaProfile=lt->currentData().toUInt(); o.computeGiProfile=gi->currentData().toUInt();
+            o.sampleCount=unsigned(samples->value()); o.maximumRayBounces=unsigned(bounces->value());
+            o.escargot=useEsc; o.snailVision=useEsc && snail->isChecked();
+            o.zReflect=ltBackend && !useEsc && zr->isChecked();
+            o.reflectionCull=cull->isChecked(); o.reflectionPrepass=prepass->isChecked();
+            o.ze2=ze2->isChecked(); o.ze2Temporal=temporal->isChecked(); o.ze2SharedLight=shared->isChecked();
+            o.ze2AtomicSources=atomic->isChecked(); o.widthBucket=width->isChecked();
+            view_->setModuleOptions(o); view_->setFastNavigation(fast->isChecked());
+        };
+        connect(esc,&QCheckBox::toggled,this,[=](bool on){ if (on) { QSignalBlocker b(zr); zr->setChecked(false); } apply(); });
+        connect(zr,&QCheckBox::toggled,this,[=](bool on){ if (on) { QSignalBlocker b(esc); esc->setChecked(false); } apply(); });
+        for (auto* box:{snail,cull,prepass,ze2,temporal,shared,atomic,width,fast})
+            connect(box,&QCheckBox::toggled,this,[apply](bool){ apply(); });
+        connect(lt,&QComboBox::currentIndexChanged,this,[apply](int){ apply(); });
+        connect(gi,&QComboBox::currentIndexChanged,this,[apply](int){ apply(); });
+        connect(samples,&QSpinBox::valueChanged,this,[apply](int){ apply(); });
+        connect(bounces,&QSpinBox::valueChanged,this,[apply](int){ apply(); });
+        moduleBackendChanged_=[current,apply](const QString& id){ *current=id; apply(); };
+        modulesDock_=new QDockWidget("Modules et qualité",this);
+        modulesDock_->setWidget(panel); addDockWidget(Qt::RightDockWidgetArea,modulesDock_); modulesDock_->hide();
+        apply();
+    }
     void appendLog(const QString& message) {
         if (debugLog_) debugLog_->appendPlainText(QDateTime::currentDateTime().toString("HH:mm:ss.zzz")+"  "+message);
     }
@@ -499,6 +731,13 @@ private:
         };
         auto* debug=new QWidget;
         auto* debugLayout=new QVBoxLayout(debug);
+        auto* heading=new QLabel("Versions et état rapportés par le backend",debug);
+        debugLayout->addWidget(heading);
+        debugDetails_=new QPlainTextEdit(debug); debugDetails_->setReadOnly(true);
+        debugDetails_->setMaximumHeight(240);
+        debugDetails_->setPlainText("En attente de la première image…");
+        debugLayout->addWidget(debugDetails_);
+        debugLayout->addWidget(new QLabel("Journal",debug));
         debugLog_=new QPlainTextEdit(debug); debugLog_->setReadOnly(true);
         debugLog_->document()->setMaximumBlockCount(4000);
         debugLayout->addWidget(debugLog_);
@@ -581,6 +820,46 @@ private:
         });
         environmentDock_=dock("Environnement de la scène",environment);
     }
+    void createAudioPanel(QPushButton* sound) {
+        auto* content=new QWidget;
+        auto* layout=new QVBoxLayout(content);
+        auto* enabled=new QCheckBox("Son actif",content);
+        auto* source=new QComboBox(content);
+        source->addItem("Radio Internet"); source->addItem("WAV local");
+        source->setCurrentIndex(audio_.internet() ? 0 : 1);
+        auto* volume=new QSlider(Qt::Horizontal,content);
+        volume->setRange(0,100); volume->setValue(audio_.volume());
+        auto* level=new QLabel(QString("Volume : %1 %").arg(volume->value()),content);
+        auto* path=new QLabel(audio_.file(),content);
+        path->setWordWrap(true);
+        auto* status=new QLabel("Son désactivé",content);
+        status->setWordWrap(true);
+        auto* choose=new QPushButton("Choisir un WAV local…",content);
+        auto* reset=new QPushButton("Signal de test V17",content);
+        layout->addWidget(enabled); layout->addWidget(new QLabel("Source",content)); layout->addWidget(source);
+        layout->addWidget(level); layout->addWidget(volume);
+        layout->addWidget(new QLabel("WAV local · secours si le flux est indisponible",content)); layout->addWidget(path);
+        layout->addWidget(choose); layout->addWidget(reset); layout->addWidget(status); layout->addStretch();
+        soundDock_=new QDockWidget("Son WARP",this);
+        soundDock_->setWidget(content); addDockWidget(Qt::RightDockWidgetArea,soundDock_); soundDock_->hide();
+        audio_.status=[this,sound,enabled,status](const QString& message) {
+            const QSignalBlocker a(sound),b(enabled);
+            sound->setChecked(audio_.enabled()); enabled->setChecked(audio_.enabled());
+            status->setText(message); appendLog(message);
+        };
+        auto toggle=[this](bool on){ audio_.setEnabled(on); };
+        connect(sound,&QPushButton::toggled,this,toggle);
+        connect(enabled,&QCheckBox::toggled,this,toggle);
+        connect(source,&QComboBox::currentIndexChanged,this,[this](int index){ audio_.setInternet(index==0); });
+        connect(volume,&QSlider::valueChanged,this,[this,level](int value){
+            audio_.setVolume(value); level->setText(QString("Volume : %1 %").arg(value));
+        });
+        connect(choose,&QPushButton::clicked,this,[this,path]{
+            const auto file=QFileDialog::getOpenFileName(this,"Choisir un WAV local",audio_.file(),"Audio WAV (*.wav)");
+            if (!file.isEmpty()) { audio_.setFile(file); path->setText(audio_.file()); }
+        });
+        connect(reset,&QPushButton::clicked,this,[this,path]{ audio_.resetFile(); path->setText(audio_.file()); });
+    }
     void saveImage() {
         const auto name = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) +
             "/WARP-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
@@ -593,10 +872,14 @@ private:
     }
     Scene scene_;
     ScenePhysics physics_;
+    SceneAudio audio_;
     render::LightingState authoredLighting_;
     Viewport* view_ = nullptr;
-    QDockWidget *debugDock_=nullptr,*physicsDock_=nullptr,*environmentDock_=nullptr;
+    QDockWidget *debugDock_=nullptr,*physicsDock_=nullptr,*environmentDock_=nullptr,*modulesDock_=nullptr,*soundDock_=nullptr;
     QPlainTextEdit* debugLog_=nullptr;
+    QPlainTextEdit* debugDetails_=nullptr;
+    QString lastDiagnostics_;
+    std::function<void(const QString&)> moduleBackendChanged_;
     QTreeWidget* jointState_=nullptr;
     QTimer physicsTimer_;
     QElapsedTimer physicsClock_;
@@ -627,7 +910,10 @@ int main(int argc, char** argv) {
     }
     try {
         using namespace cse::warp::viewer;
-        Viewer window(load(folder), args.contains("--software"), exporting, parameter("--backend",{}));
+        QStringList startupHistory;
+        auto scene=exporting ? load(folder) : loadWithProgress(folder,startupHistory);
+        Viewer window(std::move(scene), args.contains("--software"), exporting, parameter("--backend",{}));
+        window.addStartupLog(startupHistory);
         if (exporting && args.contains("--size")) {
             const auto parts=parameter("--size",{}).split('x');
             bool a=false,b=false; const int w=parts.value(0).toInt(&a),h=parts.value(1).toInt(&b);

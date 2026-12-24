@@ -1,4 +1,5 @@
 #include "m3d_engine.h"
+#include "../../../../engine/render/optical_runtime_options.h"
 #include "m3d_zshadow005.h"
 #include <optional>
 #include "m3d_static_geometry_prepare.h"
@@ -541,7 +542,9 @@ public:
         // Z Reflect is retained for explicit diagnostics only. Production
         // stays on the authored Escargot path or the ordinary raster path.
         if(escEnabled&&(escargotInput->w!=w||escargotInput->h!=h||multires)){error=L"Escargot incompatible dimensions/multires";return false;}
-        const bool zEnabled=lumaBvh&&!escEnabled&&zOpt&&std::strcmp(zOpt,"1")==0;
+        const auto& opticalOptions=cse::warp::optical::currentOptions();
+        const bool zRequested=opticalOptions.zReflect>=0 ? opticalOptions.zReflect!=0 : (zOpt&&std::strcmp(zOpt,"1")==0);
+        const bool zEnabled=lumaBvh&&!escEnabled&&zRequested;
         zActive_.clear();zreflect::QueryStats zStats{};
         const auto zStart=Clock::now();
         // Production "Z Reflect off" intentionally retains water. The profiler
@@ -923,8 +926,8 @@ public:
             const char* v=std::getenv(key);
             return v&&std::strcmp(v,"0")==0?false:v&&std::strcmp(v,"1")==0?true:(!legacyDisabled&&defaultEnabled);
         };
-        const bool reflectionCull=secondary&&reflectOption("M3D_V17_ZREFLECT_CPU_CULL",true);
-        const bool reflectionDepth=secondary&&reflectOption("M3D_V17_ZREFLECT_PREPASS",false);
+        const bool reflectionCull=secondary&&(opticalOptions.reflectionCull>=0 ? opticalOptions.reflectionCull!=0 : reflectOption("M3D_V17_ZREFLECT_CPU_CULL",true));
+        const bool reflectionDepth=secondary&&(opticalOptions.reflectionPrepass>=0 ? opticalOptions.reflectionPrepass!=0 : reflectOption("M3D_V17_ZREFLECT_PREPASS",false));
         uint64_t reflectColorTriangles=0,reflectDepthTriangles=0;
         // Conservative support point of the AABB against the mirror clip plane.
         // A margin accommodates float interpolation; intersecting chunks survive.

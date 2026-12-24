@@ -1,4 +1,4 @@
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Multimedia)
 set(WARP_GIT_SHA "local" CACHE STRING "Git commit used for the viewer")
 string(SUBSTRING "${WARP_GIT_SHA}" 0 12 WARP_SHORT_SHA)
 
@@ -8,9 +8,10 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/backend_host.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/render_worker.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_physics.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/scene_audio.cpp"
     "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
 target_compile_definitions(warp_viewer PRIVATE WARP_GIT_SHA="${WARP_SHORT_SHA}")
-target_link_libraries(warp_viewer PRIVATE Qt6::Widgets Qt6::Network Threads::Threads warp_v18_scene_runtime)
+target_link_libraries(warp_viewer PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Threads::Threads warp_v18_scene_runtime)
 set_target_properties(warp_viewer PROPERTIES OUTPUT_NAME "CSE_WARP")
 set(branding "${V18_REPOSITORY_ROOT}/assets/branding")
 qt_add_resources(warp_viewer viewer_branding PREFIX "/branding"
@@ -32,6 +33,10 @@ if(WIN32)
             "$<TARGET_FILE_DIR:warp_viewer>/" VERBATIM)
 endif()
 add_custom_command(TARGET warp_viewer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:warp_viewer>/audio"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${V18_REPOSITORY_ROOT}/v18/audio/radio-test-v17.wav"
+        "$<TARGET_FILE_DIR:warp_viewer>/audio/"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:warp_viewer>/shaders"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl"

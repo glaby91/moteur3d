@@ -413,6 +413,10 @@ const TextureResource* ResourceCatalog::texture(const std::string& id) const noe
 }
 
 ResourcePackLoadResult loadResourcePack(const QString& manifestPath) {
+    return loadResourcePack(manifestPath, {});
+}
+
+ResourcePackLoadResult loadResourcePack(const QString& manifestPath, const ResourceLoadProgress& progress) {
     ResourcePackLoadResult result;
     QJsonObject root;
     if (!readJsonObject(manifestPath, root, result.error)) return result;
@@ -430,6 +434,13 @@ ResourcePackLoadResult loadResourcePack(const QString& manifestPath) {
     }
 
     const QString baseDirectory = QFileInfo(manifestPath).absolutePath();
+    const int total = int(meshesValue.toArray().size() + texturesValue.toArray().size() + materialsValue.toArray().size());
+    int completed = 0;
+    const auto advance = [&] {
+        ++completed;
+        if (progress && (completed == total || completed % 16 == 0)) progress(completed, total);
+    };
+    if (progress) progress(0, total);
     auto catalog = std::make_shared<ResourceCatalog>();
     std::vector<std::string> materialIds;
     const auto loadResourceFile = [&](const QJsonObject& record, QByteArray& bytes,
@@ -460,6 +471,7 @@ ResourcePackLoadResult loadResourcePack(const QString& manifestPath) {
             result.error = QString::fromStdString(addError);
             return result;
         }
+        advance();
     }
 
     for (const QJsonValue& value : texturesValue.toArray()) {
@@ -481,6 +493,7 @@ ResourcePackLoadResult loadResourcePack(const QString& manifestPath) {
             result.error = QString::fromStdString(addError);
             return result;
         }
+        advance();
     }
 
     for (const QJsonValue& value : materialsValue.toArray()) {
@@ -504,6 +517,7 @@ ResourcePackLoadResult loadResourcePack(const QString& manifestPath) {
             result.error = QString::fromStdString(addError);
             return result;
         }
+        advance();
     }
 
     for (const std::string& id : materialIds) {

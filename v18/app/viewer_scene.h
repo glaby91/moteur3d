@@ -3,6 +3,7 @@
 #include "render_request.h"
 
 #include <QString>
+#include <functional>
 #include <vector>
 
 namespace cse::warp::viewer {
@@ -21,5 +22,9 @@ struct Scene {
 };
 
 Scene load(const QString& folder);
+// Progress is reported on the calling thread. A total of zero denotes an
+// indeterminate step.
+using LoadProgress = std::function<void(const QString& stage, int completed, int total)>;
+Scene load(const QString& folder, const LoadProgress& progress);
 
 } // namespace cse::warp::viewer

@@ -15,7 +15,7 @@ public:
     explicit BackendHost(bool software);
     ~BackendHost();
     bool select(const QString& id, QString& error);
-    bool render(const render::RenderRequest& request, QImage& image, QString& error);
+    bool render(const render::RenderRequest& request, QImage& image, QString& error, QString* diagnostics=nullptr);
     QString name() const { return id_; }
     void close();
 private:

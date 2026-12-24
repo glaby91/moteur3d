@@ -10,7 +10,7 @@
 namespace cse::warp::viewer {
 struct RenderedFrame {
     QImage image;
-    QString error, backend;
+    QString error, backend, diagnostics;
     uint64_t id=0;
     double milliseconds=0;
 };

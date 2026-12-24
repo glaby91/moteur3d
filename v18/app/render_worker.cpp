@@ -44,7 +44,7 @@ void RenderWorker::run() {
         try {
             job->request.scene.items=job->items.data();
             if (host.select(QString::fromStdString(job->request.backendId),frame.error))
-                host.render(job->request,frame.image,frame.error);
+                host.render(job->request,frame.image,frame.error,&frame.diagnostics);
             frame.backend=host.name();
         } catch (const std::exception& e) { frame.error=QString::fromUtf8(e.what()); }
           catch (...) { frame.error="Erreur de rendu"; }

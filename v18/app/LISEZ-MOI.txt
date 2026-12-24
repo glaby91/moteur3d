@@ -1,14 +1,24 @@
-CSE WARP V18.008 / Windows x64
+CSE WARP V18.009 / Windows x64
 
 Extraire le dossier entier, puis ouvrir CSE_WARP.exe ou LANCER_WARP.bat.
 Conserver les dossiers backends, vulkan, shaders, materials et scene à côté de
 l’exécutable. BUILD_INFO.json indique la révision et le commit.
 
 Le bandeau permet de choisir le backend, la résolution, l’anticrénelage et le FOV.
-DX11 raster et Vulkan utilisent le MSAA du rasteriseur. CPU/GI, Compute et
-LumaTrace utilisent un échantillonnage spatial supplémentaire pour les valeurs
+DX11 raster, Vulkan et LumaTrace utilisent le MSAA du rasteriseur. CPU/GI et
+Compute utilisent un échantillonnage spatial supplémentaire pour les valeurs
 supérieures à 1×. Le coût augmente avec le nombre d’échantillons. Le matériel
 peut limiter le nombre d’échantillons MSAA pris en charge.
+
+Son active ou coupe la radio. Audio permet de choisir la radio Internet ou un
+WAV local et de régler le volume. La radio Internet utilise la playlist de la
+V17. Si le flux échoue, le WAV local est lu en secours. Aucun accès réseau audio
+ne démarre avant activation. Le WAV fourni est le signal de test V17.
+
+Modules permet de régler les options optiques disponibles et la navigation
+rapide. Cette dernière réduit la résolution pendant les déplacements puis
+restaure la qualité sélectionnée à l’arrêt. Debug affiche les versions et les
+options rapportées par le backend.
 
 Debug ouvre le journal horodaté, enregistrable sur disque.
 Physique ouvre les articulations et leur logique de commande. O ouvre ou ferme

@@ -35,6 +35,7 @@ endif()
 # Runtime shader compilation and the explicit shader copy/install rules remain unchanged.
 list(FILTER M3D_RENDER_SOURCES EXCLUDE REGEX "[.](hlsl|hlsli|glsl|vert|frag|comp|spv|metal)$")
 add_library(moteur3d_v16_core SHARED ${M3D_RENDER_SOURCES})
+target_sources(moteur3d_v16_core PRIVATE "${M3D_REPOSITORY_ROOT}/engine/render/optical_runtime_options.cpp")
 # Stable engine-neutral target for new code; retain the physical binary name for existing packages.
 add_library(cse_warp::core ALIAS moteur3d_v16_core)
 if(CSE_WARP_EXTERNAL_BACKENDS)

@@ -47,7 +47,13 @@ scene::Vec3 vector3(const QJsonValue& value) {
 }
 } // namespace
 
-Scene load(const QString& folder) {
+Scene load(const QString& folder) { return load(folder, {}); }
+
+Scene load(const QString& folder, const LoadProgress& progress) {
+    const auto report = [&](const QString& stage, int done=0, int total=0) {
+        if (progress) progress(stage, done, total);
+    };
+    report("Vérification du manifeste");
     const QDir dir(folder);
     const auto path = dir.filePath("scene-resources.json");
     const auto manifest = QJsonDocument::fromJson(read(path)).object();
@@ -56,15 +62,20 @@ Scene load(const QString& folder) {
         fail("Manifeste de ressources incompatible");
 
     verified(dir, manifest.value("scene").toObject(), "scene.json");
+    report("Lecture des objets et placements");
     auto data = scene::loadJsonScene(dir.filePath("scene.json"));
     if (!data) fail(data.error);
     if (QString::fromStdString(data.scene.revision) != revision)
         fail("La révision de la scène diffère de celle du manifeste");
-    const auto pack = scene::loadResourcePack(path);
+    report("Chargement des ressources");
+    const auto pack = scene::loadResourcePack(path, [&](int done, int total) {
+        report("Validation des maillages, textures et matériaux", done, total);
+    });
     if (!pack) fail(pack.error);
     Scene result;
     result.runtime = std::make_shared<scene::Runtime>();
     std::string error;
+    report("Assemblage de la scène");
     if (!result.runtime->initialize(std::move(data.scene), pack.catalog, error))
         throw std::runtime_error(error);
 
@@ -76,6 +87,7 @@ Scene load(const QString& folder) {
             fail("Document de scène incompatible — " + name);
         return object;
     };
+    report("Chargement des caméras et de l’éclairage");
     const auto cameraSet = document("cameras", "warp.camera-set/1");
     auto cameras = cameraSet.value("cameras").toArray();
     if (cameraSet.contains("openingView")) cameras.prepend(cameraSet.value("openingView"));
@@ -142,6 +154,7 @@ Scene load(const QString& folder) {
         }
         if (!light.id.empty() && light.radius>0) result.lighting.localLights.push_back(light);
     }
+    report("Scène chargée", 1, 1);
     return result;
 }
 } // namespace cse::warp::viewer

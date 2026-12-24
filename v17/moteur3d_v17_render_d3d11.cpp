@@ -13,7 +13,7 @@ BackendResult renderD3D11Raster(const Request& request,const m3d::Camera& camera
 
     QString escargotFailure;
     if(request.escargot){
-#ifndef CSE_BACKEND_BUILD
+#if !defined(CSE_BACKEND_BUILD) || defined(CSE_WARP_V18_DX11)
         BackendResult optical=renderD3D11EscargotRaster(request,camera,shadow);
         if(optical.ok)return optical;
         escargotFailure=QString::fromStdWString(optical.reason);

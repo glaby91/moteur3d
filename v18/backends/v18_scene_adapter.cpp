@@ -248,6 +248,36 @@ V transformPoint(const float* m, V p) {
             m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]};
 }
 
+// Recognize a closed, face-split unit box from the existing V18 mesh.
+// The importer stores normalized face UVs. V17 tiled ordinary box materials
+// in world units, while authored triangle meshes keep their original UVs.
+bool isFaceSplitBox(const CseWarpMeshV1& mesh) {
+    if (mesh.vertex_count!=24 || mesh.index_count!=36 || !mesh.vertices) return false;
+    float lo[3]={INFINITY,INFINITY,INFINITY}, hi[3]={-INFINITY,-INFINITY,-INFINITY};
+    for (uint32_t i=0;i<24;++i) for (int k=0;k<3;++k) {
+        const float v=mesh.vertices[i].position[k];
+        if (!std::isfinite(v)) return false;
+        lo[k]=std::min(lo[k],v); hi[k]=std::max(hi[k],v);
+    }
+    for (int k=0;k<3;++k) if (hi[k]-lo[k]<1.e-6f) return false;
+    unsigned faces=0;
+    for (uint32_t i=0;i<24;++i) {
+        const auto& v=mesh.vertices[i];
+        int axis=-1;
+        for (int k=0;k<3;++k) {
+            if (std::abs(v.position[k]-lo[k])>1.e-5f && std::abs(v.position[k]-hi[k])>1.e-5f) return false;
+            if (std::abs(v.normal[k])>.999f) axis=k;
+        }
+        if (axis<0) return false;
+        faces |= 1u << (axis*2+(v.normal[axis]>0 ? 1 : 0));
+    }
+    return faces==63;
+}
+
+bool axisAligned(const float* m) {
+    return std::abs(m[1])+std::abs(m[2])+std::abs(m[4])+std::abs(m[6])+std::abs(m[8])+std::abs(m[9])<1.e-6f;
+}
+
 bool transformNormal(const float* m, V n, V& result) {
     const double a = m[0], b = m[4], c = m[8];
     const double d = m[1], e = m[5], f = m[9];
@@ -395,6 +425,9 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         }
         const int first = int(runtime->renderScene.obj.size());
         const auto materialId = QString::fromStdString(runtime->renderScene.mat[item.material_index].name);
+        const bool box=isFaceSplitBox(mesh);
+        const bool uniqueArt=materialId==QStringLiteral("cse_energetik_fresco") ||
+                             materialId==QStringLiteral("cse_personnage_facade");
         for (uint32_t index = 0; index < mesh.index_count; index += 3) {
             const uint32_t ia = mesh.indices[index], ib = mesh.indices[index + 1], ic = mesh.indices[index + 2];
             if (ia >= mesh.vertex_count || ib >= mesh.vertex_count || ic >= mesh.vertex_count) {
@@ -414,12 +447,38 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
                 error = "V18 draw-item transform is singular";
                 return false;
             }
+            float us=1.f,vs=1.f;
+            if (box && !uniqueArt) {
+                // World distance per unit UV, matching the retained box
+                // generator's one texture repeat per two metres.
+                const float du1=vb.uv[0]-va.uv[0],dv1=vb.uv[1]-va.uv[1];
+                const float du2=vc.uv[0]-va.uv[0],dv2=vc.uv[1]-va.uv[1];
+                const float det=du1*dv2-du2*dv1;
+                if (std::abs(det)>1.e-6f) {
+                    us=length(((b-a)*dv2-(c-a)*dv1)/det)*.5f;
+                    vs=length(((c-a)*du1-(b-a)*du2)/det)*.5f;
+                }
+            }
             appendTriangle(runtime->renderScene, a, b, c, na, nb, nc,
-                {va.uv[0], va.uv[1], 0}, {vb.uv[0], vb.uv[1], 0}, {vc.uv[0], vc.uv[1], 0},
+                {va.uv[0]*us, va.uv[1]*vs, 0}, {vb.uv[0]*us, vb.uv[1]*vs, 0}, {vc.uv[0]*us, vc.uv[1]*vs, 0},
                 uint8_t(item.material_index));
         }
         const int count = int(runtime->renderScene.obj.size()) - first;
         if (!count) continue;
+        if (box && count==12 && axisAligned(item.world_from_local) &&
+            runtime->renderScene.mat[item.material_index].transmissionPercent==0) {
+            SourceBox sourceBox{};
+            sourceBox.firstTriangle=uint32_t(first); sourceBox.triangleCount=12;
+            sourceBox.material=item.material_index;
+            sourceBox.mn={INF,INF,INF}; sourceBox.mx={-INF,-INF,-INF};
+            for (uint32_t n=0;n<mesh.vertex_count;++n) {
+                const auto& p=mesh.vertices[n].position;
+                const V w=transformPoint(item.world_from_local,{p[0],p[1],p[2]});
+                sourceBox.mn={std::min(sourceBox.mn.x,w.x),std::min(sourceBox.mn.y,w.y),std::min(sourceBox.mn.z,w.z)};
+                sourceBox.mx={std::max(sourceBox.mx.x,w.x),std::max(sourceBox.mx.y,w.y),std::max(sourceBox.mx.z,w.z)};
+            }
+            runtime->renderScene.sourceBoxes.push_back(sourceBox);
+        }
         AdaptedScene::ItemRange range;
         range.first = first; range.count = count;
         std::copy_n(item.world_from_local, 16, range.world.begin());
@@ -496,6 +555,12 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
     }
     Scene scratch;
     for (auto& change : changes) {
+        // A moved box may have rotated. Fall back to its exact triangles
+        // until a new full scene snapshot rebuilds the box catalogue.
+        auto& boxes=scene.sourceBoxes;
+        boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const SourceBox& box) {
+            return box.firstTriangle==uint32_t(change.range->first);
+        }),boxes.end());
         float m[16];
         for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c*4+r] = change.relative(r,c);
         for (int j = 0; j < change.range->count; ++j) {

@@ -1,4 +1,20 @@
 function(warp_v18_backend name id define renderer)
+    if(name STREQUAL "cpu_gi")
+        set(module_id cpu_renderer)
+    elseif(name STREQUAL "dx11_raster")
+        set(module_id d3d11_raster)
+    elseif(name STREQUAL "dx11_compute")
+        set(module_id d3d11_compute)
+    elseif(name STREQUAL "vulkan")
+        set(module_id vulkan_raster)
+    else()
+        set(module_id lumatrace2)
+    endif()
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" "${module_id}" module_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" z_escargot esc_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" zreflect_optical reflect_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" z_memory memory_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" lumatrace2 lt_revision)
     add_library(warp_v18_backend_${name} MODULE
         backend_module.cpp v18_scene_adapter.cpp
         "${V18_REPOSITORY_ROOT}/v17/${renderer}")
@@ -10,6 +26,9 @@ function(warp_v18_backend name id define renderer)
         "${V18_REPOSITORY_ROOT}/v17")
     target_compile_definitions(warp_v18_backend_${name} PRIVATE
         CSE_WARP_BACKEND_BUILD CSE_BACKEND_BUILD CSE_WARP_V18_BACKEND_ID="${id}" ${define}
+        CSE_WARP_V18_BACKEND_VERSION="18.009/${module_id}-${module_revision}"
+        CSE_WARP_V18_ESC_REV="${esc_revision}" CSE_WARP_V18_REFLECT_REV="${reflect_revision}"
+        CSE_WARP_V18_MEMORY_REV="${memory_revision}" CSE_WARP_V18_LT_REV="${lt_revision}"
         NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(warp_v18_backend_${name} PRIVATE
         cse_warp::core Qt6::Core Qt6::Gui Qt6::Network)
@@ -30,6 +49,9 @@ warp_v18_backend(cpu_gi cpu_gi CSE_WARP_V18_CPU moteur3d_v17_render_cpu.cpp)
 warp_v18_backend(vulkan vulkan CSE_WARP_V18_VULKAN moteur3d_v17_render_vulkan.cpp)
 if(WIN32 OR WARP_BUILD_PORTABLE_VIEWER)
     warp_v18_backend(dx11_raster dx11_raster CSE_WARP_V18_DX11 moteur3d_v17_render_d3d11.cpp)
+    # The DX11 optical path is implemented by the retained LumaTrace module.
+    target_sources(warp_v18_backend_dx11_raster PRIVATE
+        "${V18_REPOSITORY_ROOT}/v17/moteur3d_v17_render_lumatrace.cpp")
     warp_v18_backend(dx11_compute dx11_compute CSE_WARP_V18_COMPUTE moteur3d_v17_render_compute.cpp)
     warp_v18_backend(lumatrace lumatrace CSE_WARP_V18_LUMATRACE moteur3d_v17_render_lumatrace.cpp)
 endif()

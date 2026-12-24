@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../../engine/render/optical_runtime_options.h"
 #include "m3d_directx11_raster_shader.h"
 #include "m3d_ze2_shared_light.h"
 #include "m3d_lt25_shared_light_cache.h"
@@ -229,12 +230,14 @@ class ProjectedOptics {
         uint64_t triangleCap=120000;
         const char* atomicMode=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
         const char* requestedCap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
-        if(atomicMode&&std::strcmp(atomicMode,"1")==0){
+        const int atomicOverride=cse::warp::optical::currentOptions().ze2AtomicSources;
+        const bool atomicEnabled=atomicOverride>=0 ? atomicOverride!=0 : (atomicMode&&std::strcmp(atomicMode,"1")==0);
+        if(atomicEnabled){
             triangleCap=400000;
             if(requestedCap&&std::strcmp(requestedCap,"120000")==0)triangleCap=120000;
             else if(requestedCap&&std::strcmp(requestedCap,"250000")==0)triangleCap=250000;
         }
-        if(w<=0||h<=0||plan.projectedRanges.size()>((atomicMode&&std::strcmp(atomicMode,"1")==0)?128u:64u)||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
+        if(w<=0||h<=0||plan.projectedRanges.size()>(atomicEnabled?128u:64u)||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
         const bool atlas=plan.data[1]>.5f;
         const float emptyOptical[4]={0,0,0,0};
         const float* opticalClear=atlas&&plan.data[2]>.5f?emptyOptical:clear;
@@ -288,8 +291,10 @@ class ProjectedOptics {
             lightMemo_.invalidate();invalidateBlockLight();lightSceneIdentity_=scene.gpuCacheIdentity;lightSceneRevision_=scene.gpuCacheRevision;
         }
         bool sameLightPlan=false;
-        bool sharedLight=atlas&&plan.projectedRanges.size()>4&&ze2&&std::strcmp(ze2,"1")==0&&
-            (!sharing||std::strcmp(sharing,"0")!=0)&&
+        const auto& options=cse::warp::optical::currentOptions();
+        const bool ze2Enabled=options.ze2>=0 ? options.ze2!=0 : (ze2&&std::strcmp(ze2,"1")==0);
+        const bool shareEnabled=options.ze2SharedLight>=0 ? options.ze2SharedLight!=0 : (!sharing||std::strcmp(sharing,"0")!=0);
+        bool sharedLight=atlas&&plan.projectedRanges.size()>4&&ze2Enabled&&shareEnabled&&
             (memoEnabled?lightMemo_.prepare(lightPlan_,blocks,sameLightPlan):lightPlan_.build(blocks))&&prepareSharedLight(d);
         if(!sharedLight){lightMemo_.invalidateGpu();invalidateBlockLight();}
         if(!blocks.empty()&&!source(d,scene,profile,error)){invalidateBlockLight();return false;}

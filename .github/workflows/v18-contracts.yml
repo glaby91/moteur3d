@@ -73,6 +73,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
+          modules: 'qtmultimedia'
           cache: true
       - name: Install Vulkan SDK
         if: env.BUILD_VIEWER == 'true'
@@ -108,7 +109,7 @@ jobs:
           New-Item -ItemType Directory -Force $root | Out-Null
           Copy-Item build-v18/Release/CSE_WARP.exe $root
           Copy-Item build-v18/Release/moteur3d_v16_core.dll $root
-          foreach ($dir in @('backends','vulkan','shaders','materials')) {
+          foreach ($dir in @('backends','vulkan','shaders','materials','audio')) {
             Copy-Item "build-v18/Release/$dir" "$root/$dir" -Recurse
           }
           Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
@@ -125,7 +126,8 @@ jobs:
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC x64 redistributable not found' }
           Copy-Item "$($crt.FullName)/*.dll" $root
-          foreach ($item in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','platforms/qwindows.dll',
+          foreach ($item in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','Qt6Multimedia.dll','platforms/qwindows.dll',
+                              'audio/radio-test-v17.wav',
                               'moteur3d_v16_core.dll','backends/cpu_gi.dll','backends/dx11_raster.dll',
                               'backends/dx11_compute.dll','backends/vulkan.dll','backends/lumatrace.dll',
                               'vulkan/raster.vert.spv','vulkan/z_escargot_spirv.resident.frag.spv',

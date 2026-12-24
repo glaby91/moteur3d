@@ -1,8 +1,12 @@
 #include "v18_scene_adapter.h"
 #include "legacy_lighting_bridge.h"
+#include "../../engine/render/optical_runtime_options.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include "../../v17/moteur3d_v17_render.h"
 #include "../../v17/weather/solar_cycle.h"
+#include "../../v17/escargot/snail_vision.h"
 
 #include <algorithm>
 #include <array>
@@ -52,18 +56,18 @@ constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP
 #elif defined(CSE_WARP_V18_VULKAN)
     | CSE_WARP_CAP_RASTER | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_REFLECTIONS
 #else
-    | CSE_WARP_CAP_RAY_TRACING | CSE_WARP_CAP_PROGRESSIVE |
+    | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_RAY_TRACING | CSE_WARP_CAP_PROGRESSIVE |
       CSE_WARP_CAP_DENOISE | CSE_WARP_CAP_REFLECTIONS | CSE_WARP_CAP_LOCAL_LIGHTS
 #endif
     ;
 
 const char* const supportedExtensions[]={
     CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
-    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS
 };
 const CseWarpBackendInfoV1 info = {
     sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
-    0, capabilities, CSE_WARP_V18_BACKEND_ID, "18-adapter-2",
+    0, capabilities, CSE_WARP_V18_BACKEND_ID, CSE_WARP_V18_BACKEND_VERSION,
     uint32_t(sizeof(supportedExtensions)/sizeof(supportedExtensions[0])), 0, supportedExtensions
 };
 
@@ -117,7 +121,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL createScene(void* raw,
         }
         scene->resourceRevision = desc->resource_revision;
         scene->transformRevision = desc->transform_revision;
-#if defined(CSE_WARP_V18_LUMATRACE)
+#if defined(CSE_WARP_V18_LUMATRACE) || defined(CSE_WARP_V18_DX11)
         if (!prepareEscargotScene(*scene->adapted.runtime)) {
             writeMessage(message, cap, "LumaTrace scene preparation failed");
             return CSE_WARP_BACKEND_FAILURE;
@@ -188,11 +192,28 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
     result->draw_calls = 0; result->triangles_submitted = 0; result->triangles_skipped = 0;
     result->rays_traced = 0; result->cpu_milliseconds = 0; result->gpu_milliseconds = 0;
     result->gpu_timing_available = 0;
+    result->backend_metrics_bytes_written = 0;
     result->status = CSE_WARP_BACKEND_FAILURE;
     if (frame->is_cancelled && frame->is_cancelled(frame->cancellation_user_data, frame->generation))
         return CSE_WARP_BACKEND_CANCELLED;
 
     try {
+        cse::warp::optical::Options optical;
+        const void* opticalPayload=nullptr; uint32_t opticalBytes=0;
+        if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_OPTICAL_OPTIONS,
+                         &opticalPayload,&opticalBytes) && opticalPayload &&
+            opticalBytes>=sizeof(CseWarpOpticalOptionsV1)) {
+            const auto flags=static_cast<const CseWarpOpticalOptionsV1*>(opticalPayload)->flags;
+            optical.zReflect=bool(flags&CSE_WARP_OPT_ZREFLECT);
+            optical.reflectionCull=bool(flags&CSE_WARP_OPT_REFLECTION_CULL);
+            optical.reflectionPrepass=bool(flags&CSE_WARP_OPT_REFLECTION_PREPASS);
+            optical.ze2=bool(flags&CSE_WARP_OPT_ZE2);
+            optical.ze2Temporal=bool(flags&CSE_WARP_OPT_ZE2_TEMPORAL);
+            optical.ze2SharedLight=bool(flags&CSE_WARP_OPT_ZE2_SHARED_LIGHT);
+            optical.ze2AtomicSources=bool(flags&CSE_WARP_OPT_ZE2_ATOMIC_SOURCES);
+            optical.widthBucket=bool(flags&CSE_WARP_OPT_WIDTH_BUCKET);
+        }
+        cse::warp::optical::Scope opticalScope(optical);
         auto& runtime = *scene->adapted.runtime;
         runtime.renderScene.lights.clear();
         const auto& lighting = frame->lighting;
@@ -285,7 +306,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         camera.tanHalf=std::tan(frame->camera.field_of_view_radians*.5f) *
             (frame->camera.field_of_view_axis == CSE_WARP_FOV_VERTICAL ? camera.aspect : 1.f);
         camera.pixelAngle=2.f*camera.tanHalf/request.width;
-#if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN)
+#if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN) || defined(CSE_WARP_V18_LUMATRACE)
         const void* msaaPayload=nullptr; uint32_t msaaBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_RASTER_MSAA,&msaaPayload,&msaaBytes) &&
             msaaPayload && msaaBytes >= sizeof(CseWarpRasterMsaaV1)) {
@@ -370,6 +391,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 request.width, request.height, request.width * int(sizeof(uint32_t)), QImage::Format_ARGB32).copy();
         }
         if (!rendered.image.isNull()) rendered.image=rendered.image.convertToFormat(QImage::Format_ARGB32);
+        if (request.snailVision && !rendered.snailMarkers.empty() && !rendered.image.isNull())
+            snail::paint(rendered.image,rendered.snailMarkers);
         if (!rendered.image.isNull() && output->pixels) {
             const uint64_t stride = output->row_stride_bytes ? output->row_stride_bytes : uint64_t(output->width) * 4;
             if (stride < uint64_t(output->width) * 4) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
@@ -379,6 +402,34 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         result->triangles_submitted = runtime.renderScene.obj.size();
         result->draw_calls = runtime.renderScene.obj.empty() ? 0 : 1;
         result->rays_traced = rendered.stats.rays;
+        if (result->backend_metrics_json && result->backend_metrics_capacity) {
+            QJsonObject metrics{
+                {"backend",QStringLiteral(CSE_WARP_V18_BACKEND_ID)},
+                {"version",QStringLiteral(CSE_WARP_V18_BACKEND_VERSION)},
+                {"lt_module",QStringLiteral(CSE_WARP_V18_LT_REV)},
+                {"escargot_module",QStringLiteral(CSE_WARP_V18_ESC_REV)},
+                {"zreflect_module",QStringLiteral(CSE_WARP_V18_REFLECT_REV)},
+                {"zmemory_module",QStringLiteral(CSE_WARP_V18_MEMORY_REV)},
+                {"renderer",rendered.renderer},
+                {"feature_fallback",rendered.featureFallback},
+                {"feature_failure",rendered.featureFailure},
+                {"escargot_requested",request.escargot},
+                {"escargot_reported",rendered.escargotTelemetry.available},
+                {"zreflect_reported",rendered.stats.zReflectEnabled},
+                {"zreflect_active",int(rendered.stats.zReflectActive)},
+                {"zreflect_total",int(rendered.stats.zReflectTotal)},
+                {"lt15_reported",rendered.stats.lumaTrace15Enabled},
+                {"lt2_reported",rendered.stats.lumaTrace2Enabled},
+                {"source_triangles",int(rendered.escargotTelemetry.triangles)},
+                {"sources",int(rendered.escargotTelemetry.sources)}
+            };
+            const QByteArray json=QJsonDocument(metrics).toJson(QJsonDocument::Compact);
+            if (uint64_t(json.size())<result->backend_metrics_capacity) {
+                std::memcpy(result->backend_metrics_json,json.constData(),size_t(json.size()));
+                result->backend_metrics_json[json.size()]='\0';
+                result->backend_metrics_bytes_written=uint32_t(json.size());
+            }
+        }
         result->status = CSE_WARP_BACKEND_OK;
         return CSE_WARP_BACKEND_OK;
     } catch (...) {

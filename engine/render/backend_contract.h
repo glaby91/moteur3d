@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define CSE_WARP_BACKEND_ABI_MAJOR 1u
-#define CSE_WARP_BACKEND_ABI_MINOR 3u
+#define CSE_WARP_BACKEND_ABI_MINOR 4u
 #define CSE_WARP_BACKEND_NO_INDEX UINT32_MAX
 
 #if defined(_WIN32)
@@ -166,6 +166,21 @@ typedef struct CseWarpExtensionV1 {
 #define CSE_WARP_EXT_NRU_COMPOSITION "org.cse.warp.nru.composition"
 #define CSE_WARP_EXT_RASTER_MSAA "org.cse.warp.raster.msaa"
 #define CSE_WARP_EXT_SHADOW_FOCUS "org.cse.warp.scene.shadow-focus"
+#define CSE_WARP_EXT_OPTICAL_OPTIONS "org.cse.warp.optical-options"
+enum {
+    CSE_WARP_OPT_ZREFLECT = 1u << 0,
+    CSE_WARP_OPT_REFLECTION_CULL = 1u << 1,
+    CSE_WARP_OPT_REFLECTION_PREPASS = 1u << 2,
+    CSE_WARP_OPT_ZE2_TEMPORAL = 1u << 3,
+    CSE_WARP_OPT_ZE2_SHARED_LIGHT = 1u << 4,
+    CSE_WARP_OPT_ZE2_ATOMIC_SOURCES = 1u << 5,
+    CSE_WARP_OPT_WIDTH_BUCKET = 1u << 6,
+    CSE_WARP_OPT_ZE2 = 1u << 7
+};
+typedef struct CseWarpOpticalOptionsV1 {
+    uint32_t struct_size;
+    uint32_t flags; /* explicit ON/OFF for each option when extension is present */
+} CseWarpOpticalOptionsV1;
 /* Scene extension. Points are packed XYZ triples in world coordinates. */
 typedef struct CseWarpShadowFocusV1 {
     uint32_t struct_size;

@@ -2,6 +2,7 @@
 
 #include "scene_resource_model.h"
 #include <QString>
+#include <functional>
 
 namespace cse::warp::scene {
 
@@ -20,5 +21,8 @@ struct ResourcePackLoadResult {
 // Loads all declared resources from a warp.resource-pack/1 manifest, verifies
 // their SHA-256 digests and texture references, then publishes a sealed catalog.
 ResourcePackLoadResult loadResourcePack(const QString& manifestPath);
+// Called on the loading thread after each resource has been validated.
+using ResourceLoadProgress = std::function<void(int completed, int total)>;
+ResourcePackLoadResult loadResourcePack(const QString& manifestPath, const ResourceLoadProgress& progress);
 
 } // namespace cse::warp::scene

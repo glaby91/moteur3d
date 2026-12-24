@@ -37,6 +37,7 @@ struct ExplorationSession {
     std::weak_ptr<const scenecompat::Database> database;
     uint64_t revision=0;
     bool gpuResident=true,adaptive=false,atlas=false,ze2=false;
+    int temporalOverride=-1, atomicOverride=-1;
     std::unique_ptr<e::Prepared> prepared;
     std::vector<uint32_t> objectReceivers;
     std::shared_ptr<e::projected::Session> projected;
@@ -57,14 +58,17 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     e::Options opt;
     opt.rayBudget=4096;
     const auto config=EscargotConfig::read();
+    const auto& opticalOptions=cse::warp::optical::currentOptions();
     const bool gpuResident=config.gpuResident, adaptive=config.adaptive;
-    if(session.ze2!=config.ze2||session.atlas!=config.atlas||session.adaptive!=adaptive||session.gpuResident!=gpuResident||session.runtime.lock()!=request.scene||
+    if(session.ze2!=config.ze2||session.atlas!=config.atlas||session.adaptive!=adaptive||session.gpuResident!=gpuResident||
+       session.temporalOverride!=opticalOptions.ze2Temporal||session.atomicOverride!=opticalOptions.ze2AtomicSources||session.runtime.lock()!=request.scene||
        session.database.lock()!=request.sceneDatabase||session.revision!=scene.gpuCacheRevision){
         session.prepared.reset();session.projected.reset();
         session.runtime=request.scene;
         session.database=request.sceneDatabase;
         session.revision=scene.gpuCacheRevision;
         session.gpuResident=gpuResident;session.adaptive=adaptive;session.atlas=config.atlas;session.ze2=config.ze2;session.objectReceivers.clear();
+        session.temporalOverride=opticalOptions.ze2Temporal;session.atomicOverride=opticalOptions.ze2AtomicSources;
     }
     QString objectFailure;
     if(!config.objectGpu&&!config.legacy){

@@ -2,6 +2,7 @@
 #include <QString>
 #include <cstdlib>
 #include <cstring>
+#include "../engine/render/optical_runtime_options.h"
 
 namespace cse::v17render {
 struct EscargotConfig {
@@ -17,8 +18,9 @@ struct EscargotConfig {
         c.objectGpu=equals("CSE_WARP_ESCARGOT_OBJECT_GPU","1");
         c.legacy=equals("CSE_WARP_ESCARGOT_LEGACY_F16","1");
         c.atlas=c.adaptive&&!c.objectGpu&&!c.legacy&&!equals("CSE_WARP_ESCARGOT_ATLAS_010","0");
-        c.ze2=c.atlas&&!equals("CSE_WARP_ZE2_VISIBILITY","0");
-        c.sharedLight=c.ze2&&!equals("CSE_WARP_ZE2_SHARED_LIGHT","0");
+        const auto& options=cse::warp::optical::currentOptions();
+        c.ze2=c.atlas&&(options.ze2>=0 ? options.ze2!=0 : !equals("CSE_WARP_ZE2_VISIBILITY","0"));
+        c.sharedLight=c.ze2&&(options.ze2SharedLight>=0 ? options.ze2SharedLight!=0 : !equals("CSE_WARP_ZE2_SHARED_LIGHT","0"));
         c.hits=c.ze2&&equals("CSE_WARP_ZE2_HITS","1");
         return c;
     }
