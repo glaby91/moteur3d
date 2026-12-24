@@ -1,3 +1,4 @@
+#include "../engine/render/function_profile.h"
 #include "moteur3d_v17_render.h"
 #include "backends/owned_pixel_image.h"
 
@@ -10,6 +11,7 @@ namespace cse::v17render {
 
 BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
                         const m3d::ShadowMap& shadow,bool shadowReused){
+    cse::warp::profile::Scope functionTiming(cse::warp::profile::Stage::CpuRender);
     (void)shadowReused; // All legacy CPU backend IDs now share this same integrator.
     BackendResult result;
     if(!isCpu(request.backend)){
@@ -35,9 +37,12 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
         const unsigned batch=request.progressive
             ?std::min(std::max(1u,completed),request.sampleCount-completed)
             :request.sampleCount-completed;
-        const auto pass=m3d::renderGiAccumulatePass(scene,shadow,camera,
+        const auto pass=[&] {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::CpuIntegrate);
+            return m3d::renderGiAccumulatePass(scene,shadow,camera,
             request.width,request.height,hdrAccum,result.pixels,completed,batch,workers,
             *request.serial,request.generation,maxBounces);
+        }();
         if(request.serial->load()!=request.generation){
             result.cancelled=true;
             return result;
@@ -70,6 +75,7 @@ BackendResult renderCpu(const Request& request,const m3d::Camera& camera,
         }
         const bool finalFrame=completed==request.sampleCount;
         if(!finalFrame&&!request.publishProgressiveFrame)continue;
+        cse::warp::profile::Scope postTiming(cse::warp::profile::Stage::CpuPost);
         std::vector<uint32_t> filtered;
         const std::vector<uint32_t>* display=&result.pixels;
         if(request.denoise&&completed>=4){

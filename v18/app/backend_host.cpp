@@ -1,15 +1,19 @@
 #include "backend_host.h"
+#include "../../engine/render/function_profile.h"
+
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QVector3D>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -24,6 +28,35 @@ void copyVector(float* out, scene::Vec3 v) { out[0]=float(v.x); out[1]=float(v.y
 void copyColor(float* out, render::LightColor c) { out[0]=float(c.red); out[1]=float(c.green); out[2]=float(c.blue); }
 QString modulePath(const QString& id) {
     return QDir(QCoreApplication::applicationDirPath()).filePath("backends/" + id);
+}
+// Spatial AA may call the backend several times for one displayed image.
+// Sum disjoint CPU spans across passes and keep GPU data only when all
+// passes supplied the same set of timestamped stages.
+void mergeFunctionProfile(QJsonObject& total,const QJsonObject& next) {
+    if(total.isEmpty()) { total=next; return; }
+    if(next.isEmpty()) { total={}; return; }
+    total.insert("wall_ms",total.value("wall_ms").toDouble()+next.value("wall_ms").toDouble());
+    total.insert("unscoped_ms",total.value("unscoped_ms").toDouble()+next.value("unscoped_ms").toDouble());
+    for(const QString key: {QStringLiteral("main"),QStringLiteral("workers"),QStringLiteral("gpu")}) {
+        const auto a=total.value(key).toArray(), b=next.value(key).toArray();
+        if(key=="gpu" && a.size()!=b.size()) { total.insert(key,QJsonArray{}); continue; }
+        std::map<QString,QJsonObject> rows;
+        for(const auto& v:a) { auto o=v.toObject(); rows[o.value("name").toString()]=o; }
+        bool mismatch=false;
+        for(const auto& v:b) {
+            const auto o=v.toObject(); const auto name=o.value("name").toString();
+            if(key=="gpu" && !rows.count(name)) { mismatch=true; break; }
+            auto& dst=rows[name]; dst.insert("name",name);
+            for(auto it=o.begin();it!=o.end();++it) {
+                if(it.key()=="name")continue;
+                const double old=dst.value(it.key()).toDouble(), value=it.value().toDouble();
+                dst.insert(it.key(),it.key()=="max_ms" ? std::max(old,value) : old+value);
+            }
+        }
+        QJsonArray merged;
+        if(!mismatch)for(const auto& row:rows)merged.append(row.second);
+        total.insert(key,merged);
+    }
 }
 }
 
@@ -53,6 +86,7 @@ void BackendHost::close() {
 }
 
 bool BackendHost::select(const QString& id, QString& error) {
+    cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::BackendSelect);
     error.clear();
     if (id == id_ && api_) return true;
     close();
@@ -78,6 +112,7 @@ bool BackendHost::select(const QString& id, QString& error) {
 }
 
 bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<scene::Vec3>& shadowFocus, QString& error) {
+    cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::BackendPrepare);
     if (snapshot_ && snapshot_->view.owner == view.owner &&
         snapshot_->view.resources == view.resources && snapshot_->view.transformRevision == view.transformRevision)
         return true;
@@ -213,6 +248,7 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
 }
 
 bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error, QString* diagnostics) {
+    cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::BackendRender);
     error.clear();
     if (!api_ || !prepare(request.scene, request.shadowFocusPoints, error)) return false;
     const auto extent=request.output.extent;
@@ -271,12 +307,14 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         flag(opt.ze2SharedLight,CSE_WARP_OPT_ZE2_SHARED_LIGHT) |
         flag(opt.ze2AtomicSources,CSE_WARP_OPT_ZE2_ATOMIC_SOURCES) |
         flag(opt.widthBucket,CSE_WARP_OPT_WIDTH_BUCKET)};
+    CseWarpFunctionProfileV1 profiling{sizeof(profiling),request.options.functionProfiling ? 1u : 0u};
     CseWarpExtensionV1 extensions[] = {extension,
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_MSAA, &msaa, sizeof(msaa), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_COMPUTE_GI_PROFILE, &gi, sizeof(gi), 0},
-        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_OPTICAL_OPTIONS, &optical, sizeof(optical), 0}};
-    frame.extensions=extensions; frame.extension_count=5;
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_OPTICAL_OPTIONS, &optical, sizeof(optical), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_FUNCTION_PROFILE, &profiling, sizeof(profiling), 0}};
+    frame.extensions=extensions; frame.extension_count=6;
     CseWarpOutputV1 output{}; output.struct_size=sizeof(output); output.width=extent.width; output.height=extent.height;
     output.pixel_format=CSE_WARP_PIXEL_BGRA8; output.row_stride_bytes=uint64_t(image.bytesPerLine());
     output.pixels=image.bits(); output.flags=CSE_WARP_OUTPUT_READBACK;
@@ -287,6 +325,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     const bool rasterMsaa = (api_->get_info()->capabilities & CSE_WARP_CAP_RASTER_MSAA) != 0;
     const unsigned passes = rasterMsaa ? 1u : std::clamp(request.options.msaaSamples, 1u, 8u);
     std::vector<uint32_t> sum;
+    QJsonObject combinedProfile;
     if (passes > 1) sum.resize(size_t(extent.width)*extent.height*3);
     const auto& camera=request.camera;
     const QVector3D eye{float(camera.position.x),float(camera.position.y),float(camera.position.z)};
@@ -311,6 +350,12 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         if (status != CSE_WARP_BACKEND_OK) {
             error=QString::fromUtf8(message); if (error.isEmpty()) error=QStringLiteral("Échec du backend (%1)").arg(status); return false;
         }
+        if(request.options.functionProfiling && passes>1) {
+            const auto part=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
+                result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1)))))
+                .object().value("function_profile").toObject();
+            mergeFunctionProfile(combinedProfile,part);
+        }
         if (passes>1) for (uint32_t y=0;y<extent.height;++y) {
             const auto* row=reinterpret_cast<const QRgb*>(image.constScanLine(int(y)));
             for (uint32_t x=0;x<extent.width;++x) {
@@ -326,8 +371,15 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
         }
     }
-    if (diagnostics) *diagnostics=QString::fromUtf8(metrics,int(std::min<uint32_t>(
-        result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))));
+    if (diagnostics) {
+        const auto bytes=QByteArray(metrics,int(std::min<uint32_t>(
+            result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))));
+        if(request.options.functionProfiling && passes>1) {
+            auto obj=QJsonDocument::fromJson(bytes).object();
+            obj.insert("function_profile",combinedProfile);
+            *diagnostics=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        } else *diagnostics=QString::fromUtf8(bytes);
+    }
     return true;
 }
 } // namespace cse::warp::viewer

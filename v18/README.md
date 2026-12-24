@@ -104,3 +104,29 @@ with Qt Widgets, MSVC 2022 and the Windows SDK installed. Build the target
 The Windows SDK compiles the shaders into the executable. Use `--software`
 to force WARP and `--capture-dir <output directory>` for the six preview views.
 Add `--check-all-views` to also check all the other cameras without saving extra PNGs.
+
+## Profilage global V18.010
+
+Le bouton **Profilage** ouvre une fenêtre séparée et active la collecte.
+Fermer la fenêtre ou décocher **Mesures actives** arrête la collecte.
+`CSE_WARP.exe --profile` l’active dès le chargement de la scène.
+
+- **Image CPU / GPU** affiche les durées exclusives des sections instrumentées
+  du thread de rendu, avec parts, durées inclusives, maxima et appels.
+  La barre CPU couvre le temps écoulé dans le backend, y compris les attentes.
+  Les temps GPU proviennent des horodatages disponibles et peuvent être
+  différés. Ils ne s’additionnent pas aux temps CPU.
+- **Threads CPU** présente le travail cumulé des threads auxiliaires instrumentés.
+  Les temps se chevauchent et peuvent dépasser la durée d’une image.
+- **Fonctionnalités** agrège les activités de l’application, dont le chargement,
+  les ressources, la préparation des images, les backends, la physique,
+  la navigation, l’interface et les démarrages audio. Les totaux peuvent se chevaucher.
+- **Exporter JSON** enregistre les 120 derniers profils d’image au maximum et
+  les compteurs d’activité. La vue image moyenne les 30 derniers profils.
+
+La collecte est facultative. Une image est demandée toutes les 500 ms pendant
+la collecte, en plus des changements de scène ou de caméra. Les sections
+instrumentées sont des fonctions et passes choisies. Les boucles par pixel,
+triangle et instruction shader ne sont pas chronométrées individuellement.
+Les horodatages GPU dépendent du backend et du pilote. Le coût de l’instrumentation
+et la précision des mesures restent à vérifier sur la machine cible.

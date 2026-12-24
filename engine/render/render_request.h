@@ -139,6 +139,7 @@ struct RenderOptions {
     bool edgeAntialiasing = true;
     bool denoising = false;
     bool progressive = false;
+    bool functionProfiling = false;
     unsigned lumaProfile = 25; // 1, 2 or 25
     unsigned computeGiProfile = 1; // low, premium, high end
     bool escargot = true;

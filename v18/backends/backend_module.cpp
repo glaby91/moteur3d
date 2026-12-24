@@ -1,8 +1,10 @@
 #include "v18_scene_adapter.h"
 #include "legacy_lighting_bridge.h"
 #include "../../engine/render/optical_runtime_options.h"
+#include "../../engine/render/function_profile.h"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 
 #include "../../v17/moteur3d_v17_render.h"
 #include "../../v17/weather/solar_cycle.h"
@@ -63,7 +65,7 @@ constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP
 
 const char* const supportedExtensions[]={
     CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
-    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE
 };
 const CseWarpBackendInfoV1 info = {
     sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
@@ -198,6 +200,11 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         return CSE_WARP_BACKEND_CANCELLED;
 
     try {
+        const void* fpPayload=nullptr; uint32_t fpBytes=0;
+        const bool profiling=hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_FUNCTION_PROFILE,
+            &fpPayload,&fpBytes) && fpPayload && fpBytes>=sizeof(CseWarpFunctionProfileV1) &&
+            static_cast<const CseWarpFunctionProfileV1*>(fpPayload)->enabled;
+        cse::warp::profile::Frame profileFrame(profiling);
         cse::warp::optical::Options optical;
         const void* opticalPayload=nullptr; uint32_t opticalBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_OPTICAL_OPTIONS,
@@ -215,8 +222,10 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         }
         cse::warp::optical::Scope opticalScope(optical);
         auto& runtime = *scene->adapted.runtime;
-        runtime.renderScene.lights.clear();
         const auto& lighting = frame->lighting;
+        {
+        cse::warp::profile::Scope timing(cse::warp::profile::Stage::Lighting);
+        runtime.renderScene.lights.clear();
         if (lighting.struct_size >= sizeof(CseWarpLightingV1) &&
             (!lighting.light_count || lighting.lights)) {
             for (uint32_t i = 0; i < lighting.light_count; ++i) {
@@ -237,6 +246,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 light.coneCos = src.kind == 2 ? std::clamp(src.cone_cos, -1.f, 1.f) : -1.f;
                 runtime.renderScene.lights.push_back(light);
             }
+        }
         }
         runtime.daylightHour = frame->render_hour;
         auto& generation = *scene->generation;
@@ -293,10 +303,13 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         request.backend = int(Backend::LumaTrace);
 #endif
         request.nativeHandle = quintptr(output->native.window);
+        m3d::Camera camera;
+        {
+        cse::warp::profile::Scope timing(cse::warp::profile::Stage::Camera);
         m3d::v16::CameraPreset preset;
         preset.eye = {frame->camera.position[0], frame->camera.position[1], frame->camera.position[2]};
         preset.target = {frame->camera.target[0], frame->camera.target[1], frame->camera.target[2]};
-        auto camera = m3d::v16::makeCamera(preset, request.width, request.height);
+        camera = m3d::v16::makeCamera(preset, request.width, request.height);
         const auto& up = frame->camera.up;
         const m3d::V requestedUp{up[0],up[1],up[2]};
         const auto right=m3d::cross(camera.f,requestedUp);
@@ -306,6 +319,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         camera.tanHalf=std::tan(frame->camera.field_of_view_radians*.5f) *
             (frame->camera.field_of_view_axis == CSE_WARP_FOV_VERTICAL ? camera.aspect : 1.f);
         camera.pixelAngle=2.f*camera.tanHalf/request.width;
+        }
 #if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN) || defined(CSE_WARP_V18_LUMATRACE)
         const void* msaaPayload=nullptr; uint32_t msaaBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_RASTER_MSAA,&msaaPayload,&msaaBytes) &&
@@ -344,6 +358,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         const bool shadowReused = scene->shadow && scene->shadowsEnabled==shadowsEnabled && scene->shadowHour == request.shadowHour &&
             scene->shadowRevision == runtime.renderScene.gpuGeometryRevision && scene->shadowDirection==shadowDirection;
         if (!shadowReused) {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::Shadows);
             m3d::Stats shadowStats{};
             scene->shadow=std::make_shared<m3d::ShadowMap>(m3d::buildShadow(runtime.renderScene,shadowStats,
                 m3d::V{shadowDirection[0],shadowDirection[1],shadowDirection[2]}));
@@ -386,6 +401,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 "V17 renderer adapter currently writes BGRA8 output");
             return CSE_WARP_BACKEND_UNSUPPORTED;
         }
+        {
+        cse::warp::profile::Scope timing(cse::warp::profile::Stage::Output);
         if (rendered.image.isNull() && !rendered.pixels.empty()) {
             rendered.image = QImage(reinterpret_cast<const uchar*>(rendered.pixels.data()),
                 request.width, request.height, request.width * int(sizeof(uint32_t)), QImage::Format_ARGB32).copy();
@@ -399,6 +416,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             for (uint32_t y = 0; y < output->height; ++y)
                 std::memcpy(output->pixels + y * stride, rendered.image.constScanLine(int(y)), size_t(output->width) * 4);
         }
+        }
+        profileFrame.finish();
         result->triangles_submitted = runtime.renderScene.obj.size();
         result->draw_calls = runtime.renderScene.obj.empty() ? 0 : 1;
         result->rays_traced = rendered.stats.rays;
@@ -423,6 +442,42 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"source_triangles",int(rendered.escargotTelemetry.triangles)},
                 {"sources",int(rendered.escargotTelemetry.sources)}
             };
+            if (profiling) {
+                using namespace cse::warp::profile;
+                QJsonArray rows;
+                double accounted=0;
+                for(size_t i=0;i<count;++i) {
+                    const auto& s=profileFrame.main[i];
+                    if(s.calls) {
+                        accounted+=s.exclusive;
+                        rows.append(QJsonObject{{"name",QString::fromUtf8(names[i])},
+                            {"exclusive_ms",s.exclusive},{"inclusive_ms",s.inclusive},
+                            {"max_ms",s.maximum},{"calls",double(s.calls)}});
+                    }
+                }
+                QJsonArray workers;
+                for(size_t i=0;i<count;++i) {
+                    const auto& s=profileFrame.workers[i];
+                    if(s.calls) workers.append(QJsonObject{{"name",QString::fromUtf8(names[i])},
+                        {"exclusive_ms",s.exclusive},{"inclusive_ms",s.inclusive},
+                        {"max_ms",s.maximum},{"calls",double(s.calls)}});
+                }
+                const auto& st=rendered.stats;
+                QJsonArray gpu;
+                if(st.escProfile.gpuValid) {
+                    const auto& g=st.escProfile;
+                    gpu.append(QJsonObject{{"name","Compute"},{"ms",g.computeGpuMs}});
+                    gpu.append(QJsonObject{{"name","Optique"},{"ms",g.opticalGpuMs}});
+                    gpu.append(QJsonObject{{"name","Rendu principal"},{"ms",g.mainGpuMs}});
+                    gpu.append(QJsonObject{{"name","Copie"},{"ms",g.copyGpuMs}});
+                } else if(st.gpuTimingValid) {
+                    gpu.append(QJsonObject{{"name","Draw"},{"ms",st.gpuDrawMs}});
+                    gpu.append(QJsonObject{{"name","Transfert"},{"ms",st.gpuTransferMs}});
+                }
+                metrics.insert("function_profile",QJsonObject{{"wall_ms",profileFrame.elapsed},
+                    {"unscoped_ms",std::max(0.,profileFrame.elapsed-accounted)},
+                    {"main",rows},{"workers",workers},{"gpu",gpu}});
+            }
             const QByteArray json=QJsonDocument(metrics).toJson(QJsonDocument::Compact);
             if (uint64_t(json.size())<result->backend_metrics_capacity) {
                 std::memcpy(result->backend_metrics_json,json.constData(),size_t(json.size()));

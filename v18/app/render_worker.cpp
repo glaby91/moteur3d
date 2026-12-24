@@ -1,4 +1,6 @@
 #include "render_worker.h"
+#include "../../engine/render/function_profile.h"
+
 #include <exception>
 #include <chrono>
 
@@ -14,6 +16,8 @@ RenderWorker::Job RenderWorker::makeJob(const render::RenderRequest& request) {
     job.request=request;
     if (request.scene.items && request.scene.itemCount)
         job.items.assign(request.scene.items,request.scene.items+request.scene.itemCount);
+    job.measureQueue=cse::warp::profile::activitiesEnabled();
+    if(job.measureQueue) job.queuedAt=std::chrono::steady_clock::now();
     return job;
 }
 void RenderWorker::submit(const render::RenderRequest& request, Completion done) {
@@ -39,6 +43,8 @@ void RenderWorker::run() {
           ready_.wait(lock,[this]{return stopping_ || pending_;});
           if (stopping_ && !pending_) break;
           job=std::move(pending_); }
+        if(job->measureQueue) cse::warp::profile::recordActivity(cse::warp::profile::ActivityId::WorkerQueue,
+            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-job->queuedAt).count());
         RenderedFrame frame; frame.id=job->request.frameId;
         const auto start=std::chrono::steady_clock::now();
         try {

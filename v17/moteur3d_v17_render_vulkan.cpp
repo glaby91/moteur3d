@@ -1,3 +1,4 @@
+#include "../engine/render/function_profile.h"
 #include "moteur3d_v17_render.h"
 #include "escargot_mode.h"
 #include "escargot/snail_vision.h"
@@ -88,6 +89,7 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
 }
 }
 BackendResult renderVulkanRaster(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
+    cse::warp::profile::Scope functionTiming(cse::warp::profile::Stage::Vulkan);
     if(!request.escargot){escargotSession.reset();return renderStandardVulkan(request,camera,shadow);}
     BackendResult optical=renderEscargotVulkan(request,camera,shadow);
     if(optical.ok)return optical;

@@ -1,4 +1,5 @@
 #include "m3d_engine.h"
+#include "../../../../engine/render/function_profile.h"
 #include "m3d_primary_quarter.h"
 
 namespace m3d {
@@ -77,7 +78,10 @@ Stats renderGiAccumulatePass(const Scene& scene,const ShadowMap& shadow,
  std::atomic<uint64_t> rays{0},tests{0},aabb{0},nodes{0},hits{0},skies{0},
      texels{0},depthReads{0},shadowRays{0};
  const int nx=(w+15)/16,ny=(h+15)/16,total=nx*ny;
+ auto* profileFrame=cse::warp::profile::local().frame;
  auto worker=[&]{
+    cse::warp::profile::WorkerBinding binding(profileFrame);
+    cse::warp::profile::Scope workerTiming(cse::warp::profile::Stage::CpuWorker);
     Stats local;
     for(;;){
         if(generation.load(std::memory_order_relaxed)!=token)break;

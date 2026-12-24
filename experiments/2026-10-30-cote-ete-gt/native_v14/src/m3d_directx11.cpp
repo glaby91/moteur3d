@@ -1,5 +1,6 @@
 #include "m3d_engine.h"
 #include "../../../../engine/render/optical_runtime_options.h"
+#include "../../../../engine/render/function_profile.h"
 #include "m3d_zshadow005.h"
 #include <optional>
 #include "m3d_static_geometry_prepare.h"
@@ -453,6 +454,7 @@ public:
                  HWND nativeHwnd=nullptr,Stats* nativeStats=nullptr,
                  const LumaTraceBvh4* lumaBvh=nullptr,
                  const LumaTraceBvh4* opticalBvh=nullptr) {
+        cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxSubmit);
         const auto started=Clock::now();
         const bool rasterEscargot=escargotInput&&escargotInput->rasterOnly;
         if((opticalBvh&&!rasterEscargot)||
@@ -1698,13 +1700,18 @@ public:
         return true;
     }
     bool receive(std::vector<uint32_t>& pixels,Stats& stats,std::wstring& error){
+        cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxReadback);
         if(pending_.empty()){error=L"Aucune image GPU en attente.";return false;}
         ReadbackSlot& slot=readbackSlots_[pending_.front()];
         D3D11_MAPPED_SUBRESOURCE mapped{};
         const auto mapStarted=Clock::now();
-        const HRESULT hr=context_->Map(slot.staging.Get(),0,D3D11_MAP_READ,0,&mapped);
+        const HRESULT hr=[&] {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxMap);
+            return context_->Map(slot.staging.Get(),0,D3D11_MAP_READ,0,&mapped);
+        }();
         if(FAILED(hr)){error=L"Lecture différée DirectX 11 impossible.";return false;}
         const auto mapDone=Clock::now();
+        cse::warp::profile::Scope convertScope(cse::warp::profile::Stage::DxConvert);
         pixels.resize(size_t(slot.width)*size_t(slot.height));
         const char* disableFastSwizzle=std::getenv("M3D_V17_DISABLE_FAST_SWIZZLE");
         const bool fastSwizzle=!(disableFastSwizzle&&std::strcmp(disableFastSwizzle,"1")==0);
@@ -1920,6 +1927,7 @@ private:
         return true;
     }
     bool ensureShadow(const ShadowMap& shadows,std::wstring& error) {
+        cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxShadow);
         const int width=shadowWidth(shadows);
         if(shadows.size<=0||width<=0||width>4096||shadows.size>4096||shadows.d.size()!=size_t(width)*shadows.size){error=L"Carte d’ombres invalide pour DirectX 11.";return false;}
         if(shadowR16Support_<0){UINT support=0;shadowR16Support_=SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_R16_UNORM,&support))&&(support&D3D11_FORMAT_SUPPORT_TEXTURE2D)&&(support&D3D11_FORMAT_SUPPORT_SHADER_LOAD)?1:0;}
@@ -1975,6 +1983,7 @@ private:
         return true;
     }
     bool ensureDevice(std::wstring& error) {
+        cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxDevice);
         if(deviceReady_)return true;
         // A D3D device pointer alone does not mean shaders, layouts and states
         // were created successfully. Never draw using a half-built renderer.
@@ -2251,6 +2260,7 @@ private:
     }
 
     bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr,bool rasterOptics=false) {
+        cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxScene);
         const bool lumaTrace=lumaBvh!=nullptr;
         const LumaTraceBvh4* queryBvh=lumaBvh?lumaBvh:opticalBvh;
         if(scene.mat.empty()||scene.mat.size()>256u){
@@ -2917,6 +2927,7 @@ private:
         return true;
     }
     bool ensureTargets(int w,int h,unsigned msaa,std::wstring& error) {
+        cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxTargets);
         if(w==width_&&h==height_&&target_&&msaaPreference_==msaa)return true;
         if(!pending_.empty()){
             error=L"Vider les images GPU différées avant de changer de résolution.";

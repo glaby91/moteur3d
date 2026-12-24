@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QString>
 #include <functional>
+#include <chrono>
 
 class QNetworkReply;
 namespace cse::warp::viewer {
@@ -36,5 +37,7 @@ private:
     QString file_;
     quint64 attempt_=0;
     bool enabled_=false, internet_=true, pending_=false, streaming_=false;
+    std::chrono::steady_clock::time_point networkStart_{}, playbackStart_{};
+    bool playbackStarting_=false;
 };
 }

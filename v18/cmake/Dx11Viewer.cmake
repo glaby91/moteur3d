@@ -9,9 +9,10 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/render_worker.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_physics.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_audio.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/profile_window.cpp"
     "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
 target_compile_definitions(warp_viewer PRIVATE WARP_GIT_SHA="${WARP_SHORT_SHA}")
-target_link_libraries(warp_viewer PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Threads::Threads warp_v18_scene_runtime)
+target_link_libraries(warp_viewer PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Threads::Threads warp_v18_scene_runtime cse_warp::core)
 set_target_properties(warp_viewer PROPERTIES OUTPUT_NAME "CSE_WARP")
 set(branding "${V18_REPOSITORY_ROOT}/assets/branding")
 qt_add_resources(warp_viewer viewer_branding PREFIX "/branding"

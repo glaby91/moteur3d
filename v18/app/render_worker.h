@@ -1,6 +1,7 @@
 #pragma once
 #include "backend_host.h"
 #include <condition_variable>
+#include <chrono>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -30,6 +31,8 @@ private:
         std::vector<scene::DrawItem> items;
         Completion done;
         std::shared_ptr<std::promise<RenderedFrame>> promise;
+        std::chrono::steady_clock::time_point queuedAt{};
+        bool measureQueue=false;
     };
     static Job makeJob(const render::RenderRequest& request);
     void run();

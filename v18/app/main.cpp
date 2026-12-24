@@ -2,6 +2,9 @@
 #include "render_worker.h"
 #include "scene_physics.h"
 #include "scene_audio.h"
+#include "profile_window.h"
+#include "../../engine/render/function_profile.h"
+
 #include "../../v17/weather/solar_cycle.h"
 
 #include <QApplication>
@@ -162,6 +165,8 @@ public:
         loadingPulse_.start();
         navigationIdle_.setSingleShot(true); navigationIdle_.setInterval(300);
         connect(&navigationIdle_,&QTimer::timeout,this,[this]{ navigating_=false; invalidate(); });
+        profileTimer_.setInterval(500);
+        connect(&profileTimer_,&QTimer::timeout,this,[this]{ if(!automated && !window()->isMinimized()) invalidate(); });
     }
 
     std::function<void(const QString&)> status;
@@ -196,6 +201,11 @@ public:
         if (!enabled) { navigationIdle_.stop(); navigating_=false; }
         invalidate();
     }
+    void setProfiling(bool enabled) {
+        request_.options.functionProfiling=enabled;
+        if(enabled && !automated) profileTimer_.start(); else profileTimer_.stop();
+        invalidate();
+    }
     void setFov(double degrees) { request_.camera.fieldOfViewDegrees=degrees; invalidate(); }
     double fov() const { return request_.camera.fieldOfViewDegrees; }
     void setLighting(const render::LightingState& lighting) { request_.lighting=lighting; invalidate(); }
@@ -213,6 +223,7 @@ public:
     void refresh() { navigationActivity(); invalidate(); }
 
     QString prepareFrame() {
+        cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::FramePrepare);
         if (width()<1 || height()<1) return "Fenêtre de rendu vide";
         std::string message;
         if (!scene_.runtime->applyPendingTransforms(message)) return QString::fromStdString(message);
@@ -261,6 +272,7 @@ protected:
     }
     void invalidate() { dirty_=true; update(); }
     void paintEvent(QPaintEvent*) override {
+        cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::UiPaint);
         if (automated || !isVisible() || window()->isMinimized()) return;
         if (dirty_ && !failed_) {
             dirty_=false;
@@ -356,6 +368,7 @@ private:
         return {std::sin(yaw_)*std::cos(pitch_), std::sin(pitch_), -std::cos(yaw_)*std::cos(pitch_)};
     }
     void moveCamera() {
+        cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Navigation);
         navigationActivity();
         const float seconds = std::min(delta_.restart()*0.001f, 0.1f);
         auto down = [this](int key) { return keys_.contains(key); };
@@ -380,6 +393,7 @@ private:
     QTimer tick_;
     QTimer loadingPulse_;
     QTimer navigationIdle_;
+    QTimer profileTimer_;
     QElapsedTimer delta_;
     QSet<int> keys_;
     QPointF last_;
@@ -471,8 +485,9 @@ public:
         auto* physicsButton=new QPushButton("Physique",settingsBar);
         auto* environmentButton=new QPushButton("Environnement",settingsBar);
         auto* audioButton=new QPushButton("Audio",settingsBar);
+        auto* profileButton=new QPushButton("Profilage",settingsBar);
         settingsRow->addStretch(); settingsRow->addWidget(modulesButton); settingsRow->addWidget(debugButton); settingsRow->addWidget(physicsButton);
-        settingsRow->addWidget(environmentButton); settingsRow->addWidget(audioButton);
+        settingsRow->addWidget(environmentButton); settingsRow->addWidget(audioButton); settingsRow->addWidget(profileButton);
         auto* bottom = new QWidget(panel);
         auto* info = new QHBoxLayout(bottom);
         info->setContentsMargins(14,7,14,7);
@@ -531,6 +546,7 @@ public:
         connect(physicsButton,&QPushButton::clicked,this,[this]{ showPanel(physicsDock_); });
         connect(environmentButton,&QPushButton::clicked,this,[this]{ showPanel(environmentDock_); });
         connect(audioButton,&QPushButton::clicked,this,[this]{ showPanel(soundDock_); });
+        connect(profileButton,&QPushButton::clicked,this,[this]{ openProfiler(); });
         auto select = [this, cameras, fov] {
             view_->setCamera(cameras->currentIndex());
             const QSignalBlocker block(fov); fov->setValue(view_->fov());
@@ -574,6 +590,13 @@ public:
     }
 
     void setCaptureResolution(const QSize& size) { view_->setResolution(size); }
+    void openProfiler() {
+        if(!profileWindow_) {
+            profileWindow_=new ProfileWindow(this);
+            profileWindow_->collectionChanged=[this](bool on){ view_->setProfiling(on); };
+        }
+        profileWindow_->openCollection();
+    }
     void addStartupLog(const QStringList& stages) { for (const auto& stage:stages) appendLog(stage); }
     void exportViews(const QDir& output, QFile& log, bool checkAll, const QString& onlyCamera) {
         const auto& cameras = scene_.viewpoints;
@@ -615,8 +638,10 @@ public:
 
 private:
     void updateDiagnostics(const QString& json) {
-        const auto obj=QJsonDocument::fromJson(json.toUtf8()).object();
+        auto obj=QJsonDocument::fromJson(json.toUtf8()).object();
         if (obj.isEmpty()) return;
+        if(profileWindow_) profileWindow_->acceptFrame(obj);
+        obj.remove("function_profile"); // avoid logging changing timing values every frame
         const auto formatted=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented));
         if (formatted==lastDiagnostics_) return;
         lastDiagnostics_=formatted;
@@ -861,6 +886,7 @@ private:
         connect(reset,&QPushButton::clicked,this,[this,path]{ audio_.resetFile(); path->setText(audio_.file()); });
     }
     void saveImage() {
+        cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Capture);
         const auto name = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) +
             "/WARP-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
         const auto path = QFileDialog::getSaveFileName(this, "Enregistrer la vue", name, "PNG (*.png)");
@@ -873,6 +899,7 @@ private:
     Scene scene_;
     ScenePhysics physics_;
     SceneAudio audio_;
+    ProfileWindow* profileWindow_=nullptr;
     render::LightingState authoredLighting_;
     Viewport* view_ = nullptr;
     QDockWidget *debugDock_=nullptr,*physicsDock_=nullptr,*environmentDock_=nullptr,*modulesDock_=nullptr,*soundDock_=nullptr;
@@ -895,6 +922,8 @@ int main(int argc, char** argv) {
     app.setApplicationVersion(QString("V%1.%2").arg(CSE_WARP_ENGINE_MAJOR)
         .arg(int(CSE_WARP_ENGINE_BUILD), 3, 10, QLatin1Char('0')));
     const auto args = app.arguments();
+    const bool profileAtStartup=args.contains("--profile");
+    if(profileAtStartup) cse::warp::profile::setActivitiesEnabled(true);
     auto parameter = [&](const QString& name, const QString& fallback) {
         const int i = int(args.indexOf(name));
         return i < 0 ? fallback : args.value(i+1);
@@ -921,6 +950,7 @@ int main(int argc, char** argv) {
             window.setCaptureResolution(QSize(w,h));
         }
         window.show();
+        if(profileAtStartup && !exporting) window.openProfiler();
         if (exporting) {
             app.processEvents();
             window.exportViews(output, log, args.contains("--check-all-views"),parameter("--camera",{}));

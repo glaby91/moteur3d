@@ -3,6 +3,17 @@
   "revisionPolicy": "Increment only the module that changes; revisions are three-digit identifiers.",
   "modules": [
     {
+      "id": "function_profile",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Opt-in frame function spans and application-wide activity counters.",
+      "sources": [
+        "engine/render/function_profile.h",
+        "engine/render/function_profile.cpp"
+      ]
+    },
+    {
       "id": "scene_runtime",
       "revision": "008",
       "engines": [
@@ -58,7 +69,7 @@
     },
     {
       "id": "cpu_renderer",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v16",
         "v17"
@@ -247,7 +258,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "029",
+      "revision": "030",
       "engines": [
         "v16",
         "v17"
@@ -418,7 +429,7 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v17"
       ],
@@ -500,7 +511,7 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "021",
+      "revision": "022",
       "engines": [
         "v16",
         "v17"
@@ -573,7 +584,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v17"
       ],
@@ -862,7 +873,7 @@
     },
     {
       "id": "render_request",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
@@ -894,7 +905,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "003",
+      "revision": "004",
       "engines": ["v18"],
       "optional": true,
       "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",

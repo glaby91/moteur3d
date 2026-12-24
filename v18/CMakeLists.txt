@@ -68,7 +68,7 @@ if(BUILD_TESTING)
         TIMEOUT 180)
     add_executable(warp_v18_physics_smoke tests/scene_physics_smoke.cpp
         app/scene_physics.cpp "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
-    target_link_libraries(warp_v18_physics_smoke PRIVATE warp_v18_scene_runtime)
+    target_link_libraries(warp_v18_physics_smoke PRIVATE warp_v18_scene_runtime cse_warp::core)
     add_test(NAME warp_v18_physics_smoke COMMAND warp_v18_physics_smoke
         "${V18_TEST_SCENE_DIR}/scene.json" "${V18_TEST_SCENE_DIR}/scene-resources.json")
     set_tests_properties(warp_v18_physics_smoke PROPERTIES LABELS "quick;v18;physics" TIMEOUT 180)

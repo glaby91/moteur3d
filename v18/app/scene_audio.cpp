@@ -1,4 +1,6 @@
 #include "scene_audio.h"
+#include "../../engine/render/function_profile.h"
+
 
 #include <QCoreApplication>
 #include <QDir>
@@ -21,6 +23,11 @@ SceneAudio::SceneAudio(QObject* parent) : QObject(parent) {
     setVolume(settings.value("Audio/Volume",40).toInt());
     connect(&player_,&QMediaPlayer::playbackStateChanged,this,[this](QMediaPlayer::PlaybackState state) {
         if (!enabled_ || state!=QMediaPlayer::PlayingState) return;
+        if (playbackStarting_) {
+            cse::warp::profile::recordActivity(cse::warp::profile::ActivityId::AudioPlayback,
+                std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-playbackStart_).count());
+            playbackStarting_=false;
+        }
         pending_=false;
         report(streaming_ ? "Radio Internet active" : "Lecture WAV local");
     });
@@ -40,7 +47,7 @@ void SceneAudio::setVolume(int percent) {
     QSettings().setValue("Audio/Volume",percent);
 }
 void SceneAudio::stop() {
-    ++attempt_; pending_=false; streaming_=false;
+    ++attempt_; pending_=false; streaming_=false; playbackStarting_=false;
     if (reply_) {
         auto* r=reply_.data(); reply_=nullptr;
         disconnect(r,nullptr,this,nullptr); r->abort(); r->deleteLater();
@@ -48,6 +55,7 @@ void SceneAudio::stop() {
     player_.stop(); player_.setSource(QUrl());
 }
 void SceneAudio::setEnabled(bool enabled) {
+    cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::AudioControl);
     stop(); enabled_=enabled;
     if (enabled_) start(); else report("Son désactivé");
 }
@@ -73,6 +81,7 @@ void SceneAudio::playLocal(const QString& reason) {
     report(reason.isEmpty() ? "Chargement WAV local…" : "Flux indisponible · secours WAV local");
     player_.setSource(QUrl::fromLocalFile(file_));
     player_.setLoops(QMediaPlayer::Infinite);
+    playbackStart_=std::chrono::steady_clock::now(); playbackStarting_=true;
     player_.play();
 }
 void SceneAudio::start() {
@@ -83,6 +92,7 @@ void SceneAudio::start() {
     QNetworkRequest request(QUrl("https://www.radioguide.fm/listen/russia/vsesouznoe-radio.m3u"));
     request.setHeader(QNetworkRequest::UserAgentHeader,"CSE-WARP-V18/1.0");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);
+    networkStart_=std::chrono::steady_clock::now();
     auto* r=network_.get(request); reply_=r;
     connect(r,&QNetworkReply::downloadProgress,this,[r](qint64 received,qint64 total) {
         if (received>65536 || total>65536) r->abort();
@@ -94,6 +104,8 @@ void SceneAudio::start() {
         const auto data=r->read(65537);
         r->deleteLater();
         if (!enabled_ || attempt!=attempt_ || !pending_) return;
+        cse::warp::profile::recordActivity(cse::warp::profile::ActivityId::AudioNetwork,
+            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-networkStart_).count());
         if (error!=QNetworkReply::NoError || data.size()>65536) { playLocal("playlist indisponible"); return; }
         const auto lines=QString::fromUtf8(data).split(QRegularExpression("[\\r\\n]+"),Qt::SkipEmptyParts);
         QUrl stream;
@@ -108,7 +120,8 @@ void SceneAudio::start() {
                 (candidate.scheme()=="https" || candidate.scheme()=="http")) { stream=candidate; break; }
         }
         if (stream.isEmpty()) { playLocal("playlist illisible"); return; }
-        player_.setLoops(1); player_.setSource(stream); player_.play();
+        player_.setLoops(1); player_.setSource(stream);
+        playbackStart_=std::chrono::steady_clock::now(); playbackStarting_=true; player_.play();
     });
     QTimer::singleShot(15000,this,[this,attempt] {
         if (!enabled_ || attempt!=attempt_ || !pending_) return;

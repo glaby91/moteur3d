@@ -1,3 +1,4 @@
+#include "../engine/render/function_profile.h"
 #include "moteur3d_v17_render.h"
 #ifdef CSE_WARP_SPV_COMPUTE
 #include "vulkan/compute/render_spirv.h"
@@ -7,6 +8,7 @@
 namespace cse::v17render {
 
 BackendResult renderD3D11Compute(const Request& request,const m3d::Camera& camera){
+    cse::warp::profile::Scope functionTiming(cse::warp::profile::Stage::Compute);
     BackendResult result;
     m3d::releaseDirectX11NativeForCurrentThread();
     m3d::releaseVulkanDirectForCurrentThread();

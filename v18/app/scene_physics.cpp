@@ -1,4 +1,6 @@
 #include "scene_physics.h"
+#include "../../engine/render/function_profile.h"
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,6 +20,7 @@ QString eventName(physics::EventType type) {
 }
 }
 ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(std::move(runtime)) {
+    cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::PhysicsScript);
     if (!runtime_) return;
     world_.setGravity({0,0,0});
     world_.setEventSink([this](const physics::Event& e) {
@@ -72,6 +75,7 @@ void ScenePhysics::setTarget(int index, float fraction) {
     world_.setTarget(j.slider,target); world_.enableMotor(j.slider,true);
 }
 void ScenePhysics::step(float seconds) {
+    cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Physics);
     if (!enabled_) return;
     world_.step(seconds);
     for (auto& j:joints_) {

@@ -1,3 +1,4 @@
+#include "../engine/render/function_profile.h"
 #include "moteur3d_v17_render.h"
 #include "escargot_mode.h"
 #include "escargot/snail_vision.h"
@@ -44,6 +45,7 @@ struct ExplorationSession {
 };
 BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera,
                                const m3d::ShadowMap& shadow,bool rasterBackend=false){
+    cse::warp::profile::Scope functionTiming(cse::warp::profile::Stage::OpticalRender);
     BackendResult result;
     const QString backendLabel=rasterBackend?QStringLiteral("V17 D3D11 Raster — HLSL"):QStringLiteral("V17 LumaTrace BVH4 — HLSL");
     const auto start=std::chrono::steady_clock::now();
@@ -78,7 +80,10 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         const bool async=!rasterBackend&&request.lt2PrepEnabled&&request.directPresent&&adaptive&&request.lt2VisibilityExchange;
         const auto* optical=async&&request.lt2Prepared&&m3d::lt2::sameCamera(request.lt2Prepared->value.camera,camera)
             ?request.lt2Prepared->value.optical.get():nullptr;
-        const auto& plan=session.projected->build(camera,shadow,request.width,request.height,m,async,optical);
+        const auto& plan=[&]() -> const auto& {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalPlan);
+            return session.projected->build(camera,shadow,request.width,request.height,m,async,optical);
+        }();
         // Publish only after N's history is committed. The worker reads
         // immutable catalogue vectors and copied locks, not mutable Session state.
         if(async){

@@ -26,7 +26,7 @@ function(warp_v18_backend name id define renderer)
         "${V18_REPOSITORY_ROOT}/v17")
     target_compile_definitions(warp_v18_backend_${name} PRIVATE
         CSE_WARP_BACKEND_BUILD CSE_BACKEND_BUILD CSE_WARP_V18_BACKEND_ID="${id}" ${define}
-        CSE_WARP_V18_BACKEND_VERSION="18.009/${module_id}-${module_revision}"
+        CSE_WARP_V18_BACKEND_VERSION="18.010/${module_id}-${module_revision}"
         CSE_WARP_V18_ESC_REV="${esc_revision}" CSE_WARP_V18_REFLECT_REV="${reflect_revision}"
         CSE_WARP_V18_MEMORY_REV="${memory_revision}" CSE_WARP_V18_LT_REV="${lt_revision}"
         NOMINMAX WIN32_LEAN_AND_MEAN)

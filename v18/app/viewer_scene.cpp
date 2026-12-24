@@ -1,4 +1,6 @@
 #include "viewer_scene.h"
+#include "../../engine/render/function_profile.h"
+
 #include "object_scene_json.h"
 #include "scene_resources.h"
 #include "../../v17/weather/solar_cycle.h"
@@ -50,6 +52,7 @@ scene::Vec3 vector3(const QJsonValue& value) {
 Scene load(const QString& folder) { return load(folder, {}); }
 
 Scene load(const QString& folder, const LoadProgress& progress) {
+    cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::SceneLoad);
     const auto report = [&](const QString& stage, int done=0, int total=0) {
         if (progress) progress(stage, done, total);
     };
@@ -68,16 +71,22 @@ Scene load(const QString& folder, const LoadProgress& progress) {
     if (QString::fromStdString(data.scene.revision) != revision)
         fail("La révision de la scène diffère de celle du manifeste");
     report("Chargement des ressources");
-    const auto pack = scene::loadResourcePack(path, [&](int done, int total) {
+    const auto pack = [&] {
+      cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::SceneResources);
+      return scene::loadResourcePack(path, [&](int done, int total) {
         report("Validation des maillages, textures et matériaux", done, total);
-    });
+      });
+    }();
     if (!pack) fail(pack.error);
     Scene result;
     result.runtime = std::make_shared<scene::Runtime>();
     std::string error;
     report("Assemblage de la scène");
-    if (!result.runtime->initialize(std::move(data.scene), pack.catalog, error))
-        throw std::runtime_error(error);
+    {
+        cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::ScenePublish);
+        if (!result.runtime->initialize(std::move(data.scene), pack.catalog, error))
+            throw std::runtime_error(error);
+    }
 
     const auto docs = manifest.value("documents").toObject();
     auto document = [&](const QString& name, const QString& schema) {

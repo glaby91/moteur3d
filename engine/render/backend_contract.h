@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define CSE_WARP_BACKEND_ABI_MAJOR 1u
-#define CSE_WARP_BACKEND_ABI_MINOR 4u
+#define CSE_WARP_BACKEND_ABI_MINOR 5u
 #define CSE_WARP_BACKEND_NO_INDEX UINT32_MAX
 
 #if defined(_WIN32)
@@ -167,6 +167,11 @@ typedef struct CseWarpExtensionV1 {
 #define CSE_WARP_EXT_RASTER_MSAA "org.cse.warp.raster.msaa"
 #define CSE_WARP_EXT_SHADOW_FOCUS "org.cse.warp.scene.shadow-focus"
 #define CSE_WARP_EXT_OPTICAL_OPTIONS "org.cse.warp.optical-options"
+#define CSE_WARP_EXT_FUNCTION_PROFILE "org.cse.warp.function-profile"
+typedef struct CseWarpFunctionProfileV1 {
+    uint32_t struct_size;
+    uint32_t enabled;
+} CseWarpFunctionProfileV1;
 enum {
     CSE_WARP_OPT_ZREFLECT = 1u << 0,
     CSE_WARP_OPT_REFLECTION_CULL = 1u << 1,
