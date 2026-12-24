@@ -107,6 +107,10 @@ struct PointLight {
     double intensity = 1.0;
     double radius = 1.0;
     bool enabled = true;
+    bool exterior = false;
+    bool spot = false;
+    scene::Vec3 emissionDirection{};
+    double coneCos = -1.0;
 };
 
 // Environment state comes from the scene/script layer. Rendering backends

@@ -245,7 +245,9 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     }
     for (const auto& source : lighting.localLights) {
         CseWarpLightV1 l{}; copyVector(l.position_or_direction, source.position); copyColor(l.color, source.color);
-        l.intensity=float(source.intensity); l.radius=float(source.radius); l.enabled=source.enabled; l.kind=1; lights.push_back(l);
+        l.intensity=float(source.intensity); l.radius=float(source.radius); l.enabled=source.enabled; l.kind=source.spot?2:1;
+        l.flags=source.exterior ? CSE_WARP_LIGHT_EXTERIOR : 0;
+        copyVector(l.emission_direction,source.emissionDirection); l.cone_cos=float(source.coneCos); lights.push_back(l);
     }
     frame.lighting.light_count=uint32_t(lights.size()); frame.lighting.lights=lights.data();
     frame.render_hour=float(lighting.hourOfDay); frame.shadow_hour=float(lighting.shadowHour);

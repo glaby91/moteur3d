@@ -148,18 +148,20 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     out.name = authored.value(QStringLiteral("resourceId")).toString(
         QStringLiteral("v18:%1").arg(index)).toStdString();
     out.metallic = std::clamp(src.metallic, 0.f, 1.f);
-    out.roughnessScale = std::clamp(src.roughness, .02f, 1.f);
+    const float roughness = std::clamp(src.roughness, .01f, 1.f);
+    out.roughnessScale = std::clamp(float(authored.value(QStringLiteral("roughnessScale")).toDouble(1.0)), .01f, 2.f);
     out.transmissionPercent = uint8_t(std::lround(std::clamp(src.transmission, 0.f, 1.f) * 100.f));
     out.refractiveIndex = std::clamp(src.refractive_index, 1.f, 4.f);
-    out.reflectivityPercent = uint8_t(std::lround((1.f - out.roughnessScale) * 35.f));
-    out.reflectivityOverride = src.transmission<=0.f;
+    const float reflectivity = std::clamp(float(authored.value(QStringLiteral("reflectivity")).toDouble(.04f + out.metallic * .8f)), 0.f, 1.f);
+    out.reflectivityPercent = uint8_t(std::lround(reflectivity * 100.f));
+    out.reflectivityOverride = authored.contains(QStringLiteral("reflectivity"));
     out.emissionColor = {src.emission_color[0], src.emission_color[1], src.emission_color[2]};
     out.emissionIntensity = std::max(0.f, src.emission_intensity);
     out.emissionAuthored = out.emissionIntensity > 0.f;
     out.surfaceAuthored = true;
 
     authored.insert(QStringLiteral("id"), QString::fromStdString(out.name));
-    authored.insert(QStringLiteral("roughness"), double(out.roughnessScale));
+    authored.insert(QStringLiteral("roughness"), double(roughness));
     authored.insert(QStringLiteral("metallic"), double(out.metallic));
     authored.insert(QStringLiteral("transmission"), double(src.transmission));
     authored.insert(QStringLiteral("opticalMirror"), (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) != 0);
@@ -189,7 +191,7 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
                           (channel(src.base_color[1]) << 8) | channel(src.base_color[2]));
         out.colorMip.push_back(std::move(level));
     }
-    out.imageAlbedoRoughness = out.roughnessScale;
+    out.imageAlbedoRoughness = roughness;
     buildColorMips(out);
 
     const QImage normal = textureImage(scene, src.normal_texture, error);
@@ -220,7 +222,7 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
             const auto* row = reinterpret_cast<const QRgb*>(mr.constScanLine(int(y)));
             for (uint32_t x = 0; x < level.size; ++x) {
                 const QRgb p = row[x];
-                const float rough = qGreen(p) / 255.f;
+                const float rough = roughness * qGreen(p) / 255.f;
                 const float metal = qBlue(p) / 255.f;
                 metalSum += metal;
                 level.p[size_t(y) * level.size + x] = pack565(rough, rough, rough);
@@ -230,6 +232,11 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
         out.roughnessMip.push_back(std::move(level));
         buildPackedMips(out.roughnessMip, false);
         out.metallic *= texelCount ? float(metalSum / double(texelCount)) : 1.f;
+    } else {
+        Level level;
+        level.size = 1;
+        level.p.push_back(pack565(roughness, roughness, roughness));
+        out.roughnessMip.push_back(std::move(level));
     }
 
     return true;

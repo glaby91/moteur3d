@@ -203,7 +203,12 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 if (!src.enabled || src.kind == 0 || src.kind > 2) continue;
                 m3d::Light light;
                 light.p = {src.position_or_direction[0], src.position_or_direction[1], src.position_or_direction[2]};
-                light.color = {src.color[0], src.color[1], src.color[2]};
+                // The retained renderer stores authored light colors as sRGB bytes.
+                const auto srgb=[](float x) {
+                    x=std::clamp(x,0.f,1.f);
+                    return 255.f*(x<=.0031308f ? 12.92f*x : 1.055f*std::pow(x,1.f/2.4f)-.055f);
+                };
+                light.color = {srgb(src.color[0]),srgb(src.color[1]),srgb(src.color[2])};
                 light.intensity = std::max(0.f, src.intensity);
                 light.radius = std::max(.01f, src.radius);
                 light.exterior = (src.flags & CSE_WARP_LIGHT_EXTERIOR) != 0;

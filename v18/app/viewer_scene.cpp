@@ -1,6 +1,7 @@
 #include "viewer_scene.h"
 #include "object_scene_json.h"
 #include "scene_resources.h"
+#include "../../v17/weather/solar_cycle.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -113,6 +114,11 @@ Scene load(const QString& folder) {
     result.lighting.hasSun = !sun.isEmpty();
     if (result.lighting.hasSun) {
         result.lighting.sun.direction = vector3(sun.value("direction"));
+        // V17's renderer evaluates the solar path from the scene hour.
+        if (revision.startsWith("V17.")) {
+            const auto motion=cse::weather::solarMotion(float(result.lighting.hourOfDay));
+            result.lighting.sun.direction={motion.east,motion.up,motion.north};
+        }
         result.lighting.sun.intensity = sun.value("intensity").toDouble();
     }
     result.lighting.shadowHour=result.lighting.shadowPrefetchHour=result.lighting.hourOfDay;
@@ -129,6 +135,11 @@ Scene load(const QString& folder) {
         light.intensity=obj.value("intensity").toDouble(1);
         light.radius=obj.value("radius").toDouble(1);
         light.enabled=obj.value("enabled").toBool(true);
+        light.exterior=obj.value("group").toString()=="exterior";
+        if (obj.contains("direction") && obj.contains("coneCos")) {
+            light.spot=true; light.emissionDirection=vector3(obj.value("direction"));
+            light.coneCos=obj.value("coneCos").toDouble(-1);
+        }
         if (!light.id.empty() && light.radius>0) result.lighting.localLights.push_back(light);
     }
     return result;
