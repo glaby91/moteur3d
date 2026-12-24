@@ -1,0 +1,116 @@
+#include "scene_physics.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <algorithm>
+#include <cmath>
+
+namespace cse::warp::viewer {
+namespace {
+QString eventName(physics::EventType type) {
+    switch (type) {
+    case physics::EventType::TransformChanged: return "Transformation";
+    case physics::EventType::LimitReached: return "Butée atteinte";
+    case physics::EventType::Blocked: return "Moteur bloqué";
+    case physics::EventType::MotorChanged: return "Moteur";
+    }
+    return {};
+}
+}
+ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(std::move(runtime)) {
+    if (!runtime_) return;
+    world_.setGravity({0,0,0});
+    world_.setEventSink([this](const physics::Event& e) {
+        if (log && e.type != physics::EventType::TransformChanged)
+            log(eventName(e.type) + " · " + QString::fromStdString(e.objectId) + " · " + QString::number(e.value,'f',2));
+    });
+    for (const auto& entry : runtime_->scene().instances) {
+        const auto asset=runtime_->scene().assets.find(entry.second.asset);
+        if (asset == runtime_->scene().assets.end()) continue;
+        for (const auto& extension : asset->second.extensions) {
+            if (extension.id != "warp.articulation" || extension.version != "1.0") continue;
+            const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(extension.dataJson)).object();
+            for (const auto& value : data.value("joints").toArray()) {
+                const auto j=value.toObject();
+                if (j.value("type").toString() != "prismatic") continue;
+                const auto part=j.value("partId").toString().toStdString();
+                const auto limits=j.value("limitsMeters").toArray(), axis=j.value("axisLocal").toArray();
+                if (part.empty() || limits.size()!=2 || axis.size()!=3 ||
+                    std::none_of(asset->second.parts.begin(),asset->second.parts.end(),[&](const auto& p){return p.id==part;})) continue;
+                const float lo=float(limits[0].toDouble()), hi=float(limits[1].toDouble());
+                physics::Vec3 a{float(axis[0].toDouble()),float(axis[1].toDouble()),float(axis[2].toDouble())};
+                const float length=std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z);
+                if (!std::isfinite(lo) || !std::isfinite(hi) || lo>0 || hi<0 || !(length>0)) continue;
+                a=a*(1.f/length);
+                Joint joint{entry.first,part,entry.first+"/"+part,entry.first+"/"+part+"/rail",a,lo,hi,0};
+                if (!world_.addBody({joint.body,{}, {}, {},1200,physics::BodyMode::Kinematic})) continue;
+                physics::SliderConstraint slider;
+                slider.id=joint.slider; slider.bodyId=joint.body; slider.axis=a;
+                slider.minOffset=lo; slider.maxOffset=hi; slider.offset=slider.target=0;
+                slider.maxSpeed=std::max(hi-lo,.1f)/30.f; slider.motorForce=800;
+                if (world_.addSlider(slider)) joints_.push_back(std::move(joint));
+            }
+        }
+    }
+    std::sort(joints_.begin(),joints_.end(),[](const auto& a,const auto& b){return a.body<b.body;});
+}
+bool ScenePhysics::moving() const {
+    if (!enabled_) return false;
+    for (const auto& j:joints_) { const auto* s=world_.slider(j.slider); if (s && s->motor==physics::MotorState::Enabled) return true; }
+    return false;
+}
+void ScenePhysics::toggle() {
+    if (!enabled_) return;
+    open_=!open_;
+    if (log) log(open_ ? "Script verrière · commande ouvrir" : "Script verrière · commande fermer");
+    for (int i=0;i<int(joints_.size());++i) setTarget(i,open_ ? 1.f : 0.f);
+}
+void ScenePhysics::setTarget(int index, float fraction) {
+    if (!enabled_ || index<0 || index>=int(joints_.size())) return;
+    const auto& j=joints_[size_t(index)];
+    const float target=j.maximum+(j.minimum-j.maximum)*std::clamp(fraction,0.f,1.f);
+    world_.setTarget(j.slider,target); world_.enableMotor(j.slider,true);
+}
+void ScenePhysics::step(float seconds) {
+    if (!enabled_) return;
+    world_.step(seconds);
+    for (auto& j:joints_) {
+        const auto* s=world_.slider(j.slider);
+        if (!s || std::abs(s->offset-j.last)<1.e-6f) continue;
+        j.last=s->offset;
+        runtime_->queuePartOffset(j.instance,j.part,{j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last});
+    }
+}
+QStringList ScenePhysics::describe() const {
+    QStringList rows;
+    for (const auto& j:joints_) {
+        const auto* s=world_.slider(j.slider);
+        if (!s) continue;
+        rows << QString("%1 · %2 m · cible %3 m · course [%4, %5]")
+            .arg(QString::fromStdString(j.part)).arg(s->offset,0,'f',2).arg(s->target,0,'f',2)
+            .arg(j.minimum,0,'f',2).arg(j.maximum,0,'f',2);
+    }
+    return rows;
+}
+QStringList ScenePhysics::scriptDescription() const {
+    QStringList result;
+    if (!runtime_) return result;
+    for (const auto& entry:runtime_->scene().assets) for (const auto& ext:entry.second.extensions) {
+        if (ext.id!="warp.articulation" || ext.version!="1.0") continue;
+        const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object();
+        const auto policy=data.value("actuatorPolicy").toObject();
+        result << QString("Commande · %1").arg(policy.value("controlOwner").toString("scene-script"));
+        for (const auto& v:data.value("joints").toArray()) {
+            const auto joint=v.toObject();
+            if (joint.value("type").toString()!="prismatic") continue;
+            result << QString("Articulation · %1").arg(joint.value("partId").toString());
+            for (const auto& stop:joint.value("endStops").toArray()) {
+                const auto o=stop.toObject();
+                result << QString("Butée %1 m → %2").arg(o.value("positionMeters").toDouble(),0,'f',2)
+                    .arg(o.value("event").toString());
+            }
+        }
+    }
+    return result;
+}
+} // namespace cse::warp::viewer

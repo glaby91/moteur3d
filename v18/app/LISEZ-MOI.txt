@@ -1,14 +1,23 @@
-CSE WARP 18   /   Aperçu DirectX 11   /   Windows x64
+CSE WARP V18.006 / Windows x64
 
 Extraire le dossier entier, puis ouvrir CSE_WARP.exe ou LANCER_WARP.bat.
-La scène d’objets V17.653 se trouve dans le sous-dossier scene.
-BUILD_INFO.json indique la révision du moteur, le commit et la révision de la scène.
+Conserver les dossiers backends, vulkan, shaders, materials et scene à côté de
+l’exécutable. BUILD_INFO.json indique la révision et le commit.
 
-Choisir une caméra dans le bandeau. La vue de départ cadre les deux géodes.
-Cliquer dans la vue pour reprendre la navigation au clavier.
+Le bandeau permet de choisir le backend, la résolution, l’anticrénelage et le FOV.
+DX11 raster et Vulkan utilisent le MSAA du rasteriseur. CPU/GI, Compute et
+LumaTrace utilisent un échantillonnage spatial supplémentaire pour les valeurs
+supérieures à 1×. Le coût augmente avec le nombre d’échantillons. Le matériel
+peut limiter le nombre d’échantillons MSAA pris en charge.
 
-ZQSD ou flèches     Se déplacer en vol libre
-Souris              Maintenir le bouton gauche de la souris et orienter la caméra
+Debug ouvre le journal horodaté, enregistrable sur disque.
+Physique ouvre les articulations et leur logique de commande. O ouvre ou ferme
+la verrière. Une cible intermédiaire peut être appliquée à chaque panneau.
+Environnement règle l’heure, l’intensité solaire, l’exposition et les lumières
+locales. Le bouton Valeurs de la scène restaure les réglages d’origine.
+
+ZQSD ou flèches     Se déplacer
+Glisser             Orienter la caméra
 Molette             Régler le champ de vision
 Espace / Ctrl       Monter / descendre
 Maj                 Accélérer
@@ -16,14 +25,8 @@ R                   Revenir à la caméra sélectionnée
 F11 / Échap         Basculer le plein écran / en sortir
 F12                 Enregistrer une image PNG sans l’interface
 
-Le bouton Ombres active les ombres directionnelles du soleil.
-Les surfaces métalliques utilisent un environnement simplifié.
-Le temps affiché comprend la présentation de l’image, synchronisée avec l’écran.
-Les images sont recalculées lorsqu’une vue ou une option change.
-
-En cas d’indisponibilité du pilote matériel, le programme peut aussi démarrer
-avec le moteur logiciel de Microsoft via CSE_WARP.exe --software.
-
-Pour contrôler les 46 vues, ouvrir un terminal dans le dossier du programme
-et lancer .\CSE_WARP.exe --capture-dir vues --check-all-views
-Le dossier vues contient six captures PNG et le journal render.log.
+CSE_WARP.exe --software demande le pilote logiciel Microsoft pour DirectX.
+Pour une capture automatisée, utiliser --capture-dir vues --check-all-views.
+Les options --backend, --camera et --size permettent de sélectionner un backend,
+une caméra et une résolution, par exemple --backend cpu_gi --camera overview
+--size 320x180. Le rendu CPU et la préparation initiale peuvent être longs.

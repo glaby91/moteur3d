@@ -11,6 +11,7 @@
 #include <QSet>
 
 #include <cmath>
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -87,14 +88,22 @@ Scene load(const QString& folder) {
         p.preview = obj.value("preview").toBool();
         p.camera.position = vector3(obj.value("position"));
         p.camera.target = vector3(obj.value("target"));
-        p.camera.verticalFovDegrees = obj.value("fovDegrees").toDouble();
+        p.camera.fieldOfViewDegrees = obj.value("fovDegrees").toDouble();
+        const auto fovAxis = obj.value("fovAxis").toString();
+        if (fovAxis == "horizontal" || (fovAxis.isEmpty() && revision.startsWith("V17.")))
+            p.camera.fieldOfViewAxis = render::FieldOfViewAxis::Horizontal;
+        else if (fovAxis.isEmpty() || fovAxis == "vertical")
+            p.camera.fieldOfViewAxis = render::FieldOfViewAxis::Vertical;
+        else
+            fail("Axe FOV invalide — " + p.id);
         if (p.id.isEmpty() || ids.contains(p.id) ||
-            p.camera.verticalFovDegrees <= 1 || p.camera.verticalFovDegrees >= 179)
+            p.camera.fieldOfViewDegrees <= 1 || p.camera.fieldOfViewDegrees >= 179)
             fail("Caméra invalide — " + p.id);
         ids.insert(p.id);
         result.viewpoints.push_back(std::move(p));
     }
-    const auto defaults = document("lighting", "warp.scene-lighting/1").value("defaults").toObject();
+    const auto lightingDocument=document("lighting", "warp.scene-lighting/1");
+    const auto defaults = lightingDocument.value("defaults").toObject();
     const auto ambient = defaults.value("ambient").toObject();
     const auto sun = defaults.value("sun").toObject();
     const auto rgb = vector3(ambient.value("color"));
@@ -105,6 +114,22 @@ Scene load(const QString& folder) {
     if (result.lighting.hasSun) {
         result.lighting.sun.direction = vector3(sun.value("direction"));
         result.lighting.sun.intensity = sun.value("intensity").toDouble();
+    }
+    result.lighting.shadowHour=result.lighting.shadowPrefetchHour=result.lighting.hourOfDay;
+    for (const auto& value : lightingDocument.value("lights").toArray()) {
+        const auto obj=value.toObject();
+        if (!obj.contains("position") || !obj.contains("color")) continue;
+        render::PointLight light;
+        light.id=obj.value("id").toString().toStdString();
+        light.position=vector3(obj.value("position"));
+        const auto color=vector3(obj.value("color"));
+        const double scale=std::max({color.x,color.y,color.z}) > 1.0 ? 255.0 : 1.0;
+        auto linear=[scale](double x) { x=std::clamp(x/scale,0.0,1.0); return x<=.04045 ? x/12.92 : std::pow((x+.055)/1.055,2.4); };
+        light.color={linear(color.x),linear(color.y),linear(color.z)};
+        light.intensity=obj.value("intensity").toDouble(1);
+        light.radius=obj.value("radius").toDouble(1);
+        light.enabled=obj.value("enabled").toBool(true);
+        if (!light.id.empty() && light.radius>0) result.lighting.localLights.push_back(light);
     }
     return result;
 }

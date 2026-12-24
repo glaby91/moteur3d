@@ -418,6 +418,10 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
                     raise ValueError(f"camera ID collision remains after normalization: {value['id']}")
                 seen_camera_ids.add(value["id"])
                 value["sourceDocument"] = relative
+                # V17 camera presets store the horizontal field of view.
+                # Preserve the axis in V18 so each backend can adapt projection
+                # math for its output aspect without changing the authored view.
+                value.setdefault("fovAxis", "horizontal")
                 if value["id"] in PREVIEW_CAMERAS:
                     value["preview"] = True
                 camera_entries.append(value)
@@ -426,7 +430,7 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
         # Keep the 45 authored views separate from the application's opening shot.
         opening = {"id": "overview", "name": "Parvis · les deux géodes",
                    "position": [0, 15.5, 94], "target": [0, 6, 0],
-                   "fovDegrees": 50, "preview": True}
+                   "fovDegrees": 50, "fovAxis": "vertical", "preview": True}
         camera_document = {"schema": "warp.camera-set/1", "sceneRevision": "V17.653",
                            "openingView": opening, "cameras": camera_entries}
         camera_bytes = canonical_json(camera_document)

@@ -1,0 +1,35 @@
+function(warp_v18_backend name id define renderer)
+    add_library(warp_v18_backend_${name} MODULE
+        backend_module.cpp v18_scene_adapter.cpp
+        "${V18_REPOSITORY_ROOT}/v17/${renderer}")
+    target_include_directories(warp_v18_backend_${name} PRIVATE
+        "${V18_REPOSITORY_ROOT}/engine/render"
+        "${V18_REPOSITORY_ROOT}/engine/scene"
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14"
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src"
+        "${V18_REPOSITORY_ROOT}/v17")
+    target_compile_definitions(warp_v18_backend_${name} PRIVATE
+        CSE_WARP_BACKEND_BUILD CSE_BACKEND_BUILD CSE_WARP_V18_BACKEND_ID="${id}" ${define}
+        NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(warp_v18_backend_${name} PRIVATE
+        cse_warp::core Qt6::Core Qt6::Gui Qt6::Network)
+    if(WIN32)
+        target_link_libraries(warp_v18_backend_${name} PRIVATE user32 dxgi crypt32)
+    endif()
+    set_target_properties(warp_v18_backend_${name} PROPERTIES
+        PREFIX "" OUTPUT_NAME "${name}"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+    if(MSVC)
+        target_compile_options(warp_v18_backend_${name} PRIVATE /utf-8 /EHsc /O2)
+    endif()
+endfunction()
+
+warp_v18_backend(cpu_gi cpu_gi CSE_WARP_V18_CPU moteur3d_v17_render_cpu.cpp)
+warp_v18_backend(vulkan vulkan CSE_WARP_V18_VULKAN moteur3d_v17_render_vulkan.cpp)
+if(WIN32 OR WARP_BUILD_PORTABLE_VIEWER)
+    warp_v18_backend(dx11_raster dx11_raster CSE_WARP_V18_DX11 moteur3d_v17_render_d3d11.cpp)
+    warp_v18_backend(dx11_compute dx11_compute CSE_WARP_V18_COMPUTE moteur3d_v17_render_compute.cpp)
+    warp_v18_backend(lumatrace lumatrace CSE_WARP_V18_LUMATRACE moteur3d_v17_render_lumatrace.cpp)
+endif()

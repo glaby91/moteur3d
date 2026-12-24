@@ -53,10 +53,14 @@ Frame frameData(const RenderRequest& request) {
     const auto right = XMVector3Normalize(side);
     const auto up = XMVector3Cross(right, front);
     const float aspect = float(extent.width)/extent.height;
-    const float fov = XMConvertToRadians(float(camera.verticalFovDegrees));
-    const float halfHeight = std::tan(fov*0.5f);
+    const float authoredFov = XMConvertToRadians(float(camera.fieldOfViewDegrees));
+    const float verticalFov = camera.fieldOfViewAxis == FieldOfViewAxis::Horizontal
+        ? 2.f*std::atan(std::tan(authoredFov*0.5f)/aspect)
+        : authoredFov;
+    const float halfHeight = std::tan(verticalFov*0.5f);
     const auto view = XMMatrixLookToRH(eye, front, up);
-    const auto projection = XMMatrixPerspectiveFovRH(fov, aspect, float(camera.nearPlane), float(camera.farPlane));
+    const auto projection = XMMatrixPerspectiveFovRH(verticalFov, aspect,
+        float(camera.nearPlane), float(camera.farPlane));
     Frame frame{};
     XMStoreFloat4x4(&frame.viewProjection, view * projection);
     XMStoreFloat4(&frame.eye, eye);

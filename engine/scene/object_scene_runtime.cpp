@@ -56,7 +56,9 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
     children_.clear();
     drawItemsByInstance_.clear();
     drawItems_.clear();
+    authoredPartTransforms_.clear();
     pending_.clear();
+    pendingPartOffsets_.clear();
     revision_ = 1;
 
     std::vector<std::string> instanceIds;
@@ -100,6 +102,7 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
             item.mesh = resources_->mesh(item.meshId);
             item.material = resources_->material(item.materialId);
             item.partTransform = matrixFromTransform(part.transform);
+            authoredPartTransforms_.push_back(item.partTransform);
             item.worldTransform = multiplyMatrices(state.worldTransform, item.partTransform);
             item.transformRevision = state.transformRevision;
             drawItemsByInstance_[id].push_back(drawItems_.size());
@@ -116,13 +119,40 @@ bool Runtime::queueTransform(std::string instanceId, Transform localTransform) {
     return true;
 }
 
+bool Runtime::queuePartOffset(std::string instanceId, std::string partId, Vec3 offset) {
+    if (instanceId.empty() || partId.empty() || !finite(offset)) return false;
+    std::lock_guard<std::mutex> lock(pendingMutex_);
+    pendingPartOffsets_.push_back({std::move(instanceId), std::move(partId), offset});
+    return true;
+}
+
 bool Runtime::applyPendingTransforms(std::string& error) {
     std::vector<TransformCommand> commands;
+    std::vector<PartOffsetCommand> offsets;
     {
         std::lock_guard<std::mutex> lock(pendingMutex_);
         commands.swap(pending_);
+        offsets.swap(pendingPartOffsets_);
     }
-    if (commands.empty()) return true;
+    if (commands.empty() && offsets.empty()) return true;
+
+    std::vector<std::pair<size_t, Vec3>> partChanges;
+    for (const auto& offset : offsets) {
+        const auto range = drawItemsByInstance_.find(offset.instanceId);
+        bool found = false;
+        if (range != drawItemsByInstance_.end()) {
+            for (size_t index : range->second) {
+                if (drawItems_[index].partId != offset.partId) continue;
+                partChanges.emplace_back(index, offset.offset);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            error = "queued part offset names a missing instance or part";
+            return false;
+        }
+    }
 
     std::unordered_map<std::string, Transform> latest;
     for (const auto& command : commands) {
@@ -171,6 +201,16 @@ bool Runtime::applyPendingTransforms(std::string& error) {
         auto& state = instances_.at(id);
         state.transformRevision = revision_;
         updateDrawItems(id);
+    }
+    for (const auto& change : partChanges) {
+        const size_t index = change.first;
+        auto& item = drawItems_[index];
+        item.partTransform = authoredPartTransforms_[index];
+        item.partTransform.values[12] += change.second.x;
+        item.partTransform.values[13] += change.second.y;
+        item.partTransform.values[14] += change.second.z;
+        item.worldTransform = multiplyMatrices(instances_.at(item.instanceId).worldTransform, item.partTransform);
+        item.transformRevision = revision_;
     }
     return true;
 }

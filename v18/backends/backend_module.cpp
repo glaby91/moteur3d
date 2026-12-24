@@ -1,0 +1,380 @@
+#include "v18_scene_adapter.h"
+#include "legacy_lighting_bridge.h"
+
+#include "../../v17/moteur3d_v17_render.h"
+#include "../../v17/weather/solar_cycle.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
+
+#ifndef CSE_WARP_V18_BACKEND_ID
+#error CSE_WARP_V18_BACKEND_ID is required
+#endif
+#if !defined(CSE_WARP_V18_CPU) && !defined(CSE_WARP_V18_COMPUTE) && \
+    !defined(CSE_WARP_V18_DX11) && !defined(CSE_WARP_V18_VULKAN) && \
+    !defined(CSE_WARP_V18_LUMATRACE)
+#error Select one V18 backend implementation
+#endif
+
+using namespace cse::warp::v18backends;
+using namespace cse::v17render;
+
+struct V18BackendInstance { std::thread::id owner = std::this_thread::get_id(); };
+struct V18BackendScene {
+    V18BackendInstance* owner = nullptr;
+    AdaptedScene adapted;
+    uint64_t resourceRevision = 0, transformRevision = 0;
+    std::shared_ptr<m3d::ShadowMap> shadow;
+    float shadowHour = -1.f;
+    uint64_t shadowRevision = 0;
+    bool shadowsEnabled = true;
+    std::array<float,3> shadowDirection{};
+    std::shared_ptr<std::atomic<uint64_t>> generation = std::make_shared<std::atomic<uint64_t>>(0);
+};
+
+namespace {
+constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP_TRANSFORMS |
+    CSE_WARP_CAP_PIXEL_READBACK
+#if defined(CSE_WARP_V18_CPU)
+    | CSE_WARP_CAP_REFLECTIONS | CSE_WARP_CAP_LOCAL_LIGHTS
+#elif defined(CSE_WARP_V18_COMPUTE)
+    | CSE_WARP_CAP_RASTER
+#elif defined(CSE_WARP_V18_DX11)
+    | CSE_WARP_CAP_RASTER | CSE_WARP_CAP_RASTER_MSAA
+#elif defined(CSE_WARP_V18_VULKAN)
+    | CSE_WARP_CAP_RASTER | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_REFLECTIONS
+#else
+    | CSE_WARP_CAP_RAY_TRACING | CSE_WARP_CAP_PROGRESSIVE |
+      CSE_WARP_CAP_DENOISE | CSE_WARP_CAP_REFLECTIONS | CSE_WARP_CAP_LOCAL_LIGHTS
+#endif
+    ;
+
+const char* const supportedExtensions[]={
+    CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE
+};
+const CseWarpBackendInfoV1 info = {
+    sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
+    0, capabilities, CSE_WARP_V18_BACKEND_ID, "18-adapter-2",
+    uint32_t(sizeof(supportedExtensions)/sizeof(supportedExtensions[0])), 0, supportedExtensions
+};
+
+void writeMessage(char* dst, uint32_t cap, const std::string& value) {
+    if (!dst || !cap) return;
+    const size_t count = std::min<size_t>(cap - 1, value.size());
+    std::memcpy(dst, value.data(), count);
+    dst[count] = '\0';
+}
+
+bool onOwner(const V18BackendInstance* i) { return i && i->owner == std::this_thread::get_id(); }
+
+CseWarpBackendStatus CSE_WARP_BACKEND_CALL create(void** out, char* message, uint32_t cap) {
+    if (!out) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+    *out = nullptr;
+    try { *out = new V18BackendInstance; return CSE_WARP_BACKEND_OK; }
+    catch (...) { writeMessage(message, cap, "backend allocation failed"); return CSE_WARP_BACKEND_OUT_OF_MEMORY; }
+}
+
+void CSE_WARP_BACKEND_CALL destroy(void* raw) {
+    auto* instance = static_cast<V18BackendInstance*>(raw);
+    if (onOwner(instance)) delete instance;
+}
+
+CseWarpBackendStatus CSE_WARP_BACKEND_CALL createScene(void* raw,
+    const CseWarpSceneDescV1* desc, void** out, char* message, uint32_t cap) {
+    if (!out) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+    *out = nullptr;
+    auto* instance = static_cast<V18BackendInstance*>(raw);
+    if (!onOwner(instance) || !desc) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+    try {
+        auto scene = std::make_unique<V18BackendScene>();
+        scene->owner = instance;
+        std::string error;
+        if (!adaptScene(*desc, scene->adapted, error)) {
+            writeMessage(message, cap, error);
+            return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+        }
+        scene->resourceRevision = desc->resource_revision;
+        scene->transformRevision = desc->transform_revision;
+#if defined(CSE_WARP_V18_LUMATRACE)
+        if (!prepareEscargotScene(*scene->adapted.runtime)) {
+            writeMessage(message, cap, "LumaTrace scene preparation failed");
+            return CSE_WARP_BACKEND_FAILURE;
+        }
+#endif
+        *out = scene.release();
+        return CSE_WARP_BACKEND_OK;
+    } catch (const std::bad_alloc&) {
+        writeMessage(message, cap, "scene allocation failed");
+        return CSE_WARP_BACKEND_OUT_OF_MEMORY;
+    } catch (...) {
+        writeMessage(message, cap, "V18 scene adaptation failed");
+        return CSE_WARP_BACKEND_FAILURE;
+    }
+}
+
+CseWarpBackendStatus CSE_WARP_BACKEND_CALL updateScene(void* raw, void* sceneRaw,
+    const CseWarpSceneDeltaV1* delta, char* message, uint32_t cap) {
+    auto* instance = static_cast<V18BackendInstance*>(raw);
+    auto* scene = static_cast<V18BackendScene*>(sceneRaw);
+    if (!onOwner(instance) || !scene || scene->owner != instance || !delta ||
+        delta->struct_size < sizeof(CseWarpSceneDeltaV1) ||
+        (delta->transform_count && !delta->transforms)) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+    if (delta->resource_revision != scene->resourceRevision || delta->transform_revision <= scene->transformRevision) {
+        writeMessage(message, cap, "resource revision changed; recreate the backend scene");
+        return CSE_WARP_BACKEND_UNSUPPORTED;
+    }
+    try {
+        std::string error;
+        if (!updateTransforms(scene->adapted, *delta, error)) {
+            writeMessage(message, cap, error); return CSE_WARP_BACKEND_FAILURE;
+        }
+        scene->transformRevision = delta->transform_revision;
+        scene->shadow.reset();
+        return CSE_WARP_BACKEND_OK;
+    } catch (...) { writeMessage(message, cap, "transform update failed"); return CSE_WARP_BACKEND_FAILURE; }
+}
+
+void CSE_WARP_BACKEND_CALL destroyScene(void* raw, void* sceneRaw) {
+    auto* instance = static_cast<V18BackendInstance*>(raw);
+    auto* scene = static_cast<V18BackendScene*>(sceneRaw);
+    if (onOwner(instance) && scene && scene->owner == instance) delete scene;
+}
+
+bool hasExtension(const CseWarpExtensionV1* extensions, uint32_t count, const char* id,
+                  const void** payload = nullptr, uint32_t* bytes = nullptr) {
+    for (uint32_t i = 0; extensions && i < count; ++i) {
+        if (extensions[i].struct_size >= sizeof(CseWarpExtensionV1) && extensions[i].id &&
+            std::strcmp(extensions[i].id, id) == 0) {
+            if (payload) *payload = extensions[i].data;
+            if (bytes) *bytes = extensions[i].data_size;
+            return true;
+        }
+    }
+    return false;
+}
+
+CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
+    const CseWarpFrameV1* frame, CseWarpOutputV1* output, CseWarpFrameResultV1* result) {
+    auto* instance = static_cast<V18BackendInstance*>(raw);
+    auto* scene = static_cast<V18BackendScene*>(sceneRaw);
+    if (!onOwner(instance) || !scene || scene->owner != instance || !frame || !output || !result ||
+        frame->struct_size < sizeof(CseWarpFrameV1) || output->struct_size < sizeof(CseWarpOutputV1) ||
+        result->struct_size < sizeof(CseWarpFrameResultV1) || !output->width || !output->height ||
+        output->width > uint32_t(INT_MAX) || output->height > uint32_t(INT_MAX))
+        return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+    result->frame_id = frame->frame_id;
+    result->draw_calls = 0; result->triangles_submitted = 0; result->triangles_skipped = 0;
+    result->rays_traced = 0; result->cpu_milliseconds = 0; result->gpu_milliseconds = 0;
+    result->gpu_timing_available = 0;
+    result->status = CSE_WARP_BACKEND_FAILURE;
+    if (frame->is_cancelled && frame->is_cancelled(frame->cancellation_user_data, frame->generation))
+        return CSE_WARP_BACKEND_CANCELLED;
+
+    try {
+        auto& runtime = *scene->adapted.runtime;
+        runtime.renderScene.lights.clear();
+        const auto& lighting = frame->lighting;
+        if (lighting.struct_size >= sizeof(CseWarpLightingV1) &&
+            (!lighting.light_count || lighting.lights)) {
+            for (uint32_t i = 0; i < lighting.light_count; ++i) {
+                const auto& src = lighting.lights[i];
+                if (!src.enabled || src.kind == 0 || src.kind > 2) continue;
+                m3d::Light light;
+                light.p = {src.position_or_direction[0], src.position_or_direction[1], src.position_or_direction[2]};
+                light.color = {src.color[0], src.color[1], src.color[2]};
+                light.intensity = std::max(0.f, src.intensity);
+                light.radius = std::max(.01f, src.radius);
+                light.exterior = (src.flags & CSE_WARP_LIGHT_EXTERIOR) != 0;
+                light.emissionDirection = m3d::norm({src.emission_direction[0], src.emission_direction[1], src.emission_direction[2]});
+                light.coneCos = src.kind == 2 ? std::clamp(src.cone_cos, -1.f, 1.f) : -1.f;
+                runtime.renderScene.lights.push_back(light);
+            }
+        }
+        runtime.daylightHour = frame->render_hour;
+        auto& generation = *scene->generation;
+        generation.store(frame->generation, std::memory_order_relaxed);
+        Request request;
+        request.scene = scene->adapted.runtime;
+        request.sceneDatabase = scene->adapted.database;
+        request.serial = scene->generation;
+        request.generation = frame->generation;
+        request.width = int(output->width); request.height = int(output->height);
+        request.backendKey = CSE_WARP_V18_BACKEND_ID;
+        request.renderHour = frame->render_hour;
+        request.shadowHour = frame->shadow_hour;
+        request.shadowPrefetchHour = frame->shadow_prefetch_hour;
+        request.sampleCount = std::max(1u, frame->sample_count);
+        request.maxBounces = std::max(1u, frame->maximum_ray_bounces);
+        request.edgeAA = (frame->flags & CSE_WARP_FRAME_EDGE_AA) != 0;
+        request.progressive = (frame->flags & CSE_WARP_FRAME_PROGRESSIVE) != 0;
+        request.denoise = (frame->flags & CSE_WARP_FRAME_DENOISE) != 0;
+        request.denoiseDirect = request.denoise;
+        const void* profilePayload=nullptr; uint32_t profileBytes=0;
+        if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_LUMATRACE_PROFILE,
+                         &profilePayload,&profileBytes) && profilePayload && profileBytes>=sizeof(CseWarpLumaTraceOptionsV1)) {
+            const auto& profile=*static_cast<const CseWarpLumaTraceOptionsV1*>(profilePayload);
+            request.lumaProfile=int(profile.profile_id);
+            request.lt2PrepEnabled=(profile.flags & CSE_WARP_LUMATRACE_LT2_PREPARE)!=0;
+            request.denoiseDirect=(profile.flags & CSE_WARP_LUMATRACE_DENOISE_DIRECT)!=0;
+        }
+        profilePayload=nullptr; profileBytes=0;
+        if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_COMPUTE_GI_PROFILE,
+                         &profilePayload,&profileBytes) && profilePayload && profileBytes>=sizeof(CseWarpGiProfileOptionsV1)) {
+            const auto profile=static_cast<const CseWarpGiProfileOptionsV1*>(profilePayload)->profile_id;
+            request.computeGiProfile=profile==CSE_WARP_GI_PROFILE_LOW ? ComputeGiProfile::Low :
+                profile==CSE_WARP_GI_PROFILE_HIGH_END ? ComputeGiProfile::HighEnd : ComputeGiProfile::Premium;
+        }
+        const void* escPayload = nullptr; uint32_t escBytes = 0;
+        if (hasExtension(frame->extensions, frame->extension_count, CSE_WARP_EXT_Z_ESCARGOT, &escPayload, &escBytes) &&
+            escPayload && escBytes >= sizeof(CseWarpEscargotOptionsV1)) {
+            const auto* esc = static_cast<const CseWarpEscargotOptionsV1*>(escPayload);
+            request.escargot = (esc->flags & CSE_WARP_ESCARGOT_ENABLED) != 0;
+            request.snailVision = (esc->flags & CSE_WARP_ESCARGOT_SNAIL_VISION) != 0;
+        }
+#if defined(CSE_WARP_V18_CPU)
+        request.backend = int(Backend::CpuGi);
+#elif defined(CSE_WARP_V18_COMPUTE)
+        request.backend = int(Backend::D3D11Compute);
+#elif defined(CSE_WARP_V18_DX11)
+        request.backend = int(Backend::D3D11Raster);
+        request.directPresent = (output->flags & CSE_WARP_OUTPUT_PRESENT) && !(output->flags & CSE_WARP_OUTPUT_READBACK) && output->native_api == CSE_WARP_NATIVE_D3D11;
+#elif defined(CSE_WARP_V18_VULKAN)
+        request.backend = int(Backend::Vulkan);
+        request.directPresent = (output->flags & CSE_WARP_OUTPUT_PRESENT) && !(output->flags & CSE_WARP_OUTPUT_READBACK) && output->native_api == CSE_WARP_NATIVE_VULKAN;
+#else
+        request.backend = int(Backend::LumaTrace);
+#endif
+        request.nativeHandle = quintptr(output->native.window);
+        m3d::v16::CameraPreset preset;
+        preset.eye = {frame->camera.position[0], frame->camera.position[1], frame->camera.position[2]};
+        preset.target = {frame->camera.target[0], frame->camera.target[1], frame->camera.target[2]};
+        auto camera = m3d::v16::makeCamera(preset, request.width, request.height);
+        const auto& up = frame->camera.up;
+        const m3d::V requestedUp{up[0],up[1],up[2]};
+        const auto right=m3d::cross(camera.f,requestedUp);
+        if (m3d::dot(right,right) > 1.e-12f) {
+            camera.r=m3d::norm(right); camera.u=m3d::norm(m3d::cross(camera.r,camera.f));
+        }
+        camera.tanHalf=std::tan(frame->camera.field_of_view_radians*.5f) *
+            (frame->camera.field_of_view_axis == CSE_WARP_FOV_VERTICAL ? camera.aspect : 1.f);
+        camera.pixelAngle=2.f*camera.tanHalf/request.width;
+#if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN)
+        const void* msaaPayload=nullptr; uint32_t msaaBytes=0;
+        if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_RASTER_MSAA,&msaaPayload,&msaaBytes) &&
+            msaaPayload && msaaBytes >= sizeof(CseWarpRasterMsaaV1)) {
+            const auto* options=static_cast<const CseWarpRasterMsaaV1*>(msaaPayload);
+            auto quality=m3d::rasterQualitySettings(); quality.msaaSamples=options->samples;
+            std::wstring reason;
+            if (!m3d::setRasterQualitySettings(quality,reason)) {
+                writeMessage(result->message,result->message_capacity,"invalid MSAA setting");
+                return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+            }
+        }
+#endif
+        m3d::updateLighting(request.renderHour, runtime.solarPolicy);
+        const float* sunDirection=nullptr;
+        float solarScale=1.f;
+        if (lighting.struct_size >= sizeof(CseWarpLightingV1) && lighting.lights) {
+            for (uint32_t i=0;i<lighting.light_count;++i) {
+                const auto& light=lighting.lights[i];
+                if (light.kind==0) {
+                    if (light.enabled) sunDirection=light.position_or_direction;
+                    solarScale=light.enabled ? std::max(0.f,light.intensity)/3.1f : 0.f;
+                    break;
+                }
+            }
+        }
+        applyWarpV18Lighting(sunDirection,solarScale);
+#if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN) || defined(CSE_WARP_V18_LUMATRACE) || defined(CSE_WARP_V18_COMPUTE)
+        m3d::setRasterColorExposure(frame->exposure);
+#endif
+        const auto solar=cse::weather::solarMotion(request.shadowHour,runtime.solarPolicy);
+        std::array<float,3> shadowDirection{solar.east,solar.up,solar.north};
+        if (sunDirection && request.shadowHour==request.renderHour)
+            std::copy_n(sunDirection,3,shadowDirection.begin());
+        const bool shadowsEnabled=(frame->flags & CSE_WARP_FRAME_SHADOWS)!=0;
+        const bool shadowReused = scene->shadow && scene->shadowsEnabled==shadowsEnabled && scene->shadowHour == request.shadowHour &&
+            scene->shadowRevision == runtime.renderScene.gpuGeometryRevision && scene->shadowDirection==shadowDirection;
+        if (!shadowReused) {
+            m3d::Stats shadowStats{};
+            scene->shadow=std::make_shared<m3d::ShadowMap>(m3d::buildShadow(runtime.renderScene,shadowStats,
+                m3d::V{shadowDirection[0],shadowDirection[1],shadowDirection[2]}));
+            if (!shadowsEnabled) {
+                auto& map=*scene->shadow;
+                std::fill(map.d.begin(),map.d.end(),m3d::INF);
+                std::fill(map.globalDepth.begin(),map.globalDepth.end(),m3d::INF);
+                map.edgeAtlas.clear(); map.edgeRefined=0; map.edgeAtlasHeight=0;
+            }
+            m3d::stampImmutableShadow(*scene->shadow);
+            scene->shadowsEnabled=shadowsEnabled;
+            scene->shadowDirection=shadowDirection;
+            scene->shadowHour=request.shadowHour; scene->shadowRevision=runtime.renderScene.gpuGeometryRevision;
+        }
+        const auto& shadow=*scene->shadow;
+
+        const auto start = std::chrono::steady_clock::now();
+        BackendResult rendered;
+#if defined(CSE_WARP_V18_CPU)
+        rendered = renderCpu(request, camera, shadow, shadowReused);
+#elif defined(CSE_WARP_V18_COMPUTE)
+        rendered = renderD3D11Compute(request, camera);
+#elif defined(CSE_WARP_V18_DX11)
+        rendered = renderD3D11Raster(request, camera, shadow);
+#elif defined(CSE_WARP_V18_VULKAN)
+        rendered = renderVulkanRaster(request, camera, shadow);
+#else
+        rendered = renderLumaTrace(request, camera, shadow);
+#endif
+        result->cpu_milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (rendered.cancelled) return CSE_WARP_BACKEND_CANCELLED;
+        if (!rendered.ok) {
+            const auto text = rendered.reason.empty() ? std::string("renderer failed") :
+                QString::fromStdWString(rendered.reason).toStdString();
+            writeMessage(result->message, result->message_capacity, text);
+            return CSE_WARP_BACKEND_FAILURE;
+        }
+        if (output->pixel_format != CSE_WARP_PIXEL_BGRA8 && output->pixels) {
+            writeMessage(result->message, result->message_capacity,
+                "V17 renderer adapter currently writes BGRA8 output");
+            return CSE_WARP_BACKEND_UNSUPPORTED;
+        }
+        if (rendered.image.isNull() && !rendered.pixels.empty()) {
+            rendered.image = QImage(reinterpret_cast<const uchar*>(rendered.pixels.data()),
+                request.width, request.height, request.width * int(sizeof(uint32_t)), QImage::Format_ARGB32).copy();
+        }
+        if (!rendered.image.isNull()) rendered.image=rendered.image.convertToFormat(QImage::Format_ARGB32);
+        if (!rendered.image.isNull() && output->pixels) {
+            const uint64_t stride = output->row_stride_bytes ? output->row_stride_bytes : uint64_t(output->width) * 4;
+            if (stride < uint64_t(output->width) * 4) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+            for (uint32_t y = 0; y < output->height; ++y)
+                std::memcpy(output->pixels + y * stride, rendered.image.constScanLine(int(y)), size_t(output->width) * 4);
+        }
+        result->triangles_submitted = runtime.renderScene.obj.size();
+        result->draw_calls = runtime.renderScene.obj.empty() ? 0 : 1;
+        result->rays_traced = rendered.stats.rays;
+        result->status = CSE_WARP_BACKEND_OK;
+        return CSE_WARP_BACKEND_OK;
+    } catch (...) {
+        writeMessage(result->message, result->message_capacity, "backend frame failed");
+        return CSE_WARP_BACKEND_FAILURE;
+    }
+}
+
+const CseWarpBackendApiV1 api = { sizeof(CseWarpBackendApiV1), CSE_WARP_BACKEND_ABI_MAJOR,
+    CSE_WARP_BACKEND_ABI_MINOR, 0, []() -> const CseWarpBackendInfoV1* { return &info; },
+    create, destroy, createScene, updateScene, destroyScene, render };
+}
+
+extern "C" CSE_WARP_BACKEND_EXPORT const CseWarpBackendApiV1* CSE_WARP_BACKEND_CALL
+cse_warp_backend_query(uint32_t major, uint32_t minor) {
+    return major == CSE_WARP_BACKEND_ABI_MAJOR && minor <= CSE_WARP_BACKEND_ABI_MINOR ? &api : nullptr;
+}

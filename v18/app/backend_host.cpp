@@ -1,0 +1,304 @@
+#include "backend_host.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QVector3D>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <unordered_map>
+#include <vector>
+
+namespace cse::warp::viewer {
+namespace {
+uint64_t stableId(const std::string& value) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (unsigned char c : value) { hash ^= c; hash *= UINT64_C(1099511628211); }
+    return hash ? hash : 1;
+}
+void copyVector(float* out, scene::Vec3 v) { out[0]=float(v.x); out[1]=float(v.y); out[2]=float(v.z); }
+void copyColor(float* out, render::LightColor c) { out[0]=float(c.red); out[1]=float(c.green); out[2]=float(c.blue); }
+QString modulePath(const QString& id) {
+    return QDir(QCoreApplication::applicationDirPath()).filePath("backends/" + id);
+}
+}
+
+struct BackendHost::Snapshot {
+    render::SceneDrawView view;
+    std::vector<std::vector<CseWarpMeshVertexV1>> vertices;
+    std::vector<CseWarpMeshV1> meshes;
+    std::vector<CseWarpTextureV1> textures;
+    std::vector<CseWarpMaterialV1> materials;
+    std::vector<std::string> materialProperties;
+    std::vector<CseWarpDrawItemV1> draws;
+    std::vector<std::vector<const char*>> semantics;
+    uint64_t resourceRevision = 0;
+};
+
+BackendHost::BackendHost(bool software) : software_(software) {}
+BackendHost::~BackendHost() { close(); }
+void BackendHost::close() {
+    if (api_ && scene_) api_->destroy_scene(instance_, scene_);
+    scene_ = nullptr;
+    if (api_ && instance_) api_->destroy(instance_);
+    instance_ = nullptr;
+    api_ = nullptr;
+    snapshot_.reset();
+    library_.unload();
+    id_.clear();
+}
+
+bool BackendHost::select(const QString& id, QString& error) {
+    error.clear();
+    if (id == id_ && api_) return true;
+    close();
+    library_.setFileName(modulePath(id));
+    if (!library_.load()) { error = library_.errorString(); return false; }
+    const auto query = reinterpret_cast<CseWarpBackendQueryV1>(library_.resolve("cse_warp_backend_query"));
+    api_ = query ? query(CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR) : nullptr;
+    if (!api_ || api_->struct_size < sizeof(CseWarpBackendApiV1) || !api_->get_info || !api_->create ||
+        !api_->create_scene || !api_->destroy_scene || !api_->destroy || !api_->render) {
+        error = QStringLiteral("DLL incompatible avec le contrat V18"); close(); return false;
+    }
+    const auto* info = api_->get_info();
+    if (!info || !info->backend_id || id != QString::fromUtf8(info->backend_id)) {
+        error = QStringLiteral("Identifiant de backend inattendu"); close(); return false;
+    }
+    if (software_) qputenv("M3D_V16_FORCE_WARP", "1");
+    char message[2048]{};
+    if (api_->create(&instance_, message, sizeof(message)) != CSE_WARP_BACKEND_OK) {
+        error = QString::fromUtf8(message); close(); return false;
+    }
+    id_ = id;
+    return true;
+}
+
+bool BackendHost::prepare(const render::SceneDrawView& view, QString& error) {
+    if (snapshot_ && snapshot_->view.owner == view.owner &&
+        snapshot_->view.resources == view.resources && snapshot_->view.transformRevision == view.transformRevision)
+        return true;
+    if (snapshot_ && scene_ && api_->update_scene && snapshot_->view.owner == view.owner &&
+        snapshot_->view.resources == view.resources && snapshot_->draws.size() == view.itemCount) {
+        std::vector<CseWarpTransformUpdateV1> changes;
+        for (size_t i=0; i<view.itemCount; ++i) {
+            const auto& item=view.items[i]; auto& draw=snapshot_->draws[i];
+            float world[16];
+            for (size_t k=0; k<16; ++k) world[k]=float(item.worldTransform.values[k]);
+            if (std::memcmp(world, draw.world_from_local, sizeof(world)) != 0) {
+                CseWarpTransformUpdateV1 update{}; update.item_id=draw.item_id;
+                std::copy_n(world,16,update.world_from_local); changes.push_back(update);
+            }
+        }
+        CseWarpSceneDeltaV1 delta{}; delta.struct_size=sizeof(delta);
+        delta.resource_revision=snapshot_->resourceRevision; delta.transform_revision=view.transformRevision;
+        delta.transform_count=uint32_t(changes.size()); delta.transforms=changes.data();
+        char message[2048]{};
+        if (api_->update_scene(instance_,scene_,&delta,message,sizeof(message)) == CSE_WARP_BACKEND_OK) {
+            size_t n=0;
+            for (auto& draw:snapshot_->draws) if (n<changes.size() && draw.item_id==changes[n].item_id) {
+                std::copy_n(changes[n].world_from_local,16,draw.world_from_local); ++n;
+            }
+            snapshot_->view=view; return true;
+        }
+    }
+    // A changed resource catalog or unsupported delta requires a new snapshot.
+    if (scene_) api_->destroy_scene(instance_, scene_);
+    scene_ = nullptr;
+    snapshot_.reset();
+    if (!view.owner || !view.resources || !view.items || !view.itemCount || view.itemCount > UINT32_MAX) {
+        error = QStringLiteral("Scène V18 vide ou invalide"); return false;
+    }
+    auto s = std::make_unique<Snapshot>();
+    s->view = view;
+    s->resourceRevision = uint64_t(reinterpret_cast<uintptr_t>(view.resources.get()));
+    std::unordered_map<const scene::MeshResource*, uint32_t> meshIds;
+    std::unordered_map<const scene::MaterialResource*, uint32_t> materialIds;
+    std::unordered_map<std::string, uint32_t> textureIds;
+    auto texture = [&](const std::string& id) -> uint32_t {
+        if (id.empty()) return CSE_WARP_BACKEND_NO_INDEX;
+        auto existing = textureIds.find(id);
+        if (existing != textureIds.end()) return existing->second;
+        const auto* t = view.resources->texture(id);
+        if (!t || s->textures.size() >= UINT32_MAX) return CSE_WARP_BACKEND_NO_INDEX;
+        const uint32_t index = uint32_t(s->textures.size());
+        CseWarpTextureV1 out{};
+        out.struct_size = sizeof(out); out.mime_type = t->mimeType.c_str(); out.resource_id = t->id.c_str();
+        out.encoded_bytes = t->encodedData.data(); out.byte_count = t->encodedData.size();
+        s->textures.push_back(out); textureIds.emplace(id, index); return index;
+    };
+    s->draws.reserve(view.itemCount); s->semantics.reserve(view.itemCount);
+    s->materialProperties.reserve(view.itemCount);
+    for (size_t i = 0; i < view.itemCount; ++i) {
+        const auto& item = view.items[i];
+        if (!item.mesh || !item.material) { error = QStringLiteral("Ressource de scène introuvable"); return false; }
+        auto [meshIt, newMesh] = meshIds.emplace(item.mesh, uint32_t(s->meshes.size()));
+        if (newMesh) {
+            const auto& mesh = *item.mesh;
+            if (mesh.vertices.size() > UINT32_MAX || mesh.indices.size() > UINT32_MAX) {
+                error = QStringLiteral("Maillage trop grand"); return false;
+            }
+            s->vertices.emplace_back();
+            auto& vertices = s->vertices.back(); vertices.reserve(mesh.vertices.size());
+            for (const auto& v : mesh.vertices) {
+                CseWarpMeshVertexV1 out{};
+                std::copy(v.position.begin(), v.position.end(), out.position);
+                std::copy(v.normal.begin(), v.normal.end(), out.normal);
+                std::copy(v.uv.begin(), v.uv.end(), out.uv); vertices.push_back(out);
+            }
+            CseWarpMeshV1 out{}; out.struct_size = sizeof(out);
+            out.vertex_count = uint32_t(vertices.size()); out.index_count = uint32_t(mesh.indices.size());
+            out.vertices = vertices.data(); out.indices = mesh.indices.data(); s->meshes.push_back(out);
+        }
+        auto [matIt, newMat] = materialIds.emplace(item.material, uint32_t(s->materials.size()));
+        if (newMat) {
+            const auto& m = *item.material;
+            CseWarpMaterialV1 out{}; out.struct_size = sizeof(out);
+            out.base_color_texture = texture(m.baseColorTexture); out.normal_texture = texture(m.normalTexture);
+            out.metallic_roughness_texture = texture(m.metallicRoughnessTexture); out.emission_texture = texture(m.emissionTexture);
+            out.flags = (m.opticalMirror ? CSE_WARP_MATERIAL_OPTICAL_MIRROR : 0) |
+                        (m.doubleSided ? CSE_WARP_MATERIAL_DOUBLE_SIDED : 0);
+            out.alpha_mode = m.alphaMode == scene::AlphaMode::Mask ? CSE_WARP_ALPHA_MASK :
+                m.alphaMode == scene::AlphaMode::Blend ? CSE_WARP_ALPHA_BLEND : CSE_WARP_ALPHA_OPAQUE;
+            std::copy(m.baseColor.begin(), m.baseColor.end(), out.base_color);
+            std::copy(m.emissionColor.begin(), m.emissionColor.end(), out.emission_color);
+            out.emission_intensity=float(m.emissionIntensity); out.metallic=float(m.metallic); out.roughness=float(m.roughness);
+            out.transmission=float(m.transmission); out.refractive_index=float(m.refractiveIndex);
+            out.alpha_cutoff=float(m.alphaCutoff);
+            auto properties=QJsonDocument::fromJson(QByteArray::fromStdString(m.sourcePropertiesJson)).object();
+            properties.insert("resourceId",QString::fromStdString(m.id));
+            s->materialProperties.push_back(QJsonDocument(properties).toJson(QJsonDocument::Compact).toStdString());
+            out.source_properties_json=s->materialProperties.back().c_str();
+            s->materials.push_back(out);
+        }
+        CseWarpDrawItemV1 out{};
+        out.item_id = stableId(item.instanceId + '\0' + item.partId); out.object_id = stableId(item.instanceId);
+        out.mesh_index=meshIt->second; out.material_index=matIt->second;
+        for (size_t k=0; k<16; ++k) out.world_from_local[k]=float(item.worldTransform.values[k]);
+        const auto instance = view.owner->scene().instances.find(item.instanceId);
+        const auto asset = view.owner->scene().assets.find(item.assetId);
+        s->semantics.emplace_back(); auto& sem = s->semantics.back();
+        if (instance != view.owner->scene().instances.end()) {
+            out.properties_json = instance->second.propertiesJson.c_str();
+            for (const auto& x : instance->second.semantic) sem.push_back(x.c_str());
+        }
+        if (asset != view.owner->scene().assets.end()) {
+            for (const auto& x : asset->second.semantic) sem.push_back(x.c_str());
+            for (const auto& part : asset->second.parts) if (part.id == item.partId)
+                for (const auto& x : part.semantic) sem.push_back(x.c_str());
+        }
+        out.semantic_count=uint32_t(sem.size()); out.semantic_ids=sem.data();
+        s->draws.push_back(out);
+    }
+    CseWarpSceneDescV1 desc{}; desc.struct_size=sizeof(desc);
+    desc.mesh_count=uint32_t(s->meshes.size()); desc.texture_count=uint32_t(s->textures.size());
+    desc.material_count=uint32_t(s->materials.size()); desc.draw_item_count=uint32_t(s->draws.size());
+    desc.resource_revision=s->resourceRevision; desc.transform_revision=view.transformRevision;
+    desc.meshes=s->meshes.data(); desc.textures=s->textures.data(); desc.materials=s->materials.data(); desc.draw_items=s->draws.data();
+    char message[2048]{};
+    if (api_->create_scene(instance_, &desc, &scene_, message, sizeof(message)) != CSE_WARP_BACKEND_OK) {
+        error = QString::fromUtf8(message); if (error.isEmpty()) error = QStringLiteral("Préparation de scène impossible"); return false;
+    }
+    snapshot_ = std::move(s); return true;
+}
+
+bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error) {
+    error.clear();
+    if (!api_ || !prepare(request.scene, error)) return false;
+    const auto extent=request.output.extent;
+    if (!extent.width || !extent.height || extent.width > 16384 || extent.height > 16384) {
+        error=QStringLiteral("Résolution invalide"); return false;
+    }
+    image=QImage(int(extent.width), int(extent.height), QImage::Format_ARGB32);
+    if (image.isNull()) { error=QStringLiteral("Mémoire image insuffisante"); return false; }
+    CseWarpFrameV1 frame{}; frame.struct_size=sizeof(frame); frame.frame_id=request.frameId;
+    frame.generation=request.frameId; frame.sample_count=request.options.sampleCount;
+    frame.maximum_ray_bounces=request.options.maximumRayBounces; frame.exposure=float(request.options.exposure);
+    frame.flags=(request.options.shadows ? CSE_WARP_FRAME_SHADOWS : 0) |
+        (request.options.reflections ? CSE_WARP_FRAME_REFLECTIONS : 0) |
+        (request.options.edgeAntialiasing ? CSE_WARP_FRAME_EDGE_AA : 0) |
+        (request.options.denoising ? CSE_WARP_FRAME_DENOISE : 0) |
+        (request.options.progressive ? CSE_WARP_FRAME_PROGRESSIVE : 0);
+    copyVector(frame.camera.position, request.camera.position); copyVector(frame.camera.target, request.camera.target);
+    copyVector(frame.camera.up, request.camera.up);
+    frame.camera.field_of_view_radians=float(request.camera.fieldOfViewDegrees * 0.017453292519943295);
+    frame.camera.field_of_view_axis=request.camera.fieldOfViewAxis == render::FieldOfViewAxis::Horizontal ? CSE_WARP_FOV_HORIZONTAL : CSE_WARP_FOV_VERTICAL;
+    frame.camera.near_plane=float(request.camera.nearPlane); frame.camera.far_plane=float(request.camera.farPlane);
+    const auto& lighting=request.lighting;
+    frame.lighting.struct_size=sizeof(CseWarpLightingV1);
+    copyColor(frame.lighting.ambient_color, lighting.ambientColor); frame.lighting.ambient_intensity=float(lighting.ambientIntensity);
+    frame.lighting.color_encoding=lighting.colorEncoding == render::ColorEncoding::SrgbEncoded ? 1 : 0;
+    std::vector<CseWarpLightV1> lights;
+    if (lighting.hasSun) {
+        CseWarpLightV1 l{}; copyVector(l.position_or_direction, lighting.sun.direction); copyColor(l.color, lighting.sun.color);
+        l.intensity=float(lighting.sun.intensity); l.enabled=lighting.sun.enabled; l.kind=0; lights.push_back(l);
+    }
+    for (const auto& source : lighting.localLights) {
+        CseWarpLightV1 l{}; copyVector(l.position_or_direction, source.position); copyColor(l.color, source.color);
+        l.intensity=float(source.intensity); l.radius=float(source.radius); l.enabled=source.enabled; l.kind=1; lights.push_back(l);
+    }
+    frame.lighting.light_count=uint32_t(lights.size()); frame.lighting.lights=lights.data();
+    frame.render_hour=float(lighting.hourOfDay); frame.shadow_hour=float(lighting.shadowHour);
+    frame.shadow_prefetch_hour=float(lighting.shadowPrefetchHour);
+    const bool opticalBackend=request.backendId=="lumatrace" || request.backendId=="vulkan";
+    CseWarpEscargotOptionsV1 esc{sizeof(esc), request.options.reflections && opticalBackend ? CSE_WARP_ESCARGOT_ENABLED : 0u};
+    CseWarpExtensionV1 extension{sizeof(extension), 1, CSE_WARP_EXT_Z_ESCARGOT, &esc, sizeof(esc), 0};
+    CseWarpRasterMsaaV1 msaa{sizeof(msaa), request.options.msaaSamples};
+    CseWarpLumaTraceOptionsV1 luma{sizeof(luma),25,0,0};
+    CseWarpExtensionV1 extensions[] = {extension,
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_MSAA, &msaa, sizeof(msaa), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0}};
+    frame.extensions=extensions; frame.extension_count=3;
+    CseWarpOutputV1 output{}; output.struct_size=sizeof(output); output.width=extent.width; output.height=extent.height;
+    output.pixel_format=CSE_WARP_PIXEL_BGRA8; output.row_stride_bytes=uint64_t(image.bytesPerLine());
+    output.pixels=image.bits(); output.flags=CSE_WARP_OUTPUT_READBACK;
+    char message[2048]{}; CseWarpFrameResultV1 result{}; result.struct_size=sizeof(result);
+    result.message=message; result.message_capacity=sizeof(message);
+    const bool rasterMsaa = (api_->get_info()->capabilities & CSE_WARP_CAP_RASTER_MSAA) != 0;
+    const unsigned passes = rasterMsaa ? 1u : std::clamp(request.options.msaaSamples, 1u, 8u);
+    std::vector<uint32_t> sum;
+    if (passes > 1) sum.resize(size_t(extent.width)*extent.height*3);
+    const auto& camera=request.camera;
+    const QVector3D eye{float(camera.position.x),float(camera.position.y),float(camera.position.z)};
+    const QVector3D target{float(camera.target.x),float(camera.target.y),float(camera.target.z)};
+    const QVector3D up{float(camera.up.x),float(camera.up.y),float(camera.up.z)};
+    const auto front=(target-eye).normalized();
+    const auto right=QVector3D::crossProduct(front,up).normalized();
+    const auto vertical=QVector3D::crossProduct(right,front).normalized();
+    const double aspect=double(extent.width)/extent.height;
+    const double tangent=std::tan(camera.fieldOfViewDegrees*0.008726646259971648) *
+        (camera.fieldOfViewAxis == render::FieldOfViewAxis::Vertical ? aspect : 1.0);
+    for (unsigned pass=0; pass<passes; ++pass) {
+        if (passes > 1) {
+            const unsigned columns=passes==8 ? 4 : 2, rows=passes/columns;
+            const float dx=(float(pass%columns)+.5f)/columns-.5f;
+            const float dy=(float(pass/columns)+.5f)/rows-.5f;
+            const float scale=float((target-eye).length()*2*tangent/extent.width);
+            const auto shifted=target+(right*dx+vertical*dy)*scale;
+            frame.camera.target[0]=shifted.x(); frame.camera.target[1]=shifted.y(); frame.camera.target[2]=shifted.z();
+        }
+        const auto status=api_->render(instance_, scene_, &frame, &output, &result);
+        if (status != CSE_WARP_BACKEND_OK) {
+            error=QString::fromUtf8(message); if (error.isEmpty()) error=QStringLiteral("Échec du backend (%1)").arg(status); return false;
+        }
+        if (passes>1) for (uint32_t y=0;y<extent.height;++y) {
+            const auto* row=reinterpret_cast<const QRgb*>(image.constScanLine(int(y)));
+            for (uint32_t x=0;x<extent.width;++x) {
+                const size_t p=(size_t(y)*extent.width+x)*3;
+                sum[p]+=qRed(row[x]); sum[p+1]+=qGreen(row[x]); sum[p+2]+=qBlue(row[x]);
+            }
+        }
+    }
+    if (passes>1) for (uint32_t y=0;y<extent.height;++y) {
+        auto* row=reinterpret_cast<QRgb*>(image.scanLine(int(y)));
+        for (uint32_t x=0;x<extent.width;++x) {
+            const size_t p=(size_t(y)*extent.width+x)*3;
+            row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
+        }
+    }
+    return true;
+}
+} // namespace cse::warp::viewer

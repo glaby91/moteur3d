@@ -31,6 +31,12 @@ struct TextureResource {
     std::vector<std::uint8_t> encodedData;
 };
 
+enum class AlphaMode : std::uint8_t {
+    Opaque,
+    Mask,
+    Blend
+};
+
 struct MaterialResource {
     std::string id;
     std::array<float, 4> baseColor{{1.f, 1.f, 1.f, 1.f}};
@@ -38,6 +44,10 @@ struct MaterialResource {
     float roughness = 1.f;
     float transmission = 0.f;
     float refractiveIndex = 1.5f;
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    float alphaCutoff = 0.4f;
+    bool doubleSided = false;
+    bool opticalMirror = false;
     std::array<float, 3> emissionColor{};
     float emissionIntensity = 0.f;
     std::string baseColorTexture;

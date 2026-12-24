@@ -1,0 +1,56 @@
+#include "render_worker.h"
+#include <exception>
+#include <chrono>
+
+namespace cse::warp::viewer {
+RenderWorker::RenderWorker(bool software) : software_(software), thread_([this]{run();}) {}
+RenderWorker::~RenderWorker() {
+    { std::lock_guard<std::mutex> lock(mutex_); stopping_=true; }
+    ready_.notify_one();
+    if (thread_.joinable()) thread_.join();
+}
+RenderWorker::Job RenderWorker::makeJob(const render::RenderRequest& request) {
+    Job job;
+    job.request=request;
+    if (request.scene.items && request.scene.itemCount)
+        job.items.assign(request.scene.items,request.scene.items+request.scene.itemCount);
+    return job;
+}
+void RenderWorker::submit(const render::RenderRequest& request, Completion done) {
+    auto job=std::make_unique<Job>(makeJob(request)); job->done=std::move(done);
+    { std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_ || (pending_ && pending_->promise)) return;
+      pending_=std::move(job); }
+    ready_.notify_one();
+}
+RenderedFrame RenderWorker::renderSync(const render::RenderRequest& request) {
+    auto job=std::make_unique<Job>(makeJob(request));
+    job->promise=std::make_shared<std::promise<RenderedFrame>>();
+    auto future=job->promise->get_future();
+    { std::lock_guard<std::mutex> lock(mutex_); pending_=std::move(job); }
+    ready_.notify_one();
+    return future.get();
+}
+void RenderWorker::run() {
+    BackendHost host(software_);
+    for (;;) {
+        std::unique_ptr<Job> job;
+        { std::unique_lock<std::mutex> lock(mutex_);
+          ready_.wait(lock,[this]{return stopping_ || pending_;});
+          if (stopping_ && !pending_) break;
+          job=std::move(pending_); }
+        RenderedFrame frame; frame.id=job->request.frameId;
+        const auto start=std::chrono::steady_clock::now();
+        try {
+            job->request.scene.items=job->items.data();
+            if (host.select(QString::fromStdString(job->request.backendId),frame.error))
+                host.render(job->request,frame.image,frame.error);
+            frame.backend=host.name();
+        } catch (const std::exception& e) { frame.error=QString::fromUtf8(e.what()); }
+          catch (...) { frame.error="Erreur de rendu"; }
+        frame.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        if (job->promise) job->promise->set_value(std::move(frame));
+        else if (job->done) job->done(std::move(frame));
+    }
+}
+}

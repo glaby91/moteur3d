@@ -36,11 +36,17 @@ struct Extent {
     std::uint32_t height = 0;
 };
 
+enum class FieldOfViewAxis : std::uint8_t {
+    Horizontal,
+    Vertical
+};
+
 struct CameraView {
     scene::Vec3 position{};
     scene::Vec3 target{0.0, 0.0, -1.0};
     scene::Vec3 up{0.0, 1.0, 0.0};
-    double verticalFovDegrees = 60.0;
+    double fieldOfViewDegrees = 60.0;
+    FieldOfViewAxis fieldOfViewAxis = FieldOfViewAxis::Vertical;
     double nearPlane = 0.05;
     double farPlane = 10000.0;
 };
@@ -112,11 +118,16 @@ struct LightingState {
     DirectionalLight sun{};
     bool hasSun = false;
     double hourOfDay = 12.0;
+    // Kept distinct for V17 backend parity: the scene render hour and the
+    // time used to evaluate/prewarm shadow data can differ.
+    double shadowHour = 12.0;
+    double shadowPrefetchHour = 12.0;
     std::vector<PointLight> localLights;
 };
 
 struct RenderOptions {
     double exposure = 1.0;
+    std::uint32_t msaaSamples = 1;
     std::uint32_t sampleCount = 1;
     std::uint32_t maximumRayBounces = 1;
     bool shadows = true;
@@ -150,6 +161,10 @@ struct RenderRequest {
     // Backend-owned settings stay opaque to the neutral request contract.
     std::string backendOptionsJson = "{}";
 };
+
+// RenderRequest is the host-side C++ contract used by WARP modules. It is not
+// passed across a DLL boundary: a host adapter converts it to the fixed-layout
+// C ABI in backend_contract.h, which also snapshots the V18 object draw view.
 
 enum class RenderStatus : std::uint8_t {
     Success,

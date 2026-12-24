@@ -107,8 +107,10 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
     };
     if (!scene::finite(request.camera.position) || !scene::finite(request.camera.target) ||
         !scene::finite(request.camera.up) || !nonZero(view) || !nonZero(request.camera.up) ||
-        !std::isfinite(request.camera.verticalFovDegrees) ||
-        request.camera.verticalFovDegrees <= 1.0 || request.camera.verticalFovDegrees >= 179.0 ||
+        !std::isfinite(request.camera.fieldOfViewDegrees) ||
+        request.camera.fieldOfViewDegrees <= 1.0 || request.camera.fieldOfViewDegrees >= 179.0 ||
+        (request.camera.fieldOfViewAxis != FieldOfViewAxis::Horizontal &&
+         request.camera.fieldOfViewAxis != FieldOfViewAxis::Vertical) ||
         !std::isfinite(request.camera.nearPlane) || request.camera.nearPlane <= 0.0 ||
         !std::isfinite(request.camera.farPlane) || request.camera.farPlane <= request.camera.nearPlane) {
         error = "camera pose or projection is invalid";
@@ -117,7 +119,9 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
 
     if (!std::isfinite(request.options.exposure) || request.options.exposure < 0.0 ||
         request.options.exposure > 10000.0 || request.options.sampleCount == 0 ||
-        request.options.sampleCount > 65536 || request.options.maximumRayBounces > 64) {
+        request.options.sampleCount > 65536 || request.options.maximumRayBounces > 64 ||
+        (request.options.msaaSamples != 1 && request.options.msaaSamples != 2 &&
+         request.options.msaaSamples != 4 && request.options.msaaSamples != 8)) {
         error = "render options are outside the neutral contract limits";
         return false;
     }

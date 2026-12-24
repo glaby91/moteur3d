@@ -32,6 +32,11 @@ struct TransformCommand {
     Transform localTransform;
 };
 
+struct PartOffsetCommand {
+    std::string instanceId, partId;
+    Vec3 offset; // displacement in asset coordinates from the authored pose
+};
+
 // Version-neutral object runtime. Construction and draw-list mutation belong
 // to the renderer thread. Other threads may only enqueue transform commands.
 // Backends read the stable draw list after applyPendingTransforms().
@@ -40,6 +45,7 @@ public:
     bool initialize(Scene scene, std::shared_ptr<const ResourceCatalog> resources,
                     std::string& error);
     bool queueTransform(std::string instanceId, Transform localTransform);
+    bool queuePartOffset(std::string instanceId, std::string partId, Vec3 offset);
     bool applyPendingTransforms(std::string& error);
 
     const std::vector<DrawItem>& drawItems() const noexcept { return drawItems_; }
@@ -65,8 +71,10 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> children_;
     std::unordered_map<std::string, std::vector<size_t>> drawItemsByInstance_;
     std::vector<DrawItem> drawItems_;
+    std::vector<Matrix4> authoredPartTransforms_;
     mutable std::mutex pendingMutex_;
     std::vector<TransformCommand> pending_;
+    std::vector<PartOffsetCommand> pendingPartOffsets_;
     uint64_t revision_ = 0;
 };
 

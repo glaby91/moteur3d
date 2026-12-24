@@ -206,10 +206,36 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
         !readScalar("roughness", candidate.roughness, .01f, 1.f) ||
         !readScalar("transmission", candidate.transmission, 0.f, 1.f) ||
         !readScalar("refractiveIndex", candidate.refractiveIndex, 1.f, 4.f) ||
-        !readScalar("emissionIntensity", candidate.emissionIntensity, 0.f, 100.f)) {
+        !readScalar("emissionIntensity", candidate.emissionIntensity, 0.f, 100.f) ||
+        !readScalar("alphaCutoff", candidate.alphaCutoff, 0.f, 1.f)) {
         error = QStringLiteral("Material scalar is outside its supported range: %1").arg(path);
         return false;
     }
+    const QString alphaMode = root.value(QStringLiteral("alphaMode")).toString();
+    if (!alphaMode.isEmpty()) {
+        if (alphaMode == QStringLiteral("opaque")) candidate.alphaMode = AlphaMode::Opaque;
+        else if (alphaMode == QStringLiteral("mask")) candidate.alphaMode = AlphaMode::Mask;
+        else if (alphaMode == QStringLiteral("blend")) candidate.alphaMode = AlphaMode::Blend;
+        else {
+            error = QStringLiteral("Material alphaMode must be opaque, mask or blend: %1").arg(path);
+            return false;
+        }
+    } else if (!root.value(QStringLiteral("alphaMode")).isUndefined()) {
+        error = QStringLiteral("Material alphaMode must be a string: %1").arg(path);
+        return false;
+    }
+    const QJsonValue doubleSided = root.value(QStringLiteral("doubleSided"));
+    if (!doubleSided.isUndefined() && !doubleSided.isBool()) {
+        error = QStringLiteral("Material doubleSided must be boolean: %1").arg(path);
+        return false;
+    }
+    candidate.doubleSided = doubleSided.toBool(false);
+    const QJsonValue opticalMirror = root.value(QStringLiteral("opticalMirror"));
+    if (!opticalMirror.isUndefined() && !opticalMirror.isBool()) {
+        error = QStringLiteral("Material opticalMirror must be boolean: %1").arg(path);
+        return false;
+    }
+    candidate.opticalMirror = opticalMirror.toBool(false);
     candidate.baseColorTexture = utf8(root.value(QStringLiteral("baseColorTexture")).toString());
     candidate.normalTexture = utf8(root.value(QStringLiteral("normalTexture")).toString());
     candidate.metallicRoughnessTexture =
@@ -221,8 +247,17 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
             error = QStringLiteral("Material sourceProperties must be an object: %1").arg(path);
             return false;
         }
+        const QJsonObject sourceObject = sourceProperties.toObject();
+        const QJsonValue sourceMirror = sourceObject.value(QStringLiteral("opticalMirror"));
+        if (opticalMirror.isUndefined() && !sourceMirror.isUndefined()) {
+            if (!sourceMirror.isBool()) {
+                error = QStringLiteral("Material sourceProperties.opticalMirror must be boolean: %1").arg(path);
+                return false;
+            }
+            candidate.opticalMirror = sourceMirror.toBool();
+        }
         candidate.sourcePropertiesJson = QString::fromUtf8(
-            QJsonDocument(sourceProperties.toObject()).toJson(QJsonDocument::Compact)).toStdString();
+            QJsonDocument(sourceObject).toJson(QJsonDocument::Compact)).toStdString();
     }
     out = std::move(candidate);
     return true;
@@ -325,8 +360,13 @@ bool ResourceCatalog::addMaterial(MaterialResource resource, std::string& error)
         !std::isfinite(resource.roughness) || resource.roughness < .01f || resource.roughness > 1.f ||
         !std::isfinite(resource.transmission) || resource.transmission < 0.f || resource.transmission > 1.f ||
         !std::isfinite(resource.refractiveIndex) || resource.refractiveIndex < 1.f || resource.refractiveIndex > 4.f ||
-        !std::isfinite(resource.emissionIntensity) || resource.emissionIntensity < 0.f || resource.emissionIntensity > 100.f) {
+        !std::isfinite(resource.emissionIntensity) || resource.emissionIntensity < 0.f || resource.emissionIntensity > 100.f ||
+        !std::isfinite(resource.alphaCutoff) || resource.alphaCutoff < 0.f || resource.alphaCutoff > 1.f) {
         error = "material parameter is outside its supported range";
+        return false;
+    }
+    if (static_cast<std::uint8_t>(resource.alphaMode) > static_cast<std::uint8_t>(AlphaMode::Blend)) {
+        error = "material alpha mode is invalid";
         return false;
     }
     const std::string resourceId = resource.id;

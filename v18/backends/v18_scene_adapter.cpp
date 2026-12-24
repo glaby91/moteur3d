@@ -1,0 +1,531 @@
+#include "v18_scene_adapter.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zreflect_catalog.h"
+
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_bvh4.h"
+
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QMatrix4x4>
+
+#include <algorithm>
+#include <cmath>
+#include <climits>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <numeric>
+#include <set>
+#include <unordered_map>
+
+namespace cse::warp::v18backends {
+namespace {
+using namespace m3d;
+using namespace m3d::v16;
+
+bool finite(float v) { return std::isfinite(v); }
+
+QString idFor(uint64_t value) {
+    return QStringLiteral("v18_%1").arg(value, 16, 16, QLatin1Char('0'));
+}
+
+QJsonObject jsonObject(const char* data) {
+    if (!data || !*data) return {};
+    QJsonParseError parse;
+    const auto doc = QJsonDocument::fromJson(QByteArray(data), &parse);
+    return parse.error == QJsonParseError::NoError && doc.isObject()
+        ? doc.object() : QJsonObject{};
+}
+
+uint32_t packRgb(QRgb p) {
+    return (uint32_t(qRed(p)) << 16) | (uint32_t(qGreen(p)) << 8) | uint32_t(qBlue(p));
+}
+
+uint16_t pack565(float r, float g, float b) {
+    const auto q = [](float x, unsigned max) {
+        return unsigned(std::lround(std::clamp(x, 0.f, 1.f) * float(max)));
+    };
+    return uint16_t((q(r, 31) << 11) | (q(g, 63) << 5) | q(b, 31));
+}
+
+V decode565(uint16_t p) {
+    return {float((p >> 11) & 31u) / 31.f,
+            float((p >> 5) & 63u) / 63.f,
+            float(p & 31u) / 31.f};
+}
+
+float srgbToLinear(float x) {
+    return x <= .04045f ? x / 12.92f : std::pow((x + .055f) / 1.055f, 2.4f);
+}
+
+float linearToSrgb(float x) {
+    x = std::max(0.f, x);
+    return x <= .0031308f ? 12.92f * x : 1.055f * std::pow(x, 1.f / 2.4f) - .055f;
+}
+
+void buildColorMips(Material& material) {
+    while (!material.colorMip.empty() && material.colorMip.back().size > 1) {
+        const auto& src = material.colorMip.back();
+        ColorLevel dst;
+        dst.size = src.size / 2;
+        dst.p.resize(size_t(dst.size) * dst.size);
+        for (uint32_t y = 0; y < dst.size; ++y) {
+            for (uint32_t x = 0; x < dst.size; ++x) {
+                float rgb[3]{};
+                for (uint32_t dy = 0; dy < 2; ++dy) {
+                    for (uint32_t dx = 0; dx < 2; ++dx) {
+                        const uint32_t p = src.p[size_t(y * 2 + dy) * src.size + x * 2 + dx];
+                        rgb[0] += srgbToLinear(float((p >> 16) & 255u) / 255.f);
+                        rgb[1] += srgbToLinear(float((p >> 8) & 255u) / 255.f);
+                        rgb[2] += srgbToLinear(float(p & 255u) / 255.f);
+                    }
+                }
+                const auto q = [](float x) { return uint32_t(std::lround(std::clamp(x, 0.f, 1.f) * 255.f)); };
+                dst.p[size_t(y) * dst.size + x] =
+                    (q(linearToSrgb(rgb[0] * .25f)) << 16) |
+                    (q(linearToSrgb(rgb[1] * .25f)) << 8) | q(linearToSrgb(rgb[2] * .25f));
+            }
+        }
+        material.colorMip.push_back(std::move(dst));
+    }
+}
+
+void buildPackedMips(std::vector<Level>& chain, bool normal) {
+    while (!chain.empty() && chain.back().size > 1) {
+        const auto& src = chain.back();
+        Level dst;
+        dst.size = src.size / 2;
+        dst.p.resize(size_t(dst.size) * dst.size);
+        for (uint32_t y = 0; y < dst.size; ++y) {
+            for (uint32_t x = 0; x < dst.size; ++x) {
+                V value{};
+                for (uint32_t dy = 0; dy < 2; ++dy)
+                    for (uint32_t dx = 0; dx < 2; ++dx) {
+                        V p = decode565(src.p[size_t(y * 2 + dy) * src.size + x * 2 + dx]);
+                        value = value + (normal ? p * 2.f - V{1, 1, 1} : p);
+                    }
+                if (normal) value = norm(value);
+                else value = value * .25f;
+                if (normal) value = (value + V{1, 1, 1}) * .5f;
+                dst.p[size_t(y) * dst.size + x] = pack565(value.x, value.y, value.z);
+            }
+        }
+        chain.push_back(std::move(dst));
+    }
+}
+
+QImage textureImage(const CseWarpSceneDescV1& scene, uint32_t index, std::string& error) {
+    if (index == CSE_WARP_BACKEND_NO_INDEX) return {};
+    if (index >= scene.texture_count || !scene.textures) {
+        error = "material texture index is out of range";
+        return {};
+    }
+    const auto& tex = scene.textures[index];
+    if (!tex.encoded_bytes || !tex.byte_count || tex.byte_count > uint64_t(INT_MAX)) {
+        error = "texture payload is empty or too large";
+        return {};
+    }
+    QImage decoded = QImage::fromData(tex.encoded_bytes, int(tex.byte_count));
+    if (decoded.isNull()) {
+        error = std::string("cannot decode texture ") + (tex.resource_id ? tex.resource_id : "");
+        return {};
+    }
+    const uint32_t edge = std::min<uint32_t>(2048, std::max<uint32_t>(16,
+        std::max(uint32_t(decoded.width()), uint32_t(decoded.height()))));
+    uint32_t power = 16;
+    while (power < edge && power < 2048) power <<= 1;
+    return decoded.convertToFormat(QImage::Format_RGB32)
+        .scaled(int(power), int(power), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+}
+
+bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out,
+                  QJsonObject& authored, std::string& error) {
+    const auto& src = scene.materials[index];
+    out = Material{};
+    authored = jsonObject(src.source_properties_json);
+    out.name = authored.value(QStringLiteral("resourceId")).toString(
+        QStringLiteral("v18:%1").arg(index)).toStdString();
+    out.metallic = std::clamp(src.metallic, 0.f, 1.f);
+    out.roughnessScale = std::clamp(src.roughness, .02f, 1.f);
+    out.transmissionPercent = uint8_t(std::lround(std::clamp(src.transmission, 0.f, 1.f) * 100.f));
+    out.refractiveIndex = std::clamp(src.refractive_index, 1.f, 4.f);
+    out.reflectivityPercent = uint8_t(std::lround((1.f - out.roughnessScale) * 35.f));
+    out.reflectivityOverride = true;
+    out.emissionColor = {src.emission_color[0], src.emission_color[1], src.emission_color[2]};
+    out.emissionIntensity = std::max(0.f, src.emission_intensity);
+    out.emissionAuthored = out.emissionIntensity > 0.f;
+    out.surfaceAuthored = true;
+
+    authored.insert(QStringLiteral("id"), QString::fromStdString(out.name));
+    authored.insert(QStringLiteral("roughness"), double(out.roughnessScale));
+    authored.insert(QStringLiteral("metallic"), double(out.metallic));
+    authored.insert(QStringLiteral("transmission"), double(src.transmission));
+    authored.insert(QStringLiteral("opticalMirror"), (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) != 0);
+    if (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR)
+        authored.insert(QStringLiteral("planarReflection"),QStringLiteral("enabled"));
+    out.waterSurface = authored.value(QStringLiteral("waterSurface")).toBool() || out.name == "cse_pool_water";
+
+    const QImage albedo = textureImage(scene, src.base_color_texture, error);
+    if (!error.empty()) return false;
+    if (!albedo.isNull()) {
+        ColorLevel level;
+        level.size = uint32_t(albedo.width());
+        level.p.resize(size_t(level.size) * level.size);
+        for (uint32_t y = 0; y < level.size; ++y) {
+            const auto* row = reinterpret_cast<const QRgb*>(albedo.constScanLine(int(y)));
+            for (uint32_t x = 0; x < level.size; ++x)
+                level.p[size_t(y) * level.size + x] = packRgb(row[x]);
+        }
+        out.colorMip.push_back(std::move(level));
+        out.imageAlbedo = true;
+    } else {
+        ColorLevel level;
+        level.size = 1;
+        const auto channel = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 255.f)); };
+        level.p.push_back((channel(src.base_color[0]) << 16) |
+                          (channel(src.base_color[1]) << 8) | channel(src.base_color[2]));
+        out.colorMip.push_back(std::move(level));
+    }
+    out.imageAlbedoRoughness = out.roughnessScale;
+    buildColorMips(out);
+
+    const QImage normal = textureImage(scene, src.normal_texture, error);
+    if (!error.empty()) return false;
+    if (!normal.isNull()) {
+        Level level;
+        level.size = uint32_t(normal.width());
+        level.p.resize(size_t(level.size) * level.size);
+        for (uint32_t y = 0; y < level.size; ++y) {
+            const auto* row = reinterpret_cast<const QRgb*>(normal.constScanLine(int(y)));
+            for (uint32_t x = 0; x < level.size; ++x) {
+                const QRgb p = row[x];
+                level.p[size_t(y) * level.size + x] = pack565(qRed(p) / 255.f, qGreen(p) / 255.f, qBlue(p) / 255.f);
+            }
+        }
+        out.normalMip.push_back(std::move(level));
+        buildPackedMips(out.normalMip, true);
+    }
+
+    const QImage mr = textureImage(scene, src.metallic_roughness_texture, error);
+    if (!error.empty()) return false;
+    if (!mr.isNull()) {
+        Level level;
+        level.size = uint32_t(mr.width());
+        level.p.resize(size_t(level.size) * level.size);
+        double metalSum = 0.0;
+        for (uint32_t y = 0; y < level.size; ++y) {
+            const auto* row = reinterpret_cast<const QRgb*>(mr.constScanLine(int(y)));
+            for (uint32_t x = 0; x < level.size; ++x) {
+                const QRgb p = row[x];
+                const float rough = qGreen(p) / 255.f;
+                const float metal = qBlue(p) / 255.f;
+                metalSum += metal;
+                level.p[size_t(y) * level.size + x] = pack565(rough, rough, rough);
+            }
+        }
+        const auto texelCount = uint64_t(level.size) * level.size;
+        out.roughnessMip.push_back(std::move(level));
+        buildPackedMips(out.roughnessMip, false);
+        out.metallic *= texelCount ? float(metalSum / double(texelCount)) : 1.f;
+    }
+
+    return true;
+}
+
+V transformPoint(const float* m, V p) {
+    return {m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
+            m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+            m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]};
+}
+
+bool transformNormal(const float* m, V n, V& result) {
+    const double a = m[0], b = m[4], c = m[8];
+    const double d = m[1], e = m[5], f = m[9];
+    const double g = m[2], h = m[6], i = m[10];
+    const double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (!std::isfinite(det) || std::abs(det) < 1.e-14) return false;
+    const double inv = 1.0 / det;
+    const double x = ((e * i - f * h) * n.x + (f * g - d * i) * n.y + (d * h - e * g) * n.z) * inv;
+    const double y = ((c * h - b * i) * n.x + (a * i - c * g) * n.y + (b * g - a * h) * n.z) * inv;
+    const double z = ((b * f - c * e) * n.x + (c * d - a * f) * n.y + (a * e - b * d) * n.z) * inv;
+    result = norm({float(x), float(y), float(z)});
+    return finite(result.x) && finite(result.y) && finite(result.z);
+}
+
+void appendTriangle(Scene& scene, V a, V b, V c, V na, V nb, V nc,
+                    V uva, V uvb, V uvc, uint8_t material) {
+    const V edge1 = b - a, edge2 = c - a;
+    const V face = norm(cross(edge1, edge2));
+    if (!finite(face.x) || !finite(face.y) || !finite(face.z) || length(face) < 1.e-8f) return;
+    Obj o;
+    o.kind = Kind::Triangle;
+    o.mat = material;
+    o.a = a; o.b = b; o.c = c;
+    o.n0 = length(na) > 1.e-8f ? norm(na) : face;
+    o.n1 = length(nb) > 1.e-8f ? norm(nb) : face;
+    o.n2 = length(nc) > 1.e-8f ? norm(nc) : face;
+    o.uv0 = uva; o.uv1 = uvb; o.uv2 = uvc;
+    o.mn = {std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})};
+    o.mx = {std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})};
+    o.center = edge1;
+    o.core = edge2;
+    o.uv0.z = dot(edge1, edge1);
+    o.uv1.z = dot(edge1, edge2);
+    o.uv2.z = dot(edge2, edge2);
+    const float det = o.uv0.z * o.uv2.z - o.uv1.z * o.uv1.z;
+    o.len2 = std::abs(det) > 1.e-20f ? 1.f / det : 0.f;
+    scene.obj.push_back(o);
+}
+
+V centroid(const Obj& o) { return (o.mn + o.mx) * .5f; }
+
+void buildBvh(Scene& scene) {
+    scene.order.resize(scene.obj.size());
+    std::iota(scene.order.begin(), scene.order.end(), uint32_t(0));
+    std::function<int(int, int)> recurse = [&](int begin, int end) -> int {
+        const int node = int(scene.node.size());
+        scene.node.push_back(Node{});
+        V lo{INF, INF, INF}, hi{-INF, -INF, -INF};
+        for (int k = begin; k < end; ++k) {
+            const auto& obj = scene.obj[scene.order[size_t(k)]];
+            lo = {std::min(lo.x, obj.mn.x), std::min(lo.y, obj.mn.y), std::min(lo.z, obj.mn.z)};
+            hi = {std::max(hi.x, obj.mx.x), std::max(hi.y, obj.mx.y), std::max(hi.z, obj.mx.z)};
+        }
+        scene.node[size_t(node)].mn = lo;
+        scene.node[size_t(node)].mx = hi;
+        if (end - begin <= 8) {
+            scene.node[size_t(node)].start = begin;
+            scene.node[size_t(node)].count = end - begin;
+            return node;
+        }
+        const V span = hi - lo;
+        const int axis = span.x >= span.y && span.x >= span.z ? 0 : (span.y >= span.z ? 1 : 2);
+        const int middle = (begin + end) / 2;
+        std::nth_element(scene.order.begin() + begin, scene.order.begin() + middle,
+                         scene.order.begin() + end, [&](uint32_t lhs, uint32_t rhs) {
+            const V a = centroid(scene.obj[lhs]), b = centroid(scene.obj[rhs]);
+            return axis == 0 ? a.x < b.x : axis == 1 ? a.y < b.y : a.z < b.z;
+        });
+        const int left = recurse(begin, middle), right = recurse(middle, end);
+        scene.node[size_t(node)].left = left;
+        scene.node[size_t(node)].right = right;
+        return node;
+    };
+    scene.root = scene.obj.empty() ? -1 : recurse(0, int(scene.obj.size()));
+}
+
+void addDatabaseResource(SceneDatabase& db, const QString& kind, const QJsonArray& values) {
+    Resource resource;
+    resource.path = QStringLiteral("v18/%1.json").arg(kind);
+    resource.data.insert(kind, values);
+    Sector sector;
+    sector.id = QStringLiteral("v18");
+    sector.resources[kind].push_back(std::move(resource));
+    db.sectors.push_back(std::move(sector));
+}
+} // namespace
+
+bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
+                std::string& error) {
+    output = {};
+    error.clear();
+    if (source.struct_size < sizeof(CseWarpSceneDescV1) ||
+        !source.mesh_count || !source.material_count || !source.draw_item_count ||
+        !source.meshes || !source.materials || !source.draw_items) {
+        error = "V18 scene snapshot is incomplete";
+        return false;
+    }
+    if (source.material_count > 256u) {
+        error = "V17 material table supports at most 256 material slots";
+        return false;
+    }
+
+    auto runtime = std::make_shared<Runtime>();
+    auto database = std::make_shared<SceneDatabase>();
+    runtime->title = QStringLiteral("WARP V18 object snapshot");
+    database->name = runtime->title;
+    database->revision = QString::number(source.resource_revision);
+    runtime->renderScene.gpuCacheIdentity = source.resource_revision ? source.resource_revision : 1;
+    runtime->renderScene.gpuCacheRevision = source.transform_revision ? source.transform_revision : 1;
+    runtime->renderScene.gpuGeometryRevision = runtime->renderScene.gpuCacheRevision;
+    runtime->renderScene.gpuMaterialRevision = runtime->renderScene.gpuCacheRevision;
+    runtime->renderScene.gpuParametersRevision = runtime->renderScene.gpuCacheRevision;
+
+    QJsonArray materialEntries;
+    runtime->renderScene.mat.reserve(source.material_count);
+    for (uint32_t i = 0; i < source.material_count; ++i) {
+        QJsonObject authored;
+        Material material;
+        if (!fillMaterial(source, i, material, authored, error)) return false;
+        const QString materialId = QString::fromStdString(material.name);
+        authored.insert(QStringLiteral("id"), materialId);
+        materialEntries.append(authored);
+        runtime->materialIndex.insert(materialId, int(i));
+        runtime->renderScene.mat.push_back(std::move(material));
+    }
+
+    QJsonArray instanceEntries;
+    std::unordered_map<uint64_t, AdaptedScene::ItemRange> ranges;
+    runtime->objects.reserve(int(source.draw_item_count));
+    for (uint32_t itemIndex = 0; itemIndex < source.draw_item_count; ++itemIndex) {
+        const auto& item = source.draw_items[itemIndex];
+        if (item.mesh_index >= source.mesh_count || item.material_index >= source.material_count) {
+            error = "V18 draw item references a missing mesh or material";
+            return false;
+        }
+        const auto& mesh = source.meshes[item.mesh_index];
+        if (!mesh.vertices || !mesh.indices || mesh.index_count < 3 || mesh.index_count % 3 != 0) {
+            error = "V18 mesh is empty or does not contain triangle indices";
+            return false;
+        }
+        if (mesh.vertex_count > uint32_t(INT_MAX) || mesh.index_count > uint32_t(INT_MAX) ||
+            runtime->renderScene.obj.size() > size_t(INT_MAX)) {
+            error = "V18 mesh exceeds the renderer index range";
+            return false;
+        }
+        const int first = int(runtime->renderScene.obj.size());
+        const auto materialId = QString::fromStdString(runtime->renderScene.mat[item.material_index].name);
+        for (uint32_t index = 0; index < mesh.index_count; index += 3) {
+            const uint32_t ia = mesh.indices[index], ib = mesh.indices[index + 1], ic = mesh.indices[index + 2];
+            if (ia >= mesh.vertex_count || ib >= mesh.vertex_count || ic >= mesh.vertex_count) {
+                error = "V18 mesh index is out of range";
+                return false;
+            }
+            const auto& va = mesh.vertices[ia];
+            const auto& vb = mesh.vertices[ib];
+            const auto& vc = mesh.vertices[ic];
+            const V a = transformPoint(item.world_from_local, {va.position[0], va.position[1], va.position[2]});
+            const V b = transformPoint(item.world_from_local, {vb.position[0], vb.position[1], vb.position[2]});
+            const V c = transformPoint(item.world_from_local, {vc.position[0], vc.position[1], vc.position[2]});
+            V na{}, nb{}, nc{};
+            if (!transformNormal(item.world_from_local, {va.normal[0], va.normal[1], va.normal[2]}, na) ||
+                !transformNormal(item.world_from_local, {vb.normal[0], vb.normal[1], vb.normal[2]}, nb) ||
+                !transformNormal(item.world_from_local, {vc.normal[0], vc.normal[1], vc.normal[2]}, nc)) {
+                error = "V18 draw-item transform is singular";
+                return false;
+            }
+            appendTriangle(runtime->renderScene, a, b, c, na, nb, nc,
+                {va.uv[0], va.uv[1], 0}, {vb.uv[0], vb.uv[1], 0}, {vc.uv[0], vc.uv[1], 0},
+                uint8_t(item.material_index));
+        }
+        const int count = int(runtime->renderScene.obj.size()) - first;
+        if (!count) continue;
+        AdaptedScene::ItemRange range;
+        range.first = first; range.count = count;
+        std::copy_n(item.world_from_local, 16, range.world.begin());
+        if (!ranges.emplace(item.item_id, range).second) {
+            error = "duplicate V18 draw item id"; return false;
+        }
+        const QString itemId = idFor(item.item_id);
+        ObjectInfo info;
+        info.id = itemId;
+        info.parent = idFor(item.object_id);
+        info.material = materialId;
+        info.firstTriangle = first;
+        info.triangleCount = count;
+        runtime->objects.push_back(info);
+
+        QJsonObject properties = jsonObject(item.properties_json);
+        properties.insert(QStringLiteral("id"), itemId);
+        properties.insert(QStringLiteral("material"), materialId);
+        properties.insert(QStringLiteral("objectId"), idFor(item.object_id));
+        if (item.semantic_count && item.semantic_ids) {
+            QJsonArray semantics;
+            for (uint32_t s = 0; s < item.semantic_count; ++s)
+                if (item.semantic_ids[s]) semantics.append(QString::fromUtf8(item.semantic_ids[s]));
+            properties.insert(QStringLiteral("semantic"), semantics);
+        }
+        instanceEntries.append(properties);
+    }
+    if (runtime->renderScene.obj.empty()) {
+        error = "V18 scene contains no valid triangles";
+        return false;
+    }
+
+    buildBvh(runtime->renderScene);
+    std::wstring bvhError;
+    if (!buildLumaTraceBvh4(runtime->renderScene, runtime->lumaTraceBvh4, bvhError)) {
+        error = "V18 scene BVH preparation failed: " + std::string(bvhError.begin(), bvhError.end());
+        return false;
+    }
+
+    addDatabaseResource(*database, QStringLiteral("instances"), instanceEntries);
+    addDatabaseResource(*database, QStringLiteral("materials"), materialEntries);
+    database->manifest = QJsonObject{{QStringLiteral("schema"), QStringLiteral("warp.v18.adapter/1")}};
+    // The retained optical renderer requires its authored plane catalogue.
+    m3d::zreflect::catalogue(*runtime,*database,database->manifest,{},&runtime->renderScene.opticalPlanes);
+
+    output.runtime = std::move(runtime);
+    output.database = std::move(database);
+    output.items = std::move(ranges);
+    return true;
+}
+
+bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, std::string& error) {
+    error.clear();
+    if (!adapted.runtime || (delta.transform_count && !delta.transforms)) return false;
+    auto& scene = adapted.runtime->renderScene;
+    struct Change { AdaptedScene::ItemRange* range; std::array<float, 16> world; QMatrix4x4 relative; };
+    std::vector<Change> changes;
+    changes.reserve(delta.transform_count);
+    for (uint32_t i = 0; i < delta.transform_count; ++i) {
+        const auto& update = delta.transforms[i];
+        auto found = adapted.items.find(update.item_id);
+        if (found == adapted.items.end()) { error = "unknown V18 draw item"; return false; }
+        QMatrix4x4 oldMatrix, next;
+        for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) {
+            oldMatrix(r,c) = found->second.world[size_t(c)*4+r];
+            next(r,c) = update.world_from_local[c*4+r];
+        }
+        bool invertible = false;
+        const QMatrix4x4 inverse = oldMatrix.inverted(&invertible);
+        if (!invertible || !next.isAffine()) { error = "invalid V18 transform"; return false; }
+        Change change{&found->second, {}, next * inverse};
+        std::copy_n(update.world_from_local, 16, change.world.begin());
+        changes.push_back(std::move(change));
+    }
+    Scene scratch;
+    for (auto& change : changes) {
+        float m[16];
+        for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c*4+r] = change.relative(r,c);
+        for (int j = 0; j < change.range->count; ++j) {
+            auto& tri = scene.obj[size_t(change.range->first+j)];
+            V na{}, nb{}, nc{};
+            if (!transformNormal(m, tri.n0, na) || !transformNormal(m, tri.n1, nb) ||
+                !transformNormal(m, tri.n2, nc)) { error = "singular V18 transform"; return false; }
+            scratch.obj.clear();
+            appendTriangle(scratch, transformPoint(m, tri.a), transformPoint(m, tri.b), transformPoint(m, tri.c),
+                na, nb, nc, tri.uv0, tri.uv1, tri.uv2, tri.mat);
+            if (scratch.obj.empty()) { error = "degenerate V18 transform"; return false; }
+            tri = scratch.obj.front();
+        }
+        change.range->world = change.world;
+    }
+    // Refit the existing hierarchy from leaves to root. Primitive order remains stable.
+    for (auto it = scene.node.rbegin(); it != scene.node.rend(); ++it) {
+        V lo{INF, INF, INF}, hi{-INF, -INF, -INF};
+        auto extend = [&](V a, V b) {
+            lo = {std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
+            hi = {std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};
+        };
+        if (it->left >= 0 && it->right >= 0) {
+            const auto& a = scene.node[size_t(it->left)]; const auto& b = scene.node[size_t(it->right)];
+            extend(a.mn,a.mx); extend(b.mn,b.mx);
+        } else for (int n=0; n<it->count; ++n) {
+            const auto& tri=scene.obj[scene.order[size_t(it->start+n)]]; extend(tri.mn,tri.mx);
+        }
+        it->mn=lo; it->mx=hi;
+    }
+    std::wstring reason;
+    if (!buildLumaTraceBvh4(scene, adapted.runtime->lumaTraceBvh4, reason)) {
+        error = "BVH4 refit failed"; return false;
+    }
+    if (!changes.empty()) scene.markGpuGeometryChanged();
+    if (!changes.empty() && adapted.database)
+        m3d::zreflect::catalogue(*adapted.runtime,*adapted.database,adapted.database->manifest,{},&scene.opticalPlanes);
+    return true;
+}
+
+} // namespace cse::warp::v18backends

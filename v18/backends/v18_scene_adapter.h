@@ -1,0 +1,29 @@
+#pragma once
+
+#include "../../engine/render/backend_contract.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_v16_bridge.h"
+
+#include <memory>
+#include <array>
+#include <string>
+#include <unordered_map>
+
+namespace cse::warp::v18backends {
+
+struct AdaptedScene {
+    struct ItemRange {
+        int first = 0, count = 0;
+        std::array<float, 16> world{};
+    };
+    std::shared_ptr<m3d::v16::Runtime> runtime;
+    std::shared_ptr<m3d::v16::SceneDatabase> database;
+    std::unordered_map<uint64_t, ItemRange> items;
+};
+
+// Consumes the already-converted V18 object/resource snapshot. The V16-shaped
+// structures below are private renderer inputs; no V16/V17 loader is called.
+bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
+                std::string& error);
+bool updateTransforms(AdaptedScene& scene, const CseWarpSceneDeltaV1& delta, std::string& error);
+
+} // namespace cse::warp::v18backends

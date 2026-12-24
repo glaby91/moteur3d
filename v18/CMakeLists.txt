@@ -26,7 +26,12 @@ m3d_render_module_revision("${V18_MODULE_MANIFEST}" scene_resources V18_SCENE_RE
 m3d_render_module_revision("${V18_MODULE_MANIFEST}" render_request V18_RENDER_REQUEST_REVISION)
 m3d_render_module_sources("${V18_MODULE_MANIFEST}" v18 "${V18_REPOSITORY_ROOT}" V18_MODULE_SOURCES)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network)
+find_package(Threads REQUIRED)
+set(V17_REPOSITORY_ROOT "${V18_REPOSITORY_ROOT}/v17")
+set(CSE_WARP_EXTERNAL_BACKENDS ON)
+include("${V18_REPOSITORY_ROOT}/engine/CoreTarget.cmake")
+target_sources(moteur3d_v16_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/backends/legacy_lighting_bridge.cpp")
 
 add_library(warp_v18_scene_runtime STATIC ${V18_MODULE_SOURCES})
 target_include_directories(warp_v18_scene_runtime PUBLIC
@@ -44,6 +49,11 @@ target_compile_definitions(warp_v18_scene_runtime PUBLIC
     CSE_WARP_SCENE_RESOURCES_REVISION=${V18_SCENE_RESOURCES_REVISION}
     CSE_WARP_RENDER_REQUEST_REVISION=${V18_RENDER_REQUEST_REVISION})
 
+option(WARP_BUILD_BACKEND_MODULES "Build V18-contract renderer modules" ON)
+if(WARP_BUILD_BACKEND_MODULES)
+    add_subdirectory(backends)
+endif()
+
 if(BUILD_TESTING)
     set(V18_TEST_SCENE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/scenes/V17.653" CACHE PATH
         "Directory containing the converted V17.653 scene and resource manifest")
@@ -56,12 +66,21 @@ if(BUILD_TESTING)
     set_tests_properties(warp_v18_scene_pack_smoke PROPERTIES
         LABELS "quick;v18;scene-pack"
         TIMEOUT 180)
+    add_executable(warp_v18_physics_smoke tests/scene_physics_smoke.cpp
+        app/scene_physics.cpp "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
+    target_link_libraries(warp_v18_physics_smoke PRIVATE warp_v18_scene_runtime)
+    add_test(NAME warp_v18_physics_smoke COMMAND warp_v18_physics_smoke
+        "${V18_TEST_SCENE_DIR}/scene.json" "${V18_TEST_SCENE_DIR}/scene-resources.json")
+    set_tests_properties(warp_v18_physics_smoke PROPERTIES LABELS "quick;v18;physics" TIMEOUT 180)
 endif()
 
 option(WARP_BUILD_DX11_VIEWER "Build the Windows object viewer and its shaders" OFF)
+option(WARP_BUILD_PORTABLE_VIEWER "Build the Qt viewer for portable validation" OFF)
 if(WARP_BUILD_DX11_VIEWER)
     if(NOT WIN32)
         message(FATAL_ERROR "The DX11 viewer needs Windows and the Windows SDK")
     endif()
+    include(cmake/Dx11Viewer.cmake)
+elseif(WARP_BUILD_PORTABLE_VIEWER)
     include(cmake/Dx11Viewer.cmake)
 endif()
