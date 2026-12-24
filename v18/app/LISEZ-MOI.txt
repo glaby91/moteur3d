@@ -1,7 +1,7 @@
-CSE WARP V18.010 / Windows x64
+CSE WARP V18.011 / Windows x64
 
 Extraire le dossier entier, puis ouvrir CSE_WARP.exe ou LANCER_WARP.bat.
-Conserver les dossiers backends, vulkan, shaders, materials et scene à côté de
+Conserver les dossiers backends, vulkan, shaders, materials, audio et scene à côté de
 l’exécutable. BUILD_INFO.json indique la révision et le commit.
 
 Le bandeau permet de choisir le backend, la résolution, l’anticrénelage et le FOV.
@@ -45,3 +45,12 @@ Profilage ouvre une fenêtre séparée avec une barre CPU par fonction instrumen
 les temps GPU disponibles, les threads et les activités de l’application.
 Fermer la fenêtre arrête la collecte. Exporter JSON enregistre les mesures.
 Utiliser --profile au démarrage pour inclure le chargement initial.
+
+Laboratoire ouvre les campagnes rapides ou complètes et exporte JSON et CSV.
+La comparaison accepte un rapport de référence. L’envoi GitHub facultatif
+nécessite CSE_WARP_BENCH_GITHUB_TOKEN. Les images ne sont pas envoyées.
+
+Mises à jour et Outils > Vérifier les mises à jour affichent la progression.
+La branche est fixée à la compilation. Les mises à jour vérifiées sont
+installées à la fermeture ou via Installer et redémarrer. La scène existante
+est conservée. Le contrôle automatique peut être désactivé dans cette fenêtre.
