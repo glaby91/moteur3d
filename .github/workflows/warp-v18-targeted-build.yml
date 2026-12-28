@@ -1,4 +1,5 @@
 name: WARP V18 targeted Windows build
+# Build requested for geode shading and per-object Z-Escargot settings.
 run-name: V18 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
