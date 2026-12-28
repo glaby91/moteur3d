@@ -1,4 +1,4 @@
-name: Publish WARP V18.022 branch update
+name: Publish WARP V18.025 branch update
 on:
   push:
     paths:
@@ -16,8 +16,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          BUILD_RUN: '52303144893'
-          BUILD_SHA: '64891d92fd099865ed9ee48f22dc7949713a8bc2'
+          BUILD_RUN: '52307083310'
+          BUILD_SHA: '38c704565b8254acced1952f5f0915c63b7a9aae'
           BUILD_BRANCH: 'codex/v18-backend-adaptation'
         shell: pwsh
         run: |
@@ -28,7 +28,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Build did not succeed' }
           $dir = Join-Path $env:RUNNER_TEMP 'warp-update'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          gh run download $env:BUILD_RUN --name 'CSE-WARP-V18.022-Windows-x64-9' --dir $dir
+          gh run download $env:BUILD_RUN --name 'CSE-WARP-V18.025-Windows-x64-12' --dir $dir
           if ($LASTEXITCODE -ne 0) { throw 'Artifact download failed' }
           $infos = @(Get-ChildItem -LiteralPath $dir -Filter BUILD_INFO.json -Recurse -File)
           if ($infos.Count -ne 1) { throw 'Expected one package identity' }
@@ -45,5 +45,5 @@ jobs:
           $manifest = @{ schema=1; branch=$env:BUILD_BRANCH; commit=$env:BUILD_SHA; sha256=$digest; asset='CSE-WARP-Windows-x64.zip' } | ConvertTo-Json -Compress
           $notes = Join-Path $env:RUNNER_TEMP 'manifest.json'
           [IO.File]::WriteAllText($notes,$manifest,[Text.UTF8Encoding]::new($false))
-          gh release create $tag $zip --target $env:BUILD_SHA --prerelease --title 'WARP V18.022 · branche de test' --notes-file $notes
+          gh release create $tag $zip --target $env:BUILD_SHA --prerelease --title 'WARP V18.025 · branche de test' --notes-file $notes
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
