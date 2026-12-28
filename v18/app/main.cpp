@@ -744,7 +744,10 @@ public:
             hardwareLab_->show(); hardwareLab_->raise(); hardwareLab_->activateWindow();
         });
         connect(benchButton,&QPushButton::clicked,this,[this]{
-            if(!benchWindow_)benchWindow_=new BenchmarkWindow(sceneFolder_,this);
+            if(!benchWindow_) {
+                benchWindow_=new BenchmarkWindow(sceneFolder_,this);
+                benchWindow_->log=[this](const QString& line){appendLog("Laboratoire · "+line);};
+            }
             benchWindow_->show();benchWindow_->raise();benchWindow_->activateWindow();
         });
         auto select = [this, cameras, fov] {

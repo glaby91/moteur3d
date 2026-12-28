@@ -1,6 +1,8 @@
 #pragma once
 #include <QDialog>
 #include <QString>
+#include <QByteArray>
+#include <functional>
 class QProcess;
 class QLineEdit;
 class QComboBox;
@@ -14,12 +16,16 @@ class BenchmarkWindow final : public QDialog {
 public:
     explicit BenchmarkWindow(QString scene,QWidget* parent=nullptr);
     ~BenchmarkWindow() override;
+    std::function<void(const QString&)> log;
 protected:
     void closeEvent(QCloseEvent* event) override;
 private:
     void start();
     void cancel();
     void poll();
+    void drain(bool flush=false);
+    void record(const QString& line);
+    void resetLog();
     QString scene_,runDir_,cancelFile_;
     QProcess* process_;
     QTimer* timer_;
@@ -28,6 +34,8 @@ private:
     QCheckBox *dx_,*vk_,*lt_,*compute_,*cpu_,*upload_,*remote_;
     QPushButton *start_,*cancel_;
     QLabel* status_;
+    QByteArray stdoutBuffer_,stderrBuffer_;
+    int reportedSteps_=0;
     bool closeAfter_=false;
 };
 }

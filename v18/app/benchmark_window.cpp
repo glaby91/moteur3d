@@ -11,6 +11,9 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QRegularExpression>
@@ -75,6 +78,8 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     actions->addWidget(start_);actions->addWidget(cancel_);actions->addWidget(open);layout->addLayout(actions);
     cancel_->setEnabled(false);
     process_=new QProcess(this);process_->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(process_,&QProcess::readyReadStandardOutput,this,[this]{drain();});
+    connect(process_,&QProcess::readyReadStandardError,this,[this]{drain();});
     timer_=new QTimer(this);timer_->setInterval(500);
     connect(timer_,&QTimer::timeout,this,[this]{poll();});
     connect(start_,&QPushButton::clicked,this,[this]{start();});
@@ -82,15 +87,38 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     connect(open,&QPushButton::clicked,this,[this]{QDesktopServices::openUrl(QUrl::fromLocalFile(runDir_.isEmpty()?output_->text():runDir_));});
     connect(process_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
         if(e==QProcess::FailedToStart) {timer_->stop();start_->setEnabled(true);cancel_->setEnabled(false);
-            status_->setText("Impossible de démarrer la campagne.");}
+            record("Démarrage impossible · "+process_->errorString());
+            status_->setText("Démarrage impossible · "+process_->errorString());}
     });
     connect(process_,&QProcess::finished,this,[this](int code,QProcess::ExitStatus exit){
-        timer_->stop();poll();start_->setEnabled(true);cancel_->setEnabled(false);
+        timer_->stop();drain(true);poll();start_->setEnabled(true);cancel_->setEnabled(false);
+        record(QString("Processus terminé · code %1 · %2").arg(code).arg(exit==QProcess::NormalExit?"normal":"interrompu"));
         status_->setText(code==0 && exit==QProcess::NormalExit ? "Campagne terminée · "+runDir_
             : code==2 ? "Campagne annulée · résultats partiels conservés"
             : code==3 ? "Résultats locaux conservés, envoi GitHub en échec · "+runDir_
             : code==4 ? "Campagne terminée avec des backends en erreur · "+runDir_
             : "Campagne interrompue · "+runDir_);
+        if (code!=0 || exit!=QProcess::NormalExit) {
+            QString detail;
+            QFile errorFile(QDir(runDir_).filePath("script-error.txt"));
+            if (errorFile.open(QIODevice::ReadOnly)) detail=QString::fromUtf8(errorFile.readAll()).trimmed();
+            QFile reportFile(QDir(runDir_).filePath("scenario.report.json"));
+            if (detail.isEmpty() && reportFile.open(QIODevice::ReadOnly)) {
+                const auto rows=QJsonDocument::fromJson(reportFile.readAll()).object().value("results").toArray();
+                for (const auto& value:rows) {
+                    const auto row=value.toObject();
+                    if (row.value("status").toString()=="failed") {
+                        detail=row.value("op").toString()+" · "+row.value("error").toString(); break;
+                    }
+                }
+            }
+            if (!detail.isEmpty()) {
+                record(detail);
+                status_->setText("Erreur · "+detail.left(350)+" · voir Débogage et "+runDir_);
+            } else if (code!=2) {
+                status_->setText("Campagne interrompue · code "+QString::number(code)+" · voir Débogage et laboratory.log · "+runDir_);
+            }
+        }
         if(closeAfter_) {closeAfter_=false; close();}
     });
 }
@@ -124,6 +152,8 @@ void BenchmarkWindow::start() {
         QStringList args{"-NoProfile","-NonInteractive","-File",wrapper,"-Url",url.toString(),
             "-Sha256",hash,"-Executable",QCoreApplication::applicationFilePath(),
             "-Scene",scene_,"-Output",runDir_,"-CancelFile",cancelFile_};
+        resetLog();
+        record("Scénario distant · "+url.host()+" · dossier "+runDir_);
         start_->setEnabled(false);cancel_->setEnabled(true);status_->setText("Téléchargement et vérification du script…");
         process_->start(ps,args);timer_->start();return;
     }
@@ -144,6 +174,8 @@ void BenchmarkWindow::start() {
     if(upload_->isChecked() && repository_->text().trimmed().isEmpty()) {status_->setText("Indiquer un dépôt GitHub.");return;}
     if(!baseline_->text().isEmpty())args<<"--benchmark-baseline"<<baseline_->text();
     if(upload_->isChecked())args<<"--benchmark-upload-repo"<<repository_->text().trimmed();
+    resetLog();
+    record("Campagne locale · "+runDir_);
     start_->setEnabled(false);cancel_->setEnabled(true);status_->setText("Démarrage…");
     process_->start(QCoreApplication::applicationFilePath(),args);timer_->start();
 }
@@ -155,7 +187,49 @@ void BenchmarkWindow::cancel() {
         if(process_->state()!=QProcess::NotRunning && QFile::exists(cancelFile_))process_->kill();
     });
 }
+void BenchmarkWindow::resetLog() {
+    stdoutBuffer_.clear(); stderrBuffer_.clear(); reportedSteps_=0;
+}
+void BenchmarkWindow::record(const QString& line) {
+    if (line.trimmed().isEmpty()) return;
+    if (log) log(line);
+    if (runDir_.isEmpty()) return;
+    QFile file(QDir(runDir_).filePath("laboratory.log"));
+    if (file.open(QIODevice::WriteOnly|QIODevice::Append)) {
+        const auto bytes=(QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)+" "+line+"\n").toUtf8();
+        file.write(bytes);
+    }
+}
+void BenchmarkWindow::drain(bool flush) {
+    stdoutBuffer_+=process_->readAllStandardOutput();
+    stderrBuffer_+=process_->readAllStandardError();
+    auto consume=[this,flush](QByteArray& buffer,const QString& channel) {
+        while (true) {
+            const auto end=buffer.indexOf('\n');
+            if (end<0 && !flush && buffer.size()<65536) break;
+            if (buffer.isEmpty()) break;
+            const auto size=end<0 ? buffer.size() : end;
+            const auto bytes=buffer.left(size);
+            buffer.remove(0,size+(end>=0?1:0));
+            const auto line=QString::fromUtf8(bytes).trimmed();
+            if (!line.isEmpty()) record(channel+" · "+line);
+        }
+    };
+    consume(stdoutBuffer_,"stdout"); consume(stderrBuffer_,"stderr");
+}
 void BenchmarkWindow::poll() {
+    QFile report(QDir(runDir_).filePath("scenario.report.json"));
+    if (report.open(QIODevice::ReadOnly)) {
+        const auto rows=QJsonDocument::fromJson(report.readAll()).object().value("results").toArray();
+        if (rows.size()<reportedSteps_) reportedSteps_=0;
+        for (;reportedSteps_<rows.size();++reportedSteps_) {
+            const auto row=rows.at(reportedSteps_).toObject();
+            record(QString("%1 · %2 · %3 ms · %4 %5")
+                .arg(row.value("op").toString(),row.value("name").toString())
+                .arg(row.value("elapsed_ms").toDouble(),0,'f',2)
+                .arg(row.value("status").toString(),row.value("error").toString()));
+        }
+    }
     QFile f(QDir(runDir_).filePath("benchmark.progress.txt"));
     if(f.open(QIODevice::ReadOnly))status_->setText(QString::fromUtf8(f.readAll()));
 }
