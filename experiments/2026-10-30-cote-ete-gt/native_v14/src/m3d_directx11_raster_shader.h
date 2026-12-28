@@ -1017,6 +1017,20 @@ float4 PSMain(VSOut i):SV_TARGET {
         const float directional=1.0+0.55*(1.0-roughness*roughness)*clamp(reflectedY,-1.0,1.0);
         color+=base*(zmMetal*max(environmentEnergy,0.0)*directional);
     }
+    // Local stainless-steel approximation for the geode. A smooth sky/ground
+    // response keeps the original metal appearance without projecting buildings.
+    // The same material is used whether Z-Escargot is enabled or disabled.
+    [branch] if((authoredRaster & (1u<<17u))!=0u){
+        const float3 reflectedDir=reflect(-viewDir,normal);
+        const float skyMix=smoothstep(-.20,.30,reflectedDir.y);
+        const float3 ground=float3(.16,.15,.13)*lerp(.30,1.0,diffuseTerms.w);
+        const float3 sky=max(skyColor,float3(.035,.045,.065));
+        float3 environment=lerp(ground,sky,skyMix);
+        const float sunAlignment=saturate(dot(reflectedDir,normalize(lightDir)));
+        const float sunLobe=pow(sunAlignment,lerp(80.0,12.0,saturate(roughness)));
+        environment+=float3(1.0,.91,.76)*sunLobe*shadowFactor*diffuseTerms.w;
+        color=lerp(color,environment*lerp(float3(1,1,1),base,.85),.50*metallic);
+    }
     color=lt2RasterDisplay(color);
     if(poolWater){
         // Grazing-angle Fresnel, soft cool highlights and bottom visibility

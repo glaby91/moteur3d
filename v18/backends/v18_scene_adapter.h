@@ -17,6 +17,7 @@ struct AdaptedScene {
         std::size_t sourceObject = 0;
         std::array<float, 16> world{};
         std::size_t meshBatch=std::size_t(-1),meshInstance=std::size_t(-1);
+        bool opticalIndexed=false;
     };
     SceneRefitIndex refit;
     // Old and new bounds since the last shadow update, in world space.
@@ -24,6 +25,7 @@ struct AdaptedScene {
     std::shared_ptr<m3d::v16::Runtime> runtime;
     std::shared_ptr<m3d::v16::SceneDatabase> database;
     std::unordered_map<uint64_t, ItemRange> items;
+    std::unordered_map<uint64_t,std::vector<std::size_t>> visibilityGroups;
 };
 
 // Consumes the already-converted V18 object/resource snapshot. The V16-shaped

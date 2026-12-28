@@ -1,6 +1,7 @@
 #include "object_scene_runtime.h"
 
 #include <algorithm>
+#include <map>
 #include <unordered_set>
 #include <utility>
 
@@ -141,14 +142,21 @@ bool Runtime::applyPendingTransforms(std::string& error) {
     }
     if (commands.empty() && offsets.empty()) return true;
 
+    // Physics may enqueue several positions for one part before a frame.
+    // Apply only its most recent position to avoid repeating scene updates.
+    std::map<std::pair<std::string,std::string>,Vec3> latestOffsets;
+    for (const auto& offset : offsets)
+        latestOffsets[{offset.instanceId,offset.partId}]=offset.offset;
     std::vector<std::pair<size_t, Vec3>> partChanges;
-    for (const auto& offset : offsets) {
-        const auto range = drawItemsByInstance_.find(offset.instanceId);
+    for (const auto& entry : latestOffsets) {
+        const auto& instanceId=entry.first.first;
+        const auto& partId=entry.first.second;
+        const auto range = drawItemsByInstance_.find(instanceId);
         bool found = false;
         if (range != drawItemsByInstance_.end()) {
             for (size_t index : range->second) {
-                if (drawItems_[index].partId != offset.partId) continue;
-                partChanges.emplace_back(index, offset.offset);
+                if (drawItems_[index].partId != partId) continue;
+                partChanges.emplace_back(index, entry.second);
                 found = true;
                 break;
             }

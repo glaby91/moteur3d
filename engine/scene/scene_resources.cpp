@@ -242,12 +242,12 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
         utf8(root.value(QStringLiteral("metallicRoughnessTexture")).toString());
     candidate.emissionTexture = utf8(root.value(QStringLiteral("emissionTexture")).toString());
     const QJsonValue sourceProperties = root.value(QStringLiteral("sourceProperties"));
+    QJsonObject sourceObject=sourceProperties.toObject();
     if (!sourceProperties.isUndefined()) {
         if (!sourceProperties.isObject()) {
             error = QStringLiteral("Material sourceProperties must be an object: %1").arg(path);
             return false;
         }
-        const QJsonObject sourceObject = sourceProperties.toObject();
         const QJsonValue sourceMirror = sourceObject.value(QStringLiteral("opticalMirror"));
         if (opticalMirror.isUndefined() && !sourceMirror.isUndefined()) {
             if (!sourceMirror.isBool()) {
@@ -256,9 +256,18 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
             }
             candidate.opticalMirror = sourceMirror.toBool();
         }
-        candidate.sourcePropertiesJson = QString::fromUtf8(
-            QJsonDocument(sourceObject).toJson(QJsonDocument::Compact)).toStdString();
     }
+    // Preserve the same optional authored material fields used by the
+    // retained raster backend when they are stored at the material root.
+    for(const char* key:{"rasterLighting","reflectivity","roughnessScale",
+                         "thinWalled","absorption","thickness","planarReflection",
+                         "waterSurface","surfaceModel"}){
+        const auto value=root.value(QLatin1String(key));
+        if(!value.isUndefined())sourceObject.insert(QLatin1String(key),value);
+    }
+    if(!sourceObject.isEmpty())
+        candidate.sourcePropertiesJson=QString::fromUtf8(
+            QJsonDocument(sourceObject).toJson(QJsonDocument::Compact)).toStdString();
     out = std::move(candidate);
     return true;
 }

@@ -173,6 +173,25 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     const float reflectivity = std::clamp(float(authored.value(QStringLiteral("reflectivity")).toDouble(.04f + out.metallic * .8f)), 0.f, 1.f);
     out.reflectivityPercent = uint8_t(std::lround(reflectivity * 100.f));
     out.reflectivityOverride = authored.contains(QStringLiteral("reflectivity"));
+    const auto lightingValue=authored.value(QStringLiteral("rasterLighting"));
+    if(!lightingValue.isUndefined()){
+        if(!lightingValue.isObject()){error="Invalid rasterLighting: "+out.name;return false;}
+        const auto lighting=lightingValue.toObject();
+        const auto read=[&](const char* key,float& dest,float lo,float hi){
+            const auto v=lighting.value(QLatin1String(key));
+            if(v.isUndefined())return true;
+            const double x=v.toDouble(-1);
+            if(!v.isDouble() || !std::isfinite(x) || x<lo || x>hi)return false;
+            dest=float(x);return true;
+        };
+        if(!read("ambient",out.rasterAmbient,0.f,4.f) ||
+           !read("dayAmbient",out.rasterDayAmbient,0.f,4.f) ||
+           !read("sun",out.rasterSun,0.f,4.f) ||
+           !read("specular",out.rasterSpecular,0.f,4.f) ||
+           !read("specularPower",out.rasterSpecularPower,1.f,256.f)){
+            error="Invalid rasterLighting coefficient: "+out.name;return false;
+        }
+    }
     out.emissionColor = {src.emission_color[0], src.emission_color[1], src.emission_color[2]};
     out.emissionIntensity = std::max(0.f, src.emission_intensity);
     out.emissionAuthored = out.emissionIntensity > 0.f;
@@ -183,10 +202,44 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     authored.insert(QStringLiteral("metallic"), double(out.metallic));
     authored.insert(QStringLiteral("transmission"), double(src.transmission));
     authored.insert(QStringLiteral("opticalMirror"), (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) != 0);
-    if (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR)
+    // The geode uses a brushed-metal appearance. Keep its local metal shading
+    // and exclude it from projected optical receivers in the V18 adapter.
+    if (out.name == "v653_zorb_mirror")
+        authored.insert(QStringLiteral("planarReflection"),QStringLiteral("disabled"));
+    else if ((src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) &&
+             !authored.contains(QStringLiteral("planarReflection")))
         authored.insert(QStringLiteral("planarReflection"),QStringLiteral("enabled"));
     out.waterSurface = authored.value(QStringLiteral("waterSurface")).toBool() ||
         authored.value(QStringLiteral("surfaceModel")).toString()==QStringLiteral("water") || out.name == "cse_pool_water";
+    const auto thin=authored.value(QStringLiteral("thinWalled"));
+    if(!thin.isUndefined()){
+        if(!thin.isBool()){error="Invalid thinWalled: "+out.name;return false;}
+        out.thinWalled=thin.toBool();
+    }else if(out.waterSurface)out.thinWalled=false;
+    const auto thickness=authored.value(QStringLiteral("thickness"));
+    if(!thickness.isUndefined()){
+        const double value=thickness.toDouble(-1);
+        if(!thickness.isDouble() || !std::isfinite(value) || value<0 || value>100){
+            error="Invalid thickness: "+out.name;return false;
+        }
+        out.opticalThickness=float(value);
+    }
+    const auto absorption=authored.value(QStringLiteral("absorption"));
+    if(!absorption.isUndefined()){
+        const auto values=absorption.toArray();
+        if(!absorption.isArray() || values.size()!=3){
+            error="Invalid absorption: "+out.name;return false;
+        }
+        float channels[3];
+        for(int i=0;i<3;++i){
+            const double value=values[i].toDouble(-1);
+            if(!values[i].isDouble() || !std::isfinite(value) || value<0 || value>1000){
+                error="Invalid absorption: "+out.name;return false;
+            }
+            channels[i]=float(value);
+        }
+        out.absorptionCoefficient={channels[0],channels[1],channels[2]};
+    }
 
     const QImage albedo = textureImage(scene, src.base_color_texture, error);
     if (!error.empty()) return false;
@@ -424,6 +477,30 @@ void updateObjectVisibilityBounds(Scene& scene) {
         const auto& b=bounds.at(item.id);
         item.visibilityMin=b.mn;item.visibilityMax=b.mx;
     }
+}
+
+// Cache exact optical ownership so ordinary animation can avoid a full scan.
+void indexOpticalRanges(const Scene& scene,std::unordered_map<uint64_t,AdaptedScene::ItemRange>& ranges) {
+    std::vector<uint32_t> triangles;
+    for(const auto& plane:scene.opticalPlanes)
+        triangles.insert(triangles.end(),plane.triangles.begin(),plane.triangles.end());
+    std::sort(triangles.begin(),triangles.end());
+    for(auto& entry:ranges){
+        auto& range=entry.second;
+        const auto it=std::lower_bound(triangles.begin(),triangles.end(),uint32_t(range.first));
+        range.opticalIndexed=it!=triangles.end() && *it<uint32_t(range.first+range.count);
+    }
+}
+
+bool rigidTransform(const QMatrix4x4& matrix) {
+    // Translation and rotation preserve planar eligibility. Scaling or shear
+    // can change it, so those transforms require a catalogue refresh.
+    for(int a=0;a<3;++a)for(int b=a;b<3;++b){
+        float dot=0.f;
+        for(int r=0;r<3;++r)dot+=matrix(r,a)*matrix(r,b);
+        if(std::abs(dot-(a==b?1.f:0.f))>1.e-4f)return false;
+    }
+    return true;
 }
 
 void addDatabaseResource(SceneDatabase& db, const QString& kind, const QJsonArray& values) {
@@ -676,6 +753,9 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
     database->manifest = QJsonObject{{QStringLiteral("schema"), QStringLiteral("warp.v18.adapter/1")}};
     // The retained optical renderer requires its authored plane catalogue.
     m3d::zreflect::catalogue(*runtime,*database,database->manifest,{},&runtime->renderScene.opticalPlanes);
+    indexOpticalRanges(runtime->renderScene,ranges);
+    for(size_t i=0;i<runtime->renderScene.sourceObjects.size();++i)
+        output.visibilityGroups[runtime->renderScene.sourceObjects[i].id].push_back(i);
 
     output.runtime = std::move(runtime);
     output.database = std::move(database);
@@ -763,11 +843,33 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         adapted.refit.refit(scene,adapted.runtime->lumaTraceBvh4,ranges);
     }
     if (!changes.empty()) {
-        updateObjectVisibilityBounds(scene);
+        // Recompute visibility bounds for the affected instances only.
+        std::unordered_set<uint64_t> movedIds;
+        for(const auto& change:changes)
+            movedIds.insert(scene.sourceObjects[change.range->sourceObject].id);
+        for(const auto id:movedIds){
+            const auto group=adapted.visibilityGroups.find(id);
+            if(group==adapted.visibilityGroups.end())continue;
+            V mn{INF,INF,INF},mx{-INF,-INF,-INF};
+            for(const auto index:group->second){
+                const auto& item=scene.sourceObjects[index];
+                mn={std::min(mn.x,item.mn.x),std::min(mn.y,item.mn.y),std::min(mn.z,item.mn.z)};
+                mx={std::max(mx.x,item.mx.x),std::max(mx.y,item.mx.y),std::max(mx.z,item.mx.z)};
+            }
+            for(const auto index:group->second){
+                auto& item=scene.sourceObjects[index];
+                item.visibilityMin=mn; item.visibilityMax=mx;
+            }
+        }
         scene.markGpuGeometryChanged();
     }
-    if (!changes.empty() && adapted.database)
+    // Ordinary moving parts do not require a complete optical catalogue scan.
+    const bool opticalMoved=std::any_of(changes.begin(),changes.end(),
+        [](const Change& change){return change.range->opticalIndexed || !rigidTransform(change.relative);});
+    if (opticalMoved && adapted.database) {
         m3d::zreflect::catalogue(*adapted.runtime,*adapted.database,adapted.database->manifest,{},&scene.opticalPlanes);
+        indexOpticalRanges(scene,adapted.items);
+    }
     return true;
 }
 

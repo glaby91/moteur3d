@@ -170,7 +170,7 @@ public:
 #endif
         request_.lighting = scene_.lighting;
         request_.options.reflections = true;
-        request_.options.edgeAntialiasing = false;
+        request_.options.edgeAntialiasing = true;
         request_.options.maximumRayBounces = 4;
         for (const auto& camera:scene_.viewpoints)
             if (request_.shadowFocusPoints.size()<64) request_.shadowFocusPoints.push_back(camera.camera.target);
@@ -311,7 +311,7 @@ public:
         QSize renderSize=size;
         if (fastNavigation_ && navigating_ && !automated && (size.width()>960 || size.height()>540))
             renderSize=size.scaled(QSize(960,540),Qt::KeepAspectRatio);
-        request_.options.msaaSamples=fastNavigation_ && navigating_ && !automated ? 1u : requestedMsaa_;
+        request_.options.msaaSamples=requestedMsaa_;
         request_.output.kind=native && nativeWindow_ ? render::OutputKind::NativeTarget : render::OutputKind::CpuPixels;
         request_.output.native.window=native && nativeWindow_ ? nativeWindow_ : 0;
         request_.output.extent={std::uint32_t(renderSize.width()),std::uint32_t(renderSize.height())};
@@ -541,8 +541,8 @@ private:
     quintptr nativeWindow_=0;
     bool renderScheduled_=false, profiling_=false;
     bool walking_=false, physicsEnabled_=true;
-    unsigned requestedMsaa_=1;
-    bool fastNavigation_=true, navigating_=false;
+    unsigned requestedMsaa_=4;
+    bool fastNavigation_=false, navigating_=false;
     uint64_t presented_=0;
 };
 
@@ -630,6 +630,7 @@ public:
         settingsRow->addWidget(new QLabel("Résolution",settingsBar)); settingsRow->addWidget(resolution);
         auto* msaa=new QComboBox(settingsBar);
         for (int n : {1,2,4,8}) msaa->addItem(QString::number(n)+"×",n);
+        msaa->setCurrentIndex(msaa->findData(4));
         msaa->setToolTip("MSAA sur les rasteriseurs, échantillonnage spatial sur les autres backends");
         settingsRow->addWidget(new QLabel("MSAA / AA",settingsBar)); settingsRow->addWidget(msaa);
         auto* fov=new QDoubleSpinBox(settingsBar); fov->setRange(15,170); fov->setSuffix("°"); fov->setValue(view_->fov());

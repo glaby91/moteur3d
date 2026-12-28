@@ -62,7 +62,8 @@ struct RenderSettingsPanel::Impl {
             {"100 %",100},{"125 %",125},{"150 %",150},{"180 %",180},{"200 %",200}},100);
         cull=toggle(quality,"Écarter les objets hors caméra",true);
         dynamic=toggle(quality,"LOD adaptatif",true);
-        fast=toggle(quality,"Navigation rapide",true);
+        fast=toggle(quality,"Réduire la résolution en déplacement",false);
+        fast->setToolTip("Option de performance. La résolution et l’anticrénelage restent inchangés par défaut.");
         auto* light=section(layout,"Éclairage et matériaux");
         reflections=toggle(light,"Réflexions",true);
         hybrid=toggle(light,"Éclairage indirect 3D",true);
@@ -156,7 +157,7 @@ struct RenderSettingsPanel::Impl {
                 if (index>=0) entry.second->setCurrentIndex(index);
             }
         }
-        const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"fast",fast},
+        const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"motionResolutionReduction",fast},
             {"reflections",reflections},{"hybrid",hybrid},{"balance",balance},{"filmic",filmic},{"clouds",clouds},
             {"escargot",esc},{"snail",snail},{"zreflect",zr},{"reflectionCull",reflectionCull},{"prepass",prepass},
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
@@ -182,7 +183,7 @@ struct RenderSettingsPanel::Impl {
         const std::pair<const char*,QComboBox*> combos[]={{"preset",preset},{"anisotropy",aniso},{"lod",lod},
             {"lumatrace",lt},{"compute",gi}};
         for (const auto& entry:combos) settings.setValue(QString("Render/")+entry.first,entry.second->currentData());
-        const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"fast",fast},
+        const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"motionResolutionReduction",fast},
             {"reflections",reflections},{"hybrid",hybrid},{"balance",balance},{"filmic",filmic},{"clouds",clouds},
             {"escargot",esc},{"snail",snail},{"zreflect",zr},{"reflectionCull",reflectionCull},{"prepass",prepass},
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
