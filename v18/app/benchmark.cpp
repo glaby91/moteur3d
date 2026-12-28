@@ -283,7 +283,18 @@ int runBenchmark(const QStringList& args) {
                     const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
                     version=diag.value("version").toString();
                     if(!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
-                        failure=frame.error.isEmpty() ? "Image absente ou repli de fonctionnalité" : frame.error; break;
+                        // Keep the backend diagnostics even when the first warmup fails.
+                        lastDiagnostics=diag;
+                        lastDiagnostics.remove("function_profile");
+                        if(!frame.error.isEmpty()) failure=frame.error;
+                        else if(diag.value("feature_fallback").toBool()) {
+                            const auto reason=diag.value("feature_failure").toString();
+                            failure=reason.isEmpty() ? "Repli de fonctionnalité signalé sans motif" : "Repli de fonctionnalité · "+reason;
+                        } else failure="Image absente sans erreur backend";
+                        lastDiagnostics.insert("failure_stage",i<0 ? "warmup" : "measurement");
+                        lastDiagnostics.insert("image_missing",frame.image.isNull());
+                        if(i>=0)row.insert("failed_frame",i);
+                        break;
                     }
                     if(i>=0) {
                         wall.push_back(ms);renderTime.push_back(frame.milliseconds);
