@@ -1,0 +1,49 @@
+name: Publish WARP V18.022 branch update
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-v18-publish-test.yml'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.ref_name == 'codex/v18-backend-adaptation'
+    runs-on: windows-2022
+    timeout-minutes: 50
+    steps:
+      - name: Publish verified branch update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_RUN: '52303144893'
+          BUILD_SHA: '64891d92fd099865ed9ee48f22dc7949713a8bc2'
+          BUILD_BRANCH: 'codex/v18-backend-adaptation'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $run = gh api "repos/$env:GH_REPO/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne $env:BUILD_SHA -or $run.head_branch -ne $env:BUILD_BRANCH) { throw 'Unexpected build identity' }
+          gh run watch $env:BUILD_RUN --exit-status --interval 15
+          if ($LASTEXITCODE -ne 0) { throw 'Build did not succeed' }
+          $dir = Join-Path $env:RUNNER_TEMP 'warp-update'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          gh run download $env:BUILD_RUN --name 'CSE-WARP-V18.022-Windows-x64-9' --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact download failed' }
+          $infos = @(Get-ChildItem -LiteralPath $dir -Filter BUILD_INFO.json -Recurse -File)
+          if ($infos.Count -ne 1) { throw 'Expected one package identity' }
+          $root = $infos[0].Directory.FullName
+          $info = Get-Content -LiteralPath $infos[0].FullName -Raw | ConvertFrom-Json
+          if ($info.commit -ne $env:BUILD_SHA -or $info.branch -cne $env:BUILD_BRANCH -or !(Test-Path "$root/CSE_WARP.exe")) { throw 'Package identity mismatch' }
+          $zip = Join-Path $env:RUNNER_TEMP 'CSE-WARP-Windows-x64.zip'
+          Compress-Archive -Path "$root/*" -DestinationPath $zip -CompressionLevel Fastest
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $branchBytes = [Text.Encoding]::UTF8.GetBytes($env:BUILD_BRANCH)
+          $sha256 = [Security.Cryptography.SHA256]::Create()
+          try { $prefix = ([BitConverter]::ToString($sha256.ComputeHash($branchBytes))).Replace('-','').ToLowerInvariant().Substring(0,12) } finally { $sha256.Dispose() }
+          $tag = "warp-v18-$prefix-$env:BUILD_SHA"
+          $manifest = @{ schema=1; branch=$env:BUILD_BRANCH; commit=$env:BUILD_SHA; sha256=$digest; asset='CSE-WARP-Windows-x64.zip' } | ConvertTo-Json -Compress
+          $notes = Join-Path $env:RUNNER_TEMP 'manifest.json'
+          [IO.File]::WriteAllText($notes,$manifest,[Text.UTF8Encoding]::new($false))
+          gh release create $tag $zip --target $env:BUILD_SHA --prerelease --title 'WARP V18.022 · branche de test' --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
