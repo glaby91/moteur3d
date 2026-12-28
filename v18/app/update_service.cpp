@@ -57,8 +57,8 @@ QString fileHash(const QString& path) {
     return hash.addData(&f)?QString::fromLatin1(hash.result().toHex()):QString();
 }
 struct Response { int code=0; QByteArray body; };
-Response get(QNetworkAccessManager& net,const QString& path) {
-    QNetworkRequest req(QUrl("https://api.github.com/repos/"+repo+path));
+Response get(QNetworkAccessManager& net,const QString& path,const QString& repository=repo) {
+    QNetworkRequest req(QUrl("https://api.github.com/repos/"+repository+path));
     req.setRawHeader("Accept","application/vnd.github+json");
     req.setRawHeader("User-Agent","CSE-WARP-updater");
     const auto token=qgetenv("CSE_WARP_UPDATE_GITHUB_TOKEN");
@@ -116,6 +116,58 @@ bool download(QNetworkAccessManager& net,qint64 asset,const QString& path,const 
     }
     return false;
 }
+}
+int runSceneUpdateCheck(const QStringList& args) {
+    const int d=args.indexOf("--update-dir"), s=args.indexOf("--scene-dir");
+    if(d<0 || s<0) return 2;
+    const QString dir=args.value(d+1), scene=args.value(s+1);
+    if(dir.isEmpty() || scene.isEmpty() || !QDir().mkpath(dir)) return 2;
+    const QString statusPath=QDir(dir).filePath("scene-status.json");
+    auto finish=[&](const QString& state,const QString& message,QJsonObject extra=QJsonObject{}) {
+        extra.insert("state",state); extra.insert("message",message);
+        writeJson(statusPath,extra);
+    };
+    static const QRegularExpression revisionPattern("^V17[.]([0-9]{3})$");
+    static const QRegularExpression tagPattern("^scene-(?:reflect|z-orb)-(V17[.][0-9]{3})$");
+    const auto pack=readJson(QDir(scene).filePath("scene-resources.json"));
+    const QString current=pack.value("sceneRevision").toString();
+    const auto localMatch=revisionPattern.match(current);
+    if(!localMatch.hasMatch()) {
+        finish("unknown","Révision de scène locale inconnue. Vérification automatique indisponible.");
+        return 0;
+    }
+    const int local=localMatch.captured(1).toInt();
+    QNetworkAccessManager net;
+    QString latest,tag;
+    int best=-1;
+    for(int page=1;page<=10;++page) {
+        const auto response=get(net,"/releases?per_page=100&page="+QString::number(page),"glaby91/moteur3d-scene");
+        if(response.code!=200) {
+            finish("error",QString("Vérification de la scène impossible (GitHub %1).").arg(response.code),{{"current",current}});
+            return 1;
+        }
+        const auto releases=QJsonDocument::fromJson(response.body).array();
+        for(const auto& item:releases) {
+            const auto release=item.toObject();
+            if(release.value("draft").toBool() || release.value("prerelease").toBool()) continue;
+            const QString candidate=release.value("tag_name").toString();
+            const auto match=tagPattern.match(candidate);
+            if(!match.hasMatch()) continue;
+            const QString rev=match.captured(1);
+            const int number=revisionPattern.match(rev).captured(1).toInt();
+            if(number>best) {best=number;latest=rev;tag=candidate;}
+        }
+        if(releases.size()<100) break;
+    }
+    if(best<0) {
+        finish("unknown","Aucune publication officielle de scène reconnue.",{{"current",current}});
+        return 0;
+    }
+    const QJsonObject details{{"current",current},{"latest",latest},
+        {"url","https://github.com/glaby91/moteur3d-scene/releases/tag/"+tag}};
+    if(best>local) finish("available","Nouvelle scène "+latest+" disponible (locale "+current+").",details);
+    else finish("current","Scène locale "+current+" · dernière publication "+latest+".",details);
+    return 0;
 }
 int runUpdateCheck(const QStringList& args) {
     const int i=args.indexOf("--update-dir"); if(i<0)return 2;
@@ -197,6 +249,14 @@ UpdateService::UpdateService(QObject* parent):QObject(parent) {
             QCryptographicHash::Sha256).toHex().left(24)));
     QDir().mkpath(directory_);
     process_=new QProcess(this);
+    sceneProcess_=new QProcess(this);
+    connect(sceneProcess_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e) {
+        if(e==QProcess::FailedToStart) {
+            writeJson(QDir(directory_).filePath("scene-status.json"),{{"state","error"},{"message","Démarrage du contrôle de scène impossible."}});
+            refresh();
+        }
+    });
+    connect(sceneProcess_,&QProcess::finished,this,[this](int,QProcess::ExitStatus){refresh();});
     connect(process_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e) {
         if(e==QProcess::FailedToStart) {
             writeJson(QDir(directory_).filePath("status.json"),{{"state","error"},{"message","Démarrage du contrôle impossible."}});
@@ -205,11 +265,11 @@ UpdateService::UpdateService(QObject* parent):QObject(parent) {
     });
     connect(process_,&QProcess::finished,this,[this](int,QProcess::ExitStatus){refresh();});
     auto* timer=new QTimer(this);timer->setInterval(500);
-    connect(timer,&QTimer::timeout,this,[this]{if(process_->state()!=QProcess::NotRunning)refresh();});
+    connect(timer,&QTimer::timeout,this,[this]{if(process_->state()!=QProcess::NotRunning || sceneProcess_->state()!=QProcess::NotRunning)refresh();});
     timer->start();
 }
 void UpdateService::startAutomatic() {
-    if(QSettings().value("updates/automatic",true).toBool() && shaValid(installed) && branch!="local") {
+    if(QSettings().value("updates/automatic",true).toBool()) {
         showDialog(nullptr);
         startupDialog_=true;
         check();
@@ -220,12 +280,26 @@ void UpdateService::check() {
     writeJson(QDir(directory_).filePath("status.json"),{{"state","checking"},{"message","Vérification de la branche "+branch+"…"}});
     refresh();
     process_->start(QCoreApplication::applicationFilePath(),{"--update-check","--update-dir",directory_});
+    if(sceneProcess_->state()==QProcess::NotRunning && !sceneDirectory_.isEmpty()) {
+        writeJson(QDir(directory_).filePath("scene-status.json"),{{"state","checking"},{"message","Vérification de la scène…"}});
+        sceneProcess_->start(QCoreApplication::applicationFilePath(),
+            {"--scene-update-check","--update-dir",directory_,"--scene-dir",sceneDirectory_});
+    }
+    refresh();
 }
 void UpdateService::refresh() {
     const auto state=readJson(QDir(directory_).filePath("status.json"));
     const auto message=state.value("message").toString("Aucune vérification effectuée.");
     if(status_)status_->setText(message);
-    if(startupDialog_ && dialog_ && state.value("state")=="current") {
+    const auto sceneState=readJson(QDir(directory_).filePath("scene-status.json"));
+    if(sceneStatus_) {
+        const QString sceneMessage=sceneState.value("message").toString("Aucune vérification de scène effectuée.");
+        const QUrl url(sceneState.value("url").toString());
+        const bool link=sceneState.value("state").toString()=="available" && url.scheme()=="https" &&
+            url.host()=="github.com" && url.path().startsWith("/glaby91/moteur3d-scene/releases/tag/");
+        sceneStatus_->setText(sceneMessage.toHtmlEscaped()+(link ? " · <a href=\""+url.toString().toHtmlEscaped()+"\">Voir la publication</a>" : ""));
+    }
+    if(startupDialog_ && dialog_ && state.value("state")=="current" && sceneState.value("state")=="current") {
         QTimer::singleShot(1800,this,[this]{if(startupDialog_ && dialog_) {dialog_->close();startupDialog_=false;}});
     }
     if(dialog_) {
@@ -254,6 +328,8 @@ void UpdateService::showDialog(QWidget* parent) {
     layout->addWidget(automatic_);
     connect(automatic_,&QCheckBox::toggled,this,[](bool on){QSettings().setValue("updates/automatic",on);});
     status_=new QLabel(dialog_);status_->setWordWrap(true);layout->addWidget(status_);
+    sceneStatus_=new QLabel(dialog_);sceneStatus_->setWordWrap(true);sceneStatus_->setOpenExternalLinks(true);
+    sceneStatus_->setTextFormat(Qt::RichText);layout->addWidget(sceneStatus_);
     auto* bar=new QProgressBar(dialog_);bar->setObjectName("updateProgress");layout->addWidget(bar);
     auto* buttons=new QHBoxLayout;auto* checkButton=new QPushButton("Vérifier maintenant",dialog_);
     auto* installButton=new QPushButton("Installer et redémarrer",dialog_);installButton->setObjectName("installUpdate");
@@ -264,7 +340,7 @@ void UpdateService::showDialog(QWidget* parent) {
             installRequested_=true;restart_=true;QApplication::quit();
         }
     });
-    connect(dialog_,&QObject::destroyed,this,[this]{dialog_=nullptr;status_=nullptr;automatic_=nullptr;startupDialog_=false;});
+    connect(dialog_,&QObject::destroyed,this,[this]{dialog_=nullptr;status_=nullptr;sceneStatus_=nullptr;automatic_=nullptr;startupDialog_=false;});
     refresh();dialog_->show();
 }
 void UpdateService::install(bool restart) {

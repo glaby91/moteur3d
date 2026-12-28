@@ -1149,6 +1149,7 @@ int main(int argc, char** argv) {
     if(args.contains("--scenario-run"))return cse::warp::viewer::runScenario(args);
     if(args.contains("--benchmark-run"))return cse::warp::viewer::runBenchmark(args);
     if(args.contains("--update-check"))return cse::warp::viewer::runUpdateCheck(args);
+    if(args.contains("--scene-update-check"))return cse::warp::viewer::runSceneUpdateCheck(args);
     cse::warp::viewer::UpdateService updates;
     const bool profileAtStartup=args.contains("--profile");
     if(profileAtStartup) cse::warp::profile::setActivitiesEnabled(true);
@@ -1157,6 +1158,7 @@ int main(int argc, char** argv) {
         return i < 0 ? fallback : args.value(i+1);
     };
     const auto folder = parameter("--scene", QCoreApplication::applicationDirPath() + "/scene");
+    updates.setSceneDirectory(folder);
     const bool exporting = args.contains("--capture-dir");
     const QDir output(parameter("--capture-dir", {}));
     QFile log;

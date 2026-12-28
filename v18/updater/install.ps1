@@ -70,6 +70,9 @@ try {
     $files = @($files | Sort-Object { if ($_.Name -eq 'BUILD_INFO.json' -and $_.DirectoryName -eq $payload) { 1 } else { 0 } })
     foreach ($file in $files) {
         $rel = $file.FullName.Substring($payload.Length).TrimStart('\','/')
+        # Scene data has its own lifecycle and may be newer than the application.
+        if ($rel.StartsWith('scene\',[StringComparison]::OrdinalIgnoreCase) -or
+            $rel.StartsWith('scene/',[StringComparison]::OrdinalIgnoreCase)) { continue }
         $dest = Join-Path $InstallDir $rel
         Assert-NoReparse $dest
         $old = Join-Path $backup $rel
