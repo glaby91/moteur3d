@@ -36,8 +36,10 @@ target_sources(moteur3d_v16_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/backends/l
 add_library(warp_v18_scene_runtime STATIC ${V18_MODULE_SOURCES})
 target_include_directories(warp_v18_scene_runtime PUBLIC
     "${V18_REPOSITORY_ROOT}/engine/scene"
-    "${V18_REPOSITORY_ROOT}/engine/render")
-target_link_libraries(warp_v18_scene_runtime PUBLIC Qt6::Core)
+    "${V18_REPOSITORY_ROOT}/engine/render"
+    "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14"
+    "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src")
+target_link_libraries(warp_v18_scene_runtime PUBLIC Qt6::Core Qt6::Gui)
 if(MSVC)
     target_compile_options(warp_v18_scene_runtime PRIVATE /utf-8 /MP)
 endif()

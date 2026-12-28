@@ -212,7 +212,7 @@ jobs:
           path: views/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
-        if: always() && env.BUILD_VIEWER == 'true'
+        if: always() && env.BUILD_VIEWER == 'true' && steps.package.outcome == 'success'
         with:
           name: WARP-V17.050-reference-views-${{ github.run_number }}
           path: v17-views/
