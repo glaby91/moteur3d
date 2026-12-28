@@ -21,7 +21,7 @@ struct SceneInspector::Impl {
     std::shared_ptr<scene::Runtime> runtime;
     std::function<void()> changed;
     std::map<std::string,scene::Transform> transforms;
-    QComboBox *objects=nullptr,*materials=nullptr;
+    QComboBox *objects=nullptr,*materials=nullptr,*receiverPolicy=nullptr;
     QDoubleSpinBox *xyz[3]{},*rough=nullptr,*metal=nullptr,*trans=nullptr;
     QLabel* status=nullptr;
     static QDoubleSpinBox* number(double min,double max,int decimals) {
@@ -32,6 +32,9 @@ struct SceneInspector::Impl {
         if(it==transforms.end())return;
         const auto& t=it->second.translation;
         xyz[0]->setValue(t.x); xyz[1]->setValue(t.y); xyz[2]->setValue(t.z);
+        const auto instance=runtime->scene().instances.find(it->first);
+        if(instance!=runtime->scene().instances.end())
+            receiverPolicy->setCurrentIndex(int(instance->second.zEscargotPolicy));
     }
     void selectMaterial() {
         const auto catalog=runtime->resourceCatalog();
@@ -52,7 +55,16 @@ SceneInspector::SceneInspector(std::shared_ptr<scene::Runtime> runtime,std::func
     for(const auto& item:p->runtime->scene().instances) sorted.emplace(item.first,item.second.transform);
     p->transforms=sorted;
     for(const auto& item:sorted) p->objects->addItem(QString::fromStdString(item.first),QString::fromStdString(item.first));
-    auto* apply=new QPushButton("Appliquer à la scène"); ol->addWidget(apply); ol->addStretch();
+    p->receiverPolicy=new QComboBox;
+    p->receiverPolicy->addItem("Par défaut");
+    p->receiverPolicy->addItem("Autorisé");
+    p->receiverPolicy->addItem("Interdit");
+    p->receiverPolicy->setToolTip("Autorise les reflets projetés si la surface est éligible. Le matériau reste actif dans tous les cas.");
+    form->addRow("Z-Escargot sur cet objet",p->receiverPolicy);
+    auto* apply=new QPushButton("Appliquer la position"); ol->addWidget(apply);
+    auto* applyOptics=new QPushButton("Appliquer le réglage Z-Escargot"); ol->addWidget(applyOptics);
+    auto* exportOptics=new QPushButton("Exporter le réglage de l’objet"); ol->addWidget(exportOptics);
+    ol->addStretch();
     tabs->addTab(objectPage,"Objets");
     connect(p->objects,&QComboBox::currentIndexChanged,this,[p](int){p->selectObject();});
     connect(apply,&QPushButton::clicked,this,[p]{
@@ -61,6 +73,31 @@ SceneInspector::SceneInspector(std::shared_ptr<scene::Runtime> runtime,std::func
         auto t=it->second; t.translation={p->xyz[0]->value(),p->xyz[1]->value(),p->xyz[2]->value()};
         if(!p->runtime->queueTransform(id,t)) {p->status->setText("Modification refusée.");return;}
         it->second=t; p->status->setText("Position envoyée au moteur."); if(p->changed)p->changed();
+    });
+    connect(applyOptics,&QPushButton::clicked,this,[p]{
+        const auto id=p->objects->currentData().toString().toStdString();
+        const int selected=p->receiverPolicy->currentIndex();
+        if(selected<0 || selected>2 || !p->runtime->setZEscargotPolicy(id,scene::ZEscargotPolicy(selected))){
+            p->status->setText("Réglage refusé.");return;
+        }
+        p->status->setText("Réglage Z-Escargot appliqué à la scène.");
+        if(p->changed)p->changed();
+    });
+    connect(exportOptics,&QPushButton::clicked,this,[this,p]{
+        const auto id=p->objects->currentData().toString();
+        const auto instance=p->runtime->scene().instances.find(id.toStdString());
+        if(instance==p->runtime->scene().instances.end())return;
+        const auto path=QFileDialog::getSaveFileName(this,"Exporter le réglage de l’objet",{},"JSON (*.json)");
+        if(path.isEmpty())return;
+        auto props=QJsonDocument::fromJson(QByteArray::fromStdString(instance->second.propertiesJson)).object();
+        const int policy=int(instance->second.zEscargotPolicy);
+        if(policy==0)props.remove("zEscargotReceiver");
+        else props.insert("zEscargotReceiver",policy==1);
+        QJsonObject patch{{"instanceId",id},{"properties",props}};
+        QSaveFile file(path);
+        if(!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(patch).toJson())<0 || !file.commit())
+            p->status->setText("Échec de l’export.");
+        else p->status->setText("Réglage exporté.");
     });
     auto* materialPage=new QWidget; auto* ml=new QVBoxLayout(materialPage); auto* mf=new QFormLayout; ml->addLayout(mf);
     p->materials=new QComboBox; mf->addRow("Matériau",p->materials);

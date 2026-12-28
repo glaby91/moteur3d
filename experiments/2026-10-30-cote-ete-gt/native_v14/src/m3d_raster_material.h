@@ -12,7 +12,8 @@ struct Prepared {
     zmaterial::Prepared zm;
 };
 inline uint32_t authoredMask(const Material& m){
-    return (m.rasterAmbient>=0.f?1u:0u)|(m.rasterDayAmbient>=0.f?2u:0u)|
+    return (m.name=="v653_zorb_mirror"?(1u<<17u):0u)|
+           (m.rasterAmbient>=0.f?1u:0u)|(m.rasterDayAmbient>=0.f?2u:0u)|
            (m.rasterSun>=0.f?4u:0u)|(m.rasterSpecular>=0.f?8u:0u)|(m.rasterSpecularPower>=0.f?16u:0u);
 }
 inline Prepared prepare(const Material& mat,float lampFactor,bool zMaterialOn){

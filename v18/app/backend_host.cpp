@@ -68,7 +68,8 @@ struct BackendHost::Snapshot {
     std::vector<CseWarpMeshV1> meshes;
     std::vector<CseWarpTextureV1> textures;
     std::vector<CseWarpMaterialV1> materials;
-    std::vector<std::string> materialProperties;
+    std::vector<std::string> materialProperties,drawProperties;
+    std::vector<scene::ZEscargotPolicy> drawPolicies;
     std::vector<CseWarpDrawItemV1> draws;
     std::vector<std::vector<const char*>> semantics;
     uint64_t resourceRevision = 0;
@@ -120,7 +121,11 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
     if (snapshot_ && snapshot_->view.owner == view.owner &&
         snapshot_->view.resources == view.resources && snapshot_->view.transformRevision == view.transformRevision)
         return true;
-    if (snapshot_ && scene_ && api_->update_scene && snapshot_->view.owner == view.owner &&
+    bool samePolicies=snapshot_ && view.items && snapshot_->drawPolicies.size()==view.itemCount;
+    if(samePolicies)
+        for(size_t i=0;i<view.itemCount;++i)
+            if(snapshot_->drawPolicies[i]!=view.items[i].zEscargotPolicy){samePolicies=false;break;}
+    if (snapshot_ && scene_ && api_->update_scene && samePolicies && snapshot_->view.owner == view.owner &&
         snapshot_->view.resources == view.resources && snapshot_->draws.size() == view.itemCount) {
         std::vector<CseWarpTransformUpdateV1> changes;
         for (size_t i=0; i<view.itemCount; ++i) {
@@ -171,6 +176,8 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
     };
     s->draws.reserve(view.itemCount); s->semantics.reserve(view.itemCount);
     s->materialProperties.reserve(view.itemCount);
+    s->drawProperties.reserve(view.itemCount);
+    s->drawPolicies.reserve(view.itemCount);
     for (size_t i = 0; i < view.itemCount; ++i) {
         const auto& item = view.items[i];
         if (!item.mesh || !item.material) { error = QStringLiteral("Ressource de scène introuvable"); return false; }
@@ -220,8 +227,17 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
         const auto instance = view.owner->scene().instances.find(item.instanceId);
         const auto asset = view.owner->scene().assets.find(item.assetId);
         s->semantics.emplace_back(); auto& sem = s->semantics.back();
+        s->drawPolicies.push_back(item.zEscargotPolicy);
         if (instance != view.owner->scene().instances.end()) {
-            out.properties_json = instance->second.propertiesJson.c_str();
+            const auto& raw=instance->second.propertiesJson;
+            if(item.zEscargotPolicy!=scene::ZEscargotPolicy::Default ||
+               raw.find("zEscargotReceiver")!=std::string::npos){
+                auto props=QJsonDocument::fromJson(QByteArray::fromStdString(raw)).object();
+                if(item.zEscargotPolicy==scene::ZEscargotPolicy::Default)props.remove("zEscargotReceiver");
+                else props.insert("zEscargotReceiver",item.zEscargotPolicy==scene::ZEscargotPolicy::Allowed);
+                s->drawProperties.push_back(QJsonDocument(props).toJson(QJsonDocument::Compact).toStdString());
+                out.properties_json=s->drawProperties.back().c_str();
+            }else out.properties_json=raw.c_str();
             for (const auto& x : instance->second.semantic) sem.push_back(x.c_str());
         }
         if (asset != view.owner->scene().assets.end()) {

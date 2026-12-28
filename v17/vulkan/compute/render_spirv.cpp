@@ -23,7 +23,10 @@ struct alignas(16) PbrTri {
  float n0[3];uint32_t n0pad;float n1[3];uint32_t n1pad;float n2[3];uint32_t n2pad;
  float uv0[2],uv1[2],uv2[2],pad[2];
 };
-struct alignas(16) PbrMat {float albedo[3],roughnessScale,metallic,transmission,ior,dielectricF0;};
+struct alignas(16) PbrMat {
+ float albedo[3],roughnessScale,metallic,transmission,ior,dielectricF0;
+ uint32_t flags,padding[3];
+};
 struct alignas(16) PbrLight {float position[3],radius,color[3],intensity;uint32_t exterior,pad[3];float cone[4];};
 struct alignas(16) Frame {
  float eye[3],tanHalf,forward[3],aspect,right[3],nearPlane,up[3],farPlane;
@@ -34,7 +37,7 @@ struct alignas(16) Frame {
  float exteriorLightScale;uint32_t gpuIndirectBounces,visibility,pad;
 };
 static_assert(sizeof(PbrTri)==128&&offsetof(PbrTri,uv0)==96);
-static_assert(sizeof(PbrMat)==32&&sizeof(PbrLight)==64&&offsetof(PbrLight,cone)==48);
+static_assert(sizeof(PbrMat)==48&&sizeof(PbrLight)==64&&offsetof(PbrLight,cone)==48);
 static_assert(sizeof(Frame)==208&&offsetof(Frame,visibility)==200);
 constexpr uint32_t atlasSize=512,atlasLevels=10;
 constexpr uint32_t group=8;
@@ -284,7 +287,7 @@ class Gpu {
   for(uint32_t i:s.order)require(i<s.obj.size(),"invalid primitive index");
   upload(3,s.order);
   std::vector<PbrMat> mats;
-  for(const auto& m:s.mat){PbrMat g{};uint32_t rgb=0xb0b0b0;if(!m.colorMip.empty()&&!m.colorMip.back().p.empty())rgb=m.colorMip.back().p[0];g.albedo[0]=float((rgb>>16)&255)/255;g.albedo[1]=float((rgb>>8)&255)/255;g.albedo[2]=float(rgb&255)/255;g.roughnessScale=m.roughnessScale;g.metallic=std::clamp(m.metallic,0.f,1.f);g.transmission=float(m.transmissionPercent)/100;g.ior=m.refractiveIndex;g.dielectricF0=m.reflectivityPercent?std::clamp(float(m.reflectivityPercent)*.01f,.02f,.95f):.04f;mats.push_back(g);}
+  for(const auto& m:s.mat){PbrMat g{};uint32_t rgb=0xb0b0b0;if(!m.colorMip.empty()&&!m.colorMip.back().p.empty())rgb=m.colorMip.back().p[0];g.albedo[0]=float((rgb>>16)&255)/255;g.albedo[1]=float((rgb>>8)&255)/255;g.albedo[2]=float(rgb&255)/255;g.roughnessScale=m.roughnessScale;g.metallic=std::clamp(m.metallic,0.f,1.f);g.transmission=float(m.transmissionPercent)/100;g.ior=m.refractiveIndex;g.flags=m.name=="v653_zorb_mirror"?1u:0u;g.dielectricF0=m.reflectivityPercent?std::clamp(float(m.reflectivityPercent)*.01f,.02f,.95f):.04f;mats.push_back(g);}
   upload(4,mats);
   std::vector<PbrLight> lights;for(bool exterior:{true,false})for(const auto& l:s.lights)if(l.exterior==exterior&&lights.size()<64){PbrLight g{};v3(g.position,l.p);g.radius=l.radius;v3(g.color,l.color/255.f);g.intensity=l.intensity;g.exterior=exterior;v3(g.cone,l.emissionDirection);g.cone[3]=l.coneCos;lights.push_back(g);}
   if(lights.empty())lights.emplace_back();upload(6,lights);

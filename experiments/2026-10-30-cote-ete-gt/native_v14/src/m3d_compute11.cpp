@@ -23,10 +23,13 @@ struct alignas(16) GpuNode { float mn[3]; uint32_t left; float mx[3]; uint32_t r
 struct alignas(16) GpuTri { float p0[3]; uint32_t material; float p1[3]; uint32_t pad0; float p2[3]; uint32_t pad1; float n0[3]; uint32_t pad2; float n1[3]; uint32_t pad3; float n2[3]; uint32_t pad4; float uv0[2],uv1[2],uv2[2],uvPad[2]; };
 static_assert(sizeof(GpuTri)==128,"GPU triangle layout differs from HLSL");
 // Source albedo/roughness/normal maps are uploaded separately to a texture array.
-struct alignas(16) GpuMaterial { float albedo[3]; float roughnessScale; float metallic,transmission,ior,dielectricF0; };
+struct alignas(16) GpuMaterial {
+ float albedo[3],roughnessScale,metallic,transmission,ior,dielectricF0;
+ uint32_t flags,padding[3];
+};
 struct alignas(16) GpuLight { float position[3];float radius;float color[3];float intensity;uint32_t exterior;uint32_t padding[3]; float cone[4]; };
 static_assert(sizeof(GpuLight)==64, "GPU point light layout mismatch");
-static_assert(sizeof(GpuMaterial)==32, "GPU material buffer layout mismatch");
+static_assert(sizeof(GpuMaterial)==48, "GPU material buffer layout mismatch");
 struct alignas(16) Params { float eye[3],tanHalf,forward[3],aspect,right[3],nearPlane,up[3],farPlane; uint32_t width,height,nodeCount,triangleCount,rootIndex,maxTraversal,materialCount,textureBaseSize; float sunDirection[3],ambientStrength; float skyZenith[3],skyStrength; float skyHorizon[3],sunStrength; float sunColor[3],skyFillStrength; uint32_t lightCount;float sceneLightScale,indirectFill;uint32_t gpuIndirectSamples;uint32_t adaptiveGI,indirectWidth,indirectHeight,primaryQuarter; float exteriorLightScale;uint32_t gpuIndirectBounces;uint32_t framePadding[2]; };
 static_assert(sizeof(Params)%16==0, "GPU constant buffer must be aligned");
 void v3(float* dst,V v){dst[0]=v.x;dst[1]=v.y;dst[2]=v.z;}
@@ -373,6 +376,7 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
    g.metallic=std::clamp(m.metallic,0.f,1.f);
    g.transmission=float(m.transmissionPercent)/100.f;
    g.ior=m.refractiveIndex;
+   g.flags=m.name=="v653_zorb_mirror"?1u:0u;
    g.dielectricF0=m.reflectivityPercent?
        std::clamp(float(m.reflectivityPercent)*.01f,.02f,.95f):.04f;
    materials.push_back(g);

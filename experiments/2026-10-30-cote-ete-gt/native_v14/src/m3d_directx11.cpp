@@ -670,11 +670,8 @@ public:
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
             cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
-            // Bit 17 selects the geode's local stainless-steel appearance.
-            // It is independent of the projected optical passes.
-            const uint32_t localMetal=scene.mat[m].name=="v653_zorb_mirror" ? (1u<<17u) : 0u;
             cb.materialOpacity[m][3]=float(raster_material::authoredMask(scene.mat[m])|
-                (uint32_t(lt2ConstantRoughness_[m])<<8u)|localMetal);
+                (uint32_t(lt2ConstantRoughness_[m])<<8u));
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
         }

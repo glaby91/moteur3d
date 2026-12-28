@@ -25,6 +25,7 @@ struct GpuTriangle {
 struct GpuMaterial {
     float3 albedo; float roughnessScale;
     float metallic; float transmission; float ior; float dielectricF0;
+    uint flags; uint pad0; uint pad1; uint pad2;
 };
 struct HitInfo {
     float t;
@@ -297,6 +298,19 @@ float3 shadeSurface(Ray ray,HitInfo hit,float3 n,float3 base,float roughness,
         lit+=brdf(n,view,lightDir,base,roughness,metallic,f0,radiance,1.f);
     }
     lit+=base*indirectFill;
+    // Local stainless-steel appearance for the geode, with no scene projection.
+    if((material.flags&1u)!=0u){
+        float3 reflectedDir=reflect(-view,n);
+        float skyMix=smoothstep(-.20f,.30f,reflectedDir.y);
+        float3 ground=float3(.16f,.15f,.13f)*lerp(.30f,1.f,saturate(sunStrength/2.8f));
+        float3 sky=srgbToLinear(saturate(lerp(skyHorizon,skyZenith,
+            saturate((reflectedDir.y+.10f)*1.10f))*skyStrength));
+        float3 environment=lerp(ground,sky,skyMix);
+        float sunAlignment=saturate(dot(reflectedDir,L));
+        environment+=float3(1.f,.91f,.76f)*pow(sunAlignment,lerp(80.f,12.f,roughness))*
+            visibilityFactor*saturate(sunStrength/2.8f);
+        lit=lerp(lit,environment*lerp(float3(1,1,1),base,.85f),.50f*metallic);
+    }
     return max(lit,float3(0,0,0));
 }
 // Diffuse paths use cosine-weighted sampling. The profile controls both the

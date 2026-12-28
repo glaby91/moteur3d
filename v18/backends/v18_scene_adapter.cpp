@@ -202,12 +202,8 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     authored.insert(QStringLiteral("metallic"), double(out.metallic));
     authored.insert(QStringLiteral("transmission"), double(src.transmission));
     authored.insert(QStringLiteral("opticalMirror"), (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) != 0);
-    // The geode uses a brushed-metal appearance. Keep its local metal shading
-    // and exclude it from projected optical receivers in the V18 adapter.
-    if (out.name == "v653_zorb_mirror")
-        authored.insert(QStringLiteral("planarReflection"),QStringLiteral("disabled"));
-    else if ((src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) &&
-             !authored.contains(QStringLiteral("planarReflection")))
+    if ((src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) &&
+        !authored.contains(QStringLiteral("planarReflection")))
         authored.insert(QStringLiteral("planarReflection"),QStringLiteral("enabled"));
     out.waterSurface = authored.value(QStringLiteral("waterSurface")).toBool() ||
         authored.value(QStringLiteral("surfaceModel")).toString()==QStringLiteral("water") || out.name == "cse_pool_water";

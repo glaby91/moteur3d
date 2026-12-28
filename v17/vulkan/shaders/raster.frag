@@ -283,6 +283,17 @@ void main() {
    float directional=1.0+0.55*(1.0-r*r)*clamp(reflectedY,-1.0,1.0);
    color+=base*(zmMetal*max(environmentEnergy,0.0)*directional);
  }
+ // Same local stainless-steel response as DX11, without a projected scene.
+ if((authoredRaster&(1u<<17u))!=0u){
+   vec3 reflectedDir=reflect(-V,n);
+   float skyMix=smoothstep(-.20,.30,reflectedDir.y);
+   vec3 ground=vec3(.16,.15,.13)*mix(.30,1.0,f.sun.w);
+   vec3 sky=max(f.sky.rgb,vec3(.035,.045,.065));
+   vec3 environment=mix(ground,sky,skyMix);
+   float sunAlignment=clamp(dot(reflectedDir,L),0.0,1.0);
+   environment+=vec3(1.0,.91,.76)*pow(sunAlignment,mix(80.0,12.0,clamp(rough,0.0,1.0)))*shade*f.sun.w;
+   color=mix(color,environment*mix(vec3(1),base,.85),.50*metal);
+ }
  if(p.controls.z>.5){
    vec3 positive=max(color,vec3(0.0));
    color=positive/(1.0+.70*max(positive-.64,vec3(0.0)));

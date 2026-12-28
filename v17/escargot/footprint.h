@@ -39,7 +39,12 @@ inline std::vector<Candidate> staticCandidates(const v16::Runtime& rt,const v16:
         const auto& o=rt.objects[i];if(o.triangleCount<=0||o.firstTriangle<0||size_t(o.firstTriangle)>=s.obj.size()||size_t(o.triangleCount)>s.obj.size()-size_t(o.firstTriangle))continue;
         const uint32_t mid=s.obj[o.firstTriangle].mat;if(mid>=s.mat.size())continue;
         const auto& mat=s.mat[mid];auto authored=materials.value(o.material);
-        const auto perm=zreflect::resolvePermission(instances.value(o.id),authored,db.manifest);
+        // Object permission only gates Z-Escargot. The material and its
+        // ordinary surface shading remain unchanged.
+        const auto objectProperties=instances.value(o.id);
+        const auto receiver=objectProperties.value("zEscargotReceiver");
+        if(mode==Mode::Reflection && receiver.isBool() && !receiver.toBool())continue;
+        const auto perm=zreflect::resolvePermission(objectProperties,authored,db.manifest);
         if(perm==zreflect::Permission::Disabled||perm==zreflect::Permission::Invalid)continue;
         const bool water=waterMaterial(mat);
         const float rough=clampf(float(authored.value("roughness").toDouble(.72)),0.f,1.f);

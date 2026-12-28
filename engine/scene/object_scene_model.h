@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -122,6 +123,9 @@ struct Asset {
     std::vector<Extension> extensions;
 };
 
+// Controls whether this instance may receive projected Z-Escargot reflections.
+enum class ZEscargotPolicy : uint8_t { Default, Allowed, Disabled };
+
 struct Instance {
     std::string id;
     std::string asset;
@@ -132,6 +136,7 @@ struct Instance {
     std::vector<std::string> semantic;
     // Compact original properties object retained for application-specific fields.
     std::string propertiesJson = "{}";
+    ZEscargotPolicy zEscargotPolicy = ZEscargotPolicy::Default;
     std::vector<Extension> extensions;
 };
 

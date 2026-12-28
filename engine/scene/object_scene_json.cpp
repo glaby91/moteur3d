@@ -317,6 +317,15 @@ JsonLoadResult loadJsonScene(const QString& path) {
             !parseExtensions(object.value(QStringLiteral("extensions")), instance.extensions,
                              result.error, QStringLiteral("instances.") + QString::fromStdString(instance.id) + QStringLiteral(".extensions")))
             return result;
+        const auto receiver=object.value(QStringLiteral("properties")).toObject()
+            .value(QStringLiteral("zEscargotReceiver"));
+        if(!receiver.isUndefined()){
+            if(!receiver.isBool()){
+                result.error=QStringLiteral("zEscargotReceiver must be a boolean: ")+QString::fromStdString(instance.id);
+                return result;
+            }
+            instance.zEscargotPolicy=receiver.toBool()?ZEscargotPolicy::Allowed:ZEscargotPolicy::Disabled;
+        }
         if (instance.id.empty() || result.scene.instances.find(instance.id) != result.scene.instances.end()) {
             result.error = QStringLiteral("Instance id is empty or duplicated");
             return result;

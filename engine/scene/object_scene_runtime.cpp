@@ -6,6 +6,15 @@
 #include <utility>
 
 namespace cse::warp::scene {
+namespace {
+ZEscargotPolicy effectiveZEscargotPolicy(const Instance& instance) {
+    if(instance.zEscargotPolicy!=ZEscargotPolicy::Default)return instance.zEscargotPolicy;
+    // The geode has hundreds of small curved facets. Keep its local surface
+    // shading unless the scene author explicitly allows projected reflections.
+    if(instance.asset=="v17.653.asset.mirrored-geode")return ZEscargotPolicy::Disabled;
+    return ZEscargotPolicy::Default;
+}
+}
 
 bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> resources,
                          std::string& error) {
@@ -98,6 +107,7 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
             }
             DrawItem item;
             item.instanceId = id;
+            item.zEscargotPolicy=effectiveZEscargotPolicy(instance);
             item.assetId = asset.id;
             item.partId = part.id;
             item.meshId = part.mesh;
@@ -115,6 +125,19 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
         }
     }
     for(const auto& id:instanceIds) updateObjectBounds(id);
+    return true;
+}
+
+bool Runtime::setZEscargotPolicy(const std::string& instanceId,ZEscargotPolicy policy) {
+    auto instance=scene_.instances.find(instanceId);
+    if(instance==scene_.instances.end())return false;
+    if(instance->second.zEscargotPolicy==policy)return true;
+    instance->second.zEscargotPolicy=policy;
+    const auto effective=effectiveZEscargotPolicy(instance->second);
+    const auto draws=drawItemsByInstance_.find(instanceId);
+    if(draws!=drawItemsByInstance_.end())
+        for(const auto index:draws->second)drawItems_[index].zEscargotPolicy=effective;
+    ++revision_;
     return true;
 }
 

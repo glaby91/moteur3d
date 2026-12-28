@@ -26,6 +26,7 @@ struct DrawItem {
     Matrix4 partTransform;
     Matrix4 worldTransform;
     uint64_t transformRevision = 0;
+    ZEscargotPolicy zEscargotPolicy = ZEscargotPolicy::Default;
     Bounds3 worldBounds;
 };
 
@@ -49,6 +50,8 @@ public:
     bool queueTransform(std::string instanceId, Transform localTransform);
     bool queuePartOffset(std::string instanceId, std::string partId, Vec3 offset);
     bool applyPendingTransforms(std::string& error);
+    // Called on the scene owner thread. Draw-list storage remains stable.
+    bool setZEscargotPolicy(const std::string& instanceId,ZEscargotPolicy policy);
 
     const std::vector<DrawItem>& drawItems() const noexcept { return drawItems_; }
     std::shared_ptr<const ResourceCatalog> resourceCatalog() const noexcept { return resources_; }
