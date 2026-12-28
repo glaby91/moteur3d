@@ -175,6 +175,10 @@ int runBenchmark(const QStringList& args) {
     QDir dir(out);
     progressFile=dir.filePath("benchmark.progress.txt");
     const bool full=arg(args,"--benchmark-mode","quick")=="full";
+    const auto durationArg=arg(args,"--benchmark-duration-seconds",full?"14400":"600");
+    bool durationOk=false;
+    const int duration=durationArg.toInt(&durationOk);
+    if(!durationOk || duration<0 || duration>86400) {progress("ERROR Durée invalide");return 1;}
     const QStringList permitted={"dx11_raster","vulkan","lumatrace","dx11_compute","cpu_gi"};
     const auto backends=arg(args,"--benchmark-backends","dx11_raster,vulkan,lumatrace").split(',',Qt::SkipEmptyParts);
     if(backends.isEmpty()) {progress("ERROR Aucun backend");return 1;}
@@ -216,10 +220,6 @@ int runBenchmark(const QStringList& args) {
         std::vector<size_t> views;
         for(size_t i=0;i<n;++i) views.push_back(preferred[i*preferred.size()/n]);
         const int warmup=full?3:1, minimumRepeats=full?12:3;
-        const auto durationArg=arg(args,"--benchmark-duration-seconds",full?"14400":"600");
-        bool durationOk=false;
-        const int duration=durationArg.toInt(&durationOk);
-        if(!durationOk || duration<0 || duration>86400) {progress("ERROR Durée invalide");return 1;}
         size_t caseCount=0;
         for(const auto& b:backends) {
             const bool optical=b=="dx11_raster"||b=="vulkan"||b=="lumatrace";
