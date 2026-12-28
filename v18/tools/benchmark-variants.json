@@ -19,7 +19,7 @@
         "edgeAntialiasing": true,
         "denoising": false,
         "progressive": false,
-        "functionProfiling": false,
+        "functionProfiling": true,
         "rasterCull": true,
         "rasterDynamicLod": true,
         "rasterHybridLight": true,
@@ -35,7 +35,11 @@
         "ze2Temporal": true,
         "ze2SharedLight": true,
         "ze2AtomicSources": false,
-        "widthBucket": true
+        "widthBucket": true,
+        "zAtmosphere": false,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 0,
+        "rainIntensity": 0.35
       }
     },
     {
@@ -54,7 +58,7 @@
         "edgeAntialiasing": true,
         "denoising": false,
         "progressive": false,
-        "functionProfiling": false,
+        "functionProfiling": true,
         "rasterCull": true,
         "rasterDynamicLod": true,
         "rasterHybridLight": true,
@@ -70,7 +74,11 @@
         "ze2Temporal": true,
         "ze2SharedLight": true,
         "ze2AtomicSources": false,
-        "widthBucket": true
+        "widthBucket": true,
+        "zAtmosphere": false,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 0,
+        "rainIntensity": 0.35
       }
     },
     {
@@ -89,7 +97,7 @@
         "edgeAntialiasing": true,
         "denoising": false,
         "progressive": false,
-        "functionProfiling": false,
+        "functionProfiling": true,
         "rasterCull": true,
         "rasterDynamicLod": true,
         "rasterHybridLight": true,
@@ -105,7 +113,11 @@
         "ze2Temporal": true,
         "ze2SharedLight": true,
         "ze2AtomicSources": false,
-        "widthBucket": true
+        "widthBucket": true,
+        "zAtmosphere": false,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 0,
+        "rainIntensity": 0.35
       }
     },
     {
@@ -124,7 +136,7 @@
         "edgeAntialiasing": true,
         "denoising": false,
         "progressive": false,
-        "functionProfiling": false,
+        "functionProfiling": true,
         "rasterCull": true,
         "rasterDynamicLod": true,
         "rasterHybridLight": true,
@@ -140,7 +152,11 @@
         "ze2Temporal": true,
         "ze2SharedLight": true,
         "ze2AtomicSources": false,
-        "widthBucket": true
+        "widthBucket": true,
+        "zAtmosphere": false,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 0,
+        "rainIntensity": 0.35
       }
     },
     {
@@ -159,7 +175,7 @@
         "edgeAntialiasing": true,
         "denoising": false,
         "progressive": false,
-        "functionProfiling": false,
+        "functionProfiling": true,
         "rasterCull": true,
         "rasterDynamicLod": false,
         "rasterHybridLight": true,
@@ -175,7 +191,11 @@
         "ze2Temporal": true,
         "ze2SharedLight": true,
         "ze2AtomicSources": false,
-        "widthBucket": true
+        "widthBucket": true,
+        "zAtmosphere": false,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 0,
+        "rainIntensity": 0.35
       }
     },
     {
@@ -194,7 +214,7 @@
         "edgeAntialiasing": true,
         "denoising": false,
         "progressive": false,
-        "functionProfiling": false,
+        "functionProfiling": true,
         "rasterCull": true,
         "rasterDynamicLod": true,
         "rasterHybridLight": true,
@@ -210,7 +230,89 @@
         "ze2Temporal": false,
         "ze2SharedLight": false,
         "ze2AtomicSources": false,
-        "widthBucket": true
+        "widthBucket": true,
+        "zAtmosphere": false,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 0,
+        "rainIntensity": 0.35
+      }
+    },
+    {
+      "name": "z_atmosphere_structure",
+      "options": {
+        "exposure": 1,
+        "msaaSamples": 1,
+        "sampleCount": 1,
+        "maximumRayBounces": 4,
+        "rasterAnisotropy": 16,
+        "rasterLodPercent": 100,
+        "lumaProfile": 25,
+        "computeGiProfile": 1,
+        "shadows": true,
+        "reflections": true,
+        "edgeAntialiasing": true,
+        "denoising": false,
+        "progressive": false,
+        "functionProfiling": true,
+        "rasterCull": true,
+        "rasterDynamicLod": true,
+        "rasterHybridLight": true,
+        "rasterColorBalance": true,
+        "rasterFilmic": false,
+        "rasterClouds": false,
+        "escargot": true,
+        "snailVision": false,
+        "zReflect": false,
+        "reflectionCull": true,
+        "reflectionPrepass": false,
+        "ze2": true,
+        "ze2Temporal": true,
+        "ze2SharedLight": true,
+        "ze2AtomicSources": false,
+        "widthBucket": true,
+        "zAtmosphere": true,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 0,
+        "rainIntensity": 0.35
+      }
+    },
+    {
+      "name": "pluie_nuages_nuit",
+      "options": {
+        "exposure": 1,
+        "msaaSamples": 1,
+        "sampleCount": 1,
+        "maximumRayBounces": 4,
+        "rasterAnisotropy": 16,
+        "rasterLodPercent": 100,
+        "lumaProfile": 25,
+        "computeGiProfile": 1,
+        "shadows": true,
+        "reflections": true,
+        "edgeAntialiasing": true,
+        "denoising": false,
+        "progressive": false,
+        "functionProfiling": true,
+        "rasterCull": true,
+        "rasterDynamicLod": true,
+        "rasterHybridLight": true,
+        "rasterColorBalance": true,
+        "rasterFilmic": false,
+        "rasterClouds": true,
+        "escargot": true,
+        "snailVision": false,
+        "zReflect": false,
+        "reflectionCull": true,
+        "reflectionPrepass": false,
+        "ze2": true,
+        "ze2Temporal": true,
+        "ze2SharedLight": true,
+        "ze2AtomicSources": false,
+        "widthBucket": true,
+        "zAtmosphere": false,
+        "zAtmosphereGain": 0.002,
+        "rainMode": 2,
+        "rainIntensity": 0.35
       }
     }
   ]

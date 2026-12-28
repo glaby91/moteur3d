@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 #include <functional>
+#include <mutex>
 #include <vector>
 
 namespace cse::warp::viewer {
@@ -15,8 +16,8 @@ public:
     explicit ScenePhysics(std::shared_ptr<scene::Runtime> runtime);
     bool available() const { return !joints_.empty(); }
     bool moving() const;
-    bool enabled() const { return enabled_; }
-    void setEnabled(bool value) { enabled_=value; }
+    bool enabled() const { std::lock_guard<std::recursive_mutex> lock(mutex_); return enabled_; }
+    void setEnabled(bool value) { std::lock_guard<std::recursive_mutex> lock(mutex_); enabled_=value; }
     void toggle();
     void setTarget(int joint, float fraction);
     void step(float seconds);
@@ -29,6 +30,7 @@ private:
         physics::Vec3 axis;
         float minimum=0, maximum=0, last=0;
     };
+    mutable std::recursive_mutex mutex_;
     std::shared_ptr<scene::Runtime> runtime_;
     physics::World world_;
     std::vector<Joint> joints_;

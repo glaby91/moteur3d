@@ -873,7 +873,7 @@
     },
     {
       "id": "render_request",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
@@ -905,7 +905,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "005",
+      "revision": "006",
       "engines": ["v18"],
       "optional": true,
       "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",
@@ -922,8 +922,30 @@
         "v18/app/github_store.cpp",
         "v18/app/update_service.h",
         "v18/app/update_service.cpp",
-        "v18/updater/install.ps1"
+        "v18/updater/install.ps1",
+        "v18/app/scene_physics_runner.h",
+        "v18/app/scene_physics_runner.cpp",
+        "v18/app/rain_overlay.h",
+        "v18/app/rain_overlay.cpp"
       ]
+    },
+    {
+      "id": "z_atmosphere_v18",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Z-Atmosphere settings and backend contract; GPU pass not yet installed.",
+      "dependencies": ["render_request"],
+      "sources": ["engine/atmosphere/z_atmosphere.h"]
+    },
+    {
+      "id": "weather_v18",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Cloud and night dependent rain policy.",
+      "dependencies": ["render_request"],
+      "sources": ["engine/atmosphere/weather.h"]
     }
   ]
 }

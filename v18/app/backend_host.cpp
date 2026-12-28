@@ -1,5 +1,6 @@
 #include "backend_host.h"
 #include "presentation_policy.h"
+#include "rain_overlay.h"
 #include "../../engine/render/function_profile.h"
 
 
@@ -261,7 +262,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     const bool displayNative=request.output.kind==render::OutputKind::NativeTarget && request.output.native.window;
     const auto route=presentationRoute(displayNative,
         (api_->get_info()->capabilities & CSE_WARP_CAP_NATIVE_PRESENT)!=0,
-        forceReadback_ || request.options.snailVision);
+        forceReadback_ || request.options.snailVision || requestedRain(request)>0);
     const bool backendNative=route==PresentationRoute::NativeBackend;
     if (backendNative) presenter_.reset();
     image={};
@@ -325,14 +326,16 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         flag(opt.rasterFilmic,CSE_WARP_RASTER_FILMIC) | flag(opt.rasterClouds,CSE_WARP_RASTER_CLOUDS);
     CseWarpRasterQualityV1 quality{sizeof(quality),opt.rasterAnisotropy,opt.rasterLodPercent,qualityFlags};
     CseWarpFunctionProfileV1 profiling{sizeof(profiling),request.options.functionProfiling ? 1u : 0u};
+    CseWarpZAtmosphereOptionsV1 atmosphere{sizeof(atmosphere),opt.zAtmosphere ? 1u : 0u,float(opt.zAtmosphereGain),0};
     CseWarpExtensionV1 extensions[] = {extension,
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_MSAA, &msaa, sizeof(msaa), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_COMPUTE_GI_PROFILE, &gi, sizeof(gi), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_OPTICAL_OPTIONS, &optical, sizeof(optical), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_FUNCTION_PROFILE, &profiling, sizeof(profiling), 0},
-        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_QUALITY, &quality, sizeof(quality), 0}};
-    frame.extensions=extensions; frame.extension_count=7;
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_QUALITY, &quality, sizeof(quality), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_Z_ATMOSPHERE, &atmosphere, sizeof(atmosphere), 0}};
+    frame.extensions=extensions; frame.extension_count=uint32_t(sizeof(extensions)/sizeof(extensions[0]));
     CseWarpOutputV1 output{}; output.struct_size=sizeof(output); output.width=extent.width; output.height=extent.height;
     output.pixel_format=CSE_WARP_PIXEL_BGRA8;
     if (backendNative) {
@@ -345,7 +348,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     }
     char message[2048]{}; CseWarpFrameResultV1 result{}; result.struct_size=sizeof(result);
     result.message=message; result.message_capacity=sizeof(message);
-    char metrics[8192]{};
+    char metrics[65536]{};
     result.backend_metrics_json=metrics; result.backend_metrics_capacity=sizeof(metrics);
     const bool rasterMsaa = (api_->get_info()->capabilities & CSE_WARP_CAP_RASTER_MSAA) != 0;
     const unsigned passes = rasterMsaa ? 1u : std::clamp(request.options.msaaSamples, 1u, 8u);
@@ -412,6 +415,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
         }
     }
+    const bool rainDrawn=drawRain(image,request);
     if (displayNative && !backendNative) {
         if (!presenter_) presenter_=std::make_unique<GpuPresenter>();
         if (!presenter_->present(quintptr(request.output.native.window),image,software_,error)) return false;
@@ -427,6 +431,8 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         } else *diagnostics=QString::fromUtf8(bytes);
         auto data=QJsonDocument::fromJson(diagnostics->toUtf8()).object();
         data.insert("presentation",backendNative ? "native_gpu" : displayNative ? "gpu_upload" : "offscreen");
+        data.insert("rain",QJsonObject{{"requested",request.options.rainMode!=0},
+            {"drawn",rainDrawn},{"strength",requestedRain(request)},{"implementation","screen_space_cpu_preview"}});
         *diagnostics=QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
     }
     return true;

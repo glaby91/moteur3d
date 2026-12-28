@@ -8,6 +8,8 @@
 #include <initializer_list>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QLabel>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <utility>
@@ -38,6 +40,8 @@ struct RenderSettingsPanel::Impl {
     QString backend;
     QComboBox *preset{}, *aniso{}, *lod{}, *lt{}, *gi{};
     QSpinBox *samples{}, *bounces{};
+    QDoubleSpinBox* atmosphereGain{};
+    QCheckBox* atmosphere{};
     QCheckBox *cull{}, *dynamic{}, *hybrid{}, *balance{}, *filmic{}, *clouds{}, *reflections{},
         *esc{}, *snail{}, *zr{}, *reflectionCull{}, *prepass{}, *ze2{}, *temporal{},
         *shared{}, *atomic{}, *width{}, *progressive{}, *denoise{}, *edge{}, *fast{};
@@ -75,6 +79,13 @@ struct RenderSettingsPanel::Impl {
         shared=toggle(optical,"ZE2 · éclairage GPU partagé",true);
         atomic=toggle(optical,"ZE2 · sources atomiques expérimentales",false);
         width=toggle(optical,"Tri par largeur R015",true);
+        auto* atmosphereForm=section(layout,"Z-Atmosphere");
+        atmosphere=toggle(atmosphereForm,"Activer le module expérimental",false);
+        atmosphere->setToolTip("Structure disponible. Passe GPU non implémentée, aucun effet visuel.");
+        atmosphereGain=new QDoubleSpinBox; atmosphereGain->setDecimals(5);
+        atmosphereGain->setRange(0,.0066); atmosphereGain->setSingleStep(.0001); atmosphereGain->setValue(.002);
+        atmosphereForm->addRow("Gain du grain",atmosphereGain);
+        atmosphereForm->addRow("Passe GPU",new QLabel("Non disponible"));
         auto* global=section(layout,"Éclairage global");
         gi=choices(global,"GI Compute",{{"Low · 1 rebond / 1 échantillon",0},
             {"Premium · 2 rebonds / 2 échantillons",1},{"HighEnd · 3 rebonds / 4 échantillons",2}},1);
@@ -112,11 +123,12 @@ struct RenderSettingsPanel::Impl {
         QObject::connect(zr,&QCheckBox::toggled,owner,[this](bool on) {
             if (on) { QSignalBlocker block(esc); esc->setChecked(false); } publish();
         });
-        for (auto* box:{reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
+        for (auto* box:{atmosphere,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
                         ze2,temporal,shared,atomic,width,progressive,denoise,edge,fast})
             QObject::connect(box,&QCheckBox::toggled,owner,[this](bool){publish();});
         for (auto* box:{lt,gi})
             QObject::connect(box,&QComboBox::currentIndexChanged,owner,[this](int){publish();});
+        QObject::connect(atmosphereGain,&QDoubleSpinBox::valueChanged,owner,[this](double){publish();});
         for (auto* box:{samples,bounces})
             QObject::connect(box,&QSpinBox::valueChanged,owner,[this](int){publish();});
     }
@@ -141,6 +153,8 @@ struct RenderSettingsPanel::Impl {
             const QString key=QString("Render/")+entry.first;
             if (settings.contains(key)) entry.second->setChecked(settings.value(key).toBool());
         }
+        atmosphere->setChecked(settings.value("Render/zAtmosphere",false).toBool());
+        atmosphereGain->setValue(settings.value("Render/zAtmosphereGain",.002).toDouble());
         samples->setValue(settings.value("Render/samples",samples->value()).toInt());
         bounces->setValue(settings.value("Render/bounces",bounces->value()).toInt());
         if (esc->isChecked() && zr->isChecked()) zr->setChecked(false);
@@ -157,6 +171,8 @@ struct RenderSettingsPanel::Impl {
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
             {"progressive",progressive},{"denoise",denoise},{"edge",edge}};
         for (const auto& entry:checks) settings.setValue(QString("Render/")+entry.first,entry.second->isChecked());
+        settings.setValue("Render/zAtmosphere",atmosphere->isChecked());
+        settings.setValue("Render/zAtmosphereGain",atmosphereGain->value());
         settings.setValue("Render/samples",samples->value());
         settings.setValue("Render/bounces",bounces->value());
     }
@@ -178,6 +194,7 @@ struct RenderSettingsPanel::Impl {
         shared->setEnabled(ze && ze2->isChecked() && backend!="vulkan"); atomic->setEnabled(shared->isEnabled());
         width->setEnabled(ze);
         render::RenderOptions o;
+        o.zAtmosphere=atmosphere->isChecked(); o.zAtmosphereGain=atmosphereGain->value();
         o.rasterAnisotropy=unsigned(aniso->currentData().toInt()); o.rasterLodPercent=unsigned(lod->currentData().toInt());
         o.rasterCull=cull->isChecked(); o.rasterDynamicLod=dynamic->isChecked();
         o.rasterHybridLight=hybrid->isChecked(); o.rasterColorBalance=balance->isChecked();
@@ -202,6 +219,12 @@ RenderSettingsPanel::RenderSettingsPanel(const QString& backend, Apply apply, QW
     impl_->build(); impl_->restore(); impl_->publish();
 }
 RenderSettingsPanel::~RenderSettingsPanel()=default;
+void RenderSettingsPanel::setClouds(bool enabled) {
+    impl_->clouds->setChecked(enabled);
+}
+void RenderSettingsPanel::setAtmosphere(bool enabled) {
+    impl_->atmosphere->setChecked(enabled);
+}
 void RenderSettingsPanel::setBackend(const QString& backend) {
     impl_->backend=backend; impl_->publish();
 }

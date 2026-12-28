@@ -71,7 +71,7 @@ if(BUILD_TESTING)
         TIMEOUT 180)
     add_executable(warp_v18_physics_smoke tests/scene_physics_smoke.cpp
         app/scene_physics.cpp "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
-    target_link_libraries(warp_v18_physics_smoke PRIVATE warp_v18_scene_runtime cse_warp::core)
+    target_link_libraries(warp_v18_physics_smoke PRIVATE warp_v18_scene_runtime cse_warp::core Threads::Threads)
     add_test(NAME warp_v18_physics_smoke COMMAND warp_v18_physics_smoke
         "${V18_TEST_SCENE_DIR}/scene.json" "${V18_TEST_SCENE_DIR}/scene-resources.json")
     set_tests_properties(warp_v18_physics_smoke PROPERTIES LABELS "quick;v18;physics" TIMEOUT 180)
@@ -80,6 +80,9 @@ if(BUILD_TESTING)
         "${V18_REPOSITORY_ROOT}/engine/physics/character_controller.cpp")
     add_test(NAME warp_v18_character_test COMMAND warp_v18_character_test)
     set_tests_properties(warp_v18_character_test PROPERTIES LABELS "quick;v18;physics")
+    add_executable(warp_v18_weather_test tests/weather_test.cpp)
+    add_test(NAME warp_v18_weather_test COMMAND warp_v18_weather_test)
+    set_tests_properties(warp_v18_weather_test PROPERTIES LABELS "quick;v18;weather")
 endif()
 
 option(WARP_BUILD_DX11_VIEWER "Build the Windows object viewer and its shaders" OFF)

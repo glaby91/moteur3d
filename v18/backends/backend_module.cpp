@@ -2,6 +2,7 @@
 #include "legacy_lighting_bridge.h"
 #include "../../engine/render/optical_runtime_options.h"
 #include "../../engine/render/function_profile.h"
+#include "../../engine/atmosphere/z_atmosphere.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -65,7 +66,7 @@ constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP
 
 const char* const supportedExtensions[]={
     CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
-    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE,CSE_WARP_EXT_RASTER_QUALITY
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE,CSE_WARP_EXT_RASTER_QUALITY,CSE_WARP_EXT_Z_ATMOSPHERE
 };
 const CseWarpBackendInfoV1 info = {
     sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
@@ -214,6 +215,15 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             &fpPayload,&fpBytes) && fpPayload && fpBytes>=sizeof(CseWarpFunctionProfileV1) &&
             static_cast<const CseWarpFunctionProfileV1*>(fpPayload)->enabled;
         cse::warp::profile::Frame profileFrame(profiling);
+        cse::warp::atmosphere::Settings atmosphere;
+        const void* atmospherePayload=nullptr; uint32_t atmosphereBytes=0;
+        if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_Z_ATMOSPHERE,
+                         &atmospherePayload,&atmosphereBytes) && atmospherePayload &&
+            atmosphereBytes>=sizeof(CseWarpZAtmosphereOptionsV1)) {
+            const auto& a=*static_cast<const CseWarpZAtmosphereOptionsV1*>(atmospherePayload);
+            if(a.struct_size>=sizeof(CseWarpZAtmosphereOptionsV1))
+                atmosphere=cse::warp::atmosphere::validated({a.enabled!=0,a.grain_gain});
+        }
         cse::warp::optical::Options optical;
         const void* opticalPayload=nullptr; uint32_t opticalBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_OPTICAL_OPTIONS,
@@ -476,6 +486,9 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"source_triangles",int(rendered.escargotTelemetry.triangles)},
                 {"sources",int(rendered.escargotTelemetry.sources)}
             };
+            metrics.insert("z_atmosphere",QJsonObject{{"requested",atmosphere.enabled},
+                {"applied",false},{"gpu_pass_available",cse::warp::atmosphere::gpuPassAvailable},
+                {"grain_gain",double(atmosphere.grainGain)},{"revision",cse::warp::atmosphere::revision}});
             if (profiling) {
                 using namespace cse::warp::profile;
                 QJsonArray rows;

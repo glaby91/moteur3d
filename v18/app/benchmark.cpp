@@ -21,6 +21,8 @@
 #include <cmath>
 #include <cstdio>
 #include <numeric>
+#include <map>
+#include <QJsonValue>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -91,6 +93,48 @@ QJsonObject statistics(const std::vector<double>& v) {
         {"p50_ms",percentile(v,.5)},{"p95_ms",percentile(v,.95)},
         {"p99_ms",percentile(v,.99)},{"max_ms",*std::max_element(v.begin(),v.end())}};
 }
+// GPU timings are included only when the backend reports them.
+struct ProfileTotal {
+    double exclusive=0,inclusive=0,maximum=0,calls=0;
+    int frames=0;
+};
+using ProfileGroup=std::map<QString,ProfileTotal>;
+struct ProfileSummary {
+    ProfileGroup main,workers,gpu;
+    int frames=0;
+    void add(const QJsonObject& p) {
+        if(p.isEmpty())return;
+        ++frames;
+        auto collect=[](const QJsonArray& rows,ProfileGroup& group,bool isGpu) {
+            for(const auto& v:rows) {
+                const auto row=v.toObject();const auto name=row.value("name").toString();
+                if(name.isEmpty())continue;
+                auto& t=group[name];++t.frames;
+                const double ms=row.value(isGpu?"ms":"exclusive_ms").toDouble();
+                t.exclusive+=ms;
+                t.inclusive+=row.value("inclusive_ms").toDouble(ms);
+                t.maximum=std::max(t.maximum,row.value("max_ms").toDouble(ms));
+                t.calls+=row.value("calls").toDouble(1);
+            }
+        };
+        collect(p.value("main").toArray(),main,false);
+        collect(p.value("workers").toArray(),workers,false);
+        collect(p.value("gpu").toArray(),gpu,true);
+    }
+    static QJsonArray json(const ProfileGroup& group) {
+        QJsonArray rows;
+        for(const auto& entry:group) {
+            const auto& t=entry.second;
+            rows.append(QJsonObject{{"name",entry.first},{"reported_frames",t.frames},
+                {"mean_exclusive_ms",t.exclusive/t.frames},{"mean_inclusive_ms",t.inclusive/t.frames},
+                {"max_ms",t.maximum},{"calls",t.calls}});
+        }
+        return rows;
+    }
+    QJsonObject toJson() const {
+        return {{"reported_frames",frames},{"main",json(main)},{"workers",json(workers)},{"gpu",json(gpu)}};
+    }
+};
 QString csvCell(QString s) { s.replace('"',"\"\""); return '"'+s+'"'; }
 QByteArray csvReport(const QJsonArray& results) {
     QString text="scenario,backend,camera,variant,width,height,status,count,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,baseline_p50_ms,speedup\n";
@@ -156,7 +200,7 @@ int runBenchmark(const QStringList& args) {
         const QString sceneHash=QString::fromLatin1(digest(manifest));
         QJsonObject meta{{"scene_sha256",sceneHash},{"hardware",hardware()},
             {"build",QStringLiteral(WARP_GIT_FULL_SHA)},{"branch",QStringLiteral(WARP_GIT_BRANCH)},
-            {"mode",full ? "full" : "quick"},{"created_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
+            {"mode",full ? "full" : "quick"},{"target_seconds",duration},{"created_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
             {"measurement","offscreen synchronous wall time including host and readback"},
             {"gpu_identity","system adapter 0; actual backend adapter may differ"}};
         QJsonArray results;
@@ -171,7 +215,17 @@ int runBenchmark(const QStringList& args) {
         const size_t n=std::min<size_t>(full ? 6 : 3,preferred.size());
         std::vector<size_t> views;
         for(size_t i=0;i<n;++i) views.push_back(preferred[i*preferred.size()/n]);
-        const int warmup=full?3:1, repeats=full?12:3;
+        const int warmup=full?3:1, minimumRepeats=full?12:3;
+        const auto durationArg=arg(args,"--benchmark-duration-seconds",full?"14400":"600");
+        bool durationOk=false;
+        const int duration=durationArg.toInt(&durationOk);
+        if(!durationOk || duration<0 || duration>86400) {progress("ERROR Durée invalide");return 1;}
+        size_t caseCount=0;
+        for(const auto& b:backends) {
+            const bool optical=b=="dx11_raster"||b=="vulkan"||b=="lumatrace";
+            caseCount+=views.size()*(configured.variants.empty() ? (optical ? 2 : 1) : configured.variants.size());
+        }
+        const double secondsPerCase=caseCount ? double(duration)/caseCount : 0.;
         const QString cancel=arg(args,"--benchmark-cancel-file");
         auto cancelled=[&]{return !cancel.isEmpty() && QFile::exists(cancel);};
         RenderWorker worker(args.contains("--software"));
@@ -205,10 +259,14 @@ int runBenchmark(const QStringList& args) {
                 const QString key=QString::fromLatin1(digest(QJsonDocument(spec).toJson(QJsonDocument::Compact)));
                 QJsonObject row=spec; row.insert("key",key);
                 std::vector<double> wall,renderTime; QJsonArray raw; QString failure,version;
+                ProfileSummary profile; QJsonObject lastDiagnostics;
+                std::chrono::steady_clock::time_point measuredStart;
                 progress("CASE "+backend+" "+scene.viewpoints[view].id+" "+variant);
-                for(int i=-warmup;i<repeats;++i) {
+                for(int i=-warmup;;++i) {
+                    if(i==0)measuredStart=std::chrono::steady_clock::now();
                     if(cancelled()) {writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;}
                     request.frameId=++frameId;
+                    request.options.weatherSeconds=double(i+warmup)/60.;
                     const auto start=std::chrono::steady_clock::now();
                     auto frame=worker.renderSync(request);
                     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -217,12 +275,21 @@ int runBenchmark(const QStringList& args) {
                     if(!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
                         failure=frame.error.isEmpty() ? "Image absente ou repli de fonctionnalité" : frame.error; break;
                     }
-                    if(i>=0) {wall.push_back(ms);renderTime.push_back(frame.milliseconds);
-                        raw.append(QJsonObject{{"wall_ms",ms},{"worker_ms",frame.milliseconds}});}
+                    if(i>=0) {
+                        wall.push_back(ms);renderTime.push_back(frame.milliseconds);
+                        profile.add(diag.value("function_profile").toObject());
+                        lastDiagnostics=diag;lastDiagnostics.remove("function_profile");
+                        if(raw.size()<256)raw.append(QJsonObject{{"wall_ms",ms},{"worker_ms",frame.milliseconds}});
+                        const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-measuredStart).count();
+                        if(int(wall.size())>=minimumRepeats && elapsed>=secondsPerCase)break;
+                    }
                 }
                 if(!failure.isEmpty())anyFailure=true;
                 row.insert("status",failure.isEmpty() ? "ok" : "failed"); row.insert("error",failure);
-                row.insert("backend_version",version); row.insert("warmup",warmup); row.insert("repeats",repeats);
+                row.insert("backend_version",version); row.insert("warmup",warmup); row.insert("repeats",int(wall.size()));
+                row.insert("raw_samples_limited",wall.size()>256);
+                row.insert("backend_diagnostics",lastDiagnostics);
+                row.insert("function_profile",profile.toJson());
                 row.insert("wall",statistics(wall)); row.insert("worker",statistics(renderTime)); row.insert("samples",raw);
                 if(failure.isEmpty()) row.insert("comparison",compare(baseline,meta,row));
                 results.append(row);

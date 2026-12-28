@@ -169,6 +169,7 @@ typedef struct CseWarpExtensionV1 {
 #define CSE_WARP_EXT_OPTICAL_OPTIONS "org.cse.warp.optical-options"
 #define CSE_WARP_EXT_FUNCTION_PROFILE "org.cse.warp.function-profile"
 #define CSE_WARP_EXT_RASTER_QUALITY "org.cse.warp.raster.quality"
+#define CSE_WARP_EXT_Z_ATMOSPHERE "org.cse.warp.z-atmosphere"
 typedef struct CseWarpFunctionProfileV1 {
     uint32_t struct_size;
     uint32_t enabled;
@@ -183,6 +184,13 @@ enum {
     CSE_WARP_OPT_WIDTH_BUCKET = 1u << 6,
     CSE_WARP_OPT_ZE2 = 1u << 7
 };
+typedef struct CseWarpZAtmosphereOptionsV1 {
+    uint32_t struct_size;
+    uint32_t enabled;
+    float grain_gain;
+    uint32_t reserved;
+} CseWarpZAtmosphereOptionsV1;
+
 typedef struct CseWarpOpticalOptionsV1 {
     uint32_t struct_size;
     uint32_t flags; /* explicit ON/OFF for each option when extension is present */

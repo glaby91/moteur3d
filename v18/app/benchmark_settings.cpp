@@ -11,6 +11,7 @@ namespace cse::warp::viewer {
 namespace {
 struct Flag { const char* name; bool render::RenderOptions::*member; };
 const Flag flags[]={
+    {"zAtmosphere",&render::RenderOptions::zAtmosphere},
     {"shadows",&render::RenderOptions::shadows},
     {"reflections",&render::RenderOptions::reflections},
     {"edgeAntialiasing",&render::RenderOptions::edgeAntialiasing},
@@ -42,7 +43,8 @@ const Number numbers[]={
     {"rasterAnisotropy",&render::RenderOptions::rasterAnisotropy,1,16},
     {"rasterLodPercent",&render::RenderOptions::rasterLodPercent,10,200},
     {"lumaProfile",&render::RenderOptions::lumaProfile,1,25},
-    {"computeGiProfile",&render::RenderOptions::computeGiProfile,0,2}
+    {"computeGiProfile",&render::RenderOptions::computeGiProfile,0,2},
+    {"rainMode",&render::RenderOptions::rainMode,0,2}
 };
 bool integer(const QJsonValue& v,int lo,int hi,int& out) {
     if(!v.isDouble())return false;
@@ -73,6 +75,20 @@ bool applyOptions(const QJsonObject& obj,render::RenderOptions& o,QString& error
             o.*(n.member)=unsigned(v);found=true;break;
         }
         if(found)continue;
+        if(it.key()=="rainIntensity") {
+            const double v=it.value().toDouble(-1);
+            if(!it.value().isDouble() || !std::isfinite(v) || v<0 || v>1) {
+                error="Intensité de pluie invalide";return false;
+            }
+            o.rainIntensity=v;continue;
+        }
+        if(it.key()=="zAtmosphereGain") {
+            const double v=it.value().toDouble(-1);
+            if(!it.value().isDouble() || !std::isfinite(v) || v<0 || v>.0066) {
+                error="Gain Z-Atmosphere invalide";return false;
+            }
+            o.zAtmosphereGain=v;continue;
+        }
         if(it.key()=="exposure") {
             const double v=it.value().toDouble(-1);
             if(!it.value().isDouble() || !std::isfinite(v) || v<0.01 || v>32) {
@@ -91,7 +107,8 @@ QJsonObject benchmarkOptionsJson(const render::RenderOptions& o) {
     QJsonObject result;
     for(const auto& f:flags)result.insert(QLatin1String(f.name),o.*(f.member));
     for(const auto& n:numbers)result.insert(QLatin1String(n.name),int(o.*(n.member)));
-    result.insert("exposure",o.exposure);return result;
+    result.insert("rainIntensity",o.rainIntensity);
+    result.insert("exposure",o.exposure);result.insert("zAtmosphereGain",o.zAtmosphereGain);return result;
 }
 bool loadBenchmarkSettings(const QString& path,BenchmarkSettings& settings,QString& error) {
     error.clear();QFile file(path);

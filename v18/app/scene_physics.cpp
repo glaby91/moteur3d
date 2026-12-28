@@ -58,23 +58,27 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
     std::sort(joints_.begin(),joints_.end(),[](const auto& a,const auto& b){return a.body<b.body;});
 }
 bool ScenePhysics::moving() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!enabled_) return false;
     for (const auto& j:joints_) { const auto* s=world_.slider(j.slider); if (s && s->motor==physics::MotorState::Enabled) return true; }
     return false;
 }
 void ScenePhysics::toggle() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!enabled_) return;
     open_=!open_;
     if (log) log(open_ ? "Script verrière · commande ouvrir" : "Script verrière · commande fermer");
     for (int i=0;i<int(joints_.size());++i) setTarget(i,open_ ? 1.f : 0.f);
 }
 void ScenePhysics::setTarget(int index, float fraction) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!enabled_ || index<0 || index>=int(joints_.size())) return;
     const auto& j=joints_[size_t(index)];
     const float target=j.maximum+(j.minimum-j.maximum)*std::clamp(fraction,0.f,1.f);
     world_.setTarget(j.slider,target); world_.enableMotor(j.slider,true);
 }
 void ScenePhysics::step(float seconds) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Physics);
     if (!enabled_) return;
     world_.step(seconds);
@@ -86,6 +90,7 @@ void ScenePhysics::step(float seconds) {
     }
 }
 QStringList ScenePhysics::describe() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     QStringList rows;
     for (const auto& j:joints_) {
         const auto* s=world_.slider(j.slider);

@@ -11,6 +11,8 @@ public:
     RenderSettingsPanel(const QString& backend, Apply apply, QWidget* parent=nullptr);
     ~RenderSettingsPanel() override;
     void setBackend(const QString& backend);
+    void setClouds(bool enabled);
+    void setAtmosphere(bool enabled);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

@@ -3,6 +3,8 @@
 #include "render_settings_panel.h"
 #include <QShowEvent>
 #include "scene_physics.h"
+#include "scene_physics_runner.h"
+#include <QMetaObject>
 #include "scene_collision.h"
 #include "../../engine/physics/character_controller.h"
 #include "scene_audio.h"
@@ -45,6 +47,7 @@
 #include <QFormLayout>
 #include <QCheckBox>
 #include <QSignalBlocker>
+#include <memory>
 #include <QSlider>
 #include <QSpinBox>
 #include <QInputDialog>
@@ -248,7 +251,11 @@ public:
     void setModuleOptions(const render::RenderOptions& o) {
         const bool shadows=request_.options.shadows;
         const double exposure=request_.options.exposure;
+        const auto rainMode=request_.options.rainMode;
+        const double rainIntensity=request_.options.rainIntensity, weatherSeconds=request_.options.weatherSeconds;
         request_.options=o;
+        request_.options.rainMode=rainMode; request_.options.rainIntensity=rainIntensity;
+        request_.options.weatherSeconds=weatherSeconds;
         request_.options.shadows=shadows;
         request_.options.exposure=exposure;
         request_.options.functionProfiling=profiling_;
@@ -261,7 +268,11 @@ public:
         dst.sampleCount=o.sampleCount; dst.maximumRayBounces=o.maximumRayBounces;
         invalidate();
     }
-    void refresh() { navigationActivity(); invalidate(); }
+    void setRain(unsigned mode,double intensity) {
+        request_.options.rainMode=mode; request_.options.rainIntensity=intensity; invalidate();
+    }
+    void setWeatherTime(double seconds) { request_.options.weatherSeconds=seconds; invalidate(); }
+    void refresh() { invalidate(); }
 
     void enableNativePresentation(bool enabled) {
 #ifdef _WIN32
@@ -603,12 +614,13 @@ public:
         auto* modulesButton=new QPushButton("Modules",settingsBar);
         auto* physicsButton=new QPushButton("Physique",settingsBar);
         auto* environmentButton=new QPushButton("Environnement",settingsBar);
+        auto* atmosphereButton=new QPushButton("Atmosphère",settingsBar);
         auto* audioButton=new QPushButton("Audio",settingsBar);
         auto* profileButton=new QPushButton("Profilage",settingsBar);
         auto* benchButton=new QPushButton("Laboratoire",settingsBar);
         auto* updateButton=new QPushButton("Mises à jour",settingsBar);
         settingsRow->addStretch(); settingsRow->addWidget(modulesButton); settingsRow->addWidget(debugButton); settingsRow->addWidget(physicsButton);
-        settingsRow->addWidget(environmentButton); settingsRow->addWidget(audioButton); settingsRow->addWidget(profileButton);
+        settingsRow->addWidget(environmentButton); settingsRow->addWidget(atmosphereButton); settingsRow->addWidget(audioButton); settingsRow->addWidget(profileButton);
         settingsRow->addWidget(benchButton); settingsRow->addWidget(updateButton);
         connect(updateButton,&QPushButton::clicked,this,[this,&updates]{updates.showDialog(this);});
         auto* updateAction=menuBar()->addMenu("Outils")->addAction("Vérifier les mises à jour…");
@@ -670,6 +682,7 @@ public:
         connect(modulesButton,&QPushButton::clicked,this,[this]{ showPanel(modulesDock_); });
         connect(physicsButton,&QPushButton::clicked,this,[this]{ showPanel(physicsDock_); });
         connect(environmentButton,&QPushButton::clicked,this,[this]{ showPanel(environmentDock_); });
+        connect(atmosphereButton,&QPushButton::clicked,this,[this]{ showPanel(atmosphereDock_); });
         connect(audioButton,&QPushButton::clicked,this,[this]{ showPanel(soundDock_); });
         connect(profileButton,&QPushButton::clicked,this,[this]{ openProfiler(); });
         connect(benchButton,&QPushButton::clicked,this,[this]{
@@ -782,7 +795,10 @@ private:
     void createModulesPanel(const QString& initial) {
         auto* panel=new RenderSettingsPanel(initial,[this](const render::RenderOptions& options,bool fast) {
             view_->setModuleOptions(options); view_->setFastNavigation(fast);
+            if (weatherClouds_) { const QSignalBlocker block(weatherClouds_); weatherClouds_->setChecked(options.rasterClouds); }
+            if (weatherZ_) { const QSignalBlocker block(weatherZ_); weatherZ_->setChecked(options.zAtmosphere); }
         });
+        modulePanel_=panel;
         moduleBackendChanged_=[panel](const QString& id){panel->setBackend(id);};
         modulesDock_=new QDockWidget("Modules et qualité",this);
         modulesDock_->setWidget(panel); addDockWidget(Qt::RightDockWidgetArea,modulesDock_); modulesDock_->hide();
@@ -895,16 +911,20 @@ private:
         physicsLayout->addLayout(controls);
         connect(applyTarget,&QPushButton::clicked,this,[this,joint,target]{
             physics_.setTarget(joint->currentIndex(),target->value()/100.f);
-            physicsClock_.restart(); updatePhysicsPanel();
+            updatePhysicsPanel();
         });
-        physics_.log=[this](const QString& s){ appendLog(s); };
+        physics_.log=[this](const QString& s){
+            QMetaObject::invokeMethod(this,[this,s]{appendLog(s);},Qt::QueuedConnection);
+        };
         connect(toggle,&QPushButton::clicked,this,[this]{ togglePhysics(); });
         connect(enabled,&QCheckBox::toggled,this,[this](bool on){ physics_.setEnabled(on); view_->setPhysicsEnabled(on); appendLog(on?"Physique active":"Physique en pause"); });
         physicsDock_=dock("Moteur physique",physics);
+        physicsRunner_=std::make_unique<ScenePhysicsRunner>(physics_);
         physicsTimer_.setInterval(33); physicsClock_.start();
         connect(&physicsTimer_,&QTimer::timeout,this,[this]{
-            const float dt=std::min(physicsClock_.restart()*.001f,.1f);
-            if (physics_.moving()) { physics_.step(dt); view_->refresh(); updatePhysicsPanel(); }
+            if (!physicsRunner_->takeChanged()) return;
+            view_->refresh();
+            if (!physics_.moving() || physicsClock_.elapsed()>=250) { updatePhysicsPanel(); physicsClock_.restart(); }
         });
         physicsTimer_.start();
         auto* environment=new QWidget;
@@ -942,6 +962,35 @@ private:
             view_->setLighting(authoredLighting_); view_->setExposure(.95); appendLog("Environnement restauré");
         });
         environmentDock_=dock("Environnement de la scène",environment);
+        auto* weather=new QWidget;
+        auto* weatherForm=new QFormLayout(weather);
+        weatherClouds_=new QCheckBox("Nuages animés",weather);
+        weatherZ_=new QCheckBox("Z-Atmosphere",weather);
+        weatherZ_->setToolTip("Module présent sans passe GPU. Aucun effet visuel pour le moment.");
+        auto* rainMode=new QComboBox(weather);
+        rainMode->addItem("Désactivée",0); rainMode->addItem("Manuelle",1);
+        rainMode->addItem("Automatique · nuages et nuit",2);
+        auto* rainStrength=new QDoubleSpinBox(weather);
+        rainStrength->setRange(0,1); rainStrength->setSingleStep(.1); rainStrength->setValue(.35);
+        weatherForm->addRow(weatherClouds_); weatherForm->addRow(weatherZ_);
+        weatherForm->addRow("Pluie",rainMode); weatherForm->addRow("Intensité",rainStrength);
+        auto* note=new QLabel("Pluie en aperçu 2D. Le mode automatique dépend des nuages et de l’heure de scène.",weather);
+        note->setWordWrap(true); weatherForm->addRow(note);
+        auto* rainTimer=new QTimer(weather); rainTimer->setInterval(50);
+        rainClock_.start();
+        connect(rainTimer,&QTimer::timeout,this,[this]{view_->setWeatherTime(rainClock_.elapsed()*.001);});
+        auto applyRain=[this,rainMode,rainStrength,rainTimer]{
+            const unsigned mode=rainMode->currentData().toUInt();
+            view_->setRain(mode,rainStrength->value());
+            if (mode && rainStrength->value()>0) rainTimer->start(); else rainTimer->stop();
+        };
+        connect(rainMode,&QComboBox::currentIndexChanged,this,[applyRain](int){applyRain();});
+        connect(rainStrength,&QDoubleSpinBox::valueChanged,this,[applyRain](double){applyRain();});
+        connect(weatherClouds_,&QCheckBox::toggled,this,[this](bool on){if(modulePanel_) modulePanel_->setClouds(on);});
+        connect(weatherZ_,&QCheckBox::toggled,this,[this](bool on){if(modulePanel_) modulePanel_->setAtmosphere(on);});
+        atmosphereDock_=dock("Atmosphère",weather);
+        tabifyDockWidget(physicsDock_,environmentDock_);
+        tabifyDockWidget(physicsDock_,atmosphereDock_);
     }
     void createAudioPanel(QPushButton* sound) {
         auto* content=new QWidget;
@@ -996,13 +1045,17 @@ private:
     }
     Scene scene_;
     ScenePhysics physics_;
+    std::unique_ptr<ScenePhysicsRunner> physicsRunner_;
     SceneAudio audio_;
     QString sceneFolder_;
     BenchmarkWindow* benchWindow_=nullptr;
     ProfileWindow* profileWindow_=nullptr;
     render::LightingState authoredLighting_;
     Viewport* view_ = nullptr;
-    QDockWidget *debugDock_=nullptr,*physicsDock_=nullptr,*environmentDock_=nullptr,*modulesDock_=nullptr,*soundDock_=nullptr;
+    QDockWidget *debugDock_=nullptr,*physicsDock_=nullptr,*environmentDock_=nullptr,*atmosphereDock_=nullptr,*modulesDock_=nullptr,*soundDock_=nullptr;
+    RenderSettingsPanel* modulePanel_=nullptr;
+    QCheckBox *weatherClouds_=nullptr,*weatherZ_=nullptr;
+    QElapsedTimer rainClock_;
     QPlainTextEdit* debugLog_=nullptr;
     QPlainTextEdit* debugDetails_=nullptr;
     QString lastDiagnostics_;
