@@ -1,0 +1,151 @@
+name: WARP V18 visual lighting campaign
+run-name: V18 lighting motion study · ${{ github.ref_name }}
+
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-render-campaign.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: warp-visual-campaign-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Download existing V18.019 package
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52275272332
+          name: CSE-WARP-V18.019-Windows-x64-25
+          path: runtime
+
+      - name: Prepare camera paths in the downloaded scene
+        shell: pwsh
+        run: |
+          $code = @'
+          import hashlib, json
+          from pathlib import Path
+          root = next(Path("runtime").rglob("CSE_WARP.exe")).parent
+          scene = root / "scene"
+          cp = scene / "cameras.json"
+          doc = json.loads(cp.read_text(encoding="utf-8-sig"))
+          original = {c["id"]: c for c in doc["cameras"]}
+          paths = [
+              ("pool", original["v7_pool_fresco"]["position"], original["v7_pool_fresco"]["target"]),
+              ("mirror", [-19, 7.5, -36], [-30.25, 11.2, -36]),
+              ("zorb_right", original["v653_zorb_facade"]["position"], original["v653_zorb_facade"]["target"]),
+              ("zorb_left", original["v653_zorb_facade_left"]["position"], original["v653_zorb_facade_left"]["target"]),
+          ]
+          cameras = []
+          for name, pos, target in paths:
+              for index, dx in enumerate([0, .8, 1.6, .8, 0]):
+                  cameras.append(dict(id=f"{name}_{index:02}", name=f"{name} {index}",
+                      position=[pos[0]+dx, pos[1], pos[2]], target=target,
+                      fovAxis="horizontal", fovDegrees=100, preview=True))
+          doc.pop("openingView", None)
+          doc["cameras"] = cameras
+          cp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+          mp = scene / "scene-resources.json"
+          manifest = json.loads(mp.read_text(encoding="utf-8-sig"))
+          manifest["documents"]["cameras"]["sha256"] = hashlib.sha256(cp.read_bytes()).hexdigest()
+          mp.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+          '@
+          $code | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Camera preparation failed' }
+
+      - name: Capture consecutive poses with controlled options
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-ChildItem runtime -Recurse -Filter CSE_WARP.exe | Select-Object -First 1).DirectoryName
+          if (!$root) { throw 'Packaged executable missing' }
+          $env:QT_QPA_PLATFORM = 'windows'
+          $env:QT_PLUGIN_PATH = $root
+          $env:M3D_V16_FORCE_WARP = '1'
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $key = 'HKCU\Software\CSE WARP\CSE WARP V18\Render'
+          $variants = @(
+            @{name='reference'; esc=1; ze2=1; temporal=1; shared=1},
+            @{name='sans_escargot'; esc=0; ze2=1; temporal=1; shared=1},
+            @{name='sans_temporel'; esc=1; ze2=1; temporal=0; shared=1},
+            @{name='sans_eclairage_partage'; esc=1; ze2=1; temporal=1; shared=0}
+          )
+          New-Item -ItemType Directory -Force campaign | Out-Null
+          foreach ($variant in $variants) {
+            foreach ($setting in @('escargot','ze2','temporal','shared','reflections','zreflect','fast','lumatrace')) {
+              $value = switch ($setting) {
+                'escargot' { $variant.esc }
+                'ze2' { $variant.ze2 }
+                'temporal' { $variant.temporal }
+                'shared' { $variant.shared }
+                'reflections' { 1 }
+                'zreflect' { 0 }
+                'fast' { 0 }
+                'lumatrace' { 25 }
+              }
+              & reg.exe add $key /v $setting /t REG_DWORD /d $value /f | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Cannot set $setting" }
+            }
+            foreach ($backend in @('dx11_raster','lumatrace')) {
+              $out = Join-Path (Resolve-Path campaign).Path "$($variant.name)/$backend"
+              New-Item -ItemType Directory -Force $out | Out-Null
+              $arguments = @('--software','--backend',$backend,'--scene',('"{0}"' -f "$root/scene"),
+                '--size','960x540','--check-all-views','--capture-dir',('"{0}"' -f $out))
+              $p = Start-Process -FilePath "$root/CSE_WARP.exe" -WorkingDirectory $root -ArgumentList $arguments -PassThru
+              if (!$p.WaitForExit(600000)) { $p.Kill(); throw "Capture timeout $out" }
+              if ($p.ExitCode -ne 0) { throw "Capture failed $out : $($p.ExitCode)" }
+              $pngs = @(Get-ChildItem $out -Filter '*.png')
+              if ($pngs.Count -ne 20) { throw "Expected 20 frames in $out, got $($pngs.Count)" }
+            }
+          }
+          @{
+            package_run=52275272332; software_adapter=$true; resolution='960x540'
+            fov_horizontal=100; poses_per_path=5
+            note='Return-to-pose difference includes temporal state. Software timings do not predict HD620 performance.'
+          } | ConvertTo-Json | Set-Content campaign/metadata.json
+
+      - name: Measure return-to-pose differences
+        if: always()
+        shell: pwsh
+        run: |
+          if (!(Test-Path campaign)) { exit 0 }
+          python -m pip install --only-binary=:all: pillow numpy
+          if ($LASTEXITCODE -ne 0) { throw 'Analysis dependencies unavailable' }
+          $code = @'
+          import json
+          from pathlib import Path
+          import numpy as np
+          from PIL import Image
+          rows = []
+          for start in sorted(Path("campaign").rglob("*_00.png")):
+              end = start.with_name(start.name.replace("_00.png", "_04.png"))
+              if not end.exists(): continue
+              a = np.asarray(Image.open(start).convert("RGB"), dtype=np.int16)
+              b = np.asarray(Image.open(end).convert("RGB"), dtype=np.int16)
+              delta = np.abs(a-b)
+              rows.append(dict(path=str(start.relative_to("campaign")),
+                  mean_absolute_rgb=float(delta.mean()),
+                  fraction_channels_over_10=float((delta>10).mean())))
+          Path("campaign/return-difference.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+          '@
+          $code | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Image analysis failed' }
+
+      - name: Upload frames and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WARP-V18-lighting-motion-campaign
+          path: campaign
+          compression-level: 1
+          retention-days: 14
+          if-no-files-found: warn
