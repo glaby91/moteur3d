@@ -45,6 +45,10 @@ struct V18BackendScene {
     bool shadowsEnabled = true;
     std::array<float,3> shadowDirection{};
     std::shared_ptr<std::atomic<uint64_t>> generation = std::make_shared<std::atomic<uint64_t>>(0);
+#if defined(CSE_WARP_V18_LUMATRACE) && defined(_WIN32)
+    std::shared_ptr<m3d::lt2::Exchange> visibility=std::make_shared<m3d::lt2::Exchange>();
+    cse::lt2::CameraPreparation preparation;
+#endif
 };
 
 namespace {
@@ -65,8 +69,8 @@ constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP
     ;
 
 const char* const supportedExtensions[]={
-    CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
-    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE,CSE_WARP_EXT_RASTER_QUALITY,CSE_WARP_EXT_Z_ATMOSPHERE
+    CSE_WARP_EXT_Z_ATMOSPHERE,CSE_WARP_EXT_WEATHER,CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE,CSE_WARP_EXT_RASTER_QUALITY,CSE_WARP_EXT_Z_MEMORY
 };
 const CseWarpBackendInfoV1 info = {
     sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
@@ -225,6 +229,16 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 atmosphere=cse::warp::atmosphere::validated({a.enabled!=0,a.grain_gain});
         }
         cse::warp::optical::Options optical;
+        optical.atmosphereDensity=atmosphere.enabled ? atmosphere.grainGain : 0.f;
+        const void* weatherPayload=nullptr; uint32_t weatherBytes=0;
+        if(hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_WEATHER,
+                        &weatherPayload,&weatherBytes) && weatherPayload && weatherBytes>=sizeof(CseWarpWeatherOptionsV1)) {
+            const auto& w=*static_cast<const CseWarpWeatherOptionsV1*>(weatherPayload);
+            if(w.struct_size>=sizeof(CseWarpWeatherOptionsV1) && std::isfinite(w.rain_strength) && std::isfinite(w.seconds)) {
+                optical.rainStrength=std::clamp(w.rain_strength,0.f,1.f);
+                optical.weatherSeconds=std::max(0.f,w.seconds);
+            }
+        }
         const void* opticalPayload=nullptr; uint32_t opticalBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_OPTICAL_OPTIONS,
                          &opticalPayload,&opticalBytes) && opticalPayload &&
@@ -238,6 +252,19 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             optical.ze2SharedLight=bool(flags&CSE_WARP_OPT_ZE2_SHARED_LIGHT);
             optical.ze2AtomicSources=bool(flags&CSE_WARP_OPT_ZE2_ATOMIC_SOURCES);
             optical.widthBucket=bool(flags&CSE_WARP_OPT_WIDTH_BUCKET);
+        }
+        const void* memoryPayload=nullptr; uint32_t memoryBytes=0;
+        if(hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_Z_MEMORY,&memoryPayload,&memoryBytes)
+            && memoryPayload && memoryBytes>=sizeof(CseWarpMemoryOptionsV1)) {
+            const auto& m=*static_cast<const CseWarpMemoryOptionsV1*>(memoryPayload);
+            if(m.struct_size>=sizeof(m)) {
+                optical.memorySplit=!!(m.flags&CSE_WARP_MEMORY_SPLIT);
+                optical.memoryTextures=!!(m.flags&CSE_WARP_MEMORY_TEXTURES);
+                optical.memoryGrid=!!(m.flags&CSE_WARP_MEMORY_GRID);
+                optical.memoryShared=!!(m.flags&CSE_WARP_MEMORY_SHARED);
+                optical.memoryDepth=!!(m.flags&CSE_WARP_MEMORY_DEPTH);
+                optical.memoryTiming=!!(m.flags&CSE_WARP_MEMORY_TIMING);
+            }
         }
         cse::warp::optical::Scope opticalScope(optical);
         auto& runtime = *scene->adapted.runtime;
@@ -324,9 +351,9 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
 #endif
         request.nativeHandle = quintptr(output->native.window);
         m3d::Camera camera;
+        m3d::v16::CameraPreset preset;
         {
         cse::warp::profile::Scope timing(cse::warp::profile::Stage::Camera);
-        m3d::v16::CameraPreset preset;
         preset.eye = {frame->camera.position[0], frame->camera.position[1], frame->camera.position[2]};
         preset.target = {frame->camera.target[0], frame->camera.target[1], frame->camera.target[2]};
         camera = m3d::v16::makeCamera(preset, request.width, request.height);
@@ -339,7 +366,21 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         camera.tanHalf=std::tan(frame->camera.field_of_view_radians*.5f) *
             (frame->camera.field_of_view_axis == CSE_WARP_FOV_VERTICAL ? camera.aspect : 1.f);
         camera.pixelAngle=2.f*camera.tanHalf/request.width;
+        preset.fov=float(2.*std::atan(double(camera.tanHalf))*180./3.14159265358979323846);
+        request.cameraPose=preset;
         }
+#if defined(CSE_WARP_V18_LUMATRACE) && defined(_WIN32)
+        request.lt2PrepEnabled=request.lt2PrepEnabled && request.directPresent && request.lumaProfile>1;
+        if(request.lt2PrepEnabled) {
+            request.lt2VisibilityExchange=scene->visibility;
+            const auto key=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,
+                request.generation,scene->visibility->snapshot(),
+                request.escargot ? scene->visibility->opticalSnapshot() : nullptr,request.lumaProfile);
+            request.lt2Prepared=scene->preparation.take(key);
+        } else {
+            scene->preparation.discard(); scene->visibility->publishOptical({});
+        }
+#endif
 #if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN) || defined(CSE_WARP_V18_LUMATRACE)
         const void* qualityPayload=nullptr; uint32_t qualityBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_RASTER_QUALITY,
@@ -427,6 +468,16 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
 #else
         rendered = renderLumaTrace(request, camera, shadow);
 #endif
+#if defined(CSE_WARP_V18_LUMATRACE) && defined(_WIN32)
+        // Prepare the last exact pose for the next frame. A changed pose or
+        // catalogue is rejected by the normal exact-key check.
+        if(rendered.ok && request.lt2PrepEnabled) {
+            const auto next=cse::lt2::CameraKey::from(request.cameraPose,request.width,request.height,
+                request.generation+1,scene->visibility->snapshot(),
+                request.escargot ? scene->visibility->opticalSnapshot() : nullptr,request.lumaProfile);
+            if(next.valid())scene->preparation.submit(next);
+        }
+#endif
         result->cpu_milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         if (rendered.cancelled) return CSE_WARP_BACKEND_CANCELLED;
         if (!rendered.ok) {
@@ -434,6 +485,10 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 QString::fromStdWString(rendered.reason).toStdString();
             writeMessage(result->message, result->message_capacity, text);
             return CSE_WARP_BACKEND_FAILURE;
+        }
+        if(request.directPresent && optical.rainStrength>0 && !cse::warp::optical::currentOptions().rainApplied) {
+            writeMessage(result->message,result->message_capacity,"GPU rain unavailable; retry with readback");
+            return CSE_WARP_BACKEND_UNSUPPORTED;
         }
         if (request.directPresent && (rendered.nativeFallback || !rendered.image.isNull() || !rendered.pixels.empty())) {
             writeMessage(result->message,result->message_capacity,
@@ -483,11 +538,34 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"zreflect_total",int(rendered.stats.zReflectTotal)},
                 {"lt15_reported",rendered.stats.lumaTrace15Enabled},
                 {"lt2_reported",rendered.stats.lumaTrace2Enabled},
+                {"lt2_prepare_requested",request.lt2PrepEnabled},
+                {"lt2_candidate_ready",request.lt2Prepared.has_value()},
                 {"source_triangles",int(rendered.escargotTelemetry.triangles)},
                 {"sources",int(rendered.escargotTelemetry.sources)}
             };
+            const auto& stMemory=rendered.stats;
+            metrics.insert("z_memory",QJsonObject{
+                {"texture_bytes",double(stMemory.zMemoryTextureBytes)},
+                {"texture_baseline_bytes",double(stMemory.zMemoryTextureBaselineBytes)},
+                {"normal_layers",int(stMemory.zMemoryNormalLayers)},
+                {"roughness_layers",int(stMemory.zMemoryRoughnessLayers)},
+                {"textures_compact",stMemory.zMemoryTexturesCompact},
+                {"grid_bytes",double(stMemory.zMemoryGridBytes)},{"grid_enabled",stMemory.zMemoryGridEnabled},
+                {"shared_ray_bytes",double(stMemory.zMemorySharedRayBytes)},{"shared_ray_used",stMemory.zMemorySharedRayUsed},
+                {"atlas_active",int(stMemory.zMemoryAtlasActive)},
+                {"split_vertices",int(stMemory.zMemorySplitVertices)},
+                {"depth_only_indices",int(stMemory.zMemoryDepthOnlyIndices)}});
+            const auto& mt=stMemory.zMemoryGpuTiming;
+            if(mt.valid) metrics.insert("z_memory_gpu",QJsonObject{
+                {"frame",double(mt.frame)},{"age_frames",double(mt.age)},
+                {"compute_ms",mt.computeMs},{"optical_ms",mt.opticalMs},{"main_ms",mt.mainMs},
+                {"copy_ms",mt.copyMs},{"total_ms",mt.totalMs},
+                {"depth_prepass_ms",mt.depthPrepassValid ? QJsonValue(mt.depthPrepassMs) : QJsonValue()}});
+            const auto& weather=cse::warp::optical::currentOptions();
+            metrics.insert("weather",QJsonObject{{"rain_requested",weather.rainStrength>0},
+                {"rain_applied",weather.rainApplied}});
             metrics.insert("z_atmosphere",QJsonObject{{"requested",atmosphere.enabled},
-                {"applied",false},{"gpu_pass_available",cse::warp::atmosphere::gpuPassAvailable},
+                {"applied",weather.atmosphereApplied},{"gpu_pass_available",cse::warp::atmosphere::gpuPassAvailable},
                 {"grain_gain",double(atmosphere.grainGain)},{"revision",cse::warp::atmosphere::revision}});
             if (profiling) {
                 using namespace cse::warp::profile;

@@ -14,6 +14,6 @@ int main() {
     check(rainStrength(2,1,true,23)>rainStrength(2,1,true,12),"night boost");
     check(rainStrength(2,std::numeric_limits<double>::quiet_NaN(),true,12)==0,"invalid intensity");
     check(validated({true,1.f}).grainGain<=.0066f,"gain bound");
-    check(!gpuPassAvailable,"no GPU pass");
+    check(gpuPassAvailable,"GPU pass registered");
     return failures?1:0;
 }

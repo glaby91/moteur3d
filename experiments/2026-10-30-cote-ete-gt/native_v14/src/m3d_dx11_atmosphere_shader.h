@@ -5,6 +5,7 @@ cbuffer Fog : register(b2) {
  float4 eye,forward,right,up,sun,shadowBase,shadowRight,shadowUp;
  float4 dimensions,settings;
  float4 lightPos[4],lightRgb[4],lightCone[4];
+ float4 rainSettings;
 };
 #ifdef ZATM_MSAA
 Texture2DMS<float> depthTex : register(t0);
@@ -63,13 +64,39 @@ float3 dustLayer(float3 ray,float visibleDistance,float distance,float cellSize)
  }
  return g*illumination;
 }
+uint rainHash(uint2 p){
+ uint h=p.x*73856093u ^ p.y*19349663u;
+ h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;return h^(h>>16);
+}
+float rainLayer(float2 pixel,float visible,float cellSize,float speed,float distance){
+ if(visible<=distance)return 0;
+ float2 p=pixel*(768.0/dimensions.y);
+ p.x+=p.y*.22;p.y-=rainSettings.y*speed;
+ p/=cellSize;
+ int2 cell=int2(floor(p));float2 f=frac(p);
+ uint h=rainHash(asuint(cell));
+ float a=(h&65535u)/65535.0;
+ float b=((h>>16)&65535u)/65535.0;
+ if(a>rainSettings.x*.72)return 0;
+ float dx=abs(f.x-(.18+.64*b));
+ float dy=abs(f.y-(.22+.56*frac(b*7.31)));
+ float streak=saturate(1-dx/(1.15/cellSize))*saturate(1-dy/(.35));
+ return streak*smoothstep(distance,distance+.35,visible);
+}
 float4 CompositePS(float4 position:SV_Position):SV_Target{
  float2 uv=position.xy/dimensions.xy;
  float2 ndc=float2(2*uv.x-1,1-2*uv.y);
  float3 ray=normalize(forward.xyz+right.xyz*ndc.x*right.w+up.xyz*ndc.y*right.w/forward.w);
  float visibleDistance=zAt(int2(position.xy))/max(.05,dot(ray,forward.xyz));
- float3 dust=dustLayer(ray,visibleDistance,2.5,.06)+dustLayer(ray,visibleDistance,6.5,.14);
- return float4(clamp(dust*(settings.x*.116),0,.00077),0);
+ float3 dust=0;
+ if(settings.x>0) dust=dustLayer(ray,visibleDistance,2.5,.06)+dustLayer(ray,visibleDistance,6.5,.14);
+ dust=clamp(dust*(settings.x*.116),0,.00077);
+ float rain=0;
+ if(rainSettings.x>0){
+   rain=rainLayer(position.xy,visibleDistance,22,280,2.2)*.13+
+        rainLayer(position.xy,visibleDistance,38,190,6.0)*.085;
+ }
+ return float4(dust+rain*float3(.75,.85,1),0);
 }
 )";
 }

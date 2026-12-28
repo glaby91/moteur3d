@@ -54,6 +54,23 @@ vec3 dustLayer(vec3 ray,float visibleDistance,float distance,float cellSize){
  }
  return g*illumination;
 }
+uint rainHash(uvec2 p){
+ uint h=p.x*73856093u ^ p.y*19349663u;
+ h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;return h^(h>>16);
+}
+float rainLayer(vec2 pixel,float visible,float cellSize,float speed,float distance){
+ if(visible<=distance)return 0.0;
+ vec2 p=pixel*(768.0/f.skyViewport.y);
+ p.x+=p.y*.22;p.y-=f.atmosphereInfo.w*speed;p/=cellSize;
+ ivec2 cell=ivec2(floor(p));vec2 q=fract(p);
+ uint h=rainHash(uvec2(cell));
+ float a=float(h&65535u)/65535.0,b=float((h>>16)&65535u)/65535.0;
+ if(a>f.atmosphereInfo.z*.72)return 0.0;
+ float dx=abs(q.x-(.18+.64*b));
+ float dy=abs(q.y-(.22+.56*fract(b*7.31)));
+ float streak=clamp(1.0-dx/(1.15/cellSize),0.0,1.0)*clamp(1.0-dy/.35,0.0,1.0);
+ return streak*smoothstep(distance,distance+.35,visible);
+}
 void main(){
 #ifdef ZATM_MSAA
  float depth=subpassLoad(depthInput,0).r;
@@ -65,9 +82,15 @@ void main(){
  vec3 ray=normalize(f.forward.xyz+f.right.xyz*ndc.x*f.right.w+f.up.xyz*ndc.y*f.right.w/f.forward.w);
  float z=.08*10000.0/max(.08,10000.0-depth*(10000.0-.08));
  float visibleDistance=z/max(.05,dot(ray,f.forward.xyz));
- vec3 dust=dustLayer(ray,visibleDistance,2.5,.06)+dustLayer(ray,visibleDistance,6.5,.14);
+ vec3 dust=vec3(0);
+ if(f.atmosphereInfo.x>0.0) dust=dustLayer(ray,visibleDistance,2.5,.06)+dustLayer(ray,visibleDistance,6.5,.14);
  dust=clamp(dust*(f.atmosphereInfo.x*.116),vec3(0),vec3(.00077));
  // Le mode UNORM historique est deja en espace affiche; borne 1% preservee.
  if(f.misc.y<.5)dust*=12.92;
- result=vec4(dust,0);
+ float rain=0.0;
+ if(f.atmosphereInfo.z>0.0){
+   rain=rainLayer(gl_FragCoord.xy,visibleDistance,22.0,280.0,2.2)*.13+
+        rainLayer(gl_FragCoord.xy,visibleDistance,38.0,190.0,6.0)*.085;
+ }
+ result=vec4(dust+rain*vec3(.75,.85,1),0);
 }

@@ -9,6 +9,8 @@
 #include "../../engine/physics/character_controller.h"
 #include "scene_audio.h"
 #include "profile_window.h"
+#include "hardware_lab.h"
+#include "scene_inspector.h"
 #include "benchmark.h"
 #include "benchmark_window.h"
 #include "update_service.h"
@@ -618,10 +620,12 @@ public:
         auto* audioButton=new QPushButton("Audio",settingsBar);
         auto* profileButton=new QPushButton("Profilage",settingsBar);
         auto* benchButton=new QPushButton("Laboratoire",settingsBar);
+        auto* hardwareButton=new QPushButton("Matériel GPU",settingsBar);
+        auto* editorButton=new QPushButton("Éditeur",settingsBar);
         auto* updateButton=new QPushButton("Mises à jour",settingsBar);
         settingsRow->addStretch(); settingsRow->addWidget(modulesButton); settingsRow->addWidget(debugButton); settingsRow->addWidget(physicsButton);
         settingsRow->addWidget(environmentButton); settingsRow->addWidget(atmosphereButton); settingsRow->addWidget(audioButton); settingsRow->addWidget(profileButton);
-        settingsRow->addWidget(benchButton); settingsRow->addWidget(updateButton);
+        settingsRow->addWidget(benchButton); settingsRow->addWidget(hardwareButton); settingsRow->addWidget(editorButton); settingsRow->addWidget(updateButton);
         connect(updateButton,&QPushButton::clicked,this,[this,&updates]{updates.showDialog(this);});
         auto* updateAction=menuBar()->addMenu("Outils")->addAction("Vérifier les mises à jour…");
         connect(updateAction,&QAction::triggered,this,[this,&updates]{updates.showDialog(this);});
@@ -685,6 +689,14 @@ public:
         connect(atmosphereButton,&QPushButton::clicked,this,[this]{ showPanel(atmosphereDock_); });
         connect(audioButton,&QPushButton::clicked,this,[this]{ showPanel(soundDock_); });
         connect(profileButton,&QPushButton::clicked,this,[this]{ openProfiler(); });
+        connect(editorButton,&QPushButton::clicked,this,[this]{
+            if(!sceneInspector_) sceneInspector_=new SceneInspector(scene_.runtime,[this]{view_->refresh();},this);
+            sceneInspector_->show(); sceneInspector_->raise(); sceneInspector_->activateWindow();
+        });
+        connect(hardwareButton,&QPushButton::clicked,this,[this]{
+            if(!hardwareLab_) hardwareLab_=new HardwareLabWindow(this);
+            hardwareLab_->show(); hardwareLab_->raise(); hardwareLab_->activateWindow();
+        });
         connect(benchButton,&QPushButton::clicked,this,[this]{
             if(!benchWindow_)benchWindow_=new BenchmarkWindow(sceneFolder_,this);
             benchWindow_->show();benchWindow_->raise();benchWindow_->activateWindow();
@@ -966,7 +978,7 @@ private:
         auto* weatherForm=new QFormLayout(weather);
         weatherClouds_=new QCheckBox("Nuages animés",weather);
         weatherZ_=new QCheckBox("Z-Atmosphere",weather);
-        weatherZ_->setToolTip("Module présent sans passe GPU. Aucun effet visuel pour le moment.");
+        weatherZ_->setToolTip("Grain lumineux discret sur les chemins GPU compatibles.");
         auto* rainMode=new QComboBox(weather);
         rainMode->addItem("Désactivée",0); rainMode->addItem("Manuelle",1);
         rainMode->addItem("Automatique · nuages et nuit",2);
@@ -974,7 +986,7 @@ private:
         rainStrength->setRange(0,1); rainStrength->setSingleStep(.1); rainStrength->setValue(.35);
         weatherForm->addRow(weatherClouds_); weatherForm->addRow(weatherZ_);
         weatherForm->addRow("Pluie",rainMode); weatherForm->addRow("Intensité",rainStrength);
-        auto* note=new QLabel("Pluie en aperçu 2D. Le mode automatique dépend des nuages et de l’heure de scène.",weather);
+        auto* note=new QLabel("Pluie GPU avec profondeur sur DX11, Vulkan et LT compatibles. Le mode automatique dépend des nuages et de l’heure.",weather);
         note->setWordWrap(true); weatherForm->addRow(note);
         auto* rainTimer=new QTimer(weather); rainTimer->setInterval(50);
         rainClock_.start();
@@ -1048,6 +1060,8 @@ private:
     std::unique_ptr<ScenePhysicsRunner> physicsRunner_;
     SceneAudio audio_;
     QString sceneFolder_;
+    SceneInspector* sceneInspector_=nullptr;
+    HardwareLabWindow* hardwareLab_=nullptr;
     BenchmarkWindow* benchWindow_=nullptr;
     ProfileWindow* profileWindow_=nullptr;
     render::LightingState authoredLighting_;

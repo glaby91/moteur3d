@@ -11,6 +11,11 @@ namespace cse::warp::viewer {
 namespace {
 struct Flag { const char* name; bool render::RenderOptions::*member; };
 const Flag flags[]={
+    {"memorySplit",&render::RenderOptions::memorySplit},{"memoryTextures",&render::RenderOptions::memoryTextures},
+    {"memoryGrid",&render::RenderOptions::memoryGrid},{"memoryShared",&render::RenderOptions::memoryShared},
+    {"memoryDepth",&render::RenderOptions::memoryDepth},{"memoryTiming",&render::RenderOptions::memoryTiming},
+    {"lt2Prepare",&render::RenderOptions::lt2Prepare},
+    {"denoiseDirect",&render::RenderOptions::denoiseDirect},
     {"zAtmosphere",&render::RenderOptions::zAtmosphere},
     {"shadows",&render::RenderOptions::shadows},
     {"reflections",&render::RenderOptions::reflections},

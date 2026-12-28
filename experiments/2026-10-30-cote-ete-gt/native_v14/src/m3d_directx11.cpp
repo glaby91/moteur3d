@@ -159,6 +159,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include <cmath>
 #include <limits>
 #include "m3d_dx11_atmosphere.h"
+#include "../../../../engine/atmosphere/runtime_weather.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -483,7 +484,8 @@ public:
         const int peripheralSetting=peripheralOverride.load(std::memory_order_acquire);
         const char* multiresEnv=peripheralSetting<0
             ?std::getenv("M3D_V17_PERIPHERAL_MULTIREZ"):nullptr;
-        const float atmosphereDensity=scene.underwaterEnvironment?0.f:atmosphere::density();
+        const float atmosphereDensity=scene.underwaterEnvironment?0.f:cse::warp::atmosphere::density();
+        const float rainStrength=scene.underwaterEnvironment?0.f:cse::warp::atmosphere::rain();
         const bool escEnabled=escargotInput&&(queryBvh||rasterEscargot);
         const unsigned genesis010Mode=genesis010::envMode();
         const bool genesis010Reference=m3d::zm006::enabled("CSE_WARP_GENESIS010_REFERENCE");
@@ -493,7 +495,7 @@ public:
         }
         if(genesis010Mode&&genesis010Reference){error=L"GENESIS010 cannot use reference and compute together";return false;}
         // F16's stencil is defined in full-resolution pixel coordinates.
-        const bool multires=!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&(peripheralSetting==1 ||
+        const bool multires=!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&rainStrength<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
             &&w>=320&&h>=240;
         if(!pending_.empty() &&
@@ -596,7 +598,8 @@ public:
         }
         if(escDirect&&!objectOptics_.prepare(device_.Get(),context_.Get(),scene,*queryBvh,escargotInput->build->rasterReceivers,error,&rayGeometry_))return false;
         const char* sharedOpt=std::getenv("M3D_V17_ZMEMORY_SHARED_RAYS");
-        const bool sharedRayUsed=queryBvh&&escEnabled&&(!sharedOpt||std::strcmp(sharedOpt,"0")!=0)&&rayGeometry_.ready(device_.Get(),scene);
+        const int sharedOptOverride=cse::warp::optical::currentOptions().memoryShared;
+        const bool sharedRayUsed=queryBvh&&escEnabled&&(sharedOptOverride>=0 ? sharedOptOverride!=0 : (!sharedOpt||std::strcmp(sharedOpt,"0")!=0))&&rayGeometry_.ready(device_.Get(),scene);
         if(queryBvh)lumaTraceCompute_.setSharedRayGeometry(sharedRayUsed?rayGeometry_.positions():nullptr);
         const unsigned slotIndex=nextReadbackSlot_;
         ReadbackSlot& slot=readbackSlots_[slotIndex];
@@ -671,7 +674,8 @@ public:
             raster_lights::pack(l,scale,cb.lightPositionRadius[i],cb.lightColorIntensity[i],cb.zLightCone[i]);
         });
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
-        if(lumaBvh&&(!gridOpt||std::strcmp(gridOpt,"0")!=0)&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
+        const int gridOptOverride=cse::warp::optical::currentOptions().memoryGrid;
+        if(lumaBvh&&(gridOptOverride>=0 ? gridOptOverride!=0 : (!gridOpt||std::strcmp(gridOpt,"0")!=0))&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
             cb.lt2IndexBounds[2]=m3d::zm006::enabled("CSE_WARP_ZMEMORY007_EMPTY_GRID")?2u:1u;cb.lt2IndexBounds[3]=zMemoryGrid_.words();
         }
         HRESULT hr=S_OK;
@@ -743,7 +747,8 @@ public:
         context_->Unmap(skyConstants_.Get(),0);
         const float clear[4]={cb.sky[0],cb.sky[1],cb.sky[2],1.f};
         const char* timingOpt=std::getenv("M3D_V17_ZMEMORY_TIMING");
-        const bool nativeTimingEnabled=nativeHwnd&&lumaBvh&&!profileEnabled&&(!timingOpt||std::strcmp(timingOpt,"0")!=0);
+        const int timingOptOverride=cse::warp::optical::currentOptions().memoryTiming;
+        const bool nativeTimingEnabled=nativeHwnd&&lumaBvh&&!profileEnabled&&(timingOptOverride>=0 ? timingOptOverride!=0 : (!timingOpt||std::strcmp(timingOpt,"0")!=0));
         zmemory::NativeTiming::Scope nativeTiming(zMemoryTiming_,device_.Get(),context_.Get(),nativeTimingEnabled,solarHour,cam.eye,w,h);
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         ZRasterProfile001 zr(device_.Get(),context_.Get(),w,h,nativeHwnd!=nullptr);zr.mark("lt_compute");
@@ -1048,11 +1053,12 @@ public:
         if(depthPrepass){
             if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
+        const int depthOptOverride=cse::warp::optical::currentOptions().memoryDepth;
             // DX11-R005: reuse the position-only vertex shader for native raster.
             // Primary depth has no pixel shader; reflection clipping still needs full outputs.
             const char* rasterDepth005=std::getenv("CSE_WARP_DX11_LEAN_DEPTH_005");
             const bool nativeLean005=!lumaBvh&&rasterDepth005&&std::strcmp(rasterDepth005,"1")==0;
-            const bool leanDepth=(lumaBvh||nativeLean005)&&!secondary&&depthVs_&&depthLayout_&&(!depthOpt||std::strcmp(depthOpt,"0")!=0);
+            const bool leanDepth=(lumaBvh||nativeLean005)&&!secondary&&depthVs_&&depthLayout_&&(depthOptOverride>=0 ? depthOptOverride!=0 : (!depthOpt||std::strcmp(depthOpt,"0")!=0));
             if(leanDepth){
                 UINT depthStride=split?12u:stride;context_->IASetInputLayout(depthLayout_.Get());
                 context_->IASetVertexBuffers(0,1,&vb,&depthStride,&offset);context_->VSSetShader(depthVs_.Get(),nullptr,0);
@@ -1467,13 +1473,16 @@ public:
         }else if(!drawScene(rtv_.Get(),dsv_.Get(),w,h,false,false))return false;
         zr.mark("atmosphere");
         // Apply atmosphere to primary camera only.
-        const bool atmosphereOn=atmosphereDensity>0.f;
+        const bool atmosphereOn=atmosphereDensity>0.f || rainStrength>0.f;
         if(atmosphereOn){
             context_->OMSetRenderTargets(0,nullptr,nullptr);
             if(sampleCount_>1)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             if(!atmospherePass_.draw(device_.Get(),context_.Get(),atmosphereDepthSrv_.Get(),shadowSrv_.Get(),
                 sampleCount_>1?atmosphereResolveRtv_.Get():rtv_.Get(),raster_.Get(),scene,cam,shadows,
-                sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,shadowDepthScale_,error))return false;
+                sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,shadowDepthScale_,rainStrength,
+                cse::warp::optical::currentOptions().weatherSeconds,daylight,lampFactor,error))return false;
+            auto& weather=cse::warp::optical::currentOptions();
+            weather.atmosphereApplied=atmosphereDensity>0.f; weather.rainApplied=rainStrength>0.f;
             ++drawCalls;
         }
         nativeTiming.mark(3);frameProfile.mark(3);zr.mark("resolve_copy");
@@ -2282,9 +2291,11 @@ private:
         const bool requestNru=nru013::enabled()&&!lumaTrace;
         const bool requestedStatic=staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
         const char* splitOpt=std::getenv("M3D_V17_ZMEMORY_VERTEX_SPLIT");
-        const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(!splitOpt||std::strcmp(splitOpt,"0")!=0);
+        const int splitOptOverride=cse::warp::optical::currentOptions().memorySplit;
+        const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(splitOptOverride>=0 ? splitOptOverride!=0 : (!splitOpt||std::strcmp(splitOpt,"0")!=0));
         const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
-        const bool compactTextures=lumaTrace&&(!textureOpt||std::strcmp(textureOpt,"0")!=0);
+        const int textureOptOverride=cse::warp::optical::currentOptions().memoryTextures;
+        const bool compactTextures=lumaTrace&&(textureOptOverride>=0 ? textureOptOverride!=0 : (!textureOpt||std::strcmp(textureOpt,"0")!=0));
         const bool dedupTextures=compactTextures&&m3d::zm006::enabled("CSE_WARP_ZMEMORY006_TEXTURES");
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
            (vertices_||boxInstances_||ellipseInstances_) &&

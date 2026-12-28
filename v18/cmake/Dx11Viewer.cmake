@@ -21,6 +21,8 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/engine/physics/collision_world.cpp"
     "${V18_REPOSITORY_ROOT}/engine/physics/character_controller.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_audio.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/scene_inspector.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/hardware_lab.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/profile_window.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark_window.cpp"

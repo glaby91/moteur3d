@@ -42,6 +42,8 @@ struct RenderSettingsPanel::Impl {
     QSpinBox *samples{}, *bounces{};
     QDoubleSpinBox* atmosphereGain{};
     QCheckBox* atmosphere{};
+    QCheckBox *ltPrepare{}, *directDenoise{};
+    QCheckBox *memSplit{}, *memTextures{}, *memGrid{}, *memShared{}, *memDepth{}, *memTiming{};
     QCheckBox *cull{}, *dynamic{}, *hybrid{}, *balance{}, *filmic{}, *clouds{}, *reflections{},
         *esc{}, *snail{}, *zr{}, *reflectionCull{}, *prepass{}, *ze2{}, *temporal{},
         *shared{}, *atomic{}, *width{}, *progressive{}, *denoise{}, *edge{}, *fast{};
@@ -69,6 +71,9 @@ struct RenderSettingsPanel::Impl {
         clouds=toggle(light,"Nuages animés",false);
         auto* optical=section(layout,"Optique et LumaTrace");
         lt=choices(optical,"LumaTrace",{{"LT1",1},{"LT2",2},{"LT2.5",25}},25);
+        ltPrepare=toggle(optical,"Préparation LT2 en arrière-plan",true);
+        directDenoise=toggle(optical,"Débruitage direct · réservé",false);
+        directDenoise->setToolTip("Option transmise au contrat, filtre GPU encore à raccorder.");
         esc=toggle(optical,"Z-Escargot",true);
         snail=toggle(optical,"Snail Vision",false);
         zr=toggle(optical,"Z-Reflect",false);
@@ -79,13 +84,20 @@ struct RenderSettingsPanel::Impl {
         shared=toggle(optical,"ZE2 · éclairage GPU partagé",true);
         atomic=toggle(optical,"ZE2 · sources atomiques expérimentales",false);
         width=toggle(optical,"Tri par largeur R015",true);
+        auto* memory=section(layout,"Z-Memory · DirectX 11");
+        memSplit=toggle(memory,"Séparer les sommets de position",true);
+        memTextures=toggle(memory,"Textures compactes",true);
+        memGrid=toggle(memory,"Grille de lumières",true);
+        memShared=toggle(memory,"Géométrie de rayons partagée",true);
+        memDepth=toggle(memory,"Pré-passe profondeur",true);
+        memTiming=toggle(memory,"Mesures GPU natives",true);
         auto* atmosphereForm=section(layout,"Z-Atmosphere");
         atmosphere=toggle(atmosphereForm,"Activer le module expérimental",false);
-        atmosphere->setToolTip("Structure disponible. Passe GPU non implémentée, aucun effet visuel.");
+        atmosphere->setToolTip("Grain additif discret sur les backends GPU compatibles.");
         atmosphereGain=new QDoubleSpinBox; atmosphereGain->setDecimals(5);
         atmosphereGain->setRange(0,.0066); atmosphereGain->setSingleStep(.0001); atmosphereGain->setValue(.002);
         atmosphereForm->addRow("Gain du grain",atmosphereGain);
-        atmosphereForm->addRow("Passe GPU",new QLabel("Non disponible"));
+        atmosphereForm->addRow("Passe GPU",new QLabel("DX11 / Vulkan selon le chemin de rendu"));
         auto* global=section(layout,"Éclairage global");
         gi=choices(global,"GI Compute",{{"Low · 1 rebond / 1 échantillon",0},
             {"Premium · 2 rebonds / 2 échantillons",1},{"HighEnd · 3 rebonds / 4 échantillons",2}},1);
@@ -123,7 +135,7 @@ struct RenderSettingsPanel::Impl {
         QObject::connect(zr,&QCheckBox::toggled,owner,[this](bool on) {
             if (on) { QSignalBlocker block(esc); esc->setChecked(false); } publish();
         });
-        for (auto* box:{atmosphere,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
+        for (auto* box:{memSplit,memTextures,memGrid,memShared,memDepth,memTiming,ltPrepare,directDenoise,atmosphere,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
                         ze2,temporal,shared,atomic,width,progressive,denoise,edge,fast})
             QObject::connect(box,&QCheckBox::toggled,owner,[this](bool){publish();});
         for (auto* box:{lt,gi})
@@ -153,6 +165,11 @@ struct RenderSettingsPanel::Impl {
             const QString key=QString("Render/")+entry.first;
             if (settings.contains(key)) entry.second->setChecked(settings.value(key).toBool());
         }
+        const std::pair<const char*,QCheckBox*> memoryChecks[]={{"memorySplit",memSplit},{"memoryTextures",memTextures},
+            {"memoryGrid",memGrid},{"memoryShared",memShared},{"memoryDepth",memDepth},{"memoryTiming",memTiming}};
+        for(const auto& entry:memoryChecks) entry.second->setChecked(settings.value(QString("Render/")+entry.first,true).toBool());
+        ltPrepare->setChecked(settings.value("Render/lt2Prepare",true).toBool());
+        directDenoise->setChecked(settings.value("Render/denoiseDirect",false).toBool());
         atmosphere->setChecked(settings.value("Render/zAtmosphere",false).toBool());
         atmosphereGain->setValue(settings.value("Render/zAtmosphereGain",.002).toDouble());
         samples->setValue(settings.value("Render/samples",samples->value()).toInt());
@@ -171,6 +188,14 @@ struct RenderSettingsPanel::Impl {
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
             {"progressive",progressive},{"denoise",denoise},{"edge",edge}};
         for (const auto& entry:checks) settings.setValue(QString("Render/")+entry.first,entry.second->isChecked());
+        settings.setValue("Render/memorySplit",memSplit->isChecked());
+        settings.setValue("Render/memoryTextures",memTextures->isChecked());
+        settings.setValue("Render/memoryGrid",memGrid->isChecked());
+        settings.setValue("Render/memoryShared",memShared->isChecked());
+        settings.setValue("Render/memoryDepth",memDepth->isChecked());
+        settings.setValue("Render/memoryTiming",memTiming->isChecked());
+        settings.setValue("Render/lt2Prepare",ltPrepare->isChecked());
+        settings.setValue("Render/denoiseDirect",directDenoise->isChecked());
         settings.setValue("Render/zAtmosphere",atmosphere->isChecked());
         settings.setValue("Render/zAtmosphereGain",atmosphereGain->value());
         settings.setValue("Render/samples",samples->value());
@@ -184,7 +209,8 @@ struct RenderSettingsPanel::Impl {
         preset->setEnabled(raster); aniso->setEnabled(raster); dynamic->setEnabled(raster);
         lod->setEnabled(raster && dynamic->isChecked()); cull->setEnabled(raster);
         hybrid->setEnabled(raster); balance->setEnabled(raster); filmic->setEnabled(raster); clouds->setEnabled(raster);
-        lt->setEnabled(luma); gi->setEnabled(compute);
+        lt->setEnabled(luma); ltPrepare->setEnabled(luma && lt->currentData().toInt()>1);
+        directDenoise->setEnabled(false); gi->setEnabled(compute);
         for (auto* w:{static_cast<QWidget*>(samples),static_cast<QWidget*>(bounces),static_cast<QWidget*>(progressive),
                       static_cast<QWidget*>(denoise),static_cast<QWidget*>(edge)}) w->setEnabled(cpu);
         esc->setEnabled(optical); snail->setEnabled(optical && esc->isChecked()); zr->setEnabled(luma && !esc->isChecked());
@@ -193,8 +219,14 @@ struct RenderSettingsPanel::Impl {
         ze2->setEnabled(ze); temporal->setEnabled(ze && ze2->isChecked());
         shared->setEnabled(ze && ze2->isChecked() && backend!="vulkan"); atomic->setEnabled(shared->isEnabled());
         width->setEnabled(ze);
+        const bool memoryAvailable=luma && lt->currentData().toInt()>1;
+        for(auto* box:{memSplit,memTextures,memGrid,memShared,memDepth,memTiming}) box->setEnabled(memoryAvailable);
         render::RenderOptions o;
+        o.memorySplit=memSplit->isChecked(); o.memoryTextures=memTextures->isChecked();
+        o.memoryGrid=memGrid->isChecked(); o.memoryShared=memShared->isChecked();
+        o.memoryDepth=memDepth->isChecked(); o.memoryTiming=memTiming->isChecked();
         o.zAtmosphere=atmosphere->isChecked(); o.zAtmosphereGain=atmosphereGain->value();
+        o.lt2Prepare=ltPrepare->isChecked(); o.denoiseDirect=directDenoise->isChecked();
         o.rasterAnisotropy=unsigned(aniso->currentData().toInt()); o.rasterLodPercent=unsigned(lod->currentData().toInt());
         o.rasterCull=cull->isChecked(); o.rasterDynamicLod=dynamic->isChecked();
         o.rasterHybridLight=hybrid->isChecked(); o.rasterColorBalance=balance->isChecked();

@@ -38,6 +38,7 @@
 #include "vulkan_dirty_policy.h"
 #include "../weather/clouds.h"
 #include "../atmosphere/atmosphere.h"
+#include "../../engine/atmosphere/runtime_weather.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
@@ -2511,8 +2512,10 @@ class VulkanRaster final {
         }
         f.misc[0]=float(std::min(lights,kLights));
         f.misc[1]=srgbColorEnabled_?1.f:0.f; // linear shader -> sRGB framebuffer output
-        f.atmosphereInfo[0]=scene.underwaterEnvironment?0.f:atmosphere::density();
+        f.atmosphereInfo[0]=scene.underwaterEnvironment?0.f:cse::warp::atmosphere::density();
         f.atmosphereInfo[1]=atmosphere::maxDistance;
+        f.atmosphereInfo[2]=scene.underwaterEnvironment?0.f:cse::warp::atmosphere::rain();
+        f.atmosphereInfo[3]=cse::warp::optical::currentOptions().weatherSeconds;
         if(f.atmosphereInfo[0]>0.f)f.atmosphereLights=atmosphere::selectLights(scene,cam,daylight,lampFactor);
         memcpy(uniform_.mapped,&f,sizeof(f));flush(uniform_);
     }
@@ -2866,7 +2869,10 @@ public:
                 vkCmdDraw(cmd_,transparentCount_,1,0,0);drawCalls++;
             }
             vkCmdNextSubpass(cmd_,VK_SUBPASS_CONTENTS_INLINE);
-            if(!scene.underwaterEnvironment&&atmosphere::density()>0.f){
+            if(!scene.underwaterEnvironment&&(cse::warp::atmosphere::density()>0.f||cse::warp::atmosphere::rain()>0.f)){
+                auto& weather=cse::warp::optical::currentOptions();
+                weather.atmosphereApplied=cse::warp::atmosphere::density()>0.f;
+                weather.rainApplied=cse::warp::atmosphere::rain()>0.f;
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,atmospherePipeline_);
                 vkCmdDraw(cmd_,3,1,0,0);++drawCalls;
             }

@@ -6,6 +6,9 @@ namespace cse::warp::optical {
 struct Options {
     int zReflect=-1, reflectionCull=-1, reflectionPrepass=-1;
     int ze2=-1, ze2Temporal=-1, ze2SharedLight=-1, ze2AtomicSources=-1, widthBucket=-1;
+    float atmosphereDensity=-1.f, rainStrength=0.f, weatherSeconds=0.f;
+    int memorySplit=-1, memoryTextures=-1, memoryGrid=-1, memoryShared=-1, memoryDepth=-1, memoryTiming=-1;
+    bool atmosphereApplied=false, rainApplied=false;
 };
 // Defined in the shared engine library so the host module and native
 // renderer see the same thread-local state across DLL boundaries.

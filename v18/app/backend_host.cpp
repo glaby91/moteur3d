@@ -262,7 +262,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     const bool displayNative=request.output.kind==render::OutputKind::NativeTarget && request.output.native.window;
     const auto route=presentationRoute(displayNative,
         (api_->get_info()->capabilities & CSE_WARP_CAP_NATIVE_PRESENT)!=0,
-        forceReadback_ || request.options.snailVision || requestedRain(request)>0);
+        forceReadback_ || request.options.snailVision);
     const bool backendNative=route==PresentationRoute::NativeBackend;
     if (backendNative) presenter_.reset();
     image={};
@@ -308,7 +308,9 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         (escActive && request.options.snailVision ? CSE_WARP_ESCARGOT_SNAIL_VISION : 0u)};
     CseWarpExtensionV1 extension{sizeof(extension), 1, CSE_WARP_EXT_Z_ESCARGOT, &esc, sizeof(esc), 0};
     CseWarpRasterMsaaV1 msaa{sizeof(msaa), request.options.msaaSamples};
-    CseWarpLumaTraceOptionsV1 luma{sizeof(luma),request.options.lumaProfile,0,0};
+    CseWarpLumaTraceOptionsV1 luma{sizeof(luma),request.options.lumaProfile,
+        (request.options.lt2Prepare ? CSE_WARP_LUMATRACE_LT2_PREPARE : 0u) |
+        (request.options.denoiseDirect ? CSE_WARP_LUMATRACE_DENOISE_DIRECT : 0u),0};
     CseWarpGiProfileOptionsV1 gi{sizeof(gi),request.options.computeGiProfile};
     const auto flag=[](bool on,uint32_t bit){ return on ? bit : 0u; };
     const auto& opt=request.options;
@@ -327,6 +329,12 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     CseWarpRasterQualityV1 quality{sizeof(quality),opt.rasterAnisotropy,opt.rasterLodPercent,qualityFlags};
     CseWarpFunctionProfileV1 profiling{sizeof(profiling),request.options.functionProfiling ? 1u : 0u};
     CseWarpZAtmosphereOptionsV1 atmosphere{sizeof(atmosphere),opt.zAtmosphere ? 1u : 0u,float(opt.zAtmosphereGain),0};
+    CseWarpMemoryOptionsV1 memory{sizeof(memory),
+        flag(opt.memorySplit,CSE_WARP_MEMORY_SPLIT) | flag(opt.memoryTextures,CSE_WARP_MEMORY_TEXTURES) |
+        flag(opt.memoryGrid,CSE_WARP_MEMORY_GRID) | flag(opt.memoryShared,CSE_WARP_MEMORY_SHARED) |
+        flag(opt.memoryDepth,CSE_WARP_MEMORY_DEPTH) | flag(opt.memoryTiming,CSE_WARP_MEMORY_TIMING)};
+    CseWarpWeatherOptionsV1 weather{sizeof(weather),float(requestedRain(request)),
+        float(std::fmod(std::max(0.,opt.weatherSeconds),4096.)),0};
     CseWarpExtensionV1 extensions[] = {extension,
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_MSAA, &msaa, sizeof(msaa), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0},
@@ -334,7 +342,9 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_OPTICAL_OPTIONS, &optical, sizeof(optical), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_FUNCTION_PROFILE, &profiling, sizeof(profiling), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_QUALITY, &quality, sizeof(quality), 0},
-        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_Z_ATMOSPHERE, &atmosphere, sizeof(atmosphere), 0}};
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_Z_ATMOSPHERE, &atmosphere, sizeof(atmosphere), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_Z_MEMORY, &memory, sizeof(memory), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_WEATHER, &weather, sizeof(weather), 0}};
     frame.extensions=extensions; frame.extension_count=uint32_t(sizeof(extensions)/sizeof(extensions[0]));
     CseWarpOutputV1 output{}; output.struct_size=sizeof(output); output.width=extent.width; output.height=extent.height;
     output.pixel_format=CSE_WARP_PIXEL_BGRA8;
@@ -415,7 +425,10 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
         }
     }
-    const bool rainDrawn=drawRain(image,request);
+    const auto backendDiag=QJsonDocument::fromJson(QByteArray(metrics,
+        int(std::min<uint32_t>(result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))))).object();
+    const bool gpuRain=backendDiag.value("weather").toObject().value("rain_applied").toBool();
+    const bool rainDrawn=gpuRain || drawRain(image,request);
     if (displayNative && !backendNative) {
         if (!presenter_) presenter_=std::make_unique<GpuPresenter>();
         if (!presenter_->present(quintptr(request.output.native.window),image,software_,error)) return false;
@@ -432,7 +445,8 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         auto data=QJsonDocument::fromJson(diagnostics->toUtf8()).object();
         data.insert("presentation",backendNative ? "native_gpu" : displayNative ? "gpu_upload" : "offscreen");
         data.insert("rain",QJsonObject{{"requested",request.options.rainMode!=0},
-            {"drawn",rainDrawn},{"strength",requestedRain(request)},{"implementation","screen_space_cpu_preview"}});
+            {"drawn",rainDrawn},{"strength",requestedRain(request)},
+            {"implementation",gpuRain ? "gpu_depth" : rainDrawn ? "cpu_preview" : "off"}});
         *diagnostics=QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
     }
     return true;

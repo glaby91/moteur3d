@@ -258,7 +258,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "030",
+      "revision": "031",
       "engines": [
         "v16",
         "v17"
@@ -336,7 +336,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v16",
         "v17"
@@ -399,7 +399,7 @@
     },
     {
       "id": "z_atmosphere",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v16",
         "v17"
@@ -543,7 +543,7 @@
     },
     {
       "id": "z_memory",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v17"
       ],
@@ -873,7 +873,7 @@
     },
     {
       "id": "render_request",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v18"
       ],
@@ -905,7 +905,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "006",
+      "revision": "007",
       "engines": ["v18"],
       "optional": true,
       "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",
@@ -927,23 +927,30 @@
         "v18/app/scene_physics_runner.cpp",
         "v18/app/rain_overlay.h",
         "v18/app/rain_overlay.cpp"
+      ,
+        "v18/app/hardware_lab.h",
+        "v18/app/hardware_lab.cpp",
+        "v18/app/scene_inspector.h",
+        "v18/app/scene_inspector.cpp"
       ]
     },
     {
       "id": "z_atmosphere_v18",
-      "revision": "001",
+      "revision": "002",
       "engines": ["v18"],
       "optional": true,
-      "description": "Z-Atmosphere settings and backend contract; GPU pass not yet installed.",
+      "description": "Z-Atmosphere GPU additive pass for compatible DX11 and Vulkan paths.",
       "dependencies": ["render_request"],
-      "sources": ["engine/atmosphere/z_atmosphere.h"]
+      "sources": ["engine/atmosphere/z_atmosphere.h",
+        "engine/atmosphere/runtime_weather.h"
+      ]
     },
     {
       "id": "weather_v18",
-      "revision": "001",
+      "revision": "002",
       "engines": ["v18"],
       "optional": true,
-      "description": "Cloud and night dependent rain policy.",
+      "description": "Cloud and night dependent rain policy with GPU depth composition and CPU preview fallback.",
       "dependencies": ["render_request"],
       "sources": ["engine/atmosphere/weather.h"]
     }

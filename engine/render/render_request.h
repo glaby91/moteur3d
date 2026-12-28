@@ -148,6 +148,8 @@ struct RenderOptions {
     bool rasterCull = true, rasterDynamicLod = true;
     bool rasterHybridLight = true, rasterColorBalance = true;
     bool rasterFilmic = false, rasterClouds = false;
+    bool memorySplit=true, memoryTextures=true, memoryGrid=true, memoryShared=true, memoryDepth=true, memoryTiming=true;
+    bool lt2Prepare = true, denoiseDirect = false;
     unsigned lumaProfile = 25; // 1, 2 or 25
     unsigned computeGiProfile = 1; // low, premium, high end
     bool escargot = true;

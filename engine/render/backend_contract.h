@@ -170,6 +170,12 @@ typedef struct CseWarpExtensionV1 {
 #define CSE_WARP_EXT_FUNCTION_PROFILE "org.cse.warp.function-profile"
 #define CSE_WARP_EXT_RASTER_QUALITY "org.cse.warp.raster.quality"
 #define CSE_WARP_EXT_Z_ATMOSPHERE "org.cse.warp.z-atmosphere"
+#define CSE_WARP_EXT_Z_MEMORY "org.cse.warp.z-memory"
+typedef struct CseWarpMemoryOptionsV1 { uint32_t struct_size; uint32_t flags; } CseWarpMemoryOptionsV1;
+enum { CSE_WARP_MEMORY_SPLIT=1u<<0, CSE_WARP_MEMORY_TEXTURES=1u<<1,
+       CSE_WARP_MEMORY_GRID=1u<<2, CSE_WARP_MEMORY_SHARED=1u<<3,
+       CSE_WARP_MEMORY_DEPTH=1u<<4, CSE_WARP_MEMORY_TIMING=1u<<5 };
+#define CSE_WARP_EXT_WEATHER "org.cse.warp.weather"
 typedef struct CseWarpFunctionProfileV1 {
     uint32_t struct_size;
     uint32_t enabled;
@@ -184,6 +190,13 @@ enum {
     CSE_WARP_OPT_WIDTH_BUCKET = 1u << 6,
     CSE_WARP_OPT_ZE2 = 1u << 7
 };
+typedef struct CseWarpWeatherOptionsV1 {
+    uint32_t struct_size;
+    float rain_strength;
+    float seconds;
+    uint32_t reserved;
+} CseWarpWeatherOptionsV1;
+
 typedef struct CseWarpZAtmosphereOptionsV1 {
     uint32_t struct_size;
     uint32_t enabled;
