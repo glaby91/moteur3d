@@ -10,6 +10,7 @@ class QCheckBox;
 class QPushButton;
 class QLabel;
 class QTimer;
+class QProgressBar;
 class QCloseEvent;
 namespace cse::warp::viewer {
 class BenchmarkWindow final : public QDialog {
@@ -34,6 +35,7 @@ private:
     QCheckBox *dx_,*vk_,*lt_,*compute_,*cpu_,*upload_,*remote_;
     QPushButton *start_,*cancel_;
     QLabel* status_;
+    QProgressBar* progress_;
     QByteArray stdoutBuffer_,stderrBuffer_;
     int reportedSteps_=0;
     bool closeAfter_=false;

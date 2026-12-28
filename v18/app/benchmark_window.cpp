@@ -18,6 +18,7 @@
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QTimer>
@@ -27,7 +28,7 @@
 
 namespace cse::warp::viewer {
 BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),scene_(std::move(scene)) {
-    setWindowTitle("CSE WARP — Laboratoire de performance"); setWindowFlag(Qt::Window,true); resize(720,580);
+    setWindowTitle("CSE WARP — Laboratoire de performance"); setWindowFlag(Qt::Window,true); resize(720,640);
     auto* layout=new QVBoxLayout(this); auto* form=new QFormLayout;
     mode_=new QComboBox(this); mode_->addItem("Rapide"); mode_->addItem("Complet");
     form->addRow("Campagne",mode_);
@@ -71,6 +72,9 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     connect(remote_,&QCheckBox::toggled,scriptHash_,&QWidget::setEnabled);
     layout->addWidget(upload_); auto* repoForm=new QFormLayout;repoForm->addRow("Dépôt",repository_);layout->addLayout(repoForm);
     connect(upload_,&QCheckBox::toggled,repository_,&QWidget::setEnabled);
+    progress_=new QProgressBar(this);
+    progress_->setRange(0,1000); progress_->setValue(0);
+    progress_->setFormat("%p %"); layout->addWidget(progress_);
     status_=new QLabel("Prêt. Les campagnes utilisent un processus séparé.",this);
     status_->setWordWrap(true);layout->addWidget(status_);layout->addStretch();
     auto* actions=new QHBoxLayout;start_=new QPushButton("Lancer",this);cancel_=new QPushButton("Annuler",this);
@@ -87,11 +91,14 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     connect(open,&QPushButton::clicked,this,[this]{QDesktopServices::openUrl(QUrl::fromLocalFile(runDir_.isEmpty()?output_->text():runDir_));});
     connect(process_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
         if(e==QProcess::FailedToStart) {timer_->stop();start_->setEnabled(true);cancel_->setEnabled(false);
+            progress_->setRange(0,1000); progress_->setValue(0);
             record("Démarrage impossible · "+process_->errorString());
             status_->setText("Démarrage impossible · "+process_->errorString());}
     });
     connect(process_,&QProcess::finished,this,[this](int code,QProcess::ExitStatus exit){
         timer_->stop();drain(true);poll();start_->setEnabled(true);cancel_->setEnabled(false);
+        if (progress_->maximum()==0) progress_->setRange(0,1000);
+        if (code==0 || code==4) progress_->setValue(1000);
         record(QString("Processus terminé · code %1 · %2").arg(code).arg(exit==QProcess::NormalExit?"normal":"interrompu"));
         status_->setText(code==0 && exit==QProcess::NormalExit ? "Campagne terminée · "+runDir_
             : code==2 ? "Campagne annulée · résultats partiels conservés"
@@ -155,6 +162,7 @@ void BenchmarkWindow::start() {
         resetLog();
         record("Scénario distant · "+url.host()+" · dossier "+runDir_);
         start_->setEnabled(false);cancel_->setEnabled(true);status_->setText("Téléchargement et vérification du script…");
+        progress_->setRange(0,0);
         process_->start(ps,args);timer_->start();return;
     }
     QStringList backends;
@@ -177,6 +185,7 @@ void BenchmarkWindow::start() {
     resetLog();
     record("Campagne locale · "+runDir_);
     start_->setEnabled(false);cancel_->setEnabled(true);status_->setText("Démarrage…");
+    progress_->setRange(0,0);
     process_->start(QCoreApplication::applicationFilePath(),args);timer_->start();
 }
 void BenchmarkWindow::cancel() {
@@ -231,7 +240,30 @@ void BenchmarkWindow::poll() {
         }
     }
     QFile f(QDir(runDir_).filePath("benchmark.progress.txt"));
-    if(f.open(QIODevice::ReadOnly))status_->setText(QString::fromUtf8(f.readAll()));
+    const bool hasProgress=f.open(QIODevice::ReadOnly);
+    const auto progressText=hasProgress ? QString::fromUtf8(f.readAll()) : QString();
+    if (progressText.startsWith("ERROR") || progressText.startsWith("CANCELLED")) {
+        status_->setText(progressText); return;
+    }
+    QFile state(QDir(runDir_).filePath("benchmark.state.json"));
+    if (state.open(QIODevice::ReadOnly)) {
+        const auto obj=QJsonDocument::fromJson(state.readAll()).object();
+        if (!obj.isEmpty()) {
+            const int total=obj.value("total").toInt();
+            const int done=obj.value("completed").toInt();
+            const double fraction=obj.value("fraction").toDouble();
+            if (total>0) {
+                progress_->setRange(0,1000);
+                progress_->setValue(qBound(0,int(1000*(done+qBound(0.,fraction,1.))/total),1000));
+                progress_->setFormat(QString("%p % · %1 / %2").arg(done).arg(total));
+            } else {
+                progress_->setRange(0,0);
+            }
+            status_->setText(obj.value("message").toString());
+            return;
+        }
+    }
+    if (hasProgress) status_->setText(progressText);
 }
 void BenchmarkWindow::closeEvent(QCloseEvent* e) {
     if(process_->state()!=QProcess::NotRunning) {closeAfter_=true;cancel();e->ignore();return;}

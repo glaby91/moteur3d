@@ -174,6 +174,12 @@ int runBenchmark(const QStringList& args) {
     if(out.isEmpty() || !QDir().mkpath(out)) {progress("ERROR Dossier de sortie invalide");return 1;}
     QDir dir(out);
     progressFile=dir.filePath("benchmark.progress.txt");
+    const auto stateFile=dir.filePath("benchmark.state.json");
+    auto state=[&](int done,int total,double fraction,const QString& message) {
+        const QJsonObject obj{{"completed",done},{"total",total},{"fraction",fraction},{"message",message}};
+        save(stateFile,QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    };
+    state(0,0,0,"Chargement de la scène…");
     const bool full=arg(args,"--benchmark-mode","quick")=="full";
     const auto durationArg=arg(args,"--benchmark-duration-seconds",full?"14400":"600");
     bool durationOk=false;
@@ -226,6 +232,7 @@ int runBenchmark(const QStringList& args) {
             caseCount+=views.size()*(configured.variants.empty() ? (optical ? 2 : 1) : configured.variants.size());
         }
         const double secondsPerCase=caseCount ? double(duration)/caseCount : 0.;
+        int completedCases=0;
         const QString cancel=arg(args,"--benchmark-cancel-file");
         auto cancelled=[&]{return !cancel.isEmpty() && QFile::exists(cancel);};
         RenderWorker worker(args.contains("--software"));
@@ -262,6 +269,9 @@ int runBenchmark(const QStringList& args) {
                 ProfileSummary profile; QJsonObject lastDiagnostics;
                 std::chrono::steady_clock::time_point measuredStart;
                 progress("CASE "+backend+" "+scene.viewpoints[view].id+" "+variant);
+                const QString caseName=backend+" · "+scene.viewpoints[view].id+" · "+variant;
+                state(completedCases,int(caseCount),0,"Préparation · "+caseName);
+                auto lastUpdate=std::chrono::steady_clock::now();
                 for(int i=-warmup;;++i) {
                     if(i==0)measuredStart=std::chrono::steady_clock::now();
                     if(cancelled()) {writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;}
@@ -281,6 +291,15 @@ int runBenchmark(const QStringList& args) {
                         lastDiagnostics=diag;lastDiagnostics.remove("function_profile");
                         if(raw.size()<256)raw.append(QJsonObject{{"wall_ms",ms},{"worker_ms",frame.milliseconds}});
                         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-measuredStart).count();
+                        const auto now=std::chrono::steady_clock::now();
+                        if (std::chrono::duration<double>(now-lastUpdate).count()>=0.5) {
+                            const double byTime=secondsPerCase>0 ? elapsed/secondsPerCase : 1.;
+                            const double byCount=double(wall.size())/minimumRepeats;
+                            const double fraction=std::min(0.99,std::min(byTime,byCount));
+                            state(completedCases,int(caseCount),fraction,
+                                QString("%1 · %2 images · %3 s").arg(caseName).arg(int(wall.size())).arg(elapsed,0,'f',1));
+                            lastUpdate=now;
+                        }
                         if(int(wall.size())>=minimumRepeats && elapsed>=secondsPerCase)break;
                     }
                 }
@@ -293,6 +312,8 @@ int runBenchmark(const QStringList& args) {
                 row.insert("wall",statistics(wall)); row.insert("worker",statistics(renderTime)); row.insert("samples",raw);
                 if(failure.isEmpty()) row.insert("comparison",compare(baseline,meta,row));
                 results.append(row);
+                ++completedCases;
+                state(completedCases,int(caseCount),0,"Terminé · "+caseName);
                 if(!writeReport("benchmark.partial.json","running")) {progress("ERROR Écriture impossible");return 1;}
             }
         }
@@ -300,6 +321,7 @@ int runBenchmark(const QStringList& args) {
             progress("ERROR Export impossible");return 1;
         }
         QFile::remove(dir.filePath("benchmark.partial.json"));
+        state(completedCases,int(caseCount),0,anyFailure ? "Campagne terminée avec erreurs" : "Campagne terminée");
         const auto upload=arg(args,"--benchmark-upload-repo");
         if(!upload.isEmpty()) {
             QString error;
