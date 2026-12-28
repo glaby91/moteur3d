@@ -2330,7 +2330,7 @@ class VulkanRaster final {
             // option is selected when the scene is built; otherwise use original draws.
             const char* retain002=std::getenv("CSE_WARP_VLK_PACK_BOXES_002");
             if(!fastBoxCache_&&retain002&&std::strcmp(retain002,"1")==0)packedSource002_=boxData;
-            constexpr size_t boxBatch=128;
+            const size_t boxBatch=scene.sourceObjects.empty()?128u:1u;
             for(size_t first=0;first<boxData.size();first+=boxBatch){
                 const size_t end=std::min(first+boxBatch,boxData.size());
                 Chunk chunk;chunk.first=uint32_t(first);chunk.count=uint32_t(end-first);
@@ -2381,7 +2381,14 @@ class VulkanRaster final {
                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         constexpr size_t chunkSize=4096*3;
         const size_t drawIndexCount=prepareEnabled?prepared.indices.size():geometryVertices.size();
-        for(size_t first=0;first<drawIndexCount;first+=chunkSize){
+        size_t firstFallback=0;
+        for(const auto& span:mesh.objectSpans){
+            Chunk c{};c.first=span.first;c.count=span.count;
+            c.lo=span.mn;c.hi=span.mx;chunks_.push_back(c);
+            firstFallback=size_t(span.first)+span.count;
+        }
+        // Ground and non-V18 scenes retain their existing chunk bounds.
+        for(size_t first=firstFallback;first<drawIndexCount;first+=chunkSize){
             const size_t end=std::min(first+chunkSize,drawIndexCount);
             Chunk c;c.first=uint32_t(first);c.count=uint32_t(end-first);
             const auto vertexAt=[&](size_t i)->const Vertex&{
@@ -2717,9 +2724,9 @@ public:
             // Same culling, same primitive order; share visibility across passes.
             {
                 const auto test=[&](const Chunk& c){return visible(c,cam);};
-                collectVisibleRanges(chunks_,visibleMesh_,test,mergeVisibleDraws_);
-                collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_);
-                collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_);
+                collectVisibleRanges(chunks_,visibleMesh_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
+                collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
+                collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
             }
             // VLK-R002: per-frame-slot packed visible box stream.
             uint32_t packedCount002=0;

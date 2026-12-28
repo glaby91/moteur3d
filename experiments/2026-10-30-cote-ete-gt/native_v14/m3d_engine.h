@@ -92,8 +92,14 @@ inline bool validCpuPbrWorkload(int width,int height,uint64_t samples) noexcept 
 }
 enum class Kind:uint8_t{Triangle=0,Box=1,RoundBox=2,Capsule=3,Cone=4,Ellipse=5};
 struct Obj { Kind kind{}; uint8_t mat=0; V mn,mx,a,b,c,n0,n1,n2,uv0,uv1,uv2,center,core; float r=0,r1=0,k=0,len=0,len2=0; };
-// Optional immutable source-box metadata for GPU raster instancing.
-// The actual triangles remain in Scene::obj for CPU/Compute/BVH equivalence.
+// V18 authored object boundaries in the legacy triangle stream. Bounds are
+// world-space and updated with the instance, independently of camera visibility.
+struct SourceObject {
+ std::uint64_t id=0;
+ std::uint32_t firstTriangle=0,triangleCount=0;
+ V mn{},mx{},visibilityMin{},visibilityMax{};
+};
+// Optional source-box metadata for GPU raster instancing.
 struct SourceBox {
     uint32_t firstTriangle=0, triangleCount=0;
     V mn{},mx{};
@@ -212,7 +218,7 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
 // Immutable, scene-authored optical patches. No GPU allocations per descriptor.
 struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bool leaf=true; };
 struct OpticalPlane { V normal{},lo{},hi{}; double offset=0,area=0; int side=0; bool forced=false; std::vector<uint32_t> triangles; };
-struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::vector<Obj> obj; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
+struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::vector<Obj> obj; std::vector<SourceObject> sourceObjects; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
  // Authored, immutable view targets; never the current camera.
  std::vector<V> shadowFocusPoints;
  // LumaTrace2 authoring: 0=automatic, 1..4=forced, 255=unspecified/legacy.

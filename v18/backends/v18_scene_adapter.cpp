@@ -330,39 +330,83 @@ void appendTriangle(Scene& scene, V a, V b, V c, V na, V nb, V nc,
 
 V centroid(const Obj& o) { return (o.mn + o.mx) * .5f; }
 
-void buildBvh(Scene& scene) {
-    scene.order.resize(scene.obj.size());
-    std::iota(scene.order.begin(), scene.order.end(), uint32_t(0));
-    std::function<int(int, int)> recurse = [&](int begin, int end) -> int {
-        const int node = int(scene.node.size());
-        scene.node.push_back(Node{});
-        V lo{INF, INF, INF}, hi{-INF, -INF, -INF};
-        for (int k = begin; k < end; ++k) {
-            const auto& obj = scene.obj[scene.order[size_t(k)]];
-            lo = {std::min(lo.x, obj.mn.x), std::min(lo.y, obj.mn.y), std::min(lo.z, obj.mn.z)};
-            hi = {std::max(hi.x, obj.mx.x), std::max(hi.y, obj.mx.y), std::max(hi.z, obj.mx.z)};
+// Build the upper hierarchy over authored objects, then subdivide triangles
+// within each object. Both the CPU and the existing GPU BVH4 traversal use
+// these nodes, including for off-camera shadow and reflection rays.
+void buildObjectBvh(Scene& scene) {
+    scene.order.clear();scene.node.clear();
+    if(scene.sourceObjects.empty())return;
+    std::vector<std::size_t> objects(scene.sourceObjects.size());
+    std::iota(objects.begin(),objects.end(),std::size_t(0));
+    const auto extend=[](V& lo,V& hi,V a,V b) {
+        lo={std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
+        hi={std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};
+    };
+    const auto axisFor=[](V span) {return span.x>=span.y&&span.x>=span.z?0:span.y>=span.z?1:2;};
+    const auto component=[](V v,int axis) {return axis==0?v.x:axis==1?v.y:v.z;};
+    const auto triangles=[&](auto&& self,int begin,int end)->int {
+        const int node=int(scene.node.size());scene.node.push_back(Node{});
+        V lo{INF,INF,INF},hi{-INF,-INF,-INF};
+        for(int i=begin;i<end;++i) {
+            const auto& t=scene.obj[scene.order[size_t(i)]];
+            extend(lo,hi,t.mn,t.mx);
         }
-        scene.node[size_t(node)].mn = lo;
-        scene.node[size_t(node)].mx = hi;
-        if (end - begin <= 8) {
-            scene.node[size_t(node)].start = begin;
-            scene.node[size_t(node)].count = end - begin;
+        scene.node[size_t(node)].mn=lo;scene.node[size_t(node)].mx=hi;
+        if(end-begin<=8) {
+            scene.node[size_t(node)].start=begin;scene.node[size_t(node)].count=end-begin;
             return node;
         }
-        const V span = hi - lo;
-        const int axis = span.x >= span.y && span.x >= span.z ? 0 : (span.y >= span.z ? 1 : 2);
-        const int middle = (begin + end) / 2;
-        std::nth_element(scene.order.begin() + begin, scene.order.begin() + middle,
-                         scene.order.begin() + end, [&](uint32_t lhs, uint32_t rhs) {
-            const V a = centroid(scene.obj[lhs]), b = centroid(scene.obj[rhs]);
-            return axis == 0 ? a.x < b.x : axis == 1 ? a.y < b.y : a.z < b.z;
-        });
-        const int left = recurse(begin, middle), right = recurse(middle, end);
-        scene.node[size_t(node)].left = left;
-        scene.node[size_t(node)].right = right;
+        const int axis=axisFor(hi-lo),mid=begin+(end-begin)/2;
+        std::nth_element(scene.order.begin()+begin,scene.order.begin()+mid,scene.order.begin()+end,
+            [&](uint32_t a,uint32_t b) {
+                const float ca=component(centroid(scene.obj[a]),axis),cb=component(centroid(scene.obj[b]),axis);
+                return ca==cb?a<b:ca<cb;
+            });
+        const int left=self(self,begin,mid),right=self(self,mid,end);
+        scene.node[size_t(node)].left=left;scene.node[size_t(node)].right=right;
         return node;
     };
-    scene.root = scene.obj.empty() ? -1 : recurse(0, int(scene.obj.size()));
+    const auto top=[&](auto&& self,size_t begin,size_t end)->int {
+        if(end-begin==1) {
+            const auto& object=scene.sourceObjects[objects[begin]];
+            const int first=int(scene.order.size());
+            for(uint32_t j=0;j<object.triangleCount;++j)scene.order.push_back(object.firstTriangle+j);
+            return triangles(triangles,first,int(scene.order.size()));
+        }
+        const int node=int(scene.node.size());scene.node.push_back(Node{});
+        V lo{INF,INF,INF},hi{-INF,-INF,-INF};
+        for(size_t i=begin;i<end;++i) {
+            const auto& o=scene.sourceObjects[objects[i]];extend(lo,hi,o.mn,o.mx);
+        }
+        scene.node[size_t(node)].mn=lo;scene.node[size_t(node)].mx=hi;
+        const int axis=axisFor(hi-lo);const size_t mid=begin+(end-begin)/2;
+        std::nth_element(objects.begin()+begin,objects.begin()+mid,objects.begin()+end,
+            [&](size_t a,size_t b) {
+                const auto& x=scene.sourceObjects[a];const auto& y=scene.sourceObjects[b];
+                const float ca=component(x.mn+x.mx,axis),cb=component(y.mn+y.mx,axis);
+                return ca==cb?a<b:ca<cb;
+            });
+        const int left=self(self,begin,mid),right=self(self,mid,end);
+        scene.node[size_t(node)].left=left;scene.node[size_t(node)].right=right;
+        return node;
+    };
+    scene.order.reserve(scene.obj.size());
+    scene.root=top(top,0,objects.size());
+}
+
+void updateObjectVisibilityBounds(Scene& scene) {
+    struct Extent { V mn{INF,INF,INF},mx{-INF,-INF,-INF}; };
+    std::unordered_map<uint64_t,Extent> bounds;
+    bounds.reserve(scene.sourceObjects.size());
+    for(const auto& item:scene.sourceObjects) {
+        auto& b=bounds[item.id];
+        b.mn={std::min(b.mn.x,item.mn.x),std::min(b.mn.y,item.mn.y),std::min(b.mn.z,item.mn.z)};
+        b.mx={std::max(b.mx.x,item.mx.x),std::max(b.mx.y,item.mx.y),std::max(b.mx.z,item.mx.z)};
+    }
+    for(auto& item:scene.sourceObjects) {
+        const auto& b=bounds.at(item.id);
+        item.visibilityMin=b.mn;item.visibilityMax=b.mx;
+    }
 }
 
 void addDatabaseResource(SceneDatabase& db, const QString& kind, const QJsonArray& values) {
@@ -491,6 +535,17 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         }
         const int count = int(runtime->renderScene.obj.size()) - first;
         if (!count) continue;
+        SourceObject sourceObject;
+        sourceObject.id=item.object_id;
+        sourceObject.firstTriangle=uint32_t(first);
+        sourceObject.triangleCount=uint32_t(count);
+        sourceObject.mn={INF,INF,INF}; sourceObject.mx={-INF,-INF,-INF};
+        for(int j=0;j<count;++j) {
+            const auto& tri=runtime->renderScene.obj[size_t(first+j)];
+            sourceObject.mn={std::min(sourceObject.mn.x,tri.mn.x),std::min(sourceObject.mn.y,tri.mn.y),std::min(sourceObject.mn.z,tri.mn.z)};
+            sourceObject.mx={std::max(sourceObject.mx.x,tri.mx.x),std::max(sourceObject.mx.y,tri.mx.y),std::max(sourceObject.mx.z,tri.mx.z)};
+        }
+        runtime->renderScene.sourceObjects.push_back(sourceObject);
         if (box && count==12 && axisAligned(item.world_from_local) &&
             runtime->renderScene.mat[item.material_index].transmissionPercent==0) {
             SourceBox sourceBox{};
@@ -507,6 +562,7 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         }
         AdaptedScene::ItemRange range;
         range.first = first; range.count = count;
+        range.sourceObject=runtime->renderScene.sourceObjects.size()-1;
         std::copy_n(item.world_from_local, 16, range.world.begin());
         if (!ranges.emplace(item.item_id, range).second) {
             error = "duplicate V18 draw item id"; return false;
@@ -537,7 +593,8 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         return false;
     }
 
-    buildBvh(runtime->renderScene);
+    updateObjectVisibilityBounds(runtime->renderScene);
+    buildObjectBvh(runtime->renderScene);
     std::wstring bvhError;
     if (!buildLumaTraceBvh4(runtime->renderScene, runtime->lumaTraceBvh4, bvhError)) {
         error = "V18 scene BVH preparation failed: " + std::string(bvhError.begin(), bvhError.end());
@@ -598,6 +655,9 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c*4+r] = change.relative(r,c);
         NormalTransform normalTransform;
         if(!normalTransform.initialize(m)){error="singular V18 transform";return false;}
+        auto& object=scene.sourceObjects[change.range->sourceObject];
+        adapted.shadowDirtyBounds.emplace_back(object.mn,object.mx);
+        object.mn={INF,INF,INF}; object.mx={-INF,-INF,-INF};
         for (int j = 0; j < change.range->count; ++j) {
             auto& tri = scene.obj[size_t(change.range->first+j)];
             V na{}, nb{}, nc{};
@@ -608,7 +668,10 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
                 na, nb, nc, tri.uv0, tri.uv1, tri.uv2, tri.mat);
             if (scratch.obj.empty()) { error = "degenerate V18 transform"; return false; }
             tri = scratch.obj.front();
+            object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
+            object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
         }
+        adapted.shadowDirtyBounds.emplace_back(object.mn,object.mx);
         change.range->world = change.world;
     }
     // Only moved instances and their ancestors are refitted. Keep primitive
@@ -619,7 +682,10 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         for (const auto& change:changes) ranges.emplace_back(change.range->first,change.range->count);
         adapted.refit.refit(scene,adapted.runtime->lumaTraceBvh4,ranges);
     }
-    if (!changes.empty()) scene.markGpuGeometryChanged();
+    if (!changes.empty()) {
+        updateObjectVisibilityBounds(scene);
+        scene.markGpuGeometryChanged();
+    }
     if (!changes.empty() && adapted.database)
         m3d::zreflect::catalogue(*adapted.runtime,*adapted.database,adapted.database->manifest,{},&scene.opticalPlanes);
     return true;

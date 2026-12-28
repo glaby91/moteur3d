@@ -58,6 +58,11 @@ if(BUILD_TESTING)
     add_executable(warp_v18_object_visibility_test tests/object_visibility_test.cpp)
     add_test(NAME warp_v18_object_visibility_test COMMAND warp_v18_object_visibility_test)
     set_tests_properties(warp_v18_object_visibility_test PROPERTIES LABELS "quick;v18;visibility")
+    add_executable(warp_v18_object_draw_spans_test tests/object_draw_spans_test.cpp)
+    target_include_directories(warp_v18_object_draw_spans_test PRIVATE
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")
+    add_test(NAME warp_v18_object_draw_spans_test COMMAND warp_v18_object_draw_spans_test)
+    set_tests_properties(warp_v18_object_draw_spans_test PROPERTIES LABELS "quick;v18;visibility")
     add_executable(warp_v18_scene_refit_test tests/scene_refit_test.cpp)
     target_include_directories(warp_v18_scene_refit_test PRIVATE
         "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")

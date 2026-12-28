@@ -13,6 +13,7 @@
 #include "m3d_directx11_sky_shader.h"
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
+#include "m3d_object_draw_spans.h"
 #include "m3d_lt2_visibility.h"
 #include "m3d_lt25_upload_memo.h"
 #include "m3d_lt25_depth_order.h"
@@ -2433,7 +2434,9 @@ private:
                 for(size_t k=begin;k<end;++k)skipSource[k]=1;
             }
         }
+        ObjectDrawSpans objectDraws(scene,!lumaTrace);
         for(size_t objectIndex=0;objectIndex<scene.obj.size();++objectIndex){
+            objectDraws.before(objectIndex,mesh.vertices.size());
             if(!skipSource.empty() && skipSource[objectIndex])continue;
             const Obj& o=scene.obj[objectIndex];
             mesh.currentReceiverId=(lumaTrace||rasterOptics)&&scene.escargotReceiverIds.size()==scene.obj.size()?scene.escargotReceiverIds[objectIndex]:0u;
@@ -2486,6 +2489,7 @@ private:
             error=L"LumaTrace BVH4 : le flux de triangles opaque diverge du tampon GPU.";
             return false;
         }
+        const auto objectSpans=objectDraws.finish(mesh.vertices.size());
         // The optional V17 ground is not in Scene::order/BVH; leave it out of
         // LumaTrace's per-triangle radiance lookup while keeping raster output.
         mesh.currentPrimitiveId=lumaTrace?0xffffffffu:0u;mesh.currentReceiverId=0;
@@ -2517,7 +2521,7 @@ private:
             }
             boxInstanceCount_=UINT(boxData.size());
             const unsigned geoMode=lumaTrace?lt2::geometry001::mode():0u;
-            lt2::geometry001::build(boxChunks_,boxData.size(),lt2::experimental004::boxBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::boxBatch(geoMode)),
+            lt2::geometry001::build(boxChunks_,boxData.size(),(!lumaTrace&&!scene.sourceObjects.empty()) ? size_t(1) : lt2::experimental004::boxBatch(lumaTrace?lt2::experimental004::mask():0u,lt2::geometry001::boxBatch(geoMode)),
                 [&](size_t i){DrawChunk c;const auto& box=boxData[i];c.mn={box.lo[0],box.lo[1],box.lo[2]};c.mx={box.hi[0],box.hi[1],box.hi[2]};return c;});
         }
         if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()))lt2::experimental004::prepareHierarchy(boxChunks_,boxHierarchy_);
@@ -2608,8 +2612,22 @@ private:
             if(lumaTrace&&fine013&&std::strcmp(fine013,"1")==0&&drawIndexCount<=32u*3u*240000u)
                 triangleBatch=std::min(triangleBatch,size_t(32));
             if(lumaTrace&&genesis002::enabled())triangleBatch=genesis002::batch(triangleBatch,drawIndexCount);
-            lt2::geometry001::build(chunks_,drawIndexCount,3u*triangleBatch,
-                [&](size_t i){DrawChunk c;const auto& v=vertexAt(i);c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
+            // V18 uses authored object bounds for opaque raster submission.
+            // Keep generated ground in ordinary chunks and leave LT's
+            // triangle-indexed traversal and experimental paths unchanged.
+            size_t firstFallback=0;
+            for(const auto& span:objectSpans) {
+                DrawChunk c{};c.first=span.first;c.count=span.count;
+                c.mn=span.mn;c.mx=span.mx;chunks_.push_back(c);
+                firstFallback=size_t(span.first)+span.count;
+            }
+            if(firstFallback<drawIndexCount) {
+                std::vector<DrawChunk> fallback;
+                lt2::geometry001::build(fallback,drawIndexCount-firstFallback,3u*triangleBatch,
+                    [&](size_t i){DrawChunk c;const auto& v=vertexAt(firstFallback+i);
+                        c.mn={v.p[0],v.p[1],v.p[2]};c.mx=c.mn;return c;});
+                for(auto& c:fallback){c.first+=UINT(firstFallback);chunks_.push_back(c);}
+            }
             if(lumaTrace&&(lt25GroupBounds015()||genesis002::enabled()||genesis010::envMode()>=4))lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
             std::vector<GpuVertexLuma> packedLumaVertices;
             std::vector<uint32_t> splitWords;

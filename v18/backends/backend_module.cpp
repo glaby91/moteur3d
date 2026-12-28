@@ -1,4 +1,5 @@
 #include "v18_scene_adapter.h"
+#include "shadow_regions.h"
 #include "legacy_lighting_bridge.h"
 #include "../../engine/render/optical_runtime_options.h"
 #include "../../engine/render/function_profile.h"
@@ -171,7 +172,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL updateScene(void* raw, void* sceneRaw
             writeMessage(message, cap, error); return CSE_WARP_BACKEND_FAILURE;
         }
         scene->transformRevision = delta->transform_revision;
-        scene->shadow.reset();
+        // Retain the previous map for a regional update at the next render.
         return CSE_WARP_BACKEND_OK;
     } catch (...) { writeMessage(message, cap, "transform update failed"); return CSE_WARP_BACKEND_FAILURE; }
 }
@@ -437,10 +438,20 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         const bool shadowsEnabled=(frame->flags & CSE_WARP_FRAME_SHADOWS)!=0;
         const bool shadowReused = scene->shadow && scene->shadowsEnabled==shadowsEnabled && scene->shadowHour == request.shadowHour &&
             scene->shadowRevision == runtime.renderScene.gpuGeometryRevision && scene->shadowDirection==shadowDirection;
+        const char* shadowUpdateMode="reused";
         if (!shadowReused) {
             cse::warp::profile::Scope timing(cse::warp::profile::Stage::Shadows);
             m3d::Stats shadowStats{};
-            scene->shadow=std::make_shared<m3d::ShadowMap>(m3d::buildShadow(runtime.renderScene,shadowStats,
+            bool partial=false;
+            if(scene->shadow && shadowsEnabled && scene->shadowsEnabled &&
+               scene->shadowHour==request.shadowHour && scene->shadowDirection==shadowDirection &&
+               !scene->adapted.shadowDirtyBounds.empty()) {
+                // A renderer may retain a reference to the old immutable map.
+                auto next=std::make_shared<m3d::ShadowMap>(*scene->shadow);
+                partial=updateShadowRegions(runtime.renderScene,*next,scene->adapted.shadowDirtyBounds,shadowStats);
+                if(partial)scene->shadow=std::move(next);
+            }
+            if(!partial)scene->shadow=std::make_shared<m3d::ShadowMap>(m3d::buildShadow(runtime.renderScene,shadowStats,
                 m3d::V{shadowDirection[0],shadowDirection[1],shadowDirection[2]}));
             if (!shadowsEnabled) {
                 auto& map=*scene->shadow;
@@ -452,6 +463,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             scene->shadowsEnabled=shadowsEnabled;
             scene->shadowDirection=shadowDirection;
             scene->shadowHour=request.shadowHour; scene->shadowRevision=runtime.renderScene.gpuGeometryRevision;
+            shadowUpdateMode=partial?"regions":"full";
+            scene->adapted.shadowDirtyBounds.clear();
         }
         const auto& shadow=*scene->shadow;
 
@@ -529,6 +542,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"zreflect_module",QStringLiteral(CSE_WARP_V18_REFLECT_REV)},
                 {"zmemory_module",QStringLiteral(CSE_WARP_V18_MEMORY_REV)},
                 {"renderer",rendered.renderer},
+                {"object_visibility_count",int(runtime.renderScene.sourceObjects.size())},
+                {"shadow_update",QString::fromLatin1(shadowUpdateMode)},
                 {"feature_fallback",rendered.featureFallback},
                 {"feature_failure",rendered.featureFailure},
                 {"escargot_requested",request.escargot},

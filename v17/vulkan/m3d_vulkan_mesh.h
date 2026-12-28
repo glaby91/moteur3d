@@ -3,6 +3,7 @@
 // The source D3D11 renderer remains untouched, enabling image/geometry comparisons.
 #include "m3d_engine.h"
 #include "m3d_surface_cpu.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_draw_spans.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -24,6 +25,7 @@ public:
     static constexpr size_t maxVertexCount=12000000u;
     explicit MeshBuilder(size_t vertexLimit=maxVertexCount):vertexLimit_(vertexLimit){}
     std::vector<GpuVertex> vertices;
+    std::vector<ObjectDrawSpan> objectSpans;
     std::vector<TransparentTriangle> transparent;
     // Allocated only for the opt-in Escargot path; the standard mesh stays unchanged.
     std::vector<uint32_t> receiverIds,transparentReceiverIds;
@@ -274,7 +276,9 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
             for(size_t k=start;k<end;k++)skip[k]=1;
         }
     }
+    ObjectDrawSpans objectDraws(scene,!collectReceiverIds);
     for(size_t objectIndex=0;objectIndex<scene.obj.size();objectIndex++) {
+        objectDraws.before(objectIndex,mesh.vertices.size());
         if(!skip.empty()&&skip[objectIndex])continue;
         mesh.activeReceiverId=collectReceiverIds&&mesh.receiverIdMapValid
             ?scene.escargotReceiverIds[objectIndex]:0u;
@@ -307,6 +311,7 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
         mesh.transparentMaterial=false;
         if(mesh.limitExceeded)break;
     }
+    mesh.objectSpans=objectDraws.finish(mesh.vertices.size());
     mesh.activeReceiverId=0;
     if(!mesh.limitExceeded)mesh.ground(scene);
     if(collectReceiverIds &&

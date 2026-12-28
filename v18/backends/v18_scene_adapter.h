@@ -14,9 +14,12 @@ namespace cse::warp::v18backends {
 struct AdaptedScene {
     struct ItemRange {
         int first = 0, count = 0;
+        std::size_t sourceObject = 0;
         std::array<float, 16> world{};
     };
     SceneRefitIndex refit;
+    // Old and new bounds since the last shadow update, in world space.
+    std::vector<std::pair<m3d::V,m3d::V>> shadowDirtyBounds;
     std::shared_ptr<m3d::v16::Runtime> runtime;
     std::shared_ptr<m3d::v16::SceneDatabase> database;
     std::unordered_map<uint64_t, ItemRange> items;
