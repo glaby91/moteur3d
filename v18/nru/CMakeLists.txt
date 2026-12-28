@@ -1,5 +1,5 @@
 # Independent reference backend. No V17 renderer, Qt or graphics SDK dependency.
-m3d_render_module_sources("${V18_MODULE_MANIFEST}" v18_nru "${V18_REPOSITORY_ROOT}" NRU_SOURCES)
+m3d_render_module_sources("${V18_MODULE_MANIFEST}" v18_nru "${V18_REPOSITORY_ROOT}" NRU_SOURCES INCLUDE_OPTIONAL)
 m3d_render_module_revision("${V18_MODULE_MANIFEST}" nru_reference NRU_REVISION)
 add_library(warp_v18_backend_nru MODULE ${NRU_SOURCES})
 target_compile_features(warp_v18_backend_nru PRIVATE cxx_std_17)
@@ -19,3 +19,4 @@ if(BUILD_TESTING)
     add_test(NAME warp_v18_nru_reference_test COMMAND warp_v18_nru_reference_test)
     set_tests_properties(warp_v18_nru_reference_test PROPERTIES LABELS "quick;v18;nru")
 endif()
+

@@ -123,7 +123,9 @@ function(m3d_render_module_sources manifest engine repo_root output_variable)
             continue()
         endif()
         string(JSON _m3d_optional GET "${_m3d_modules_json}" modules ${_m3d_index} optional)
-        if(_m3d_optional)
+        # Optional modules are excluded from normal engine source lists.
+        # An explicitly enabled standalone target may request them.
+        if(_m3d_optional AND NOT "INCLUDE_OPTIONAL" IN_LIST ARGN)
             continue()
         endif()
         string(JSON _m3d_source_count LENGTH "${_m3d_modules_json}" modules ${_m3d_index} sources)
@@ -135,3 +137,4 @@ function(m3d_render_module_sources manifest engine repo_root output_variable)
     endforeach()
     set(${output_variable} "${_m3d_sources}" PARENT_SCOPE)
 endfunction()
+
