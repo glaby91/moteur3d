@@ -27,6 +27,10 @@ MESH_SCHEMA = "warp.mesh/1"
 MATERIAL_SCHEMA = "warp.material/1"
 PACK_SCHEMA = "warp.resource-pack/1"
 SOURCE_SCENE = "benchmark-civic/object-scene-v1.json"
+# The scene has an independent release cycle. V17.653 remains the source
+# revision used by the legacy format and camera/lighting documents.
+SCENE_ID = "civic-main"
+SCENE_VERSION = "SCENE-18.001"
 
 # These surfaces were authored with the origin at the bottom of the image.
 # Other meshes in the same documents (notably the facade mosaics) use the
@@ -289,7 +293,12 @@ def write_file(root: Path, relative_path: str, data: bytes) -> dict[str, str]:
     return {"uri": relative_path, "sha256": sha256(data)}
 
 
-def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
+def convert(archive: Path, output: Path, force: bool,
+            scene_id: str = SCENE_ID, scene_version: str = SCENE_VERSION) -> dict[str, Any]:
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", scene_id):
+        raise ValueError(f"invalid scene ID: {scene_id!r}")
+    if not re.fullmatch(r"SCENE-[0-9]+[.][0-9]+", scene_version):
+        raise ValueError(f"invalid scene version: {scene_version!r}")
     if output.exists():
         if not force and any(output.iterdir()):
             raise ValueError(f"output directory is not empty: {output} (use --force to replace it)")
@@ -371,6 +380,12 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
             "version": "1.0",
             "dependencies": [],
             "data": {"uri": "scene-resources.json"},
+        })
+        scene["extensions"].append({
+            "id": "warp.scene-identity",
+            "version": "1.0",
+            "dependencies": [],
+            "data": {"sceneId": scene_id, "sceneVersion": scene_version},
         })
         scene["extensions"].append({
             "id": "warp.scene-provenance",
@@ -552,7 +567,9 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
         archive_hash = sha256(archive.read_bytes())
         pack = {
             "schema": PACK_SCHEMA,
-            "packId": "civic-v17.653-v18-neutral",
+            "packId": f"{scene_id}-{scene_version}",
+            "sceneId": scene_id,
+            "sceneVersion": scene_version,
             "sceneRevision": "V17.653",
             "sourceArchiveSha256": archive_hash,
             "scene": {"uri": scene_record["uri"], "sha256": scene_record["sha256"]},
@@ -617,10 +634,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="input V17.653 scene package ZIP")
     parser.add_argument("output", type=Path, help="destination neutral scene directory")
+    parser.add_argument("--scene-id", default=SCENE_ID, help="independent scene identity")
+    parser.add_argument("--scene-version", default=SCENE_VERSION, help="independent scene revision")
     parser.add_argument("--force", action="store_true", help="replace existing destination directory")
     args = parser.parse_args()
     try:
-        summary = convert(args.archive, args.output, args.force)
+        summary = convert(args.archive, args.output, args.force, args.scene_id, args.scene_version)
     except Exception as error:  # noqa: BLE001 - command-line diagnostic boundary
         print(f"scene import failed: {error}", file=sys.stderr)
         return 2

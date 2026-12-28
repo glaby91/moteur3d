@@ -127,23 +127,30 @@ int runSceneUpdateCheck(const QStringList& args) {
         extra.insert("state",state); extra.insert("message",message);
         writeJson(statusPath,extra);
     };
-    static const QRegularExpression revisionPattern("^V17[.]([0-9]{3})$");
-    static const QRegularExpression tagPattern("^scene-(?:reflect|z-orb)-(V17[.][0-9]{3})$");
+    // Scene versions are independent of the WARP executable version.
+    static const QRegularExpression revisionPattern("^SCENE-([0-9]+)[.]([0-9]+)$");
+    static const QRegularExpression tagPattern("^scene-civic-main-(SCENE-[0-9]+[.][0-9]+)$");
     const auto pack=readJson(QDir(scene).filePath("scene-resources.json"));
-    const QString current=pack.value("sceneRevision").toString();
+    const QString sceneId=pack.value("sceneId").toString("civic-main");
+    const QString current=pack.value("sceneVersion").toString();
+    const QString displayCurrent=current.isEmpty() ? pack.value("sceneRevision").toString() : current;
     const auto localMatch=revisionPattern.match(current);
-    if(!localMatch.hasMatch()) {
-        finish("unknown","Révision de scène locale inconnue. Vérification automatique indisponible.");
+    if(sceneId!="civic-main" || (!current.isEmpty() && !localMatch.hasMatch())) {
+        finish("unknown","Identifiant ou version de scène locale inconnus.",{{"current",displayCurrent}});
         return 0;
     }
-    const int local=localMatch.captured(1).toInt();
+    auto versionOf=[&](const QString& version) {
+        const auto match=revisionPattern.match(version);
+        return qMakePair(match.captured(1).toLongLong(),match.captured(2).toLongLong());
+    };
+    const auto local=versionOf(current);
     QNetworkAccessManager net;
     QString latest,tag;
-    int best=-1;
+    QPair<qlonglong,qlonglong> best(-1,-1);
     for(int page=1;page<=10;++page) {
         const auto response=get(net,"/releases?per_page=100&page="+QString::number(page),"glaby91/moteur3d-scene");
         if(response.code!=200) {
-            finish("error",QString("Vérification de la scène impossible (GitHub %1).").arg(response.code),{{"current",current}});
+            finish("error",QString("Vérification de la scène impossible (GitHub %1).").arg(response.code),{{"current",displayCurrent}});
             return 1;
         }
         const auto releases=QJsonDocument::fromJson(response.body).array();
@@ -154,18 +161,18 @@ int runSceneUpdateCheck(const QStringList& args) {
             const auto match=tagPattern.match(candidate);
             if(!match.hasMatch()) continue;
             const QString rev=match.captured(1);
-            const int number=revisionPattern.match(rev).captured(1).toInt();
+            const auto number=versionOf(rev);
             if(number>best) {best=number;latest=rev;tag=candidate;}
         }
         if(releases.size()<100) break;
     }
-    if(best<0) {
-        finish("unknown","Aucune publication officielle de scène reconnue.",{{"current",current}});
+    if(tag.isEmpty()) {
+        finish("unknown","Aucune publication officielle de cette scène reconnue.",{{"current",displayCurrent}});
         return 0;
     }
-    const QJsonObject details{{"current",current},{"latest",latest},
+    const QJsonObject details{{"sceneId",sceneId},{"current",displayCurrent},{"latest",latest},
         {"url","https://github.com/glaby91/moteur3d-scene/releases/tag/"+tag}};
-    if(best>local) finish("available","Nouvelle scène "+latest+" disponible (locale "+current+").",details);
+    if(current.isEmpty() || best>local) finish("available","Nouvelle scène "+latest+" disponible (locale "+displayCurrent+").",details);
     else finish("current","Scène locale "+current+" · dernière publication "+latest+".",details);
     return 0;
 }
