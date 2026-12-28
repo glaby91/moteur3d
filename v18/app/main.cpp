@@ -193,6 +193,12 @@ public:
 
     void setCamera(int index) {
         request_.camera = scene_.viewpoints.at(std::size_t(index)).camera;
+        // Interactive navigation uses a horizontal FPS field of view.
+        // Automated captures retain the authored camera projection.
+        if (!automated) {
+            request_.camera.fieldOfViewDegrees=100.0;
+            request_.camera.fieldOfViewAxis=render::FieldOfViewAxis::Horizontal;
+        }
         const auto forward = (vec(request_.camera.target) - vec(request_.camera.position)).normalized();
         yaw_ = std::atan2(forward.x(), -forward.z());
         pitch_ = std::asin(std::clamp(forward.y(), -1.f, 1.f));
