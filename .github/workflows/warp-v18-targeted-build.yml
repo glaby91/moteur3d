@@ -1,0 +1,115 @@
+name: WARP V18 targeted Windows build
+run-name: V18 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-v18-targeted-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: warp-v18-targeted-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Fetch and verify reference scene
+        env:
+          SCENE_URL: https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip
+          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f392797e4bf0d24c3081b14
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'scene.zip'
+          curl.exe --fail --location --silent --show-error --retry 2 --output $archive $env:SCENE_URL
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:SCENE_SHA256) { throw 'Scene checksum mismatch' }
+          python v18/tools/import_legacy_scene.py $archive "$env:RUNNER_TEMP/scene-v18"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Configure targeted build
+        run: |
+          cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18" -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build viewer and physics smoke test
+        run: |
+          cmake --build build-v18 --config Release --target warp_viewer warp_v18_physics_smoke --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run physics smoke test
+        run: |
+          ctest --test-dir build-v18 -C Release -R '^warp_v18_physics_smoke$' --output-on-failure --no-tests=error
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble portable runtime
+        id: package
+        run: |
+          $version = (Get-Content v18/version.json -Raw | ConvertFrom-Json).engine
+          $name = 'CSE-WARP-V{0}.{1:D3}-Windows-x64-{2}' -f $version.major,$version.build,$env:GITHUB_RUN_NUMBER
+          $root = Join-Path $PWD "package/$name"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Copy-Item build-v18/Release/CSE_WARP.exe,build-v18/Release/moteur3d_v16_core.dll $root
+          foreach ($dir in @('backends','vulkan','shaders','materials','audio')) {
+            Copy-Item "build-v18/Release/$dir" "$root/$dir" -Recurse
+          }
+          windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --dir $root "$root/CSE_WARP.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "$env:QT_ROOT_DIR/bin/Qt6Network.dll" $root
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 not found' }
+          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory |
+            Where-Object { $_.Parent.Parent.Name -as [version] } |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
+          if (!$crt) { throw 'MSVC runtime not found' }
+          Copy-Item "$($crt.FullName)/*.dll" $root
+          Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
+          Copy-Item v18/app/LISEZ-MOI.txt $root
+          @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP.exe"') |
+            Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
+          @{product=$name; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; scene='V17.653'} |
+            ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - name: Smoke test programmable scenario
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          $root = '${{ steps.package.outputs.root }}'
+          ./v18/tools/Test-WarpScenario.ps1 -Executable "$root/CSE_WARP.exe" -Scene "$root/scene" -Output "$env:RUNNER_TEMP/scenario-test"
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.root }}
+          compression-level: 1
+          retention-days: 30
+      - name: Upload scenario diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenario-smoke-${{ github.run_number }}
+          path: ${{ runner.temp }}/scenario-test
+          if-no-files-found: warn
+          retention-days: 14
