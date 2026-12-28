@@ -65,9 +65,10 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
     const auto it=std::find_if(c.scene.viewpoints.begin(),c.scene.viewpoints.end(),
         [&](const auto& v){return v.id==camera;});
     if (it==c.scene.viewpoints.end()) { error="Caméra inconnue : "+camera; return false; }
-    int w,h,count;
+    int w,h,count,warmup=0;
     if (!integer(s,"width",16,7680,w) || !integer(s,"height",16,4320,h) ||
-        !integer(s,"repeats",1,10000,count)) { error="Résolution ou répétitions invalides"; return false; }
+        !integer(s,"repeats",1,10000,count) ||
+        (s.contains("warmup") && !integer(s,"warmup",0,1000,warmup))) { error="Résolution ou répétitions invalides"; return false; }
     render::RenderRequest request;
     request.backendId=backend.toStdString(); request.scene=render::makeSceneDrawView(c.scene.runtime);
     request.camera=it->camera; request.lighting=c.scene.lighting;
@@ -85,15 +86,16 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
         if (request.shadowFocusPoints.size()<64) request.shadowFocusPoints.push_back(v.camera.target);
     if (!c.renderer) c.renderer=std::make_unique<RenderWorker>(false);
     QJsonArray samples; std::vector<double> times; times.reserve(size_t(count));
-    for (int i=0;i<count;++i) {
+    for (int i=-warmup;i<count;++i) {
         if (c.cancelled()) { error="Annulé"; return false; }
         request.frameId=++c.frame;
-        request.options.weatherSeconds=double(i)/60.;
+        request.options.weatherSeconds=double(request.frameId-1)/60.;
         const auto frame=c.renderer->renderSync(request);
         const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
         if (!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
             error=frame.error.isEmpty() ? "Image absente ou fonctionnalité de repli" : frame.error; return false;
         }
+        if (i<0) continue;
         times.push_back(frame.milliseconds);
         if (samples.size()<256)
             samples.append(QJsonObject{{"worker_ms",frame.milliseconds},{"profile",diag.value("function_profile")}});
@@ -110,7 +112,7 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
         return times[a]+(times[b]-times[a])*(x-double(a));
     };
     result.insert("samples",samples); result.insert("samples_truncated",count>256);
-    result.insert("count",count);
+    result.insert("count",count); result.insert("warmup",warmup);
     result.insert("mean_worker_ms",std::accumulate(times.begin(),times.end(),0.)/times.size());
     result.insert("p50_worker_ms",percentile(.5)); result.insert("p95_worker_ms",percentile(.95));
     return true;
@@ -131,6 +133,11 @@ bool raycast(Context& c,const QJsonObject& s,QJsonObject& result,QString& error)
     const float length=std::sqrt(direction.x*direction.x+direction.y*direction.y+direction.z*direction.z);
     if (!(length>0)) { error="Direction nulle"; return false; }
     direction=direction*(1.f/length);
+    // Refit moved instances before querying, and exclude refit from query timing.
+    QElapsedTimer syncTimer; syncTimer.start();
+    std::string detail;
+    if (!c.collision->synchronize(detail)) { error=QString::fromStdString(detail); return false; }
+    result.insert("sync_ms",double(syncTimer.nsecsElapsed())/1.e6);
     int hits=0; QElapsedTimer timer; timer.start();
     for (int i=0;i<count;++i) {
         if ((i%4096)==0 && c.cancelled()) { error="Annulé"; return false; }
@@ -229,3 +236,4 @@ int runScenario(const QStringList& args) {
     } catch (...) { report("failed"); return 1; }
 }
 }
+

@@ -60,7 +60,7 @@ Chaque entrée de `steps` contient `op` et éventuellement `name`. Les étapes s
 
 | Opération | Paramètres |
 | --- | --- |
-| `render` | `backend`, `camera` (ID de la scène), `width`, `height`, `repeats`, `options` et `save_image` facultatifs pour les deux derniers |
+| `render` | `backend`, `camera` (ID de la scène), `width`, `height`, `repeats`, `options`, `save_image` et `warmup` facultatifs pour les trois derniers |
 | `bvh.build` | Construit les arbres des maillages et des instances de collision |
 | `bvh.raycast` | `origin` et `direction` en tableaux XYZ, `max_distance`, `repeats` |
 | `physics.state` | État des articulations prématiques |
@@ -71,8 +71,11 @@ Chaque entrée de `steps` contient `op` et éventuellement `name`. Les étapes s
 
 Les articulations sont triées par identifiant de corps. `physics.assert` arrête le scénario si la position dépasse la tolérance. Les options de rendu utilisent les mêmes noms et validations que les variantes du benchmark classique. Les extensions natives s’ajoutent au registre d’opérations dans `scenario_runner.cpp`. PowerShell peut générer des boucles et des combinaisons sans modifier ce registre.
 
-Les temps de construction mesurent l’ensemble de la synchronisation initiale du BVH de collision, y compris la préparation des maillages. Les rayons rapportent la durée du lot et la moyenne par requête. Ces chiffres ne mesurent pas le BVH interne de LumaTrace. Le rendu rapporte les temps du worker et les profils de fonctions fournis par le backend. Les temps GPU ne sont disponibles que si le backend les expose. Les 256 premiers profils sont conservés au maximum par étape de rendu, avec les statistiques calculées sur toutes les répétitions. La première image peut inclure une initialisation coûteuse.
+Les temps de construction mesurent l’ensemble de la synchronisation initiale du BVH de collision, y compris la préparation des maillages. Les rayons synchronisent les transformations avant chaque lot. `sync_ms` mesure cette synchronisation séparément. Les rayons rapportent la durée du lot et la moyenne par requête. Ces chiffres ne mesurent pas le BVH interne de LumaTrace. Le rendu rapporte les temps du worker et les profils de fonctions fournis par le backend. Les temps GPU ne sont disponibles que si le backend les expose. Les 256 premiers profils sont conservés au maximum par étape de rendu, avec les statistiques calculées sur toutes les répétitions. La première image peut inclure une initialisation coûteuse.
 
 ### Campagne visuelle
 
 Le workflow `warp-render-campaign.yml` réutilise un paquet Windows existant sans compiler. Il capture la piscine, le miroir et les deux géodes pour DX11 et LumaTrace, avec quatre variantes et cinq positions par parcours. Il publie les images, les journaux et les différences de retour à la pose initiale. Les captures utilisent un adaptateur logiciel et ne permettent pas de conclure sur les performances du GPU réel. Les différences des options temporelles doivent être confirmées avec les diagnostics effectifs du backend.
+
+
+Le paramètre `warmup` permet d’exécuter des images de chauffe exclues des statistiques. Sans ce paramètre, la première image est mesurée.
