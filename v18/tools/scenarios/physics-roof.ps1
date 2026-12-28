@@ -18,5 +18,10 @@ $steps = @(
 $path = Join-Path $Output 'physics-scenario.json'
 $json = @{ schema=1; steps=$steps } | ConvertTo-Json -Depth 20
 [IO.File]::WriteAllText($path, $json, ([System.Text.UTF8Encoding]::new($false)))
-& $Executable --scenario-run --scenario-file $path --scene $Scene --scenario-dir $Output --scenario-cancel-file $CancelFile
-exit $LASTEXITCODE
+# Windows GUI executables must be awaited explicitly in Windows PowerShell.
+$arguments = @('--scenario-run','--scenario-file',('"{0}"' -f $path),
+    '--scene',('"{0}"' -f $Scene),'--scenario-dir',('"{0}"' -f $Output),
+    '--scenario-cancel-file',('"{0}"' -f $CancelFile))
+$process = Start-Process -FilePath $Executable -ArgumentList $arguments -PassThru
+if (!$process.WaitForExit(180000)) { $process.Kill(); throw 'Scenario timed out' }
+exit $process.ExitCode
