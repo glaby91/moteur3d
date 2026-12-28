@@ -69,19 +69,42 @@ uint rainHash(uint2 p){
  h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;return h^(h>>16);
 }
 float rainLayer(float2 pixel,float visible,float cellSize,float speed,float distance){
- if(visible<=distance)return 0;
+ if(visible<=distance)return 0.0;
  float2 p=pixel*(768.0/dimensions.y);
- p.x+=p.y*.22;p.y-=rainSettings.y*speed;
- p/=cellSize;
- int2 cell=int2(floor(p));float2 f=frac(p);
+ p.x+=p.y*.22;p.y-=rainSettings.y*speed;p/=cellSize;
+ int2 cell=int2(floor(p));float2 q=frac(p);
  uint h=rainHash(asuint(cell));
- float a=(h&65535u)/65535.0;
- float b=((h>>16)&65535u)/65535.0;
- if(a>rainSettings.x*.72)return 0;
- float dx=abs(f.x-(.18+.64*b));
- float dy=abs(f.y-(.22+.56*frac(b*7.31)));
- float streak=saturate(1-dx/(1.15/cellSize))*saturate(1-dy/(.35));
- return streak*smoothstep(distance,distance+.35,visible);
+ float selectDrop=float(h&65535u)/65535.0;
+ if(selectDrop>rainSettings.x*.72)return 0.0;
+ uint detail=rainHash(asuint(cell)+uint2(17u,53u));
+ float rx=float((h>>16)&65535u)/65535.0;
+ float ry=float(detail&65535u)/65535.0;
+ float shape=float((detail>>16)&65535u)/65535.0;
+ float cy=.33+.34*ry;
+ float halfLength=.12+.19*shape;
+ float along=(q.y-cy)/halfLength;
+ if(abs(along)>=1.0)return 0.0;
+ float across=abs(q.x-(.18+.64*rx)-(q.y-cy)*(.08*(ry-.5)));
+ float width=(.65+.55*ry)/cellSize;
+ width*=.72+.28*(along*.5+.5);
+ float edge=1.0-smoothstep(0.0,width,across);
+ float taper=1.0-along*along;
+ return edge*taper*taper*(.5+.5*shape)*smoothstep(distance,distance+.35,visible);
+}
+float3 rainLight(float3 ray){
+ float3 p=eye.xyz+ray*4.0;
+ float3 light=float3(1.0,1.0,1.0)*(.20+.65*clamp(settings.y,0.0,1.0));
+ for(int k=0;k<4;++k){
+   float3 delta=lightPos[k].xyz-p;float radius=lightPos[k].w;
+   float d2=dot(delta,delta);
+   if(lightRgb[k].w>0.0&&radius>0.0&&d2<radius*radius){
+     float d=sqrt(max(d2,.000001));
+     float fade=clamp(1.0-d/radius,0.0,1.0);
+     float beam=lightCone[k].w<0.0?1.0:clamp((dot(lightCone[k].xyz,-delta/d)-lightCone[k].w)*4.0,0.0,1.0);
+     light+=lightRgb[k].xyz*(lightRgb[k].w*fade*fade*beam);
+   }
+ }
+ return clamp(light,float3(0.0,0.0,0.0),float3(1.4,1.4,1.4));
 }
 float4 CompositePS(float4 position:SV_Position):SV_Target{
  float2 uv=position.xy/dimensions.xy;
@@ -93,10 +116,10 @@ float4 CompositePS(float4 position:SV_Position):SV_Target{
  dust=clamp(dust*(settings.x*.116),0,.00077);
  float rain=0;
  if(rainSettings.x>0){
-   rain=rainLayer(position.xy,visibleDistance,22,280,2.2)*.13+
-        rainLayer(position.xy,visibleDistance,38,190,6.0)*.085;
+   rain=rainLayer(position.xy,visibleDistance,22,320,2.2)*.075+
+        rainLayer(position.xy,visibleDistance,38,205,6.0)*.045;
  }
- return float4(dust+rain*float3(.75,.85,1),0);
+ return float4(dust+(rain>0.0?rainLight(ray)*rain:float3(0,0,0)),0);
 }
 )";
 }

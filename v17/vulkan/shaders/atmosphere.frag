@@ -64,12 +64,37 @@ float rainLayer(vec2 pixel,float visible,float cellSize,float speed,float distan
  p.x+=p.y*.22;p.y-=f.atmosphereInfo.w*speed;p/=cellSize;
  ivec2 cell=ivec2(floor(p));vec2 q=fract(p);
  uint h=rainHash(uvec2(cell));
- float a=float(h&65535u)/65535.0,b=float((h>>16)&65535u)/65535.0;
- if(a>f.atmosphereInfo.z*.72)return 0.0;
- float dx=abs(q.x-(.18+.64*b));
- float dy=abs(q.y-(.22+.56*fract(b*7.31)));
- float streak=clamp(1.0-dx/(1.15/cellSize),0.0,1.0)*clamp(1.0-dy/.35,0.0,1.0);
- return streak*smoothstep(distance,distance+.35,visible);
+ float selectDrop=float(h&65535u)/65535.0;
+ if(selectDrop>f.atmosphereInfo.z*.72)return 0.0;
+ uint detail=rainHash(uvec2(cell)+uvec2(17u,53u));
+ float rx=float((h>>16)&65535u)/65535.0;
+ float ry=float(detail&65535u)/65535.0;
+ float shape=float((detail>>16)&65535u)/65535.0;
+ float cy=.33+.34*ry;
+ float halfLength=.12+.19*shape;
+ float along=(q.y-cy)/halfLength;
+ if(abs(along)>=1.0)return 0.0;
+ float across=abs(q.x-(.18+.64*rx)-(q.y-cy)*(.08*(ry-.5)));
+ float width=(.65+.55*ry)/cellSize;
+ width*=.72+.28*(along*.5+.5);
+ float edge=1.0-smoothstep(0.0,width,across);
+ float taper=1.0-along*along;
+ return edge*taper*taper*(.5+.5*shape)*smoothstep(distance,distance+.35,visible);
+}
+vec3 rainLight(vec3 ray){
+ vec3 p=f.eye.xyz+ray*4.0;
+ vec3 light=vec3(1.0,1.0,1.0)*(.20+.65*clamp(f.sun.w,0.0,1.0));
+ for(int k=0;k<4;++k){
+   vec3 delta=f.fogPos[k].xyz-p;float radius=f.fogPos[k].w;
+   float d2=dot(delta,delta);
+   if(f.fogRgb[k].w>0.0&&radius>0.0&&d2<radius*radius){
+     float d=sqrt(max(d2,.000001));
+     float fade=clamp(1.0-d/radius,0.0,1.0);
+     float beam=f.fogCone[k].w<0.0?1.0:clamp((dot(f.fogCone[k].xyz,-delta/d)-f.fogCone[k].w)*4.0,0.0,1.0);
+     light+=f.fogRgb[k].xyz*(f.fogRgb[k].w*fade*fade*beam);
+   }
+ }
+ return clamp(light,vec3(0.0,0.0,0.0),vec3(1.4,1.4,1.4));
 }
 void main(){
 #ifdef ZATM_MSAA
@@ -89,8 +114,8 @@ void main(){
  if(f.misc.y<.5)dust*=12.92;
  float rain=0.0;
  if(f.atmosphereInfo.z>0.0){
-   rain=rainLayer(gl_FragCoord.xy,visibleDistance,22.0,280.0,2.2)*.13+
-        rainLayer(gl_FragCoord.xy,visibleDistance,38.0,190.0,6.0)*.085;
+   rain=rainLayer(gl_FragCoord.xy,visibleDistance,22.0,320.0,2.2)*.075+
+        rainLayer(gl_FragCoord.xy,visibleDistance,38.0,205.0,6.0)*.045;
  }
- result=vec4(dust+rain*vec3(.75,.85,1),0);
+ result=vec4(dust+(rain>0.0?rainLight(ray)*rain:vec3(0)),0);
 }

@@ -3,6 +3,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QPen>
+#include <QLinearGradient>
 #include <QColor>
 #include <QPointF>
 #include <cmath>
@@ -36,10 +37,19 @@ bool drawRain(QImage& image,const render::RenderRequest& r) {
         const double depth=.35+.65*random01(seed+1);
         const double y=wrap(random01(seed+2)+time*(.45+depth*.75))*h;
         const double x=wrap(random01(seed+3)-time*.12*depth)*w;
-        const double length=(4.+14.*depth)*double(h)/768.;
-        const int alpha=int((45.+65.*depth)*(1.-.2*night));
-        painter.setPen(QPen(QColor(192,215,235,alpha),std::max(.65,depth*double(h)/768.)));
-        painter.drawLine(QPointF(x,y),QPointF(x-length*.23,y+length));
+        const double scale=double(h)/768.;
+        const double length=(3.+11.*depth*random01(seed+4))*scale;
+        const double tilt=.16+.12*random01(seed+5);
+        const int alpha=int((20.+35.*depth)*(.65+.35*random01(seed+6))*(1.-.2*night));
+        const QPointF tail(x,y),head(x-length*tilt,y+length);
+        QLinearGradient gradient(tail,head);
+        gradient.setColorAt(0.,QColor(210,215,220,0));
+        gradient.setColorAt(.65,QColor(210,215,220,alpha));
+        gradient.setColorAt(1.,QColor(210,215,220,0));
+        QPen pen(QBrush(gradient),std::max(.55,(.55+.45*depth)*scale));
+        pen.setCapStyle(Qt::RoundCap);
+        painter.setPen(pen);
+        painter.drawLine(tail,head);
     }
     return true;
 }
