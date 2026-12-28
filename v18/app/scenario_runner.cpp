@@ -1,0 +1,231 @@
+#include "scenario_runner.h"
+#include "benchmark_settings.h"
+#include "render_worker.h"
+#include "scene_collision.h"
+#include "scene_physics.h"
+#include "viewer_scene.h"
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <numeric>
+#include <vector>
+#include <functional>
+#include <map>
+#include <memory>
+
+namespace cse::warp::viewer {
+namespace {
+QString argument(const QStringList& args,const QString& key) {
+    const auto i=args.indexOf(key); return i<0 ? QString() : args.value(i+1);
+}
+bool saveJson(const QString& path,const QJsonObject& value) {
+    QSaveFile file(path);
+    const auto data=QJsonDocument(value).toJson();
+    return file.open(QIODevice::WriteOnly) && file.write(data)==data.size() && file.commit();
+}
+bool number(const QJsonObject& obj,const QString& key,double lo,double hi,double& value) {
+    const auto v=obj.value(key);
+    if (!v.isDouble()) return false;
+    value=v.toDouble(); return std::isfinite(value) && value>=lo && value<=hi;
+}
+bool integer(const QJsonObject& obj,const QString& key,int lo,int hi,int& value) {
+    double n=0;
+    if (!number(obj,key,lo,hi,n) || std::floor(n)!=n) return false;
+    value=int(n); return true;
+}
+bool vector3(const QJsonValue& value,physics::Vec3& v) {
+    const auto a=value.toArray();
+    if (a.size()!=3) return false;
+    for (const auto& x:a) if (!x.isDouble() || !std::isfinite(x.toDouble()) || std::abs(x.toDouble())>1.e7) return false;
+    v={float(a[0].toDouble()),float(a[1].toDouble()),float(a[2].toDouble())}; return true;
+}
+struct Context {
+    Scene scene;
+    std::unique_ptr<ScenePhysics> physics;
+    std::unique_ptr<SceneCollision> collision;
+    std::unique_ptr<RenderWorker> renderer;
+    QString directory,cancelFile;
+    int index=0;
+    std::uint64_t frame=0;
+    bool cancelled() const { return !cancelFile.isEmpty() && QFile::exists(cancelFile); }
+};
+using Handler=std::function<bool(Context&,const QJsonObject&,QJsonObject&,QString&)>;
+bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
+    const QString backend=s.value("backend").toString();
+    if (backend!="dx11_raster" && backend!="vulkan" && backend!="lumatrace" &&
+        backend!="dx11_compute" && backend!="cpu_gi") { error="Backend inconnu"; return false; }
+    const auto camera=s.value("camera").toString();
+    const auto it=std::find_if(c.scene.viewpoints.begin(),c.scene.viewpoints.end(),
+        [&](const auto& v){return v.id==camera;});
+    if (it==c.scene.viewpoints.end()) { error="Caméra inconnue : "+camera; return false; }
+    int w,h,count;
+    if (!integer(s,"width",16,7680,w) || !integer(s,"height",16,4320,h) ||
+        !integer(s,"repeats",1,10000,count)) { error="Résolution ou répétitions invalides"; return false; }
+    render::RenderRequest request;
+    request.backendId=backend.toStdString(); request.scene=render::makeSceneDrawView(c.scene.runtime);
+    request.camera=it->camera; request.lighting=c.scene.lighting;
+    request.output.extent={std::uint32_t(w),std::uint32_t(h)};
+    request.options.escargot=(backend=="dx11_raster" || backend=="vulkan" || backend=="lumatrace");
+    request.options.msaaSamples=1; request.options.sampleCount=1; request.options.maximumRayBounces=4;
+    request.options.functionProfiling=true;
+    if (s.contains("options") && !s.value("options").isObject()) { error="Options invalides"; return false; }
+    if (s.contains("save_image") && !s.value("save_image").isBool()) { error="save_image invalide"; return false; }
+    QString optionError;
+    if (!applyBenchmarkOptions(s.value("options").toObject(),request.options,optionError)) {
+        error=optionError; return false;
+    }
+    for (const auto& v:c.scene.viewpoints)
+        if (request.shadowFocusPoints.size()<64) request.shadowFocusPoints.push_back(v.camera.target);
+    if (!c.renderer) c.renderer=std::make_unique<RenderWorker>(false);
+    QJsonArray samples; std::vector<double> times; times.reserve(size_t(count));
+    for (int i=0;i<count;++i) {
+        if (c.cancelled()) { error="Annulé"; return false; }
+        request.frameId=++c.frame;
+        request.options.weatherSeconds=double(i)/60.;
+        const auto frame=c.renderer->renderSync(request);
+        const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
+        if (!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
+            error=frame.error.isEmpty() ? "Image absente ou fonctionnalité de repli" : frame.error; return false;
+        }
+        times.push_back(frame.milliseconds);
+        if (samples.size()<256)
+            samples.append(QJsonObject{{"worker_ms",frame.milliseconds},{"profile",diag.value("function_profile")}});
+        if (i==count-1 && s.value("save_image").toBool()) {
+            const QString name=QString("render-%1.png").arg(c.index,4,10,QChar('0'));
+            if (!frame.image.save(QDir(c.directory).filePath(name))) { error="Écriture image impossible"; return false; }
+            result.insert("image",name);
+        }
+    }
+    std::sort(times.begin(),times.end());
+    const auto percentile=[&](double p) {
+        const double x=p*double(times.size()-1);
+        const size_t a=size_t(x), b=std::min(a+1,times.size()-1);
+        return times[a]+(times[b]-times[a])*(x-double(a));
+    };
+    result.insert("samples",samples); result.insert("samples_truncated",count>256);
+    result.insert("count",count);
+    result.insert("mean_worker_ms",std::accumulate(times.begin(),times.end(),0.)/times.size());
+    result.insert("p50_worker_ms",percentile(.5)); result.insert("p95_worker_ms",percentile(.95));
+    return true;
+}
+bool buildBvh(Context& c,const QJsonObject&,QJsonObject& result,QString& error) {
+    c.collision=std::make_unique<SceneCollision>(c.scene.runtime);
+    std::string detail;
+    if (!c.collision->synchronize(detail)) { error=QString::fromStdString(detail); return false; }
+    result.insert("scope","collision_mesh_and_instance_bvh"); return true;
+}
+bool raycast(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
+    physics::Vec3 origin,direction;
+    double distance; int count;
+    if (!c.collision || !vector3(s.value("origin"),origin) || !vector3(s.value("direction"),direction) ||
+        !number(s,"max_distance",.0001,1.e7,distance) || !integer(s,"repeats",1,10000000,count)) {
+        error="BVH absent ou paramètres de rayon invalides"; return false;
+    }
+    const float length=std::sqrt(direction.x*direction.x+direction.y*direction.y+direction.z*direction.z);
+    if (!(length>0)) { error="Direction nulle"; return false; }
+    direction=direction*(1.f/length);
+    int hits=0; QElapsedTimer timer; timer.start();
+    for (int i=0;i<count;++i) {
+        if ((i%4096)==0 && c.cancelled()) { error="Annulé"; return false; }
+        if (c.collision->world().raycast(origin,direction,float(distance)).hit) ++hits;
+    }
+    const double ms=double(timer.nsecsElapsed())/1.e6;
+    result.insert("hits",hits); result.insert("queries",count);
+    result.insert("query_ms",ms); result.insert("mean_query_us",ms*1000./count); return true;
+}
+bool physicsStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
+    double dt; int count;
+    if (!integer(s,"steps",1,100000,count) || !number(s,"dt",.000001,.05,dt)) {
+        error="Pas physique invalide"; return false;
+    }
+    for (int i=0;i<count;++i) {
+        if (c.cancelled()) { error="Annulé"; return false; }
+        c.physics->step(float(dt));
+    }
+    std::string detail;
+    if (!c.scene.runtime->applyPendingTransforms(detail)) { error=QString::fromStdString(detail); return false; }
+    result.insert("simulated_seconds",count*dt); result.insert("state",c.physics->state()); return true;
+}
+bool assertPhysics(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
+    const auto state=c.physics->state();
+    int index; double expected,tolerance;
+    if (!integer(s,"joint",0,state.size()-1,index) || !number(s,"offset_m",-1.e7,1.e7,expected) ||
+        !number(s,"tolerance_m",0,1.e7,tolerance)) { error="Assertion physique invalide"; return false; }
+    const double actual=state[index].toObject().value("offset_m").toDouble();
+    result.insert("actual_m",actual); result.insert("expected_m",expected);
+    if (std::abs(actual-expected)>tolerance) { error="Position hors tolérance"; return false; }
+    return true;
+}
+bool configurePhysics(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
+    int index; double speed,force,resistance;
+    if (!integer(s,"joint",0,c.physics->state().size()-1,index) ||
+        !number(s,"speed_m_s",.000001,10000,speed) || !number(s,"force_n",0,1.e9,force) ||
+        !number(s,"resistance_n",0,1.e9,resistance) ||
+        !c.physics->configure(index,float(speed),float(force),float(resistance))) {
+        error="Paramètres du moteur physique invalides"; return false;
+    }
+    result.insert("state",c.physics->state()); return true;
+}
+bool target(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
+    int index; double fraction;
+    if (!integer(s,"joint",0,c.physics->state().size()-1,index) || !number(s,"fraction",0,1,fraction)) {
+        error="Articulation ou cible invalide"; return false;
+    }
+    c.physics->setTarget(index,float(fraction)); result.insert("state",c.physics->state()); return true;
+}
+}
+int runScenario(const QStringList& args) {
+    const QString path=argument(args,"--scenario-file"), scenePath=argument(args,"--scene");
+    const QString dir=argument(args,"--scenario-dir"), cancel=argument(args,"--scenario-cancel-file");
+    QFile input(path);
+    if (path.isEmpty() || scenePath.isEmpty() || dir.isEmpty() || !input.open(QIODevice::ReadOnly) ||
+        input.size()>4*1024*1024 || !QDir().mkpath(dir)) return 1;
+    const auto doc=QJsonDocument::fromJson(input.readAll());
+    const auto root=doc.object(); const auto steps=root.value("steps").toArray();
+    if (root.value("schema").toInt()!=1 || steps.isEmpty() || steps.size()>10000) return 1;
+    const std::map<QString,Handler> handlers={
+        {"render",renderStep},{"bvh.build",buildBvh},{"bvh.raycast",raycast},
+        {"physics.target",target},{"physics.step",physicsStep},{"physics.configure",configurePhysics},
+        {"physics.assert",assertPhysics},
+        {"physics.state",[](Context& c,const QJsonObject&,QJsonObject& r,QString&){
+            r.insert("state",c.physics->state()); return true;
+        }}
+    };
+    QJsonArray results;
+    auto report=[&](const QString& status) {
+        return saveJson(QDir(dir).filePath("scenario.report.json"),{{"schema",1},{"status",status},{"results",results}});
+    };
+    try {
+        Context c; c.directory=dir; c.cancelFile=cancel;
+        c.scene=load(scenePath);
+        if (!c.scene.runtime) { report("scene_error"); return 1; }
+        c.physics=std::make_unique<ScenePhysics>(c.scene.runtime);
+        for (const auto& value:steps) {
+            if (c.cancelled()) { report("cancelled"); return 2; }
+            const auto s=value.toObject(); const auto op=s.value("op").toString();
+            const auto handler=handlers.find(op);
+            QJsonObject result{{"op",op},{"name",s.value("name").toString(op)}};
+            QString error; QElapsedTimer timer; timer.start();
+            const bool ok=handler!=handlers.end() && handler->second(c,s,result,error);
+            result.insert("elapsed_ms",double(timer.nsecsElapsed())/1.e6);
+            result.insert("status",ok ? "ok" : "failed");
+            if (!ok) result.insert("error",error.isEmpty() ? "Opération inconnue" : error);
+            results.append(result);
+            if (!report(ok ? "running" : "failed")) return 1;
+            if (!ok) return c.cancelled() ? 2 : 1;
+            ++c.index;
+        }
+        return report("completed") ? 0 : 1;
+    } catch (const std::exception& e) {
+        results.append(QJsonObject{{"status","failed"},{"error",QString::fromUtf8(e.what())}});
+        report("failed"); return 1;
+    } catch (...) { report("failed"); return 1; }
+}
+}

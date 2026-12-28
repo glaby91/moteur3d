@@ -12,6 +12,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QRegularExpression>
 #include <QProcess>
 #include <QPushButton>
 #include <QStandardPaths>
@@ -22,7 +24,7 @@
 
 namespace cse::warp::viewer {
 BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),scene_(std::move(scene)) {
-    setWindowTitle("CSE WARP — Laboratoire de performance"); setWindowFlag(Qt::Window,true); resize(680,460);
+    setWindowTitle("CSE WARP — Laboratoire de performance"); setWindowFlag(Qt::Window,true); resize(720,580);
     auto* layout=new QVBoxLayout(this); auto* form=new QFormLayout;
     mode_=new QComboBox(this); mode_->addItem("Rapide"); mode_->addItem("Complet");
     form->addRow("Campagne",mode_);
@@ -52,6 +54,18 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     upload_->setEnabled(!qgetenv("CSE_WARP_BENCH_GITHUB_TOKEN").isEmpty());
     upload_->setToolTip("Nécessite CSE_WARP_BENCH_GITHUB_TOKEN avec accès Contents en écriture.");
     repository_=new QLineEdit("glaby91/moteur3d",this); repository_->setEnabled(false);
+    remote_=new QCheckBox("Exécuter un scénario PowerShell en ligne",this);
+    scriptUrl_=new QLineEdit(this);scriptUrl_->setPlaceholderText("https://…/scenario.ps1");
+    scriptHash_=new QLineEdit(this);scriptHash_->setPlaceholderText("SHA-256 attendu (64 caractères)");
+    auto* remoteForm=new QFormLayout;
+    remoteForm->addRow("URL du script",scriptUrl_);remoteForm->addRow("Empreinte",scriptHash_);
+    layout->addWidget(remote_);layout->addLayout(remoteForm);
+    auto* remoteNote=new QLabel("En mode script, les paramètres de campagne ci-dessus sont définis par le script.",this);
+    remoteNote->setWordWrap(true); remoteNote->setVisible(false); layout->addWidget(remoteNote);
+    connect(remote_,&QCheckBox::toggled,remoteNote,&QWidget::setVisible);
+    scriptUrl_->setEnabled(false);scriptHash_->setEnabled(false);
+    connect(remote_,&QCheckBox::toggled,scriptUrl_,&QWidget::setEnabled);
+    connect(remote_,&QCheckBox::toggled,scriptHash_,&QWidget::setEnabled);
     layout->addWidget(upload_); auto* repoForm=new QFormLayout;repoForm->addRow("Dépôt",repository_);layout->addLayout(repoForm);
     connect(upload_,&QCheckBox::toggled,repository_,&QWidget::setEnabled);
     status_=new QLabel("Prêt. Les campagnes utilisent un processus séparé.",this);
@@ -85,6 +99,34 @@ BenchmarkWindow::~BenchmarkWindow() {
 }
 void BenchmarkWindow::start() {
     if(process_->state()!=QProcess::NotRunning)return;
+    if (remote_->isChecked()) {
+        const QUrl url(scriptUrl_->text().trimmed());
+        const QString hash=scriptHash_->text().trimmed();
+        if (!url.isValid() || url.scheme()!="https" || url.host().isEmpty() || !url.userInfo().isEmpty() ||
+            !QRegularExpression("^[a-fA-F0-9]{64}$").match(hash).hasMatch()) {
+            status_->setText("Une URL HTTPS et une empreinte SHA-256 valide sont nécessaires.");return;
+        }
+        if (output_->text().trimmed().isEmpty()) {status_->setText("Choisir un dossier de sortie.");return;}
+        if (QMessageBox::question(this,"Exécuter le scénario",
+            "Le script vérifié sera exécuté avec vos droits et pourra accéder à vos fichiers. "
+            "Confirmez uniquement si sa source et son empreinte sont fiables.",
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        runDir_=QDir(output_->text()).filePath(QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss")+"-"+
+            QUuid::createUuid().toString(QUuid::WithoutBraces).left(8));
+        if (!QDir().mkpath(runDir_)) {status_->setText("Création du dossier impossible.");return;}
+        cancelFile_=QDir(runDir_).filePath("cancel.request");
+        const QString wrapper=QDir(runDir_).filePath("Invoke-WarpRemoteBenchmark.ps1");
+        if (!QFile::copy(":/benchmark/Invoke-WarpRemoteBenchmark.ps1",wrapper)) {
+            status_->setText("Extraction du lanceur impossible.");return;
+        }
+        const QString ps=QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
+        if (!QFile::exists(ps)) {status_->setText("Windows PowerShell introuvable.");return;}
+        QStringList args{"-NoProfile","-NonInteractive","-File",wrapper,"-Url",url.toString(),
+            "-Sha256",hash,"-Executable",QCoreApplication::applicationFilePath(),
+            "-Scene",scene_,"-Output",runDir_,"-CancelFile",cancelFile_};
+        start_->setEnabled(false);cancel_->setEnabled(true);status_->setText("Téléchargement et vérification du script…");
+        process_->start(ps,args);timer_->start();return;
+    }
     QStringList backends;
     if(dx_->isChecked())backends<<"dx11_raster";if(vk_->isChecked())backends<<"vulkan";
     if(lt_->isChecked())backends<<"lumatrace";if(compute_->isChecked())backends<<"dx11_compute";
@@ -122,3 +164,4 @@ void BenchmarkWindow::closeEvent(QCloseEvent* e) {
     QDialog::closeEvent(e);
 }
 }
+

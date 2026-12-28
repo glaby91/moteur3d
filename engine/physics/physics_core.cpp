@@ -1,6 +1,7 @@
 #include "physics_core.h"
 #include <algorithm>
 #include <cmath>
+#include <algorithm>
 
 namespace cse::warp::physics {
 
@@ -34,6 +35,14 @@ bool World::setTarget(const std::string& id, float target) {
     auto* s = findSlider(id);
     if (!s) return false;
     s->target = std::clamp(target, s->minOffset, s->maxOffset);
+    return true;
+}
+
+bool World::configureSlider(const std::string& id, float speed, float force, float resistance) {
+    auto* s = findSlider(id);
+    if (!s || !std::isfinite(speed) || !std::isfinite(force) || !std::isfinite(resistance)
+        || speed <= 0 || force < 0 || resistance < 0) return false;
+    s->maxSpeed = speed; s->motorForce = force; s->resistance = resistance;
     return true;
 }
 
@@ -110,3 +119,4 @@ const SliderConstraint* World::slider(const std::string& id) const {
 void World::dispatch(Event event) const { if (sink_) sink_(std::move(event)); }
 
 } // namespace cse::warp::physics
+

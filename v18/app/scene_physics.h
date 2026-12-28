@@ -2,6 +2,7 @@
 
 #include "../../engine/physics/physics_core.h"
 #include "../../engine/scene/object_scene_runtime.h"
+#include <QJsonArray>
 #include <QString>
 #include <QStringList>
 #include <functional>
@@ -20,7 +21,9 @@ public:
     void setEnabled(bool value) { std::lock_guard<std::recursive_mutex> lock(mutex_); enabled_=value; }
     void toggle();
     void setTarget(int joint, float fraction);
+    bool configure(int joint, float speed, float force, float resistance);
     void step(float seconds);
+    QJsonArray state() const;
     QStringList describe() const;
     QStringList scriptDescription() const;
     std::function<void(const QString&)> log;
@@ -37,3 +40,4 @@ private:
     bool enabled_=true, open_=false;
 };
 } // namespace cse::warp::viewer
+

@@ -39,4 +39,40 @@ Le workflow manuel « WARP V18 benchmark script » récupère un paquet Windows 
 
 Les machines hébergées par GitHub peuvent manquer de GPU matériel ou de pilotes Vulkan. Les résultats servent à vérifier le fonctionnement sur ce matériel. Pour mesurer les performances du GPU local, exécuter le script sur la machine cible.
 
-Pour récupérer les variantes depuis GitHub, utiliser `-ConfigUrl` avec l’URL HTTPS raw du fichier JSON sur la branche souhaitée. Le script téléchargé depuis GitHub peut également être exécuté localement après lecture. Aucune exécution automatique de script distant n’est effectuée.
+Pour récupérer les variantes depuis GitHub, utiliser `-ConfigUrl` avec l’URL HTTPS raw du fichier JSON sur la branche souhaitée. Le script téléchargé depuis GitHub peut également être exécuté localement après lecture. Le laboratoire propose également une exécution distante sur demande avec contrôle SHA-256, décrite ci-dessous.
+
+
+## Scénarios programmables
+
+Le laboratoire propose les campagnes habituelles et un scénario PowerShell en ligne. Pour le lancement distant, fournir une URL HTTPS directe et le SHA-256 attendu obtenu par une source de confiance indépendante. Le lanceur refuse les redirections et vérifie l’empreinte avant exécution. Le script s’exécute avec les droits de l’utilisateur après confirmation. Il peut lire et modifier les fichiers accessibles à ce compte. Lire le script avant de l’autoriser.
+
+Le script reçoit `-Executable`, `-Scene`, `-Output` et `-CancelFile`. Il peut construire un scénario JSON, appeler WARP plusieurs fois, analyser les résultats ou produire ses propres rapports. Les scripts d’exemple sont dans `v18/tools/scenarios`. Leur caméra et leurs articulations doivent exister dans la scène choisie.
+
+```powershell
+.\v18\tools\scenarios\physics-roof.ps1 -Executable 'C:\WARP\CSE_WARP.exe' -Scene 'C:\WARP\scene' -Output 'C:\WARP\results' -CancelFile 'C:\WARP\cancel.request'
+```
+
+Créer le dossier de sortie avant un lancement direct. Le laboratoire le crée automatiquement. Pour lancer un scénario JSON sans PowerShell, utiliser `--scenario-run --scenario-file <json> --scene <dossier> --scenario-dir <dossier> --scenario-cancel-file <fichier>`. Le code de sortie vaut 0 en cas de succès, 2 en cas d’annulation et 1 en cas d’erreur. Le rapport `scenario.report.json` est enregistré après chaque opération. Les images sont facultatives.
+
+### Opérations JSON, schéma 1
+
+Chaque entrée de `steps` contient `op` et éventuellement `name`. Les étapes s’exécutent dans l’ordre et partagent la scène, le moteur physique et le worker de rendu.
+
+| Opération | Paramètres |
+| --- | --- |
+| `render` | `backend`, `camera` (ID de la scène), `width`, `height`, `repeats`, `options` et `save_image` facultatifs pour les deux derniers |
+| `bvh.build` | Construit les arbres des maillages et des instances de collision |
+| `bvh.raycast` | `origin` et `direction` en tableaux XYZ, `max_distance`, `repeats` |
+| `physics.state` | État des articulations prématiques |
+| `physics.configure` | `joint`, `speed_m_s`, `force_n`, `resistance_n` |
+| `physics.target` | `joint`, `fraction` entre 0 et 1 |
+| `physics.step` | `steps`, `dt` en secondes, au maximum 0,05 s par pas |
+| `physics.assert` | `joint`, `offset_m`, `tolerance_m` |
+
+Les articulations sont triées par identifiant de corps. `physics.assert` arrête le scénario si la position dépasse la tolérance. Les options de rendu utilisent les mêmes noms et validations que les variantes du benchmark classique. Les extensions natives s’ajoutent au registre d’opérations dans `scenario_runner.cpp`. PowerShell peut générer des boucles et des combinaisons sans modifier ce registre.
+
+Les temps de construction mesurent l’ensemble de la synchronisation initiale du BVH de collision, y compris la préparation des maillages. Les rayons rapportent la durée du lot et la moyenne par requête. Ces chiffres ne mesurent pas le BVH interne de LumaTrace. Le rendu rapporte les temps du worker et les profils de fonctions fournis par le backend. Les temps GPU ne sont disponibles que si le backend les expose. Les 256 premiers profils sont conservés au maximum par étape de rendu, avec les statistiques calculées sur toutes les répétitions. La première image peut inclure une initialisation coûteuse.
+
+### Campagne visuelle
+
+Le workflow `warp-render-campaign.yml` réutilise un paquet Windows existant sans compiler. Il capture la piscine, le miroir et les deux géodes pour DX11 et LumaTrace, avec quatre variantes et cinq positions par parcours. Il publie les images, les journaux et les différences de retour à la pose initiale. Les captures utilisent un adaptateur logiciel et ne permettent pas de conclure sur les performances du GPU réel. Les différences des options temporelles doivent être confirmées avec les diagnostics effectifs du backend.

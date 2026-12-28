@@ -60,6 +60,7 @@ public:
     bool addSlider(SliderConstraint slider);
     bool enableMotor(const std::string& id, bool enabled);
     bool setTarget(const std::string& id, float target);
+    bool configureSlider(const std::string& id, float maxSpeed, float motorForce, float resistance);
     bool applyForce(const std::string& id, Vec3 force);
     void step(float deltaSeconds);
 
@@ -80,3 +81,4 @@ private:
 };
 
 } // namespace cse::warp::physics
+

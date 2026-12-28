@@ -24,6 +24,7 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/scene_inspector.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/hardware_lab.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/profile_window.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/scenario_runner.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark_window.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/github_store.cpp"
@@ -36,6 +37,9 @@ set_target_properties(warp_viewer PROPERTIES OUTPUT_NAME "CSE_WARP")
 set(branding "${V18_REPOSITORY_ROOT}/assets/branding")
 qt_add_resources(warp_viewer viewer_branding PREFIX "/branding"
     BASE "${branding}" FILES "${branding}/warp-v18-icon-01.svg")
+
+qt_add_resources(warp_viewer viewer_benchmark_scripts PREFIX "/benchmark"
+    BASE "${V18_REPOSITORY_ROOT}/v18/tools" FILES "${V18_REPOSITORY_ROOT}/v18/tools/Invoke-WarpRemoteBenchmark.ps1")
 
 # The installer is embedded in the executable.
 qt_add_resources(warp_viewer viewer_updater PREFIX "/updater"
@@ -114,4 +118,5 @@ endif()
 if(MSVC)
     target_compile_options(warp_viewer PRIVATE /utf-8 /MP)
 endif()
+
 

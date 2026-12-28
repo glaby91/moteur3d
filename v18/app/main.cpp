@@ -12,6 +12,7 @@
 #include "hardware_lab.h"
 #include "scene_inspector.h"
 #include "benchmark.h"
+#include "scenario_runner.h"
 #include "benchmark_window.h"
 #include "update_service.h"
 #include "../../engine/render/function_profile.h"
@@ -24,6 +25,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDockWidget>
+#include <QScrollArea>
 #include <QDoubleSpinBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -56,6 +58,7 @@
 #include <QInputDialog>
 #include <QTextDocument>
 #include <QPushButton>
+#include <QToolButton>
 #include <QScreen>
 #include <QSet>
 #include <QShortcut>
@@ -590,7 +593,8 @@ public:
         view_->automated = captureMode;
         view_->enableNativePresentation(!captureMode);
         auto* settingsBar=new QWidget(panel);
-        auto* settingsRow=new QHBoxLayout(settingsBar);
+        auto* settingsRow=new QVBoxLayout(settingsBar);
+        settingsRow->setSpacing(7);
         settingsRow->setContentsMargins(14,4,14,7);
         auto* backend=new QComboBox(settingsBar);
         for (const auto& entry : std::vector<std::pair<QString,QString>>{
@@ -614,6 +618,9 @@ public:
         if (chosen=="nru") throw std::runtime_error("NRU est désactivé dans cette version de l’interface");
         backend->setCurrentIndex(chosenIndex);
         if (chosen!=defaultBackend && !view_->setBackend(chosen)) throw std::runtime_error("Backend indisponible");
+        auto* sideButton=new QPushButton("Changer de côté",settingsBar);
+        settingsRow->addWidget(sideButton);
+        settingsRow->addWidget(new QLabel("Rendu",settingsBar));
         settingsRow->addWidget(new QLabel("Backend",settingsBar)); settingsRow->addWidget(backend);
         auto* resolution=new QComboBox(settingsBar);
         resolution->addItem("Fenêtre",QSize());
@@ -626,7 +633,7 @@ public:
         msaa->setToolTip("MSAA sur les rasteriseurs, échantillonnage spatial sur les autres backends");
         settingsRow->addWidget(new QLabel("MSAA / AA",settingsBar)); settingsRow->addWidget(msaa);
         auto* fov=new QDoubleSpinBox(settingsBar); fov->setRange(15,170); fov->setSuffix("°"); fov->setValue(view_->fov());
-        settingsRow->addWidget(new QLabel("FOV",settingsBar)); settingsRow->addWidget(fov);
+        settingsRow->addWidget(new QLabel("FOV horizontal",settingsBar)); settingsRow->addWidget(fov);
         auto* debugButton=new QPushButton("Debug",settingsBar);
         auto* modulesButton=new QPushButton("Modules",settingsBar);
         auto* physicsButton=new QPushButton("Physique",settingsBar);
@@ -638,9 +645,18 @@ public:
         auto* hardwareButton=new QPushButton("Matériel GPU",settingsBar);
         auto* editorButton=new QPushButton("Éditeur",settingsBar);
         auto* updateButton=new QPushButton("Mises à jour",settingsBar);
-        settingsRow->addStretch(); settingsRow->addWidget(modulesButton); settingsRow->addWidget(debugButton); settingsRow->addWidget(physicsButton);
-        settingsRow->addWidget(environmentButton); settingsRow->addWidget(atmosphereButton); settingsRow->addWidget(audioButton); settingsRow->addWidget(profileButton);
-        settingsRow->addWidget(benchButton); settingsRow->addWidget(hardwareButton); settingsRow->addWidget(editorButton); settingsRow->addWidget(updateButton);
+        settingsRow->addWidget(new QLabel("Outils",settingsBar));
+        settingsRow->addWidget(modulesButton); settingsRow->addWidget(physicsButton);
+        settingsRow->addWidget(environmentButton); settingsRow->addWidget(benchButton);
+        auto* more=new QToolButton(settingsBar);
+        more->setText("Autres outils"); more->setPopupMode(QToolButton::InstantPopup);
+        auto* toolsMenu=new QMenu(more);
+        for (auto* button:{debugButton,atmosphereButton,audioButton,profileButton,hardwareButton,editorButton,updateButton}) {
+            auto* action=toolsMenu->addAction(button->text());
+            connect(action,&QAction::triggered,button,&QPushButton::click);
+            button->hide();
+        }
+        more->setMenu(toolsMenu); settingsRow->addWidget(more); settingsRow->addStretch();
         connect(updateButton,&QPushButton::clicked,this,[this,&updates]{updates.showDialog(this);});
         auto* updateAction=menuBar()->addMenu("Outils")->addAction("Vérifier les mises à jour…");
         connect(updateAction,&QAction::triggered,this,[this,&updates]{updates.showDialog(this);});
@@ -654,10 +670,25 @@ public:
         auto* stats = new QLabel("Scène " + revision, bottom);
         info->addWidget(stats);
         column->addWidget(toolbar);
-        column->addWidget(settingsBar);
         column->addWidget(view_, 1);
         column->addWidget(bottom);
         setCentralWidget(panel);
+        settingsDock_=new QDockWidget("Réglages WARP",this);
+        settingsDock_->setObjectName("warpSettingsDock");
+        settingsDock_->setAllowedAreas(Qt::LeftDockWidgetArea|Qt::RightDockWidgetArea);
+        auto* settingsScroll=new QScrollArea(settingsDock_);
+        settingsScroll->setWidgetResizable(true);
+        settingsScroll->setWidget(settingsBar);
+        settingsScroll->setMinimumWidth(235);
+        settingsDock_->setWidget(settingsScroll);
+        addDockWidget(Qt::RightDockWidgetArea,settingsDock_);
+        connect(sideButton,&QPushButton::clicked,this,[this]{
+            const auto side=dockWidgetArea(settingsDock_);
+            addDockWidget(side==Qt::RightDockWidgetArea ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea,settingsDock_);
+            settingsDock_->show();
+        });
+        auto* settingsAction=menuBar()->addMenu("Affichage")->addAction("Réglages WARP");
+        connect(settingsAction,&QAction::triggered,this,[this]{showPanel(settingsDock_);});
         setStyleSheet(R"(
             QMainWindow, QWidget { background: #101923; color: #e2eaf4; font: 10pt 'Segoe UI'; }
             QLabel#title { font-weight: 700; color: #7ee8e8; letter-spacing: 1px; }
@@ -725,10 +756,10 @@ public:
         connect(reset, &QPushButton::clicked, this, select);
         connect(shadows, &QPushButton::toggled, view_, &Viewport::setShadows);
         connect(capture, &QPushButton::clicked, this, [this] { saveImage(); });
-        auto toggle = [this, toolbar, settingsBar, bottom] {
+        auto toggle = [this, toolbar, bottom] {
             const bool showControls = isFullScreen();
             toolbar->setVisible(showControls);
-            settingsBar->setVisible(showControls);
+            settingsDock_->setVisible(showControls);
             bottom->setVisible(showControls);
             if (showControls) {
                 if (maximized_) showMaximized(); else showNormal();
@@ -747,7 +778,7 @@ public:
         new QShortcut(QKeySequence(Qt::Key_O),this,[this]{ togglePhysics(); });
         if (captureMode) {
             toolbar->hide();
-            settingsBar->hide();
+            settingsDock_->hide();
             bottom->hide();
             view_->setFixedSize(1440,810);
             setFixedSize(1440,810);
@@ -835,7 +866,14 @@ private:
     }
     void showPanel(QDockWidget* dock) {
         if (!dock) return;
-        dock->setFloating(true); dock->show(); dock->raise();
+        if (dock!=settingsDock_) {
+            dock->setFloating(false);
+            tabifyDockWidget(settingsDock_,dock);
+        } else {
+            dock->setFloating(false);
+            if (dockWidgetArea(dock)==Qt::NoDockWidgetArea) addDockWidget(Qt::RightDockWidgetArea,dock);
+        }
+        dock->show(); dock->raise();
     }
     void togglePhysics() {
         physics_.toggle();
@@ -1081,7 +1119,7 @@ private:
     ProfileWindow* profileWindow_=nullptr;
     render::LightingState authoredLighting_;
     Viewport* view_ = nullptr;
-    QDockWidget *debugDock_=nullptr,*physicsDock_=nullptr,*environmentDock_=nullptr,*atmosphereDock_=nullptr,*modulesDock_=nullptr,*soundDock_=nullptr;
+    QDockWidget *settingsDock_=nullptr,*debugDock_=nullptr,*physicsDock_=nullptr,*environmentDock_=nullptr,*atmosphereDock_=nullptr,*modulesDock_=nullptr,*soundDock_=nullptr;
     RenderSettingsPanel* modulePanel_=nullptr;
     QCheckBox *weatherClouds_=nullptr,*weatherZ_=nullptr;
     QElapsedTimer rainClock_;
@@ -1104,6 +1142,7 @@ int main(int argc, char** argv) {
     app.setApplicationVersion(QString("V%1.%2").arg(CSE_WARP_ENGINE_MAJOR)
         .arg(int(CSE_WARP_ENGINE_BUILD), 3, 10, QLatin1Char('0')));
     const auto args = app.arguments();
+    if(args.contains("--scenario-run"))return cse::warp::viewer::runScenario(args);
     if(args.contains("--benchmark-run"))return cse::warp::viewer::runBenchmark(args);
     if(args.contains("--update-check"))return cse::warp::viewer::runUpdateCheck(args);
     cse::warp::viewer::UpdateService updates;
@@ -1149,4 +1188,5 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+
 

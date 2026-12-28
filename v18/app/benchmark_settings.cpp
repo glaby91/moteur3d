@@ -108,6 +108,9 @@ bool applyOptions(const QJsonObject& obj,render::RenderOptions& o,QString& error
     return true;
 }
 }
+bool applyBenchmarkOptions(const QJsonObject& json, render::RenderOptions& options, QString& error) {
+    error.clear(); return applyOptions(json,options,error);
+}
 QJsonObject benchmarkOptionsJson(const render::RenderOptions& o) {
     QJsonObject result;
     for(const auto& f:flags)result.insert(QLatin1String(f.name),o.*(f.member));
@@ -156,3 +159,4 @@ bool loadBenchmarkSettings(const QString& path,BenchmarkSettings& settings,QStri
     settings=std::move(parsed);return true;
 }
 }
+

@@ -77,6 +77,11 @@ void ScenePhysics::setTarget(int index, float fraction) {
     const float target=j.maximum+(j.minimum-j.maximum)*std::clamp(fraction,0.f,1.f);
     world_.setTarget(j.slider,target); world_.enableMotor(j.slider,true);
 }
+bool ScenePhysics::configure(int index, float speed, float force, float resistance) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (index<0 || index>=int(joints_.size())) return false;
+    return world_.configureSlider(joints_[size_t(index)].slider,speed,force,resistance);
+}
 void ScenePhysics::step(float seconds) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Physics);
@@ -88,6 +93,19 @@ void ScenePhysics::step(float seconds) {
         j.last=s->offset;
         runtime_->queuePartOffset(j.instance,j.part,{j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last});
     }
+}
+QJsonArray ScenePhysics::state() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QJsonArray result;
+    for (const auto& j:joints_) {
+        const auto* slider=world_.slider(j.slider);
+        if (!slider) continue;
+        result.append(QJsonObject{{"id",QString::fromStdString(j.body)},
+            {"part",QString::fromStdString(j.part)},{"offset_m",slider->offset},
+            {"target_m",slider->target},{"min_m",j.minimum},{"max_m",j.maximum},
+            {"speed_m_s",slider->maxSpeed},{"force_n",slider->motorForce},{"resistance_n",slider->resistance}});
+    }
+    return result;
 }
 QStringList ScenePhysics::describe() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -123,3 +141,4 @@ QStringList ScenePhysics::scriptDescription() const {
     return result;
 }
 } // namespace cse::warp::viewer
+

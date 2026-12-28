@@ -23,11 +23,12 @@ private:
     QString scene_,runDir_,cancelFile_;
     QProcess* process_;
     QTimer* timer_;
-    QLineEdit *output_,*baseline_,*repository_;
+    QLineEdit *output_,*baseline_,*repository_,*scriptUrl_,*scriptHash_;
     QComboBox* mode_;
-    QCheckBox *dx_,*vk_,*lt_,*compute_,*cpu_,*upload_;
+    QCheckBox *dx_,*vk_,*lt_,*compute_,*cpu_,*upload_,*remote_;
     QPushButton *start_,*cancel_;
     QLabel* status_;
     bool closeAfter_=false;
 };
 }
+
