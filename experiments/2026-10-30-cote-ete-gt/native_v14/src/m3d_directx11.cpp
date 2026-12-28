@@ -15,6 +15,7 @@
 #include "m3d_directx11_mesh.h"
 #include "m3d_object_draw_spans.h"
 #include "m3d_object_occlusion.h"
+#include "m3d_generic_instances.h"
 #include "m3d_lt2_visibility.h"
 #include "m3d_lt25_upload_memo.h"
 #include "m3d_lt25_depth_order.h"
@@ -1092,6 +1093,18 @@ public:
                 }
             }
             if(leanDepth)depthOnlyIndices+=reflectDepthTriangles*3u;
+            if(genericTransforms_){
+                ID3D11Buffer* buffers[]={genericVertices_.Get(),genericTransforms_.Get()};
+                UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(InstanceTransform))},offsets[]={0,0};
+                context_->IASetInputLayout(genericLayout_.Get());
+                context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+                context_->VSSetShader(genericVs_.Get(),nullptr,0);
+                generic_.draw([&](V mn,V mx){return !cullEnabled||visibleForPass(DrawChunk{0,0,mn,mx});},
+                    [&](uint32_t first,uint32_t vertices,uint32_t instance,uint32_t count){
+                        context_->DrawInstanced(vertices,count,first,instance);
+                        reflectDepthTriangles+=uint64_t(vertices/3)*count;
+                    });
+            }
             // Instanced opaque boxes: buildings/large occluders.
             if(boxInstanceCount_){
                 ID3D11Buffer* buffers[]={boxVertices_.Get(),usePackedBoxes003?boxCompact003_.Get():boxInstances_.Get()};
@@ -1125,7 +1138,7 @@ public:
             context_->PSSetShader(mainPixel,nullptr,0);
             // Without lean depth or box draws, the original IA/VS bindings
             // have not changed during the depth pass.
-            if(leanDepth||boxInstanceCount_)bindMainGeometry();
+            if(leanDepth||boxInstanceCount_||genericTransforms_)bindMainGeometry();
         }
         zr.mark(zrMirror?"mirror_opaque":"main_opaque");
         if(vertexCount_){
@@ -1160,6 +1173,19 @@ public:
             }
         }
         
+        if(genericTransforms_){
+            ID3D11Buffer* buffers[]={genericVertices_.Get(),genericTransforms_.Get()};
+            UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(InstanceTransform))},offsets[]={0,0};
+            context_->IASetInputLayout(genericLayout_.Get());
+            context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+            context_->VSSetShader(genericVs_.Get(),nullptr,0);
+            generic_.draw([&](V mn,V mx){return !cullEnabled||visibleForPass(DrawChunk{0,0,mn,mx});},
+                [&](uint32_t first,uint32_t vertices,uint32_t instance,uint32_t count){
+                    context_->DrawInstanced(vertices,count,first,instance);++drawCalls;
+                    submittedVertices+=uint64_t(vertices)*count;
+                    reflectColorTriangles+=uint64_t(vertices/3)*count;
+                });
+        }
         if(compact&&compactCount)context_->IASetIndexBuffer(indexBuffer_.Get(),DXGI_FORMAT_R32_UINT,0);
         if(boxInstanceCount_){
             ID3D11Buffer* buffers[]={boxVertices_.Get(),usePackedBoxes003?boxCompact003_.Get():boxInstances_.Get()};
@@ -2198,6 +2224,17 @@ private:
         };
         optionalVertex("VSLumaSplitMain",splitInput,5,splitVs_,splitLayout_);
         optionalVertex("VSPositionDepth",splitInput,1,depthVs_,depthLayout_);
+        const D3D11_INPUT_ELEMENT_DESC instanceInput[]={
+            input[0],input[1],input[2],input[3],
+            {"IWORLD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
+            {"IWORLD",1,DXGI_FORMAT_R32G32B32A32_FLOAT,1,16,D3D11_INPUT_PER_INSTANCE_DATA,1},
+            {"IWORLD",2,DXGI_FORMAT_R32G32B32A32_FLOAT,1,32,D3D11_INPUT_PER_INSTANCE_DATA,1},
+            {"INORMAL",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,48,D3D11_INPUT_PER_INSTANCE_DATA,1},
+            {"INORMAL",1,DXGI_FORMAT_R32G32B32A32_FLOAT,1,64,D3D11_INPUT_PER_INSTANCE_DATA,1},
+            {"INORMAL",2,DXGI_FORMAT_R32G32B32A32_FLOAT,1,80,D3D11_INPUT_PER_INSTANCE_DATA,1}
+        };
+        optionalVertex("VSInstanceMain",instanceInput,10,genericVs_,genericLayout_);
+
         if(FAILED(device_->CreateVertexShader(boxVsCode->GetBufferPointer(),boxVsCode->GetBufferSize(),nullptr,&boxVs_))){
             error=L"Création du vertex shader d'instancing V17 impossible.";return false;
         }
@@ -2351,8 +2388,20 @@ private:
             zMemory006Dedup_==dedupTextures && !lumaTrace && !rasterOptics;
         if(sameSettings && objectCount_==scene.obj.size() && pending_.empty() &&
            updateV18Boxes(scene))return true;
+        if(sameSettings && genericTransforms_ && sceneIdentity_==scene.gpuCacheIdentity &&
+           sceneKey_==scene.obj.data() && objectCount_==scene.obj.size() && pending_.empty() &&
+           scene.gpuCacheRevision-sceneRevision_==scene.gpuGeometryRevision-generic_.revision){
+            if(generic_.update(scene,[&](uint32_t slot,const InstanceTransform& transform){
+                const UINT first=slot*UINT(sizeof(InstanceTransform));
+                const D3D11_BOX region{first,0,0,first+UINT(sizeof(InstanceTransform)),1,1};
+                context_->UpdateSubresource(genericTransforms_.Get(),0,&region,&transform,0,0);
+            })){
+                sceneRevision_=scene.gpuCacheRevision;return true;
+            }
+        }
+
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
-           (vertices_||boxInstances_||ellipseInstances_) &&
+           (vertices_||boxInstances_||ellipseInstances_||genericTransforms_) &&
            boxInstancingEnabled_==useBoxInstancing &&
            ellipseInstancingEnabled_==useEllipseInstancing &&
            foliageInstancingEnabled_==useFoliageInstancing &&
@@ -2398,6 +2447,7 @@ private:
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxCompact003_.Reset();boxInstanceCount_=0;
         v18BoxCache_=false;v18Boxes_.clear();v18BoxFirst_.clear();
+        generic_.clear();genericVertices_.Reset();genericTransforms_.Reset();
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();staticHierarchy_.clear();boxHierarchy_.clear();lt2Catalogue_.reset();
@@ -2433,6 +2483,21 @@ private:
         if((useBoxInstancing && !scene.sourceBoxes.empty()) ||
            (useFoliageInstancing && !scene.sourceFoliage.empty()))
             skipSource.assign(scene.obj.size(),0);
+        const bool genericReady=!lumaTrace&&!rasterOptics&&genericVs_&&genericLayout_&&generic_.prepare(scene,skipSource);
+        if(genericReady){
+            MeshBuilder prototype;
+            for(const auto& batch:scene.sourceMeshBatches)for(const auto& t:batch.prototype)
+                prototype.tri(t.a,t.b,t.c,t.n0,t.n1,t.n2,t.uv0.x,t.uv0.y,t.uv1.x,t.uv1.y,t.uv2.x,t.uv2.y,t.mat);
+            if(prototype.limitExceeded || prototype.vertices.empty()){error=L"Maillage instancié DX11 trop grand.";return false;}
+            D3D11_BUFFER_DESC desc{};desc.Usage=D3D11_USAGE_IMMUTABLE;desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+            D3D11_SUBRESOURCE_DATA init{};desc.ByteWidth=UINT(prototype.vertices.size()*sizeof(GpuVertex));
+            init.pSysMem=prototype.vertices.data();
+            if(FAILED(device_->CreateBuffer(&desc,&init,&genericVertices_))){error=L"Allocation des maillages instanciés impossible.";return false;}
+            desc.Usage=D3D11_USAGE_DEFAULT;desc.ByteWidth=UINT(generic_.transforms.size()*sizeof(InstanceTransform));
+            init.pSysMem=generic_.transforms.data();
+            if(FAILED(device_->CreateBuffer(&desc,&init,&genericTransforms_))){error=L"Allocation des transformations instanciées impossible.";return false;}
+        }
+
         if(useBoxInstancing && !scene.sourceBoxes.empty()){
             for(const SourceBox& source:scene.sourceBoxes){
                 if(source.triangleCount!=12||source.material>=scene.mat.size()||
@@ -2549,7 +2614,7 @@ private:
         mesh.currentPrimitiveId=lumaTrace?0xffffffffu:0u;mesh.currentReceiverId=0;
         mesh.ground(scene);
         if(mesh.limitExceeded){error=L"Scène trop grande pour l’aperçu DirectX 11 (limite de sécurité mémoire).";return false;}
-        if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&ellipses_.empty()&&foliage_.empty()){
+        if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&ellipses_.empty()&&foliage_.empty()&&!genericTransforms_){
             error=L"La scène ne contient aucune géométrie affichable par DirectX 11.";return false;
         }
         if(!boxData.empty()){
@@ -2568,7 +2633,7 @@ private:
             if(FAILED(device_->CreateBuffer(&bd,&init,&boxVertices_))){
                 error=L"Allocation de la géométrie cube partagée impossible.";return false;
             }
-            v18BoxCache_=!lumaTrace && !rasterOptics && !scene.sourceObjects.empty() &&
+            v18BoxCache_=!lumaTrace && !rasterOptics && !genericTransforms_ && !scene.sourceObjects.empty() &&
                 boxData.size()==scene.sourceBoxes.size() && !boxData.empty() &&
                 std::all_of(scene.obj.begin(),scene.obj.end(),[](const Obj& o){return o.kind==Kind::Triangle;});
             if(v18BoxCache_){
@@ -3224,6 +3289,10 @@ private:
     HANDLE frameLatencyHandle_=nullptr;
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
+    GenericInstances generic_;
+    ComPtr<ID3D11Buffer> genericVertices_,genericTransforms_;
+    ComPtr<ID3D11VertexShader> genericVs_;
+    ComPtr<ID3D11InputLayout> genericLayout_;
     ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_,r027SpecialPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;

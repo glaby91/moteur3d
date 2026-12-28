@@ -220,7 +220,7 @@ struct BoxInstance {
 static_assert(sizeof(BoxInstance)==48,"Vulkan and DX11 box instance formats must match");
 inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=nullptr,
                          std::vector<FoliageInstance>* canopies=nullptr,
-                         bool collectReceiverIds=false) {
+                         bool collectReceiverIds=false,const std::vector<uint8_t>* initialSkip=nullptr) {
     MeshBuilder mesh;
     mesh.trackReceiverIds=collectReceiverIds;
     if(collectReceiverIds){
@@ -231,7 +231,8 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
         canopies=nullptr;
     }
     std::vector<uint8_t> skip;
-    if(boxes||canopies)skip.assign(scene.obj.size(),0);
+    if(!collectReceiverIds && initialSkip)skip=*initialSkip;
+    if((boxes||canopies)&&skip.empty())skip.assign(scene.obj.size(),0);
     if(boxes) {
         for(const SourceBox& source:scene.sourceBoxes) {
             if(source.triangleCount!=12 || source.material>=scene.mat.size() ||

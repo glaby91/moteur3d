@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <set>
 #include <unordered_map>
@@ -26,6 +27,22 @@ namespace {
 using namespace m3d;
 using namespace m3d::v16;
 
+QMatrix4x4 matrixFromColumns(const float* values) {
+    QMatrix4x4 m;
+    for(int c=0;c<4;++c)for(int row=0;row<4;++row)m(row,c)=values[c*4+row];
+    return m;
+}
+bool instanceTransform(const float* world,const float* referenceInverse,InstanceTransform& out) {
+    const QMatrix4x4 relative=matrixFromColumns(world)*matrixFromColumns(referenceInverse);
+    bool ok=false;
+    const QMatrix4x4 inverse=relative.inverted(&ok);
+    if(!ok||!relative.isAffine())return false;
+    for(int r=0;r<3;++r)for(int c=0;c<4;++c){
+        out.world[r][c]=relative(r,c);
+        out.normal[r][c]=c<3?inverse(c,r):0.f;
+    }
+    return true;
+}
 bool finite(float v) { return std::isfinite(v); }
 
 QString idFor(uint64_t value) {
@@ -593,6 +610,54 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         return false;
     }
 
+    // Only repeated, opaque, ordinary mesh resources qualify. Special surfaces,
+    // boxes and optical/semantic draws keep their established rendering paths.
+    {
+        using Key=std::pair<uint32_t,uint32_t>;
+        std::map<Key,std::vector<uint32_t>> groups;
+        for(uint32_t i=0;i<source.draw_item_count;++i){
+            const auto& item=source.draw_items[i];
+            const auto& mat=runtime->renderScene.mat[item.material_index];
+            if(item.semantic_flags || mat.transmissionPercent ||
+               mat.waterSurface || boxByMesh[item.mesh_index]!=0 ||
+               !ranges.count(item.item_id))continue;
+            groups[{item.mesh_index,item.material_index}].push_back(i);
+        }
+        for(const auto& group:groups){
+            if(group.second.size()<2)continue;
+            const auto& first=source.draw_items[group.second.front()];
+            bool ok=false;
+            const QMatrix4x4 inverse=matrixFromColumns(first.world_from_local).inverted(&ok);
+            if(!ok)continue;
+            SourceMeshBatch batch;
+            for(int c=0;c<4;++c)for(int row=0;row<4;++row)
+                batch.referenceInverse[c*4+row]=inverse(row,c);
+            const auto& firstRange=ranges.at(first.item_id);
+            const auto& triangles=runtime->renderScene.obj;
+            batch.prototype.assign(triangles.begin()+firstRange.first,
+                                   triangles.begin()+firstRange.first+firstRange.count);
+            bool valid=true;
+            for(const auto i:group.second){
+                const auto& item=source.draw_items[i];const auto& range=ranges.at(item.item_id);
+                const auto& bounds=runtime->renderScene.sourceObjects[range.sourceObject];
+                SourceMeshInstance instance;
+                instance.firstTriangle=uint32_t(range.first);instance.triangleCount=uint32_t(range.count);
+                instance.mn=bounds.mn;instance.mx=bounds.mx;
+                if(!instanceTransform(item.world_from_local,batch.referenceInverse,instance.transform)){
+                    valid=false;break;
+                }
+                batch.instances.push_back(instance);
+            }
+            if(!valid)continue;
+            const auto batchIndex=runtime->renderScene.sourceMeshBatches.size();
+            for(size_t n=0;n<group.second.size();++n){
+                auto& range=ranges.at(source.draw_items[group.second[n]].item_id);
+                range.meshBatch=batchIndex;range.meshInstance=n;
+            }
+            runtime->renderScene.sourceMeshBatches.push_back(std::move(batch));
+        }
+    }
+
     updateObjectVisibilityBounds(runtime->renderScene);
     buildObjectBvh(runtime->renderScene);
     std::wstring bvhError;
@@ -676,6 +741,16 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         object.transformRevision=scene.gpuGeometryRevision+1;
         for(auto& box:scene.sourceBoxes)if(box.firstTriangle==uint32_t(change.range->first)){
             box.mn=object.mn;box.mx=object.mx;break;
+        }
+        if(change.range->meshBatch<scene.sourceMeshBatches.size()){
+            auto& batch=scene.sourceMeshBatches[change.range->meshBatch];
+            if(change.range->meshInstance<batch.instances.size()){
+                auto& inst=batch.instances[change.range->meshInstance];
+                if(!instanceTransform(change.world.data(),batch.referenceInverse,inst.transform)){
+                    error="singular V18 instance transform";return false;
+                }
+                inst.mn=object.mn;inst.mx=object.mx;inst.transformRevision=scene.gpuGeometryRevision+1;
+            }
         }
         change.range->world = change.world;
     }

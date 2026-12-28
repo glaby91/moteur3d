@@ -290,6 +290,19 @@ VSOut VSLumaSplitMain(VSLumaSplitIn i){
     return VSMain(raw);
 }
 float4 VSPositionDepth(float3 p:POSITION):SV_POSITION{return projectWorld(p);}
+struct VSInstanceIn {
+    float3 p:POSITION;float3 n:NORMAL;float2 uv:TEXCOORD0;uint mat:MATERIAL;
+    uint primitiveId:TRIID;uint receiverId:RECEIVERID;
+    float4 w0:IWORLD0;float4 w1:IWORLD1;float4 w2:IWORLD2;
+    float4 n0:INORMAL0;float4 n1:INORMAL1;float4 n2:INORMAL2;
+};
+VSOut VSInstanceMain(VSInstanceIn i) {
+    VSIn raw;float4 p=float4(i.p,1);
+    raw.p=float3(dot(i.w0,p),dot(i.w1,p),dot(i.w2,p));
+    raw.n=float3(dot(i.n0.xyz,i.n),dot(i.n1.xyz,i.n),dot(i.n2.xyz,i.n));
+    raw.uv=i.uv;raw.mat=i.mat;raw.primitiveId=0u;raw.receiverId=0u;
+    return VSMain(raw);
+}
 struct VSBoxIn {
     float3 p:POSITION; float3 n:NORMAL; float2 unusedUv:TEXCOORD0;
     uint unusedMaterial:MATERIAL;uint unusedPrimitiveId:TRIID;

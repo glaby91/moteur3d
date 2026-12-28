@@ -28,6 +28,7 @@
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
 #include "m3d_vulkan_mesh.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_occlusion.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_generic_instances.h"
 #include "escargot_spirv/plan_session.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
@@ -340,6 +341,9 @@ class VulkanRaster final {
     float anisotropyActual_=1.f;
     bool cullingEnabled_=true;
     ObjectOcclusion objectHiZ_;
+    GenericInstances generic_;
+    Buffer genericVertices_{},genericTransforms_{};
+    VkPipeline genericPipeline_=VK_NULL_HANDLE,depthGeneric_=VK_NULL_HANDLE;
     VkSampleCountFlagBits msaaSamples_=VK_SAMPLE_COUNT_1_BIT;
     VkFormat depthFormat_=VK_FORMAT_D32_SFLOAT;
     // Two GPU frames in flight without modifying the established shading path.
@@ -1554,6 +1558,36 @@ class VulkanRaster final {
         vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&boxPipeline_),"instanced box Vulkan pipeline");
         depthPipeline(&depthBox_,"instanced box depth-only Vulkan pipeline");
         vkDestroyShaderModule(device_,boxModule,nullptr);
+        // Shared arbitrary meshes use the same material shading as ordinary
+        // vertices, with affine and normal rows supplied per instance.
+        {
+            VkShaderModule module=VK_NULL_HANDLE;
+            try {
+            const auto code=spirv(shaderFile("raster_instance.vert.spv"));
+            VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize=code.size()*4;ci.pCode=code.data();
+            vkcheck(vkCreateShaderModule(device_,&ci,nullptr,&module),"instance shader module");
+            stages[0].module=module;
+            std::array<VkVertexInputBindingDescription,2> bindings{{
+                {0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX},
+                {1,sizeof(InstanceTransform),VK_VERTEX_INPUT_RATE_INSTANCE}}};
+            std::array<VkVertexInputAttributeDescription,10> attributes{};
+            for(size_t i=0;i<4;i++)attributes[i]=attrs[i];
+            for(uint32_t i=0;i<6;i++)attributes[4+i]={4+i,1,VK_FORMAT_R32G32B32A32_SFLOAT,i*16};
+            vi.vertexBindingDescriptionCount=2;vi.pVertexBindingDescriptions=bindings.data();
+            vi.vertexAttributeDescriptionCount=uint32_t(attributes.size());vi.pVertexAttributeDescriptions=attributes.data();
+            const auto result=vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&genericPipeline_);
+            vkcheck(result,"generic instance pipeline");
+            depthPipeline(&depthGeneric_,"generic instance depth pipeline");
+            }catch(const std::exception& e){
+                if(genericPipeline_)vkDestroyPipeline(device_,genericPipeline_,nullptr);
+                if(depthGeneric_)vkDestroyPipeline(device_,depthGeneric_,nullptr);
+                genericPipeline_=depthGeneric_=VK_NULL_HANDLE;
+                std::clog<<"[CSE WARP Vulkan] generic instancing unavailable: "<<e.what()<<"\n";
+            }
+            if(module)vkDestroyShaderModule(device_,module,nullptr);
+        }
+
         // Shared canopy geometry: V17 CPU-generated foliage uses a 32-byte instance.
         const auto foliageCode=spirv(shaderFile("raster_foliage.vert.spv"));
         VkShaderModule foliageModule=VK_NULL_HANDLE;
@@ -1870,6 +1904,18 @@ class VulkanRaster final {
     // No geometry generation, allocation or texture upload when a mutable
     // scene contains only opaque instances of the already cached box mesh.
     // Same byte layout, material UV mapping and chunk culling as vkmesh::build().
+    bool updateGenericInstances(const Scene& scene){
+        if(!genericTransforms_.mapped || scenePointer_!=&scene ||
+           sceneIdentity_!=scene.gpuCacheIdentity)return false;
+        bool dirty=false;
+        const bool ok=generic_.update(scene,[&](uint32_t slot,const InstanceTransform& transform){
+            std::memcpy(static_cast<char*>(genericTransforms_.mapped)+size_t(slot)*sizeof(transform),
+                        &transform,sizeof(transform));
+            dirty=true;
+        });
+        if(dirty)flush(genericTransforms_);
+        return ok;
+    }
     bool updateV18Boxes(const Scene& scene){
         if(!v18BoxCache_ || !boxInstances_.mapped ||
            scene.sourceBoxes.size()!=v18Boxes_.size() ||
@@ -2487,14 +2533,29 @@ class VulkanRaster final {
         packedSource002_.clear();
         ++glassRevision006_;glassUploaded006_.clear();glass_.clear();glassReceiverIds_.clear();glassSort_={};chunks_.clear();boxChunks_.clear();foliageChunks_.clear();
         boxCount_=0;foliageCount_=0;foliageTemplateCount_=0;
+        free(genericVertices_);free(genericTransforms_);generic_.clear();
+        std::vector<uint8_t> genericSkip;
+        const bool genericReady=genericPipeline_ && depthGeneric_ && !collectReceiverIds && generic_.prepare(scene,genericSkip);
+        if(genericReady){
+            vkmesh::MeshBuilder prototype;
+            for(const auto& batch:scene.sourceMeshBatches)for(const auto& t:batch.prototype)
+                prototype.tri(t.a,t.b,t.c,t.n0,t.n1,t.n2,t.uv0.x,t.uv0.y,t.uv1.x,t.uv1.y,t.uv2.x,t.uv2.y,t.mat);
+            if(prototype.limitExceeded||prototype.vertices.empty())throw std::runtime_error("Invalid generic instance geometry");
+            genericVertices_=uploadVertices(prototype.vertices.data(),prototype.vertices.size()*sizeof(Vertex));
+            genericTransforms_=buffer(generic_.transforms.size()*sizeof(InstanceTransform),
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            std::memcpy(genericTransforms_.mapped,generic_.transforms.data(),generic_.transforms.size()*sizeof(InstanceTransform));
+            flush(genericTransforms_);
+        }
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
-        vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData,collectReceiverIds);
+        vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData,collectReceiverIds,
+                                              genericReady?&genericSkip:nullptr);
         if(mesh.limitExceeded)
             throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit; mesh generation stopped");
         if(collectReceiverIds&&!mesh.receiverIdMapValid)
             throw std::runtime_error("Z Escargot SPIR-V: Vulkan receiver ownership map is stale");
-        if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&foliageData.empty())
+        if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&foliageData.empty()&&!genericReady)
             throw std::runtime_error("Vulkan: scene contains no rasterizable geometry");
         if(mesh.vertices.size()+mesh.transparent.size()*3>12000000u)
             throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit");
@@ -2514,7 +2575,7 @@ class VulkanRaster final {
             receiverIds_=uploadVertices(mesh.receiverIds.data(),mesh.receiverIds.size()*sizeof(uint32_t));
         if(prepareEnabled&&indexCount_)indices_=uploadIndices(prepared.indices.data(),size_t(indexCount_)*sizeof(std::uint32_t));
         geometryUploadMs_=ms(uploadStarted,Clock::now());
-        v18BoxCache_=!collectReceiverIds && !scene.sourceObjects.empty() &&
+        v18BoxCache_=!collectReceiverIds && !genericReady && !scene.sourceObjects.empty() &&
             !boxData.empty() && boxData.size()==scene.sourceBoxes.size() &&
             std::all_of(scene.obj.begin(),scene.obj.end(),[](const Obj& o){return o.kind==Kind::Triangle;});
         v18Boxes_.clear();v18BoxFirst_.clear();
@@ -2810,6 +2871,7 @@ public:
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
         for(size_t i=0;i<4;i++){if(escargotFramebuffer_[i])vkDestroyFramebuffer(device_,escargotFramebuffer_[i],nullptr);free(escargotColor_[i]);free(escargotDepth_[i]);}
+        free(genericVertices_);free(genericTransforms_);
         free(indirectBounds_);free(indirectCommands_);releaseIndirectPipeline();
         free(packedBoxes002_);free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(transparentReceiver_);free(escargotSource_);free(escargotBlocks_);free(escargotReceiverMap_);free(escargotReceiverData_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
@@ -2829,6 +2891,8 @@ public:
         if(atmospherePipeline_)vkDestroyPipeline(device_,atmospherePipeline_,nullptr);
         if(skyPipeline_)vkDestroyPipeline(device_,skyPipeline_,nullptr);
         if(depthFoliage_)vkDestroyPipeline(device_,depthFoliage_,nullptr);
+        if(depthGeneric_)vkDestroyPipeline(device_,depthGeneric_,nullptr);
+        if(genericPipeline_)vkDestroyPipeline(device_,genericPipeline_,nullptr);
         if(depthBox_)vkDestroyPipeline(device_,depthBox_,nullptr);
         if(depthOpaque_)vkDestroyPipeline(device_,depthOpaque_,nullptr);
         if(foliagePipeline_)vkDestroyPipeline(device_,foliagePipeline_,nullptr);
@@ -2920,7 +2984,7 @@ public:
             const bool changed=invalidation!=vkdirty::Update::None||receiverGeometryEnabled_!=escargotActive;
             if(changed){
                 if(invalidation==vkdirty::Update::Full || receiverGeometryEnabled_!=escargotActive ||
-                   (!updateV18Boxes(scene) && !updateBoxInstances(scene)))
+                   (!updateGenericInstances(scene) && !updateV18Boxes(scene) && !updateBoxInstances(scene)))
                     rebuild(scene,invalidation==vkdirty::Update::Full,escargotActive);
                 sceneKey_=nextKey;
                 indirectBoundsDirty_=true;
@@ -3052,6 +3116,16 @@ public:
                 };
                 if(indirect)drawIndirect(0,indirectMeshCount_,drawCalls);
                 else for(const auto& range:visibleMesh_)draw(range.first,range.count);
+            }
+            if(genericTransforms_.handle){
+                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthGeneric_:genericPipeline_);
+                VkBuffer buffers[]={genericVertices_.handle,genericTransforms_.handle};
+                VkDeviceSize offsets[]={0,0};
+                vkCmdBindVertexBuffers(cmd_,0,2,buffers,offsets);
+                generic_.draw([&](V mn,V mx){return visible(Chunk{0,0,mn,mx},cam);},
+                    [&](uint32_t first,uint32_t vertices,uint32_t instance,uint32_t count){
+                        vkCmdDraw(cmd_,vertices,count,first,instance);++drawCalls;
+                    });
             }
             if(boxCount_&&(indirect?indirectBoxCount_>0:!visibleBoxes_.empty())){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);

@@ -16,6 +16,7 @@ struct AdaptedScene {
         int first = 0, count = 0;
         std::size_t sourceObject = 0;
         std::array<float, 16> world{};
+        std::size_t meshBatch=std::size_t(-1),meshInstance=std::size_t(-1);
     };
     SceneRefitIndex refit;
     // Old and new bounds since the last shadow update, in world space.

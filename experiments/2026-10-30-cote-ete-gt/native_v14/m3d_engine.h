@@ -219,7 +219,23 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
 // Immutable, scene-authored optical patches. No GPU allocations per descriptor.
 struct OpticalIndexNode { V lo{},hi{}; uint32_t begin=0,end=0,left=0,right=0; bool leaf=true; };
 struct OpticalPlane { V normal{},lo{},hi{}; double offset=0,area=0; int side=0; bool forced=false; std::vector<uint32_t> triangles; };
-struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::vector<Obj> obj; std::vector<SourceObject> sourceObjects; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
+// Shared raster instances. The prototype is frozen in the first placement's
+// original world space. Relative affine and inverse-transpose rows let every
+// backend reuse it even after that first placement moves.
+struct InstanceTransform { float world[3][4]{}, normal[3][4]{}; };
+static_assert(sizeof(InstanceTransform)==96,"Instance shader layout");
+struct SourceMeshInstance {
+    uint32_t firstTriangle=0,triangleCount=0;
+    V mn{},mx{};
+    uint64_t transformRevision=0;
+    InstanceTransform transform{};
+};
+struct SourceMeshBatch {
+    std::vector<Obj> prototype;
+    std::vector<SourceMeshInstance> instances;
+    float referenceInverse[16]{};
+};
+struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::vector<Obj> obj; std::vector<SourceObject> sourceObjects; std::vector<SourceMeshBatch> sourceMeshBatches; std::vector<SourceBox> sourceBoxes; std::vector<SourceFoliage> sourceFoliage; std::vector<Node> node; std::vector<uint32_t> order; std::vector<Material> mat; std::vector<Light> lights; int32_t root=-1;
  // Authored, immutable view targets; never the current camera.
  std::vector<V> shadowFocusPoints;
  // LumaTrace2 authoring: 0=automatic, 1..4=forced, 255=unspecified/legacy.

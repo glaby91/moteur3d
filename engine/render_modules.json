@@ -828,12 +828,12 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Object-first visibility, conservative optional Hi-Z and incremental raster box updates.",
+      "description": "Object-first visibility, shared mesh instancing, conservative optional Hi-Z and incremental raster updates.",
       "dependencies": [
         "object_scene_runtime",
         "render_request"
@@ -845,7 +845,9 @@
         "v18/backends/shadow_regions.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_draw_spans.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_occlusion.h",
-        "v17/vulkan/shaders/object_cull.comp"
+        "v17/vulkan/shaders/object_cull.comp",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_generic_instances.h",
+        "v17/vulkan/shaders/raster_instance.vert"
       ]
     },
     {

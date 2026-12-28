@@ -93,8 +93,8 @@ jobs:
           "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18"
           "-DWARP_BUILD_DX11_VIEWER=$env:BUILD_VIEWER" "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
           "-DM3D_REQUIRE_VULKAN=$env:BUILD_VIEWER" -DWARP_BUILD_BACKEND_MODULES=ON
-      - name: Build only the V18 runtime and smoke target
-        run: cmake --build build-v18 --config Release --target warp_v18_scene_pack_smoke warp_v18_physics_smoke warp_v18_presentation_policy_test warp_v18_character_test warp_v18_weather_test --parallel 4
+      - name: Build the V18 quick test targets
+        run: cmake --build build-v18 --config Release --target warp_v18_generic_instances_test warp_v18_object_visibility_test warp_v18_object_draw_spans_test warp_v18_scene_refit_test warp_v18_scene_pack_smoke warp_v18_physics_smoke warp_v18_presentation_policy_test warp_v18_character_test warp_v18_weather_test --parallel 4
       - name: Verify the V17.653 neutral package
         run: ctest --test-dir build-v18 -C Release --verbose --no-tests=error -L '^v18$' -L '^quick$'
       - name: Build viewer, backend DLLs and shaders
