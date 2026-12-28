@@ -55,6 +55,9 @@ if(WARP_BUILD_BACKEND_MODULES)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(warp_v18_presentation_policy_test tests/presentation_policy_test.cpp)
+    add_test(NAME warp_v18_presentation_policy_test COMMAND warp_v18_presentation_policy_test)
+    set_tests_properties(warp_v18_presentation_policy_test PROPERTIES LABELS "quick;v18;presentation")
     set(V18_TEST_SCENE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/scenes/V17.653" CACHE PATH
         "Directory containing the converted V17.653 scene and resource manifest")
     add_executable(warp_v18_scene_pack_smoke tests/scene_pack_smoke.cpp)

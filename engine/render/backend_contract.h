@@ -168,6 +168,7 @@ typedef struct CseWarpExtensionV1 {
 #define CSE_WARP_EXT_SHADOW_FOCUS "org.cse.warp.scene.shadow-focus"
 #define CSE_WARP_EXT_OPTICAL_OPTIONS "org.cse.warp.optical-options"
 #define CSE_WARP_EXT_FUNCTION_PROFILE "org.cse.warp.function-profile"
+#define CSE_WARP_EXT_RASTER_QUALITY "org.cse.warp.raster.quality"
 typedef struct CseWarpFunctionProfileV1 {
     uint32_t struct_size;
     uint32_t enabled;
@@ -192,6 +193,20 @@ typedef struct CseWarpShadowFocusV1 {
     uint32_t point_count;
     const float* xyz;
 } CseWarpShadowFocusV1;
+enum {
+    CSE_WARP_RASTER_CULL = 1u << 0,
+    CSE_WARP_RASTER_DYNAMIC_LOD = 1u << 1,
+    CSE_WARP_RASTER_HYBRID_LIGHT = 1u << 2,
+    CSE_WARP_RASTER_COLOR_BALANCE = 1u << 3,
+    CSE_WARP_RASTER_FILMIC = 1u << 4,
+    CSE_WARP_RASTER_CLOUDS = 1u << 5
+};
+typedef struct CseWarpRasterQualityV1 {
+    uint32_t struct_size;
+    uint32_t anisotropy;
+    uint32_t lod_percent;
+    uint32_t flags;
+} CseWarpRasterQualityV1;
 typedef struct CseWarpRasterMsaaV1 {
     uint32_t struct_size;
     uint32_t samples; /* 1, 2, 4 or 8 */

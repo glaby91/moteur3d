@@ -1,4 +1,5 @@
 #include "backend_host.h"
+#include "presentation_policy.h"
 #include "../../engine/render/function_profile.h"
 
 
@@ -75,6 +76,8 @@ struct BackendHost::Snapshot {
 BackendHost::BackendHost(bool software) : software_(software) {}
 BackendHost::~BackendHost() { close(); }
 void BackendHost::close() {
+    presenter_.reset();
+    forceReadback_=false;
     if (api_ && scene_) api_->destroy_scene(instance_, scene_);
     scene_ = nullptr;
     if (api_ && instance_) api_->destroy(instance_);
@@ -255,8 +258,17 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     if (!extent.width || !extent.height || extent.width > 16384 || extent.height > 16384) {
         error=QStringLiteral("Résolution invalide"); return false;
     }
-    image=QImage(int(extent.width), int(extent.height), QImage::Format_ARGB32);
-    if (image.isNull()) { error=QStringLiteral("Mémoire image insuffisante"); return false; }
+    const bool displayNative=request.output.kind==render::OutputKind::NativeTarget && request.output.native.window;
+    const auto route=presentationRoute(displayNative,
+        (api_->get_info()->capabilities & CSE_WARP_CAP_NATIVE_PRESENT)!=0,
+        forceReadback_ || request.options.snailVision);
+    const bool backendNative=route==PresentationRoute::NativeBackend;
+    if (backendNative) presenter_.reset();
+    image={};
+    if (!backendNative) {
+        image=QImage(int(extent.width), int(extent.height), QImage::Format_ARGB32);
+        if (image.isNull()) { error=QStringLiteral("Mémoire image insuffisante"); return false; }
+    }
     CseWarpFrameV1 frame{}; frame.struct_size=sizeof(frame); frame.frame_id=request.frameId;
     frame.generation=request.frameId; frame.sample_count=request.options.sampleCount;
     frame.maximum_ray_bounces=request.options.maximumRayBounces; frame.exposure=float(request.options.exposure);
@@ -307,17 +319,30 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         flag(opt.ze2SharedLight,CSE_WARP_OPT_ZE2_SHARED_LIGHT) |
         flag(opt.ze2AtomicSources,CSE_WARP_OPT_ZE2_ATOMIC_SOURCES) |
         flag(opt.widthBucket,CSE_WARP_OPT_WIDTH_BUCKET)};
+    const uint32_t qualityFlags=
+        flag(opt.rasterCull,CSE_WARP_RASTER_CULL) | flag(opt.rasterDynamicLod,CSE_WARP_RASTER_DYNAMIC_LOD) |
+        flag(opt.rasterHybridLight,CSE_WARP_RASTER_HYBRID_LIGHT) | flag(opt.rasterColorBalance,CSE_WARP_RASTER_COLOR_BALANCE) |
+        flag(opt.rasterFilmic,CSE_WARP_RASTER_FILMIC) | flag(opt.rasterClouds,CSE_WARP_RASTER_CLOUDS);
+    CseWarpRasterQualityV1 quality{sizeof(quality),opt.rasterAnisotropy,opt.rasterLodPercent,qualityFlags};
     CseWarpFunctionProfileV1 profiling{sizeof(profiling),request.options.functionProfiling ? 1u : 0u};
     CseWarpExtensionV1 extensions[] = {extension,
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_MSAA, &msaa, sizeof(msaa), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_COMPUTE_GI_PROFILE, &gi, sizeof(gi), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_OPTICAL_OPTIONS, &optical, sizeof(optical), 0},
-        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_FUNCTION_PROFILE, &profiling, sizeof(profiling), 0}};
-    frame.extensions=extensions; frame.extension_count=6;
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_FUNCTION_PROFILE, &profiling, sizeof(profiling), 0},
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_QUALITY, &quality, sizeof(quality), 0}};
+    frame.extensions=extensions; frame.extension_count=7;
     CseWarpOutputV1 output{}; output.struct_size=sizeof(output); output.width=extent.width; output.height=extent.height;
-    output.pixel_format=CSE_WARP_PIXEL_BGRA8; output.row_stride_bytes=uint64_t(image.bytesPerLine());
-    output.pixels=image.bits(); output.flags=CSE_WARP_OUTPUT_READBACK;
+    output.pixel_format=CSE_WARP_PIXEL_BGRA8;
+    if (backendNative) {
+        output.native.window=request.output.native.window;
+        output.native_api=request.backendId=="vulkan" ? CSE_WARP_NATIVE_VULKAN : CSE_WARP_NATIVE_D3D11;
+        output.flags=CSE_WARP_OUTPUT_PRESENT;
+    } else {
+        output.row_stride_bytes=uint64_t(image.bytesPerLine());
+        output.pixels=image.bits(); output.flags=CSE_WARP_OUTPUT_READBACK;
+    }
     char message[2048]{}; CseWarpFrameResultV1 result{}; result.struct_size=sizeof(result);
     result.message=message; result.message_capacity=sizeof(message);
     char metrics[8192]{};
@@ -348,7 +373,23 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         }
         const auto status=api_->render(instance_, scene_, &frame, &output, &result);
         if (status != CSE_WARP_BACKEND_OK) {
-            error=QString::fromUtf8(message); if (error.isEmpty()) error=QStringLiteral("Échec du backend (%1)").arg(status); return false;
+            error=QString::fromUtf8(message);
+            if (backendNative) {
+                // Release the native swapchain before opening the GPU upload presenter.
+                const QString id=id_, reason=error;
+                close();
+                if (!select(id,error)) return false;
+                forceReadback_=true;
+                if (!render(request,image,error,diagnostics)) return false;
+                if (diagnostics) {
+                    auto data=QJsonDocument::fromJson(diagnostics->toUtf8()).object();
+                    data.insert("native_present_fallback",reason.isEmpty() ? QString::number(status) : reason);
+                    *diagnostics=QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
+                }
+                return true;
+            }
+            if (error.isEmpty()) error=QStringLiteral("Échec du backend (%1)").arg(status);
+            return false;
         }
         if(request.options.functionProfiling && passes>1) {
             const auto part=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
@@ -371,6 +412,11 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
         }
     }
+    if (displayNative && !backendNative) {
+        if (!presenter_) presenter_=std::make_unique<GpuPresenter>();
+        if (!presenter_->present(quintptr(request.output.native.window),image,software_,error)) return false;
+        image={};
+    }
     if (diagnostics) {
         const auto bytes=QByteArray(metrics,int(std::min<uint32_t>(
             result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))));
@@ -379,6 +425,9 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             obj.insert("function_profile",combinedProfile);
             *diagnostics=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
         } else *diagnostics=QString::fromUtf8(bytes);
+        auto data=QJsonDocument::fromJson(diagnostics->toUtf8()).object();
+        data.insert("presentation",backendNative ? "native_gpu" : displayNative ? "gpu_upload" : "offscreen");
+        *diagnostics=QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
     }
     return true;
 }

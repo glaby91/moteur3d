@@ -1,5 +1,7 @@
 #include "viewer_scene.h"
 #include "render_worker.h"
+#include "render_settings_panel.h"
+#include <QShowEvent>
 #include "scene_physics.h"
 #include "scene_audio.h"
 #include "profile_window.h"
@@ -208,6 +210,7 @@ public:
         invalidate();
     }
     void setProfiling(bool enabled) {
+        profiling_=enabled;
         request_.options.functionProfiling=enabled;
         if(enabled && !automated) profileTimer_.start(); else profileTimer_.stop();
         invalidate();
@@ -217,6 +220,12 @@ public:
     void setLighting(const render::LightingState& lighting) { request_.lighting=lighting; invalidate(); }
     void setExposure(double exposure) { request_.options.exposure=exposure; invalidate(); }
     void setModuleOptions(const render::RenderOptions& o) {
+        const bool shadows=request_.options.shadows;
+        const double exposure=request_.options.exposure;
+        request_.options=o;
+        request_.options.shadows=shadows;
+        request_.options.exposure=exposure;
+        request_.options.functionProfiling=profiling_;
         auto& dst=request_.options;
         dst.lumaProfile=o.lumaProfile; dst.computeGiProfile=o.computeGiProfile;
         dst.escargot=o.escargot; dst.snailVision=o.snailVision;
@@ -228,7 +237,21 @@ public:
     }
     void refresh() { navigationActivity(); invalidate(); }
 
-    QString prepareFrame() {
+    void enableNativePresentation(bool enabled) {
+#ifdef _WIN32
+        if (!enabled) return;
+        setAttribute(Qt::WA_NativeWindow);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setAttribute(Qt::WA_PaintOnScreen);
+        nativeWindow_=quintptr(winId());
+        invalidate();
+#else
+        Q_UNUSED(enabled);
+#endif
+    }
+
+    QString prepareFrame(bool native=true) {
         cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::FramePrepare);
         if (width()<1 || height()<1) return "Fenêtre de rendu vide";
         std::string message;
@@ -240,6 +263,8 @@ public:
         if (fastNavigation_ && navigating_ && !automated && (size.width()>960 || size.height()>540))
             renderSize=size.scaled(QSize(960,540),Qt::KeepAspectRatio);
         request_.options.msaaSamples=fastNavigation_ && navigating_ && !automated ? 1u : requestedMsaa_;
+        request_.output.kind=native && nativeWindow_ ? render::OutputKind::NativeTarget : render::OutputKind::CpuPixels;
+        request_.output.native.window=native && nativeWindow_ ? nativeWindow_ : 0;
         request_.output.extent={std::uint32_t(renderSize.width()),std::uint32_t(renderSize.height())};
         ++request_.frameId;
         return {};
@@ -258,28 +283,42 @@ public:
         loading_=false; loadingPulse_.stop();
         if (diagnostics && !frame.diagnostics.isEmpty()) diagnostics(frame.diagnostics);
         lastFrame=QString("%1 × %2   ·   %3   ·   %4 ms")
-            .arg(lastImage_.width()).arg(lastImage_.height()).arg(frame.backend).arg(frame.milliseconds,0,'f',1);
+            .arg(frame.size.width()).arg(frame.size.height()).arg(frame.backend).arg(frame.milliseconds,0,'f',1);
         if (status) status(lastFrame);
     }
     QString renderFrame(QImage* image=nullptr) {
-        auto problem=prepareFrame();
+        auto problem=prepareFrame(false);
         if (!problem.isEmpty()) return problem;
         auto frame=worker_.renderSync(request_);
         if (!frame.error.isEmpty()) return frame.error;
         if (image) *image=frame.image;
         acceptFrame(std::move(frame));
+        if (nativeWindow_) invalidate();
         return {};
     }
     QString lastFrame;
 
 protected:
+    bool event(QEvent* event) override {
+        const bool changed=event->type()==QEvent::WinIdChange && nativeWindow_;
+        const bool result=QWidget::event(event);
+        if (changed) QTimer::singleShot(0,this,[this] {
+            if (isVisible()) { nativeWindow_=quintptr(winId()); invalidate(); }
+        });
+        return result;
+    }
     void resizeEvent(QResizeEvent* event) override {
         QWidget::resizeEvent(event); invalidate();
     }
-    void invalidate() { dirty_=true; update(); }
-    void paintEvent(QPaintEvent*) override {
-        cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::UiPaint);
-        if (automated || !isVisible() || window()->isMinimized()) return;
+    void invalidate() {
+        dirty_=true;
+        if (!nativeWindow_) { update(); return; }
+        if (renderScheduled_) return;
+        renderScheduled_=true;
+        QTimer::singleShot(0,this,[this] { renderScheduled_=false; submitDirtyFrame(); });
+    }
+    void submitDirtyFrame() {
+        if (!isVisible() || window()->isMinimized() || !dirty_ || failed_) return;
         if (dirty_ && !failed_) {
             dirty_=false;
             const auto problem=prepareFrame();
@@ -288,10 +327,19 @@ protected:
                 QTimer::singleShot(0,this,[this,problem]{ if (error) error(problem); });
             } else worker_.submit(request_,[this](RenderedFrame frame) {
                 QMetaObject::invokeMethod(this,[this,frame=std::move(frame)]() mutable {
-                    acceptFrame(std::move(frame)); update();
+                    acceptFrame(std::move(frame)); if (!nativeWindow_) update();
                 },Qt::QueuedConnection);
             });
         }
+    }
+    void showEvent(QShowEvent* event) override {
+        QWidget::showEvent(event); invalidate();
+    }
+    void paintEvent(QPaintEvent*) override {
+        cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::UiPaint);
+        if (automated || !isVisible() || window()->isMinimized()) return;
+        submitDirtyFrame();
+        if (nativeWindow_) return;
         QPainter painter(this);
         painter.fillRect(rect(),Qt::black);
         if (!lastImage_.isNull()) {
@@ -407,6 +455,8 @@ private:
     bool failed_ = false, dirty_=true;
     bool loading_=true;
     int pulse_=0;
+    quintptr nativeWindow_=0;
+    bool renderScheduled_=false, profiling_=false;
     unsigned requestedMsaa_=1;
     bool fastNavigation_=true, navigating_=false;
     uint64_t presented_=0;
@@ -457,6 +507,7 @@ public:
         row->addWidget(full);
         view_ = new Viewport(scene_, software, panel);
         view_->automated = captureMode;
+        view_->enableNativePresentation(!captureMode);
         auto* settingsBar=new QWidget(panel);
         auto* settingsRow=new QHBoxLayout(settingsBar);
         settingsRow->setContentsMargins(14,4,14,7);
@@ -668,71 +719,12 @@ private:
     }
 
     void createModulesPanel(const QString& initial) {
-        auto* panel=new QWidget;
-        auto* form=new QFormLayout(panel);
-        auto* lt=new QComboBox(panel);
-        lt->addItem("LT1",1); lt->addItem("LT2",2); lt->addItem("LT2.5",25); lt->setCurrentIndex(2);
-        auto* gi=new QComboBox(panel);
-        gi->addItem("Low · 1 rebond / 1 échantillon",0);
-        gi->addItem("Premium · 2 rebonds / 2 échantillons",1);
-        gi->addItem("HighEnd · 3 rebonds / 4 échantillons",2); gi->setCurrentIndex(1);
-        auto* samples=new QSpinBox(panel); samples->setRange(1,64); samples->setValue(1);
-        auto* bounces=new QSpinBox(panel); bounces->setRange(1,8); bounces->setValue(4);
-        auto* esc=new QCheckBox("Z-Escargot",panel); esc->setChecked(true);
-        auto* snail=new QCheckBox("Snail Vision · diagnostic",panel);
-        auto* zr=new QCheckBox("Z Reflect · diagnostic LT",panel);
-        auto* cull=new QCheckBox("Z Reflect · filtrage CPU",panel); cull->setChecked(true);
-        auto* prepass=new QCheckBox("Z Reflect · pré-passe profondeur",panel);
-        auto* ze2=new QCheckBox("Z-Escargot 2 · ZE2",panel); ze2->setChecked(true);
-        auto* temporal=new QCheckBox("ZE2 · stabilité temporelle",panel); temporal->setChecked(true);
-        auto* shared=new QCheckBox("ZE2 · éclairage partagé GPU",panel); shared->setChecked(true);
-        auto* atomic=new QCheckBox("ZE2 · sources atomiques expérimentales",panel);
-        auto* width=new QCheckBox("Z-Escargot · tri par largeur R015",panel); width->setChecked(true);
-        auto* fast=new QCheckBox("Navigation rapide · résolution réduite en mouvement",panel);
-        fast->setChecked(true);
-        fast->setToolTip("Pendant la navigation, limite l’image à 960 × 540 et utilise AA 1×. La qualité choisie revient à l’arrêt.");
-        form->addRow("LumaTrace",lt); form->addRow("GI Compute",gi);
-        form->addRow("Échantillons CPU",samples); form->addRow("Rebonds CPU",bounces);
-        for (auto* box:{esc,snail,zr,cull,prepass,ze2,temporal,shared,atomic,width,fast}) form->addRow(box);
-        auto current=std::make_shared<QString>(initial);
-        auto apply=[=] {
-            const bool ltBackend=*current=="lumatrace";
-            const bool optical=(*current=="dx11_raster" || *current=="vulkan" || ltBackend) &&
-                (!ltBackend || lt->currentData().toUInt()!=1);
-            lt->setEnabled(ltBackend); gi->setEnabled(*current=="dx11_compute");
-            samples->setEnabled(*current=="cpu_gi"); bounces->setEnabled(*current=="cpu_gi");
-            esc->setEnabled(optical); snail->setEnabled(optical && esc->isChecked());
-            zr->setEnabled(ltBackend && (!esc->isChecked() || !optical));
-            cull->setEnabled(zr->isEnabled() && zr->isChecked());
-            prepass->setEnabled(cull->isEnabled());
-            const bool useEsc=optical && esc->isChecked();
-            ze2->setEnabled(useEsc);
-            temporal->setEnabled(useEsc && ze2->isChecked());
-            shared->setEnabled(useEsc && ze2->isChecked() && *current!="vulkan");
-            atomic->setEnabled(shared->isEnabled());
-            width->setEnabled(useEsc);
-            render::RenderOptions o;
-            o.lumaProfile=lt->currentData().toUInt(); o.computeGiProfile=gi->currentData().toUInt();
-            o.sampleCount=unsigned(samples->value()); o.maximumRayBounces=unsigned(bounces->value());
-            o.escargot=useEsc; o.snailVision=useEsc && snail->isChecked();
-            o.zReflect=ltBackend && !useEsc && zr->isChecked();
-            o.reflectionCull=cull->isChecked(); o.reflectionPrepass=prepass->isChecked();
-            o.ze2=ze2->isChecked(); o.ze2Temporal=temporal->isChecked(); o.ze2SharedLight=shared->isChecked();
-            o.ze2AtomicSources=atomic->isChecked(); o.widthBucket=width->isChecked();
-            view_->setModuleOptions(o); view_->setFastNavigation(fast->isChecked());
-        };
-        connect(esc,&QCheckBox::toggled,this,[=](bool on){ if (on) { QSignalBlocker b(zr); zr->setChecked(false); } apply(); });
-        connect(zr,&QCheckBox::toggled,this,[=](bool on){ if (on) { QSignalBlocker b(esc); esc->setChecked(false); } apply(); });
-        for (auto* box:{snail,cull,prepass,ze2,temporal,shared,atomic,width,fast})
-            connect(box,&QCheckBox::toggled,this,[apply](bool){ apply(); });
-        connect(lt,&QComboBox::currentIndexChanged,this,[apply](int){ apply(); });
-        connect(gi,&QComboBox::currentIndexChanged,this,[apply](int){ apply(); });
-        connect(samples,&QSpinBox::valueChanged,this,[apply](int){ apply(); });
-        connect(bounces,&QSpinBox::valueChanged,this,[apply](int){ apply(); });
-        moduleBackendChanged_=[current,apply](const QString& id){ *current=id; apply(); };
+        auto* panel=new RenderSettingsPanel(initial,[this](const render::RenderOptions& options,bool fast) {
+            view_->setModuleOptions(options); view_->setFastNavigation(fast);
+        });
+        moduleBackendChanged_=[panel](const QString& id){panel->setBackend(id);};
         modulesDock_=new QDockWidget("Modules et qualité",this);
         modulesDock_->setWidget(panel); addDockWidget(Qt::RightDockWidgetArea,modulesDock_); modulesDock_->hide();
-        apply();
     }
     void appendLog(const QString& message) {
         if (debugLog_) debugLog_->appendPlainText(QDateTime::currentDateTime().toString("HH:mm:ss.zzz")+"  "+message);
@@ -755,7 +747,8 @@ private:
             for (const auto& row:rows) new QTreeWidgetItem(jointState_,QStringList{row});
         } else for (int i=0;i<rows.size();++i) jointState_->topLevelItem(i)->setText(0,rows[i]);
     }
-    void applyEnvironment(double hour, double sun, bool local, double exposure) {
+    bool exteriorNight_=false;
+    void applyEnvironment(double hour, double sun, bool local, double exposure, bool exteriorAuto) {
         auto lighting=authoredLighting_;
         lighting.hourOfDay=hour; lighting.shadowHour=hour; lighting.shadowPrefetchHour=hour;
         if (hour!=authoredLighting_.hourOfDay) {
@@ -763,6 +756,13 @@ private:
             lighting.sun.direction={motion.east,motion.up,motion.north};
         }
         lighting.sun.intensity=sun;
+        if (exteriorAuto) {
+            const auto motion=cse::weather::solarMotion(float(hour));
+            // Separate thresholds prevent flicker around the horizon.
+            if (motion.up<0.04f) exteriorNight_=true;
+            else if (motion.up>0.08f) exteriorNight_=false;
+            for (auto& light:lighting.localLights) if (light.exterior) light.enabled=exteriorNight_;
+        }
         if (!local) lighting.localLights.clear();
         view_->setLighting(lighting); view_->setExposure(exposure);
     }
@@ -848,16 +848,27 @@ private:
         auto* local=new QCheckBox("Actives",environment); local->setChecked(true);
         form->addRow("Heure de la scène",hour); form->addRow("Intensité solaire",sun);
         form->addRow("Exposition",exposure); form->addRow("Lumières locales",local);
-        auto apply=[this,hour,sun,local,exposure]{ applyEnvironment(hour->value(),sun->value(),local->isChecked(),exposure->value()); };
+        auto* cycle=new QCheckBox("Cycle jour/nuit",environment);
+        auto* exterior=new QCheckBox("Éclairage extérieur automatique",environment);
+        exterior->setChecked(true);
+        form->addRow(cycle); form->addRow(exterior);
+        auto* clock=new QTimer(environment); clock->setInterval(250);
+        connect(cycle,&QCheckBox::toggled,clock,[clock](bool on){ if(on) clock->start(); else clock->stop(); });
+        connect(clock,&QTimer::timeout,hour,[hour]{ hour->setValue(std::fmod(hour->value()+0.1,24.0)); });
+        auto apply=[this,hour,sun,local,exposure,exterior]{
+            applyEnvironment(hour->value(),sun->value(),local->isChecked(),exposure->value(),exterior->isChecked());
+        };
+        connect(exterior,&QCheckBox::toggled,this,[apply](bool){apply();});
         connect(hour,&QDoubleSpinBox::valueChanged,this,[apply](double){apply();});
         connect(sun,&QDoubleSpinBox::valueChanged,this,[apply](double){apply();});
         connect(exposure,&QDoubleSpinBox::valueChanged,this,[apply](double){apply();});
         connect(local,&QCheckBox::toggled,this,[apply](bool){apply();});
         auto* reset=new QPushButton("Valeurs de la scène",environment); form->addRow(reset);
-        connect(reset,&QPushButton::clicked,this,[this,hour,sun,local,exposure]{
-            { QSignalBlocker a(hour),b(sun),c(local),d(exposure);
+        connect(reset,&QPushButton::clicked,this,[this,hour,sun,local,exposure,cycle,exterior]{
+            cycle->setChecked(false);
+            { QSignalBlocker a(hour),b(sun),c(local),d(exposure),e(exterior);
               hour->setValue(authoredLighting_.hourOfDay); sun->setValue(authoredLighting_.sun.intensity);
-              local->setChecked(true); exposure->setValue(.95); }
+              local->setChecked(true); exterior->setChecked(true); exposure->setValue(.95); }
             view_->setLighting(authoredLighting_); view_->setExposure(.95); appendLog("Environnement restauré");
         });
         environmentDock_=dock("Environnement de la scène",environment);

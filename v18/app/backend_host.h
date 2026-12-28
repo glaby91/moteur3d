@@ -6,6 +6,7 @@
 #include <QImage>
 #include <memory>
 #include <string>
+#include "gpu_presenter.h"
 
 namespace cse::warp::viewer {
 
@@ -28,6 +29,8 @@ private:
     void* instance_ = nullptr;
     void* scene_ = nullptr;
     std::unique_ptr<Snapshot> snapshot_;
+    std::unique_ptr<GpuPresenter> presenter_;
+    bool forceReadback_ = false;
 };
 
 } // namespace cse::warp::viewer

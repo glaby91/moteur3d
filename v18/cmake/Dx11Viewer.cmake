@@ -10,6 +10,8 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/main.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/viewer_scene.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/backend_host.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/gpu_presenter.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/render_settings_panel.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/render_worker.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_physics.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_audio.cpp"
@@ -42,7 +44,7 @@ foreach(backend IN ITEMS warp_v18_backend_cpu_gi warp_v18_backend_vulkan
     endif()
 endforeach()
 if(WIN32)
-    target_link_libraries(warp_viewer PRIVATE dxgi)
+    target_link_libraries(warp_viewer PRIVATE dxgi d3d11)
     add_custom_command(TARGET warp_viewer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:moteur3d_v16_core>"
             "$<TARGET_FILE_DIR:warp_viewer>/" VERBATIM)

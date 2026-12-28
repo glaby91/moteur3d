@@ -54,18 +54,18 @@ constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP
 #elif defined(CSE_WARP_V18_COMPUTE)
     | CSE_WARP_CAP_RASTER
 #elif defined(CSE_WARP_V18_DX11)
-    | CSE_WARP_CAP_RASTER | CSE_WARP_CAP_RASTER_MSAA
+    | CSE_WARP_CAP_RASTER | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_NATIVE_PRESENT
 #elif defined(CSE_WARP_V18_VULKAN)
-    | CSE_WARP_CAP_RASTER | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_REFLECTIONS
+    | CSE_WARP_CAP_RASTER | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_REFLECTIONS | CSE_WARP_CAP_NATIVE_PRESENT
 #else
-    | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_RAY_TRACING | CSE_WARP_CAP_PROGRESSIVE |
+    | CSE_WARP_CAP_NATIVE_PRESENT | CSE_WARP_CAP_RASTER_MSAA | CSE_WARP_CAP_RAY_TRACING | CSE_WARP_CAP_PROGRESSIVE |
       CSE_WARP_CAP_DENOISE | CSE_WARP_CAP_REFLECTIONS | CSE_WARP_CAP_LOCAL_LIGHTS
 #endif
     ;
 
 const char* const supportedExtensions[]={
     CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
-    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE,CSE_WARP_EXT_RASTER_QUALITY
 };
 const CseWarpBackendInfoV1 info = {
     sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
@@ -91,7 +91,16 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL create(void** out, char* message, uin
 
 void CSE_WARP_BACKEND_CALL destroy(void* raw) {
     auto* instance = static_cast<V18BackendInstance*>(raw);
-    if (onOwner(instance)) delete instance;
+    if (!onOwner(instance)) return;
+    // Release native swapchains on the same thread that created them.
+#if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_LUMATRACE)
+    m3d::releaseDirectX11NativeForCurrentThread();
+#endif
+#if defined(CSE_WARP_V18_VULKAN)
+    m3d::releaseVulkanDirectForCurrentThread();
+    m3d::releaseVulkanPreviewForCurrentThread();
+#endif
+    delete instance;
 }
 
 CseWarpBackendStatus CSE_WARP_BACKEND_CALL createScene(void* raw,
@@ -301,6 +310,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         request.directPresent = (output->flags & CSE_WARP_OUTPUT_PRESENT) && !(output->flags & CSE_WARP_OUTPUT_READBACK) && output->native_api == CSE_WARP_NATIVE_VULKAN;
 #else
         request.backend = int(Backend::LumaTrace);
+        request.directPresent = (output->flags & CSE_WARP_OUTPUT_PRESENT) && !(output->flags & CSE_WARP_OUTPUT_READBACK) && output->native_api == CSE_WARP_NATIVE_D3D11;
 #endif
         request.nativeHandle = quintptr(output->native.window);
         m3d::Camera camera;
@@ -321,6 +331,25 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         camera.pixelAngle=2.f*camera.tanHalf/request.width;
         }
 #if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN) || defined(CSE_WARP_V18_LUMATRACE)
+        const void* qualityPayload=nullptr; uint32_t qualityBytes=0;
+        if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_RASTER_QUALITY,
+                         &qualityPayload,&qualityBytes) && qualityPayload &&
+            qualityBytes>=sizeof(CseWarpRasterQualityV1)) {
+            const auto& q=*static_cast<const CseWarpRasterQualityV1*>(qualityPayload);
+            auto settings=m3d::rasterQualitySettings();
+            settings.anisotropy=q.anisotropy; settings.lodQualityPercent=q.lod_percent;
+            settings.frustumCulling=(q.flags & CSE_WARP_RASTER_CULL)!=0;
+            settings.dynamicLod=(q.flags & CSE_WARP_RASTER_DYNAMIC_LOD)!=0;
+            std::wstring reason;
+            if (!m3d::setRasterQualitySettings(settings,reason)) {
+                writeMessage(result->message,result->message_capacity,"Invalid raster quality settings");
+                return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+            }
+            m3d::setRasterHybridLightingEnabled((q.flags & CSE_WARP_RASTER_HYBRID_LIGHT)!=0);
+            m3d::setRasterColorEnergyBalanceEnabled((q.flags & CSE_WARP_RASTER_COLOR_BALANCE)!=0);
+            m3d::setRasterFilmicTonemapEnabled((q.flags & CSE_WARP_RASTER_FILMIC)!=0);
+            m3d::setRasterCloudsEnabled((q.flags & CSE_WARP_RASTER_CLOUDS)!=0);
+        }
         const void* msaaPayload=nullptr; uint32_t msaaBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_RASTER_MSAA,&msaaPayload,&msaaBytes) &&
             msaaPayload && msaaBytes >= sizeof(CseWarpRasterMsaaV1)) {
@@ -395,6 +424,11 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 QString::fromStdWString(rendered.reason).toStdString();
             writeMessage(result->message, result->message_capacity, text);
             return CSE_WARP_BACKEND_FAILURE;
+        }
+        if (request.directPresent && (rendered.nativeFallback || !rendered.image.isNull() || !rendered.pixels.empty())) {
+            writeMessage(result->message,result->message_capacity,
+                rendered.nativeFailure.isEmpty() ? "Native presentation unavailable" : rendered.nativeFailure.toStdString());
+            return CSE_WARP_BACKEND_UNSUPPORTED;
         }
         if (output->pixel_format != CSE_WARP_PIXEL_BGRA8 && output->pixels) {
             writeMessage(result->message, result->message_capacity,

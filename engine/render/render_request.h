@@ -140,6 +140,10 @@ struct RenderOptions {
     bool denoising = false;
     bool progressive = false;
     bool functionProfiling = false;
+    std::uint32_t rasterAnisotropy = 16, rasterLodPercent = 100;
+    bool rasterCull = true, rasterDynamicLod = true;
+    bool rasterHybridLight = true, rasterColorBalance = true;
+    bool rasterFilmic = false, rasterClouds = false;
     unsigned lumaProfile = 25; // 1, 2 or 25
     unsigned computeGiProfile = 1; // low, premium, high end
     bool escargot = true;

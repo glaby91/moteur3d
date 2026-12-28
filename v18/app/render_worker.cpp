@@ -46,6 +46,7 @@ void RenderWorker::run() {
         if(job->measureQueue) cse::warp::profile::recordActivity(cse::warp::profile::ActivityId::WorkerQueue,
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-job->queuedAt).count());
         RenderedFrame frame; frame.id=job->request.frameId;
+        frame.size=QSize(int(job->request.output.extent.width),int(job->request.output.extent.height));
         const auto start=std::chrono::steady_clock::now();
         try {
             job->request.scene.items=job->items.data();
