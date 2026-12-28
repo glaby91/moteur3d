@@ -86,7 +86,7 @@ jobs:
         if: inputs.benchmark
         env:
           SCENE_URL: https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip
-          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f392797e4bf0d24c3081b14
+          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f39279793e4bf0d24c3081b14
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'scene.zip'
           curl.exe --fail --location --silent --show-error --retry 2 --output $archive $env:SCENE_URL
@@ -141,3 +141,4 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw 'This commit already has an update release; releases are immutable' }
           gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "WARP V18 $env:GITHUB_REF_NAME $env:GITHUB_SHA" --notes-file update-manifest.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
