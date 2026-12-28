@@ -98,6 +98,7 @@ struct SourceObject {
  std::uint64_t id=0;
  std::uint32_t firstTriangle=0,triangleCount=0;
  V mn{},mx{},visibilityMin{},visibilityMax{};
+ std::uint64_t transformRevision=0;
 };
 // Optional source-box metadata for GPU raster instancing.
 struct SourceBox {

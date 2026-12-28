@@ -14,6 +14,7 @@
 #include "m3d_directx11_composite_shader.h"
 #include "m3d_directx11_mesh.h"
 #include "m3d_object_draw_spans.h"
+#include "m3d_object_occlusion.h"
 #include "m3d_lt2_visibility.h"
 #include "m3d_lt25_upload_memo.h"
 #include "m3d_lt25_depth_order.h"
@@ -134,7 +135,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include <d3d11_1.h>
 #include "m3d_lt25_constant_ranges.h"
 #include "m3d_lt25_depth_order.h"
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <d3dcompiler.h>
 #include "m3d_dx11_shader_cache.h"
 #include <wrl/client.h>
@@ -447,6 +448,7 @@ public:
     void releasePresenter() {
         ++reflectionTimingEpoch_;zMemoryTiming_.invalidate();
         if(context_ && swapchain_)context_->Flush();
+        if(frameLatencyHandle_){CloseHandle(frameLatencyHandle_);frameLatencyHandle_=nullptr;}
         swapchain_.Reset();
         nativeHwnd_=nullptr;
         nativeW_=nativeH_=0;
@@ -591,6 +593,8 @@ public:
            !ensureAnisotropy(quality.anisotropy,error)||
            (nativeHwnd?!ensureSwapchain(nativeHwnd,w,h,error):
                         !ensureReadback(depth,w,h,error)))return false;
+        // Optional DXGI pacing. A bounded wait keeps an occluded window responsive.
+        if(nativeHwnd && frameLatencyHandle_)WaitForSingleObject(frameLatencyHandle_,100);
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
         const bool adaptiveRequested=lumaBvh&&adaptiveEnv&&std::strcmp(adaptiveEnv,"1")==0;
         if(queryBvh){
@@ -936,12 +940,16 @@ public:
         };
         const bool reflectionCull=secondary&&(opticalOptions.reflectionCull>=0 ? opticalOptions.reflectionCull!=0 : reflectOption("M3D_V17_ZREFLECT_CPU_CULL",true));
         const bool reflectionDepth=secondary&&(opticalOptions.reflectionPrepass>=0 ? opticalOptions.reflectionPrepass!=0 : reflectOption("M3D_V17_ZREFLECT_PREPASS",false));
+        ObjectOcclusion objectHiZ;
+        if(ObjectOcclusion::requested() && cullEnabled && !secondary && !lumaBvh && !rasterEscargot)
+            objectHiZ.build(scene,activeCam);
         uint64_t reflectColorTriangles=0,reflectDepthTriangles=0;
         // Conservative support point of the AABB against the mirror clip plane.
         // A margin accommodates float interpolation; intersecting chunks survive.
         auto visibleForPass=[&](const DrawChunk& chunk){
             if(dxR001){if(!dxFrustum.visible(chunk.mn,chunk.mx))return false;}
             else if(!visibleChunk(chunk,activeCam))return false;
+            if(!secondary && objectHiZ.hidden(chunk.mn,chunk.mx))return false;
             if(!reflectionCull)return true;
             const auto& n=cb.zClip;
             const double x=double(n[0])*(n[0]>=0?chunk.mx.x:chunk.mn.x);
@@ -2269,6 +2277,44 @@ private:
         context_->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
     }
 
+    static std::array<float,4> objectGroundBounds(const Scene& scene){
+        if(scene.root<0 || size_t(scene.root)>=scene.node.size())return {};
+        const auto& b=scene.node[size_t(scene.root)];
+        return {std::floor(b.mn.x-4.f),std::ceil(b.mx.x+4.f),
+                std::floor(b.mn.z-4.f),std::ceil(b.mx.z+4.f)};
+    }
+    bool updateV18Boxes(const Scene& scene){
+        if(!v18BoxCache_ || !boxInstances_ || sceneIdentity_!=scene.gpuCacheIdentity ||
+           sceneKey_!=scene.obj.data() || scene.sourceBoxes.size()!=v18Boxes_.size() ||
+           objectGroundBounds(scene)!=v18GroundBounds_ ||
+           scene.gpuCacheRevision-sceneRevision_!=scene.gpuGeometryRevision-v18BoxRevision_)
+            return false;
+        std::vector<UINT> changed;
+        for(size_t i=0;i<scene.sourceBoxes.size();++i)
+            if(scene.sourceBoxes[i].firstTriangle!=v18BoxFirst_[i])return false;
+        for(const auto& item:scene.sourceObjects){
+            if(item.transformRevision<=v18BoxRevision_)continue;
+            const auto it=std::lower_bound(v18BoxFirst_.begin(),v18BoxFirst_.end(),item.firstTriangle);
+            if(it==v18BoxFirst_.end()||*it!=item.firstTriangle)return false;
+            const auto i=UINT(it-v18BoxFirst_.begin());
+            if(i>=boxChunks_.size() || boxChunks_[i].first!=i || boxChunks_[i].count!=1)return false;
+            changed.push_back(i);
+        }
+        for(const auto i:changed){
+            const auto& b=scene.sourceBoxes[i];auto& inst=v18Boxes_[i];
+            inst.lo[0]=b.mn.x;inst.lo[1]=b.mn.y;inst.lo[2]=b.mn.z;
+            inst.hi[0]=b.mx.x;inst.hi[1]=b.mx.y;inst.hi[2]=b.mx.z;
+            inst.size[0]=b.mx.x-b.mn.x;inst.size[1]=b.mx.y-b.mn.y;inst.size[2]=b.mx.z-b.mn.z;
+            const UINT first=i*UINT(sizeof(inst));
+            const D3D11_BOX region{first,0,0,first+UINT(sizeof(inst)),1,1};
+            context_->UpdateSubresource(boxInstances_.Get(),0,&region,&inst,0,0);
+            boxChunks_[i].mn=b.mn;boxChunks_[i].mx=b.mx;
+        }
+        v18BoxRevision_=scene.gpuGeometryRevision;
+        sceneRevision_=scene.gpuCacheRevision;
+        return true;
+    }
+
     bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr,bool rasterOptics=false) {
         cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxScene);
         const bool lumaTrace=lumaBvh!=nullptr;
@@ -2298,6 +2344,13 @@ private:
         const int textureOptOverride=cse::warp::optical::currentOptions().memoryTextures;
         const bool compactTextures=lumaTrace&&(textureOptOverride>=0 ? textureOptOverride!=0 : (!textureOpt||std::strcmp(textureOpt,"0")!=0));
         const bool dedupTextures=compactTextures&&m3d::zm006::enabled("CSE_WARP_ZMEMORY006_TEXTURES");
+        const bool sameSettings=boxInstancingEnabled_==useBoxInstancing &&
+            ellipseInstancingEnabled_==useEllipseInstancing && foliageInstancingEnabled_==useFoliageInstancing &&
+            requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
+            splitRequested_==wantSplit && zMemoryTexturesCompact_==compactTextures &&
+            zMemory006Dedup_==dedupTextures && !lumaTrace && !rasterOptics;
+        if(sameSettings && objectCount_==scene.obj.size() && pending_.empty() &&
+           updateV18Boxes(scene))return true;
         if(sceneKey_==scene.obj.data()&&objectCount_==scene.obj.size()&&
            (vertices_||boxInstances_||ellipseInstances_) &&
            boxInstancingEnabled_==useBoxInstancing &&
@@ -2344,6 +2397,7 @@ private:
         hasBakedGi_=false;bakedGi_=gibake::Table{};
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxCompact003_.Reset();boxInstanceCount_=0;
+        v18BoxCache_=false;v18Boxes_.clear();v18BoxFirst_.clear();
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
         chunks_.clear();boxChunks_.clear();staticHierarchy_.clear();boxHierarchy_.clear();lt2Catalogue_.reset();
@@ -2513,6 +2567,15 @@ private:
             D3D11_SUBRESOURCE_DATA init{};init.pSysMem=templateMesh.vertices.data();
             if(FAILED(device_->CreateBuffer(&bd,&init,&boxVertices_))){
                 error=L"Allocation de la géométrie cube partagée impossible.";return false;
+            }
+            v18BoxCache_=!lumaTrace && !rasterOptics && !scene.sourceObjects.empty() &&
+                boxData.size()==scene.sourceBoxes.size() && !boxData.empty() &&
+                std::all_of(scene.obj.begin(),scene.obj.end(),[](const Obj& o){return o.kind==Kind::Triangle;});
+            if(v18BoxCache_){
+                bd.Usage=D3D11_USAGE_DEFAULT;
+                v18Boxes_=boxData;
+                for(const auto& b:scene.sourceBoxes)v18BoxFirst_.push_back(b.firstTriangle);
+                v18GroundBounds_=objectGroundBounds(scene);v18BoxRevision_=scene.gpuGeometryRevision;
             }
             bd.ByteWidth=UINT(boxData.size()*sizeof(GpuBoxInstance));
             init.pSysMem=boxData.data();
@@ -3099,7 +3162,17 @@ private:
         desc.BufferCount=2;desc.Scaling=DXGI_SCALING_STRETCH;
         desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         desc.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
-        const HRESULT hr=factory->CreateSwapChainForHwnd(
+        const char* latencyOpt=std::getenv("CSE_WARP_DXGI_LOW_LATENCY");
+        if(latencyOpt && std::strcmp(latencyOpt,"1")==0){
+            desc.Flags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            if(SUCCEEDED(factory->CreateSwapChainForHwnd(device_.Get(),hwnd,&desc,nullptr,nullptr,&swapchain_))){
+                ComPtr<IDXGISwapChain2> paced;
+                if(SUCCEEDED(swapchain_.As(&paced)) && SUCCEEDED(paced->SetMaximumFrameLatency(1)))
+                    frameLatencyHandle_=paced->GetFrameLatencyWaitableObject();
+            }
+            if(!frameLatencyHandle_){swapchain_.Reset();desc.Flags=0;}
+        }
+        const HRESULT hr=swapchain_?S_OK:factory->CreateSwapChainForHwnd(
             device_.Get(),hwnd,&desc,nullptr,nullptr,&swapchain_);
         if(FAILED(hr)){
             error=L"DirectX 11 : création de la swapchain DXGI impossible.";
@@ -3148,6 +3221,7 @@ private:
     ComPtr<ID3D11Device> device_;ComPtr<ID3D11DeviceContext> context_;
     bool deviceReady_=false,deviceInitializationFailed_=false;
     ComPtr<IDXGISwapChain1> swapchain_;
+    HANDLE frameLatencyHandle_=nullptr;
     HWND nativeHwnd_=nullptr;
     int nativeW_=0,nativeH_=0;
     ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
@@ -3302,6 +3376,11 @@ private:
     bool boxInstancingEnabled_=false,ellipseInstancingEnabled_=false,foliageInstancingEnabled_=false,lumaTraceGeometryEnabled_=false,escargotReceiverGeometryEnabled_=false;
     LumaTraceCpuScene lumaCpuScene_;
     lumatrace_gpu::Compute lumaTraceCompute_;
+    bool v18BoxCache_=false;
+    uint64_t v18BoxRevision_=0;
+    std::array<float,4> v18GroundBounds_{};
+    std::vector<GpuBoxInstance> v18Boxes_;
+    std::vector<uint32_t> v18BoxFirst_;
     const Obj* sceneKey_=nullptr;size_t objectCount_=0;uint64_t sceneIdentity_=0,sceneRevision_=0;UINT vertexCount_=0;UINT sampleCount_=1,sampleQuality_=0;int width_=0,height_=0;
 };
 }

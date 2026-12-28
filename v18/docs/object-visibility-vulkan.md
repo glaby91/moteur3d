@@ -1,58 +1,57 @@
-# Visibilité des objets et pistes Vulkan
+# Visibilité des objets et présentation V18.018
 
-## Mise en œuvre V18
+## Fonctionnement
 
-Les limites des parties appartenant au même objet sont réunies pour le rejet caméra.
-DX11 et Vulkan utilisent ces limites pour leurs plages opaques. Les plages adjacentes
-visibles peuvent être soumises ensemble. Les transparences et le terrain généré
-conservent leurs chemins existants. Les autres scènes gardent le comportement historique.
+Les backends conservent les limites des objets et la géométrie nécessaire aux
+ombres et aux réflexions. Le rejet caméra ne retire pas les objets du BVH.
 
-Le BVH est construit d'abord sur les objets, puis sur leurs triangles. Les rayons
-primaires, les ombres et les réflexions parcourent le même arbre complet. Les
-transformations refont les limites des nœuds touchés. Les triangles restent stockés
-en coordonnées monde dans l'adaptateur actuel.
+Vulkan produit les commandes de dessin indirect à partir des limites des plages
+opaques sur la file graphique et compute. Le chemin exige `multiDrawIndirect`,
+`drawIndirectFirstInstance` et une file compatible compute. Les commandes sont
+propres à chaque image en vol. Le rendu CPU habituel reste disponible si ces
+capacités, le shader ou les allocations nécessaires manquent. Le mode optique et
+la géométrie indexée préparée conservent leur chemin existant. Désactiver le
+chemin indirect avec `CSE_WARP_VK_OBJECT_INDIRECT=0`.
 
-Pour une direction solaire inchangée, les anciennes et nouvelles limites des objets
-déplacés déterminent les tuiles des cartes d'ombre à retracer. L'atlas des bords
-est reconstruit. Si les limites sortent de la couverture globale, ou si le soleil
-change, la carte entière est recalculée. Les métriques `shadow_update` indiquent
-`reused`, `regions` ou `full`.
+Pour les boîtes opaques alignées sur les axes, DX11 et Vulkan peuvent mettre à
+jour seulement les instances déplacées. Une rotation ou une modification
+incompatible entraîne le chemin de reconstruction existant. Les autres maillages
+restent soumis au chemin géométrique habituel. Le suivi des ombres continue de
+prendre en compte les anciennes et nouvelles limites.
 
-## Références étudiées
+## Hi-Z expérimental
 
-- [Livre Vulkan, chapitre 19](https://github.com/lwjglgamedev/vulkanbook/blob/master/bookcontents/chapter-19/chapter-19.md) et [exemple Khronos de multi-draw indirect](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html).
-  Piste prioritaire à mesurer pour les grandes scènes. Regrouper les ressources,
-  préparer les commandes indirectes et comparer le rejet CPU au rejet compute.
-  Vérifier multiDrawIndirect et les limites du périphérique avant activation.
-- [Chapitre 16](https://github.com/lwjglgamedev/vulkanbook/blob/master/bookcontents/chapter-16/chapter-16.md).
-  Les cascades peuvent améliorer la résolution proche. Comparer à Z-Shadow sur
-  une caméra mobile, notamment les ombres hors champ et les transitions.
-- [Chapitre 18](https://github.com/lwjglgamedev/vulkanbook/blob/master/bookcontents/chapter-18/chapter-18.md).
-  Les adresses de buffers sont une option pour l'accès aux données. Mesurer leur
-  intérêt et contrôler les durées de vie avant de changer le contrat de ressources.
-- [Chapitre 20](https://github.com/lwjglgamedev/vulkanbook/blob/master/bookcontents/chapter-20/chapter-20.md)
-  et [discussion Khronos](https://community.khronos.org/t/why-my-multithread-rendering-in-vulkan-is-actually-slower/104663/2).
-  Grouper les travaux similaires et éviter un command buffer par objet.
-- [Tutoriel Khronos](https://docs.vulkan.org/tutorial/latest/00_Introduction.html) et
-  [synchronisation](https://docs.vulkan.org/tutorial/latest/Synchronization/introduction.html).
-  Examiner les barrières et ressources par image en vol. Le rendu dynamique et
-  les sémaphores de chronologie sont des pistes à évaluer avec les capacités
-  des GPU ciblés.
+`CSE_WARP_OBJECT_HIZ=1` active une référence CPU conservatrice pour la vue
+principale DX11/Vulkan. Elle construit une pyramide de profondeur à partir de
+cellules entièrement couvertes par des triangles opaques. Les cellules
+incertaines restent libres. Les passes optiques et secondaires sont exclues.
+Le budget de construction est limité. Ce mode utilise le rejet CPU et désactive
+le dessin indirect Vulkan pour cette comparaison. Il est désactivé par défaut.
+Il ne s'agit pas encore d'une pyramide de profondeur produite par le GPU.
+
+## Présentation et synchronisation
+
+`CSE_WARP_DXGI_LOW_LATENCY=1` demande une swapchain DXGI avec objet d'attente et
+une image maximale en attente pour la présentation native. Si la création ou
+la configuration échoue, la présentation habituelle est conservée. L'attente
+est bornée à 100 ms. Le réglage est facultatif pour permettre la comparaison
+sur les différentes machines et politiques de synchronisation.
+
+Lors d'une mutation de scène Vulkan, les clôtures des images en vol sont
+attendues avant de modifier les ressources partagées. La destruction conserve
+l'attente globale nécessaire au cycle de vie du périphérique.
 
 ## Mesures à effectuer
 
 Comparer sur le même GPU, la même scène et le même parcours les temps CPU de
-préparation et de soumission, le temps GPU, les objets rejetés et les appels
-de dessin. Inclure une verrière mobile, les reflets hors champ et les ombres
-de jour et de nuit. Vérifier la parité visuelle avant de retenir un changement.
-Aucun gain de performance n'a encore été mesuré pour ces modifications.
+préparation et de soumission, le temps GPU, les appels de dessin et la latence
+de présentation. Inclure les objets mobiles, la verrière, les reflets hors champ
+et les ombres de jour et de nuit. Vérifier la parité visuelle. Aucun gain n'a
+encore été mesuré pour cette révision.
 
-## Références DirectX
+## Références
 
-- [Microsoft Learn, optimisation DirectX](https://learn.microsoft.com/fr-fr/windows/uwp/gaming/directx-optimization-and-advanced-topics).
-  Examiner la latence de présentation et la récupération après perte du périphérique.
-- [Boucle d'entrée et de rendu](https://learn.microsoft.com/fr-fr/windows/uwp/gaming/optimize-performance-for-windows-store-direct3d-11-apps-with-coredispatcher)
-  et [chaînes d'échange DXGI 1.3](https://learn.microsoft.com/fr-fr/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains).
-  Le guide utilise UWP. WARP utilise Qt et des fenêtres natives, ce qui demande
-  une adaptation des mécanismes de présentation. Mesurer la latence et les
-  temps de blocage de Present avant de changer la boucle.
+- [Exemple Khronos de multi-draw indirect](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html)
+- [Synchronisation Vulkan](https://docs.vulkan.org/tutorial/latest/Synchronization/introduction.html)
+- [Microsoft, réduction de la latence avec DXGI 1.3](https://learn.microsoft.com/fr-fr/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains)
+- [Livre Vulkan, chapitre 19](https://github.com/lwjglgamedev/vulkanbook/blob/master/bookcontents/chapter-19/chapter-19.md)

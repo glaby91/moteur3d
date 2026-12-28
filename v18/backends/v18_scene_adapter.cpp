@@ -641,13 +641,14 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         std::copy_n(update.world_from_local, 16, change.world.begin());
         changes.push_back(std::move(change));
     }
-    // Remove analytic box shortcuts only for moved instances, in one pass.
-    // The exact triangles remain available to every backend.
-    std::unordered_set<uint32_t> movedBoxes;
-    for(const auto& change:changes)movedBoxes.insert(uint32_t(change.range->first));
+    // Preserve the analytic box instance when the new transform is still
+    // axis-aligned. Rotated or sheared boxes retain their exact triangles.
+    std::unordered_map<uint32_t,const Change*> movedBoxes;
+    for(const auto& change:changes)movedBoxes.emplace(uint32_t(change.range->first),&change);
     auto& boxes=scene.sourceBoxes;
     boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const SourceBox& box) {
-        return movedBoxes.count(box.firstTriangle)!=0;
+        const auto it=movedBoxes.find(box.firstTriangle);
+        return it!=movedBoxes.end() && !axisAligned(it->second->world.data());
     }),boxes.end());
     Scene scratch;
     for (auto& change : changes) {
@@ -672,6 +673,10 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
             object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
         }
         adapted.shadowDirtyBounds.emplace_back(object.mn,object.mx);
+        object.transformRevision=scene.gpuGeometryRevision+1;
+        for(auto& box:scene.sourceBoxes)if(box.firstTriangle==uint32_t(change.range->first)){
+            box.mn=object.mn;box.mx=object.mx;break;
+        }
         change.range->world = change.world;
     }
     // Only moved instances and their ancestors are refitted. Keep primitive

@@ -27,6 +27,7 @@
 #include "m3d_engine.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
 #include "m3d_vulkan_mesh.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_occlusion.h"
 #include "escargot_spirv/plan_session.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_continuity.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_static_geometry_prepare.h"
@@ -216,6 +217,14 @@ class VulkanRaster final {
     VkPhysicalDeviceMemoryProperties memoryTypes_{};
     VkPhysicalDeviceProperties props_{};
     VkPhysicalDeviceFeatures features_{};
+    bool indirectSupported_=false,indirectBoundsDirty_=true;
+    VkDescriptorSetLayout indirectLayout_=VK_NULL_HANDLE;
+    VkDescriptorPool indirectPool_=VK_NULL_HANDLE;
+    VkPipelineLayout indirectPipelineLayout_=VK_NULL_HANDLE;
+    VkPipeline indirectPipeline_=VK_NULL_HANDLE;
+    VkDescriptorSet indirectSet_=VK_NULL_HANDLE;
+    Buffer indirectBounds_{},indirectCommands_{};
+    uint32_t indirectMeshCount_=0,indirectBoxCount_=0,indirectFoliageCount_=0;
     VkCommandPool commands_=VK_NULL_HANDLE;
     VkCommandBuffer cmd_=VK_NULL_HANDLE;
     VkFence fence_=VK_NULL_HANDLE;
@@ -274,6 +283,11 @@ class VulkanRaster final {
     std::vector<Chunk> chunks_,boxChunks_,foliageChunks_;
     std::vector<DrawRange> visibleMesh_,visibleBoxes_,visibleFoliage_;
     Buffer packedBoxes002_{};
+    bool v18BoxCache_=false;
+    uint64_t v18BoxRevision_=0;
+    std::vector<vkmesh::BoxInstance> v18Boxes_;
+    std::vector<uint32_t> v18BoxFirst_;
+    std::array<float,4> v18GroundBounds_{};
     std::vector<vkmesh::BoxInstance> packedSource002_;
     bool mergeVisibleDraws_=false;
     std::vector<uint32_t> stagingColors_;
@@ -290,6 +304,11 @@ class VulkanRaster final {
     bool fastBoxCache_=false;
     static std::array<float,4> groundBounds(const Scene& scene){
         if(scene.obj.empty())return {};
+        if(!scene.sourceObjects.empty() && scene.root>=0 && size_t(scene.root)<scene.node.size()){
+            const auto& root=scene.node[size_t(scene.root)];
+            return {std::floor(root.mn.x-4.f),std::ceil(root.mx.x+4.f),
+                    std::floor(root.mn.z-4.f),std::ceil(root.mx.z+4.f)};
+        }
         float minX=scene.obj.front().mn.x,maxX=scene.obj.front().mx.x;
         float minZ=scene.obj.front().mn.z,maxZ=scene.obj.front().mx.z;
         for(const auto& obj:scene.obj){
@@ -320,6 +339,7 @@ class VulkanRaster final {
     RasterQualitySettings configuredQuality_{};
     float anisotropyActual_=1.f;
     bool cullingEnabled_=true;
+    ObjectOcclusion objectHiZ_;
     VkSampleCountFlagBits msaaSamples_=VK_SAMPLE_COUNT_1_BIT;
     VkFormat depthFormat_=VK_FORMAT_D32_SFLOAT;
     // Two GPU frames in flight without modifying the established shading path.
@@ -336,7 +356,8 @@ class VulkanRaster final {
         VkDescriptorSet descriptor=VK_NULL_HANDLE;
         VkFramebuffer framebuffer=VK_NULL_HANDLE;
         Texture color{},msColor{},depth{};
-        Buffer readback{},transparent{},uniform{},parity{},packedBoxes002{};
+        Buffer readback{},transparent{},uniform{},parity{},packedBoxes002{},indirectCommands{};
+        VkDescriptorSet indirectSet=VK_NULL_HANDLE;
         std::vector<uint32_t> glassUploaded006;
         uint64_t glassUploadedRevision006=~uint64_t(0);
         uint32_t width=0,height=0;
@@ -358,6 +379,7 @@ class VulkanRaster final {
         swap(framebuffer_,slot.framebuffer);
         swap(color_,slot.color);swap(msColor_,slot.msColor);swap(depth_,slot.depth);
         swap(readback_,slot.readback);swap(transparent_,slot.transparent);swap(packedBoxes002_,slot.packedBoxes002);
+        swap(indirectCommands_,slot.indirectCommands);swap(indirectSet_,slot.indirectSet);
         swap(glassUploaded006_,slot.glassUploaded006);swap(glassUploadedRevision006_,slot.glassUploadedRevision006);
         swap(uniform_,slot.uniform);swap(parity_,slot.parity);
         swap(width_,slot.width);swap(height_,slot.height);
@@ -397,10 +419,15 @@ class VulkanRaster final {
         // Expensive only for actual geometry/material/light resource changes,
         // never for camera movement through a static scene.
         const auto before=Clock::now();
-        vkcheck(vkDeviceWaitIdle(device_),"drain GPU before scene mutation");
+        // Scene buffers are read by graphics submissions. Waiting for their
+        // fences retires those reads without draining the presentation engine.
+        waitActiveSlot();
+        for(auto& slot:frameSlots_){
+            if(!slot.pending)continue;
+            vkcheck(vkWaitForFences(device_,1,&slot.fence,VK_TRUE,UINT64_MAX),"retire scene readers");
+            slot.pending=false;
+        }
         frameDrainWaitMs_=ms(before,Clock::now());
-        if(activePending_){collectCompletedGpuTiming();activePending_=false;}
-        for(auto& slot:frameSlots_)slot.pending=false;
     }
     void allocateSecondFrame(){
         if(!asyncFrames_ || frameSlotsReady_)return;
@@ -1236,6 +1263,14 @@ class VulkanRaster final {
         queue.queueFamilyIndex=family_;queue.queueCount=1;queue.pQueuePriorities=&priority;
         VkPhysicalDeviceFeatures enable{};
         enable.samplerAnisotropy=features_.samplerAnisotropy;
+        enable.multiDrawIndirect=features_.multiDrawIndirect;
+        enable.drawIndirectFirstInstance=features_.drawIndirectFirstInstance;
+        uint32_t familyCount=0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physical_,&familyCount,nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(physical_,&familyCount,families.data());
+        indirectSupported_=enable.multiDrawIndirect && enable.drawIndirectFirstInstance &&
+            family_<familyCount && (families[family_].queueFlags&VK_QUEUE_COMPUTE_BIT);
         VkDeviceCreateInfo d{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         d.queueCreateInfoCount=1;d.pQueueCreateInfos=&queue;d.pEnabledFeatures=&enable;
         const char* swapchainExtension=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -1835,6 +1870,39 @@ class VulkanRaster final {
     // No geometry generation, allocation or texture upload when a mutable
     // scene contains only opaque instances of the already cached box mesh.
     // Same byte layout, material UV mapping and chunk culling as vkmesh::build().
+    bool updateV18Boxes(const Scene& scene){
+        if(!v18BoxCache_ || !boxInstances_.mapped ||
+           scene.sourceBoxes.size()!=v18Boxes_.size() ||
+           groundBounds(scene)!=v18GroundBounds_)return false;
+        // A non-box edit requires a full mesh rebuild. No writes occur until
+        // every changed source item and box mapping has been validated.
+        std::vector<uint32_t> changed;
+        for(size_t i=0;i<scene.sourceBoxes.size();++i)
+            if(scene.sourceBoxes[i].firstTriangle!=v18BoxFirst_[i])return false;
+        for(const auto& item:scene.sourceObjects){
+            if(item.transformRevision<=v18BoxRevision_)continue;
+            const auto it=std::lower_bound(v18BoxFirst_.begin(),v18BoxFirst_.end(),item.firstTriangle);
+            if(it==v18BoxFirst_.end()||*it!=item.firstTriangle)return false;
+            changed.push_back(uint32_t(it-v18BoxFirst_.begin()));
+        }
+        for(const auto i:changed){
+            const auto& box=scene.sourceBoxes[i];
+            auto& inst=v18Boxes_[i];
+            inst.lo[0]=box.mn.x;inst.lo[1]=box.mn.y;inst.lo[2]=box.mn.z;
+            inst.hi[0]=box.mx.x;inst.hi[1]=box.mx.y;inst.hi[2]=box.mx.z;
+            inst.dimensions[0]=box.mx.x-box.mn.x;
+            inst.dimensions[1]=box.mx.y-box.mn.y;
+            inst.dimensions[2]=box.mx.z-box.mn.z;
+            std::memcpy(static_cast<char*>(boxInstances_.mapped)+size_t(i)*sizeof(inst),&inst,sizeof(inst));
+            // V18 uses one chunk per box for visibility.
+            if(i<boxChunks_.size() && boxChunks_[i].first==i && boxChunks_[i].count==1){
+                boxChunks_[i].lo=box.mn;boxChunks_[i].hi=box.mx;
+            }else return false;
+        }
+        if(!changed.empty())flush(boxInstances_);
+        v18BoxRevision_=scene.gpuGeometryRevision;
+        return true;
+    }
     bool updateBoxInstances(const Scene& scene){
         if(!fastBoxCache_ || !boxInstances_.mapped ||
            !scene.sourceBoxes.empty() || !scene.sourceFoliage.empty() ||
@@ -2265,8 +2333,154 @@ class VulkanRaster final {
             vkCmdEndRenderPass(cmd_);
         }
     }
+    struct alignas(16) IndirectBound {
+        float lo[4],hi[4];
+        uint32_t draw[4];
+    };
+    struct alignas(16) IndirectCamera {
+        float eye[4],forward[4],right[4],up[4];
+        uint32_t settings[4];
+    };
+    static_assert(sizeof(IndirectBound)==48 && sizeof(IndirectCamera)==80,"Indirect shader ABI");
+
+    void releaseIndirectPipeline(){
+        if(indirectPipeline_)vkDestroyPipeline(device_,indirectPipeline_,nullptr);
+        if(indirectPipelineLayout_)vkDestroyPipelineLayout(device_,indirectPipelineLayout_,nullptr);
+        if(indirectPool_)vkDestroyDescriptorPool(device_,indirectPool_,nullptr);
+        if(indirectLayout_)vkDestroyDescriptorSetLayout(device_,indirectLayout_,nullptr);
+        indirectPipeline_=VK_NULL_HANDLE;indirectPipelineLayout_=VK_NULL_HANDLE;
+        indirectPool_=VK_NULL_HANDLE;indirectLayout_=VK_NULL_HANDLE;
+        indirectSet_=VK_NULL_HANDLE;
+        for(auto& slot:frameSlots_)slot.indirectSet=VK_NULL_HANDLE;
+    }
+    bool setupIndirectPipeline(){
+        if(indirectPipeline_)return true;
+        const char* mode=std::getenv("CSE_WARP_VK_OBJECT_INDIRECT");
+        if(!indirectSupported_ || (mode&&std::strcmp(mode,"0")==0))return false;
+        VkShaderModule module=VK_NULL_HANDLE;
+        try {
+            const auto code=spirv(shaderFile("object_cull.comp.spv"));
+            VkDescriptorSetLayoutBinding bindings[2]{};
+            for(uint32_t i=0;i<2;++i){
+                bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                bindings[i].descriptorCount=1;bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            li.bindingCount=2;li.pBindings=bindings;
+            vkcheck(vkCreateDescriptorSetLayout(device_,&li,nullptr,&indirectLayout_),"indirect layout");
+            VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(IndirectCamera)};
+            VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            pi.setLayoutCount=1;pi.pSetLayouts=&indirectLayout_;pi.pushConstantRangeCount=1;pi.pPushConstantRanges=&range;
+            vkcheck(vkCreatePipelineLayout(device_,&pi,nullptr,&indirectPipelineLayout_),"indirect pipeline layout");
+            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4};
+            VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            pool.maxSets=2;pool.poolSizeCount=1;pool.pPoolSizes=&ps;
+            vkcheck(vkCreateDescriptorPool(device_,&pool,nullptr,&indirectPool_),"indirect descriptor pool");
+            VkDescriptorSetLayout layouts[]={indirectLayout_,indirectLayout_};
+            VkDescriptorSet sets[2]{};
+            VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            alloc.descriptorPool=indirectPool_;alloc.descriptorSetCount=2;alloc.pSetLayouts=layouts;
+            vkcheck(vkAllocateDescriptorSets(device_,&alloc,sets),"indirect descriptor sets");
+            indirectSet_=sets[0];frameSlots_[1-activeSlot_].indirectSet=sets[1];
+            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            mi.codeSize=code.size()*sizeof(uint32_t);mi.pCode=code.data();
+            vkcheck(vkCreateShaderModule(device_,&mi,nullptr,&module),"indirect shader");
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
+            ci.layout=indirectPipelineLayout_;
+            vkcheck(vkCreateComputePipelines(device_,pipelineCache_,1,&ci,nullptr,&indirectPipeline_),"indirect compute");
+            vkDestroyShaderModule(device_,module,nullptr);
+            return true;
+        }catch(const std::exception& e){
+            if(module)vkDestroyShaderModule(device_,module,nullptr);
+            releaseIndirectPipeline();
+            indirectSupported_=false;
+            std::clog<<"[CSE WARP Vulkan] object indirect unavailable: "<<e.what()<<"\n";
+            return false;
+        }
+    }
+    bool prepareIndirect(const Scene& scene,bool optical){
+        if(scene.sourceObjects.empty() || optical || staticGeometryPrepared_ ||
+           ObjectOcclusion::requested() || !setupIndirectPipeline())return false;
+        if(indirectBoundsDirty_){
+            const size_t total=chunks_.size()+boxChunks_.size()+foliageChunks_.size();
+            const uint64_t maxGroups=props_.limits.maxComputeWorkGroupCount[0];
+            if(!total || total>UINT32_MAX || (total+63)/64>maxGroups ||
+               total>props_.limits.maxStorageBufferRange/sizeof(IndirectBound) ||
+               total>props_.limits.maxStorageBufferRange/sizeof(VkDrawIndirectCommand))return false;
+            std::vector<IndirectBound> bounds;bounds.reserve(total);
+            const auto append=[&](const std::vector<Chunk>& source,uint32_t kind){
+                for(const auto& c:source){
+                    IndirectBound b{};
+                    b.lo[0]=c.lo.x;b.lo[1]=c.lo.y;b.lo[2]=c.lo.z;
+                    b.hi[0]=c.hi.x;b.hi[1]=c.hi.y;b.hi[2]=c.hi.z;
+                    if(kind==0){b.draw[0]=c.count;b.draw[1]=1;b.draw[2]=c.first;}
+                    else {b.draw[0]=kind==1?36u:foliageTemplateCount_;
+                          b.draw[1]=c.count;b.draw[2]=0;b.draw[3]=c.first;}
+                    bounds.push_back(b);
+                }
+            };
+            append(chunks_,0);append(boxChunks_,1);append(foliageChunks_,2);
+            free(indirectBounds_);
+            indirectBounds_=buffer(bounds.size()*sizeof(IndirectBound),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            std::memcpy(indirectBounds_.mapped,bounds.data(),bounds.size()*sizeof(IndirectBound));
+            flush(indirectBounds_);
+            indirectMeshCount_=uint32_t(chunks_.size());indirectBoxCount_=uint32_t(boxChunks_.size());
+            indirectFoliageCount_=uint32_t(foliageChunks_.size());
+            indirectBoundsDirty_=false;
+        }
+        const uint64_t count=uint64_t(indirectMeshCount_)+indirectBoxCount_+indirectFoliageCount_;
+        if(!count || !indirectBounds_.handle)return false;
+        const VkDeviceSize bytes=count*sizeof(VkDrawIndirectCommand);
+        if(!indirectCommands_.handle || indirectCommands_.size<bytes){
+            free(indirectCommands_);
+            indirectCommands_=buffer(bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        }
+        VkDescriptorBufferInfo info[]={{indirectBounds_.handle,0,indirectBounds_.size},
+                                       {indirectCommands_.handle,0,bytes}};
+        VkWriteDescriptorSet writes[2]{};
+        for(uint32_t i=0;i<2;++i){
+            writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=indirectSet_;
+            writes[i].dstBinding=i;writes[i].descriptorCount=1;
+            writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&info[i];
+        }
+        vkUpdateDescriptorSets(device_,2,writes,0,nullptr);
+        return true;
+    }
+    void recordIndirect(const Camera& cam){
+        IndirectCamera pc{};
+        pc.eye[0]=cam.eye.x;pc.eye[1]=cam.eye.y;pc.eye[2]=cam.eye.z;
+        pc.forward[0]=cam.f.x;pc.forward[1]=cam.f.y;pc.forward[2]=cam.f.z;pc.forward[3]=cam.aspect;
+        pc.right[0]=cam.r.x;pc.right[1]=cam.r.y;pc.right[2]=cam.r.z;pc.right[3]=cam.tanHalf;
+        pc.up[0]=cam.u.x;pc.up[1]=cam.u.y;pc.up[2]=cam.u.z;
+        pc.settings[0]=indirectMeshCount_+indirectBoxCount_+indirectFoliageCount_;
+        pc.settings[1]=cullingEnabled_?1u:0u;
+        vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,indirectPipeline_);
+        vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,indirectPipelineLayout_,0,1,&indirectSet_,0,nullptr);
+        vkCmdPushConstants(cmd_,indirectPipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pc),&pc);
+        vkCmdDispatch(cmd_,(pc.settings[0]+63)/64,1,1);
+        VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer=indirectCommands_.handle;barrier.size=VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                             0,0,nullptr,1,&barrier,0,nullptr);
+    }
+    void drawIndirect(uint32_t first,uint32_t count,uint64_t& draws){
+        const uint32_t limit=std::max(1u,props_.limits.maxDrawIndirectCount);
+        while(count){
+            const uint32_t n=std::min(count,limit);
+            vkCmdDrawIndirect(cmd_,indirectCommands_.handle,VkDeviceSize(first)*sizeof(VkDrawIndirectCommand),
+                              n,sizeof(VkDrawIndirectCommand));
+            first+=n;count-=n;++draws;
+        }
+    }
     void rebuild(const Scene& scene,bool uploadPbr,bool collectReceiverIds=false){
         if(scene.mat.size()>kMaxMaterials)throw std::runtime_error("Vulkan port: more than 256 materials");
+        indirectBoundsDirty_=true;
         free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(boxTemplate_);free(boxInstances_);
         free(foliageTemplate_);free(foliageInstances_);
         fastBoxCache_=false;boxCpuCache_.clear();
@@ -2300,6 +2514,15 @@ class VulkanRaster final {
             receiverIds_=uploadVertices(mesh.receiverIds.data(),mesh.receiverIds.size()*sizeof(uint32_t));
         if(prepareEnabled&&indexCount_)indices_=uploadIndices(prepared.indices.data(),size_t(indexCount_)*sizeof(std::uint32_t));
         geometryUploadMs_=ms(uploadStarted,Clock::now());
+        v18BoxCache_=!collectReceiverIds && !scene.sourceObjects.empty() &&
+            !boxData.empty() && boxData.size()==scene.sourceBoxes.size() &&
+            std::all_of(scene.obj.begin(),scene.obj.end(),[](const Obj& o){return o.kind==Kind::Triangle;});
+        v18Boxes_.clear();v18BoxFirst_.clear();
+        if(v18BoxCache_){
+            v18Boxes_=boxData;
+            for(const auto& box:scene.sourceBoxes)v18BoxFirst_.push_back(box.firstTriangle);
+            v18GroundBounds_=groundBounds(scene);v18BoxRevision_=scene.gpuGeometryRevision;
+        }
         if(!boxData.empty()){
             // Only pure instanced boxes use a host-visible persistent buffer.
             // Complex static scenes retain the faster GPU-local staging path.
@@ -2313,7 +2536,12 @@ class VulkanRaster final {
             cube.box({0,0,0},{1,1,1},0,1.f);
             if(cube.vertices.size()!=36u)throw std::runtime_error("Invalid V17 box template");
             boxTemplate_=uploadVertices(cube.vertices.data(),cube.vertices.size()*sizeof(Vertex));
-            if(candidate){
+            if(v18BoxCache_){
+                boxInstances_=buffer(VkDeviceSize(boxData.size()*sizeof(vkmesh::BoxInstance)),
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+                std::memcpy(boxInstances_.mapped,boxData.data(),boxData.size()*sizeof(vkmesh::BoxInstance));
+                flush(boxInstances_);
+            }else if(candidate){
                 boxInstances_=buffer(VkDeviceSize(boxData.size()*sizeof(vkmesh::BoxInstance)),
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
                 std::memcpy(boxInstances_.mapped,boxData.data(),
@@ -2419,6 +2647,7 @@ class VulkanRaster final {
     }
     bool visible(const Chunk& c,const Camera& cam) const{
         if(!cullingEnabled_)return true;
+        if(objectHiZ_.hidden(c.lo,c.hi))return false;
         const V center=(c.lo+c.hi)*.5f;
         const float radius=length(c.hi-c.lo)*.5f+.01f;
         const V q=center-cam.eye;
@@ -2566,6 +2795,7 @@ public:
             if(slot.acquired)vkDestroySemaphore(device_,slot.acquired,nullptr);
             if(slot.acquiredFence)vkDestroyFence(device_,slot.acquiredFence,nullptr);
             free(slot.readback);free(slot.uniform);free(slot.parity);free(slot.transparent);free(slot.packedBoxes002);
+            free(slot.indirectCommands);
             free(slot.color);free(slot.msColor);free(slot.depth);
             if(slot.queries)vkDestroyQueryPool(device_,slot.queries,nullptr);
             if(slot.fence)vkDestroyFence(device_,slot.fence,nullptr);
@@ -2580,6 +2810,7 @@ public:
         if(swapchain_)vkDestroySwapchainKHR(device_,swapchain_,nullptr);
         destroyRetiredSwapchains();
         for(size_t i=0;i<4;i++){if(escargotFramebuffer_[i])vkDestroyFramebuffer(device_,escargotFramebuffer_[i],nullptr);free(escargotColor_[i]);free(escargotDepth_[i]);}
+        free(indirectBounds_);free(indirectCommands_);releaseIndirectPipeline();
         free(packedBoxes002_);free(readback_);free(uniform_);free(parity_);free(vertices_);free(indices_);free(transparent_);free(receiverIds_);free(transparentReceiver_);free(escargotSource_);free(escargotBlocks_);free(escargotReceiverMap_);free(escargotReceiverData_);free(boxTemplate_);free(boxInstances_);free(foliageTemplate_);free(foliageInstances_);
         free(color_);free(msColor_);free(depth_);free(albedo_);free(surface_);free(shadow_);free(shadowEdge_);
         free(detailAlbedo_);free(detailSurface_);
@@ -2688,9 +2919,11 @@ public:
                 invalidation=vkdirty::Update::Full;
             const bool changed=invalidation!=vkdirty::Update::None||receiverGeometryEnabled_!=escargotActive;
             if(changed){
-                if(invalidation==vkdirty::Update::Full || receiverGeometryEnabled_!=escargotActive || !updateBoxInstances(scene))
+                if(invalidation==vkdirty::Update::Full || receiverGeometryEnabled_!=escargotActive ||
+                   (!updateV18Boxes(scene) && !updateBoxInstances(scene)))
                     rebuild(scene,invalidation==vkdirty::Update::Full,escargotActive);
                 sceneKey_=nextKey;
+                indirectBoundsDirty_=true;
             }
             const auto rebuiltEnd=Clock::now();
             updateShadow(shadows);
@@ -2721,12 +2954,25 @@ public:
             VkRect2D scissor{{0,0},{uint32_t(w),uint32_t(h)}};
             const auto recordingStart=Clock::now();
             uint64_t drawCalls=0;
+            objectHiZ_.clear();
+            if(ObjectOcclusion::requested() && cullingEnabled_ && !escargotActive)
+                objectHiZ_.build(scene,cam);
+            bool indirect=false;
+            try { indirect=prepareIndirect(scene,escargotActive); }
+            catch(const std::exception& e) {
+                indirectSupported_=false;
+                indirectBoundsDirty_=true;
+                std::clog<<"[CSE WARP Vulkan] indirect allocation unavailable, CPU fallback: "<<e.what()<<"\n";
+            }
             // Same culling, same primitive order; share visibility across passes.
             {
                 const auto test=[&](const Chunk& c){return visible(c,cam);};
-                collectVisibleRanges(chunks_,visibleMesh_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
-                collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
-                collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
+                if(!indirect)collectVisibleRanges(chunks_,visibleMesh_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
+                else visibleMesh_.clear();
+                if(!indirect)collectVisibleRanges(boxChunks_,visibleBoxes_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
+                else visibleBoxes_.clear();
+                if(!indirect)collectVisibleRanges(foliageChunks_,visibleFoliage_,test,mergeVisibleDraws_ || !scene.sourceObjects.empty());
+                else visibleFoliage_.clear();
             }
             // VLK-R002: per-frame-slot packed visible box stream.
             uint32_t packedCount002=0;
@@ -2759,6 +3005,7 @@ public:
             begin();
             vkCmdResetQueryPool(cmd_,queries_,0,3);
             vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,queries_,0);
+            if(indirect)recordIndirect(cam);
             const V sky=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
             if(escargotActive)recordEscargotOptics(cam,w,h,*escargotPacket,sky,drawCalls);
             VkClearValue clears[3]{};
@@ -2779,7 +3026,7 @@ public:
             // Track only this render pass, never across command buffers.
             bool opaqueIndexBound003=false;
             auto drawOpaque=[&](bool depthOnly){
-                if(vertexCount_&&!visibleMesh_.empty()){
+                if(vertexCount_&&(indirect?indirectMeshCount_>0:!visibleMesh_.empty())){
                 const bool opticalColorPass=escargotActive&&!depthOnly;
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,opticalColorPass?escargotRasterPipeline_:(depthOnly?depthOpaque_:opaquePipeline_));
                 VkDeviceSize off=0;VkBuffer vb=vertices_.handle;
@@ -2803,23 +3050,26 @@ public:
                     else vkCmdDraw(cmd_,count,1,first,0);
                     ++drawCalls;
                 };
-                for(const auto& range:visibleMesh_)draw(range.first,range.count);
+                if(indirect)drawIndirect(0,indirectMeshCount_,drawCalls);
+                else for(const auto& range:visibleMesh_)draw(range.first,range.count);
             }
-            if(boxCount_&&!visibleBoxes_.empty()){
+            if(boxCount_&&(indirect?indirectBoxCount_>0:!visibleBoxes_.empty())){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthBox_:boxPipeline_);
                 VkBuffer boxVBs[2]={boxTemplate_.handle,packedCount002?packedBoxes002_.handle:boxInstances_.handle};
                 VkDeviceSize boxOffsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,boxVBs,boxOffsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,36,count,0,first);++drawCalls;};
-                if(packedCount002)draw(0,packedCount002);else for(const auto& range:visibleBoxes_)draw(range.first,range.count);
+                if(indirect)drawIndirect(indirectMeshCount_,indirectBoxCount_,drawCalls);
+                else if(packedCount002)draw(0,packedCount002);else for(const auto& range:visibleBoxes_)draw(range.first,range.count);
             }
-            if(foliageCount_&&!visibleFoliage_.empty()){
+            if(foliageCount_&&(indirect?indirectFoliageCount_>0:!visibleFoliage_.empty())){
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?depthFoliage_:foliagePipeline_);
                 VkBuffer buffers[2]={foliageTemplate_.handle,foliageInstances_.handle};
                 VkDeviceSize offsets[2]{0,0};
                 vkCmdBindVertexBuffers(cmd_,0,2,buffers,offsets);
                 const auto draw=[&](uint32_t first,uint32_t count){vkCmdDraw(cmd_,foliageTemplateCount_,count,0,first);++drawCalls;};
-                for(const auto& range:visibleFoliage_)draw(range.first,range.count);
+                if(indirect)drawIndirect(indirectMeshCount_+indirectBoxCount_,indirectFoliageCount_,drawCalls);
+                else for(const auto& range:visibleFoliage_)draw(range.first,range.count);
             }
             };
             if(depthPrepassEnabled_)drawOpaque(true);
