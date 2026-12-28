@@ -1,5 +1,5 @@
 name: WARP V18 targeted Windows build
-# Build requested for geode shading and per-object Z-Escargot settings.
+# Verify the awaited Windows scenario and publish the built package even if a smoke test fails.
 run-name: V18 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
@@ -105,8 +105,8 @@ jobs:
         run: |
           $root = '${{ steps.package.outputs.root }}'
           $out = Join-Path $env:RUNNER_TEMP 'remote-scenario-test'
-          $url = 'https://raw.githubusercontent.com/glaby91/moteur3d/c5c7aea9c68358e75f1417a58076f05a4d370759/v18/tools/scenarios/physics-roof.ps1'
-          $hash = '229452bd2ce3c338218bbeb0d52d13d0b9371865e4cfba0f29599289b11ee784'
+          $url = 'https://raw.githubusercontent.com/glaby91/moteur3d/cd9d59d20893128f92810fdfbf12e04b82e99cb7/v18/tools/scenarios/physics-roof.ps1'
+          $hash = '7153071f8f9ef0ffa85942dde2882ca19f73da10ff2d4fe805e6be571d30b576'
           $ps = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
           & $ps -NoProfile -NonInteractive -File v18/tools/Invoke-WarpRemoteBenchmark.ps1 -Url $url -Sha256 $hash -Executable "$root/CSE_WARP.exe" -Scene "$root/scene" -Output $out -CancelFile "$out/cancel.request"
           if ($LASTEXITCODE) {
@@ -116,6 +116,7 @@ jobs:
           $report = Get-Content "$out/scenario.report.json" -Raw | ConvertFrom-Json
           if ($report.status -ne 'completed') { throw 'Remote scenario did not complete' }
       - name: Upload Windows package
+        if: ${{ always() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
