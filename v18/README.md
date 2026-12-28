@@ -53,11 +53,17 @@ Vulkan, LumaTrace, physics and scripts are outside this first viewer.
 
 ## V17.653 scene conversion
 
+The V18 conversion sets the Olympic pool's finished water depth to 3.0 m.
+The water level and deck remain fixed. The floor, mosaic, lane markings,
+walls and ladder uprights are adjusted, and three lower rungs are added to
+each of the two ladders. The source V17.653 archive remains unchanged.
+
+
 The [official object archive](https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip)
 is maintained in the scene repository. The offline converter writes the
 `warp.object-scene/1` descriptor, resource pack, cameras and lighting to a
 local directory. It deduplicates 1,080 meshes by content, keeps the transforms
-for 5,108 placements, and verifies resource references and SHA-256 digests.
+for 5,114 placements, and verifies resource references and SHA-256 digests.
 Both geodes share one asset.
 
 The civic archive mixes UV origins. The offline converter normalizes the
@@ -74,7 +80,7 @@ Those labels are metadata and do not determine the V18 engine ABI or runtime.
 release archive against the pinned SHA-256, converts it in the runner's
 temporary directory and builds the smoke executable with its V18 library.
 The job has a 20-minute ceiling. CTest allows 180 seconds for the smoke,
-which checks the revision, 249 assets, 5,108 placements, 7,215 resolved
+which checks the revision, 249 assets, 5,114 placements, 7,221 resolved
 parts, the mural binding on both geodes and the vertical orientation of 650
 textured parts, including the seam between the two mural rows. This exercises the render
 request's draw view without a GPU or a graphical application.
@@ -200,3 +206,4 @@ Le dépôt de publication est glaby91/moteur3d. Un dépôt privé peut nécessit
 CSE_WARP_UPDATE_GITHUB_TOKEN en lecture. Le SHA-256 vérifie la cohérence du
 paquet avec le manifeste publié. Il ne constitue pas une signature indépendante.
 Les droits de publication sur le dépôt doivent rester contrôlés.
+

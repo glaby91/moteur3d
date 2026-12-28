@@ -7,6 +7,7 @@
 #include <QString>
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -29,8 +30,18 @@ int main(int argc, char** argv) {
         cse::warp::scene::loadJsonScene(QString::fromLocal8Bit(argv[1]));
     if (!sceneLoad) return fail(sceneLoad.error.toStdString());
     if (sceneLoad.scene.revision != "V17.653" || sceneLoad.scene.assets.size() != 249 ||
-        sceneLoad.scene.instances.size() != 5108)
+        sceneLoad.scene.instances.size() != 5114)
         return fail("scene revision or object/placement counts do not match V17.653");
+
+    const auto& placements = sceneLoad.scene.instances;
+    const auto water = placements.find("v17_000530");
+    const auto mosaic = placements.find("inst_v8_pool_floor_tesserae_uv");
+    if (water == placements.end() || mosaic == placements.end())
+        return fail("pool water or finished floor missing");
+    const double waterTop = water->second.transform.translation.y + water->second.transform.scale.y * 0.5;
+    const double floorTop = mosaic->second.transform.translation.y;
+    if (std::abs((waterTop - floorTop) - 3.0) > 1e-6)
+        return fail("pool water depth is not 3 metres");
 
     const cse::warp::scene::ResourcePackLoadResult packLoad =
         cse::warp::scene::loadResourcePack(QString::fromLocal8Bit(argv[2]));
@@ -49,8 +60,8 @@ int main(int argc, char** argv) {
         left->second.asset != right->second.asset)
         return fail("left and right geodes are missing or do not share their asset");
     const auto view = cse::warp::render::makeSceneDrawView(runtime);
-    if (!view.items || view.itemCount != 7215 || view.resources != packLoad.catalog)
-        return fail("render view does not expose all 7215 parts with the loaded catalog");
+    if (!view.items || view.itemCount != 7221 || view.resources != packLoad.catalog)
+        return fail("render view does not expose all 7221 parts with the loaded catalog");
     bool leftMural = false;
     bool rightMural = false;
     std::size_t upright = 0;
@@ -87,8 +98,9 @@ int main(int argc, char** argv) {
     // 10 lane signs, 2 facade mosaics and the 2 sides of the truck.
     if (upright != 650) return fail("unexpected number of oriented surfaces");
 
-    std::cout << "V18 scene-pack smoke passed: 249 assets, 5108 placements, "
+    std::cout << "V18 scene-pack smoke passed: 249 assets, 5114 placements, "
               << view.itemCount << " resolved draw items, mural on both geodes, "
               << upright << " upright textured parts.\n";
     return 0;
 }
+

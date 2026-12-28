@@ -45,6 +45,81 @@ PREVIEW_CAMERAS = {"v6_monument_front", "v7_pool_fresco", "v8_pool_blocks",
                    "v653_zorb_facade", "v653_zorb_interieur"}
 
 
+def set_olympic_pool_depth(scene: dict[str, Any]) -> None:
+    """Adapt only the imported pool placements; keep the source archive unchanged."""
+    instances = scene["instances"]
+    prefix = "Interieur/Piscine olympique/"
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for instance in instances:
+        parent = instance.get("properties", {}).get("legacyParent", "")
+        if parent.startswith(prefix):
+            groups.setdefault(parent.removeprefix(prefix), []).append(instance)
+
+    expected = {"Fond": 1, "Parois": 4, "Eau": 1,
+                "Mosaïque céramique/fond bassin": 1, "Bandes carrelage fond": 5,
+                "Marquage fond": 10, "Echelles/Montants immerges": 4,
+                "Echelles/Marches immergees": 12}
+    for name, count in expected.items():
+        if len(groups.get(name, [])) != count:
+            raise ValueError(f"pool depth adaptation: expected {count} {name} placements")
+
+    def transform(instance: dict[str, Any]) -> dict[str, Any]:
+        value = instance["transform"]
+        if value["rotation"] != [0.0, 0.0, 0.0, 1.0]:
+            raise ValueError(f"pool depth adaptation: rotated placement {instance['id']}")
+        return value
+
+    # The upper face of the water box is at 0.1925 m. The finished
+    # mosaic floor is at -1.803 m in the source scene.
+    water = transform(groups["Eau"][0])
+    water_top = water["translation"][1] + water["scale"][1] * 0.5
+    floor = transform(groups["Mosaïque céramique/fond bassin"][0])
+    old_floor = floor["translation"][1]
+    drop = old_floor - (water_top - 3.0)
+    if not 0.9 < drop < 1.1:
+        raise ValueError(f"pool depth adaptation: unexpected source depth {water_top - old_floor}")
+
+    for name in ("Fond", "Mosaïque céramique/fond bassin",
+                 "Bandes carrelage fond", "Marquage fond"):
+        for instance in groups[name]:
+            transform(instance)["translation"][1] -= drop
+
+    # Extend the walls downward, preserving their upper edge and coping.
+    for instance in groups["Parois"]:
+        value = transform(instance)
+        value["translation"][1] -= drop * 0.5
+        value["scale"][1] += drop
+
+    # Extend the ladder uprights downward with their top ends fixed.
+    for instance in groups["Echelles/Montants immerges"]:
+        value = transform(instance)
+        value["translation"][1] -= drop * 0.5
+        value["scale"][1] += drop
+
+    # Add three rungs to each ladder, reusing the existing rung asset.
+    # The two ladders are identified by the centers of their rungs.
+    import copy
+    rungs = groups["Echelles/Marches immergees"]
+    templates: dict[float, dict[str, Any]] = {}
+    for instance in rungs:
+        value = transform(instance)
+        z = round(value["translation"][2], 2)
+        if z not in templates or value["translation"][1] < templates[z]["transform"]["translation"][1]:
+            templates[z] = instance
+    if len(templates) != 2:
+        raise ValueError("pool depth adaptation: expected two ladder positions")
+    ids = {instance["id"] for instance in instances}
+    for index, (_, template) in enumerate(sorted(templates.items())):
+        for step in range(1, 4):
+            rung = copy.deepcopy(template)
+            rung["id"] = f"warp.v18.pool.ladder.{index}.rung.{step}"
+            if rung["id"] in ids:
+                raise ValueError(f"pool depth adaptation: duplicate {rung['id']}")
+            rung["transform"]["translation"][1] -= 0.33 * step
+            rung["properties"]["derivedFrom"] = template["id"]
+            instances.append(rung)
+
+
 def canonical_json(value: Any) -> bytes:
     return (json.dumps(value, ensure_ascii=False, sort_keys=True,
                        separators=(",", ":")) + "\n").encode("utf-8")
@@ -244,6 +319,8 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
                       if extension.get("id") == "warp.legacy-sector-links"), None)
         if not isinstance(links, dict):
             raise ValueError("V17.653 source scene is missing its source-document index")
+
+        set_olympic_pool_depth(scene)
 
         geometry_docs: dict[str, dict[str, Any]] = {}
         geometry_defs: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -500,7 +577,7 @@ def convert(archive: Path, output: Path, force: bool) -> dict[str, Any]:
                 "cameras": len(camera_entries),
                 "lights": len(lighting_entries),
             },
-            "provenance": {"sourceScene": SOURCE_SCENE,
+            "provenance": {"sourceScene": SOURCE_SCENE, "olympicPoolDepthMeters": 3.0,
                            "legacyMeshToResource": dict(sorted(new_mesh_ids.items()))},
         }
         pack_bytes = canonical_json(pack)
@@ -555,3 +632,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
