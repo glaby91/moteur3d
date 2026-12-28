@@ -156,7 +156,8 @@ void BenchmarkWindow::start() {
         }
         const QString ps=QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
         if (!QFile::exists(ps)) {status_->setText("Windows PowerShell introuvable.");return;}
-        QStringList args{"-NoProfile","-NonInteractive","-File",wrapper,"-Url",url.toString(),
+        // Scope the policy to this PowerShell process. Group Policy still takes precedence.
+        QStringList args{"-NoProfile","-NonInteractive","-ExecutionPolicy","RemoteSigned","-File",wrapper,"-Url",url.toString(),
             "-Sha256",hash,"-Executable",QCoreApplication::applicationFilePath(),
             "-Scene",scene_,"-Output",runDir_,"-CancelFile",cancelFile_};
         resetLog();
