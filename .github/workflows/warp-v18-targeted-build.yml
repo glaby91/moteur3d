@@ -1,5 +1,5 @@
 name: WARP V18 targeted Windows build
-# Build V18.023 with independent startup scene update checks.
+# Build V18.024 with independently published civic scene.
 run-name: V18 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
@@ -40,28 +40,29 @@ jobs:
           cache: true
           stripdown: true
           install_swiftshader: false
-      - name: Fetch and verify reference scene
-        env:
-          SCENE_URL: https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip
-          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f39279793e4bf0d24c3081b14
+      - name: Fetch and verify independent civic scene
         run: |
+          $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json
           $archive = Join-Path $env:RUNNER_TEMP 'scene.zip'
-          curl.exe --fail --location --silent --show-error --retry 2 --output $archive $env:SCENE_URL
+          $url = "https://github.com/$($lock.repository)/releases/download/$($lock.release)/$($lock.asset)"
+          curl.exe --fail --location --silent --show-error --retry 2 --output $archive $url
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:SCENE_SHA256) { throw 'Scene checksum mismatch' }
-          python v18/tools/import_legacy_scene.py $archive "$env:RUNNER_TEMP/scene-v18"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $lock.sha256) { throw 'Scene checksum mismatch' }
+          $sceneDir = Join-Path $env:RUNNER_TEMP 'scene-v18'
+          Expand-Archive -LiteralPath $archive -DestinationPath $sceneDir -Force
+          $pack = Get-Content "$sceneDir/scene-resources.json" -Raw | ConvertFrom-Json
+          if ($pack.sceneId -ne $lock.sceneId -or $pack.sceneVersion -ne $lock.sceneVersion) { throw 'Scene identity mismatch' }
       - name: Configure targeted build
         run: |
           cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18" -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build viewer and physics smoke test
         run: |
-          cmake --build build-v18 --config Release --target warp_viewer warp_v18_physics_smoke warp_v18_nru_reference_test --parallel 4
+          cmake --build build-v18 --config Release --target warp_viewer warp_v18_physics_smoke warp_v18_nru_reference_test warp_v18_scene_pack_smoke --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run physics smoke test
         run: |
-          ctest --test-dir build-v18 -C Release -R '^warp_v18_(physics_smoke|nru_reference_test)$' --output-on-failure --no-tests=error
+          ctest --test-dir build-v18 -C Release -R '^warp_v18_(physics_smoke|nru_reference_test|scene_pack_smoke)$' --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble portable runtime
         id: package

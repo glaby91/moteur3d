@@ -54,21 +54,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Fetch and verify the official V17.653 object archive
-        timeout-minutes: 3
-        env:
-          SCENE_URL: https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip
-          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f39279793e4bf0d24c3081b14
+      - name: Fetch and verify independent civic scene
+        timeout-minutes: 5
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'V17.653-object-scene-v1.zip'
-          curl.exe --fail --location --silent --show-error --retry 2 --output $archive $env:SCENE_URL
+          $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP 'scene.zip'
+          $url = "https://github.com/$($lock.repository)/releases/download/$($lock.release)/$($lock.asset)"
+          curl.exe --fail --location --silent --show-error --retry 2 --output $archive $url
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-          if ($digest -ne $env:SCENE_SHA256) { throw "Unexpected V17.653 archive SHA-256 $digest" }
-          Write-Host "Verified V17.653 archive SHA-256 $digest"
-      - name: Convert the scene to WARP object and resource files
-        timeout-minutes: 3
-        run: python v18/tools/import_legacy_scene.py "$env:RUNNER_TEMP/V17.653-object-scene-v1.zip" "$env:RUNNER_TEMP/scene-v18"
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $lock.sha256) { throw 'Scene checksum mismatch' }
+          $sceneDir = Join-Path $env:RUNNER_TEMP 'scene-v18'
+          Expand-Archive -LiteralPath $archive -DestinationPath $sceneDir -Force
+          $pack = Get-Content "$sceneDir/scene-resources.json" -Raw | ConvertFrom-Json
+          if ($pack.sceneId -ne $lock.sceneId -or $pack.sceneVersion -ne $lock.sceneVersion) { throw 'Scene identity mismatch' }
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
@@ -140,9 +138,10 @@ jobs:
             if (!(Test-Path "$root/$item" -PathType Leaf)) { throw "Missing $item" }
           }
           $scene = Get-Content "$root/scene/scene-resources.json" -Raw | ConvertFrom-Json
-          if ($scene.sceneRevision -ne 'V17.653') { throw 'Incorrect scene revision' }
+          $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json
+          if ($scene.sceneId -ne $lock.sceneId -or $scene.sceneVersion -ne $lock.sceneVersion) { throw 'Incorrect scene identity' }
           @{product=$product; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME;
-            build=$env:GITHUB_RUN_NUMBER; scene=$scene.sceneRevision; archiveSha256=$scene.sourceArchiveSha256
+            build=$env:GITHUB_RUN_NUMBER; scene=$scene.sceneVersion; sceneId=$scene.sceneId; archiveSha256=$lock.sha256
           } | ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP.exe"') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii

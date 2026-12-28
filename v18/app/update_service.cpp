@@ -18,6 +18,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QPair>
 #include <QProgressBar>
 #include <QMessageBox>
 #include <QPushButton>
