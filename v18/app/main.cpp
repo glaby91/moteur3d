@@ -20,6 +20,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QStandardItemModel>
 #include <QDateTime>
 #include <QDialog>
 #include <QDockWidget>
@@ -589,6 +590,13 @@ public:
         for (const auto& entry : std::vector<std::pair<QString,QString>>{
             {"DX11 raster","dx11_raster"},{"Vulkan","vulkan"},{"LumaTrace","lumatrace"},
             {"DX11 compute","dx11_compute"},{"CPU / GI","cpu_gi"}}) backend->addItem(entry.first,entry.second);
+        backend->addItem("NRU / expérimental","nru");
+        if (auto* model=qobject_cast<QStandardItemModel*>(backend->model())) {
+            if (auto* item=model->item(backend->count()-1)) {
+                item->setEnabled(false);
+                item->setToolTip("NRU est désactivé pendant la validation du compositeur.");
+            }
+        }
 #ifdef _WIN32
         const QString defaultBackend="dx11_raster";
 #else
@@ -597,6 +605,7 @@ public:
         const QString chosen=initialBackend.isEmpty() ? defaultBackend : initialBackend;
         const int chosenIndex=backend->findData(chosen);
         if (chosenIndex<0) throw std::runtime_error("Backend inconnu");
+        if (chosen=="nru") throw std::runtime_error("NRU est désactivé dans cette version de l’interface");
         backend->setCurrentIndex(chosenIndex);
         if (chosen!=defaultBackend && !view_->setBackend(chosen)) throw std::runtime_error("Backend indisponible");
         settingsRow->addWidget(new QLabel("Backend",settingsBar)); settingsRow->addWidget(backend);
@@ -1134,3 +1143,4 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+

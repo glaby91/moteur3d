@@ -5,7 +5,9 @@
     {
       "id": "function_profile",
       "revision": "001",
-      "engines": ["v18"],
+      "engines": [
+        "v18"
+      ],
       "optional": true,
       "description": "Opt-in frame function spans and application-wide activity counters.",
       "sources": [
@@ -892,8 +894,9 @@
       ],
       "sources": [
         "engine/scene/object_scene_runtime.h",
-        "engine/scene/object_scene_runtime.cpp"
-      , "engine/scene/object_visibility.h"]
+        "engine/scene/object_scene_runtime.cpp",
+        "engine/scene/object_visibility.h"
+      ]
     },
     {
       "id": "render_request",
@@ -915,10 +918,14 @@
     {
       "id": "dx11_object_renderer",
       "revision": "003",
-      "engines": ["v18"],
+      "engines": [
+        "v18"
+      ],
       "optional": true,
       "description": "Windows DX11 raster backend for instanced placements, conservative per-placement mesh-box frustum culling, materials and native presentation.",
-      "dependencies": ["render_request"],
+      "dependencies": [
+        "render_request"
+      ],
       "sources": [
         "engine/render/dx11/renderer.h",
         "engine/render/dx11/renderer.cpp",
@@ -930,10 +937,14 @@
     {
       "id": "v18_viewer",
       "revision": "007",
-      "engines": ["v18"],
+      "engines": [
+        "v18"
+      ],
       "optional": true,
       "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",
-      "dependencies": ["dx11_object_renderer"],
+      "dependencies": [
+        "dx11_object_renderer"
+      ],
       "sources": [
         "v18/app/viewer_scene.h",
         "v18/app/viewer_scene.cpp",
@@ -950,8 +961,7 @@
         "v18/app/scene_physics_runner.h",
         "v18/app/scene_physics_runner.cpp",
         "v18/app/rain_overlay.h",
-        "v18/app/rain_overlay.cpp"
-      ,
+        "v18/app/rain_overlay.cpp",
         "v18/app/hardware_lab.h",
         "v18/app/hardware_lab.cpp",
         "v18/app/scene_inspector.h",
@@ -961,22 +971,47 @@
     {
       "id": "z_atmosphere_v18",
       "revision": "002",
-      "engines": ["v18"],
+      "engines": [
+        "v18"
+      ],
       "optional": true,
       "description": "Z-Atmosphere GPU additive pass for compatible DX11 and Vulkan paths.",
-      "dependencies": ["render_request"],
-      "sources": ["engine/atmosphere/z_atmosphere.h",
+      "dependencies": [
+        "render_request"
+      ],
+      "sources": [
+        "engine/atmosphere/z_atmosphere.h",
         "engine/atmosphere/runtime_weather.h"
       ]
     },
     {
       "id": "weather_v18",
       "revision": "002",
-      "engines": ["v18"],
+      "engines": [
+        "v18"
+      ],
       "optional": true,
       "description": "Cloud and night dependent rain policy with GPU depth composition and CPU preview fallback.",
-      "dependencies": ["render_request"],
-      "sources": ["engine/atmosphere/weather.h"]
+      "dependencies": [
+        "render_request"
+      ],
+      "sources": [
+        "engine/atmosphere/weather.h"
+      ]
+    },
+    {
+      "id": "nru_reference",
+      "revision": "001",
+      "engines": [
+        "v18_nru"
+      ],
+      "optional": true,
+      "description": "CPU reference point composition from explicitly bound NRU038 derivative banks; disabled in the viewer.",
+      "sources": [
+        "v18/nru/nru_composer.cpp",
+        "v18/nru/nru_render.cpp",
+        "v18/nru/nru_backend.cpp"
+      ]
     }
   ]
 }

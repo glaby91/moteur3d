@@ -54,6 +54,7 @@ target_compile_definitions(warp_v18_scene_runtime PUBLIC
 option(WARP_BUILD_BACKEND_MODULES "Build V18-contract renderer modules" ON)
 if(WARP_BUILD_BACKEND_MODULES)
     add_subdirectory(backends)
+    add_subdirectory(nru)
 endif()
 
 if(BUILD_TESTING)
@@ -115,3 +116,4 @@ if(WARP_BUILD_DX11_VIEWER)
 elseif(WARP_BUILD_PORTABLE_VIEWER)
     include(cmake/Dx11Viewer.cmake)
 endif()
+

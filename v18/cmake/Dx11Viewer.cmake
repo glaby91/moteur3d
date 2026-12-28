@@ -42,7 +42,8 @@ qt_add_resources(warp_viewer viewer_updater PREFIX "/updater"
     BASE "${V18_REPOSITORY_ROOT}/v18/updater" FILES "${V18_REPOSITORY_ROOT}/v18/updater/install.ps1")
 
 foreach(backend IN ITEMS warp_v18_backend_cpu_gi warp_v18_backend_vulkan
-    warp_v18_backend_dx11_raster warp_v18_backend_dx11_compute warp_v18_backend_lumatrace)
+    warp_v18_backend_dx11_raster warp_v18_backend_dx11_compute warp_v18_backend_lumatrace
+    warp_v18_backend_nru)
     if(TARGET ${backend})
         add_dependencies(warp_viewer ${backend})
         add_custom_command(TARGET warp_viewer POST_BUILD
@@ -113,3 +114,4 @@ endif()
 if(MSVC)
     target_compile_options(warp_viewer PRIVATE /utf-8 /MP)
 endif()
+
