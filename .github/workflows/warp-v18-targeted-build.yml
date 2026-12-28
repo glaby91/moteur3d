@@ -1,4 +1,5 @@
 name: WARP V18 targeted Windows build
+# Include the roof profiling scenario and validate physics timing fields.
 # Rebuild with independently versioned civic-main scene SCENE-18.001.
 # Build V18.024 with independently published civic scene.
 run-name: V18 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
@@ -89,9 +90,12 @@ jobs:
           Copy-Item "$($crt.FullName)/*.dll" $root
           Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
           Copy-Item v18/app/LISEZ-MOI.txt $root
+          New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
+          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1 "$root/tools/scenarios"
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP.exe"') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
-          @{product=$name; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; scene='V17.653'} |
+          $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json
+          @{product=$name; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; sceneId=$lock.sceneId; sceneVersion=$lock.sceneVersion} |
             ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
           "name=$name" >> $env:GITHUB_OUTPUT
           "root=$root" >> $env:GITHUB_OUTPUT
@@ -101,6 +105,12 @@ jobs:
         run: |
           $root = '${{ steps.package.outputs.root }}'
           ./v18/tools/Test-WarpScenario.ps1 -Executable "$root/CSE_WARP.exe" -Scene "$root/scene" -Output "$env:RUNNER_TEMP/scenario-test"
+          $report = Get-Content "$env:RUNNER_TEMP/scenario-test/scenario.report.json" -Raw | ConvertFrom-Json
+          $steps = @($report.results | Where-Object op -eq "physics.step")
+          if (!$steps.Count) { throw "No physics timing samples" }
+          foreach ($step in $steps) {
+            if ($null -eq $step.simulation_ms -or $null -eq $step.transforms_ms) { throw "Physics timings missing" }
+          }
       - name: Verify remote PowerShell scenario
         env:
           QT_QPA_PLATFORM: windows
