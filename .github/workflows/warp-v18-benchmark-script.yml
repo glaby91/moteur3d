@@ -1,0 +1,59 @@
+name: WARP V18 benchmark script
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_run_id:
+        description: 'Run containing a prebuilt V18.013+ portable package'
+        required: true
+        type: string
+      artifact_name:
+        description: 'Portable package artifact name'
+        required: true
+        type: string
+      mode:
+        description: 'Benchmark duration'
+        type: choice
+        options: [quick, full]
+        default: quick
+      backends:
+        description: 'Comma-separated backend IDs'
+        default: 'dx11_raster,vulkan,lumatrace'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download existing portable package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.runtime_run_id }}
+          ARTIFACT: ${{ inputs.artifact_name }}
+        run: |
+          if ($env:RUN_ID -notmatch '^\d+$') { throw 'Invalid run ID' }
+          gh run download $env:RUN_ID --repo $env:GITHUB_REPOSITORY --name $env:ARTIFACT --dir "$env:RUNNER_TEMP/warp-runtime"
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact download failed' }
+      - name: Run versioned benchmark script
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+          BACKENDS: ${{ inputs.backends }}
+        run: |
+          $executables = @(Get-ChildItem "$env:RUNNER_TEMP/warp-runtime" -Recurse -Filter CSE_WARP.exe)
+          if ($executables.Count -ne 1) { throw 'Expected one portable CSE_WARP.exe' }
+          $exe = $executables[0].FullName
+          $ids = $env:BACKENDS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+          & ./v18/tools/Invoke-WarpBenchmark.ps1 -Executable $exe -Output "$env:GITHUB_WORKSPACE/warp-benchmark" -Mode $env:MODE -Backends $ids -Software
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: WARP-V18-benchmark-${{ github.run_number }}
+          path: warp-benchmark/
+          if-no-files-found: warn

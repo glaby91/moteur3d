@@ -75,6 +75,11 @@ if(BUILD_TESTING)
     add_test(NAME warp_v18_physics_smoke COMMAND warp_v18_physics_smoke
         "${V18_TEST_SCENE_DIR}/scene.json" "${V18_TEST_SCENE_DIR}/scene-resources.json")
     set_tests_properties(warp_v18_physics_smoke PROPERTIES LABELS "quick;v18;physics" TIMEOUT 180)
+    add_executable(warp_v18_character_test tests/character_test.cpp
+        "${V18_REPOSITORY_ROOT}/engine/physics/collision_world.cpp"
+        "${V18_REPOSITORY_ROOT}/engine/physics/character_controller.cpp")
+    add_test(NAME warp_v18_character_test COMMAND warp_v18_character_test)
+    set_tests_properties(warp_v18_character_test PROPERTIES LABELS "quick;v18;physics")
 endif()
 
 option(WARP_BUILD_DX11_VIEWER "Build the Windows object viewer and its shaders" OFF)

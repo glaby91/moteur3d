@@ -1,4 +1,5 @@
 #include "benchmark.h"
+#include "benchmark_settings.h"
 #include "github_store.h"
 #include "viewer_scene.h"
 #include "render_worker.h"
@@ -134,6 +135,12 @@ int runBenchmark(const QStringList& args) {
     const auto backends=arg(args,"--benchmark-backends","dx11_raster,vulkan,lumatrace").split(',',Qt::SkipEmptyParts);
     if(backends.isEmpty()) {progress("ERROR Aucun backend");return 1;}
     for(const auto& b:backends)if(!permitted.contains(b)) {progress("ERROR Backend invalide");return 1;}
+    BenchmarkSettings configured;
+    const QString configPath=arg(args,"--benchmark-config");
+    if(!configPath.isEmpty()) {
+        QString error;
+        if(!loadBenchmarkSettings(configPath,configured,error)) {progress("ERROR "+error);return 1;}
+    }
     QJsonObject baseline;
     const auto baselinePath=arg(args,"--benchmark-baseline");
     if(!baselinePath.isEmpty()) {
@@ -171,23 +178,30 @@ int runBenchmark(const QStringList& args) {
         uint64_t frameId=0;
         for(const auto& backend:backends) for(const auto view:views) {
             const bool optical=backend=="dx11_raster"||backend=="vulkan"||backend=="lumatrace";
-            const QStringList variants=optical ? QStringList{"escargot_off","escargot_on"} : QStringList{"default"};
+            QStringList variants;
+            if(!configured.variants.empty()) {
+                for(const auto& v:configured.variants)variants<<v.name;
+            } else variants=optical ? QStringList{"escargot_off","escargot_on"} : QStringList{"default"};
             for(const auto& variant:variants) {
                 if(cancelled()) {writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;}
                 const bool cpu=backend=="cpu_gi";
-                const int width=cpu ? 320 : full ? 1366 : 960;
-                const int height=cpu ? 180 : full ? 768 : 540;
+                const int width=configured.width ? configured.width : cpu ? 320 : full ? 1366 : 960;
+                const int height=configured.height ? configured.height : cpu ? 180 : full ? 768 : 540;
                 render::RenderRequest request;
                 request.backendId=backend.toStdString(); request.scene=render::makeSceneDrawView(scene.runtime);
                 request.camera=scene.viewpoints[view].camera; request.lighting=scene.lighting;
                 request.output.extent={uint32_t(width),uint32_t(height)};
-                request.options.escargot=variant=="escargot_on";
-                request.options.msaaSamples=1; request.options.sampleCount=1;
-                request.options.maximumRayBounces=4; request.options.functionProfiling=false;
+                if(!configured.variants.empty()) {
+                    for(const auto& v:configured.variants)if(v.name==variant){request.options=v.options;break;}
+                } else {
+                    request.options.escargot=variant=="escargot_on";
+                    request.options.msaaSamples=1; request.options.sampleCount=1;
+                    request.options.maximumRayBounces=4; request.options.functionProfiling=false;
+                }
                 for(const auto& p:scene.viewpoints)if(request.shadowFocusPoints.size()<64)request.shadowFocusPoints.push_back(p.camera.target);
                 QJsonObject spec{{"backend",backend},{"camera",scene.viewpoints[view].id},{"pose",cameraJson(request.camera)},
                     {"variant",variant},{"width",width},{"height",height},{"scene_sha256",sceneHash},
-                    {"software",args.contains("--software")},{"msaa",1},{"samples",1},{"bounces",4},{"shadows",true}};
+                    {"software",args.contains("--software")},{"options",benchmarkOptionsJson(request.options)}};
                 const QString key=QString::fromLatin1(digest(QJsonDocument(spec).toJson(QJsonDocument::Compact)));
                 QJsonObject row=spec; row.insert("key",key);
                 std::vector<double> wall,renderTime; QJsonArray raw; QString failure,version;

@@ -3,6 +3,8 @@
 #include "render_settings_panel.h"
 #include <QShowEvent>
 #include "scene_physics.h"
+#include "scene_collision.h"
+#include "../../engine/physics/character_controller.h"
 #include "scene_audio.h"
 #include "profile_window.h"
 #include "benchmark.h"
@@ -149,7 +151,7 @@ Scene loadWithProgress(const QString& folder, QStringList& history) {
 class Viewport final : public QWidget {
 public:
     Viewport(Scene& data, bool software, QWidget* parent)
-        : QWidget(parent), scene_(data), worker_(software) {
+        : QWidget(parent), scene_(data), collision_(data.runtime), worker_(software) {
         setFocusPolicy(Qt::StrongFocus);
         setMinimumSize(480, 270);
 #ifdef _WIN32
@@ -188,8 +190,32 @@ public:
         const auto forward = (vec(request_.camera.target) - vec(request_.camera.position)).normalized();
         yaw_ = std::atan2(forward.x(), -forward.z());
         pitch_ = std::asin(std::clamp(forward.y(), -1.f, 1.f));
+        if (walking_) {
+            std::string error;
+            if (collision_.synchronize(error)) {
+                const auto p=request_.camera.position;
+                character_.spawn(collision_.world(),{float(p.x),float(p.y),float(p.z)});
+                placeWalkingCamera();
+            }
+        }
         invalidate();
     }
+    bool setWalking(bool enabled,QString& message) {
+        if (enabled==walking_) return true;
+        if (enabled) {
+            std::string error;
+            if (!collision_.synchronize(error)) { message=QString::fromStdString(error); return false; }
+            const auto p=request_.camera.position;
+            character_.spawn(collision_.world(),{float(p.x),float(p.y),float(p.z)});
+            walking_=true; placeWalkingCamera();
+            delta_.start(); if (!tick_.isActive()) tick_.start();
+        } else {
+            walking_=false;
+            if (keys_.isEmpty() && !walking_) tick_.stop();
+        }
+        invalidate(); return true;
+    }
+    void setPhysicsEnabled(bool enabled) { physicsEnabled_=enabled; delta_.start(); }
     void setShadows(bool enabled) {
         request_.options.shadows = enabled;
         invalidate();
@@ -366,6 +392,12 @@ protected:
     void keyPressEvent(QKeyEvent* event) override {
         const int key = event->key();
         if (event->isAutoRepeat()) return;
+        if (walking_ && key==Qt::Key_Space) {
+            if (physicsEnabled_ && character_.jump()) {
+                if (!tick_.isActive()) { delta_.start(); tick_.start(); }
+            }
+            event->accept(); return;
+        }
         switch (key) {
         case Qt::Key_Z: case Qt::Key_W: case Qt::Key_S: case Qt::Key_A:
         case Qt::Key_Q: case Qt::Key_D: case Qt::Key_Space: case Qt::Key_Control:
@@ -380,11 +412,11 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override {
         if (event->isAutoRepeat()) return;
         keys_.remove(event->key());
-        if (keys_.isEmpty()) tick_.stop();
+        if (keys_.isEmpty() && !walking_) tick_.stop();
     }
     void focusOutEvent(QFocusEvent* event) override {
         keys_.clear();
-        tick_.stop();
+        if (!walking_) tick_.stop();
         unsetCursor();
         QWidget::focusOutEvent(event);
     }
@@ -418,12 +450,18 @@ private:
         if (!fastNavigation_ || automated) return;
         navigating_=true; navigationIdle_.start();
     }
+    void placeWalkingCamera() {
+        const auto p=character_.eye();
+        const QVector3D eye(p.x,p.y,p.z);
+        request_.camera.position=point(eye);
+        request_.camera.target=point(eye+forward());
+    }
     QVector3D forward() const {
         return {std::sin(yaw_)*std::cos(pitch_), std::sin(pitch_), -std::cos(yaw_)*std::cos(pitch_)};
     }
     void moveCamera() {
         cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Navigation);
-        navigationActivity();
+        if (!keys_.isEmpty()) navigationActivity();
         const float seconds = std::min(delta_.restart()*0.001f, 0.1f);
         auto down = [this](int key) { return keys_.contains(key); };
         const int ahead = (down(Qt::Key_Z) || down(Qt::Key_W) || down(Qt::Key_Up)) -
@@ -432,6 +470,26 @@ private:
                          (down(Qt::Key_A) || down(Qt::Key_Q) || down(Qt::Key_Left));
         const int rise = down(Qt::Key_Space) - down(Qt::Key_Control);
         const QVector3D right(std::cos(yaw_), 0, std::sin(yaw_));
+        if (walking_) {
+            if (!physicsEnabled_) return;
+            std::string error;
+            if (!collision_.synchronize(error)) {
+                walking_=false; tick_.stop();
+                if (log) log("Collision : "+QString::fromStdString(error));
+                return;
+            }
+            const auto before=character_.eye();
+            character_.crouch(collision_.world(),down(Qt::Key_Control));
+            QVector3D horizontal=QVector3D(std::sin(yaw_),0,-std::cos(yaw_))*float(ahead)+right*float(side);
+            const float speed=QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier) ? 7.5f : 2.5f;
+            horizontal=horizontal.normalized()*(seconds*speed);
+            character_.advance(collision_.world(),{horizontal.x(),0,horizontal.z()},seconds);
+            const auto after=character_.eye();
+            if (std::abs(after.x-before.x)+std::abs(after.y-before.y)+std::abs(after.z-before.z)>1.e-6f) {
+                placeWalkingCamera(); invalidate();
+            }
+            return;
+        }
         const auto velocity = forward()*float(ahead) + right*float(side) + QVector3D(0,float(rise),0);
         const float speed = QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier) ? 24.f : 6.f;
         const auto eye = vec(request_.camera.position) + velocity.normalized()*seconds*speed;
@@ -440,6 +498,8 @@ private:
         invalidate();
     }
     Scene& scene_;
+    SceneCollision collision_;
+    physics::CharacterController character_;
     RenderWorker worker_;
     render::RenderRequest request_;
     QSize renderSize_;
@@ -457,6 +517,7 @@ private:
     int pulse_=0;
     quintptr nativeWindow_=0;
     bool renderScheduled_=false, profiling_=false;
+    bool walking_=false, physicsEnabled_=true;
     unsigned requestedMsaa_=1;
     bool fastNavigation_=true, navigating_=false;
     uint64_t presented_=0;
@@ -802,7 +863,16 @@ private:
         auto* enabled=new QCheckBox("Simulation active",physics); enabled->setChecked(true);
         auto* toggle=new QPushButton("Ouvrir / fermer la verrière  ·  O",physics);
         toggle->setEnabled(physics_.available());
-        physicsLayout->addWidget(enabled); physicsLayout->addWidget(toggle);
+        auto* walking=new QCheckBox("Marche au sol et collisions",physics);
+        walking->setToolTip("ZQSD pour marcher, Espace pour sauter, Ctrl pour s’accroupir, Maj pour courir.");
+        physicsLayout->addWidget(enabled); physicsLayout->addWidget(walking); physicsLayout->addWidget(toggle);
+        connect(walking,&QCheckBox::toggled,this,[this,walking](bool on) {
+            QString error;
+            if (!view_->setWalking(on,error)) {
+                const QSignalBlocker block(walking); walking->setChecked(false);
+                appendLog("Marche : "+error); QMessageBox::warning(this,"Marche",error);
+            } else { appendLog(on?"Marche active":"Vol libre"); view_->setFocus(); }
+        });
         auto* flow=new QTreeWidget(physics); flow->setHeaderLabel("Script de la verrière");
         QTreeWidgetItem *root=nullptr,*current=nullptr;
         for (const auto& line:physics_.scriptDescription()) {
@@ -829,7 +899,7 @@ private:
         });
         physics_.log=[this](const QString& s){ appendLog(s); };
         connect(toggle,&QPushButton::clicked,this,[this]{ togglePhysics(); });
-        connect(enabled,&QCheckBox::toggled,this,[this](bool on){ physics_.setEnabled(on); appendLog(on?"Physique active":"Physique en pause"); });
+        connect(enabled,&QCheckBox::toggled,this,[this](bool on){ physics_.setEnabled(on); view_->setPhysicsEnabled(on); appendLog(on?"Physique active":"Physique en pause"); });
         physicsDock_=dock("Moteur physique",physics);
         physicsTimer_.setInterval(33); physicsClock_.start();
         connect(&physicsTimer_,&QTimer::timeout,this,[this]{
