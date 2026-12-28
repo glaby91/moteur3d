@@ -136,6 +136,8 @@ class Session {
     uint32_t curvedCount_=0;
     std::vector<Source> sources_;std::map<uint32_t,std::map<uint32_t,Seen>> seen_;
     bool gpuResident_=false,adaptive_=false,atlas_=false,ze2_=false;
+    // Backend capacity may be lower than the ZE2 atlas capacity.
+    uint32_t receiverCapacity_=128u;
 
     // Simple low-transmission panels can use exact projected vertex extrema. A panel
     // crossing the near plane falls back to the clipped box, also on the worker.
@@ -1051,7 +1053,7 @@ class Session {
         m.emitMs+=ms(stage);
     }
 public:
-    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2){
+    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false,uint32_t receiverCapacity=128u):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2),receiverCapacity_(std::clamp(receiverCapacity,1u,128u)){
         if(!objectMap(rt,owners_))return;
         const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
         const auto& options=cse::warp::optical::currentOptions();
@@ -1271,10 +1273,11 @@ public:
         atlasTiles_.clear();
         // Dense atomic mode admits up to 128 distinct visible receivers;
         // the actual count is bounded by the existing atlas and candidates.
-        const size_t receiverLimit=dense?(atomicSources_?128u:64u):atlas010::maxReceivers;
+        const size_t receiverLimit=std::min(dense?(atomicSources_?128u:64u):atlas010::maxReceivers,receiverCapacity_);
         atlas010::Packer pack(opticalDimension(w,75),opticalDimension(h,75),atomicSources_&&dense);
         for(const auto& a:candidates){
             if(used[a.candidate.object])continue;
+            if(admitted.size()>=receiverLimit){++m.deferred;continue;}
             if(admitted.size()>=maxReceivers){
                 atlas010::Tile tile;
                 const auto& b=a.candidate.bounds;

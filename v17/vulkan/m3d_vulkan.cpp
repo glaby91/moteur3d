@@ -2211,6 +2211,10 @@ class VulkanRaster final {
             throw std::runtime_error("Z Escargot SPIR-V storage buffer exceeds Vulkan maxStorageBufferRange");
     }
     void updateEscargotPlan(const Scene& scene,const EscargotPacketBuild& packet,int w,int h){
+        static_assert(std::tuple_size<decltype(escargotColor_)>::value ==
+            vulkan::escargotSpirv::receiverCapacity, "Vulkan optical layer capacity mismatch");
+        if(packet.projectedRanges.size()>escargotColor_.size())
+            throw std::runtime_error("Z Escargot SPIR-V optical layers exceed Vulkan capacity");
         // The planner keeps projectedKey stable while camera, scene and viewport are unchanged.
         // Repacking and flushing up to 120k triangles every frame was wasting CPU and bus bandwidth.
         static const bool residentReuse=[](){

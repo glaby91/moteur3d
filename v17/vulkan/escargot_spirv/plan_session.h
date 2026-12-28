@@ -19,6 +19,10 @@
 
 namespace m3d::vulkan::escargotSpirv {
 
+// The current Vulkan compositor binds four optical layers.
+inline constexpr uint32_t receiverCapacity = 4u;
+inline constexpr uint32_t submittedTriangleCapacity = 120000u;
+
 struct SourceVertex {
     float position[3];
     float normal[3];
@@ -249,7 +253,7 @@ public:
         // Vulkan uses the same latest ZE2 016 source plan as DX11/LumaTrace.
         // 008C remains available when the explicit atlas opt-out is selected.
         planner_ = std::make_unique<m3d::escargot::projected::Session>(
-            runtime, database, true, true, ze2, ze2);
+            runtime, database, true, true, ze2, ze2, receiverCapacity);
         if (!planner_->valid()) {
             error = "Escargot-SPIR-V: optical source planner could not prepare this scene";
             reset();
@@ -291,8 +295,8 @@ public:
                          std::size_t sceneObjectCount,
                          std::size_t sceneTriangleCount,
                          std::string& error) {
-        constexpr uint64_t maxReceivers = 4;
-        constexpr uint64_t maxSubmittedTriangles = 120000;
+        constexpr uint64_t maxReceivers = receiverCapacity;
+        constexpr uint64_t maxSubmittedTriangles = submittedTriangleCapacity;
         constexpr uint64_t maxResidentBlocks = 120000;
         constexpr uint64_t maxBlockTriangles = 32;
 
@@ -304,7 +308,14 @@ public:
             plan.resident.blocks.size() > maxResidentBlocks ||
             metrics.submittedTriangles > maxSubmittedTriangles ||
             metrics.receivers != plan.projectedRanges.size()) {
-            error = "Escargot-SPIR-V: 008C receiver or triangle budget is invalid";
+            error = "Escargot-SPIR-V: optical plan exceeds Vulkan contract"
+                " (ranges=" + std::to_string(plan.projectedRanges.size()) +
+                "/" + std::to_string(maxReceivers) +
+                ", receivers=" + std::to_string(metrics.receivers) +
+                ", blocks=" + std::to_string(plan.resident.blocks.size()) +
+                "/" + std::to_string(maxResidentBlocks) +
+                ", submitted=" + std::to_string(metrics.submittedTriangles) +
+                "/" + std::to_string(maxSubmittedTriangles) + ")";
             return false;
         }
 
