@@ -1,0 +1,74 @@
+param(
+    [Parameter(Mandatory=$true)][string]$Executable,
+    [Parameter(Mandatory=$true)][string]$Scene,
+    [Parameter(Mandatory=$true)][string]$Output,
+    [Parameter(Mandatory=$true)][string]$CancelFile,
+    [ValidateSet('dx11_raster','vulkan','lumatrace')][string]$Backend='dx11_raster',
+    [string]$Camera='overview',
+    [ValidateRange(1,60)][int]$Samples=8
+)
+$ErrorActionPreference='Stop'
+New-Item -ItemType Directory -Force -Path $Output | Out-Null
+$Output=(Resolve-Path $Output).Path
+function Invoke-RoofScenario([string]$Name,[array]$Steps) {
+    $dir=Join-Path $Output $Name
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $path=Join-Path $dir 'scenario.json'
+    $json=@{schema=1;steps=$Steps} | ConvertTo-Json -Depth 30
+    [IO.File]::WriteAllText($path,$json,[Text.UTF8Encoding]::new($false))
+    $args=@('--scenario-run','--scene',('"{0}"' -f $Scene),
+        '--scenario-file',('"{0}"' -f $path),'--scenario-dir',('"{0}"' -f $dir),
+        '--scenario-cancel-file',('"{0}"' -f $CancelFile))
+    $p=Start-Process -FilePath $Executable -ArgumentList $args -PassThru
+    while (!$p.WaitForExit(1000)) {
+        if (Test-Path -LiteralPath $CancelFile) { $p.Kill(); throw 'Scenario cancelled' }
+    }
+    $reportPath=Join-Path $dir 'scenario.report.json'
+    if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $reportPath)) {
+        throw "Scenario $Name failed (code $($p.ExitCode)). See $reportPath"
+    }
+    $report=Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    if ($report.status -ne 'completed') { throw "Scenario $Name incomplete" }
+    return $report
+}
+$probe=Invoke-RoofScenario 'probe' @(@{op='physics.state';name='joints'})
+$joints=@($probe.results[0].state)
+if ($joints.Count -eq 0) { throw 'No articulated roof joints in scene' }
+$rows=@()
+foreach ($shadows in @($true,$false)) {
+    $mode=if ($shadows) { 'shadows-on' } else { 'shadows-off' }
+    $steps=@(
+        @{op='bvh.build';name='initial-bvh'}
+        @{op='render';name='static-render';backend=$Backend;camera=$Camera;width=960;height=540;repeats=1;warmup=1
+          options=@{shadows=$shadows;escargot=$false;functionProfiling=$true}}
+    )
+    for ($j=0;$j -lt $joints.Count;$j++) {
+        $steps+=@{op='physics.target';joint=$j;fraction=1;name="open-$j"}
+    }
+    for ($i=0;$i -lt $Samples;$i++) {
+        $steps+=@{op='physics.step';steps=20;dt=.05;name="sample-$i-physics"}
+        $steps+=@{op='bvh.raycast';origin=@(0,20,0);direction=@(0,-1,0);max_distance=100;repeats=1;name="sample-$i-bvh"}
+        $steps+=@{op='render';name="sample-$i-render";backend=$Backend;camera=$Camera;width=960;height=540;repeats=1
+            options=@{shadows=$shadows;escargot=$false;functionProfiling=$true}}
+    }
+    $report=Invoke-RoofScenario $mode $steps
+    for ($i=0;$i -lt $Samples;$i++) {
+        $p=@($report.results | Where-Object name -eq "sample-$i-physics")[0]
+        $b=@($report.results | Where-Object name -eq "sample-$i-bvh")[0]
+        $r=@($report.results | Where-Object name -eq "sample-$i-render")[0]
+        if ($null -eq $p.simulation_ms -or $null -eq $p.transforms_ms) {
+            throw 'This executable lacks the physics timing instrumentation. Build the updated source first.'
+        }
+        $profile=$r.samples[0].profile
+        $shadow=@($profile.main | Where-Object name -eq 'Ombres')
+        $shadowMs=if ($shadow.Count -gt 0) { $shadow[0].inclusive_ms } else { $null }
+        $rows+= [pscustomobject]@{
+            mode=$mode;sample=$i;simulated_seconds=($i+1);physics_ms=$p.simulation_ms
+            transforms_ms=$p.transforms_ms;bvh_sync_ms=$b.sync_ms
+            render_worker_ms=$r.p50_worker_ms;shadow_cpu_ms=$shadowMs;shadow_update=$r.shadow_update
+        }
+    }
+}
+$rows | Export-Csv -LiteralPath (Join-Path $Output 'roof-profile.csv') -NoTypeInformation -Encoding UTF8
+$rows | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $Output 'roof-profile.json') -Encoding UTF8
+Write-Host "Results: $Output"

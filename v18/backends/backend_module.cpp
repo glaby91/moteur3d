@@ -437,7 +437,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             std::copy_n(sunDirection,3,shadowDirection.begin());
         const bool shadowsEnabled=(frame->flags & CSE_WARP_FRAME_SHADOWS)!=0;
         const bool shadowReused = scene->shadow && scene->shadowsEnabled==shadowsEnabled && scene->shadowHour == request.shadowHour &&
-            scene->shadowRevision == runtime.renderScene.gpuGeometryRevision && scene->shadowDirection==shadowDirection;
+            (!shadowsEnabled || scene->shadowRevision == runtime.renderScene.gpuGeometryRevision) && scene->shadowDirection==shadowDirection;
         const char* shadowUpdateMode="reused";
         if (!shadowReused) {
             cse::warp::profile::Scope timing(cse::warp::profile::Stage::Shadows);

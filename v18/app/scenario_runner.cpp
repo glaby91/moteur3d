@@ -85,20 +85,22 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
     for (const auto& v:c.scene.viewpoints)
         if (request.shadowFocusPoints.size()<64) request.shadowFocusPoints.push_back(v.camera.target);
     if (!c.renderer) c.renderer=std::make_unique<RenderWorker>(false);
-    QJsonArray samples; std::vector<double> times; times.reserve(size_t(count));
+    QJsonArray samples; QString lastShadowUpdate; std::vector<double> times; times.reserve(size_t(count));
     for (int i=-warmup;i<count;++i) {
         if (c.cancelled()) { error="Annulé"; return false; }
         request.frameId=++c.frame;
         request.options.weatherSeconds=double(request.frameId-1)/60.;
         const auto frame=c.renderer->renderSync(request);
         const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
+        lastShadowUpdate=diag.value("shadow_update").toString();
         if (!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
             error=frame.error.isEmpty() ? "Image absente ou fonctionnalité de repli" : frame.error; return false;
         }
         if (i<0) continue;
         times.push_back(frame.milliseconds);
         if (samples.size()<256)
-            samples.append(QJsonObject{{"worker_ms",frame.milliseconds},{"profile",diag.value("function_profile")}});
+            samples.append(QJsonObject{{"worker_ms",frame.milliseconds},{"shadow_update",lastShadowUpdate},
+                {"profile",diag.value("function_profile")}});
         if (i==count-1 && s.value("save_image").toBool()) {
             const QString name=QString("render-%1.png").arg(c.index,4,10,QChar('0'));
             if (!frame.image.save(QDir(c.directory).filePath(name))) { error="Écriture image impossible"; return false; }
@@ -111,6 +113,7 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
         const size_t a=size_t(x), b=std::min(a+1,times.size()-1);
         return times[a]+(times[b]-times[a])*(x-double(a));
     };
+    result.insert("shadow_update",lastShadowUpdate);
     result.insert("samples",samples); result.insert("samples_truncated",count>256);
     result.insert("count",count); result.insert("warmup",warmup);
     result.insert("mean_worker_ms",std::accumulate(times.begin(),times.end(),0.)/times.size());
@@ -152,12 +155,16 @@ bool physicsStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& er
     if (!integer(s,"steps",1,100000,count) || !number(s,"dt",.000001,.05,dt)) {
         error="Pas physique invalide"; return false;
     }
+    QElapsedTimer stepTimer; stepTimer.start();
     for (int i=0;i<count;++i) {
         if (c.cancelled()) { error="Annulé"; return false; }
         c.physics->step(float(dt));
     }
+    result.insert("simulation_ms",double(stepTimer.nsecsElapsed())/1.e6);
     std::string detail;
+    QElapsedTimer transformTimer; transformTimer.start();
     if (!c.scene.runtime->applyPendingTransforms(detail)) { error=QString::fromStdString(detail); return false; }
+    result.insert("transforms_ms",double(transformTimer.nsecsElapsed())/1.e6);
     result.insert("simulated_seconds",count*dt); result.insert("state",c.physics->state()); return true;
 }
 bool assertPhysics(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
