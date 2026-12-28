@@ -42,7 +42,7 @@ jobs:
       - name: Fetch and verify reference scene
         env:
           SCENE_URL: https://github.com/glaby91/moteur3d-scene/releases/download/scene-reflect-V17.653/V17.653-object-scene-v1.zip
-          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f39279793e4bf0d24c3081b14
+          SCENE_SHA256: b8d039d5bd173e4a93d632b214bdd7c87240e75f392797e4bf0d24c3081b14
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'scene.zip'
           curl.exe --fail --location --silent --show-error --retry 2 --output $archive $env:SCENE_URL
@@ -56,11 +56,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build viewer and physics smoke test
         run: |
-          cmake --build build-v18 --config Release --target warp_viewer warp_v18_physics_smoke --parallel 4
+          cmake --build build-v18 --config Release --target warp_viewer warp_v18_physics_smoke warp_v18_nru_reference_test --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run physics smoke test
         run: |
-          ctest --test-dir build-v18 -C Release -R '^warp_v18_physics_smoke$' --output-on-failure --no-tests=error
+          ctest --test-dir build-v18 -C Release -R '^warp_v18_(physics_smoke|nru_reference_test)$' --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble portable runtime
         id: package
