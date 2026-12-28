@@ -47,18 +47,16 @@ WARP accueille plusieurs approches de rendu et ne force pas tous les backends à
 - Garder le code lisible et suivre le découpage déjà cohérent du dépôt. Ne pas entasser des responsabilités différentes dans un bloc monolithique; ne pas non plus découper chaque opération en micro-fonctions, fichiers ou couches sans bénéfice concret.
 - Avant de créer ou déplacer un module, vérifier les modules et conventions existants, les dépendances réelles et le coût d'intégration. Expliquer le périmètre et les limites du découpage retenu.
 
-### Préparation commune et traitement par les backends
+### Moteur vivant et mises à jour en temps réel
 
-- Distinguer les responsabilités de préparation du moteur WARP et le traitement final par chaque backend. Dans la mesure du possible, **conserver une préparation commune étroitement liée aux besoins des backends**. Partager les données et le travail réellement communs, puis transmettre un contrat explicite au backend choisi.
-- Le moteur prépare les données de scène, les transformations, les matériaux, les paramètres d’environnement et les informations de visibilité ou de LOD lorsque leur calcul est partageable et utile. Réutiliser les résultats existants et ne recalculer que les données modifiées lorsque c’est pertinent.
-- Le backend final prend en charge les traitements propres à son API et à son algorithme, notamment les formats et transferts GPU, les ressources et pipelines, les shaders, les commandes, la synchronisation et la présentation. Les préparations spécifiques au backend restent dans son module lorsqu’elles ne peuvent pas être mutualisées utilement.
-- Déterminer les besoins du backend avant de préparer les données. Ne pas imposer à tous les backends un BVH, un atlas, des rayons, une passe ou un cache dont ils n’ont pas besoin. Exposer les capacités et paramètres spécifiques par une interface claire, avec un repli explicite si nécessaire.
-- Exemple de frontière à évaluer selon les coûts réels
-  - Scène, instances, transformations et matériaux partagés en amont.
-  - Structure de visibilité ou BVH partagé si plusieurs consommateurs en profitent. Construction, mise à jour et format GPU spécifiques si l’API ou l’algorithme l’exigent.
-  - LOD et budgets préparés en commun quand les critères concordent. Les décisions propres au rendu restent au backend.
-- Garder les orchestrateurs DX11, Vulkan, Compute, CPU et LumaTrace lisibles. Extraire par fonction les responsabilités cohérentes, sans multiplier les micro-modules. Documenter les entrées, sorties, propriétaires des données, durées de vie et dépendances.
-- Vérifier le découpage avec les sources, les options et les tests ciblés. Mesurer séparément la préparation WARP, le traitement CPU du backend, les transferts et le temps GPU. Comparer à la base WARP sur le matériel cible. Éviter les calculs, copies et caches supplémentaires sans bénéfice mesuré.
+- Concevoir WARP pour des scènes vivantes. Les objets, leurs parents et leurs parties peuvent se déplacer, tourner ou changer d’échelle pendant le rendu. Les ombres, la visibilité et les réflexions doivent suivre leur état courant.
+- Conserver les objets et ressources V18 comme référence. Partager les maillages et leurs données locales entre instances. Mettre à jour les transformations et les bornes des objets modifiés sans reconstruire toute la scène.
+- Refaire uniquement les structures de visibilité et d’accélération affectées lorsque leur topologie le permet. Réserver les reconstructions complètes aux changements de topologie ou aux cas où une mesure les justifie. Préserver la validité des données pendant les images en cours.
+- Rejeter en premier les objets ou groupes de parties avec des bornes conservatrices. Une borne locale est partagée par maillage. Les bornes monde sont recalculées uniquement pour les instances modifiées. Tester les triangles seulement lorsque le passage le nécessite.
+- Un rejet hors caméra concerne la passe couleur. Garder les objets nécessaires aux ombres, aux réflexions et aux rayons. Une occlusion incertaine doit rester visible.
+- Les ombres doivent tenir compte des positions précédentes et nouvelles des objets mobiles, ainsi que des changements de lumière. Ne jamais réutiliser une ombre périmée. Étudier des mises à jour localisées et les passes GPU selon le backend, avec un repli correct.
+- Pour chaque modification, vérifier aussi les déplacements continus, les rotations, les objets masqués qui réapparaissent et les ombres sur les surfaces voisines. Mesurer le coût CPU, les transferts et le temps GPU sur ces scènes dynamiques.
+- La structure de préparation est commune à DX11, Vulkan et LumaTrace dans la mesure utile. Chaque backend conserve les traitements propres à son API et à son algorithme. Préserver le chemin de référence pendant la migration.
 
 ## Garde-fous de version
 

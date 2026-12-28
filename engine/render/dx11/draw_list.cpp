@@ -112,7 +112,6 @@ void DrawList::build(ID3D11Device* device, ID3D11DeviceContext* context,
         return std::tie(a.materialId, a.meshId) < std::tie(b.materialId, b.meshId);
     });
     placements_.reserve(view.itemCount);
-    geometryForSlot_.reserve(view.itemCount);
     for (const auto index : itemForSlot_) {
         const auto& item = view.items[index];
         if (!item.mesh || !item.material) throw std::runtime_error("Unresolved draw item");
@@ -166,7 +165,6 @@ void DrawList::build(ID3D11Device* device, ID3D11DeviceContext* context,
         }
         Batch batch{geometry->second, surface->second, UINT(placements_.size()), 1};
         placements_.push_back(place(item.worldTransform));
-        geometryForSlot_.push_back(geometry->second);
         if (transparent(material)) {
             glass_.push_back({batch});
         } else if (!opaque_.empty() && opaque_.back().material == batch.material &&
@@ -260,6 +258,13 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
     // Keep the established submission path when visibility is disabled. The
     // frustum experiment must not reorder or rewrite the live instance stream.
     if (!enableCulling && !shadow) {
+        bool& compacted=glass ? compactedGlass_ : compactedOpaque_;
+        if(compacted) {
+            ID3D11Buffer* target=glass ? glassInstances_.Get() : instances_.Get();
+            context->UpdateSubresource(target,0,nullptr,placements_.data(),0,0);
+            stats.bytesUploaded+=placements_.size()*sizeof(Placement);
+            compacted=false;
+        }
         if (!glass) {
             for (const auto& batch : opaque_) submit(batch);
             return;
@@ -281,60 +286,22 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         for (const auto& entry : glass_) submit(entry.batch);
         return;
     }
-    // Build one conservative world-space box per object. A visible object
-    // keeps every mesh part, even when only a small portion crosses the view.
-    const auto vp = XMLoadFloat4x4(&viewProjection);
-    struct Bounds {
-        XMFLOAT3 minimum{FLT_MAX, FLT_MAX, FLT_MAX};
-        XMFLOAT3 maximum{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    // Bounds are maintained by the shared object runtime when transforms
+    // change. Test each object once, without traversing its mesh triangles.
+    scene::Matrix4 clipFromWorld;
+    for(unsigned r=0;r<4;++r) for(unsigned c=0;c<4;++c)
+        clipFromWorld.values[r*4+c]=viewProjection.m[r][c];
+    std::unordered_map<std::string,bool> objectVisible;
+    if(source_.owner) {
+        const auto& bounds=source_.owner->objectBounds();
+        objectVisible.reserve(bounds.size());
+        for(const auto& entry:bounds)
+            objectVisible.emplace(entry.first,scene::cameraMaySee(entry.second,clipFromWorld));
+    }
+    const auto visible=[&](const std::string& id) {
+        const auto found=objectVisible.find(id);
+        return found==objectVisible.end() || found->second;
     };
-    std::unordered_map<std::string, Bounds> objectBounds;
-    objectBounds.reserve(source_.itemCount);
-    for (std::size_t slot = 0; slot < itemForSlot_.size(); ++slot) {
-        const auto& item = source_.items[itemForSlot_[slot]];
-        auto& bounds = objectBounds[item.instanceId];
-        const auto& g = geometryForSlot_[slot];
-        const auto& p = placements_[slot];
-        // Placement rows are consumed as row vectors in HLSL via dot(row,p).
-        // Transpose here so DirectXMath's row-vector transform produces the
-        // exact same world point as the vertex shader.
-        const auto world = XMMatrixTranspose(XMMatrixSet(
-            p.world[0].x,p.world[0].y,p.world[0].z,p.world[0].w,
-            p.world[1].x,p.world[1].y,p.world[1].z,p.world[1].w,
-            p.world[2].x,p.world[2].y,p.world[2].z,p.world[2].w,
-            0,0,0,1));
-        for (unsigned corner=0; corner<8; ++corner) {
-            const auto local=XMVectorSet(corner&1 ? g.maximum.x:g.minimum.x,
-                                         corner&2 ? g.maximum.y:g.minimum.y,
-                                         corner&4 ? g.maximum.z:g.minimum.z,1);
-            XMFLOAT3 point;
-            XMStoreFloat3(&point, XMVector3TransformCoord(local, world));
-            bounds.minimum.x = std::min(bounds.minimum.x, point.x);
-            bounds.minimum.y = std::min(bounds.minimum.y, point.y);
-            bounds.minimum.z = std::min(bounds.minimum.z, point.z);
-            bounds.maximum.x = std::max(bounds.maximum.x, point.x);
-            bounds.maximum.y = std::max(bounds.maximum.y, point.y);
-            bounds.maximum.z = std::max(bounds.maximum.z, point.z);
-        }
-    }
-    std::unordered_map<std::string, bool> objectVisible;
-    objectVisible.reserve(objectBounds.size());
-    for (const auto& [id, bounds] : objectBounds) {
-        bool outsideLeft=true, outsideRight=true, outsideBottom=true, outsideTop=true;
-        for (unsigned corner=0; corner<8; ++corner) {
-            const auto world=XMVectorSet(corner&1 ? bounds.maximum.x:bounds.minimum.x,
-                                         corner&2 ? bounds.maximum.y:bounds.minimum.y,
-                                         corner&4 ? bounds.maximum.z:bounds.minimum.z,1);
-            XMFLOAT4 clip;
-            XMStoreFloat4(&clip, XMVector4Transform(world, vp));
-            outsideLeft   &= clip.x < -clip.w;
-            outsideRight  &= clip.x >  clip.w;
-            outsideBottom &= clip.y < -clip.w;
-            outsideTop    &= clip.y >  clip.w;
-        }
-        // Leave near/far clipping to DX11 for boxes crossing the eye plane.
-        objectVisible.emplace(id, !(outsideLeft || outsideRight || outsideBottom || outsideTop));
-    }
 
     // Compact visible instance transforms once per pass so each existing
     // material/mesh batch stays a single draw call.
@@ -347,7 +314,7 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         for (UINT n=0;n<source.count;++n) {
             const auto slot=source.first+n;
             const auto& item = source_.items[itemForSlot_[slot]];
-            if (shadow || !enableCulling || objectVisible.at(item.instanceId))
+            if (shadow || !enableCulling || visible(item.instanceId))
                 visiblePlacements.push_back(placements_[slot]);
             else ++skipped;
         }
@@ -358,6 +325,7 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
                                       UINT(visiblePlacements.size())-first});
     };
     if (!glass) {
+        compactedOpaque_=true;
         for (const auto& batch:opaque_) append(batch);
         if (!shadow && !visiblePlacements.empty()) {
             const D3D11_BOX range{0,0,0,UINT(visiblePlacements.size()*sizeof(Placement)),1,1};
@@ -381,6 +349,7 @@ void DrawList::draw(ID3D11DeviceContext* context, const CameraView& camera,
         if (a.depth == b.depth) return a.batch.first < b.batch.first;
         return a.depth > b.depth;
     });
+    compactedGlass_=true;
     for (const auto& entry:glass_) append(entry.batch);
     if (!visiblePlacements.empty()) {
         const D3D11_BOX range{0,0,0,UINT(visiblePlacements.size()*sizeof(Placement)),1,1};

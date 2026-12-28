@@ -19,6 +19,7 @@
 #include <numeric>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace cse::warp::v18backends {
 namespace {
@@ -278,19 +279,29 @@ bool axisAligned(const float* m) {
     return std::abs(m[1])+std::abs(m[2])+std::abs(m[4])+std::abs(m[6])+std::abs(m[8])+std::abs(m[9])<1.e-6f;
 }
 
-bool transformNormal(const float* m, V n, V& result) {
-    const double a = m[0], b = m[4], c = m[8];
-    const double d = m[1], e = m[5], f = m[9];
-    const double g = m[2], h = m[6], i = m[10];
-    const double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-    if (!std::isfinite(det) || std::abs(det) < 1.e-14) return false;
-    const double inv = 1.0 / det;
-    const double x = ((e * i - f * h) * n.x + (f * g - d * i) * n.y + (d * h - e * g) * n.z) * inv;
-    const double y = ((c * h - b * i) * n.x + (a * i - c * g) * n.y + (b * g - a * h) * n.z) * inv;
-    const double z = ((b * f - c * e) * n.x + (c * d - a * f) * n.y + (a * e - b * d) * n.z) * inv;
-    result = norm({float(x), float(y), float(z)});
-    return finite(result.x) && finite(result.y) && finite(result.z);
-}
+// Inverse transpose is constant for an instance. Compute it once, then
+// transform each indexed vertex only on its first use.
+struct NormalTransform {
+    double m[9]{};
+    bool initialize(const float* t) {
+        const double a=t[0], b=t[4], c=t[8], d=t[1], e=t[5], f=t[9],
+                     g=t[2], h=t[6], i=t[10];
+        const double det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
+        if(!std::isfinite(det) || std::abs(det)<1.e-14)return false;
+        const double inv=1.0/det;
+        const double cof[]={e*i-f*h,f*g-d*i,d*h-e*g,
+                            c*h-b*i,a*i-c*g,b*g-a*h,
+                            b*f-c*e,c*d-a*f,a*e-b*d};
+        for(int k=0;k<9;++k)m[k]=cof[k]*inv;
+        return true;
+    }
+    bool apply(V n,V& result) const {
+        result=norm({float(m[0]*n.x+m[1]*n.y+m[2]*n.z),
+                     float(m[3]*n.x+m[4]*n.y+m[5]*n.z),
+                     float(m[6]*n.x+m[7]*n.y+m[8]*n.z)});
+        return finite(result.x)&&finite(result.y)&&finite(result.z);
+    }
+};
 
 void appendTriangle(Scene& scene, V a, V b, V c, V na, V nb, V nc,
                     V uva, V uvb, V uvc, uint8_t material) {
@@ -407,6 +418,9 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
     QJsonArray instanceEntries;
     std::unordered_map<uint64_t, AdaptedScene::ItemRange> ranges;
     runtime->objects.reserve(int(source.draw_item_count));
+    std::vector<signed char> boxByMesh(source.mesh_count,-1);
+    struct WorldVertex { V position{},normal{}; bool ready=false; };
+    std::vector<WorldVertex> worldVertices;
     for (uint32_t itemIndex = 0; itemIndex < source.draw_item_count; ++itemIndex) {
         const auto& item = source.draw_items[itemIndex];
         if (item.mesh_index >= source.mesh_count || item.material_index >= source.material_count) {
@@ -425,7 +439,24 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         }
         const int first = int(runtime->renderScene.obj.size());
         const auto materialId = QString::fromStdString(runtime->renderScene.mat[item.material_index].name);
-        const bool box=isFaceSplitBox(mesh);
+        auto& boxFlag=boxByMesh[item.mesh_index];
+        if(boxFlag<0)boxFlag=isFaceSplitBox(mesh)?1:0;
+        const bool box=boxFlag!=0;
+        NormalTransform normalTransform;
+        if(!normalTransform.initialize(item.world_from_local)) {
+            error="V18 draw-item transform is singular"; return false;
+        }
+        worldVertices.clear();
+        worldVertices.resize(mesh.vertex_count);
+        auto prepareVertex=[&](uint32_t index)->bool {
+            auto& out=worldVertices[index];
+            if(out.ready)return true;
+            const auto& v=mesh.vertices[index];
+            out.position=transformPoint(item.world_from_local,{v.position[0],v.position[1],v.position[2]});
+            if(!normalTransform.apply({v.normal[0],v.normal[1],v.normal[2]},out.normal))return false;
+            out.ready=true;
+            return true;
+        };
         const bool uniqueArt=materialId==QStringLiteral("cse_energetik_fresco") ||
                              materialId==QStringLiteral("cse_personnage_facade");
         for (uint32_t index = 0; index < mesh.index_count; index += 3) {
@@ -437,16 +468,11 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
             const auto& va = mesh.vertices[ia];
             const auto& vb = mesh.vertices[ib];
             const auto& vc = mesh.vertices[ic];
-            const V a = transformPoint(item.world_from_local, {va.position[0], va.position[1], va.position[2]});
-            const V b = transformPoint(item.world_from_local, {vb.position[0], vb.position[1], vb.position[2]});
-            const V c = transformPoint(item.world_from_local, {vc.position[0], vc.position[1], vc.position[2]});
-            V na{}, nb{}, nc{};
-            if (!transformNormal(item.world_from_local, {va.normal[0], va.normal[1], va.normal[2]}, na) ||
-                !transformNormal(item.world_from_local, {vb.normal[0], vb.normal[1], vb.normal[2]}, nb) ||
-                !transformNormal(item.world_from_local, {vc.normal[0], vc.normal[1], vc.normal[2]}, nc)) {
-                error = "V18 draw-item transform is singular";
-                return false;
+            if(!prepareVertex(ia)||!prepareVertex(ib)||!prepareVertex(ic)) {
+                error="V18 vertex normal transform failed"; return false;
             }
+            const V a=worldVertices[ia].position,b=worldVertices[ib].position,c=worldVertices[ic].position;
+            const V na=worldVertices[ia].normal,nb=worldVertices[ib].normal,nc=worldVertices[ic].normal;
             float us=1.f,vs=1.f;
             if (box && !uniqueArt) {
                 // World distance per unit UV, matching the retained box
@@ -518,6 +544,11 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         return false;
     }
 
+    if (!output.refit.initialize(runtime->renderScene,runtime->lumaTraceBvh4)) {
+        error = "V18 hierarchy cannot be refitted safely";
+        return false;
+    }
+
     addDatabaseResource(*database, QStringLiteral("instances"), instanceEntries);
     addDatabaseResource(*database, QStringLiteral("materials"), materialEntries);
     database->manifest = QJsonObject{{QStringLiteral("schema"), QStringLiteral("warp.v18.adapter/1")}};
@@ -553,21 +584,25 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         std::copy_n(update.world_from_local, 16, change.world.begin());
         changes.push_back(std::move(change));
     }
+    // Remove analytic box shortcuts only for moved instances, in one pass.
+    // The exact triangles remain available to every backend.
+    std::unordered_set<uint32_t> movedBoxes;
+    for(const auto& change:changes)movedBoxes.insert(uint32_t(change.range->first));
+    auto& boxes=scene.sourceBoxes;
+    boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const SourceBox& box) {
+        return movedBoxes.count(box.firstTriangle)!=0;
+    }),boxes.end());
     Scene scratch;
     for (auto& change : changes) {
-        // A moved box may have rotated. Fall back to its exact triangles
-        // until a new full scene snapshot rebuilds the box catalogue.
-        auto& boxes=scene.sourceBoxes;
-        boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const SourceBox& box) {
-            return box.firstTriangle==uint32_t(change.range->first);
-        }),boxes.end());
         float m[16];
         for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c*4+r] = change.relative(r,c);
+        NormalTransform normalTransform;
+        if(!normalTransform.initialize(m)){error="singular V18 transform";return false;}
         for (int j = 0; j < change.range->count; ++j) {
             auto& tri = scene.obj[size_t(change.range->first+j)];
             V na{}, nb{}, nc{};
-            if (!transformNormal(m, tri.n0, na) || !transformNormal(m, tri.n1, nb) ||
-                !transformNormal(m, tri.n2, nc)) { error = "singular V18 transform"; return false; }
+            if (!normalTransform.apply(tri.n0, na) || !normalTransform.apply(tri.n1, nb) ||
+                !normalTransform.apply(tri.n2, nc)) { error = "singular V18 transform"; return false; }
             scratch.obj.clear();
             appendTriangle(scratch, transformPoint(m, tri.a), transformPoint(m, tri.b), transformPoint(m, tri.c),
                 na, nb, nc, tri.uv0, tri.uv1, tri.uv2, tri.mat);
@@ -576,24 +611,13 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         }
         change.range->world = change.world;
     }
-    // Refit the existing hierarchy from leaves to root. Primitive order remains stable.
-    for (auto it = scene.node.rbegin(); it != scene.node.rend(); ++it) {
-        V lo{INF, INF, INF}, hi{-INF, -INF, -INF};
-        auto extend = [&](V a, V b) {
-            lo = {std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
-            hi = {std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};
-        };
-        if (it->left >= 0 && it->right >= 0) {
-            const auto& a = scene.node[size_t(it->left)]; const auto& b = scene.node[size_t(it->right)];
-            extend(a.mn,a.mx); extend(b.mn,b.mx);
-        } else for (int n=0; n<it->count; ++n) {
-            const auto& tri=scene.obj[scene.order[size_t(it->start+n)]]; extend(tri.mn,tri.mx);
-        }
-        it->mn=lo; it->mx=hi;
-    }
-    std::wstring reason;
-    if (!buildLumaTraceBvh4(scene, adapted.runtime->lumaTraceBvh4, reason)) {
-        error = "BVH4 refit failed"; return false;
+    // Only moved instances and their ancestors are refitted. Keep primitive
+    // order and BVH4 topology stable for the backend's GPU representation.
+    if (!changes.empty()) {
+        std::vector<std::pair<int,int>> ranges;
+        ranges.reserve(changes.size());
+        for (const auto& change:changes) ranges.emplace_back(change.range->first,change.range->count);
+        adapted.refit.refit(scene,adapted.runtime->lumaTraceBvh4,ranges);
     }
     if (!changes.empty()) scene.markGpuGeometryChanged();
     if (!changes.empty() && adapted.database)

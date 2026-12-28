@@ -2,6 +2,7 @@
 
 #include "object_scene_model.h"
 #include "scene_resource_model.h"
+#include "object_visibility.h"
 
 #include <cstdint>
 #include <memory>
@@ -25,6 +26,7 @@ struct DrawItem {
     Matrix4 partTransform;
     Matrix4 worldTransform;
     uint64_t transformRevision = 0;
+    Bounds3 worldBounds;
 };
 
 struct TransformCommand {
@@ -50,6 +52,7 @@ public:
 
     const std::vector<DrawItem>& drawItems() const noexcept { return drawItems_; }
     std::shared_ptr<const ResourceCatalog> resourceCatalog() const noexcept { return resources_; }
+    const std::unordered_map<std::string,Bounds3>& objectBounds() const noexcept { return objectBounds_; }
     uint64_t revision() const noexcept { return revision_; }
     const Scene& scene() const noexcept { return scene_; }
 
@@ -64,6 +67,7 @@ private:
 
     bool recomputeSubtree(const std::string& instanceId, std::string& error);
     void updateDrawItems(const std::string& instanceId);
+    void updateObjectBounds(const std::string& instanceId);
 
     Scene scene_;
     std::shared_ptr<const ResourceCatalog> resources_;
@@ -71,6 +75,8 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> children_;
     std::unordered_map<std::string, std::vector<size_t>> drawItemsByInstance_;
     std::vector<DrawItem> drawItems_;
+    std::unordered_map<const MeshResource*,Bounds3> meshBounds_;
+    std::unordered_map<std::string,Bounds3> objectBounds_;
     std::vector<Matrix4> authoredPartTransforms_;
     mutable std::mutex pendingMutex_;
     std::vector<TransformCommand> pending_;

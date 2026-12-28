@@ -3,6 +3,7 @@
 #include "../../engine/render/backend_contract.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_v16_bridge.h"
 
+#include "scene_refit.h"
 #include <memory>
 #include <array>
 #include <string>
@@ -15,6 +16,7 @@ struct AdaptedScene {
         int first = 0, count = 0;
         std::array<float, 16> world{};
     };
+    SceneRefitIndex refit;
     std::shared_ptr<m3d::v16::Runtime> runtime;
     std::shared_ptr<m3d::v16::SceneDatabase> database;
     std::unordered_map<uint64_t, ItemRange> items;

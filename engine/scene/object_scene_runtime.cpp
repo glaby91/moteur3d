@@ -56,6 +56,8 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
     children_.clear();
     drawItemsByInstance_.clear();
     drawItems_.clear();
+    meshBounds_.clear();
+    objectBounds_.clear();
     authoredPartTransforms_.clear();
     pending_.clear();
     pendingPartOffsets_.clear();
@@ -101,6 +103,8 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
             item.materialId = std::move(materialId);
             item.mesh = resources_->mesh(item.meshId);
             item.material = resources_->material(item.materialId);
+            if(meshBounds_.find(item.mesh)==meshBounds_.end())
+                meshBounds_.emplace(item.mesh,meshBounds(*item.mesh));
             item.partTransform = matrixFromTransform(part.transform);
             authoredPartTransforms_.push_back(item.partTransform);
             item.worldTransform = multiplyMatrices(state.worldTransform, item.partTransform);
@@ -109,6 +113,7 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
             drawItems_.push_back(std::move(item));
         }
     }
+    for(const auto& id:instanceIds) updateObjectBounds(id);
     return true;
 }
 
@@ -202,6 +207,7 @@ bool Runtime::applyPendingTransforms(std::string& error) {
         state.transformRevision = revision_;
         updateDrawItems(id);
     }
+    std::unordered_set<std::string> boundsChanged=affected;
     for (const auto& change : partChanges) {
         const size_t index = change.first;
         auto& item = drawItems_[index];
@@ -211,7 +217,9 @@ bool Runtime::applyPendingTransforms(std::string& error) {
         item.partTransform.values[14] += change.second.z;
         item.worldTransform = multiplyMatrices(instances_.at(item.instanceId).worldTransform, item.partTransform);
         item.transformRevision = revision_;
+        boundsChanged.insert(item.instanceId);
     }
+    for(const auto& id:boundsChanged) updateObjectBounds(id);
     return true;
 }
 
@@ -250,6 +258,20 @@ void Runtime::updateDrawItems(const std::string& instanceId) {
         item.worldTransform = multiplyMatrices(state.worldTransform, item.partTransform);
         item.transformRevision = state.transformRevision;
     }
+}
+
+void Runtime::updateObjectBounds(const std::string& instanceId) {
+    const auto range=drawItemsByInstance_.find(instanceId);
+    if(range==drawItemsByInstance_.end())return;
+    Bounds3 total;
+    for(const auto index:range->second) {
+        auto& item=drawItems_[index];
+        const auto local=meshBounds_.find(item.mesh);
+        if(local==meshBounds_.end()) { item.worldBounds={}; item.worldBounds.uncertain=true; }
+        else item.worldBounds=transformBounds(local->second,item.worldTransform);
+        total.include(item.worldBounds);
+    }
+    objectBounds_[instanceId]=total;
 }
 
 } // namespace cse::warp::scene

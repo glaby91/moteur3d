@@ -856,7 +856,7 @@
     },
     {
       "id": "object_scene_runtime",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
@@ -869,7 +869,7 @@
       "sources": [
         "engine/scene/object_scene_runtime.h",
         "engine/scene/object_scene_runtime.cpp"
-      ]
+      , "engine/scene/object_visibility.h"]
     },
     {
       "id": "render_request",
@@ -890,7 +890,7 @@
     },
     {
       "id": "dx11_object_renderer",
-      "revision": "002",
+      "revision": "003",
       "engines": ["v18"],
       "optional": true,
       "description": "Windows DX11 raster backend for instanced placements, conservative per-placement mesh-box frustum culling, materials and native presentation.",

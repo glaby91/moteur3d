@@ -57,13 +57,13 @@ private:
                const SceneDrawView& view, RenderTelemetry& stats);
     static Placement place(const scene::Matrix4& world);
     SceneDrawView source_;
+    bool compactedOpaque_=false, compactedGlass_=false;
     ComPtr<ID3D11Buffer> vertices_, indices_, instances_, glassInstances_, shadowInstances_;
     std::vector<Surface> surfaces_;
     std::vector<Batch> opaque_;
     std::vector<Glass> glass_;
     std::vector<Placement> placements_;
     std::vector<std::size_t> itemForSlot_;
-    std::vector<Geometry> geometryForSlot_;
 };
 
 } // namespace cse::warp::render::dx11
