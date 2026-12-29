@@ -1,5 +1,9 @@
 # CSE WARP — moteur 3D
 
+## Campagne PowerShell longue · 5 h
+
+Le laboratoire propose une campagne en ligne pour mesurer les backends, la physique, le BVH et les échanges entre modules. Les résultats restent locaux. Voir [le protocole et les fichiers de sortie](v18/docs/benchmark-long-5h-043.md). Cette campagne ne nécessite pas de recompilation de WARP.
+
 ## Publication des mises à jour WARP
 
 Le workflow Windows publie les archives de mise à jour après validation, avec un manifeste lié à la branche et au commit. Les artefacts Actions restent disponibles pour les téléchargements manuels. Le gestionnaire suit uniquement la branche de l'exécutable installé. Voir [la procédure de publication](v18/docs/update-publication.md).

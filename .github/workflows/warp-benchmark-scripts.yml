@@ -1,0 +1,30 @@
+name: WARP PowerShell benchmark validation
+
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-benchmark-scripts.yml'
+      - '.github/scripts/test-warp-long-benchmark.ps1'
+      - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
+      - 'v18/tools/scenarios/catalog.json'
+  pull_request:
+    paths:
+      - '.github/workflows/warp-benchmark-scripts.yml'
+      - '.github/scripts/test-warp-long-benchmark.ps1'
+      - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
+      - 'v18/tools/scenarios/catalog.json'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate Windows PowerShell 5.1 scenario
+        shell: powershell
+        run: ./.github/scripts/test-warp-long-benchmark.ps1
