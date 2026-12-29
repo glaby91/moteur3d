@@ -1,0 +1,93 @@
+name: WARP V18 comparaison rapide
+run-name: Comparaison V18.026 et V18.031
+
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-v18-quick-comparison.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download the two existing runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52321344572 --repo $env:GITHUB_REPOSITORY --name CSE-WARP-V18.026-Windows-x64-37 --dir old-runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh run download 52482952161 --repo $env:GITHUB_REPOSITORY --name CSE-WARP-V18.031-Windows-x64-39 --dir new-runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Measure each backend on the same runner
+        run: |
+          $scene = (Get-ChildItem new-runtime -Recurse -Filter scene-resources.json | Where-Object { $_.Directory.Name -eq 'scene' } | Select-Object -First 1).Directory.FullName
+          if (!$scene) { throw 'Scene missing' }
+          New-Item -ItemType Directory -Force results | Out-Null
+          $config = Join-Path $PWD 'results/quick-config.json'
+          '{"schema":1,"width":640,"height":360,"variants":[{"name":"reference","options":{"functionProfiling":true,"escargot":false}}]}' | Set-Content $config -Encoding utf8NoBOM
+          foreach ($version in @('old','new')) {
+            $exe = (Get-ChildItem "$version-runtime" -Recurse -Filter CSE_WARP.exe | Select-Object -First 1).FullName
+            if (!$exe) { throw "Executable missing: $version" }
+            foreach ($backend in @('dx11_raster','vulkan','lumatrace')) {
+              $out = Join-Path $PWD "results/$version-$backend"
+              New-Item -ItemType Directory -Force $out | Out-Null
+              $arguments = @('--benchmark-run','--scene',('"{0}"' -f $scene),
+                '--benchmark-dir',('"{0}"' -f $out),'--benchmark-config',('"{0}"' -f $config),
+                '--benchmark-mode','quick','--benchmark-duration-seconds','0',
+                '--benchmark-backends',$backend,'--benchmark-frame-timeout-seconds','35','--software')
+              $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -ArgumentList $arguments -PassThru -RedirectStandardOutput "$out/stdout.log" -RedirectStandardError "$out/stderr.log"
+              if (!$p.WaitForExit(70000)) {
+                $p.Kill($true)
+                'timeout' | Set-Content "$out/process-status.txt"
+              } else {
+                "exit=$($p.ExitCode)" | Set-Content "$out/process-status.txt"
+              }
+            }
+      - name: Summarize comparable measurements
+        if: always()
+        run: |
+          @'
+          import json, pathlib, os
+          root = pathlib.Path("results")
+          def rows(version, backend):
+              try:
+                  report = json.loads((root / f"{version}-{backend}" / "benchmark.json").read_text(encoding="utf-8-sig"))
+                  return {r["camera"]: r for r in report.get("results", []) if r.get("status") == "ok" and r.get("wall", {}).get("p50_ms", 0) > 0}
+              except (OSError, ValueError, KeyError):
+                  return {}
+          lines = ["# Comparaison rapide V18.026 / V18.031", "", "Même runner Windows, scène et réglages. 640 × 360, 3 vues, Z-Escargot désactivé. Temps muraux synchrones incluant lecture. Mode logiciel demandé, disponibilité GPU non garantie.", "", "| Backend | Caméra | V18.026 p50 ms | V18.031 p50 ms | Variation |", "|---|---|---:|---:|---:|"]
+          for backend in ("dx11_raster", "vulkan", "lumatrace"):
+              old, new = rows("old", backend), rows("new", backend)
+              matched = sorted(old.keys() & new.keys())
+              if not matched:
+                  lines.append(f"| {backend} | Aucun résultat comparable | — | — | — |")
+              for camera in matched:
+                  a, b = old[camera]["wall"]["p50_ms"], new[camera]["wall"]["p50_ms"]
+                  lines.append(f"| {backend} | {camera} | {a:.2f} | {b:.2f} | {(b/a-1)*100:+.1f}% |")
+          text = "\n".join(lines) + "\n"
+          root.mkdir(exist_ok=True)
+          (root / "comparison.md").write_text(text, encoding="utf-8")
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(text)
+          '@ | python -
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: WARP-V18-quick-comparison-${{ github.run_number }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 30
