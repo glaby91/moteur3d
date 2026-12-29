@@ -56,6 +56,7 @@ jobs:
                 "exit=$($p.ExitCode)" | Set-Content "$out/process-status.txt"
               }
             }
+          }
       - name: Summarize comparable measurements
         if: always()
         run: |
