@@ -171,10 +171,34 @@ QJsonObject compare(const QJsonObject& baseline,const QJsonObject& meta,const QJ
 int runBenchmark(const QStringList& args) {
     const QString folder=arg(args,"--scene",QCoreApplication::applicationDirPath()+"/scene");
     const QString out=arg(args,"--benchmark-dir");
-    if(out.isEmpty() || !QDir().mkpath(out)) {progress("ERROR Dossier de sortie invalide");return 1;}
+    if(out.isEmpty() || !QDir().mkpath(out)) {
+        std::fprintf(stderr,"Benchmark: invalid output directory\n");return 1;
+    }
     QDir dir(out);
     progressFile=dir.filePath("benchmark.progress.txt");
     const auto stateFile=dir.filePath("benchmark.state.json");
+    const QString eventsFile=dir.filePath("benchmark.events.jsonl");
+    {
+        QFile f(eventsFile);
+        if(!f.open(QIODevice::WriteOnly|QIODevice::Truncate)) {
+            std::fprintf(stderr,"Benchmark: cannot create event log\n");return 1;
+        }
+    }
+    auto event=[&](const QString& kind,const QJsonObject& fields) {
+        QJsonObject entry=fields;
+        entry.insert("event",kind);
+        entry.insert("utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+        QFile f(eventsFile);
+        const QByteArray line=QJsonDocument(entry).toJson(QJsonDocument::Compact)+'\n';
+        if(!f.open(QIODevice::WriteOnly|QIODevice::Append) || f.write(line)!=line.size() || !f.flush())
+            std::fprintf(stderr,"Benchmark: cannot append event log\n");
+    };
+    auto fatal=[&](const QString& reason) {
+        progress("ERROR "+reason);
+        event("fatal",{{"reason",reason}});
+        std::fprintf(stderr,"Benchmark: %s\n",reason.toUtf8().constData());
+        return 1;
+    };
     auto state=[&](int done,int total,double fraction,const QString& message) {
         const QJsonObject obj{{"completed",done},{"total",total},{"fraction",fraction},{"message",message}};
         save(stateFile,QJsonDocument(obj).toJson(QJsonDocument::Compact));
@@ -184,29 +208,29 @@ int runBenchmark(const QStringList& args) {
     const auto durationArg=arg(args,"--benchmark-duration-seconds",full?"14400":"600");
     bool durationOk=false;
     const int duration=durationArg.toInt(&durationOk);
-    if(!durationOk || duration<0 || duration>86400) {progress("ERROR Durée invalide");return 1;}
+    if(!durationOk || duration<0 || duration>86400) return fatal("Durée invalide");
     const QStringList permitted={"dx11_raster","vulkan","lumatrace","dx11_compute","cpu_gi"};
     const auto backends=arg(args,"--benchmark-backends","dx11_raster,vulkan,lumatrace").split(',',Qt::SkipEmptyParts);
-    if(backends.isEmpty()) {progress("ERROR Aucun backend");return 1;}
-    for(const auto& b:backends)if(!permitted.contains(b)) {progress("ERROR Backend invalide");return 1;}
+    if(backends.isEmpty()) return fatal("Aucun backend sélectionné");
+    for(const auto& b:backends)if(!permitted.contains(b)) return fatal("Backend invalide · "+b);
     BenchmarkSettings configured;
     const QString configPath=arg(args,"--benchmark-config");
     if(!configPath.isEmpty()) {
         QString error;
-        if(!loadBenchmarkSettings(configPath,configured,error)) {progress("ERROR "+error);return 1;}
+        if(!loadBenchmarkSettings(configPath,configured,error)) return fatal("Configuration · "+error);
     }
     QJsonObject baseline;
     const auto baselinePath=arg(args,"--benchmark-baseline");
     if(!baselinePath.isEmpty()) {
         baseline=QJsonDocument::fromJson(read(baselinePath)).object();
-        if(baseline.value("schema").toInt()!=1) {progress("ERROR Référence incompatible");return 1;}
+        if(baseline.value("schema").toInt()!=1) return fatal("Référence incompatible");
     }
     try {
         progress("INFO Chargement de scène");
         auto scene=load(folder);
-        if(scene.viewpoints.empty() || !scene.runtime) {progress("ERROR Scène vide");return 1;}
+        if(scene.viewpoints.empty() || !scene.runtime) return fatal("Scène vide");
         const auto manifest=read(QDir(folder).filePath("scene-resources.json"));
-        if(manifest.isEmpty()) {progress("ERROR Manifeste absent");return 1;}
+        if(manifest.isEmpty()) return fatal("Manifeste absent");
         const QString sceneHash=QString::fromLatin1(digest(manifest));
         QJsonObject meta{{"scene_sha256",sceneHash},{"hardware",hardware()},
             {"build",QStringLiteral(WARP_GIT_FULL_SHA)},{"branch",QStringLiteral(WARP_GIT_BRANCH)},
@@ -231,6 +255,45 @@ int runBenchmark(const QStringList& args) {
             const bool optical=b=="dx11_raster"||b=="vulkan"||b=="lumatrace";
             caseCount+=views.size()*(configured.variants.empty() ? (optical ? 2 : 1) : configured.variants.size());
         }
+        // Persist the entire plan before the first render.
+        QJsonArray plan;
+        auto variantsFor=[&](const QString& backend) {
+            QStringList variants;
+            if(!configured.variants.empty()) {
+                for(const auto& v:configured.variants)variants<<v.name;
+            } else if(backend=="dx11_raster"||backend=="vulkan"||backend=="lumatrace")
+                variants={"escargot_off","escargot_on"};
+            else variants={"default"};
+            return variants;
+        };
+        for(const auto& backend:backends)for(const auto view:views)
+            for(const auto& variant:variantsFor(backend))
+                plan.append(QJsonObject{{"index",int(plan.size())},{"backend",backend},
+                    {"camera",scene.viewpoints[view].id},{"variant",variant},{"status","pending"}});
+        auto savePlan=[&] {
+            return save(dir.filePath("benchmark.plan.json"),
+                QJsonDocument(QJsonObject{{"schema",1},{"cases",plan}}).toJson(QJsonDocument::Indented));
+        };
+        auto setCase=[&](int index,const QString& status,const QString& reason=QString()) {
+            auto item=plan.at(index).toObject();
+            item.insert("status",status);
+            if(!reason.isEmpty())item.insert("reason",reason);
+            plan.replace(index,item);
+            if(!savePlan())event("log_error",{{"reason","Écriture du plan impossible"}});
+            event(status,item);
+        };
+        if(!savePlan())return fatal("Écriture du plan impossible");
+        event("plan",{{"total",int(plan.size())}});
+        auto stopPlan=[&](int first,const QString& reason) {
+            for(int i=first;i<plan.size();++i) {
+                auto item=plan.at(i).toObject();
+                if(item.value("status")=="pending" || item.value("status")=="running") {
+                    item.insert("status","not_run");item.insert("reason",reason);
+                    plan.replace(i,item);event("not_run",item);
+                }
+            }
+            savePlan();
+        };
         const double secondsPerCase=caseCount ? double(duration)/caseCount : 0.;
         int completedCases=0;
         const QString cancel=arg(args,"--benchmark-cancel-file");
@@ -244,7 +307,11 @@ int runBenchmark(const QStringList& args) {
                 for(const auto& v:configured.variants)variants<<v.name;
             } else variants=optical ? QStringList{"escargot_off","escargot_on"} : QStringList{"default"};
             for(const auto& variant:variants) {
-                if(cancelled()) {writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;}
+                if(cancelled()) {
+                    stopPlan(completedCases,"Annulation demandée");
+                    writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;
+                }
+                setCase(completedCases,"running");
                 const bool cpu=backend=="cpu_gi";
                 const int width=configured.width ? configured.width : cpu ? 320 : full ? 1366 : 960;
                 const int height=configured.height ? configured.height : cpu ? 180 : full ? 768 : 540;
@@ -274,7 +341,10 @@ int runBenchmark(const QStringList& args) {
                 auto lastUpdate=std::chrono::steady_clock::now();
                 for(int i=-warmup;;++i) {
                     if(i==0)measuredStart=std::chrono::steady_clock::now();
-                    if(cancelled()) {writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;}
+                    if(cancelled()) {
+                        stopPlan(completedCases,"Annulation pendant le test");
+                        writeReport("benchmark.partial.json","cancelled");progress("CANCELLED");return 2;
+                    }
                     request.frameId=++frameId;
                     request.options.weatherSeconds=double(i+warmup)/60.;
                     const auto start=std::chrono::steady_clock::now();
@@ -294,9 +364,15 @@ int runBenchmark(const QStringList& args) {
                         lastDiagnostics.insert("failure_stage",i<0 ? "warmup" : "measurement");
                         lastDiagnostics.insert("image_missing",frame.image.isNull());
                         if(i>=0)row.insert("failed_frame",i);
+                        event("render_failure",{{"index",completedCases},{"backend",backend},
+                            {"camera",scene.viewpoints[view].id},{"variant",variant},
+                            {"phase",i<0?"warmup":"measurement"},{"frame",i},
+                            {"reason",failure},{"diagnostics",lastDiagnostics}});
                         break;
                     }
                     if(i>=0) {
+                        if(i==0)event("measurement_started",{{"index",completedCases},{"backend",backend},
+                            {"camera",scene.viewpoints[view].id},{"variant",variant}});
                         wall.push_back(ms);renderTime.push_back(frame.milliseconds);
                         profile.add(diag.value("function_profile").toObject());
                         lastDiagnostics=diag;lastDiagnostics.remove("function_profile");
@@ -323,8 +399,9 @@ int runBenchmark(const QStringList& args) {
                 row.insert("wall",statistics(wall)); row.insert("worker",statistics(renderTime)); row.insert("samples",raw);
                 if(failure.isEmpty()) row.insert("comparison",compare(baseline,meta,row));
                 results.append(row);
+                setCase(completedCases,failure.isEmpty() ? "ok" : "failed",failure);
                 ++completedCases;
-                state(completedCases,int(caseCount),0,"Terminé · "+caseName);
+                state(completedCases,int(caseCount),0,(failure.isEmpty()?"Terminé · ":"Échec · ")+caseName);
                 if(!writeReport("benchmark.partial.json","running")) {progress("ERROR Écriture impossible");return 1;}
             }
         }
@@ -341,7 +418,9 @@ int runBenchmark(const QStringList& args) {
             }
             progress("UPLOADED "+upload);
         }
+        event("complete",{{"total",completedCases},{"has_failures",anyFailure}});
         progress(anyFailure ? "DONE_WITH_ERRORS" : "DONE");return anyFailure ? 4 : 0;
-    } catch(const std::exception& e) {progress("ERROR "+QString::fromUtf8(e.what()));return 1;}
+    } catch(const std::exception& e) {return fatal(QString::fromUtf8(e.what()));}
+    catch(...) {return fatal("Exception inconnue du laboratoire");}
 }
 }

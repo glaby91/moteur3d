@@ -38,6 +38,7 @@ private:
     QProgressBar* progress_;
     QByteArray stdoutBuffer_,stderrBuffer_;
     int reportedSteps_=0;
+    qint64 eventOffset_=0;
     bool closeAfter_=false;
 };
 }

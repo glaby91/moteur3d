@@ -198,12 +198,21 @@ bool target(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) 
 int runScenario(const QStringList& args) {
     const QString path=argument(args,"--scenario-file"), scenePath=argument(args,"--scene");
     const QString dir=argument(args,"--scenario-dir"), cancel=argument(args,"--scenario-cancel-file");
+    auto startupError=[&](const QString& reason) {
+        if(!dir.isEmpty() && QDir().mkpath(dir))
+            saveJson(QDir(dir).filePath("scenario.report.json"),
+                {{"schema",1},{"status","input_error"},{"error",reason}});
+        return 1;
+    };
+    if(path.isEmpty() || scenePath.isEmpty() || dir.isEmpty())return startupError("Arguments du scénario incomplets");
+    if(!QDir().mkpath(dir))return 1;
     QFile input(path);
-    if (path.isEmpty() || scenePath.isEmpty() || dir.isEmpty() || !input.open(QIODevice::ReadOnly) ||
-        input.size()>4*1024*1024 || !QDir().mkpath(dir)) return 1;
+    if(!input.open(QIODevice::ReadOnly))return startupError("Lecture du scénario impossible");
+    if(input.size()>4*1024*1024)return startupError("Scénario trop volumineux");
     const auto doc=QJsonDocument::fromJson(input.readAll());
     const auto root=doc.object(); const auto steps=root.value("steps").toArray();
-    if (root.value("schema").toInt()!=1 || steps.isEmpty() || steps.size()>10000) return 1;
+    if(root.value("schema").toInt()!=1 || steps.isEmpty() || steps.size()>10000)
+        return startupError("JSON ou schéma du scénario invalide");
     const std::map<QString,Handler> handlers={
         {"render",renderStep},{"bvh.build",buildBvh},{"bvh.raycast",raycast},
         {"physics.target",target},{"physics.step",physicsStep},{"physics.configure",configurePhysics},
@@ -212,9 +221,30 @@ int runScenario(const QStringList& args) {
             r.insert("state",c.physics->state()); return true;
         }}
     };
+    QJsonArray planned;
+    for(int i=0;i<steps.size();++i) {
+        const auto step=steps.at(i).toObject();
+        planned.append(QJsonObject{{"index",i},{"op",step.value("op")},
+            {"name",step.value("name").toString(step.value("op").toString())}});
+    }
+    if(!saveJson(QDir(dir).filePath("scenario.plan.json"),{{"schema",1},{"steps",planned}}))
+        return startupError("Écriture du plan impossible");
     QJsonArray results;
+    int nextStep=0;
     auto report=[&](const QString& status) {
-        return saveJson(QDir(dir).filePath("scenario.report.json"),{{"schema",1},{"status",status},{"results",results}});
+        QJsonArray remaining;
+        const bool terminal=status!="running";
+        for(int i=nextStep;terminal && i<steps.size();++i) {
+            const auto step=steps.at(i).toObject();
+            QJsonObject entry{{"index",i},{"op",step.value("op")},
+                {"name",step.value("name").toString(step.value("op").toString())},
+                {"status",terminal?"not_run":"pending"}};
+            if(terminal)entry.insert("reason","Scénario interrompu · "+status);
+            remaining.append(entry);
+        }
+        return saveJson(QDir(dir).filePath("scenario.report.json"),
+            {{"schema",1},{"status",status},{"total_steps",int(steps.size())},
+             {"results",results},{"remaining",remaining}});
     };
     try {
         Context c; c.directory=dir; c.cancelFile=cancel;
@@ -225,13 +255,14 @@ int runScenario(const QStringList& args) {
             if (c.cancelled()) { report("cancelled"); return 2; }
             const auto s=value.toObject(); const auto op=s.value("op").toString();
             const auto handler=handlers.find(op);
-            QJsonObject result{{"op",op},{"name",s.value("name").toString(op)}};
+            QJsonObject result{{"index",nextStep},{"op",op},{"name",s.value("name").toString(op)}};
             QString error; QElapsedTimer timer; timer.start();
             const bool ok=handler!=handlers.end() && handler->second(c,s,result,error);
             result.insert("elapsed_ms",double(timer.nsecsElapsed())/1.e6);
             result.insert("status",ok ? "ok" : "failed");
             if (!ok) result.insert("error",error.isEmpty() ? "Opération inconnue" : error);
             results.append(result);
+            ++nextStep;
             if (!report(ok ? "running" : "failed")) return 1;
             if (!ok) return c.cancelled() ? 2 : 1;
             ++c.index;

@@ -1,5 +1,13 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.029 — journal du laboratoire
+
+Le laboratoire enregistre le plan complet avant le premier rendu dans `benchmark.plan.json`. Chaque combinaison backend, caméra et variante possède un état. Les événements horodatés sont écrits dans `benchmark.events.jsonl` et affichés dans le journal de la fenêtre. Un échec indique la phase, l’erreur et les diagnostics du backend. Une annulation identifie les cas non exécutés. Après un arrêt brutal, les états `running` et `pending` permettent de repérer les tests interrompus ou jamais lancés.
+
+Les rapports de scénarios indiquent aussi les étapes restantes. Le scénario PowerShell de la verrière conserve les sorties standard et d’erreur dans chaque dossier de scénario.
+
+La révision `v18_viewer` passe à 009. Aucune campagne ni compilation n’a été lancée pour cette modification.
+
 ## WARP V18.028 — contours d’ombres adaptatifs
 
 La reconstruction des contours parcourait encore toute la carte après chaque mouvement. Le module `shadow_regions_v18` 002 conserve les rangs issus de la profondeur et recalcule les tuiles affectées avec une marge de voisinage. Une modification étendue ou un cache absent déclenche le parcours complet. Les rangs des boîtes fines sont reconstruits depuis la scène à chaque passage.

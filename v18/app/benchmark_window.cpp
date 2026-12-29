@@ -111,7 +111,10 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
             if (errorFile.open(QIODevice::ReadOnly)) detail=QString::fromUtf8(errorFile.readAll()).trimmed();
             QFile reportFile(QDir(runDir_).filePath("scenario.report.json"));
             if (detail.isEmpty() && reportFile.open(QIODevice::ReadOnly)) {
-                const auto rows=QJsonDocument::fromJson(reportFile.readAll()).object().value("results").toArray();
+                const auto report=QJsonDocument::fromJson(reportFile.readAll()).object();
+                detail=report.value("error").toString();
+                if(detail.isEmpty() && report.value("status")=="scene_error")detail="Chargement de scène impossible";
+                const auto rows=report.value("results").toArray();
                 for (const auto& value:rows) {
                     const auto row=value.toObject();
                     if (row.value("status").toString()=="failed") {
@@ -198,7 +201,7 @@ void BenchmarkWindow::cancel() {
     });
 }
 void BenchmarkWindow::resetLog() {
-    stdoutBuffer_.clear(); stderrBuffer_.clear(); reportedSteps_=0;
+    stdoutBuffer_.clear(); stderrBuffer_.clear(); reportedSteps_=0; eventOffset_=0;
 }
 void BenchmarkWindow::record(const QString& line) {
     if (line.trimmed().isEmpty()) return;
@@ -228,6 +231,29 @@ void BenchmarkWindow::drain(bool flush) {
     consume(stdoutBuffer_,"stdout"); consume(stderrBuffer_,"stderr");
 }
 void BenchmarkWindow::poll() {
+    // Read only complete new lines. A writer may still be appending the last
+    // line when the timer fires.
+    QFile events(QDir(runDir_).filePath("benchmark.events.jsonl"));
+    if(events.open(QIODevice::ReadOnly)) {
+        if(events.size()<eventOffset_)eventOffset_=0;
+        if(events.seek(eventOffset_))while(!events.atEnd()) {
+            const auto line=events.readLine();
+            if(!line.endsWith('\n'))break;
+            eventOffset_=events.pos();
+            const auto e=QJsonDocument::fromJson(line).object();
+            if(e.isEmpty())continue;
+            const auto kind=e.value("event").toString();
+            if(e.contains("index")) {
+                QString detail=e.value("reason").toString();
+                if(e.contains("phase"))detail=e.value("phase").toString()+" · image "+
+                    QString::number(e.value("frame").toInt())+" · "+detail;
+                record(QString("Test %1 · %2 · %3 · %4 · %5 %6")
+                    .arg(e.value("index").toInt()+1)
+                    .arg(e.value("backend").toString(),e.value("camera").toString(),
+                         e.value("variant").toString(),kind,detail));
+            } else record("Laboratoire · "+kind+" "+e.value("reason").toString());
+        }
+    }
     QFile report(QDir(runDir_).filePath("scenario.report.json"));
     if (report.open(QIODevice::ReadOnly)) {
         const auto rows=QJsonDocument::fromJson(report.readAll()).object().value("results").toArray();

@@ -19,16 +19,29 @@ function Invoke-RoofScenario([string]$Name,[array]$Steps) {
     $args=@('--scenario-run','--scene',('"{0}"' -f $Scene),
         '--scenario-file',('"{0}"' -f $path),'--scenario-dir',('"{0}"' -f $dir),
         '--scenario-cancel-file',('"{0}"' -f $CancelFile))
-    $p=Start-Process -FilePath $Executable -ArgumentList $args -PassThru
+    $stdout=Join-Path $dir 'stdout.log'
+    $stderr=Join-Path $dir 'stderr.log'
+    [Console]::WriteLine("Scenario $Name · $Backend · $($Steps.Count) steps")
+    $p=Start-Process -FilePath $Executable -ArgumentList $args -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     while (!$p.WaitForExit(1000)) {
         if (Test-Path -LiteralPath $CancelFile) { $p.Kill(); throw 'Scenario cancelled' }
     }
     $reportPath=Join-Path $dir 'scenario.report.json'
     if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $reportPath)) {
-        throw "Scenario $Name failed (code $($p.ExitCode)). See $reportPath"
+        $detail=''
+        if (Test-Path -LiteralPath $reportPath) {
+            try {
+                $failed=Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+                $detail=(@($failed.results | Where-Object status -eq 'failed' |
+                    ForEach-Object { "$($_.name): $($_.error)" }) -join '; ')
+                $detail+=" · Remaining: $(@($failed.remaining).Count)"
+            } catch { $detail='Report unreadable' }
+        }
+        throw "Scenario $Name failed (code $($p.ExitCode)). $detail · See $dir (report, stdout.log, stderr.log)"
     }
     $report=Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     if ($report.status -ne 'completed') { throw "Scenario $Name incomplete" }
+    [Console]::WriteLine("Scenario $Name completed · $(@($report.results).Count) steps")
     return $report
 }
 $probe=Invoke-RoofScenario 'probe' @(@{op='physics.state';name='joints'})
