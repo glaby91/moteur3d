@@ -1080,19 +1080,18 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R004 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth.",
       "dependencies": [
         "function_profile"
       ],
       "sources": [
         "v18/backends/shadow_regions.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow004.h",
-        "v18/backends/backend_module.cpp"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow004.h"
       ]
     },
     {

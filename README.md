@@ -1,5 +1,11 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.038 — correction du registre de compilation
+
+Le registre commun ne référence plus `backend_module.cpp`. CMake le compile déjà séparément pour chaque backend avec son identifiant et ses définitions. La compilation ciblée inclut le test des rangs d’ombre.
+
+Module révisé `shadow_regions_v18` 005.
+
 ## WARP V18.037 — correction de compilation Windows
 
 La première compilation de V18.036 a signalé une variable de direction d’ombre hors portée et une chaîne HLSL trop longue pour MSVC. La direction est désormais disponible pendant la construction de l’atlas. Le shader LT est assemblé à partir de deux chaînes séparées. Les octets HLSL restent identiques. Les optimisations et la simulation V18.036 restent inchangées.
