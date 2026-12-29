@@ -63,9 +63,10 @@ jobs:
           if ($errors.Count) { $errors | Format-List | Out-String | Write-Error; exit 1 }
           $catalog = Get-Content v18/tools/scenarios/catalog.json -Raw | ConvertFrom-Json
           $entry = @($catalog.scenarios | Where-Object id -eq 'module-handoffs-042')
-          if ($entry.Count -ne 1 -or (Get-FileHash $path -Algorithm SHA256).Hash -ne $entry[0].sha256) {
-            throw 'Benchmark catalog checksum mismatch'
-          }
+          if ($entry.Count -ne 1) { throw 'Benchmark catalog entry missing or duplicated' }
+          $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+          Write-Host "Benchmark SHA-256: $actual; expected: $($entry[0].sha256)"
+          if ($actual -ne $entry[0].sha256) { throw 'Benchmark catalog checksum mismatch' }
       - name: Configure targeted build
         run: |
           cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18" -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"

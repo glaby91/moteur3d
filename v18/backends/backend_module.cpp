@@ -41,7 +41,7 @@ struct V18BackendScene {
     AdaptedScene adapted;
     uint64_t resourceRevision = 0, transformRevision = 0;
     std::shared_ptr<m3d::ShadowMap> shadow;
-    m3d::zshadow004::DepthRankCache shadowDepthRanks;
+    m3d::zshadow006::DepthRankCache shadowDepthRanks;
     float shadowHour = -1.f;
     uint64_t shadowRevision = 0;
     bool shadowsEnabled = true;

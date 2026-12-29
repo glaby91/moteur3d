@@ -9,7 +9,7 @@ physique et de BVH. Le scénario vise 18 minutes au maximum par défaut.
 Voir [la campagne](v18/docs/benchmark-handoffs-042.md) pour les limites de mesure.
 
 La révision corrige aussi la direction utilisée lors du calcul des échantillons
-d’ombre du module CPU. Modules concernés `cpu_shading` 007 et
+d’ombre du module CPU. Modules concernés `cpu_shading` 007, `shadow_regions_v18` 007 et
 `v18_viewer` 017.
 
 

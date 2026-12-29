@@ -1,6 +1,6 @@
 #pragma once
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
-#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow004.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
 #include "../../engine/render/function_profile.h"
 #include <algorithm>
 #include <cmath>
@@ -15,7 +15,7 @@ namespace cse::warp::v18backends {
 // light must remain unchanged; callers perform a full fit when that is unsafe.
 inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
     const std::vector<std::pair<m3d::V,m3d::V>>& dirty,m3d::Stats& stats,
-    m3d::zshadow004::DepthRankCache& depthRanks) {
+    m3d::zshadow006::DepthRankCache& depthRanks) {
     using namespace m3d;
     const int width=shadowWidth(target),height=target.size;
     if(dirty.empty() || width<5 || height<5 || width>4096 || height>4096 ||
@@ -148,7 +148,7 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
             profile::Scope timing(profile::Stage::ShadowEdges);
             std::vector<uint8_t> edgeTiles;
             if(!markTiles(width,height,4,2.f*next.span/height,0.f,0.f,edgeTiles))return false;
-            zshadow004::build(next,scene,stats,&edgeTiles,&depthRanks);
+            zshadow006::build(next,scene,stats,&edgeTiles,&depthRanks);
         }
         return true;
     } catch(const std::bad_alloc&) { return false; }
