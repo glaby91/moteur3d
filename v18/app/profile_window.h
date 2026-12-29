@@ -24,9 +24,11 @@ private:
     QCheckBox* enabled_=nullptr;
     QLabel* summary_=nullptr;
     QLabel* gpuSummary_=nullptr;
+    QLabel* physicsSummary_=nullptr;
     QTableWidget* cpu_=nullptr;
     QTableWidget* workers_=nullptr;
     QTableWidget* activities_=nullptr;
+    QTableWidget* handoffs_=nullptr;
     ProfileBar* cpuBar_=nullptr;
     ProfileBar* gpuBar_=nullptr;
     QTimer* timer_=nullptr;

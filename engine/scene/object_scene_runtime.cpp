@@ -291,6 +291,8 @@ void Runtime::markDrawItemChanged(size_t index) {
 
 std::vector<size_t> Runtime::changedDrawItemsSince(uint64_t revision) const {
     std::vector<size_t> result;
+    // A stationary scene needs no traversal of the historical changed set.
+    if(revision>=revision_)return result;
     for(const size_t index:changedDrawItems_)
         if(drawItems_[index].transformRevision>revision)result.push_back(index);
     return result;

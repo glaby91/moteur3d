@@ -4,11 +4,12 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <functional>
 namespace cse::warp::viewer {
 class ScenePhysics;
 class ScenePhysicsRunner final {
 public:
-    explicit ScenePhysicsRunner(ScenePhysics& physics);
+    explicit ScenePhysicsRunner(ScenePhysics& physics,std::function<void()> changed={});
     ~ScenePhysicsRunner();
     ScenePhysicsRunner(const ScenePhysicsRunner&)=delete;
     ScenePhysicsRunner& operator=(const ScenePhysicsRunner&)=delete;
@@ -25,7 +26,8 @@ private:
     std::chrono::steady_clock::time_point lastRateUpdate_{};
     std::mutex mutex_;
     std::condition_variable wake_;
-    bool stop_=false;
+    std::atomic<bool> stop_{false};
+    std::function<void()> notify_;
     std::thread thread_;
 };
 }

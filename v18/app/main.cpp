@@ -193,7 +193,10 @@ public:
     std::function<void(const QString&)> log;
     std::function<void(const QString&)> diagnostics;
     std::function<void(double,double)> presentationRate;
-    void setScenePhysics(ScenePhysics* physics) { physics_=physics; }
+    void setScenePhysics(ScenePhysics* physics) {
+        physics_=physics;
+        if(physics_)physics_->setProfiling(profiling_);
+    }
     bool automated = false;
 
     void setCamera(int index) {
@@ -254,6 +257,7 @@ public:
     }
     void setProfiling(bool enabled) {
         profiling_=enabled;
+        if(physics_)physics_->setProfiling(enabled);
         request_.options.functionProfiling=enabled;
         if(enabled && !automated) profileTimer_.start(); else profileTimer_.stop();
         invalidate();
@@ -305,12 +309,20 @@ public:
     QString prepareFrame(bool native=true) {
         cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::FramePrepare);
         if (width()<1 || height()<1) return "Fenêtre de rendu vide";
+        frameTrace_=PipelineHandoffs(request_.options.functionProfiling);
         std::string message;
         preparedPhysicsStep_=0;
-        const bool published=physics_ ? physics_->publishLatest(message,preparedPhysicsStep_) :
-            scene_.runtime->applyPendingTransforms(message);
+        bool published=false;
+        {
+            HandoffScope handoff(&frameTrace_,Handoff::PhysicsPublish);
+            published=physics_ ? physics_->publishLatest(message,preparedPhysicsStep_,&frameTrace_) :
+                scene_.runtime->applyPendingTransforms(message);
+        }
         if (!published) return QString::fromStdString(message);
-        request_.scene=render::makeSceneDrawView(scene_.runtime);
+        {
+            HandoffScope handoff(&frameTrace_,Handoff::SceneView);
+            request_.scene=render::makeSceneDrawView(scene_.runtime);
+        }
         const auto ratio=devicePixelRatioF();
         const QSize size=renderSize_.isEmpty() ? QSize(qRound(width()*ratio),qRound(height()*ratio)) : renderSize_;
         QSize renderSize=size;
@@ -367,7 +379,7 @@ public:
     QString renderFrame(QImage* image=nullptr) {
         auto problem=prepareFrame(false);
         if (!problem.isEmpty()) return problem;
-        auto frame=worker_.renderSync(request_);
+        auto frame=worker_.renderSync(request_,frameTrace_);
         if (!frame.error.isEmpty()) return frame.error;
         if (image) *image=frame.image;
         acceptFrame(std::move(frame),preparedPhysicsStep_);
@@ -412,7 +424,7 @@ protected:
                         if (nativeWindow_) { if(dirty_) invalidate(); }
                         else update();
                     },Qt::QueuedConnection);
-                });
+                },frameTrace_);
             }
         }
     }
@@ -562,6 +574,7 @@ private:
     physics::CharacterController character_;
     RenderWorker worker_;
     render::RenderRequest request_;
+    PipelineHandoffs frameTrace_;
     QSize renderSize_;
     QImage lastImage_;
     QTimer tick_;
@@ -590,6 +603,7 @@ private:
 
 class Viewer final : public QMainWindow {
 public:
+    ~Viewer() override { physicsRunner_.reset(); }
     Viewer(Scene data, bool software, bool captureMode, const QString& initialBackend,const QString& sceneFolder, UpdateService& updates) : scene_(std::move(data)), physics_(scene_.runtime),
         authoredLighting_(scene_.lighting) {
         sceneFolder_=sceneFolder;
@@ -894,6 +908,7 @@ private:
         if (obj.isEmpty()) return;
         if(profileWindow_) profileWindow_->acceptFrame(obj);
         obj.remove("function_profile"); // avoid logging changing timing values every frame
+        obj.remove("pipeline_handoffs");
         const auto formatted=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented));
         if (formatted==lastDiagnostics_) return;
         lastDiagnostics_=formatted;
@@ -1036,19 +1051,20 @@ private:
         connect(toggle,&QPushButton::clicked,this,[this]{ togglePhysics(); });
         connect(enabled,&QCheckBox::toggled,this,[this](bool on){ physics_.setEnabled(on); view_->setPhysicsEnabled(on); appendLog(on?"Physique active":"Physique en pause"); });
         physicsDock_=dock("Moteur physique",physics);
-        physicsRunner_=std::make_unique<ScenePhysicsRunner>(physics_);
+        physicsClock_.start();
+        physicsRunner_=std::make_unique<ScenePhysicsRunner>(physics_,[this] {
+            QMetaObject::invokeMethod(this,[this] {
+                if(!physicsRunner_ || !physicsRunner_->takeChanged())return;
+                view_->refresh();
+                if(!physics_.moving() || physicsClock_.elapsed()>=250) {
+                    updatePhysicsPanel(); physicsClock_.restart();
+                }
+            },Qt::QueuedConnection);
+        });
         view_->setScenePhysics(&physics_);
         view_->presentationRate=[this](double fps,double renderMs) {
             if(physicsRunner_)physicsRunner_->setPresentationFps(fps,renderMs);
         };
-        physicsTimer_.setTimerType(Qt::PreciseTimer);
-        physicsTimer_.setInterval(5); physicsClock_.start();
-        connect(&physicsTimer_,&QTimer::timeout,this,[this]{
-            if (!physicsRunner_->takeChanged()) return;
-            view_->refresh();
-            if (!physics_.moving() || physicsClock_.elapsed()>=250) { updatePhysicsPanel(); physicsClock_.restart(); }
-        });
-        physicsTimer_.start();
         auto* environment=new QWidget;
         auto* form=new QFormLayout(environment);
         auto* hour=new QDoubleSpinBox(environment); hour->setRange(0,23.99); hour->setDecimals(2);
@@ -1185,7 +1201,6 @@ private:
     QString lastDiagnostics_;
     std::function<void(const QString&)> moduleBackendChanged_;
     QTreeWidget* jointState_=nullptr;
-    QTimer physicsTimer_;
     QElapsedTimer physicsClock_;
     bool maximized_ = false;
     int lastBackendIndex_=0;

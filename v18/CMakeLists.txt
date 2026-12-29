@@ -58,6 +58,9 @@ if(WARP_BUILD_BACKEND_MODULES)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(warp_v18_pipeline_handoffs_test tests/pipeline_handoffs_test.cpp)
+    add_test(NAME warp_v18_pipeline_handoffs_test COMMAND warp_v18_pipeline_handoffs_test)
+    set_tests_properties(warp_v18_pipeline_handoffs_test PROPERTIES LABELS "quick;v18;pipeline")
     add_executable(warp_v18_shadow_depth_ranks_test tests/shadow_depth_ranks_test.cpp)
     target_include_directories(warp_v18_shadow_depth_ranks_test PRIVATE
         "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")

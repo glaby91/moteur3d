@@ -105,8 +105,24 @@ struct ProfileTotal {
 };
 using ProfileGroup=std::map<QString,ProfileTotal>;
 struct ProfileSummary {
-    ProfileGroup main,workers,gpu;
-    int frames=0;
+    ProfileGroup main,workers,gpu,handoffs;
+    int frames=0,handoffFrames=0;
+    double capturedItems=0,baseCopiedItems=0,workerCopiedItems=0;
+    void addHandoffs(const QJsonObject& p) {
+        if(p.isEmpty())return;
+        ++handoffFrames;
+        capturedItems+=p.value("captured_items").toDouble();
+        baseCopiedItems+=p.value("base_copied_items").toDouble();
+        workerCopiedItems+=p.value("worker_copied_items").toDouble();
+        for(const auto& v:p.value("stages").toArray()) {
+            const auto o=v.toObject();const auto name=o.value("name").toString();
+            if(name.isEmpty())continue;
+            auto& t=handoffs[name];++t.frames;
+            const double ms=o.value("ms").toDouble();
+            t.exclusive+=ms;t.inclusive+=ms;t.maximum=std::max(t.maximum,ms);
+            t.calls+=o.value("calls").toDouble();
+        }
+    }
     void add(const QJsonObject& p) {
         if(p.isEmpty())return;
         ++frames;
@@ -138,6 +154,17 @@ struct ProfileSummary {
     }
     QJsonObject toJson() const {
         return {{"reported_frames",frames},{"main",json(main)},{"workers",json(workers)},{"gpu",json(gpu)}};
+    }
+    QJsonObject handoffsJson() const {
+        QJsonArray rows;
+        for(const auto& entry:handoffs) {
+            const auto& t=entry.second;
+            rows.append(QJsonObject{{"name",entry.first},{"reported_frames",t.frames},
+                {"mean_ms",t.inclusive/t.frames},{"max_ms",t.maximum},{"calls",t.calls}});
+        }
+        return {{"reported_frames",handoffFrames},{"stages",rows},
+            {"captured_items",capturedItems},{"base_copied_items",baseCopiedItems},
+            {"worker_copied_items",workerCopiedItems}};
     }
 };
 QString csvCell(QString s) { s.replace('"',"\"\""); return '"'+s+'"'; }
@@ -377,7 +404,7 @@ int runBenchmark(const QStringList& args) {
                     auto frame=[&] {
                         RenderWatchdog::Guard guard(watchdog,{{"index",completedCases},{"frame",i},
                             {"backend",backend},{"camera",scene.viewpoints[view].id},{"variant",variant}});
-                        return worker.renderSync(request);
+                        return worker.renderSync(request,PipelineHandoffs(true));
                     }();
                     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
                     const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
@@ -412,7 +439,9 @@ int runBenchmark(const QStringList& args) {
                         }
                         wall.push_back(ms);renderTime.push_back(frame.milliseconds);
                         profile.add(diag.value("function_profile").toObject());
+                        profile.addHandoffs(diag.value("pipeline_handoffs").toObject());
                         lastDiagnostics=diag;lastDiagnostics.remove("function_profile");
+                        lastDiagnostics.remove("pipeline_handoffs");
                         if(raw.size()<256)raw.append(QJsonObject{{"wall_ms",ms},{"worker_ms",frame.milliseconds}});
                         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-measuredStart).count();
                         const auto now=std::chrono::steady_clock::now();
@@ -451,6 +480,7 @@ int runBenchmark(const QStringList& args) {
                 row.insert("raw_samples_limited",wall.size()>256);
                 row.insert("backend_diagnostics",lastDiagnostics);
                 row.insert("function_profile",profile.toJson());
+                row.insert("pipeline_handoffs",profile.handoffsJson());
                 row.insert("wall",statistics(wall)); row.insert("worker",statistics(renderTime)); row.insert("samples",raw);
                 if(failure.isEmpty()) row.insert("comparison",compare(baseline,meta,row));
                 results.append(row);

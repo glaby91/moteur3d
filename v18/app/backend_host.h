@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include "gpu_presenter.h"
+#include "pipeline_handoffs.h"
 
 namespace cse::warp::viewer {
 
@@ -16,7 +17,8 @@ public:
     explicit BackendHost(bool software,CseWarpProgressV1 progress={});
     ~BackendHost();
     bool select(const QString& id, QString& error);
-    bool render(const render::RenderRequest& request, QImage& image, QString& error, QString* diagnostics=nullptr);
+    bool render(const render::RenderRequest& request, QImage& image, QString& error,
+                QString* diagnostics=nullptr,PipelineHandoffs* trace=nullptr);
     QString name() const { return id_; }
     void close();
 private:

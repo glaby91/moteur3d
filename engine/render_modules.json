@@ -919,12 +919,12 @@
     },
     {
       "id": "object_scene_runtime",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Version-neutral object placements, resource resolution and per-instance transform command queue; draw items expose stable mesh/material resources and the catalog lifetime.",
+      "description": "Version-neutral object placements and transform commands. R007 skips historical change traversal when the scene revision is already current.",
       "dependencies": [
         "object_scene_model",
         "scene_resources"
@@ -990,17 +990,18 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "015",
+      "revision": "016",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Windows Qt viewer and benchmark laboratory with backend verification, per-frame watchdog, local image comparisons and scene update timings. R015 records the active scenario step before execution and reports it after a process interruption. Partial campaigns no longer show an unconditional full progress bar. Exclusive function comparisons flag the 5% target against a matched baseline.",
+      "description": "Qt viewer and laboratory. R016 coordinates acknowledged scene snapshots, event-driven idle physics and measured handoffs between the host and backends.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
         "physics_runtime_v18",
-        "benchmark_catalog_v18"
+        "benchmark_catalog_v18",
+        "pipeline_handoffs_v18"
       ],
       "sources": [
         "v18/app/viewer_scene.h",
@@ -1034,7 +1035,9 @@
         "v18/app/render_worker.h",
         "v18/app/render_worker.cpp",
         "v18/app/backend_host.h",
-        "v18/app/backend_host.cpp"
+        "v18/app/backend_host.cpp",
+        "v18/app/profile_window.h",
+        "v18/app/profile_window.cpp"
       ]
     },
     {
@@ -1134,6 +1137,18 @@
       ],
       "sources": [
         "engine/render/backend_contract.h"
+      ]
+    },
+    {
+      "id": "pipeline_handoffs_v18",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": true,
+      "description": "Opt-in wall-time measurements at V18 scene, worker, host and backend boundaries, with snapshot revision selection and independent physics counters.",
+      "sources": [
+        "v18/app/pipeline_handoffs.h"
       ]
     }
   ]

@@ -1,8 +1,8 @@
 name: WARP V18 targeted Windows build
-# Validate and package WARP V18.040 with the targeted Windows build.
+# Validate and package WARP V18.041 with the targeted Windows build.
 # Rebuild with independently versioned civic-main scene SCENE-18.001.
 # Build V18.024 with independently published civic scene.
-run-name: V18.040 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
+run-name: V18.041 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
     paths:

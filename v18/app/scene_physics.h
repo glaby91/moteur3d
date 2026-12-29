@@ -9,9 +9,13 @@
 #include <cstdint>
 #include <cstddef>
 #include <mutex>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <vector>
 
 namespace cse::warp::viewer {
+struct PipelineHandoffs;
 
 // Executes the scene's authored prismatic joints on the physics world.
 class ScenePhysics final {
@@ -20,18 +24,22 @@ public:
     bool available() const { return !joints_.empty(); }
     bool moving() const;
     bool enabled() const { std::lock_guard<std::recursive_mutex> lock(mutex_); return enabled_; }
-    void setEnabled(bool value) { std::lock_guard<std::recursive_mutex> lock(mutex_); enabled_=value; }
+    void setEnabled(bool value);
     void toggle();
     void setTarget(int joint, float fraction);
     bool configure(int joint, float speed, float force, float resistance);
     void step(float seconds,bool queueToScene=true);
+    void setProfiling(bool enabled);
+    std::chrono::steady_clock::time_point waitForMovement(const std::atomic<bool>& stopping);
+    void wakeRunner();
     // Publish a coherent pose and the physics sequence represented by it.
-    bool publishLatest(std::string& error,std::uint64_t& sequence);
+    bool publishLatest(std::string& error,std::uint64_t& sequence,PipelineHandoffs* trace=nullptr);
     QJsonArray state() const;
     QStringList describe() const;
     QStringList scriptDescription() const;
     std::function<void(const QString&)> log;
 private:
+    bool movingUnlocked() const;
     struct Joint {
         std::string instance, part, body, slider;
         physics::Vec3 axis;
@@ -40,6 +48,8 @@ private:
         std::size_t sliderIndex=0;
     };
     mutable std::recursive_mutex mutex_;
+    std::condition_variable_any movementWake_;
+    std::chrono::steady_clock::time_point movementStart_{};
     std::shared_ptr<scene::Runtime> runtime_;
     physics::World world_;
     std::vector<Joint> joints_;
@@ -47,6 +57,10 @@ private:
     std::uint64_t sequence_=0;
     // Accessed by the presentation thread only.
     std::uint64_t publishedSequence_=0;
+    // Independent physics-thread work since the last presentation snapshot.
+    bool profiling_=false;
+    std::uint64_t profileSteps_=0;
+    double profileWorkMs_=0,profileMaxMs_=0;
 };
 } // namespace cse::warp::viewer
 

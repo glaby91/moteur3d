@@ -120,6 +120,13 @@ ProfileWindow::ProfileWindow(QWidget* parent):QDialog(parent) {
     threadNote->setWordWrap(true); tl->addWidget(threadNote);
     workers_=table(threads,{"Fonction","Part","Exclusif ms","Inclusif ms","Max ms","Appels"});
     tl->addWidget(workers_); tabs->addTab(threads,"Threads CPU");
+    auto* pipeline=new QWidget(tabs); auto* pl=new QVBoxLayout(pipeline);
+    auto* pipelineNote=new QLabel("Durées CPU aux échanges entre modules. L’attente du worker et la physique peuvent se chevaucher avec le rendu. L’appel du backend peut inclure une attente GPU.",pipeline);
+    pipelineNote->setWordWrap(true); pl->addWidget(pipelineNote);
+    physicsSummary_=new QLabel("Physique indépendante · aucune mesure",pipeline); pl->addWidget(physicsSummary_);
+    handoffs_=table(pipeline,{"Échange","Moyenne / image ms","Max / image ms","Appels"});
+    pl->addWidget(handoffs_,1);
+    tabs->addTab(pipeline,"Échanges");
     auto* global=new QWidget(tabs); auto* gl=new QVBoxLayout(global);
     auto* note=new QLabel("Activités de l’application depuis la dernière remise à zéro. Les durées peuvent se chevaucher.",global);
     note->setWordWrap(true); gl->addWidget(note);
@@ -145,8 +152,9 @@ void ProfileWindow::setCollecting(bool enabled) {
 }
 void ProfileWindow::acceptFrame(const QJsonObject& metrics) {
     if(!enabled_->isChecked())return;
-    const auto frame=metrics.value("function_profile").toObject();
+    auto frame=metrics.value("function_profile").toObject();
     if(frame.isEmpty())return;
+    frame.insert("pipeline_handoffs",metrics.value("pipeline_handoffs"));
     const auto backend=metrics.value("backend").toString();
     if(backend_!=backend) {frames_.clear();backend_=backend;}
     frames_.push_back(frame);
@@ -201,6 +209,42 @@ void ProfileWindow::refresh() {
             : "GPU · "+number(total)+" ms · dernière mesure disponible, potentiellement différée");
         gpuBar_->setSegments(std::move(gpu));
     }
+    // Handoffs can overlap across threads. Display wall times without a
+    // percentage breakdown.
+    struct HandoffRow {double sum=0,maximum=0,calls=0;};
+    std::map<QString,HandoffRow> exchanges;
+    size_t measured=0,physicsFrames=0;
+    double physicsMs=0,physicsMax=0,physicsSteps=0;
+    const size_t recent=std::min<size_t>(30,frames_.size());
+    for(size_t i=frames_.size()-recent;i<frames_.size();++i) {
+        const auto p=frames_[i].value("pipeline_handoffs").toObject();
+        if(p.isEmpty())continue;
+        ++measured;
+        for(const auto& v:p.value("stages").toArray()) {
+            const auto o=v.toObject();const auto name=o.value("name").toString();
+            if(name.isEmpty())continue;
+            auto& row=exchanges[name];const double ms=o.value("ms").toDouble();
+            row.sum+=ms;row.maximum=std::max(row.maximum,ms);row.calls+=o.value("calls").toDouble();
+        }
+        if(p.value("physics_observed").toBool()) {
+            ++physicsFrames;physicsMs+=p.value("physics_work_ms").toDouble();
+            physicsSteps+=p.value("physics_steps").toDouble();
+            physicsMax=std::max(physicsMax,p.value("physics_max_step_ms").toDouble());
+        }
+    }
+    std::vector<std::pair<QString,HandoffRow>> ordered(exchanges.begin(),exchanges.end());
+    std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.second.sum>b.second.sum;});
+    handoffs_->setRowCount(int(ordered.size()));
+    for(int i=0;i<int(ordered.size());++i) {
+        const auto& row=ordered[size_t(i)];
+        const QStringList cells{row.first,number(measured ? row.second.sum/measured : 0),
+            number(row.second.maximum),QString::number(qulonglong(row.second.calls))};
+        for(int j=0;j<cells.size();++j)handoffs_->setItem(i,j,new QTableWidgetItem(cells[j]));
+    }
+    physicsSummary_->setText(physicsFrames
+        ? QString("Physique indépendante · %1 pas · %2 ms/pas en moyenne · max %3 ms")
+            .arg(qulonglong(physicsSteps)).arg(number(physicsSteps ? physicsMs/physicsSteps : 0)).arg(number(physicsMax))
+        : "Physique indépendante · aucune mesure");
     const auto snapshot=cse::warp::profile::activitySnapshot();
     std::vector<Row> rows;
     for(size_t i=0;i<cse::warp::profile::activityCount;++i) {

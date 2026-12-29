@@ -1,5 +1,17 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.041 — organisation des échanges entre modules
+
+La capture scène → rendu ne recopie plus systématiquement toutes les pièces déjà modifiées depuis le chargement. Le worker confirme la dernière révision appliquée. Les images en attente peuvent être remplacées tout en conservant les changements nécessaires. Une base complète reste disponible si les révisions sont incompatibles.
+
+L’hôte des backends tient compte des changements de points de mise au point des ombres. Le parcours de repli évite aussi de construire une liste temporaire de tous les indices. Le thread physique attend une commande lorsqu’aucune articulation ne bouge et reprend à partir de l’heure de démarrage du mouvement. Les demandes synchrones attendent une place dans la file de rendu.
+
+L’onglet **Échanges** de **Profilage** détaille les temps de passage entre modules et le coût des pas physiques. Le laboratoire exporte ces mesures dans `pipeline_handoffs` avec les compteurs de copies. Les durées CPU, les attentes et les horodatages GPU sont interprétés séparément. La [description des responsabilités et des mesures](v18/docs/pipeline-handoffs.md) précise les limites.
+
+Le [modèle de suivi des révisions](v18/tests/pipeline_handoffs_simulation.py) a réussi 100 scénarios déterministes. Il a capturé 663 312 éléments contre 3 925 736 avec la base fixe dans ce modèle. Ce résultat porte sur des copies simulées. Les gains de temps sur WARP restent à mesurer.
+
+Modules révisés `object_scene_runtime` 007 et `v18_viewer` 016. Nouveau module `pipeline_handoffs_v18` 001. Aucune compilation de WARP ni exécution GPU pour cette révision.
+
 ## WARP V18.040 — déplacement de la verrière et mesures
 
 Les images de la verrière restent calculées à chaque pas de physique. Le relevé précédent montrait des reconstructions DX11 et Vulkan coûteuses après un déplacement, ainsi que des coûts d’ombres ponctuellement élevés. Cette révision prépare quatre corrections.

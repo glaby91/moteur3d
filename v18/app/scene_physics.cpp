@@ -1,4 +1,5 @@
 #include "scene_physics.h"
+#include "pipeline_handoffs.h"
 #include "../../engine/render/function_profile.h"
 
 #include <QJsonArray>
@@ -62,10 +63,30 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
 }
 bool ScenePhysics::moving() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return movingUnlocked();
+}
+bool ScenePhysics::movingUnlocked() const {
     if (!enabled_) return false;
     const auto& sliders=world_.sliders();
     for (const auto& j:joints_) if (sliders[j.sliderIndex].motor==physics::MotorState::Enabled) return true;
     return false;
+}
+void ScenePhysics::setEnabled(bool value) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const bool wasMoving=movingUnlocked();
+    enabled_=value;
+    if(!wasMoving && movingUnlocked())movementStart_=std::chrono::steady_clock::now();
+    movementWake_.notify_all();
+}
+std::chrono::steady_clock::time_point ScenePhysics::waitForMovement(const std::atomic<bool>& stopping) {
+    std::unique_lock<std::recursive_mutex> lock(mutex_);
+    movementWake_.wait(lock,[&]{return stopping.load() || movingUnlocked();});
+    return movementStart_;
+}
+void ScenePhysics::wakeRunner() {
+    // Synchronize with the wait predicate to avoid a lost shutdown wakeup.
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    movementWake_.notify_all();
 }
 void ScenePhysics::toggle() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -77,9 +98,14 @@ void ScenePhysics::toggle() {
 void ScenePhysics::setTarget(int index, float fraction) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!enabled_ || !std::isfinite(fraction) || index<0 || index>=int(joints_.size())) return;
+    const bool wasMoving=movingUnlocked();
     const auto& j=joints_[size_t(index)];
     const float target=j.maximum+(j.minimum-j.maximum)*std::clamp(fraction,0.f,1.f);
     world_.setTarget(j.slider,target); world_.enableMotor(j.slider,true);
+    if(!wasMoving && movingUnlocked()) {
+        movementStart_=std::chrono::steady_clock::now();
+        movementWake_.notify_all();
+    }
 }
 bool ScenePhysics::configure(int index, float speed, float force, float resistance) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -90,6 +116,7 @@ void ScenePhysics::step(float seconds,bool queueToScene) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Physics);
     if (!enabled_) return;
+    const auto start=profiling_ ? PipelineHandoffs::Clock::now() : PipelineHandoffs::Clock::time_point{};
     world_.step(seconds);
     bool changed=false;
     const auto& sliders=world_.sliders();
@@ -103,12 +130,26 @@ void ScenePhysics::step(float seconds,bool queueToScene) {
             {j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last});
     }
     if(changed)++sequence_;
+    if(profiling_) {
+        const double ms=std::chrono::duration<double,std::milli>(PipelineHandoffs::Clock::now()-start).count();
+        ++profileSteps_; profileWorkMs_+=ms; profileMaxMs_=std::max(profileMaxMs_,ms);
+    }
 }
-bool ScenePhysics::publishLatest(std::string& error,std::uint64_t& sequence) {
+void ScenePhysics::setProfiling(bool enabled) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if(profiling_==enabled)return;
+    profiling_=enabled; profileSteps_=0; profileWorkMs_=profileMaxMs_=0;
+}
+bool ScenePhysics::publishLatest(std::string& error,std::uint64_t& sequence,PipelineHandoffs* trace) {
     std::vector<Joint> poses;
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         sequence=sequence_;
+        if(trace && trace->enabled && profiling_) {
+            trace->physicsObserved=true; trace->physicsSteps=profileSteps_;
+            trace->physicsWorkMs=profileWorkMs_; trace->physicsMaxStepMs=profileMaxMs_;
+            profileSteps_=0; profileWorkMs_=profileMaxMs_=0;
+        }
         if(sequence!=publishedSequence_)
             for(const auto& joint:joints_)
                 if(joint.revision>publishedSequence_)poses.push_back(joint);

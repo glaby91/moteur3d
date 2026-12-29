@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <utility>
 namespace cse::warp::viewer {
-ScenePhysicsRunner::ScenePhysicsRunner(ScenePhysics& physics)
-    : physics_(physics), thread_([this]{run();}) {}
+ScenePhysicsRunner::ScenePhysicsRunner(ScenePhysics& physics,std::function<void()> changed)
+    : physics_(physics), notify_(std::move(changed)), thread_([this]{run();}) {}
 ScenePhysicsRunner::~ScenePhysicsRunner() {
-    { std::lock_guard<std::mutex> lock(mutex_); stop_=true; }
+    stop_.store(true);
+    physics_.wakeRunner();
     wake_.notify_all();
     if(thread_.joinable())thread_.join();
 }
@@ -27,27 +29,30 @@ void ScenePhysicsRunner::setPresentationFps(double fps,double renderMilliseconds
 }
 void ScenePhysicsRunner::run() {
     using Clock=std::chrono::steady_clock;
-    auto previous=Clock::now();
+    Clock::time_point previous{}, movementStart{};
     double accumulator=0.;
-    std::unique_lock<std::mutex> lock(mutex_);
-    while(!stop_) {
-        lock.unlock();
-        const bool moving=physics_.moving();
+    while(!stop_.load()) {
+        const auto start=physics_.waitForMovement(stop_);
+        if(stop_.load())break;
+        if(start!=movementStart) {
+            movementStart=start;
+            previous=start;
+            accumulator=0.;
+        }
         const auto now=Clock::now();
-        if(moving) {
-            accumulator+=std::chrono::duration<double>(now-previous).count();
-            const double dt=1./targetHz_.load();
-            // The simulation owns wall time. Rendering never blocks this loop.
-            while(accumulator>=dt) {
-                physics_.step(float(dt),false);
-                changed_.store(true);
-                accumulator-=dt;
-                if(!physics_.moving()) { accumulator=0.;break; }
-            }
-        } else accumulator=0.;
+        accumulator+=std::chrono::duration<double>(now-previous).count();
+        const double dt=1./targetHz_.load();
+        // The simulation owns wall time. Rendering never blocks this loop.
+        while(accumulator>=dt && !stop_.load()) {
+            physics_.step(float(dt),false);
+            // Only one presentation notification may be outstanding.
+            if(!changed_.exchange(true) && notify_)notify_();
+            accumulator-=dt;
+            if(!physics_.moving()) { accumulator=0.;break; }
+        }
         previous=now;
-        lock.lock();
-        wake_.wait_for(lock,std::chrono::milliseconds(2),[this]{return stop_;});
+        std::unique_lock<std::mutex> lock(mutex_);
+        wake_.wait_for(lock,std::chrono::milliseconds(2),[this]{return stop_.load();});
     }
 }
 }

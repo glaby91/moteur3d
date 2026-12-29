@@ -72,8 +72,21 @@ struct BackendHost::Snapshot {
     std::vector<scene::ZEscargotPolicy> drawPolicies;
     std::vector<CseWarpDrawItemV1> draws;
     std::vector<std::vector<const char*>> semantics;
+    std::vector<float> shadowFocus;
     uint64_t resourceRevision = 0;
 };
+
+namespace {
+bool sameShadowFocus(const std::vector<float>& stored,const std::vector<scene::Vec3>& requested) {
+    const size_t count=std::min<size_t>(requested.size(),64);
+    if(stored.size()!=count*3)return false;
+    for(size_t i=0;i<count;++i) {
+        const auto& p=requested[i];
+        if(stored[3*i]!=float(p.x) || stored[3*i+1]!=float(p.y) || stored[3*i+2]!=float(p.z))return false;
+    }
+    return true;
+}
+}
 
 BackendHost::BackendHost(bool software,CseWarpProgressV1 progress) : software_(software),progress_(progress) {}
 BackendHost::~BackendHost() { close(); }
@@ -118,11 +131,12 @@ bool BackendHost::select(const QString& id, QString& error) {
 
 bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<scene::Vec3>& shadowFocus, QString& error) {
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::BackendPrepare);
-    if (snapshot_ && snapshot_->view.owner == view.owner &&
+    const bool sameFocus=snapshot_ && sameShadowFocus(snapshot_->shadowFocus,shadowFocus);
+    if (sameFocus && snapshot_->view.owner == view.owner &&
         snapshot_->view.resources == view.resources && snapshot_->view.sceneGeneration==view.sceneGeneration &&
         snapshot_->view.transformRevision == view.transformRevision)
         return true;
-    const bool compatible=snapshot_ && scene_ && api_->update_scene &&
+    const bool compatible=sameFocus && scene_ && api_->update_scene &&
         snapshot_->view.owner==view.owner && snapshot_->view.resources==view.resources &&
         snapshot_->view.sceneGeneration==view.sceneGeneration && snapshot_->draws.size()==view.itemCount && view.items &&
         snapshot_->drawPolicies.size()==view.itemCount;
@@ -130,16 +144,12 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
         const bool incremental=view.changedIndices &&
             snapshot_->view.transformRevision>=view.changeBaseRevision &&
             snapshot_->view.transformRevision<=view.transformRevision;
-        std::vector<size_t> all;
-        if(!incremental) {
-            all.reserve(view.itemCount);
-            for(size_t i=0;i<view.itemCount;++i)all.push_back(i);
-        }
-        const auto& candidates=incremental ? *view.changedIndices : all;
+        const size_t candidateCount=incremental ? view.changedIndices->size() : view.itemCount;
         bool samePolicies=true;
         std::vector<CseWarpTransformUpdateV1> changes;
         std::vector<size_t> changedDraws;
-        for(const size_t i:candidates) {
+        for(size_t candidate=0;candidate<candidateCount;++candidate) {
+            const size_t i=incremental ? (*view.changedIndices)[candidate] : candidate;
             if(i>=view.itemCount || snapshot_->drawPolicies[i]!=view.items[i].zEscargotPolicy) {
                 samePolicies=false;break;
             }
@@ -271,7 +281,7 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
     desc.material_count=uint32_t(s->materials.size()); desc.draw_item_count=uint32_t(s->draws.size());
     desc.resource_revision=s->resourceRevision; desc.transform_revision=view.transformRevision;
     desc.meshes=s->meshes.data(); desc.textures=s->textures.data(); desc.materials=s->materials.data(); desc.draw_items=s->draws.data();
-    std::vector<float> focus;
+    auto& focus=s->shadowFocus;
     for (size_t i=0;i<std::min<size_t>(shadowFocus.size(),64);++i) {
         const auto p=shadowFocus[i]; focus.insert(focus.end(),{float(p.x),float(p.y),float(p.z)});
     }
@@ -285,11 +295,16 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
     snapshot_ = std::move(s); return true;
 }
 
-bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error, QString* diagnostics) {
+bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error,
+                         QString* diagnostics,PipelineHandoffs* trace) {
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::BackendRender);
     error.clear();
     if(progress_.report)progress_.report(progress_.user_data,CSE_WARP_PROGRESS_PREPARE);
-    if (!api_ || !prepare(request.scene, request.shadowFocusPoints, error)) return false;
+    {
+        HandoffScope timing(trace,Handoff::BackendPrepare);
+        if (!api_ || !prepare(request.scene, request.shadowFocusPoints, error)) return false;
+    }
+    HandoffScope encode(trace,Handoff::HostEncode);
     const auto extent=request.output.extent;
     if (!extent.width || !extent.height || extent.width > 16384 || extent.height > 16384) {
         error=QStringLiteral("Résolution invalide"); return false;
@@ -411,6 +426,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     const double aspect=double(extent.width)/extent.height;
     const double tangent=std::tan(camera.fieldOfViewDegrees*0.008726646259971648) *
         (camera.fieldOfViewAxis == render::FieldOfViewAxis::Vertical ? aspect : 1.0);
+    encode.finish();
     for (unsigned pass=0; pass<passes; ++pass) {
         if (passes > 1) {
             const unsigned columns=passes==8 ? 4 : 2, rows=passes/columns;
@@ -420,7 +436,11 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             const auto shifted=target+(right*dx+vertical*dy)*scale;
             frame.camera.target[0]=shifted.x(); frame.camera.target[1]=shifted.y(); frame.camera.target[2]=shifted.z();
         }
-        const auto status=api_->render(instance_, scene_, &frame, &output, &result);
+        CseWarpBackendStatus status;
+        {
+            HandoffScope timing(trace,Handoff::BackendCall);
+            status=api_->render(instance_, scene_, &frame, &output, &result);
+        }
         if(progress_.report)progress_.report(progress_.user_data,CSE_WARP_PROGRESS_READBACK);
         if (status != CSE_WARP_BACKEND_OK) {
             error=QString::fromUtf8(message);
@@ -430,7 +450,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
                 close();
                 if (!select(id,error)) return false;
                 forceReadback_=true;
-                if (!render(request,image,error,diagnostics)) return false;
+                if (!render(request,image,error,diagnostics,trace)) return false;
                 if (diagnostics) {
                     auto data=QJsonDocument::fromJson(diagnostics->toUtf8()).object();
                     data.insert("native_present_fallback",reason.isEmpty() ? QString::number(status) : reason);
@@ -441,6 +461,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             if (error.isEmpty()) error=QStringLiteral("Échec du backend (%1)").arg(status);
             return false;
         }
+        HandoffScope resolve(trace,Handoff::HostResolve);
         if(passes>1) {
             const auto update=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
                 result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1)))))
@@ -462,6 +483,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             }
         }
     }
+    HandoffScope resolve(trace,Handoff::HostResolve);
     if (passes>1) for (uint32_t y=0;y<extent.height;++y) {
         auto* row=reinterpret_cast<QRgb*>(image.scanLine(int(y)));
         for (uint32_t x=0;x<extent.width;++x) {
@@ -473,12 +495,15 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         int(std::min<uint32_t>(result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))))).object();
     const bool gpuRain=backendDiag.value("weather").toObject().value("rain_applied").toBool();
     const bool rainDrawn=gpuRain || drawRain(image,request);
+    resolve.finish();
     if (displayNative && !backendNative) {
+        HandoffScope timing(trace,Handoff::Present);
         if (!presenter_) presenter_=std::make_unique<GpuPresenter>();
         if (!presenter_->present(quintptr(request.output.native.window),image,software_,error)) return false;
         image={};
     }
     if (diagnostics) {
+        HandoffScope timing(trace,Handoff::Diagnostics);
         const auto bytes=QByteArray(metrics,int(std::min<uint32_t>(
             result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))));
         if(request.options.functionProfiling && passes>1) {
