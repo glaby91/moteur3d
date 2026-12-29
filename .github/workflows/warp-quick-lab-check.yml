@@ -1,0 +1,44 @@
+name: WARP quick laboratory scenario check
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-quick-lab-check.yml'
+      - '.github/scripts/warp-quick-lab.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 9
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Parse PowerShell
+        run: |
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/warp-quick-lab.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Out-String | Write-Error }
+      - name: Get prebuilt WARP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52482952161 --repo $env:GITHUB_REPOSITORY --name CSE-WARP-V18.031-Windows-x64-39 --dir runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run quick scenario
+        run: |
+          $exe=(Get-ChildItem runtime -Recurse -Filter CSE_WARP.exe | Select-Object -First 1).FullName
+          $scene=(Get-ChildItem runtime -Recurse -Filter scene-resources.json | Where-Object { $_.Directory.Name -eq 'scene' } | Select-Object -First 1).Directory.FullName
+          & ./.github/scripts/warp-quick-lab.ps1 -Executable $exe -Scene $scene -Output "$PWD/results" -CancelFile "$PWD/cancel.request" -Backends @('dx11_raster')
+          if ($LASTEXITCODE) { throw "Scenario failed: $LASTEXITCODE" }
+          if (!(Test-Path results/quick-lab.csv)) { throw 'Summary absent' }
+          Get-Content results/quick-lab.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quick-lab-check-${{ github.run_number }}
+          path: results/
+          if-no-files-found: warn
