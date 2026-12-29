@@ -35,7 +35,11 @@ jobs:
           & ./.github/scripts/warp-quick-lab.ps1 -Executable $exe -Scene $scene -Output "$PWD/results" -CancelFile "$PWD/cancel.request" -Backends @('dx11_raster')
           if ($LASTEXITCODE) { throw "Scenario failed: $LASTEXITCODE" }
           if (!(Test-Path results/quick-lab.csv)) { throw 'Summary absent' }
-          Get-Content results/quick-lab.csv
+          $rows=Import-Csv results/quick-lab.csv
+          if (!($rows | Where-Object operation -eq 'roof-step')) { throw 'Physics measurement absent' }
+          $summary=Get-Content results/quick-lab.json -Raw | ConvertFrom-Json
+          if (@($summary.issues).Count) { throw 'Campaign contains issues' }
+          $rows | Format-Table -AutoSize
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -31,6 +31,9 @@ function Run-Scenario([string]$name,[array]$steps) {
     [Console]::WriteLine("Campagne $name")
     $p=Start-Process -FilePath $Executable -ArgumentList $line -PassThru `
         -RedirectStandardOutput (Join-Path $dir 'stdout.log') -RedirectStandardError (Join-Path $dir 'stderr.log')
+    # Keep the native handle open while waiting. Windows PowerShell may
+    # otherwise expose a null ExitCode after redirected processes exit.
+    $null=$p.Handle
     while (!$p.WaitForExit(500)) {
         if ((Test-Path -LiteralPath $CancelFile) -or [DateTime]::UtcNow -ge $deadline) {
             $p.Kill(); throw 'Campagne annulee ou expiree'
@@ -40,7 +43,7 @@ function Run-Scenario([string]$name,[array]$steps) {
     $reportPath=Join-Path $dir 'scenario.report.json'
     if (!(Test-Path -LiteralPath $reportPath)) { throw "Rapport absent, code $($p.ExitCode)" }
     $report=Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
-    if ($p.ExitCode -ne 0 -or $report.status -ne 'completed') {
+    if (($null -ne $p.ExitCode -and $p.ExitCode -ne 0) -or $report.status -ne 'completed') {
         $reason=(@($report.results | Where-Object status -eq 'failed' | ForEach-Object { $_.error }) -join '; ')
         throw "Scenario en echec ($($p.ExitCode)) $reason"
     }
@@ -49,9 +52,11 @@ function Run-Scenario([string]$name,[array]$steps) {
 try {
     $probe=Run-Scenario 'probe' @(@{op='physics.state';name='joints'})
     $jointCount=@($probe.results[0].state).Count
+    if ($jointCount -eq 0) { throw 'Aucune articulation dans cette scene' }
 } catch {
     $jointCount=0
     $failures+="probe : $($_.Exception.Message)"
+    throw "Lecture des articulations impossible : $($_.Exception.Message)"
 }
 foreach ($backend in $Backends) {
     if ($backend -notin @('dx11_raster','vulkan','lumatrace')) { throw "Backend invalide : $backend" }
@@ -99,5 +104,5 @@ if ($profiles.Count) {
     (@{schema=1;results=@($rows);issues=@($failures)} | ConvertTo-Json -Depth 15),[Text.UTF8Encoding]::new($false))
 foreach ($failure in $failures) { Write-Output "Avertissement : $failure" }
 Write-Output "Rapport : $Output"
-if (!$rows.Count -or (Test-Path -LiteralPath $CancelFile)) { exit 4 }
+if (!$rows.Count -or $failures.Count -or (Test-Path -LiteralPath $CancelFile)) { exit 4 }
 exit 0
