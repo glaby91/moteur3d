@@ -1,5 +1,6 @@
 name: WARP V18 targeted Windows build
 # Validate and package WARP V18.042 with the targeted Windows build.
+# Render module source ownership is validated during configuration.
 # Rebuild with independently versioned civic-main scene SCENE-18.001.
 # Build V18.024 with independently published civic scene.
 run-name: V18.042 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}

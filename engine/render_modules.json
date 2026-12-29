@@ -66,8 +66,7 @@
       "optional": false,
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_shading.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
       ]
     },
     {
