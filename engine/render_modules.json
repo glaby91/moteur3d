@@ -338,14 +338,14 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "020",
+      "revision": "021",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": true,
-      "description": "Direct radiance and spatial GI on DX11. R019 adds optional shared-mesh ray traversal and conservative local lighting updates with full-pass fallback. R020 uploads bounded BVH refit ranges and retains unchanged LT surface catalogues.",
+      "description": "Direct radiance and spatial GI on DX11. R019 adds optional shared-mesh ray traversal and conservative local lighting updates with full-pass fallback. R021 uploads bounded BVH refit ranges, retains unchanged LT surface catalogues and assembles the compute shader from MSVC-compatible literals.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive",
@@ -1080,12 +1080,12 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R003 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R004 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth.",
       "dependencies": [
         "function_profile"
       ],

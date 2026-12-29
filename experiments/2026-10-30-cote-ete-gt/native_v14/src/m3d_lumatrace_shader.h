@@ -3,7 +3,9 @@
 #include <cstring>
 #include <string>
 namespace m3d::lumatrace_detail {
-inline constexpr char kComputeShader[] = R"HLSL(
+// MSVC limits the length of a single string literal. Keep the HLSL bytes
+// unchanged while assembling the source from separate literals.
+inline constexpr char kComputeShaderPart1[] = R"HLSL(
 // Exact integer coordinate mapping. For arbitrary divisors, compute quotient
 // once and use subtraction; for powers of two, use shift/mask.
 uint2 ltDivRem(uint x,uint d){
@@ -203,7 +205,8 @@ float3 localLightsAt(uint id,float3 p,float3 n){
     uint i=word*32u+(uint)firstbitlow(bits);
     bits=bits&(bits-1u);
     if(i<count)sum+=light(id,p,n,Lights[i],Colors[i],Cones[i]);
-   }
+)HLSL";
+inline constexpr char kComputeShaderPart2[] = R"HLSL(   }
   }
  }else{
   [loop]for(uint i=0;i<count;++i)sum+=light(id,p,n,Lights[i],Colors[i],Cones[i]);
@@ -396,8 +399,8 @@ void buildProbe(uint id){
 #endif
 )HLSL";
 inline const std::string& computeShaderSource(bool rayInstances=false){
- static const std::string original(kComputeShader);
- static const std::string optimized=std::string("#define GENESIS013_COST_PROFILE 1\n")+kComputeShader;
+ static const std::string original=std::string(kComputeShaderPart1)+kComputeShaderPart2;
+ static const std::string optimized=std::string("#define GENESIS013_COST_PROFILE 1\n")+original;
  static const std::string originalInstances=std::string("#define CSE_LT_RAY_INSTANCES 1\n")+original;
  static const std::string optimizedInstances=std::string("#define CSE_LT_RAY_INSTANCES 1\n")+optimized;
  const char* p=std::getenv("CSE_WARP_GENESIS013_OPT");

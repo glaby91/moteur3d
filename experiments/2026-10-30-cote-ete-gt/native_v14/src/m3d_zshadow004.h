@@ -183,6 +183,7 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
     const int w=shadowWidth(m),h=m.size;
     if(w<5||h<5||w>4096||h>4096||m.d.size()!=size_t(w)*h||!(m.span>0.f))return;
     const float pitch=2.f*m.span/h;
+    const V L=zshadow::direction(m);
     try {
         DepthRankCache temporary;
         auto& cache=depthRanks?*depthRanks:temporary;
@@ -209,7 +210,6 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
         };
         auto boxes=thinBounds(s,pitch);
         if(depthRanks) {
-            const V L=zshadow::direction(m);
             const std::array<float,14> projection{m.base.x,m.base.y,m.base.z,m.right.x,m.right.y,m.right.z,
                 m.up.x,m.up.y,m.up.z,L.x,L.y,L.z,m.dist,m.span};
             if(!cache.thinValid || cache.thinWidth!=w || cache.thinHeight!=h ||

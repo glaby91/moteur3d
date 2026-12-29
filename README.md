@@ -1,5 +1,11 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.037 — correction de compilation Windows
+
+La première compilation de V18.036 a signalé une variable de direction d’ombre hors portée et une chaîne HLSL trop longue pour MSVC. La direction est désormais disponible pendant la construction de l’atlas. Le shader LT est assemblé à partir de deux chaînes séparées. Les octets HLSL restent identiques. Les optimisations et la simulation V18.036 restent inchangées.
+
+Modules révisés `lumatrace_gpu_compute` 021 et `shadow_regions_v18` 004.
+
 ## WARP V18.036 — mises à jour locales de la verrière et de LT
 
 Cette révision vise à réduire le travail répété pendant les mouvements physiques. Le budget recherché reste de 33,3 ms par image pour 30 FPS, avec une cible de 25 ms pour 40 FPS.
