@@ -1,5 +1,14 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.034 — instanciation LumaTrace
+
+Le dessin opaque LT, y compris les passes de réflexion raster, partage les maillages des objets répétés et des objets uniques promus lors de leur premier déplacement. Les identifiants de triangles restent associés à chaque instance. Les transformations seules mettent à jour les plages concernées du flux mondial, les tampons d’instances et les bornes du BVH. Les surfaces transparentes conservent leur tri. Une modification de topologie, de matériaux ou des identifiants optiques peut déclencher une reconstruction complète.
+
+Le BVH de rayons et le flux de triangles restent en coordonnées monde. L’instanciation du parcours des rayons à deux niveaux reste à réaliser. `CSE_WARP_LT_INSTANCING=0` rétablit le chemin précédent pour les comparaisons.
+
+Modules modifiés `d3d11_raster` 032, `d3d11_raster_shader` 016, `lumatrace_cpu` 005, `lumatrace_gpu_compute` 018, `z_escargot` 018 et `object_first_visibility` 008. Les performances GPU restent à mesurer.
+
+
 ## WARP V18.033 — mises à jour des objets mobiles
 
 Le coût de préparation des transformations augmentait avec le nombre d’objets statiques. Le runtime conserve les indices des pièces modifiées. Le rendu copie une base de scène au chargement, puis transmet les pièces modifiées depuis cette base. Le backend compare leurs transformations et évite le parcours des objets statiques. Les boîtes analytiques sont retrouvées par index. Pour les ombres, seules les premières et dernières limites de chaque objet en attente sont conservées.

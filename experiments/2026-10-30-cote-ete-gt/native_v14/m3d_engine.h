@@ -253,15 +253,21 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
  // Independent GPU invalidation epochs for Vulkan incremental updates.
  // The legacy invalidator remains conservative (geometry AND material data).
  uint64_t gpuGeometryRevision=0, gpuMaterialRevision=0, gpuParametersRevision=0;
- void markGpuContentChanged(){++gpuCacheRevision;}
+ // Indices of objects transformed since scene creation. Retained across
+ // skipped render frames, with per-object revisions selecting newer changes.
+ std::vector<uint32_t> gpuMovedObjectIndices;
+ bool gpuObjectTransformsOnly=false;
+ uint64_t gpuGeometryLayoutRevision=0;
+ void markGpuContentChanged(){gpuObjectTransformsOnly=false;++gpuGeometryLayoutRevision;++gpuCacheRevision;}
  // Geometry-only changes preserve all immutable GPU material/PBR textures.
- void markGpuGeometryChanged(){++gpuGeometryRevision;++gpuCacheRevision;}
+ void markGpuGeometryChanged(){gpuObjectTransformsOnly=false;++gpuGeometryLayoutRevision;++gpuGeometryRevision;++gpuCacheRevision;}
+ void markGpuObjectTransformsChanged(){gpuObjectTransformsOnly=true;++gpuGeometryRevision;++gpuCacheRevision;}
  // Material texture changes invalidate PBR arrays and descriptors.
- void markGpuMaterialsChanged(){++gpuMaterialRevision;++gpuCacheRevision;}
+ void markGpuMaterialsChanged(){gpuObjectTransformsOnly=false;++gpuMaterialRevision;++gpuCacheRevision;}
  // Metallicity/roughness/emission and other scalar values are sent through
  // Vulkan uniforms; keep texture arrays and meshes unchanged. Other backends
  // still see the general gpuCacheRevision invalidation.
- void markGpuParametersChanged(){++gpuParametersRevision;++gpuCacheRevision;}
+ void markGpuParametersChanged(){gpuObjectTransformsOnly=false;++gpuParametersRevision;++gpuCacheRevision;}
 };
 struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{},dualRight{},dualUp{}; uint64_t immutableSerial=0; int width=0;
     std::vector<std::array<float,4>> edgeAtlas; uint32_t edgeAtlasHeight=0,edgeRequested=0,edgeRefined=0;

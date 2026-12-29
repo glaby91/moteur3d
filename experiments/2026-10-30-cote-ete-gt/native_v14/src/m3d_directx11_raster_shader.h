@@ -303,6 +303,21 @@ VSOut VSInstanceMain(VSInstanceIn i) {
     raw.uv=i.uv;raw.mat=i.mat;raw.primitiveId=0u;raw.receiverId=0u;
     return VSMain(raw);
 }
+// Opaque LT instances retain the compact world-triangle ID used by ray queries.
+struct VSInstanceLumaIn {
+    float3 p:POSITION;float3 n:NORMAL;float2 uv:TEXCOORD0;uint mat:MATERIAL;
+    uint primitiveId:TRIID;uint receiverId:RECEIVERID;
+    float4 w0:IWORLD0;float4 w1:IWORLD1;float4 w2:IWORLD2;
+    float4 n0:INORMAL0;float4 n1:INORMAL1;float4 n2:INORMAL2;
+    uint primitiveBase:IBASE0;uint instanceReceiverId:IRECEIVER0;
+};
+VSOut VSInstanceLumaMain(VSInstanceLumaIn i) {
+    VSIn raw;float4 p=float4(i.p,1);
+    raw.p=float3(dot(i.w0,p),dot(i.w1,p),dot(i.w2,p));
+    raw.n=normalize(float3(dot(i.n0.xyz,i.n),dot(i.n1.xyz,i.n),dot(i.n2.xyz,i.n)));
+    raw.uv=i.uv;raw.mat=i.mat;raw.primitiveId=i.primitiveBase+i.primitiveId;raw.receiverId=i.instanceReceiverId;
+    return VSMain(raw);
+}
 struct VSBoxIn {
     float3 p:POSITION; float3 n:NORMAL; float2 unusedUv:TEXCOORD0;
     uint unusedMaterial:MATERIAL;uint unusedPrimitiveId:TRIID;

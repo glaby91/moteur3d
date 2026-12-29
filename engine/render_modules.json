@@ -205,7 +205,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "015",
+      "revision": "016",
       "engines": [
         "v16",
         "v17"
@@ -260,7 +260,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "031",
+      "revision": "032",
       "engines": [
         "v16",
         "v17"
@@ -287,7 +287,7 @@
     },
     {
       "id": "lumatrace_cpu",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
@@ -306,7 +306,7 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v16",
         "v17"
@@ -450,7 +450,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v17"
       ],
@@ -830,7 +830,7 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v18"
       ],

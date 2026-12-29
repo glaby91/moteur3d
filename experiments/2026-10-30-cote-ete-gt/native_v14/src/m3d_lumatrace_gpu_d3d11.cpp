@@ -98,6 +98,29 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         return true;
     }
 
+    // A transform-only refit keeps the primitive mapping and traversal
+    // topology. Retain shaders, order, radiance and probe allocations.
+    if(cpuScene.refitOnly && sceneIdentity_==cpuScene.sceneIdentity &&
+       triangleCount_==triangleCount && nodeCount_==bvh.nodes.size() &&
+       orderCount_==cpuScene.primitiveOrder.size() && bvhBuffer_ && bvhSrv_ &&
+       orderSrv_ && radianceUav_ && shader_ && probeShader_ && probeSrv_ && paramsBuffer_) {
+        ComPtr<ID3D11DeviceContext> context;
+        device->GetImmediateContext(&context);
+        if(!context) {error=L"Contexte D3D11 LumaTrace indisponible.";return false;}
+        context->UpdateSubresource(bvhBuffer_.Get(),0,nullptr,bvh.nodes.data(),0,0);
+        const Node& root=scene.node[size_t(scene.root)];
+        const V size=root.mx-root.mn;
+        const V padding={std::max(1.f,size.x*.01f),std::max(1.f,size.y*.03f),std::max(1.f,size.z*.01f)};
+        origin_=root.mn-padding;span_=size+padding*2.f;
+        radianceCacheValid_=false;probeCacheValid_=false;
+        adaptiveMaskValid_=false;adaptiveBoundsPrepared_=false;adaptiveBounds_.clear();
+        zeroMask_.fill(0);zeroTriangles_=0;lightIndexReady_=false;
+        paramsMemo_.invalidate();resetSurface();resetExtended();
+        if(adaptive){adaptiveBounds_=lumatrace_adaptive::prepare(scene,cpuScene);adaptiveBoundsPrepared_=true;}
+        sceneRevision_=cpuScene.sceneRevision;
+        return true;
+    }
+
     // The common LT1/LT2 shaders use a fixed traversal stack. Validate once
     // per scene revision before creating buffers, not on every frame.
     try {
@@ -109,7 +132,7 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
     reset();
     if(!makeStructuredBuffer(device,bvh.nodes.data(),bvh.nodes.size(),
             sizeof(LumaTraceBvh4Node),D3D11_BIND_SHADER_RESOURCE,
-            D3D11_USAGE_IMMUTABLE,bvhBuffer_)||
+            D3D11_USAGE_DEFAULT,bvhBuffer_)||
        !makeStructuredBuffer(device,cpuScene.primitiveOrder.data(),cpuScene.primitiveOrder.size(),sizeof(uint32_t),
             D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_IMMUTABLE,orderBuffer_)||
        !makeStructuredBuffer(device,nullptr,triangleCount,surface_continuity::lumaLightingStride,

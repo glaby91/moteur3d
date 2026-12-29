@@ -19,6 +19,8 @@ struct LumaTraceCpuScene {
     std::uint32_t triangleCount=0;
     std::uint64_t sceneIdentity=0;
     std::uint64_t sceneRevision=0;
+    // Set only by a validated transform-only update with unchanged BVH order.
+    bool refitOnly=false;
 };
 
 // Build and validate all scene-side data that LumaTrace needs before dispatch.

@@ -161,6 +161,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include <deque>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 #include "m3d_dx11_atmosphere.h"
 #include "../../../../engine/atmosphere/runtime_weather.h"
 
@@ -966,13 +967,14 @@ public:
         const bool depthPrepass=!skipPrimaryDepth013&&lt2::experimental004::depthEnabled(secondary?0u:expFlags,
             (!secondary||reflectionDepth) && !(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0)
             &&!(zPrepassEnv&&std::strcmp(zPrepassEnv,"0")==0));
+        const bool ltDraw=lumaBvh && ltInstanceVertices_ && ltInstanceTransforms_;
         const bool reuseVisibility=(dxR001||(lumaBvh&&!secondary&&lt2::geometry001::mode()!=0u&&!preparedVisibility))&&cullEnabled&&depthPrepass;
         if(reuseVisibility){
             dx11::r001::fillVisibilityMask(chunks_,dxChunkMask_,visibleForPass);
             dx11::r001::fillVisibilityMask(boxChunks_,dxBoxMask_,visibleForPass);
         }
-        // Primary static draw only; optical/transparent/shadow data stay intact.
-        const bool expSelection=!secondary&&cullEnabled&&(expFlags&(2u|4u|16u|32u));
+        // The reference selection remains available for non-instanced draws.
+        const bool expSelection=!ltDraw&&!secondary&&cullEnabled&&(expFlags&(2u|4u|16u|32u));
         if(expSelection){
             using namespace lt2::experimental004;
             const bool hit=reuseCache(expFlags,expCacheValid_,lt2::sameCamera(expCacheCamera_,activeCam),expChunkMask_.size(),chunks_.size())&&expBoxMask_.size()==boxChunks_.size();
@@ -1014,7 +1016,7 @@ public:
         // DX11-R002: opt-in shared draw ranges for native raster depth/color.
         const char* rasterRuns002=std::getenv("CSE_WARP_DX11_SHARED_RUNS_002");
         const bool sharedRuns002=!lumaBvh&&rasterRuns002&&std::strcmp(rasterRuns002,"1")==0;
-        const bool plan014=!secondary&&depthPrepass&&cullEnabled&&!compact&&
+        const bool plan014=!ltDraw&&!secondary&&depthPrepass&&cullEnabled&&!compact&&
             ((lumaBvh&&order014&&std::strcmp(order014,"1")==0)||sharedRuns002);
         auto nearDepth=[&](const DrawChunk& ch){
             const auto& f=activeCam.f;const auto& e=activeCam.eye;
@@ -1061,6 +1063,47 @@ public:
             }
         }
         zr.mark(zrMirror?"mirror_depth":"main_depth");
+        auto drawLtInstances=[&](bool depthPass) {
+            UINT start=0,count=0;
+            auto flush=[&] {
+                if(!count)return;
+                context_->Draw(count,start);
+                if(depthPass)reflectDepthTriangles+=count/3;
+                else {++drawCalls;submittedVertices+=count;reflectColorTriangles+=count/3;}
+                count=0;
+            };
+            for(const auto& chunk:ltStaticChunks_) {
+                if(cullEnabled && !visibleForPass(chunk)){flush();continue;}
+                if(count && start+count!=chunk.first)flush();
+                if(!count)start=chunk.first;
+                count+=chunk.count;
+            }
+            flush();
+            ID3D11Buffer* buffers[]={ltInstanceVertices_.Get(),ltInstanceTransforms_.Get()};
+            UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(LtInstance))},offsets[]={0,0};
+            context_->IASetInputLayout(ltInstanceLayout_.Get());
+            context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
+            context_->VSSetShader(ltInstanceVs_.Get(),nullptr,0);
+            for(const auto& batch:ltBatches_) {
+                UINT first=0,n=0;
+                auto submit=[&] {
+                    if(!n)return;
+                    context_->DrawInstanced(batch.count,n,batch.firstVertex,first);
+                    const uint64_t vertices=uint64_t(batch.count)*n;
+                    if(depthPass)reflectDepthTriangles+=vertices/3;
+                    else {++drawCalls;submittedVertices+=vertices;reflectColorTriangles+=vertices/3;}
+                    n=0;
+                };
+                for(UINT j=0;j<batch.instanceCount;++j) {
+                    const UINT i=batch.firstInstance+j;const auto& slot=ltSlots_[i];
+                    if(cullEnabled && !visibleForPass(DrawChunk{0,0,slot.mn,slot.mx})){submit();continue;}
+                    if(!n)first=i;
+                    ++n;
+                }
+                submit();
+            }
+            bindMainGeometry();
+        };
         if(depthPrepass){
             if(!secondary)nativeTiming.depthBegin();
             const char* depthOpt=std::getenv("M3D_V17_ZMEMORY_DEPTH");
@@ -1077,7 +1120,8 @@ public:
             context_->OMSetRenderTargets(0,nullptr,ds);
             context_->PSSetShader(secondary?reflectionDepthPs_.Get():nullptr,nullptr,0);
             // Static opaque walls, floors and other architectural meshes.
-            if(vertexCount_){
+            if(ltDraw)drawLtInstances(true);
+            if(vertexCount_ && !ltDraw){
                 if(compact){if(compactCount)context_->DrawIndexed(compactCount,0,0);reflectDepthTriangles+=compactCount/3;}
                 else if(!cullEnabled){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);else context_->Draw(vertexCount_,0);reflectDepthTriangles+=(staticGeometryPreparationEnabled_?indexCount_:vertexCount_)/3;}
                 else if(planStatic){for(const auto& run:depthRunsStatic_.depth){if(staticGeometryPreparationEnabled_)context_->DrawIndexed(run.count,run.first,0);else context_->Draw(run.count,run.first);reflectDepthTriangles+=run.count/3;}}
@@ -1142,7 +1186,8 @@ public:
             if(leanDepth||boxInstanceCount_||genericTransforms_)bindMainGeometry();
         }
         zr.mark(zrMirror?"mirror_opaque":"main_opaque");
-        if(vertexCount_){
+        if(ltDraw)drawLtInstances(false);
+        if(vertexCount_ && !ltDraw){
             if(compact){if(compactCount){context_->DrawIndexed(compactCount,0,0);++drawCalls;}submittedVertices+=compactCount;reflectColorTriangles+=compactCount/3;}
             else if(!cullEnabled){
                 if(staticGeometryPreparationEnabled_)context_->DrawIndexed(indexCount_,0,0);
@@ -2235,6 +2280,15 @@ private:
             {"INORMAL",2,DXGI_FORMAT_R32G32B32A32_FLOAT,1,80,D3D11_INPUT_PER_INSTANCE_DATA,1}
         };
         optionalVertex("VSInstanceMain",instanceInput,10,genericVs_,genericLayout_);
+        const D3D11_INPUT_ELEMENT_DESC ltInstanceInput[]={
+            input[0],input[1],input[2],input[3],input[4],input[5],
+            instanceInput[4],instanceInput[5],instanceInput[6],
+            instanceInput[7],instanceInput[8],instanceInput[9],
+            {"IBASE",0,DXGI_FORMAT_R32_UINT,1,96,D3D11_INPUT_PER_INSTANCE_DATA,1},
+            {"IRECEIVER",0,DXGI_FORMAT_R32_UINT,1,100,D3D11_INPUT_PER_INSTANCE_DATA,1}
+        };
+        optionalVertex("VSInstanceLumaMain",ltInstanceInput,14,ltInstanceVs_,ltInstanceLayout_);
+
 
         if(FAILED(device_->CreateVertexShader(boxVsCode->GetBufferPointer(),boxVsCode->GetBufferSize(),nullptr,&boxVs_))){
             error=L"Création du vertex shader d'instancing V17 impossible.";return false;
@@ -2353,6 +2407,250 @@ private:
         return true;
     }
 
+    // LT draws repeated opaque meshes from a shared prototype. The separate
+    // world stream remains indexed by the original compact triangle IDs for
+    // ray traversal, surface charts and the reference reflection passes.
+    struct LtInstance {
+        InstanceTransform transform;
+        uint32_t primitiveBase=0,receiverId=0,padding[2]{};
+    };
+    static_assert(sizeof(LtInstance)==112,"LT instance input layout");
+    struct LtBatch { uint32_t firstVertex,count,firstInstance,instanceCount; };
+    struct LtSlot { size_t batch,index; V mn,mx; };
+    void clearLtInstances() {
+        ltInstanceVertices_.Reset();ltInstanceTransforms_.Reset();
+        ltBatches_.clear();ltSlots_.clear();ltStaticChunks_.clear();ltSlotByFirst_.clear();
+    }
+    void prepareLtInstances(const Scene& scene) {
+        clearLtInstances();
+        ltKnownBatchCount_=scene.sourceMeshBatches.size();
+        const char* opt=std::getenv("CSE_WARP_LT_INSTANCING");
+        if(!ltInstanceVs_ || !ltInstanceLayout_ || (opt && std::strcmp(opt,"0")==0) ||
+           splitGeometry_ || staticGeometryPreparationEnabled_ || scene.sourceMeshBatches.empty())return;
+        MeshBuilder prototype;
+        std::vector<LtInstance> instances;
+        std::vector<std::pair<UINT,UINT>> excluded;
+        for(size_t bi=0;bi<scene.sourceMeshBatches.size();++bi) {
+            const auto& batch=scene.sourceMeshBatches[bi];
+            if(batch.prototype.empty() || batch.instances.empty() ||
+               (batch.instances.size()==1 && !batch.instances.front().transformRevision))continue;
+            bool valid=true;
+            for(const auto& inst:batch.instances) {
+                if(inst.triangleCount!=batch.prototype.size() ||
+                   uint64_t(inst.firstTriangle)+inst.triangleCount>scene.obj.size()) {valid=false;break;}
+                const auto first=lumaCpuScene_.objectToTriangle[inst.firstTriangle];
+                if(first==0xffffffffu || uint64_t(first)+inst.triangleCount>lumaCpuScene_.triangleCount) {valid=false;break;}
+                const uint32_t receiver=scene.escargotReceiverIds.size()==scene.obj.size()?
+                    scene.escargotReceiverIds[inst.firstTriangle]:0u;
+                for(uint32_t j=0;j<inst.triangleCount;++j) {
+                    const auto k=inst.firstTriangle+j;
+                    if(lumaCpuScene_.objectToTriangle[k]!=first+j ||
+                       scene.obj[k].kind!=Kind::Triangle || scene.obj[k].mat!=batch.prototype[j].mat ||
+                       (scene.escargotReceiverIds.size()==scene.obj.size() && scene.escargotReceiverIds[k]!=receiver)) {
+                        valid=false;break;
+                    }
+                }
+                if(!valid)break;
+            }
+            if(!valid)continue;
+            if(uint64_t(prototype.vertices.size())+batch.prototype.size()*3ull>12000000ull ||
+               uint64_t(instances.size()+batch.instances.size())*sizeof(LtInstance)>UINT_MAX) {
+                clearLtInstances();return;
+            }
+            LtBatch b{uint32_t(prototype.vertices.size()),uint32_t(batch.prototype.size()*3),
+                      uint32_t(instances.size()),uint32_t(batch.instances.size())};
+            prototype.transparentMaterial=false;
+            for(uint32_t j=0;j<batch.prototype.size();++j) {
+                const auto& t=batch.prototype[j];prototype.currentPrimitiveId=j;prototype.currentReceiverId=0;
+                prototype.tri(t.a,t.b,t.c,t.n0,t.n1,t.n2,t.uv0.x,t.uv0.y,t.uv1.x,t.uv1.y,t.uv2.x,t.uv2.y,t.mat);
+            }
+            for(size_t j=0;j<batch.instances.size();++j) {
+                const auto& inst=batch.instances[j];
+                LtInstance entry{};entry.transform=inst.transform;
+                entry.primitiveBase=lumaCpuScene_.objectToTriangle[inst.firstTriangle];
+                entry.receiverId=scene.escargotReceiverIds.size()==scene.obj.size()?
+                    scene.escargotReceiverIds[inst.firstTriangle]:0u;
+                instances.push_back(entry);
+                ltSlotByFirst_.emplace(inst.firstTriangle,ltSlots_.size());
+                ltSlots_.push_back({bi,j,inst.mn,inst.mx});
+                excluded.emplace_back(entry.primitiveBase*3u,inst.triangleCount*3u);
+            }
+            ltBatches_.push_back(b);
+        }
+        if(prototype.limitExceeded || prototype.vertices.empty() || instances.empty()) {clearLtInstances();return;}
+        std::sort(excluded.begin(),excluded.end());
+        for(size_t i=0;i<excluded.size();++i)
+            if(uint64_t(excluded[i].first)+excluded[i].second>vertexCount_ ||
+               (i && uint64_t(excluded[i-1].first)+excluded[i-1].second>excluded[i].first)) {
+                clearLtInstances();return;
+            }
+        // Split the original conservative chunks around instanced triangles.
+        size_t e=0;
+        for(const auto& chunk:chunks_) {
+            UINT pos=chunk.first;const UINT end=chunk.first+chunk.count;
+            while(e<excluded.size() && excluded[e].first+excluded[e].second<=pos)++e;
+            size_t k=e;
+            while(k<excluded.size() && excluded[k].first<end) {
+                if(excluded[k].first>pos) {
+                    auto part=chunk;part.first=pos;part.count=excluded[k].first-pos;ltStaticChunks_.push_back(part);
+                }
+                pos=std::max(pos,excluded[k].first+excluded[k].second);++k;
+            }
+            if(pos<end) {auto part=chunk;part.first=pos;part.count=end-pos;ltStaticChunks_.push_back(part);}
+        }
+        D3D11_BUFFER_DESC desc{};D3D11_SUBRESOURCE_DATA init{};
+        desc.Usage=D3D11_USAGE_IMMUTABLE;desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+        desc.ByteWidth=UINT(prototype.vertices.size()*sizeof(GpuVertex));init.pSysMem=prototype.vertices.data();
+        if(FAILED(device_->CreateBuffer(&desc,&init,&ltInstanceVertices_))) {clearLtInstances();return;}
+        desc.Usage=D3D11_USAGE_DEFAULT;desc.ByteWidth=UINT(instances.size()*sizeof(LtInstance));init.pSysMem=instances.data();
+        if(FAILED(device_->CreateBuffer(&desc,&init,&ltInstanceTransforms_))) {clearLtInstances();return;}
+    }
+    // Keep the LT primitive numbering and world-space ray stream stable. Only
+    // opaque, transformed objects can use this path; all other changes rebuild.
+    bool updateLumaTraceObjects(const Scene& scene,bool requestedStatic,bool wantSplit,
+                                bool compactTextures,bool dedupTextures) {
+        if(!ltObjectUpdates_ || !scene.gpuObjectTransformsOnly || !lumaTraceGeometryEnabled_ || !vertices_ ||
+           sceneIdentity_!=scene.gpuCacheIdentity || sceneKey_!=scene.obj.data() ||
+           scene.gpuGeometryLayoutRevision!=ltLayoutRevision_ ||
+           scene.escargotReceiverIds.data()!=ltReceiverData_ ||
+           scene.escargotReceiverIds.size()!=ltReceiverCount_ ||
+           objectCount_!=scene.obj.size() || requestedStatic!=requestedStaticGeometry_ ||
+           wantSplit!=splitRequested_ || compactTextures!=zMemoryTexturesCompact_ ||
+           dedupTextures!=zMemory006Dedup_ || objectGroundBounds(scene)!=ltGroundBounds_ ||
+           scene.gpuGeometryRevision<=ltGeometryRevision_ ||
+           scene.gpuCacheRevision-sceneRevision_!=scene.gpuGeometryRevision-ltGeometryRevision_)
+            return false;
+        // Optical moves invalidate the layout epoch in the adapter. The
+        // receiver catalogue is immutable between such invalidations.
+        if(scene.opticalPlanes.size()!=ltOpticalPlaneCount_)return false;
+        struct Range { uint32_t first,count; };
+        std::vector<Range> ranges;
+        for(const auto objectIndex:scene.gpuMovedObjectIndices) {
+            if(objectIndex>=scene.sourceObjects.size())return false;
+            const auto& object=scene.sourceObjects[objectIndex];
+            if(object.transformRevision<=ltGeometryRevision_)continue;
+            const uint64_t end=uint64_t(object.firstTriangle)+object.triangleCount;
+            if(!object.triangleCount || end>scene.obj.size())return false;
+            for(uint32_t j=0;j<object.triangleCount;++j) {
+                const auto index=object.firstTriangle+j;
+                if(scene.obj[index].kind!=Kind::Triangle)return false;
+                const auto opaque=lumaCpuScene_.objectToTriangle[index];
+                if(opaque==0xffffffffu) {
+                    if(ltTransparentIndex_[index]>=transparent_.size())return false;
+                } else if(uint64_t(opaque)*3u+3u>vertexCount_)return false;
+                if(index>=ltOpticalIndex_.size() || ltOpticalIndex_[index]!=0xffffffffu)return false;
+            }
+            ranges.push_back({object.firstTriangle,object.triangleCount});
+        }
+        if(ranges.empty())return false;
+        // The full reference stream is retained for rays. Transparent triangles
+        // live in a separate CPU sort buffer and are updated in place.
+        unbindSceneResources();
+        bool transparentMoved=false;
+        for(const auto& range:ranges) {
+            std::vector<GpuVertexLuma> upload;
+            uint32_t uploadFirst=0xffffffffu;
+            auto flush=[&] {
+                if(upload.empty())return;
+                const UINT begin=uploadFirst*UINT(sizeof(GpuVertexLuma));
+                const UINT bytes=UINT(upload.size()*sizeof(GpuVertexLuma));
+                const D3D11_BOX region{begin,0,0,begin+bytes,1,1};
+                context_->UpdateSubresource(vertices_.Get(),0,&region,upload.data(),0,0);
+                upload.clear();uploadFirst=0xffffffffu;
+            };
+            for(uint32_t j=0;j<range.count;++j) {
+                const auto index=range.first+j;
+                const auto& tri=scene.obj[index];
+                const V positions[]={tri.a,tri.b,tri.c};
+                const V normals[]={tri.n0,tri.n1,tri.n2};
+                const V uvs[]={tri.uv0,tri.uv1,tri.uv2};
+                const uint32_t receiver=scene.escargotReceiverIds.size()==scene.obj.size()?
+                    scene.escargotReceiverIds[index]:0u;
+                const uint32_t opaque=lumaCpuScene_.objectToTriangle[index];
+                if(opaque==0xffffffffu) {
+                    flush();transparentMoved=true;
+                    auto& target=transparent_[ltTransparentIndex_[index]];
+                    for(uint32_t k=0;k<3;++k) {
+                        auto& v=target.v[k];
+                        v.p[0]=positions[k].x;v.p[1]=positions[k].y;v.p[2]=positions[k].z;
+                        v.n[0]=normals[k].x;v.n[1]=normals[k].y;v.n[2]=normals[k].z;
+                        v.uv[0]=uvs[k].x;v.uv[1]=uvs[k].y;v.receiverId=receiver;
+                    }
+                    target.center=(tri.a+tri.b+tri.c)/3.f;
+                } else {
+                    if(uploadFirst==0xffffffffu)uploadFirst=opaque*3u;
+                    else if(uint64_t(uploadFirst)+upload.size()!=uint64_t(opaque)*3u) {
+                        flush();uploadFirst=opaque*3u;
+                    }
+                    for(uint32_t k=0;k<3;++k) {
+                        GpuVertexLuma v{};
+                        v.p[0]=positions[k].x;v.p[1]=positions[k].y;v.p[2]=positions[k].z;
+                        const float n[]={normals[k].x,normals[k].y,normals[k].z};
+                        v.normalPacked=packLumaNormal(n);
+                        v.uv[0]=uvs[k].x;v.uv[1]=uvs[k].y;v.material=tri.mat;
+                        v.primitiveId=opaque;v.receiverId=receiver;upload.push_back(v);
+                    }
+                }
+            }
+            flush();
+            uint32_t first=0xffffffffu,last=0;
+            V mn{INF,INF,INF},mx{-INF,-INF,-INF};
+            for(uint32_t j=0;j<range.count;++j) {
+                const uint32_t opaque=lumaCpuScene_.objectToTriangle[range.first+j];
+                if(opaque==0xffffffffu)continue;
+                first=std::min(first,opaque*3u);last=std::max(last,opaque*3u+3u);
+                const auto& tri=scene.obj[range.first+j];
+                mn={std::min(mn.x,tri.mn.x),std::min(mn.y,tri.mn.y),std::min(mn.z,tri.mn.z)};
+                mx={std::max(mx.x,tri.mx.x),std::max(mx.y,tri.mx.y),std::max(mx.z,tri.mx.z)};
+            }
+            if(first!=0xffffffffu) {
+                auto expand=[&](auto& list) {
+                    auto it=std::lower_bound(list.begin(),list.end(),first,
+                        [](const DrawChunk& chunk,uint32_t v){return uint64_t(chunk.first)+chunk.count<=v;});
+                    for(;it!=list.end() && it->first<last;++it) {
+                        auto& chunk=*it;
+                        chunk.mn={std::min(chunk.mn.x,mn.x),std::min(chunk.mn.y,mn.y),std::min(chunk.mn.z,mn.z)};
+                        chunk.mx={std::max(chunk.mx.x,mx.x),std::max(chunk.mx.y,mx.y),std::max(chunk.mx.z,mx.z)};
+                    }
+                };
+                expand(chunks_);expand(ltStaticChunks_);
+            }
+        }
+        if(transparentMoved) {
+            transparentSort_.build(transparent_);transparentUploaded_=false;lastTransparentOrder_.clear();
+        }
+        // The adapter promotes a unique movable mesh on its first movement.
+        // Incorporate newly promoted batches once, without rebuilding the
+        // world stream or the LT shaders.
+        if(scene.sourceMeshBatches.size()!=ltKnownBatchCount_)prepareLtInstances(scene);
+        for(const auto& range:ranges) {
+            const auto it=ltSlotByFirst_.find(range.first);
+            if(it==ltSlotByFirst_.end())continue;
+            const size_t i=it->second;
+            auto& slot=ltSlots_[i];
+            const auto& inst=scene.sourceMeshBatches[slot.batch].instances[slot.index];
+            LtInstance update{};update.transform=inst.transform;
+            update.primitiveBase=lumaCpuScene_.objectToTriangle[inst.firstTriangle];
+            update.receiverId=scene.escargotReceiverIds.size()==scene.obj.size()?
+                scene.escargotReceiverIds[inst.firstTriangle]:0u;
+            const UINT begin=UINT(i*sizeof(LtInstance));
+            const D3D11_BOX region{begin,0,0,begin+UINT(sizeof(LtInstance)),1,1};
+            context_->UpdateSubresource(ltInstanceTransforms_.Get(),0,&region,&update,0,0);
+            slot.mn=inst.mn;slot.mx=inst.mx;
+        }
+        if(lt25GroupBounds015()||genesis002::enabled()||genesis010::envMode()>=4)
+            lt2::experimental004::prepareHierarchy(chunks_,staticHierarchy_);
+        expCacheValid_=false;expCompactValid_=false;lt2Catalogue_.reset();
+        genesis010Visibility_.invalidateGeometry();
+        // BVH topology, order and material tables are unchanged. Compute::prepare
+        // observes the new revision and uploads the refitted BVH before dispatch.
+        lumaCpuScene_.sceneRevision=scene.gpuCacheRevision;
+        lumaCpuScene_.refitOnly=true;
+        ltGeometryRevision_=scene.gpuGeometryRevision;
+        sceneRevision_=scene.gpuCacheRevision;
+        return true;
+    }
+
     bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr,bool rasterOptics=false) {
         cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxScene);
         const bool lumaTrace=lumaBvh!=nullptr;
@@ -2374,10 +2672,13 @@ private:
             !(disableFoliage && std::strcmp(disableFoliage,"1")==0);
         const char* staticPrepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
         const bool requestNru=nru013::enabled()&&!lumaTrace;
-        const bool requestedStatic=staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
+        // LT keeps a stable, non-indexed world stream for ray primitive IDs.
+        const char* ltOption=std::getenv("CSE_WARP_LT_INSTANCING");
+        const bool ltFastRequested=lumaTrace && !(ltOption && std::strcmp(ltOption,"0")==0);
+        const bool requestedStatic=!ltFastRequested&&staticPrepEnv&&std::strcmp(staticPrepEnv,"1")==0;
         const char* splitOpt=std::getenv("M3D_V17_ZMEMORY_VERTEX_SPLIT");
         const int splitOptOverride=cse::warp::optical::currentOptions().memorySplit;
-        const bool wantSplit=lumaTrace&&splitVs_&&splitLayout_&&(splitOptOverride>=0 ? splitOptOverride!=0 : (!splitOpt||std::strcmp(splitOpt,"0")!=0));
+        const bool wantSplit=!ltFastRequested&&lumaTrace&&splitVs_&&splitLayout_&&(splitOptOverride>=0 ? splitOptOverride!=0 : (!splitOpt||std::strcmp(splitOpt,"0")!=0));
         const char* textureOpt=std::getenv("M3D_V17_ZMEMORY_TEXTURES");
         const int textureOptOverride=cse::warp::optical::currentOptions().memoryTextures;
         const bool compactTextures=lumaTrace&&(textureOptOverride>=0 ? textureOptOverride!=0 : (!textureOpt||std::strcmp(textureOpt,"0")!=0));
@@ -2387,6 +2688,8 @@ private:
             requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
             splitRequested_==wantSplit && zMemoryTexturesCompact_==compactTextures &&
             zMemory006Dedup_==dedupTextures && !lumaTrace && !rasterOptics;
+        if(ltFastRequested && pending_.empty() && updateLumaTraceObjects(scene,requestedStatic,wantSplit,compactTextures,dedupTextures))
+            return true;
         if(sameSettings && objectCount_==scene.obj.size() && pending_.empty() &&
            updateV18Boxes(scene))return true;
         if(sameSettings && genericTransforms_ && sceneIdentity_==scene.gpuCacheIdentity &&
@@ -2409,7 +2712,7 @@ private:
            requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
            splitRequested_==wantSplit &&
            zMemoryTexturesCompact_==compactTextures && zMemory006Dedup_==dedupTextures &&
-           lumaTraceGeometryEnabled_==lumaTrace &&
+           lumaTraceGeometryEnabled_==lumaTrace && ltFastMode_==ltFastRequested &&
            escargotReceiverGeometryEnabled_==rasterOptics &&
            sceneIdentity_==scene.gpuCacheIdentity &&
            sceneRevision_==scene.gpuCacheRevision)return true;
@@ -2448,6 +2751,7 @@ private:
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxCompact003_.Reset();boxInstanceCount_=0;
         v18BoxCache_=false;v18Boxes_.clear();v18BoxFirst_.clear();
+        ltObjectUpdates_=false;clearLtInstances();
         generic_.clear();genericVertices_.Reset();genericTransforms_.Reset();
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
@@ -2795,7 +3099,7 @@ private:
         }
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth=UINT(geometryBytes);
-        bd.Usage=D3D11_USAGE_IMMUTABLE;
+        bd.Usage=ltFastRequested?D3D11_USAGE_DEFAULT:D3D11_USAGE_IMMUTABLE;
         bd.BindFlags=D3D11_BIND_VERTEX_BUFFER|(lumaTrace?D3D11_BIND_SHADER_RESOURCE:0u);
         bd.MiscFlags=lumaTrace?D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS:0u;
         bd.StructureByteStride=0u;
@@ -3077,6 +3381,28 @@ private:
         }
         sceneKey_=scene.obj.data();objectCount_=scene.obj.size();
         sceneIdentity_=scene.gpuCacheIdentity;sceneRevision_=scene.gpuCacheRevision;
+        ltFastMode_=ltFastRequested;
+        if(ltFastRequested && !splitGeometry_ && !staticGeometryPreparationEnabled_ && vertices_ &&
+           uint64_t(lumaCpuScene_.triangleCount)*3u<=vertexCount_) {
+            ltObjectUpdates_=true;
+            ltGeometryRevision_=scene.gpuGeometryRevision;
+            ltGroundBounds_=objectGroundBounds(scene);
+            ltLayoutRevision_=scene.gpuGeometryLayoutRevision;
+            ltReceiverData_=scene.escargotReceiverIds.data();
+            ltReceiverCount_=scene.escargotReceiverIds.size();
+            ltTransparentIndex_.assign(scene.obj.size(),0xffffffffu);
+            uint32_t transparentIndex=0;
+            for(size_t i=0;i<scene.obj.size();++i)
+                if(lumaCpuScene_.objectToTriangle[i]==0xffffffffu)ltTransparentIndex_[i]=transparentIndex++;
+            if(transparentIndex!=transparent_.size())ltObjectUpdates_=false;
+            ltOpticalIndex_.assign(scene.obj.size(),0xffffffffu);
+            ltOpticalPlaneCount_=scene.opticalPlanes.size();ltOpticalTriangleCount_=0;
+            for(size_t p=0;p<scene.opticalPlanes.size();++p)for(const auto index:scene.opticalPlanes[p].triangles) {
+                if(index<ltOpticalIndex_.size())ltOpticalIndex_[index]=uint32_t(p);
+                ++ltOpticalTriangleCount_;
+            }
+            prepareLtInstances(scene);
+        }
         boxInstancingEnabled_=useBoxInstancing;
         ellipseInstancingEnabled_=useEllipseInstancing;
         foliageInstancingEnabled_=useFoliageInstancing;
@@ -3444,6 +3770,21 @@ private:
     uint64_t geometryVertexBytes_=0,geometryIndexBytes_=0;
     unsigned msaaPreference_=0,samplerAnisotropy_=16;
     bool boxInstancingEnabled_=false,ellipseInstancingEnabled_=false,foliageInstancingEnabled_=false,lumaTraceGeometryEnabled_=false,escargotReceiverGeometryEnabled_=false;
+    ComPtr<ID3D11VertexShader> ltInstanceVs_;
+    ComPtr<ID3D11InputLayout> ltInstanceLayout_;
+    ComPtr<ID3D11Buffer> ltInstanceVertices_,ltInstanceTransforms_;
+    std::vector<LtBatch> ltBatches_;
+    std::vector<LtSlot> ltSlots_;
+    std::unordered_map<uint32_t,size_t> ltSlotByFirst_;
+    std::vector<DrawChunk> ltStaticChunks_;
+    std::vector<uint32_t> ltOpticalIndex_,ltTransparentIndex_;
+    const uint32_t* ltReceiverData_=nullptr;
+    size_t ltReceiverCount_=0;
+    uint64_t ltLayoutRevision_=0;
+    size_t ltOpticalPlaneCount_=0,ltOpticalTriangleCount_=0,ltKnownBatchCount_=0;
+    bool ltObjectUpdates_=false,ltFastMode_=false;
+    uint64_t ltGeometryRevision_=0;
+    std::array<float,4> ltGroundBounds_{};
     LumaTraceCpuScene lumaCpuScene_;
     lumatrace_gpu::Compute lumaTraceCompute_;
     bool v18BoxCache_=false;

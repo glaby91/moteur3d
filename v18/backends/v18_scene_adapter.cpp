@@ -879,6 +879,8 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
             object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
         }
         dirty->second.after={object.mn,object.mx};
+        if(!object.transformRevision)
+            scene.gpuMovedObjectIndices.push_back(uint32_t(change.range->sourceObject));
         object.transformRevision=scene.gpuGeometryRevision+1;
         if(change.range->meshBatch<scene.sourceMeshBatches.size()){
             auto& batch=scene.sourceMeshBatches[change.range->meshBatch];
@@ -934,13 +936,16 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
                 item.visibilityMin=mn; item.visibilityMax=mx;
             }
         }
-        scene.markGpuGeometryChanged();
     }
     adapted.transformTimings.visibilityMs=milliseconds(visibilityStart);
     const auto opticalStart=std::chrono::steady_clock::now();
-    // Ordinary moving parts do not require a complete optical catalogue scan.
+    // Optical catalogues can change even when triangle topology is unchanged.
     const bool opticalMoved=std::any_of(changes.begin(),changes.end(),
         [](const Change& change){return change.range->opticalIndexed || !rigidTransform(change.relative);});
+    if(!changes.empty()) {
+        if(opticalMoved)scene.markGpuGeometryChanged();
+        else scene.markGpuObjectTransformsChanged();
+    }
     if (opticalMoved && adapted.database) {
         m3d::zreflect::catalogue(*adapted.runtime,*adapted.database,adapted.database->manifest,{},&scene.opticalPlanes);
         indexOpticalRanges(scene,adapted.items);
