@@ -13,6 +13,8 @@ function(warp_v18_backend name id define renderer)
     m3d_render_module_revision("${V18_MODULE_MANIFEST}" "${module_id}" module_revision)
     m3d_render_module_revision("${V18_MODULE_MANIFEST}" object_first_visibility visibility_revision)
     m3d_render_module_revision("${V18_MODULE_MANIFEST}" shadow_regions_v18 shadow_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" backend_progress_v18 progress_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" function_profile profile_revision)
     if(V18_ENGINE_BUILD LESS 10)
         set(engine_build_label "00${V18_ENGINE_BUILD}")
     elseif(V18_ENGINE_BUILD LESS 100)
@@ -35,7 +37,7 @@ function(warp_v18_backend name id define renderer)
         "${V18_REPOSITORY_ROOT}/v17")
     target_compile_definitions(warp_v18_backend_${name} PRIVATE
         CSE_WARP_BACKEND_BUILD CSE_BACKEND_BUILD CSE_WARP_V18_BACKEND_ID="${id}" ${define}
-        CSE_WARP_V18_BACKEND_VERSION="${V18_ENGINE_MAJOR}.${engine_build_label}/${module_id}-${module_revision}/visibility-${visibility_revision}/shadows-${shadow_revision}"
+        CSE_WARP_V18_BACKEND_VERSION="${V18_ENGINE_MAJOR}.${engine_build_label}/${module_id}-${module_revision}/visibility-${visibility_revision}/shadows-${shadow_revision}/progress-${progress_revision}/profile-${profile_revision}"
         CSE_WARP_V18_ESC_REV="${esc_revision}" CSE_WARP_V18_REFLECT_REV="${reflect_revision}"
         CSE_WARP_V18_MEMORY_REV="${memory_revision}" CSE_WARP_V18_LT_REV="${lt_revision}"
         NOMINMAX WIN32_LEAN_AND_MEAN)

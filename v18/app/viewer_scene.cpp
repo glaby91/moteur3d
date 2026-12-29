@@ -59,7 +59,8 @@ Scene load(const QString& folder, const LoadProgress& progress) {
     report("Vérification du manifeste");
     const QDir dir(folder);
     const auto path = dir.filePath("scene-resources.json");
-    const auto manifest = QJsonDocument::fromJson(read(path)).object();
+    const auto manifestBytes=read(path);
+    const auto manifest = QJsonDocument::fromJson(manifestBytes).object();
     const auto revision = manifest.value("sceneRevision").toString();
     if (manifest.value("schema") != "warp.resource-pack/1" || revision.isEmpty())
         fail("Manifeste de ressources incompatible");
@@ -163,6 +164,29 @@ Scene load(const QString& folder, const LoadProgress& progress) {
         }
         if (!light.id.empty() && light.radius>0) result.lighting.localLights.push_back(light);
     }
+    // Resource hashes were verified by loadResourcePack, and the scene,
+    // camera and lighting hashes by verified(). Sort records for a stable
+    // fingerprint independent of resource array order.
+    result.manifestSha256=QString::fromLatin1(
+        QCryptographicHash::hash(manifestBytes,QCryptographicHash::Sha256).toHex());
+    std::vector<std::pair<QString,QJsonObject>> records;
+    const auto addRecord=[&](const QString& kind,const QJsonObject& record) {
+        records.emplace_back(kind+QStringLiteral("/")+record.value("uri").toString()+
+            QStringLiteral("/")+record.value("id").toString(),
+            QJsonObject{{"kind",kind},{"record",record}});
+    };
+    addRecord("scene",manifest.value("scene").toObject());
+    addRecord("document",docs.value("cameras").toObject());
+    addRecord("document",docs.value("lighting").toObject());
+    const auto resources=manifest.value("resources").toObject();
+    for(const auto& kind:{QStringLiteral("meshes"),QStringLiteral("materials"),QStringLiteral("textures")})
+        for(const auto& entry:resources.value(kind).toArray())addRecord(kind,entry.toObject());
+    std::sort(records.begin(),records.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+    QJsonArray fingerprintRecords;
+    for(const auto& record:records)fingerprintRecords.append(record.second);
+    result.resourceCount=int(records.size());
+    result.resourceFingerprint=QString::fromLatin1(QCryptographicHash::hash(
+        QJsonDocument(fingerprintRecords).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
     report("Scène chargée", 1, 1);
     return result;
 }

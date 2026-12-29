@@ -47,6 +47,13 @@ function Invoke-RoofScenario([string]$Name,[array]$Steps) {
 $probe=Invoke-RoofScenario 'probe' @(@{op='physics.state';name='joints'})
 $joints=@($probe.results[0].state)
 if ($joints.Count -eq 0) { throw 'No articulated roof joints in scene' }
+function Get-ProfileMs($Profile,[string]$Name,[string]$Group='main') {
+    if ($null -eq $Profile) { return $null }
+    $entry=@($Profile.$Group | Where-Object name -eq $Name)
+    if ($entry.Count -eq 0) { return $null }
+    if ($Group -eq 'gpu') { return $entry[0].ms }
+    return $entry[0].inclusive_ms
+}
 $rows=@()
 foreach ($shadows in @($true,$false)) {
     $mode=if ($shadows) { 'shadows-on' } else { 'shadows-off' }
@@ -75,10 +82,21 @@ foreach ($shadows in @($true,$false)) {
         $profile=$r.samples[0].profile
         $shadow=@($profile.main | Where-Object name -eq 'Ombres')
         $shadowMs=if ($shadow.Count -gt 0) { $shadow[0].inclusive_ms } else { $null }
+        $update=$r.samples[0].scene_update
         $rows+= [pscustomobject]@{
-            mode=$mode;sample=$i;simulated_seconds=($i+1);physics_ms=$p.simulation_ms
+            backend=$Backend;mode=$mode;sample=$i;simulated_seconds=($i+1);physics_ms=$p.simulation_ms
             transforms_ms=$p.transforms_ms;bvh_sync_ms=$b.sync_ms
+            backend_transforms_ms=$update.transforms_ms;backend_bvh_refit_ms=$update.bvh_refit_ms
+            visibility_ms=$update.visibility_ms;optical_catalogue_ms=$update.optical_catalogue_ms
             render_worker_ms=$r.p50_worker_ms;shadow_cpu_ms=$shadowMs;shadow_update=$r.shadow_update
+            shadow_copy_ms=(Get-ProfileMs $profile 'Copie carte d’ombre')
+            shadow_depth_ms=(Get-ProfileMs $profile 'Profondeur des ombres')
+            shadow_edges_ms=(Get-ProfileMs $profile 'Contours des ombres')
+            dx_scene_ms=(Get-ProfileMs $profile 'Géométrie DX11')
+            gpu_draw_ms=(Get-ProfileMs $profile 'Draw' 'gpu')
+            gpu_transfer_ms=(Get-ProfileMs $profile 'Transfert' 'gpu')
+            gpu_main_ms=(Get-ProfileMs $profile 'Rendu principal' 'gpu')
+            gpu_copy_ms=(Get-ProfileMs $profile 'Copie' 'gpu')
         }
     }
 }

@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
@@ -830,7 +830,7 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v18"
       ],
@@ -936,14 +936,15 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Windows Qt viewer, authored cameras, lighting defaults, navigation and PNG capture.",
+      "description": "Windows Qt viewer and benchmark laboratory with backend verification, per-frame watchdog, local image comparisons and scene update timings.",
       "dependencies": [
-        "dx11_object_renderer"
+        "dx11_object_renderer",
+        "backend_progress_v18"
       ],
       "sources": [
         "v18/app/viewer_scene.h",
@@ -965,7 +966,16 @@
         "v18/app/hardware_lab.h",
         "v18/app/hardware_lab.cpp",
         "v18/app/scene_inspector.h",
-        "v18/app/scene_inspector.cpp"
+        "v18/app/scene_inspector.cpp",
+        "v18/app/render_watchdog.h",
+        "v18/app/benchmark_backend_check.h",
+        "v18/app/benchmark_image_compare.h",
+        "v18/app/scenario_runner.h",
+        "v18/app/scenario_runner.cpp",
+        "v18/app/render_worker.h",
+        "v18/app/render_worker.cpp",
+        "v18/app/backend_host.h",
+        "v18/app/backend_host.cpp"
       ]
     },
     {
@@ -1027,6 +1037,21 @@
       "sources": [
         "v18/backends/shadow_regions.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow004.h"
+      ]
+    },
+    {
+      "id": "backend_progress_v18",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": false,
+      "description": "Optional C ABI progress callback for benchmark watchdogs; reports instrumented render stages without transferring ownership.",
+      "dependencies": [
+        "function_profile"
+      ],
+      "sources": [
+        "engine/render/backend_contract.h"
       ]
     }
   ]

@@ -20,6 +20,10 @@ struct AdaptedScene {
         bool opticalIndexed=false;
         bool allowDynamicInstance=false;
     };
+    struct TransformTimings {
+        double transformsMs=0,refitMs=0,visibilityMs=0,opticalMs=0;
+        uint64_t items=0,triangles=0;
+    } transformTimings;
     SceneRefitIndex refit;
     // Old and new bounds since the last shadow update, in world space.
     std::vector<std::pair<m3d::V,m3d::V>> shadowDirtyBounds;

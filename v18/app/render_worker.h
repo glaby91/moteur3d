@@ -22,7 +22,7 @@ struct RenderedFrame {
 class RenderWorker final {
 public:
     using Completion=std::function<void(RenderedFrame)>;
-    explicit RenderWorker(bool software);
+    explicit RenderWorker(bool software,CseWarpProgressV1 progress={});
     ~RenderWorker();
     void submit(const render::RenderRequest& request, Completion done);
     RenderedFrame renderSync(const render::RenderRequest& request);
@@ -38,6 +38,7 @@ private:
     static Job makeJob(const render::RenderRequest& request);
     void run();
     bool software_, stopping_=false;
+    CseWarpProgressV1 progress_{};
     std::mutex mutex_;
     std::condition_variable ready_;
     std::unique_ptr<Job> pending_;

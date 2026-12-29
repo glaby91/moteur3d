@@ -75,7 +75,7 @@ struct BackendHost::Snapshot {
     uint64_t resourceRevision = 0;
 };
 
-BackendHost::BackendHost(bool software) : software_(software) {}
+BackendHost::BackendHost(bool software,CseWarpProgressV1 progress) : software_(software),progress_(progress) {}
 BackendHost::~BackendHost() { close(); }
 void BackendHost::close() {
     presenter_.reset();
@@ -270,6 +270,7 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
 bool BackendHost::render(const render::RenderRequest& request, QImage& image, QString& error, QString* diagnostics) {
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::BackendRender);
     error.clear();
+    if(progress_.report)progress_.report(progress_.user_data,CSE_WARP_PROGRESS_PREPARE);
     if (!api_ || !prepare(request.scene, request.shadowFocusPoints, error)) return false;
     const auto extent=request.output.extent;
     if (!extent.width || !extent.height || extent.width > 16384 || extent.height > 16384) {
@@ -352,6 +353,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     CseWarpWeatherOptionsV1 weather{sizeof(weather),float(requestedRain(request)),
         float(std::fmod(std::max(0.,opt.weatherSeconds),4096.)),0};
     CseWarpExtensionV1 extensions[] = {extension,
+        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_PROGRESS, &progress_, sizeof(progress_), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_MSAA, &msaa, sizeof(msaa), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_LUMATRACE_PROFILE, &luma, sizeof(luma), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_COMPUTE_GI_PROFILE, &gi, sizeof(gi), 0},
@@ -379,7 +381,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     const bool rasterMsaa = (api_->get_info()->capabilities & CSE_WARP_CAP_RASTER_MSAA) != 0;
     const unsigned passes = rasterMsaa ? 1u : std::clamp(request.options.msaaSamples, 1u, 8u);
     std::vector<uint32_t> sum;
-    QJsonObject combinedProfile;
+    QJsonObject combinedProfile,combinedUpdate;
     if (passes > 1) sum.resize(size_t(extent.width)*extent.height*3);
     const auto& camera=request.camera;
     const QVector3D eye{float(camera.position.x),float(camera.position.y),float(camera.position.z)};
@@ -401,6 +403,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             frame.camera.target[0]=shifted.x(); frame.camera.target[1]=shifted.y(); frame.camera.target[2]=shifted.z();
         }
         const auto status=api_->render(instance_, scene_, &frame, &output, &result);
+        if(progress_.report)progress_.report(progress_.user_data,CSE_WARP_PROGRESS_READBACK);
         if (status != CSE_WARP_BACKEND_OK) {
             error=QString::fromUtf8(message);
             if (backendNative) {
@@ -419,6 +422,13 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             }
             if (error.isEmpty()) error=QStringLiteral("Échec du backend (%1)").arg(status);
             return false;
+        }
+        if(passes>1) {
+            const auto update=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
+                result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1)))))
+                .object().value("scene_update").toObject();
+            for(auto it=update.begin();it!=update.end();++it)
+                combinedUpdate.insert(it.key(),combinedUpdate.value(it.key()).toDouble()+it.value().toDouble());
         }
         if(request.options.functionProfiling && passes>1) {
             const auto part=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
@@ -459,6 +469,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             *diagnostics=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
         } else *diagnostics=QString::fromUtf8(bytes);
         auto data=QJsonDocument::fromJson(diagnostics->toUtf8()).object();
+        if(passes>1 && !combinedUpdate.isEmpty())data.insert("scene_update",combinedUpdate);
         data.insert("presentation",backendNative ? "native_gpu" : displayNative ? "gpu_upload" : "offscreen");
         data.insert("rain",QJsonObject{{"requested",request.options.rainMode!=0},
             {"drawn",rainDrawn},{"strength",requestedRain(request)},

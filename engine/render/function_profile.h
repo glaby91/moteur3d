@@ -13,7 +13,7 @@ enum class Stage : size_t {
     Scene, Camera, Lighting, Shadows, CpuRender, CpuIntegrate, CpuPost,
     DxSubmit, DxDevice, DxScene, DxTargets, DxShadow, DxReadback, DxMap, DxConvert,
     OpticalPlan, OpticalRender, Vulkan, Compute, Output, CpuWorker,
-    ShadowCopy, ShadowDepth, ShadowEdges, Count
+    ShadowCopy, ShadowDepth, ShadowEdges, BackendDispatch, Count
 };
 inline constexpr const char* names[]={
     "Adaptation scène", "Caméra", "Éclairage", "Ombres", "Rendu CPU",
@@ -21,7 +21,7 @@ inline constexpr const char* names[]={
     "Périphérique DX11", "Géométrie DX11", "Cibles DX11", "Ombres DX11",
     "Lecture GPU → CPU", "Attente Map", "Conversion pixels",
     "Plan optique", "Rendu optique", "Rendu Vulkan", "Compute", "Copie de sortie", "Travail des threads CPU",
-    "Copie carte d’ombre", "Profondeur des ombres", "Contours des ombres"
+    "Copie carte d’ombre", "Profondeur des ombres", "Contours des ombres", "Soumission du backend"
 };
 constexpr size_t count=static_cast<size_t>(Stage::Count);
 using Clock=std::chrono::steady_clock;
@@ -33,22 +33,29 @@ struct Local { Frame* frame=nullptr; Scope* top=nullptr; };
 Local& local();
 class Frame {
 public:
-    explicit Frame(bool enabled):enabled_(enabled),owner_(std::this_thread::get_id()) {
-        if(enabled_) { previous_=local(); local()={this,nullptr}; start_=Clock::now(); }
+    using Progress = void(*)(void*,uint32_t);
+    explicit Frame(bool enabled,Progress progress=nullptr,void* user=nullptr)
+        :enabled_(enabled),progress_(progress),user_(user),owner_(std::this_thread::get_id()) {
+        if(enabled_ || progress_) {
+            bound_=true;previous_=local();local()={this,nullptr};
+            if(enabled_)start_=Clock::now();
+        }
     }
     ~Frame(){ finish(); }
     Frame(const Frame&)=delete;
     Frame& operator=(const Frame&)=delete;
     void finish() {
-        if(!enabled_)return;
-        elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start_).count();
-        local()=previous_; enabled_=false;
+        if(!bound_)return;
+        if(enabled_)elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start_).count();
+        local()=previous_;bound_=false;
     }
     double elapsed=0, unscoped=0;
     std::array<Sample,count> main{}, workers{};
 private:
     friend class Scope;
-    bool enabled_;
+    bool enabled_,bound_=false;
+    Progress progress_;
+    void* user_;
     std::thread::id owner_;
     Local previous_{};
     Clock::time_point start_{};
@@ -59,12 +66,18 @@ public:
     explicit Scope(Stage stage):stage_(stage) {
         auto& l=local(); frame_=l.frame;
         if(!frame_)return;
-        parent_=l.top; l.top=this; start_=Clock::now();
+        parent_=l.top;l.top=this;
+        if(frame_->progress_ && std::this_thread::get_id()==frame_->owner_)
+            frame_->progress_(frame_->user_,uint32_t(stage_)+1);
+        if(frame_->enabled_)start_=Clock::now();
     }
     ~Scope(){
         if(!frame_)return;
-        const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start_).count();
         local().top=parent_;
+        if(frame_->progress_ && std::this_thread::get_id()==frame_->owner_)
+            frame_->progress_(frame_->user_,parent_ ? uint32_t(parent_->stage_)+1 : 0u);
+        if(!frame_->enabled_)return;
+        const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start_).count();
         if(parent_)parent_->children_+=ms;
         const double exclusive=ms>children_ ? ms-children_ : 0.;
         auto add=[&](Sample& s){s.inclusive+=ms;s.exclusive+=exclusive;

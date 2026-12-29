@@ -9,6 +9,9 @@ param(
     [string[]]$Backends = @('dx11_raster','vulkan','lumatrace'),
     [ValidateRange(-1,86400)][int]$DurationSeconds = -1,
     [string]$Baseline,
+    [string]$ImageReference,
+    [switch]$SaveImages,
+    [ValidateRange(0,86400)][int]$FrameTimeoutSeconds = 300,
     [string]$UploadRepo,
     [switch]$Software
 )
@@ -46,6 +49,13 @@ function Quote-WarpArgument([string]$Value) {
 $arguments = @('--benchmark-run','--scene',$scenePath,'--benchmark-dir',$outPath,
     '--benchmark-config',$configPath,'--benchmark-mode',$Mode,'--benchmark-backends',($Backends -join ','))
 if ($DurationSeconds -ge 0) { $arguments += @('--benchmark-duration-seconds',"$DurationSeconds") }
+$arguments += @('--benchmark-frame-timeout-seconds',"$FrameTimeoutSeconds")
+if ($SaveImages) { $arguments += '--benchmark-save-images' }
+if ($ImageReference) {
+    $referencePath=(Resolve-Path -LiteralPath $ImageReference).Path
+    if (!(Test-Path -LiteralPath $referencePath -PathType Container)) { throw 'Dossier des images de référence invalide.' }
+    $arguments += @('--benchmark-image-reference',$referencePath)
+}
 if ($Software) { $arguments += '--software' }
 if ($Baseline) { $arguments += @('--benchmark-baseline',(Resolve-Path -LiteralPath $Baseline).Path) }
 if ($UploadRepo) { $arguments += @('--benchmark-upload-repo',$UploadRepo) }
@@ -55,7 +65,11 @@ $process = Start-Process -FilePath $exePath -WorkingDirectory (Split-Path $exePa
 if ($process.ExitCode -ne 0) {
     $progress = Join-Path $outPath 'benchmark.progress.txt'
     if (Test-Path -LiteralPath $progress) { Get-Content -LiteralPath $progress | Write-Host }
-    throw "Le benchmark a retourné le code $($process.ExitCode)."
+    $timeout=Join-Path $outPath 'benchmark.timeout.json'
+    if (Test-Path -LiteralPath $timeout) {
+        Write-Host (Get-Content -LiteralPath $timeout -Raw)
+    }
+    throw "Le benchmark a retourné le code $($process.ExitCode). Résultats partiels : $outPath"
 }
 if (!(Test-Path -LiteralPath (Join-Path $outPath 'benchmark.json'))) {
     throw 'Rapport absent. Utiliser un exécutable WARP V18.014 ou ultérieur.'

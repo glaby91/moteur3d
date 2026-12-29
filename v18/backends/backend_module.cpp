@@ -72,7 +72,7 @@ constexpr uint64_t capabilities = CSE_WARP_CAP_OBJECT_COMPOSITION | CSE_WARP_CAP
 
 const char* const supportedExtensions[]={
     CSE_WARP_EXT_Z_ATMOSPHERE,CSE_WARP_EXT_WEATHER,CSE_WARP_EXT_Z_ESCARGOT,CSE_WARP_EXT_RASTER_MSAA,CSE_WARP_EXT_LUMATRACE_PROFILE,
-    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE,CSE_WARP_EXT_RASTER_QUALITY,CSE_WARP_EXT_Z_MEMORY
+    CSE_WARP_EXT_COMPUTE_GI_PROFILE,CSE_WARP_EXT_SHADOW_FOCUS,CSE_WARP_EXT_OPTICAL_OPTIONS,CSE_WARP_EXT_FUNCTION_PROFILE,CSE_WARP_EXT_RASTER_QUALITY,CSE_WARP_EXT_Z_MEMORY,CSE_WARP_EXT_PROGRESS
 };
 const CseWarpBackendInfoV1 info = {
     sizeof(CseWarpBackendInfoV1), CSE_WARP_BACKEND_ABI_MAJOR, CSE_WARP_BACKEND_ABI_MINOR,
@@ -220,7 +220,16 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         const bool profiling=hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_FUNCTION_PROFILE,
             &fpPayload,&fpBytes) && fpPayload && fpBytes>=sizeof(CseWarpFunctionProfileV1) &&
             static_cast<const CseWarpFunctionProfileV1*>(fpPayload)->enabled;
-        cse::warp::profile::Frame profileFrame(profiling);
+        const void* progressPayload=nullptr; uint32_t progressBytes=0;
+        const CseWarpProgressV1* progress=nullptr;
+        if(hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_PROGRESS,
+                        &progressPayload,&progressBytes) && progressPayload &&
+           progressBytes>=sizeof(CseWarpProgressV1)) {
+            const auto* p=static_cast<const CseWarpProgressV1*>(progressPayload);
+            if(p->struct_size>=sizeof(CseWarpProgressV1) && p->report)progress=p;
+        }
+        cse::warp::profile::Frame profileFrame(profiling,progress?progress->report:nullptr,
+                                               progress?progress->user_data:nullptr);
         cse::warp::atmosphere::Settings atmosphere;
         const void* atmospherePayload=nullptr; uint32_t atmosphereBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_Z_ATMOSPHERE,
@@ -478,6 +487,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
 
         const auto start = std::chrono::steady_clock::now();
         BackendResult rendered;
+        {
+        cse::warp::profile::Scope dispatch(cse::warp::profile::Stage::BackendDispatch);
 #if defined(CSE_WARP_V18_CPU)
         rendered = renderCpu(request, camera, shadow, shadowReused);
 #elif defined(CSE_WARP_V18_COMPUTE)
@@ -489,6 +500,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
 #else
         rendered = renderLumaTrace(request, camera, shadow);
 #endif
+        }
 #if defined(CSE_WARP_V18_LUMATRACE) && defined(_WIN32)
         // Prepare the last exact pose for the next frame. A changed pose or
         // catalogue is rejected by the normal exact-key check.
@@ -542,8 +554,14 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         result->draw_calls = runtime.renderScene.obj.empty() ? 0 : 1;
         result->rays_traced = rendered.stats.rays;
         if (result->backend_metrics_json && result->backend_metrics_capacity) {
+            QString execution=QStringLiteral(CSE_WARP_V18_BACKEND_ID);
+#if defined(CSE_WARP_V18_COMPUTE)
+            if(rendered.renderer.startsWith(QStringLiteral("V17 Vulkan Compute SPIR-V")))
+                execution=QStringLiteral("vulkan_compute");
+#endif
             QJsonObject metrics{
                 {"backend",QStringLiteral(CSE_WARP_V18_BACKEND_ID)},
+                {"execution_backend",execution},{"native_fallback",rendered.nativeFallback},
                 {"version",QStringLiteral(CSE_WARP_V18_BACKEND_VERSION)},
                 {"lt_module",QStringLiteral(CSE_WARP_V18_LT_REV)},
                 {"escargot_module",QStringLiteral(CSE_WARP_V18_ESC_REV)},
@@ -566,6 +584,11 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"source_triangles",int(rendered.escargotTelemetry.triangles)},
                 {"sources",int(rendered.escargotTelemetry.sources)}
             };
+            const auto& tt=scene->adapted.transformTimings;
+            metrics.insert("scene_update",QJsonObject{
+                {"items",double(tt.items)},{"triangles",double(tt.triangles)},
+                {"transforms_ms",tt.transformsMs},{"bvh_refit_ms",tt.refitMs},
+                {"visibility_ms",tt.visibilityMs},{"optical_catalogue_ms",tt.opticalMs}});
             const auto& stMemory=rendered.stats;
             metrics.insert("z_memory",QJsonObject{
                 {"texture_bytes",double(stMemory.zMemoryTextureBytes)},
@@ -633,6 +656,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 result->backend_metrics_bytes_written=uint32_t(json.size());
             }
         }
+        scene->adapted.transformTimings={};
         result->status = CSE_WARP_BACKEND_OK;
         return CSE_WARP_BACKEND_OK;
     } catch (...) {

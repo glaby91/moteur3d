@@ -13,7 +13,7 @@ namespace cse::warp::viewer {
 // Owns one renderer DLL and its scene on the GUI render thread.
 class BackendHost final {
 public:
-    explicit BackendHost(bool software);
+    explicit BackendHost(bool software,CseWarpProgressV1 progress={});
     ~BackendHost();
     bool select(const QString& id, QString& error);
     bool render(const render::RenderRequest& request, QImage& image, QString& error, QString* diagnostics=nullptr);
@@ -23,6 +23,7 @@ private:
     struct Snapshot;
     bool prepare(const render::SceneDrawView& view, const std::vector<scene::Vec3>& shadowFocus, QString& error);
     bool software_;
+    CseWarpProgressV1 progress_{};
     QString id_;
     QLibrary library_;
     const CseWarpBackendApiV1* api_ = nullptr;

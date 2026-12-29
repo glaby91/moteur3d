@@ -176,6 +176,20 @@ enum { CSE_WARP_MEMORY_SPLIT=1u<<0, CSE_WARP_MEMORY_TEXTURES=1u<<1,
        CSE_WARP_MEMORY_GRID=1u<<2, CSE_WARP_MEMORY_SHARED=1u<<3,
        CSE_WARP_MEMORY_DEPTH=1u<<4, CSE_WARP_MEMORY_TIMING=1u<<5 };
 #define CSE_WARP_EXT_WEATHER "org.cse.warp.weather"
+#define CSE_WARP_EXT_PROGRESS "org.cse.warp.progress"
+/* Synchronous, lightweight progress notification. The callback and user data
+   remain valid only for the duration of render(). Stage zero is dispatch idle;
+   1..N are profile stages plus one. Host stages occupy the high range. */
+#define CSE_WARP_PROGRESS_QUEUE UINT32_C(0xfffffff0)
+#define CSE_WARP_PROGRESS_SELECT UINT32_C(0xfffffff1)
+#define CSE_WARP_PROGRESS_PREPARE UINT32_C(0xfffffff2)
+#define CSE_WARP_PROGRESS_READBACK UINT32_C(0xfffffff3)
+typedef void (CSE_WARP_BACKEND_CALL *CseWarpProgressCallbackV1)(void*, uint32_t);
+typedef struct CseWarpProgressV1 {
+    uint32_t struct_size;
+    CseWarpProgressCallbackV1 report;
+    void* user_data;
+} CseWarpProgressV1;
 typedef struct CseWarpFunctionProfileV1 {
     uint32_t struct_size;
     uint32_t enabled;

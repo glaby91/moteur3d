@@ -1,4 +1,6 @@
 #include "scenario_runner.h"
+#include "render_watchdog.h"
+#include "benchmark_backend_check.h"
 #include "benchmark_settings.h"
 #include "render_worker.h"
 #include "scene_collision.h"
@@ -50,6 +52,7 @@ struct Context {
     Scene scene;
     std::unique_ptr<ScenePhysics> physics;
     std::unique_ptr<SceneCollision> collision;
+    std::unique_ptr<RenderWatchdog> watchdog;
     std::unique_ptr<RenderWorker> renderer;
     QString directory,cancelFile;
     int index=0;
@@ -84,23 +87,31 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
     }
     for (const auto& v:c.scene.viewpoints)
         if (request.shadowFocusPoints.size()<64) request.shadowFocusPoints.push_back(v.camera.target);
-    if (!c.renderer) c.renderer=std::make_unique<RenderWorker>(false);
+    if (!c.renderer) c.renderer=std::make_unique<RenderWorker>(false,c.watchdog->progressHandle());
     QJsonArray samples; QString lastShadowUpdate; std::vector<double> times; times.reserve(size_t(count));
     for (int i=-warmup;i<count;++i) {
         if (c.cancelled()) { error="Annulé"; return false; }
         request.frameId=++c.frame;
         request.options.weatherSeconds=double(request.frameId-1)/60.;
-        const auto frame=c.renderer->renderSync(request);
+        const auto frame=[&] {
+            RenderWatchdog::Guard guard(*c.watchdog,{{"index",c.index},{"frame",i},
+                {"backend",backend},{"camera",camera},{"variant",s.value("name").toString("render")}});
+            return c.renderer->renderSync(request);
+        }();
         const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
         lastShadowUpdate=diag.value("shadow_update").toString();
-        if (!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
-            error=frame.error.isEmpty() ? "Image absente ou fonctionnalité de repli" : frame.error; return false;
+        const auto backendError=benchmarkBackendError(backend,frame.backend,diag);
+        if (!frame.error.isEmpty() || frame.image.isNull() || !backendError.isEmpty()) {
+            result.insert("backend_diagnostics",diag);
+            result.insert("failed_frame",i);
+            error=!frame.error.isEmpty() ? frame.error : !backendError.isEmpty() ? backendError : "Image absente";
+            return false;
         }
         if (i<0) continue;
         times.push_back(frame.milliseconds);
         if (samples.size()<256)
             samples.append(QJsonObject{{"worker_ms",frame.milliseconds},{"shadow_update",lastShadowUpdate},
-                {"profile",diag.value("function_profile")}});
+                {"profile",diag.value("function_profile")},{"scene_update",diag.value("scene_update")}});
         if (i==count-1 && s.value("save_image").toBool()) {
             const QString name=QString("render-%1.png").arg(c.index,4,10,QChar('0'));
             if (!frame.image.save(QDir(c.directory).filePath(name))) { error="Écriture image impossible"; return false; }
@@ -247,10 +258,16 @@ int runScenario(const QStringList& args) {
              {"results",results},{"remaining",remaining}});
     };
     try {
+        bool timeoutOk=true;
+        const auto timeoutArg=argument(args,"--scenario-frame-timeout-seconds");
+        const int timeout=timeoutArg.isEmpty() ? 300 : timeoutArg.toInt(&timeoutOk);
+        if(!timeoutOk || timeout<0 || timeout>86400)return startupError("Délai de rendu invalide");
         Context c; c.directory=dir; c.cancelFile=cancel;
+        c.watchdog=std::make_unique<RenderWatchdog>(dir,"scenario",timeout);
         c.scene=load(scenePath);
         if (!c.scene.runtime) { report("scene_error"); return 1; }
         c.physics=std::make_unique<ScenePhysics>(c.scene.runtime);
+        if(!report("running"))return 1;
         for (const auto& value:steps) {
             if (c.cancelled()) { report("cancelled"); return 2; }
             const auto s=value.toObject(); const auto op=s.value("op").toString();

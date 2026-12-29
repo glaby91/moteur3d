@@ -11,6 +11,7 @@
 #include <QMatrix4x4>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <climits>
 #include <cstdint>
@@ -771,6 +772,11 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
 
 bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, std::string& error) {
     error.clear();
+    adapted.transformTimings={};
+    const auto timingStart=std::chrono::steady_clock::now();
+    const auto milliseconds=[](auto start) {
+        return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    };
     if (!adapted.runtime || (delta.transform_count && !delta.transforms)) return false;
     auto& scene = adapted.runtime->renderScene;
     struct Change { AdaptedScene::ItemRange* range; std::array<float, 16> world; QMatrix4x4 relative; };
@@ -866,6 +872,10 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         }
         change.range->world = change.world;
     }
+    adapted.transformTimings.transformsMs=milliseconds(timingStart);
+    adapted.transformTimings.items=changes.size();
+    for(const auto& change:changes)adapted.transformTimings.triangles+=change.range->count;
+    const auto refitStart=std::chrono::steady_clock::now();
     // Only moved instances and their ancestors are refitted. Keep primitive
     // order and BVH4 topology stable for the backend's GPU representation.
     if (!changes.empty()) {
@@ -874,6 +884,8 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         for (const auto& change:changes) ranges.emplace_back(change.range->first,change.range->count);
         adapted.refit.refit(scene,adapted.runtime->lumaTraceBvh4,ranges);
     }
+    adapted.transformTimings.refitMs=milliseconds(refitStart);
+    const auto visibilityStart=std::chrono::steady_clock::now();
     if (!changes.empty()) {
         // Recompute visibility bounds for the affected instances only.
         std::unordered_set<uint64_t> movedIds;
@@ -895,6 +907,8 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         }
         scene.markGpuGeometryChanged();
     }
+    adapted.transformTimings.visibilityMs=milliseconds(visibilityStart);
+    const auto opticalStart=std::chrono::steady_clock::now();
     // Ordinary moving parts do not require a complete optical catalogue scan.
     const bool opticalMoved=std::any_of(changes.begin(),changes.end(),
         [](const Change& change){return change.range->opticalIndexed || !rigidTransform(change.relative);});
@@ -902,6 +916,7 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         m3d::zreflect::catalogue(*adapted.runtime,*adapted.database,adapted.database->manifest,{},&scene.opticalPlanes);
         indexOpticalRanges(scene,adapted.items);
     }
+    adapted.transformTimings.opticalMs=milliseconds(opticalStart);
     return true;
 }
 

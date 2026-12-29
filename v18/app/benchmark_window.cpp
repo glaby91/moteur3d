@@ -21,6 +21,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QSpinBox>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
@@ -45,6 +46,11 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     };
     form->addRow("Dossier",pathRow(output_,QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath("CSE-WARP-Benchmarks"),true));
     form->addRow("Référence JSON",pathRow(baseline_,{},false));
+    form->addRow("Images de référence",pathRow(imageReference_,{},true));
+    frameTimeout_=new QSpinBox(this);frameTimeout_->setRange(0,86400);
+    frameTimeout_->setValue(300);frameTimeout_->setSuffix(" s");
+    frameTimeout_->setToolTip("Délai maximal par image. Zéro désactive le délai.");
+    form->addRow("Délai par image",frameTimeout_);
     layout->addLayout(form);
     auto* choices=new QHBoxLayout;
     dx_=new QCheckBox("DX11",this);vk_=new QCheckBox("Vulkan",this);lt_=new QCheckBox("LumaTrace",this);
@@ -70,6 +76,8 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     scriptUrl_->setEnabled(false);scriptHash_->setEnabled(false);
     connect(remote_,&QCheckBox::toggled,scriptUrl_,&QWidget::setEnabled);
     connect(remote_,&QCheckBox::toggled,scriptHash_,&QWidget::setEnabled);
+    saveImages_=new QCheckBox("Enregistrer une image par test (PNG local)",this);
+    layout->addWidget(saveImages_);
     layout->addWidget(upload_); auto* repoForm=new QFormLayout;repoForm->addRow("Dépôt",repository_);layout->addLayout(repoForm);
     connect(upload_,&QCheckBox::toggled,repository_,&QWidget::setEnabled);
     progress_=new QProgressBar(this);
@@ -104,11 +112,18 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
             : code==2 ? "Campagne annulée · résultats partiels conservés"
             : code==3 ? "Résultats locaux conservés, envoi GitHub en échec · "+runDir_
             : code==4 ? "Campagne terminée avec des backends en erreur · "+runDir_
+            : code==5 ? "Délai de rendu dépassé · "+runDir_
             : "Campagne interrompue · "+runDir_);
         if (code!=0 || exit!=QProcess::NormalExit) {
             QString detail;
+            QFile timeoutFile(QDir(runDir_).filePath("benchmark.timeout.json"));
+            if(timeoutFile.open(QIODevice::ReadOnly)) {
+                const auto t=QJsonDocument::fromJson(timeoutFile.readAll()).object();
+                detail="Délai dépassé · "+t.value("backend").toString()+" · "+t.value("camera").toString()+
+                    " · "+t.value("stage").toString();
+            }
             QFile errorFile(QDir(runDir_).filePath("script-error.txt"));
-            if (errorFile.open(QIODevice::ReadOnly)) detail=QString::fromUtf8(errorFile.readAll()).trimmed();
+            if (detail.isEmpty() && errorFile.open(QIODevice::ReadOnly)) detail=QString::fromUtf8(errorFile.readAll()).trimmed();
             QFile reportFile(QDir(runDir_).filePath("scenario.report.json"));
             if (detail.isEmpty() && reportFile.open(QIODevice::ReadOnly)) {
                 const auto report=QJsonDocument::fromJson(reportFile.readAll()).object();
@@ -184,6 +199,9 @@ void BenchmarkWindow::start() {
         "--benchmark-mode",mode_->currentIndex()?"full":"quick","--benchmark-backends",backends.join(','),
         "--benchmark-cancel-file",cancelFile_};
     if(upload_->isChecked() && repository_->text().trimmed().isEmpty()) {status_->setText("Indiquer un dépôt GitHub.");return;}
+    args<<"--benchmark-frame-timeout-seconds"<<QString::number(frameTimeout_->value());
+    if(saveImages_->isChecked())args<<"--benchmark-save-images";
+    if(!imageReference_->text().trimmed().isEmpty())args<<"--benchmark-image-reference"<<imageReference_->text().trimmed();
     if(!baseline_->text().isEmpty())args<<"--benchmark-baseline"<<baseline_->text();
     if(upload_->isChecked())args<<"--benchmark-upload-repo"<<repository_->text().trimmed();
     resetLog();

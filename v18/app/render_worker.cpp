@@ -5,7 +5,8 @@
 #include <chrono>
 
 namespace cse::warp::viewer {
-RenderWorker::RenderWorker(bool software) : software_(software), thread_([this]{run();}) {}
+RenderWorker::RenderWorker(bool software,CseWarpProgressV1 progress)
+    : software_(software),progress_(progress),thread_([this]{run();}) {}
 RenderWorker::~RenderWorker() {
     { std::lock_guard<std::mutex> lock(mutex_); stopping_=true; }
     ready_.notify_one();
@@ -36,7 +37,7 @@ RenderedFrame RenderWorker::renderSync(const render::RenderRequest& request) {
     return future.get();
 }
 void RenderWorker::run() {
-    BackendHost host(software_);
+    BackendHost host(software_,progress_);
     for (;;) {
         std::unique_ptr<Job> job;
         { std::unique_lock<std::mutex> lock(mutex_);
@@ -50,6 +51,7 @@ void RenderWorker::run() {
         const auto start=std::chrono::steady_clock::now();
         try {
             job->request.scene.items=job->items.data();
+            if(progress_.report)progress_.report(progress_.user_data,CSE_WARP_PROGRESS_SELECT);
             if (host.select(QString::fromStdString(job->request.backendId),frame.error))
                 host.render(job->request,frame.image,frame.error,&frame.diagnostics);
             frame.backend=host.name();

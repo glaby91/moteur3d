@@ -19,6 +19,8 @@ struct Scene {
     std::shared_ptr<scene::Runtime> runtime;
     std::vector<Viewpoint> viewpoints;
     render::LightingState lighting;
+    QString manifestSha256,resourceFingerprint;
+    int resourceCount=0;
 };
 
 Scene load(const QString& folder);

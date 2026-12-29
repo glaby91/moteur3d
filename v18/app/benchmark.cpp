@@ -1,4 +1,7 @@
 #include "benchmark.h"
+#include "render_watchdog.h"
+#include "benchmark_backend_check.h"
+#include "benchmark_image_compare.h"
 #include "benchmark_settings.h"
 #include "github_store.h"
 #include "viewer_scene.h"
@@ -156,6 +159,8 @@ QJsonObject compare(const QJsonObject& baseline,const QJsonObject& meta,const QJ
     if(baseline.isEmpty())return {};
     const auto old=baseline.value("metadata").toObject();
     if(old.value("scene_sha256")!=meta.value("scene_sha256"))return {{"status","scene_mismatch"}};
+    if(old.value("scene_resources_sha256").toString().isEmpty())return {{"status","legacy_scene_unverified"}};
+    if(old.value("scene_resources_sha256")!=meta.value("scene_resources_sha256"))return {{"status","resources_mismatch"}};
     if(old.value("hardware")!=meta.value("hardware"))return {{"status","hardware_mismatch"}};
     for(const auto& value:baseline.value("results").toArray()) {
         const auto r=value.toObject();
@@ -229,10 +234,10 @@ int runBenchmark(const QStringList& args) {
         progress("INFO Chargement de scène");
         auto scene=load(folder);
         if(scene.viewpoints.empty() || !scene.runtime) return fatal("Scène vide");
-        const auto manifest=read(QDir(folder).filePath("scene-resources.json"));
-        if(manifest.isEmpty()) return fatal("Manifeste absent");
-        const QString sceneHash=QString::fromLatin1(digest(manifest));
-        QJsonObject meta{{"scene_sha256",sceneHash},{"hardware",hardware()},
+        const QString sceneHash=scene.manifestSha256;
+        if(sceneHash.isEmpty() || scene.resourceFingerprint.isEmpty())return fatal("Empreinte de scène absente");
+        QJsonObject meta{{"scene_sha256",sceneHash},{"scene_resources_sha256",scene.resourceFingerprint},
+            {"scene_resource_count",scene.resourceCount},{"hardware",hardware()},
             {"build",QStringLiteral(WARP_GIT_FULL_SHA)},{"branch",QStringLiteral(WARP_GIT_BRANCH)},
             {"mode",full ? "full" : "quick"},{"target_seconds",duration},{"created_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
             {"measurement","offscreen synchronous wall time including host and readback"},
@@ -298,7 +303,18 @@ int runBenchmark(const QStringList& args) {
         int completedCases=0;
         const QString cancel=arg(args,"--benchmark-cancel-file");
         auto cancelled=[&]{return !cancel.isEmpty() && QFile::exists(cancel);};
-        RenderWorker worker(args.contains("--software"));
+        bool timeoutOk=false;
+        const int timeout=arg(args,"--benchmark-frame-timeout-seconds","300").toInt(&timeoutOk);
+        if(!timeoutOk || timeout<0 || timeout>86400)return fatal("Délai de rendu invalide");
+        const bool saveImages=args.contains("--benchmark-save-images");
+        const QString imageReference=arg(args,"--benchmark-image-reference");
+        if(saveImages && !QDir().mkpath(dir.filePath("images")))return fatal("Dossier d’images inaccessible");
+        if(saveImages && !imageReference.isEmpty() &&
+           QDir(imageReference).canonicalPath()==QDir(dir.filePath("images")).canonicalPath())
+            return fatal("Le dossier des images de référence doit être distinct du dossier de sortie");
+        if(!writeReport("benchmark.partial.json","running"))return fatal("Rapport partiel inaccessible");
+        RenderWatchdog watchdog(dir.absolutePath(),"benchmark",timeout);
+        RenderWorker worker(args.contains("--software"),watchdog.progressHandle());
         uint64_t frameId=0;
         for(const auto& backend:backends) for(const auto view:views) {
             const bool optical=backend=="dx11_raster"||backend=="vulkan"||backend=="lumatrace";
@@ -324,7 +340,7 @@ int runBenchmark(const QStringList& args) {
                 } else {
                     request.options.escargot=variant=="escargot_on";
                     request.options.msaaSamples=1; request.options.sampleCount=1;
-                    request.options.maximumRayBounces=4; request.options.functionProfiling=false;
+                    request.options.maximumRayBounces=4; request.options.functionProfiling=true;
                 }
                 for(const auto& p:scene.viewpoints)if(request.shadowFocusPoints.size()<64)request.shadowFocusPoints.push_back(p.camera.target);
                 QJsonObject spec{{"backend",backend},{"camera",scene.viewpoints[view].id},{"pose",cameraJson(request.camera)},
@@ -334,6 +350,8 @@ int runBenchmark(const QStringList& args) {
                 QJsonObject row=spec; row.insert("key",key);
                 std::vector<double> wall,renderTime; QJsonArray raw; QString failure,version;
                 ProfileSummary profile; QJsonObject lastDiagnostics;
+                QImage imageSample;
+                std::vector<double> transformTimes,refitTimes,visibilityTimes,opticalTimes;
                 std::chrono::steady_clock::time_point measuredStart;
                 progress("CASE "+backend+" "+scene.viewpoints[view].id+" "+variant);
                 const QString caseName=backend+" · "+scene.viewpoints[view].id+" · "+variant;
@@ -348,19 +366,22 @@ int runBenchmark(const QStringList& args) {
                     request.frameId=++frameId;
                     request.options.weatherSeconds=double(i+warmup)/60.;
                     const auto start=std::chrono::steady_clock::now();
-                    auto frame=worker.renderSync(request);
+                    auto frame=[&] {
+                        RenderWatchdog::Guard guard(watchdog,{{"index",completedCases},{"frame",i},
+                            {"backend",backend},{"camera",scene.viewpoints[view].id},{"variant",variant}});
+                        return worker.renderSync(request);
+                    }();
                     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
                     const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
                     version=diag.value("version").toString();
-                    if(!frame.error.isEmpty() || frame.image.isNull() || diag.value("feature_fallback").toBool()) {
+                    const auto backendError=benchmarkBackendError(backend,frame.backend,diag);
+                    if(!frame.error.isEmpty() || frame.image.isNull() || !backendError.isEmpty()) {
                         // Keep the backend diagnostics even when the first warmup fails.
                         lastDiagnostics=diag;
                         lastDiagnostics.remove("function_profile");
                         if(!frame.error.isEmpty()) failure=frame.error;
-                        else if(diag.value("feature_fallback").toBool()) {
-                            const auto reason=diag.value("feature_failure").toString();
-                            failure=reason.isEmpty() ? "Repli de fonctionnalité signalé sans motif" : "Repli de fonctionnalité · "+reason;
-                        } else failure="Image absente sans erreur backend";
+                        else if(!backendError.isEmpty())failure=backendError;
+                        else failure="Image absente sans erreur backend";
                         lastDiagnostics.insert("failure_stage",i<0 ? "warmup" : "measurement");
                         lastDiagnostics.insert("image_missing",frame.image.isNull());
                         if(i>=0)row.insert("failed_frame",i);
@@ -373,6 +394,14 @@ int runBenchmark(const QStringList& args) {
                     if(i>=0) {
                         if(i==0)event("measurement_started",{{"index",completedCases},{"backend",backend},
                             {"camera",scene.viewpoints[view].id},{"variant",variant}});
+                        if(i==0 && (saveImages || !imageReference.isEmpty()))imageSample=frame.image;
+                        const auto update=diag.value("scene_update").toObject();
+                        if(update.value("items").toDouble()>0) {
+                            transformTimes.push_back(update.value("transforms_ms").toDouble());
+                            refitTimes.push_back(update.value("bvh_refit_ms").toDouble());
+                            visibilityTimes.push_back(update.value("visibility_ms").toDouble());
+                            opticalTimes.push_back(update.value("optical_catalogue_ms").toDouble());
+                        }
                         wall.push_back(ms);renderTime.push_back(frame.milliseconds);
                         profile.add(diag.value("function_profile").toObject());
                         lastDiagnostics=diag;lastDiagnostics.remove("function_profile");
@@ -393,6 +422,24 @@ int runBenchmark(const QStringList& args) {
                 if(!failure.isEmpty())anyFailure=true;
                 row.insert("status",failure.isEmpty() ? "ok" : "failed"); row.insert("error",failure);
                 row.insert("backend_version",version); row.insert("warmup",warmup); row.insert("repeats",int(wall.size()));
+                row.insert("scene_update_stats",QJsonObject{{"transforms",statistics(transformTimes)},
+                    {"bvh_refit",statistics(refitTimes)},{"visibility",statistics(visibilityTimes)},
+                    {"optical_catalogue",statistics(opticalTimes)}});
+                if(failure.isEmpty() && !imageSample.isNull()) {
+                    if(saveImages) {
+                        QSaveFile imageFile(dir.filePath("images/"+key+".png"));
+                        const bool saved=imageFile.open(QIODevice::WriteOnly) &&
+                            imageSample.save(&imageFile,"PNG") && imageFile.commit();
+                        row.insert("image_saved",saved);
+                        if(!saved){anyFailure=true;event("image_error",{{"index",completedCases},{"reason","Écriture PNG impossible"}});}
+                    }
+                    if(!imageReference.isEmpty()) {
+                        const QString path=QDir(imageReference).filePath(key+".png");
+                        row.insert("image_comparison",QFile::exists(path)
+                            ? compareBenchmarkImages(imageSample,QImage(path))
+                            : QJsonObject{{"status","reference_missing"}});
+                    }
+                }
                 row.insert("raw_samples_limited",wall.size()>256);
                 row.insert("backend_diagnostics",lastDiagnostics);
                 row.insert("function_profile",profile.toJson());

@@ -1,5 +1,18 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.030 — contrôle du laboratoire
+
+Les mesures pouvaient masquer un repli de backend ou rester bloquées dans un rendu synchrone. Les comparaisons d’images et la séparation des coûts de la verrière étaient également incomplètes.
+
+- Le banc vérifie l’identifiant sélectionné et celui déclaré par le chemin exécuté. Une exécution non confirmée ou un repli est signalé en échec. L’identité de l’adaptateur matériel reste indicative.
+- Un délai par image surveille le processus de rendu. En cas de dépassement, `benchmark.timeout.json` conserve le test et la dernière étape instrumentée. Le rapport partiel et le plan restent disponibles. Le délai par défaut est de 300 s, réglable dans le laboratoire. Zéro le désactive. Les scénarios disposent de `scenario.timeout.json`.
+- Une image PNG locale par test peut être conservée. Le dossier `images` d’une campagne précédente peut servir de référence. Les écarts RGB sont rapportés sans seuil de réussite automatique. Les images ne sont pas envoyées sur GitHub.
+- Les coûts des transformations, du refit BVH, de la visibilité et du catalogue optique sont séparés. Le profil de verrière exporte aussi les étapes d’ombre et les temps GPU disponibles. Les mesures GPU absentes restent vides.
+
+Les empreintes incluent les enregistrements des ressources vérifiées au chargement. Les anciens rapports sans empreinte de ressources sont signalés comme non vérifiés. Les options `--benchmark-save-images`, `--benchmark-image-reference` et `--benchmark-frame-timeout-seconds` sont disponibles en ligne de commande.
+
+Modules concernés `function_profile` 003, `object_first_visibility` 005, `backend_progress_v18` 001 et `v18_viewer` 010. Un test de diagnostics est ajouté aux sources. Aucune compilation ou campagne matérielle n’a été lancée.
+
 ## WARP V18.029 — journal du laboratoire
 
 Le laboratoire enregistre le plan complet avant le premier rendu dans `benchmark.plan.json`. Chaque combinaison backend, caméra et variante possède un état. Les événements horodatés sont écrits dans `benchmark.events.jsonl` et affichés dans le journal de la fenêtre. Un échec indique la phase, l’erreur et les diagnostics du backend. Une annulation identifie les cas non exécutés. Après un arrêt brutal, les états `running` et `pending` permettent de repérer les tests interrompus ou jamais lancés.
