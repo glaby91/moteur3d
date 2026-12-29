@@ -1,6 +1,7 @@
 #pragma once
 #include "m3d_zshadow.h"
 #include <new>
+#include <utility>
 namespace m3d::zshadow004 {
 // Sparse true 2x2 depth samples. Original center depth map stays immutable,
 // including optional Escargot/atmosphere users. One RGBA32F texture packs
@@ -55,9 +56,10 @@ struct DepthRankCache {
     std::array<float,14> thinProjection{};
     std::vector<ThinBounds> thinBoxes;
     std::vector<ThinSample> thinSamples;
+    std::vector<size_t> thinOffsets;
     bool thinValid=false,thinComplete=false;
     void clear(){width=height=thinWidth=thinHeight=0;span=0.f;ranks.clear();
-        thinBoxes.clear();thinSamples.clear();thinValid=thinComplete=false;}
+        thinBoxes.clear();thinSamples.clear();thinOffsets.clear();thinValid=thinComplete=false;}
 };
 inline void updateDepthRanks(const ShadowMap& m,const std::vector<uint8_t>* dirtyTiles,
                              DepthRankCache& cache){
@@ -125,7 +127,8 @@ inline void updateDepthRanks(const ShadowMap& m,const std::vector<uint8_t>* dirt
 // false from the visitor stops the walk, allowing the bounded cache to fall
 // back to the original streaming path.
 template<class Emit>
-inline bool visitThinEdges(const ShadowMap& m,const std::vector<ThinBounds>& boxes,const Emit& emit) {
+inline bool visitThinEdges(const ShadowMap& m,const std::vector<ThinBounds>& boxes,const Emit& emit,
+                           size_t first=0,size_t last=size_t(-1)) {
     const int w=shadowWidth(m),h=m.size;
     const float pitch=2.f*m.span/h;
     const V L=zshadow::direction(m);
@@ -133,7 +136,8 @@ inline bool visitThinEdges(const ShadowMap& m,const std::vector<ThinBounds>& box
         const V q=p-m.base;
         return V{dot(q,m.right)/pitch+w*.5f-.5f,dot(q,m.up)/pitch+h*.5f-.5f,m.dist-dot(q,L)};
     };
-    for(const auto& box:boxes) {
+    for(size_t boxIndex=first;boxIndex<std::min(last,boxes.size());++boxIndex) {
+        const auto& box=boxes[boxIndex];
         const V mn{box[0],box[1],box[2]},mx{box[3],box[4],box[5]};
         std::array<V,8> p{};
         bool finite=true;
@@ -177,13 +181,52 @@ inline std::vector<ThinBounds> thinBounds(const Scene& s,float pitch) {
     }
     return boxes;
 }
+// Reproject only changed boxes when the projection is unchanged. The flat
+// sample order remains identical to the streaming walk, including duplicates.
+inline void updateThinSamples(const ShadowMap& m,std::vector<ThinBounds> boxes,DepthRankCache& cache) {
+    const int w=shadowWidth(m),h=m.size;
+    const V L=zshadow::direction(m);
+    const std::array<float,14> projection{m.base.x,m.base.y,m.base.z,m.right.x,m.right.y,m.right.z,
+        m.up.x,m.up.y,m.up.z,L.x,L.y,L.z,m.dist,m.span};
+    const bool sameProjection=cache.thinValid && cache.thinWidth==w &&
+        cache.thinHeight==h && cache.thinProjection==projection;
+    if(sameProjection && cache.thinBoxes==boxes)return;
+    const bool reuse=sameProjection && cache.thinComplete &&
+        cache.thinOffsets.size()==cache.thinBoxes.size()+1;
+    constexpr size_t sampleLimit=1u<<20u;
+    std::vector<ThinSample> samples;
+    std::vector<size_t> offsets;
+    offsets.reserve(boxes.size()+1);
+    if(reuse)samples.reserve(cache.thinSamples.size());
+    bool complete=true;
+    for(size_t i=0;i<boxes.size();++i) {
+        offsets.push_back(samples.size());
+        if(reuse && i<cache.thinBoxes.size() && cache.thinBoxes[i]==boxes[i]) {
+            const size_t first=cache.thinOffsets[i],last=cache.thinOffsets[i+1];
+            if(last<first || last>cache.thinSamples.size() || last-first>sampleLimit-samples.size()) {
+                complete=false;break;
+            }
+            samples.insert(samples.end(),cache.thinSamples.begin()+first,cache.thinSamples.begin()+last);
+        } else {
+            complete=visitThinEdges(m,boxes,[&](int x,int y,float z) {
+                if(samples.size()>=sampleLimit)return false;
+                samples.push_back({uint32_t(y*w+x),z});return true;
+            },i,i+1);
+            if(!complete)break;
+        }
+    }
+    offsets.push_back(samples.size());
+    if(!complete){samples.clear();offsets.clear();}
+    cache.thinBoxes=std::move(boxes);cache.thinSamples=std::move(samples);
+    cache.thinOffsets=std::move(offsets);cache.thinProjection=projection;
+    cache.thinWidth=w;cache.thinHeight=h;cache.thinComplete=complete;cache.thinValid=true;
+}
 inline void build(ShadowMap& m,const Scene& s,Stats& st,
                   const std::vector<uint8_t>* dirtyTiles=nullptr,
                   DepthRankCache* depthRanks=nullptr){
     const int w=shadowWidth(m),h=m.size;
     if(w<5||h<5||w>4096||h>4096||m.d.size()!=size_t(w)*h||!(m.span>0.f))return;
     const float pitch=2.f*m.span/h;
-    const V L=zshadow::direction(m);
     try {
         DepthRankCache temporary;
         auto& cache=depthRanks?*depthRanks:temporary;
@@ -210,20 +253,7 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
         };
         auto boxes=thinBounds(s,pitch);
         if(depthRanks) {
-            const std::array<float,14> projection{m.base.x,m.base.y,m.base.z,m.right.x,m.right.y,m.right.z,
-                m.up.x,m.up.y,m.up.z,L.x,L.y,L.z,m.dist,m.span};
-            if(!cache.thinValid || cache.thinWidth!=w || cache.thinHeight!=h ||
-               cache.thinProjection!=projection || cache.thinBoxes!=boxes) {
-                cache.thinValid=false;cache.thinSamples.clear();
-                constexpr size_t sampleLimit=1u<<20u;
-                cache.thinComplete=visitThinEdges(m,boxes,[&](int x,int y,float z) {
-                    if(cache.thinSamples.size()>=sampleLimit)return false;
-                    cache.thinSamples.push_back({uint32_t(y*w+x),z});return true;
-                });
-                if(!cache.thinComplete)cache.thinSamples.clear();
-                cache.thinBoxes=std::move(boxes);cache.thinProjection=projection;
-                cache.thinWidth=w;cache.thinHeight=h;cache.thinValid=true;
-            }
+            updateThinSamples(m,std::move(boxes),cache);
             if(cache.thinComplete) {
                 for(const auto& sample:cache.thinSamples)
                     applyThin(int(sample.index%uint32_t(w)),int(sample.index/uint32_t(w)),sample.depth);

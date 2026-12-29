@@ -241,7 +241,7 @@ int runScenario(const QStringList& args) {
     if(!saveJson(QDir(dir).filePath("scenario.plan.json"),{{"schema",1},{"steps",planned}}))
         return startupError("Écriture du plan impossible");
     QJsonArray results;
-    int nextStep=0;
+    int nextStep=0,activeStep=-1;
     auto report=[&](const QString& status) {
         QJsonArray remaining;
         const bool terminal=status!="running";
@@ -253,9 +253,14 @@ int runScenario(const QStringList& args) {
             if(terminal)entry.insert("reason","Scénario interrompu · "+status);
             remaining.append(entry);
         }
-        return saveJson(QDir(dir).filePath("scenario.report.json"),
-            {{"schema",1},{"status",status},{"total_steps",int(steps.size())},
-             {"results",results},{"remaining",remaining}});
+        QJsonObject report{{"schema",1},{"status",status},{"total_steps",int(steps.size())},
+                           {"results",results},{"remaining",remaining}};
+        if(activeStep>=0 && activeStep<steps.size()) {
+            const auto step=steps.at(activeStep).toObject();
+            report.insert("active_step",QJsonObject{{"index",activeStep},{"op",step.value("op")},
+                {"name",step.value("name").toString(step.value("op").toString())}});
+        }
+        return saveJson(QDir(dir).filePath("scenario.report.json"),report);
     };
     try {
         bool timeoutOk=true;
@@ -270,6 +275,8 @@ int runScenario(const QStringList& args) {
         if(!report("running"))return 1;
         for (const auto& value:steps) {
             if (c.cancelled()) { report("cancelled"); return 2; }
+            activeStep=nextStep;
+            if(!report("running"))return 1;
             const auto s=value.toObject(); const auto op=s.value("op").toString();
             const auto handler=handlers.find(op);
             QJsonObject result{{"index",nextStep},{"op",op},{"name",s.value("name").toString(op)}};
@@ -279,15 +286,20 @@ int runScenario(const QStringList& args) {
             result.insert("status",ok ? "ok" : "failed");
             if (!ok) result.insert("error",error.isEmpty() ? "Opération inconnue" : error);
             results.append(result);
-            ++nextStep;
-            if (!report(ok ? "running" : "failed")) return 1;
-            if (!ok) return c.cancelled() ? 2 : 1;
+            ++nextStep;activeStep=-1;
+            if (!ok) {report("failed");return c.cancelled() ? 2 : 1;}
             ++c.index;
         }
         return report("completed") ? 0 : 1;
     } catch (const std::exception& e) {
-        results.append(QJsonObject{{"status","failed"},{"error",QString::fromUtf8(e.what())}});
-        report("failed"); return 1;
+        QJsonObject failure{{"status","failed"},{"error",QString::fromUtf8(e.what())}};
+        if(activeStep>=0) {
+            const auto step=steps.at(activeStep).toObject();
+            failure.insert("index",activeStep);failure.insert("op",step.value("op"));
+            failure.insert("name",step.value("name").toString(step.value("op").toString()));
+            ++nextStep;activeStep=-1;
+        }
+        results.append(failure);report("failed");return 1;
     } catch (...) { report("failed"); return 1; }
 }
 }

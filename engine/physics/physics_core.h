@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -78,6 +79,9 @@ private:
     EventSink sink_;
     std::vector<Body> bodies_;
     std::vector<SliderConstraint> sliders_;
+    // Bodies and sliders are append-only. Indices survive vector reallocations.
+    std::unordered_map<std::string,std::size_t> bodyById_,sliderById_;
+    std::vector<std::size_t> dynamicBodies_,sliderBodies_;
 };
 
 } // namespace cse::warp::physics

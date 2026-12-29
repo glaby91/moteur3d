@@ -128,7 +128,9 @@ void Compute::prepareRayInstances(ID3D11Device* device,ID3D11DeviceContext* cont
                     if(indices.size()*4>=values.size()||indices.size()>128) {send(0,values.size());return;}
                     size_t first=indices[0],end=first+1;
                     for(size_t j=1;j<indices.size();++j) {
-                        if(indices[j]==end)++end;
+                        // Include up to four unchanged entries to avoid extra
+                        // driver calls. The CPU array is authoritative.
+                        if(indices[j]>=end && indices[j]-end<=4)end=size_t(indices[j])+1;
                         else {send(first,end);first=indices[j];end=first+1;}
                     }
                     send(first,end);

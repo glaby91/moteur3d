@@ -1,5 +1,6 @@
 #include "../app/benchmark_backend_check.h"
 #include "../app/benchmark_image_compare.h"
+#include "../app/benchmark_profile_compare.h"
 #include <cmath>
 
 int main() {
@@ -17,5 +18,14 @@ int main() {
        std::abs(comparison.value("mae_rgb").toDouble()-2.)>1e-8 ||
        std::abs(comparison.value("pixels_over_8_percent").toDouble()-50.)>1e-8)return 5;
     if(compareBenchmarkImages(a,QImage(1,1,QImage::Format_RGB32)).value("status")!="size_mismatch")return 6;
+    const QJsonObject oldRow{{"name","geometry"},{"reported_frames",2},{"mean_exclusive_ms",100.}};
+    const QJsonObject newRow{{"name","geometry"},{"reported_frames",2},{"mean_exclusive_ms",90.}};
+    const auto profiles=compareBenchmarkProfiles({{"main",QJsonArray{oldRow}}},
+                                                 {{"main",QJsonArray{newRow}}});
+    const auto rows=profiles.value("main").toArray();
+    if(rows.size()!=1 || !rows[0].toObject().value("target_met").toBool() ||
+       std::abs(rows[0].toObject().value("gain_percent").toDouble()-10.)>1.e-8)return 7;
+    const auto missing=compareBenchmarkProfiles({{"main",QJsonArray{oldRow}}},{});
+    if(missing.value("main").toArray().at(0).toObject().value("status")!="current_missing")return 8;
     return 0;
 }

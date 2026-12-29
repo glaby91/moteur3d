@@ -329,6 +329,8 @@ class VulkanRaster final {
                 s.obj.size(),s.mat.size()};
     }
     uint64_t shadowImmutableSerial_=0;
+    std::vector<std::array<float,4>> shadowEdgeUploadCache_;
+    bool shadowEdgeUploadValid_=false;
     uint32_t shadowSize_=0,shadowWidth_=0;int shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;
     std::string adapter_;
     bool bgraReadback_=false;
@@ -342,6 +344,11 @@ class VulkanRaster final {
     bool cullingEnabled_=true;
     ObjectOcclusion objectHiZ_;
     GenericInstances generic_;
+    RasterUpdates rasterUpdates_;
+    uint64_t rasterRevision_=0,rasterCacheRevision_=0,rasterLayoutRevision_=0;
+    std::array<float,4> rasterGroundBounds_{};
+    const uint32_t* rasterReceiverData_=nullptr;
+    size_t rasterReceiverCount_=0;
     Buffer genericVertices_{},genericTransforms_{};
     VkPipeline genericPipeline_=VK_NULL_HANDLE,depthGeneric_=VK_NULL_HANDLE;
     VkSampleCountFlagBits msaaSamples_=VK_SAMPLE_COUNT_1_BIT;
@@ -1865,6 +1872,30 @@ class VulkanRaster final {
         }
         return shadowR16Support_==1&&zshadow005::prefer16(sh);
     }
+    // Shadow textures have one mip and one layer. Submit both copies together
+    // so a changed map does not require two separate queue/fence round trips.
+    void uploadShadowImages(Texture& depth,const void* depthData,size_t depthBytes,
+                            Texture* edge,const void* edgeData,size_t edgeBytes){
+        const size_t edgeOffset=(depthBytes+3u)&~size_t(3u);
+        Buffer stage=buffer(edge?edgeOffset+edgeBytes:depthBytes,
+                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        std::memcpy(stage.mapped,depthData,depthBytes);
+        if(edge)std::memcpy(static_cast<char*>(stage.mapped)+edgeOffset,edgeData,edgeBytes);
+        flush(stage);begin();
+        const auto copy=[&](Texture& tex,VkDeviceSize offset){
+            barrier(tex,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkBufferImageCopy region{};region.bufferOffset=offset;
+            region.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+            region.imageSubresource.layerCount=1;region.imageExtent={tex.width,tex.height,1};
+            vkCmdCopyBufferToImage(cmd_,stage.handle,tex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
+            barrier(tex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        };
+        copy(depth,0);if(edge)copy(*edge,edgeOffset);
+        submit();free(stage);
+    }
     void updateShadow(const ShadowMap& sh){
         // The supplied immutable ShadowMap already represents a quantized
         // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
@@ -1879,27 +1910,122 @@ class VulkanRaster final {
         // A mutable map (serial zero) may be edited in place or allocated at
         // a recycled address. Only a published immutable serial can skip an upload.
         const bool refine=valid&&shadowEdgeReady(sh);
+        bool descriptorsChanged=false;
         if(!shadow_.image||shadow_.width!=width||shadow_.height!=packedHeight||compact!=shadowCompact_){
             free(shadow_);
             shadow_=image(width,packedHeight,1,compact?VK_FORMAT_R16_UNORM:VK_FORMAT_R32_SFLOAT,
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
+            descriptorsChanged=true;
         }
-        const float fallbackShadowDepth=1e9f;
-        const auto packed=valid?zshadow005::packDepth(sh,compact):zshadow005::Upload{};
-        uploadImage(shadow_,valid?packed.data(sh):static_cast<const void*>(&fallbackShadowDepth),
-                    size_t(width)*packedHeight*(compact?sizeof(uint16_t):sizeof(float)));
-        shadowCompact_=compact;shadowDepthScale_=compact?sh.depthRange:1.f;
-                const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
+        const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
         if(!shadowEdge_.image||shadowEdge_.width!=ew||shadowEdge_.height!=eh){
             free(shadowEdge_);
             shadowEdge_=image(ew,eh,1,VK_FORMAT_R32G32B32A32_SFLOAT,
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
+            shadowEdgeUploadValid_=false;descriptorsChanged=true;
         }
         const std::array<float,4> noEdge{};
-        uploadImage(shadowEdge_,refine?static_cast<const void*>(sh.edgeAtlas.data()):static_cast<const void*>(noEdge.data()),
-                    size_t(ew)*eh*sizeof(std::array<float,4>));
+        const auto* edgeData=refine?sh.edgeAtlas.data():&noEdge;
+        const size_t edgeCount=size_t(ew)*eh,edgeBytes=edgeCount*sizeof(noEdge);
+        // Keep a bounded, exact copy. Atlas addresses can be recycled and a
+        // hash match alone is insufficient to skip an upload.
+        constexpr size_t edgeCacheLimit=8u*1024u*1024u;
+        const bool sameEdge=shadowEdgeUploadValid_ && shadowEdgeUploadCache_.size()==edgeCount &&
+            std::memcmp(shadowEdgeUploadCache_.data(),edgeData,edgeBytes)==0;
+        const auto packed=valid?zshadow005::packDepth(sh,compact):zshadow005::Upload{};
+        const float fallbackShadowDepth=1e9f;
+        uploadShadowImages(shadow_,valid?packed.data(sh):static_cast<const void*>(&fallbackShadowDepth),
+            size_t(width)*packedHeight*(compact?sizeof(uint16_t):sizeof(float)),
+            sameEdge?nullptr:&shadowEdge_,edgeData,edgeBytes);
+        if(!sameEdge){
+            shadowEdgeUploadValid_=false;
+            if(edgeBytes<=edgeCacheLimit) {
+                try {
+                    shadowEdgeUploadCache_.assign(edgeData,edgeData+edgeCount);
+                    shadowEdgeUploadValid_=true;
+                } catch(const std::bad_alloc&) {shadowEdgeUploadCache_.clear();}
+            } else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
+        }
+        shadowCompact_=compact;shadowDepthScale_=compact?sh.depthRange:1.f;
         shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
-        updateDescriptors();
+        if(descriptorsChanged)updateDescriptors();
+    }
+    // Update only authored raster triangles. Scene readers have been retired
+    // by render() before this path is entered when frames are in flight.
+    bool updateRasterObjects(const Scene& scene,bool optical){
+        if(scenePointer_!=&scene || sceneIdentity_!=scene.gpuCacheIdentity ||
+           scene.gpuGeometryLayoutRevision!=rasterLayoutRevision_ ||
+           scene.gpuCacheRevision-rasterCacheRevision_!=scene.gpuGeometryRevision-rasterRevision_ ||
+           groundBounds(scene)!=rasterGroundBounds_ ||
+           (optical && (scene.escargotReceiverIds.size()!=scene.obj.size() ||
+                        scene.escargotReceiverIds.data()!=rasterReceiverData_ ||
+                        scene.escargotReceiverIds.size()!=rasterReceiverCount_)) ||
+           !rasterUpdates_.canUpdate(scene,rasterRevision_,vertexCount_,glass_.size()))
+            return false;
+        if(vertexCount_ && !vertices_.handle)return false;
+        std::vector<Vertex> upload;
+        std::vector<VkBufferCopy> copies;
+        bool glassMoved=false;
+        rasterUpdates_.visitChanged(scene,rasterRevision_,[&](const SourceObject& object){
+            uint32_t lo=UINT32_MAX,hi=0;
+            for(uint32_t j=0;j<object.triangleCount;++j){
+                const uint32_t source=object.firstTriangle+j;
+                const auto& tri=scene.obj[source];
+                const uint32_t entry=rasterUpdates_.slot(source),slot=RasterUpdates::offset(entry);
+                const V positions[]={tri.a,tri.b,tri.c};
+                const V normals[]={tri.n0,tri.n1,tri.n2};
+                const V uvs[]={tri.uv0,tri.uv1,tri.uv2};
+                if(RasterUpdates::transparent(entry)){
+                    glassMoved=true;auto& target=glass_[slot];
+                    for(unsigned k=0;k<3;++k)
+                        vkmesh::put(target.v[k],positions[k],normals[k],uvs[k].x,uvs[k].y,tri.mat);
+                    target.center=(tri.a+tri.b+tri.c)/3.f;
+                }else{
+                    const VkDeviceSize src=VkDeviceSize(upload.size())*sizeof(Vertex);
+                    const VkDeviceSize dst=VkDeviceSize(slot)*sizeof(Vertex),bytes=3u*sizeof(Vertex);
+                    if(!copies.empty() && copies.back().srcOffset+copies.back().size==src &&
+                       copies.back().dstOffset+copies.back().size==dst)copies.back().size+=bytes;
+                    else copies.push_back(VkBufferCopy{src,dst,bytes});
+                    for(unsigned k=0;k<3;++k){
+                        Vertex v{};vkmesh::put(v,positions[k],normals[k],uvs[k].x,uvs[k].y,tri.mat);
+                        upload.push_back(v);
+                    }
+                    lo=std::min(lo,slot);hi=std::max(hi,slot+3u);
+                }
+            }
+            if(lo!=UINT32_MAX){
+                auto it=std::lower_bound(chunks_.begin(),chunks_.end(),lo,
+                    [](const Chunk& c,uint32_t v){return uint64_t(c.first)+c.count<=v;});
+                for(;it!=chunks_.end() && it->first<hi;++it){
+                    it->lo={std::min(it->lo.x,object.mn.x),std::min(it->lo.y,object.mn.y),std::min(it->lo.z,object.mn.z)};
+                    it->hi={std::max(it->hi.x,object.mx.x),std::max(it->hi.y,object.mx.y),std::max(it->hi.z,object.mx.z)};
+                }
+            }
+        });
+        if(!upload.empty()){
+            const size_t bytes=upload.size()*sizeof(Vertex);
+            Buffer stage=buffer(bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            std::memcpy(stage.mapped,upload.data(),bytes);flush(stage);
+            begin();
+            VkBufferMemoryBarrier before{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            before.srcAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;before.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            before.srcQueueFamilyIndex=before.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            before.buffer=vertices_.handle;before.size=VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,0,nullptr,1,&before,0,nullptr);
+            vkCmdCopyBuffer(cmd_,stage.handle,vertices_.handle,uint32_t(copies.size()),copies.data());
+            VkBufferMemoryBarrier after=before;
+            after.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;after.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                                 0,0,nullptr,1,&after,0,nullptr);
+            submit();free(stage);
+        }
+        if(glassMoved){
+            glassSort_.build(glass_);++glassRevision006_;
+            glassUploadedRevision006_=~uint64_t(0);glassUploaded006_.clear();
+        }
+        rasterRevision_=scene.gpuGeometryRevision;rasterCacheRevision_=scene.gpuCacheRevision;
+        return true;
     }
     // No geometry generation, allocation or texture upload when a mutable
     // scene contains only opaque instances of the already cached box mesh.
@@ -1917,7 +2043,8 @@ class VulkanRaster final {
         return ok;
     }
     bool updateV18Boxes(const Scene& scene){
-        if(!v18BoxCache_ || !boxInstances_.mapped ||
+        if(!v18BoxCache_ || !boxInstances_.mapped || !scene.gpuObjectTransformsOnly ||
+           scenePointer_!=&scene || sceneIdentity_!=scene.gpuCacheIdentity ||
            scene.sourceBoxes.size()!=v18Boxes_.size() ||
            groundBounds(scene)!=v18GroundBounds_)return false;
         // A non-box edit requires a full mesh rebuild. No writes occur until
@@ -2553,8 +2680,11 @@ class VulkanRaster final {
         }
         std::vector<vkmesh::BoxInstance> boxData;
         std::vector<vkmesh::FoliageInstance> foliageData;
+        const char* prepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
+        const bool prepareEnabled=!collectReceiverIds&&prepEnv&&std::strcmp(prepEnv,"1")==0;
+        rasterUpdates_.reset(scene,!prepareEnabled && scene.gpuCacheIdentity!=0);
         vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData,collectReceiverIds,
-                                              genericReady?&genericSkip:nullptr);
+                                              genericReady?&genericSkip:nullptr,&rasterUpdates_);
         if(mesh.limitExceeded)
             throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit; mesh generation stopped");
         if(collectReceiverIds&&!mesh.receiverIdMapValid)
@@ -2564,8 +2694,6 @@ class VulkanRaster final {
         if(mesh.vertices.size()+mesh.transparent.size()*3>12000000u)
             throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit");
         const auto prepareStarted=Clock::now();
-        const char* prepEnv=std::getenv("M3D_V17_STATIC_GEOMETRY_PREP");
-        const bool prepareEnabled=!collectReceiverIds&&prepEnv&&std::strcmp(prepEnv,"1")==0;
         auto prepared=static_geometry::prepareStaticMesh(mesh.vertices,prepareEnabled);
         geometryPrepareMs_=ms(prepareStarted,Clock::now());
         if(!prepared.valid)throw std::runtime_error("Vulkan static geometry preparation rejected an invalid triangle stream");
@@ -2579,7 +2707,7 @@ class VulkanRaster final {
             receiverIds_=uploadVertices(mesh.receiverIds.data(),mesh.receiverIds.size()*sizeof(uint32_t));
         if(prepareEnabled&&indexCount_)indices_=uploadIndices(prepared.indices.data(),size_t(indexCount_)*sizeof(std::uint32_t));
         geometryUploadMs_=ms(uploadStarted,Clock::now());
-        v18BoxCache_=!collectReceiverIds && !genericReady && !scene.sourceObjects.empty() &&
+        v18BoxCache_=!collectReceiverIds && !scene.sourceObjects.empty() &&
             !boxData.empty() && boxData.size()==scene.sourceBoxes.size() &&
             std::all_of(scene.obj.begin(),scene.obj.end(),[](const Obj& o){return o.kind==Kind::Triangle;});
         v18Boxes_.clear();v18BoxFirst_.clear();
@@ -2709,6 +2837,11 @@ class VulkanRaster final {
         sceneIdentity_=scene.gpuCacheIdentity;
         sceneRevision_=scene.gpuCacheRevision;
         sceneObjects_=scene.obj.size();sceneMaterials_=scene.mat.size();scenePointer_=&scene;
+        if(rasterUpdates_.active()){
+            rasterRevision_=scene.gpuGeometryRevision;rasterCacheRevision_=scene.gpuCacheRevision;
+            rasterLayoutRevision_=scene.gpuGeometryLayoutRevision;rasterGroundBounds_=groundBounds(scene);
+            rasterReceiverData_=scene.escargotReceiverIds.data();rasterReceiverCount_=scene.escargotReceiverIds.size();
+        }
     }
     bool visible(const Chunk& c,const Camera& cam) const{
         if(!cullingEnabled_)return true;
@@ -2988,7 +3121,8 @@ public:
             const bool changed=invalidation!=vkdirty::Update::None||receiverGeometryEnabled_!=escargotActive;
             if(changed){
                 if(invalidation==vkdirty::Update::Full || receiverGeometryEnabled_!=escargotActive ||
-                   (!updateGenericInstances(scene) && !updateV18Boxes(scene) && !updateBoxInstances(scene)))
+                   (!updateRasterObjects(scene,escargotActive) && !updateGenericInstances(scene) &&
+                    !updateV18Boxes(scene) && !updateBoxInstances(scene)))
                     rebuild(scene,invalidation==vkdirty::Update::Full,escargotActive);
                 sceneKey_=nextKey;
                 indirectBoundsDirty_=true;

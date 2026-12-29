@@ -8,6 +8,7 @@
 #include <cmath>
 #include <utility>
 #include <vector>
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_updates.h"
 
 namespace m3d { namespace vkmesh {
 
@@ -220,7 +221,8 @@ struct BoxInstance {
 static_assert(sizeof(BoxInstance)==48,"Vulkan and DX11 box instance formats must match");
 inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=nullptr,
                          std::vector<FoliageInstance>* canopies=nullptr,
-                         bool collectReceiverIds=false,const std::vector<uint8_t>* initialSkip=nullptr) {
+                         bool collectReceiverIds=false,const std::vector<uint8_t>* initialSkip=nullptr,
+                         RasterUpdates* updates=nullptr) {
     MeshBuilder mesh;
     mesh.trackReceiverIds=collectReceiverIds;
     if(collectReceiverIds){
@@ -284,6 +286,7 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
         mesh.activeReceiverId=collectReceiverIds&&mesh.receiverIdMapValid
             ?scene.escargotReceiverIds[objectIndex]:0u;
         const Obj& o=scene.obj[objectIndex];
+        const size_t opaqueBefore=mesh.vertices.size(),glassBefore=mesh.transparent.size();
         const uint32_t m=o.mat;
         const float scale=(o.kind==Kind::Box||o.kind==Kind::RoundBox)?uvScaleForMaterial(scene,m):0.f;
         mesh.transparentMaterial=m<scene.mat.size() && scene.mat[m].transmissionPercent>0;
@@ -310,6 +313,7 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
           case Kind::Ellipse: mesh.ellipsoid(o.a,o.b,m);break;
         }
         mesh.transparentMaterial=false;
+        if(updates)updates->record(objectIndex,opaqueBefore,glassBefore,mesh.vertices.size(),mesh.transparent.size());
         if(mesh.limitExceeded)break;
     }
     mesh.objectSpans=objectDraws.finish(mesh.vertices.size());

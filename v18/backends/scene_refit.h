@@ -20,12 +20,17 @@ class SceneRefitIndex {
                            const std::vector<std::pair<int,int>>& ranges,
                            std::vector<int>& result) {
         std::unordered_set<int> affected;
-        for (const auto& range : ranges)
+        for (const auto& range : ranges) {
+            int previousLeaf=-2;
             for (int p=0; p<range.second; ++p) {
                 int n=leafForPrimitive[std::size_t(range.first+p)];
-                // Once an ancestor was visited, its path is already present.
+                // Adjacent triangles commonly share a leaf. Its ancestors
+                // have already been visited for the previous primitive.
+                if(n==previousLeaf)continue;
+                previousLeaf=n;
                 while(n>=0 && affected.insert(n).second) n=parent[std::size_t(n)];
             }
+        }
         result.assign(affected.begin(),affected.end());
         std::sort(result.begin(),result.end(),std::greater<int>());
     }

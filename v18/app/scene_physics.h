@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <functional>
 #include <cstdint>
+#include <cstddef>
 #include <mutex>
 #include <vector>
 
@@ -36,6 +37,7 @@ private:
         physics::Vec3 axis;
         float minimum=0, maximum=0, last=0;
         std::uint64_t revision=0;
+        std::size_t sliderIndex=0;
     };
     mutable std::recursive_mutex mutex_;
     std::shared_ptr<scene::Runtime> runtime_;

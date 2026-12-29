@@ -1,5 +1,22 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.040 — déplacement de la verrière et mesures
+
+Les images de la verrière restent calculées à chaque pas de physique. Le relevé précédent montrait des reconstructions DX11 et Vulkan coûteuses après un déplacement, ainsi que des coûts d’ombres ponctuellement élevés. Cette révision prépare quatre corrections.
+
+1. DX11 met à jour les triangles opaques et transparents modifiés quand leur disposition reste valide. Les identifiants optiques sont conservés et les bornes de visibilité sont élargies de façon conservatrice.
+2. Vulkan regroupe les plages de sommets modifiées dans un transfert. Les ressources partagées sont protégées par le retrait des images en vol. Le chemin complet reste disponible si une plage ne peut pas être mise à jour.
+3. Les contours d’ombre réutilisent les projections des boîtes inchangées. DX11 réutilise la texture d’atlas et Vulkan regroupe les transferts des images d’ombre. La visibilité des échantillons reste vérifiée avec la profondeur courante.
+4. Le laboratoire enregistre l’étape active avant son exécution pour identifier un arrêt. Une campagne interrompue ne force plus la barre à 100 %.
+
+La passe générale évite aussi les poses identiques et accélère les translations en conservant les normales. Les feuilles BVH consécutives ne sont visitées qu’une fois. LT regroupe les transferts de sommets et marque les ancêtres TLAS déjà visités. La physique indexe les corps et les articulations et ne parcourt que les corps dynamiques et les moteurs actifs pour leur intégration. Le laboratoire trie une seule fois les échantillons de statistiques.
+
+La comparaison à une référence de même scène et de même matériel affiche le gain par fonction instrumentée, avec un objectif de 5 %. Les mesures manquantes sont signalées. Les gains sont à confirmer sur le matériel cible.
+
+Modules révisés `d3d11_raster` 034, `vulkan_raster` 019, `vulkan_mesh` 004, `shadow_regions_v18` 006, `object_first_visibility` 010, `lumatrace2` 025, `lumatrace_ray_instances` 002, `lumatrace_gpu_compute` 022, `physics_runtime_v18` 002 et `v18_viewer` 015. Le module partagé `raster_object_updates_v18` 001 valide les plages avant toute écriture. Des tests ciblés couvrent les correspondances, les projections, la physique et la comparaison.
+
+Aucune compilation ni mesure GPU réelle n’a été effectuée pour cette révision. Le gain et la fluidité de la verrière restent à mesurer sur Windows avec le laboratoire.
+
 ## WARP V18.039 — catalogue du laboratoire
 
 Le laboratoire propose les scénarios PowerShell d’une branche GitHub sous forme de liste. Chaque entrée affiche sa description et peut être désactivée. Le catalogue et le script sont résolus sur le même commit. Le script est vérifié par SHA-256 avant la confirmation d’exécution. Une branche ou un scénario inaccessible bloque son lancement. La saisie manuelle reste disponible.

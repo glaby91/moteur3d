@@ -16,6 +16,7 @@
 #include "m3d_object_draw_spans.h"
 #include "m3d_object_occlusion.h"
 #include "m3d_generic_instances.h"
+#include "m3d_raster_updates.h"
 #include "m3d_lt2_visibility.h"
 #include "m3d_lt25_upload_memo.h"
 #include "m3d_lt25_depth_order.h"
@@ -2046,17 +2047,23 @@ private:
            shadowUploadCache_.size()==count&&sameEdge&&
            std::memcmp(shadowUploadCache_.data(),shadows.d.data(),count*sizeof(float))==0)return true;
         ID3D11ShaderResourceView* emptyEdge=nullptr;context_->PSSetShaderResources(40,1,&emptyEdge);
-        shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
-        if(edgeReady){
-            D3D11_TEXTURE2D_DESC td{};td.Width=shadowEdgeAtlasWidth;td.Height=shadows.edgeAtlasHeight;
-            td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.SampleDesc.Count=1;
-            td.Usage=D3D11_USAGE_IMMUTABLE;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            D3D11_SUBRESOURCE_DATA init{};init.pSysMem=shadows.edgeAtlas.data();init.SysMemPitch=shadowEdgeAtlasWidth*sizeof(std::array<float,4>);
-            if(FAILED(device_->CreateTexture2D(&td,&init,&shadowEdgeTexture_))||
-               FAILED(device_->CreateShaderResourceView(shadowEdgeTexture_.Get(),nullptr,&shadowEdgeSrv_))){
+        if(!edgeReady){shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();}
+        else if(!sameEdge){
+            D3D11_TEXTURE2D_DESC current{};
+            if(shadowEdgeTexture_)shadowEdgeTexture_->GetDesc(&current);
+            if(!shadowEdgeSrv_ || current.Width!=shadowEdgeAtlasWidth || current.Height!=shadows.edgeAtlasHeight){
                 shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
-                // Allocation failure preserves a valid center-depth map and its old filter.
+                D3D11_TEXTURE2D_DESC td{};td.Width=shadowEdgeAtlasWidth;td.Height=shadows.edgeAtlasHeight;
+                td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.SampleDesc.Count=1;
+                td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                if(FAILED(device_->CreateTexture2D(&td,nullptr,&shadowEdgeTexture_)) ||
+                   FAILED(device_->CreateShaderResourceView(shadowEdgeTexture_.Get(),nullptr,&shadowEdgeSrv_))){
+                    shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
+                }
             }
+            if(shadowEdgeTexture_)
+                context_->UpdateSubresource(shadowEdgeTexture_.Get(),0,nullptr,shadows.edgeAtlas.data(),
+                    shadowEdgeAtlasWidth*sizeof(std::array<float,4>),0);
         }
         const auto packed=zshadow005::packDepth(shadows,compact);
         context_->UpdateSubresource(shadowTexture_.Get(),0,nullptr,packed.data(shadows),UINT(width*(compact?sizeof(uint16_t):sizeof(float))),0);
@@ -2376,7 +2383,7 @@ private:
                 std::floor(b.mn.z-4.f),std::ceil(b.mx.z+4.f)};
     }
     bool updateV18Boxes(const Scene& scene){
-        if(!v18BoxCache_ || !boxInstances_ || sceneIdentity_!=scene.gpuCacheIdentity ||
+        if(!v18BoxCache_ || !boxInstances_ || !scene.gpuObjectTransformsOnly || sceneIdentity_!=scene.gpuCacheIdentity ||
            sceneKey_!=scene.obj.data() || scene.sourceBoxes.size()!=v18Boxes_.size() ||
            objectGroundBounds(scene)!=v18GroundBounds_ ||
            scene.gpuCacheRevision-sceneRevision_!=scene.gpuGeometryRevision-v18BoxRevision_)
@@ -2543,21 +2550,22 @@ private:
             ranges.push_back({object.firstTriangle,object.triangleCount});
         }
         if(ranges.empty())return false;
-        // The full reference stream is retained for rays. Transparent triangles
-        // live in a separate CPU sort buffer and are updated in place.
+        std::sort(ranges.begin(),ranges.end(),[](const Range& a,const Range& b){return a.first<b.first;});
+        // Coalesce adjacent world-stream ranges across objects. Limit staging
+        // memory when many objects move in the same physics tick.
         unbindSceneResources();
         bool transparentMoved=false;
+        std::vector<GpuVertexLuma> upload;
+        uint32_t uploadFirst=0xffffffffu;
+        auto flush=[&] {
+            if(upload.empty())return;
+            const UINT begin=uploadFirst*UINT(sizeof(GpuVertexLuma));
+            const UINT bytes=UINT(upload.size()*sizeof(GpuVertexLuma));
+            const D3D11_BOX region{begin,0,0,begin+bytes,1,1};
+            context_->UpdateSubresource(vertices_.Get(),0,&region,upload.data(),0,0);
+            upload.clear();uploadFirst=0xffffffffu;
+        };
         for(const auto& range:ranges) {
-            std::vector<GpuVertexLuma> upload;
-            uint32_t uploadFirst=0xffffffffu;
-            auto flush=[&] {
-                if(upload.empty())return;
-                const UINT begin=uploadFirst*UINT(sizeof(GpuVertexLuma));
-                const UINT bytes=UINT(upload.size()*sizeof(GpuVertexLuma));
-                const D3D11_BOX region{begin,0,0,begin+bytes,1,1};
-                context_->UpdateSubresource(vertices_.Get(),0,&region,upload.data(),0,0);
-                upload.clear();uploadFirst=0xffffffffu;
-            };
             for(uint32_t j=0;j<range.count;++j) {
                 const auto index=range.first+j;
                 const auto& tri=scene.obj[index];
@@ -2579,7 +2587,7 @@ private:
                     target.center=(tri.a+tri.b+tri.c)/3.f;
                 } else {
                     if(uploadFirst==0xffffffffu)uploadFirst=opaque*3u;
-                    else if(uint64_t(uploadFirst)+upload.size()!=uint64_t(opaque)*3u) {
+                    else if(uint64_t(uploadFirst)+upload.size()!=uint64_t(opaque)*3u || upload.size()+3>8190u) {
                         flush();uploadFirst=opaque*3u;
                     }
                     for(uint32_t k=0;k<3;++k) {
@@ -2592,7 +2600,6 @@ private:
                     }
                 }
             }
-            flush();
             uint32_t first=0xffffffffu,last=0;
             V mn{INF,INF,INF},mx{-INF,-INF,-INF};
             for(uint32_t j=0;j<range.count;++j) {
@@ -2616,6 +2623,7 @@ private:
                 expand(chunks_);expand(ltStaticChunks_);
             }
         }
+        flush();
         if(transparentMoved) {
             transparentSort_.build(transparent_);transparentUploaded_=false;lastTransparentOrder_.clear();
         }
@@ -2648,6 +2656,84 @@ private:
         lumaCpuScene_.refitOnly=true;
         ltGeometryRevision_=scene.gpuGeometryRevision;
         sceneRevision_=scene.gpuCacheRevision;
+        return true;
+    }
+
+    // Update the original, non-indexed raster stream without rebuilding
+    // immutable materials or unrelated geometry when only rigid poses changed.
+    bool updateRasterObjects(const Scene& scene,bool rasterOptics) {
+        if(sceneIdentity_!=scene.gpuCacheIdentity || sceneKey_!=scene.obj.data() ||
+           objectCount_!=scene.obj.size() || !rasterUpdates_.active() ||
+           escargotReceiverGeometryEnabled_!=rasterOptics ||
+           scene.gpuGeometryLayoutRevision!=rasterLayoutRevision_ ||
+           scene.gpuCacheRevision-sceneRevision_!=scene.gpuGeometryRevision-rasterRevision_ ||
+           objectGroundBounds(scene)!=rasterGroundBounds_ ||
+           (rasterOptics && (scene.escargotReceiverIds.size()!=scene.obj.size() ||
+                             scene.escargotReceiverIds.data()!=rasterReceiverData_ ||
+                             scene.escargotReceiverIds.size()!=rasterReceiverCount_)) ||
+           !rasterUpdates_.canUpdate(scene,rasterRevision_,vertexCount_,transparent_.size()))
+            return false;
+        // A vertex stream can be absent when every authored triangle is glass.
+        if(vertexCount_ && !vertices_)return false;
+        unbindSceneResources();
+        bool glassMoved=false;
+        std::vector<GpuVertex> upload;
+        uint32_t first=0xffffffffu;
+        const auto flush=[&] {
+            if(upload.empty())return;
+            const UINT begin=first*UINT(sizeof(GpuVertex));
+            const UINT bytes=UINT(upload.size()*sizeof(GpuVertex));
+            const D3D11_BOX region{begin,0,0,begin+bytes,1,1};
+            context_->UpdateSubresource(vertices_.Get(),0,&region,upload.data(),0,0);
+            upload.clear();first=0xffffffffu;
+        };
+        rasterUpdates_.visitChanged(scene,rasterRevision_,[&](const SourceObject& object) {
+            uint32_t lo=0xffffffffu,hi=0;
+            for(uint32_t j=0;j<object.triangleCount;++j) {
+                const uint32_t source=object.firstTriangle+j;
+                const auto& tri=scene.obj[source];
+                const uint32_t entry=rasterUpdates_.slot(source);
+                const uint32_t slot=RasterUpdates::offset(entry);
+                const V positions[]={tri.a,tri.b,tri.c};
+                const V normals[]={tri.n0,tri.n1,tri.n2};
+                const V uvs[]={tri.uv0,tri.uv1,tri.uv2};
+                const uint32_t receiver=rasterOptics?scene.escargotReceiverIds[source]:0u;
+                if(RasterUpdates::transparent(entry)) {
+                    flush();glassMoved=true;
+                    auto& target=transparent_[slot];
+                    for(unsigned k=0;k<3;++k) {
+                        d3d11::put(target.v[k],positions[k],normals[k],uvs[k].x,uvs[k].y,tri.mat);
+                        target.v[k].primitiveId=0;target.v[k].receiverId=receiver;
+                    }
+                    target.center=(tri.a+tri.b+tri.c)/3.f;
+                } else {
+                    if(first==0xffffffffu)first=slot;
+                    else if(uint64_t(first)+upload.size()!=slot) {flush();first=slot;}
+                    for(unsigned k=0;k<3;++k) {
+                        GpuVertex v{};d3d11::put(v,positions[k],normals[k],uvs[k].x,uvs[k].y,tri.mat);
+                        v.primitiveId=0;v.receiverId=receiver;upload.push_back(v);
+                    }
+                    lo=std::min(lo,slot);hi=std::max(hi,slot+3u);
+                }
+            }
+            // Conservative bounds may grow until a full rebuild. They never
+            // discard the newly moved geometry during frustum culling.
+            if(lo!=0xffffffffu) {
+                auto it=std::lower_bound(chunks_.begin(),chunks_.end(),lo,
+                    [](const DrawChunk& c,uint32_t v){return uint64_t(c.first)+c.count<=v;});
+                for(;it!=chunks_.end() && it->first<hi;++it) {
+                    it->mn={std::min(it->mn.x,object.mn.x),std::min(it->mn.y,object.mn.y),std::min(it->mn.z,object.mn.z)};
+                    it->mx={std::max(it->mx.x,object.mx.x),std::max(it->mx.y,object.mx.y),std::max(it->mx.z,object.mx.z)};
+                }
+            }
+        });
+        flush();
+        if(glassMoved) {
+            transparentSort_.build(transparent_);transparentUploaded_=false;lastTransparentOrder_.clear();
+        }
+        expCacheValid_=false;expCompactValid_=false;lt2Catalogue_.reset();
+        genesis010Visibility_.invalidateGeometry();
+        rasterRevision_=scene.gpuGeometryRevision;sceneRevision_=scene.gpuCacheRevision;
         return true;
     }
 
@@ -2690,6 +2776,11 @@ private:
             zMemory006Dedup_==dedupTextures && !lumaTrace && !rasterOptics;
         if(ltFastRequested && pending_.empty() && updateLumaTraceObjects(scene,requestedStatic,wantSplit,compactTextures,dedupTextures))
             return true;
+        if(!lumaTrace && !requestNru && !requestedStatic && pending_.empty() &&
+           requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
+           splitRequested_==wantSplit && zMemoryTexturesCompact_==compactTextures &&
+           zMemory006Dedup_==dedupTextures && !lumaTraceGeometryEnabled_ &&
+           updateRasterObjects(scene,rasterOptics))return true;
         if(sameSettings && objectCount_==scene.obj.size() && pending_.empty() &&
            updateV18Boxes(scene))return true;
         if(sameSettings && genericTransforms_ && sceneIdentity_==scene.gpuCacheIdentity &&
@@ -2779,6 +2870,7 @@ private:
                 for(uint32_t t:scene.opticalPlanes[i].triangles)
                     if(t<zTag.size())zTag[t]=zreflect::opticalTag|uint32_t(i);
         }
+        rasterUpdates_.reset(scene,!lumaTrace && !requestedStatic && !requestNru && scene.gpuCacheIdentity!=0);
         MeshBuilder mesh;
         std::vector<GpuBoxInstance> boxData;
         // V16 JSON geometry is triangulated for CPU/Compute, but the source
@@ -2864,6 +2956,7 @@ private:
             objectDraws.before(objectIndex,mesh.vertices.size());
             if(!skipSource.empty() && skipSource[objectIndex])continue;
             const Obj& o=scene.obj[objectIndex];
+            const size_t rasterOpaqueBefore=mesh.vertices.size(),rasterGlassBefore=mesh.transparent.size();
             mesh.currentReceiverId=(lumaTrace||rasterOptics)&&scene.escargotReceiverIds.size()==scene.obj.size()?scene.escargotReceiverIds[objectIndex]:0u;
             const uint32_t m=o.mat;
             if(m>=scene.mat.size()){error=L"DirectX 11 : indice de matériau invalide.";return false;}
@@ -2908,6 +3001,8 @@ private:
             else if(o.kind==Kind::Capsule)mesh.capsule(o.a,o.b,o.r,m);
             else if(o.kind==Kind::Cone)mesh.frustum(o.a,o.n0,o.len,o.r,o.r1,m);
             mesh.transparentMaterial=false;
+            rasterUpdates_.record(objectIndex,rasterOpaqueBefore,rasterGlassBefore,
+                                  mesh.vertices.size(),mesh.transparent.size());
             if(mesh.limitExceeded){error=L"Scène trop grande pour l’aperçu DirectX 11 (limite de sécurité mémoire).";return false;}
         }
         if(lumaTrace&&lumaTriangleCount!=mesh.vertices.size()/3){
@@ -2939,7 +3034,7 @@ private:
             if(FAILED(device_->CreateBuffer(&bd,&init,&boxVertices_))){
                 error=L"Allocation de la géométrie cube partagée impossible.";return false;
             }
-            v18BoxCache_=!lumaTrace && !rasterOptics && !genericTransforms_ && !scene.sourceObjects.empty() &&
+            v18BoxCache_=!lumaTrace && !rasterOptics && !scene.sourceObjects.empty() &&
                 boxData.size()==scene.sourceBoxes.size() && !boxData.empty() &&
                 std::all_of(scene.obj.begin(),scene.obj.end(),[](const Obj& o){return o.kind==Kind::Triangle;});
             if(v18BoxCache_){
@@ -3100,7 +3195,7 @@ private:
         }
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth=UINT(geometryBytes);
-        bd.Usage=ltFastRequested?D3D11_USAGE_DEFAULT:D3D11_USAGE_IMMUTABLE;
+        bd.Usage=(ltFastRequested || rasterUpdates_.active())?D3D11_USAGE_DEFAULT:D3D11_USAGE_IMMUTABLE;
         bd.BindFlags=D3D11_BIND_VERTEX_BUFFER|(lumaTrace?D3D11_BIND_SHADER_RESOURCE:0u);
         bd.MiscFlags=lumaTrace?D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS:0u;
         bd.StructureByteStride=0u;
@@ -3383,6 +3478,11 @@ private:
         sceneKey_=scene.obj.data();objectCount_=scene.obj.size();
         sceneIdentity_=scene.gpuCacheIdentity;sceneRevision_=scene.gpuCacheRevision;
         ltFastMode_=ltFastRequested;
+        if(rasterUpdates_.active()) {
+            rasterRevision_=scene.gpuGeometryRevision;rasterLayoutRevision_=scene.gpuGeometryLayoutRevision;
+            rasterGroundBounds_=objectGroundBounds(scene);
+            rasterReceiverData_=scene.escargotReceiverIds.data();rasterReceiverCount_=scene.escargotReceiverIds.size();
+        }
         if(ltFastRequested && !splitGeometry_ && !staticGeometryPreparationEnabled_ && vertices_ &&
            uint64_t(lumaCpuScene_.triangleCount)*3u<=vertexCount_) {
             ltObjectUpdates_=true;
@@ -3783,6 +3883,11 @@ private:
     size_t ltReceiverCount_=0;
     uint64_t ltLayoutRevision_=0;
     size_t ltOpticalPlaneCount_=0,ltOpticalTriangleCount_=0,ltKnownBatchCount_=0;
+    RasterUpdates rasterUpdates_;
+    uint64_t rasterRevision_=0,rasterLayoutRevision_=0;
+    std::array<float,4> rasterGroundBounds_{};
+    const uint32_t* rasterReceiverData_=nullptr;
+    size_t rasterReceiverCount_=0;
     bool ltObjectUpdates_=false,ltFastMode_=false;
     uint64_t ltGeometryRevision_=0;
     std::array<float,4> ltGroundBounds_{};

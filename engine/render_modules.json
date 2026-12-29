@@ -126,7 +126,7 @@
     },
     {
       "id": "vulkan_mesh",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v16",
         "v17"
@@ -260,7 +260,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "033",
+      "revision": "034",
       "engines": [
         "v16",
         "v17",
@@ -279,12 +279,12 @@
         "z_material",
         "z_memory",
         "dx11_shader_cache"
-      ],
+      ,"raster_object_updates_v18"],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path."
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback."
     },
     {
       "id": "lumatrace_cpu",
@@ -308,12 +308,12 @@
     },
     {
       "id": "lumatrace_ray_instances",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Shared prototype BLAS, instance TLAS, conservative static-tree pruning and transform-only refit. Falls back to the world BVH.",
+      "description": "Shared prototype BLAS, instance TLAS, conservative static-tree pruning and transform-only refit. Falls back to the world BVH. R002 visits shared TLAS ancestors once per refit using generation stamps.",
       "dependencies": [
         "lumatrace_cpu"
       ],
@@ -338,14 +338,14 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "021",
+      "revision": "022",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": true,
-      "description": "Direct radiance and spatial GI on DX11. R019 adds optional shared-mesh ray traversal and conservative local lighting updates with full-pass fallback. R021 uploads bounded BVH refit ranges, retains unchanged LT surface catalogues and assembles the compute shader from MSVC-compatible literals.",
+      "description": "Direct radiance and spatial GI on DX11. R019 adds optional shared-mesh ray traversal and conservative local lighting updates with full-pass fallback. R021 uploads bounded BVH refit ranges, retains unchanged LT surface catalogues and assembles the compute shader from MSVC-compatible literals. R022 coalesces nearby changed TLAS and instance uploads.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive",
@@ -374,7 +374,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v16",
         "v17"
@@ -389,13 +389,13 @@
         "vulkan_resources",
         "z_atmosphere",
         "z_material"
-      ],
+      ,"raster_object_updates_v18"],
       "sources": [
         "v17/vulkan/m3d_vulkan.cpp",
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes."
+      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes. R019 batches shadow image uploads and updates changed authored raster triangles through a single staging submission. Full rebuild remains the fallback."
     },
     {
       "id": "lumatrace_adaptive",
@@ -549,14 +549,14 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "024",
+      "revision": "025",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes. R024 retains world-space charts when moved triangles are unmapped and revalidates visibility.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes. R024 retains world-space charts when moved triangles are unmapped and revalidates visibility. R025 batches adjacent world-stream updates across moved objects with bounded staging memory.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
@@ -867,12 +867,12 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads.",
+      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads. R010 skips identical poses, uses a translation path with exact triangle caches and avoids revisiting consecutive BVH leaves.",
       "dependencies": [
         "object_scene_runtime",
         "render_request",
@@ -973,12 +973,12 @@
     },
     {
       "id": "physics_runtime_v18",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Finite physics inputs, bounded character movement and collision transform validation.",
+      "description": "Finite physics inputs, bounded character movement and collision transform validation. R002 indexes bodies and sliders and prebinds slider bodies. The step visits only dynamic bodies and enabled sliders.",
       "sources": [
         "engine/physics/physics_core.h",
         "engine/physics/physics_core.cpp",
@@ -990,12 +990,12 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Windows Qt viewer and benchmark laboratory with backend verification, per-frame watchdog, local image comparisons and scene update timings.",
+      "description": "Windows Qt viewer and benchmark laboratory with backend verification, per-frame watchdog, local image comparisons and scene update timings. R015 records the active scenario step before execution and reports it after a process interruption. Partial campaigns no longer show an unconditional full progress bar. Exclusive function comparisons flag the 5% target against a matched baseline.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
@@ -1028,6 +1028,9 @@
         "v18/app/benchmark_image_compare.h",
         "v18/app/scenario_runner.h",
         "v18/app/scenario_runner.cpp",
+        "v18/app/scene_physics.h",
+        "v18/app/scene_physics.cpp",
+        "v18/app/benchmark_profile_compare.h",
         "v18/app/render_worker.h",
         "v18/app/render_worker.cpp",
         "v18/app/backend_host.h",
@@ -1092,13 +1095,24 @@
       ]
     },
     {
+      "id": "raster_object_updates_v18",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Maps authored triangles to opaque and transparent raster streams. Validates all changed ranges before partial updates and falls back for instanced or unsupported geometry.",
+      "dependencies": ["scene_runtime"],
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_updates.h"
+      ]
+    },
+    {
       "id": "shadow_regions_v18",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks.",
       "dependencies": [
         "function_profile"
       ],

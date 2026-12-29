@@ -1,4 +1,5 @@
 #include "benchmark.h"
+#include "benchmark_profile_compare.h"
 #include "render_watchdog.h"
 #include "benchmark_backend_check.h"
 #include "benchmark_image_compare.h"
@@ -85,16 +86,17 @@ QJsonObject hardware() {
 #endif
     return h; // System adapter identity is indicative, not proof of the selected GPU.
 }
-double percentile(std::vector<double> v,double p) {
-    if(v.empty()) return 0;
-    std::sort(v.begin(),v.end()); const double x=p*(v.size()-1);
-    const size_t a=size_t(x),b=std::min(a+1,v.size()-1); return v[a]+(v[b]-v[a])*(x-a);
+double percentileSorted(const std::vector<double>& v,double p) {
+    if(v.empty())return 0;
+    const double x=p*(v.size()-1);
+    const size_t a=size_t(x),b=std::min(a+1,v.size()-1);return v[a]+(v[b]-v[a])*(x-a);
 }
 QJsonObject statistics(const std::vector<double>& v) {
     if(v.empty())return {};
+    auto sorted=v;std::sort(sorted.begin(),sorted.end());
     return {{"count",int(v.size())},{"mean_ms",std::accumulate(v.begin(),v.end(),0.)/v.size()},
-        {"p50_ms",percentile(v,.5)},{"p95_ms",percentile(v,.95)},
-        {"p99_ms",percentile(v,.99)},{"max_ms",*std::max_element(v.begin(),v.end())}};
+        {"p50_ms",percentileSorted(sorted,.5)},{"p95_ms",percentileSorted(sorted,.95)},
+        {"p99_ms",percentileSorted(sorted,.99)},{"max_ms",sorted.back()}};
 }
 // GPU timings are included only when the backend reports them.
 struct ProfileTotal {
@@ -167,8 +169,14 @@ QJsonObject compare(const QJsonObject& baseline,const QJsonObject& meta,const QJ
         if(r.value("key")!=row.value("key") || r.value("status")!="ok")continue;
         const double before=r.value("wall").toObject().value("p50_ms").toDouble();
         const double after=row.value("wall").toObject().value("p50_ms").toDouble();
-        if(before>0 && after>0)return {{"status","matched"},{"baseline_p50_ms",before},
-            {"speedup",before/after},{"change_percent",100*(after-before)/before}};
+        if(before>0 && after>0) {
+            return {{"status","matched"},{"baseline_p50_ms",before},{"speedup",before/after},
+                {"change_percent",100*(after-before)/before},
+                {"function_profile",compareBenchmarkProfiles(r.value("function_profile").toObject(),
+                                                              row.value("function_profile").toObject())},
+                {"scene_updates",compareBenchmarkUpdates(r.value("scene_update_stats").toObject(),
+                                                          row.value("scene_update_stats").toObject())}};
+        }
     }
     return {{"status","scenario_missing"}};
 }

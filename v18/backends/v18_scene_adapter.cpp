@@ -370,6 +370,29 @@ struct NormalTransform {
     }
 };
 
+// Translation preserves normals. Recompute the position-dependent triangle
+// cache from the rounded world coordinates, so ray intersections stay valid.
+bool translateTriangle(Obj& result,const Obj& source,V delta) {
+    Obj o=source;
+    o.a=source.a+delta;o.b=source.b+delta;o.c=source.c+delta;
+    const auto finiteV=[](V v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
+    if(!finiteV(o.a)||!finiteV(o.b)||!finiteV(o.c) ||
+       !finiteV(o.n0)||!finiteV(o.n1)||!finiteV(o.n2) ||
+       dot(o.n0,o.n0)<1.e-12f||dot(o.n1,o.n1)<1.e-12f||dot(o.n2,o.n2)<1.e-12f)
+        return false;
+    const V e1=o.b-o.a,e2=o.c-o.a,face=cross(e1,e2);
+    const float area2=dot(face,face);
+    if(!std::isfinite(area2)||area2<1.e-30f)return false;
+    o.mn={std::min({o.a.x,o.b.x,o.c.x}),std::min({o.a.y,o.b.y,o.c.y}),std::min({o.a.z,o.b.z,o.c.z})};
+    o.mx={std::max({o.a.x,o.b.x,o.c.x}),std::max({o.a.y,o.b.y,o.c.y}),std::max({o.a.z,o.b.z,o.c.z})};
+    o.center=e1;o.core=e2;
+    o.uv0.z=dot(e1,e1);o.uv1.z=dot(e1,e2);o.uv2.z=dot(e2,e2);
+    const float det=o.uv0.z*o.uv2.z-o.uv1.z*o.uv1.z;
+    if(!std::isfinite(det))return false;
+    o.len2=std::abs(det)>1.e-20f?1.f/det:0.f;
+    result=o;return true;
+}
+
 bool makeTriangle(Obj& result, V a, V b, V c, V na, V nb, V nc,
                     V uva, V uvb, V uvc, uint8_t material) {
     if(!finite(a.x)||!finite(a.y)||!finite(a.z)||!finite(b.x)||!finite(b.y)||!finite(b.z)||
@@ -795,6 +818,8 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
             if(!std::isfinite(value)){error="non-finite V18 transform";return false;}
         auto found = adapted.items.find(update.item_id);
         if (found == adapted.items.end()) { error = "unknown V18 draw item"; return false; }
+        // Physics may resend an unchanged pose. Avoid refits and GPU updates.
+        if(std::equal(update.world_from_local,update.world_from_local+16,found->second.world.begin()))continue;
         QMatrix4x4 oldMatrix, next;
         for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) {
             oldMatrix(r,c) = found->second.world[size_t(c)*4+r];
@@ -859,24 +884,48 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c*4+r] = change.relative(r,c);
         NormalTransform normalTransform;
         if(!normalTransform.initialize(m)){error="singular V18 transform";return false;}
+        // Use the translation path only for an exactly identity linear part.
+        // Approximate rotations still use the general transform.
+        const bool translation=m[0]==1.f && m[5]==1.f && m[10]==1.f && m[15]==1.f &&
+            m[1]==0.f && m[2]==0.f && m[3]==0.f && m[4]==0.f && m[6]==0.f &&
+            m[7]==0.f && m[8]==0.f && m[9]==0.f && m[11]==0.f;
+        const V displacement{m[12],m[13],m[14]};
         auto& object=scene.sourceObjects[change.range->sourceObject];
         const AdaptedScene::Bounds oldBounds{object.mn,object.mx};
         auto dirty=adapted.shadowDirtyBounds.try_emplace(change.range->sourceObject,
             AdaptedScene::ShadowBounds{oldBounds,oldBounds}).first;
         object.mn={INF,INF,INF}; object.mx={-INF,-INF,-INF};
+        bool allTranslated=translation;
         for (int j = 0; j < change.range->count; ++j) {
             auto& tri = scene.obj[size_t(change.range->first+j)];
-            V na{}, nb{}, nc{};
-            if (!normalTransform.apply(tri.n0, na) || !normalTransform.apply(tri.n1, nb) ||
-                !normalTransform.apply(tri.n2, nc)) { error = "singular V18 transform"; return false; }
             Obj updated;
-            if(!makeTriangle(updated,transformPoint(m,tri.a),transformPoint(m,tri.b),transformPoint(m,tri.c),
-                na,nb,nc,tri.uv0,tri.uv1,tri.uv2,tri.mat)) {
-                error="degenerate V18 transform";return false;
+            if(!translation || !translateTriangle(updated,tri,displacement)) {
+                allTranslated=false;
+                V na{}, nb{}, nc{};
+                if (!normalTransform.apply(tri.n0, na) || !normalTransform.apply(tri.n1, nb) ||
+                    !normalTransform.apply(tri.n2, nc)) { error = "singular V18 transform"; return false; }
+                if(!makeTriangle(updated,transformPoint(m,tri.a),transformPoint(m,tri.b),transformPoint(m,tri.c),
+                    na,nb,nc,tri.uv0,tri.uv1,tri.uv2,tri.mat)) {
+                    error="degenerate V18 transform";return false;
+                }
             }
             tri=updated;
-            object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
-            object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
+            if(!translation) {
+                object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
+                object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
+            }
+        }
+        if(translation) {
+            if(allTranslated) {
+                object.mn=oldBounds.first+displacement;object.mx=oldBounds.second+displacement;
+            } else {
+                // A rare degenerate/large coordinate used the general path.
+                for(int j=0;j<change.range->count;++j) {
+                    const auto& tri=scene.obj[size_t(change.range->first+j)];
+                    object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
+                    object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
+                }
+            }
         }
         dirty->second.after={object.mn,object.mx};
         if(!object.transformRevision)

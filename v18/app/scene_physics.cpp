@@ -51,7 +51,10 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
                 slider.id=joint.slider; slider.bodyId=joint.body; slider.axis=a;
                 slider.minOffset=lo; slider.maxOffset=hi; slider.offset=slider.target=0;
                 slider.maxSpeed=std::max(hi-lo,.1f)/30.f; slider.motorForce=800;
-                if (world_.addSlider(slider)) joints_.push_back(std::move(joint));
+                if (world_.addSlider(slider)) {
+                    joint.sliderIndex=world_.sliders().size()-1;
+                    joints_.push_back(std::move(joint));
+                }
             }
         }
     }
@@ -60,7 +63,8 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
 bool ScenePhysics::moving() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!enabled_) return false;
-    for (const auto& j:joints_) { const auto* s=world_.slider(j.slider); if (s && s->motor==physics::MotorState::Enabled) return true; }
+    const auto& sliders=world_.sliders();
+    for (const auto& j:joints_) if (sliders[j.sliderIndex].motor==physics::MotorState::Enabled) return true;
     return false;
 }
 void ScenePhysics::toggle() {
@@ -88,10 +92,11 @@ void ScenePhysics::step(float seconds,bool queueToScene) {
     if (!enabled_) return;
     world_.step(seconds);
     bool changed=false;
+    const auto& sliders=world_.sliders();
     for (auto& j:joints_) {
-        const auto* s=world_.slider(j.slider);
-        if (!s || std::abs(s->offset-j.last)<1.e-6f) continue;
-        j.last=s->offset;
+        const auto& s=sliders[j.sliderIndex];
+        if (std::abs(s.offset-j.last)<1.e-6f) continue;
+        j.last=s.offset;
         changed=true;
         j.revision=sequence_+1;
         if(queueToScene)runtime_->queuePartOffset(j.instance,j.part,

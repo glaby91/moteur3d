@@ -71,6 +71,15 @@ if(BUILD_TESTING)
     target_link_libraries(warp_v18_benchmark_catalog_test PRIVATE Qt6::Core Qt6::Network)
     add_test(NAME warp_v18_benchmark_catalog_test COMMAND warp_v18_benchmark_catalog_test)
     set_tests_properties(warp_v18_benchmark_catalog_test PROPERTIES LABELS "quick;v18;benchmark")
+    add_executable(warp_v18_physics_index_test tests/physics_index_test.cpp
+        "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
+    add_test(NAME warp_v18_physics_index_test COMMAND warp_v18_physics_index_test)
+    set_tests_properties(warp_v18_physics_index_test PROPERTIES LABELS "quick;v18;physics")
+    add_executable(warp_v18_raster_updates_test tests/raster_updates_test.cpp)
+    target_include_directories(warp_v18_raster_updates_test PRIVATE
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")
+    add_test(NAME warp_v18_raster_updates_test COMMAND warp_v18_raster_updates_test)
+    set_tests_properties(warp_v18_raster_updates_test PROPERTIES LABELS "quick;v18;raster")
     add_executable(warp_v18_generic_instances_test tests/generic_instances_test.cpp)
     target_include_directories(warp_v18_generic_instances_test PRIVATE
         "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")

@@ -32,5 +32,28 @@ int main(){
             if(incremental.ranks!=full.ranks)return 1;
         }
     }
+    // Cached per-box projections must preserve the exact streaming order.
+    {
+        ShadowMap map;map.width=64;map.size=64;map.span=12.f;map.dist=40.f;
+        map.base={0,0,0};map.right={1,0,0};map.up={0,1,0};map.projectionDirection={0,0,1};
+        zshadow004::DepthRankCache cache;
+        std::vector<zshadow004::ThinBounds> boxes={
+            {-4,-2,0,-3,2,.1f},{0,-4,1,.1f,4,2},{2,2,0,3,3,.1f}};
+        for(int pass=0;pass<40;++pass) {
+            if(pass%3==0)boxes[1][0]+=.05f,boxes[1][3]+=.05f;
+            if(pass==12)std::swap(boxes[0],boxes[2]);
+            if(pass==20)map.base.x+=.125f;
+            if(pass==30)boxes.push_back({-1,-1,0,1,1,.1f});
+            zshadow004::updateThinSamples(map,boxes,cache);
+            std::vector<zshadow004::ThinSample> reference;
+            const bool complete=zshadow004::visitThinEdges(map,boxes,[&](int x,int y,float z) {
+                reference.push_back({uint32_t(y*map.width+x),z});return true;
+            });
+            if(!complete || !cache.thinComplete || cache.thinSamples.size()!=reference.size())return 2;
+            for(size_t i=0;i<reference.size();++i)
+                if(cache.thinSamples[i].index!=reference[i].index ||
+                   cache.thinSamples[i].depth!=reference[i].depth)return 3;
+        }
+    }
     return 0;
 }

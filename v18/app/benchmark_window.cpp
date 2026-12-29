@@ -153,7 +153,7 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
         timer_->stop();drain(true);poll();start_->setEnabled(true);cancel_->setEnabled(false);
         updateStartAvailability();
         if (progress_->maximum()==0) progress_->setRange(0,1000);
-        if (code==0 || code==4) progress_->setValue(1000);
+        if (code==0 && exit==QProcess::NormalExit) progress_->setValue(1000);
         record(QString("Processus terminé · code %1 · %2").arg(code).arg(exit==QProcess::NormalExit?"normal":"interrompu"));
         status_->setText(code==0 && exit==QProcess::NormalExit ? "Campagne terminée · "+runDir_
             : code==2 ? "Campagne annulée · résultats partiels conservés"
@@ -176,6 +176,11 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
                 const auto report=QJsonDocument::fromJson(reportFile.readAll()).object();
                 detail=report.value("error").toString();
                 if(detail.isEmpty() && report.value("status")=="scene_error")detail="Chargement de scène impossible";
+                const auto active=report.value("active_step").toObject();
+                if(detail.isEmpty() && !active.isEmpty() && report.value("status")=="running")
+                    detail=QString("Processus arrêté pendant l’étape %1 · %2 · %3")
+                        .arg(active.value("index").toInt()+1)
+                        .arg(active.value("op").toString(),active.value("name").toString());
                 const auto rows=report.value("results").toArray();
                 for (const auto& value:rows) {
                     const auto row=value.toObject();

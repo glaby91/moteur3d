@@ -99,7 +99,8 @@ struct Acceleration {
     std::vector<Triangle> triangles;
     std::vector<Instance> instances;
     std::vector<Slot> slots;
-    std::vector<uint32_t> parents,leafForSlot;
+    std::vector<uint32_t> parents,leafForSlot,nodeVisits;
+    uint32_t visitEpoch=0;
     std::unordered_map<uint32_t,uint32_t> slotByFirst;
     uint64_t identity=0,layoutRevision=0,geometryRevision=0;
     size_t batchCount=0;
@@ -276,6 +277,7 @@ struct Acceleration {
         };
         if(emitTop(emitTop,0,order.size(),invalid,0)!=0)return false;
         identity=scene.gpuCacheIdentity;layoutRevision=scene.gpuGeometryLayoutRevision;
+        nodeVisits.assign(tlas.size(),0);visitEpoch=0;
         geometryRevision=scene.gpuGeometryRevision;batchCount=scene.sourceMeshBatches.size();
         return true;
     }
@@ -287,7 +289,11 @@ struct Acceleration {
         changedSlots.clear();changedNodes.clear();
         if(identity!=scene.gpuCacheIdentity||layoutRevision!=scene.gpuGeometryLayoutRevision||
            batchCount!=scene.sourceMeshBatches.size()||tlas.empty()||
-           geometryRevision>=scene.gpuGeometryRevision)return false;
+           geometryRevision>=scene.gpuGeometryRevision||nodeVisits.size()!=tlas.size()||
+           parents.size()!=tlas.size())return false;
+        // A generation stamp prevents repeatedly appending shared ancestors
+        // for every moved instance. Clear only when the counter wraps.
+        if(++visitEpoch==0){std::fill(nodeVisits.begin(),nodeVisits.end(),0u);visitEpoch=1;}
         for(uint32_t index:scene.gpuMovedObjectIndices) {
             if(index>=scene.sourceObjects.size())return false;
             const auto& obj=scene.sourceObjects[index];
@@ -299,7 +305,9 @@ struct Acceleration {
                     if(cpu.objectToTriangle[obj.firstTriangle+j]!=0xffffffffu)return false;
                 continue;
             }
-            const uint32_t slot=found->second;auto& meta=slots[slot];
+            const uint32_t slot=found->second;
+            if(slot>=slots.size()||slot>=instances.size()||slot>=leafForSlot.size())return false;
+            auto& meta=slots[slot];
             if(meta.batch>=scene.sourceMeshBatches.size()||
                meta.index>=scene.sourceMeshBatches[meta.batch].instances.size())return false;
             const auto& src=scene.sourceMeshBatches[meta.batch].instances[meta.index];
@@ -307,8 +315,11 @@ struct Acceleration {
             if(!inverse(src.transform,update)||!Bounds{src.mn,src.mx}.valid())return false;
             instances[slot]=update;meta.bounds=Bounds{src.mn,src.mx}.padded();
             changedSlots.push_back(slot);
-            for(uint32_t node=leafForSlot[slot];node!=0xffffffffu;node=parents[node])
-                changedNodes.push_back(node);
+            for(uint32_t node=leafForSlot[slot];node!=0xffffffffu;node=parents[node]) {
+                if(node>=nodeVisits.size())return false;
+                if(nodeVisits[node]==visitEpoch)break;
+                nodeVisits[node]=visitEpoch;changedNodes.push_back(node);
+            }
         }
         std::sort(changedNodes.begin(),changedNodes.end(),std::greater<uint32_t>());
         changedNodes.erase(std::unique(changedNodes.begin(),changedNodes.end()),changedNodes.end());
