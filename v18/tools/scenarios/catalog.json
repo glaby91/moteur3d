@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "module-handoffs-042",
+      "name": "Échanges entre modules et verrière · V18.042",
+      "description": "Compare DX11, Vulkan et LumaTrace à 960 × 540. Mesure les fonctions CPU/GPU disponibles, les échanges, les copies et les déplacements de la verrière. 18 minutes maximum par défaut.",
+      "file": "warp-v18-042-handoffs.ps1",
+      "sha256": "c58c10b6e366babfb12cf60d85bf286744f1c0ab8b476302df202b30c03c9f07",
+      "minimumBuild": 42,
+      "enabled": true
+    },
+    {
       "id": "render-physics-038",
       "name": "Rendu et verrière · V18.038",
       "description": "Compare DX11, Vulkan et LumaTrace à 960 × 540. Mesure les ombres, Z-Escargot, le BVH et les déplacements de la verrière. Durée maximale de 18 minutes par défaut.",

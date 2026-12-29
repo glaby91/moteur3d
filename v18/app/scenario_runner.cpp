@@ -111,7 +111,8 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
         times.push_back(frame.milliseconds);
         if (samples.size()<256)
             samples.append(QJsonObject{{"worker_ms",frame.milliseconds},{"shadow_update",lastShadowUpdate},
-                {"profile",diag.value("function_profile")},{"scene_update",diag.value("scene_update")}});
+                {"profile",diag.value("function_profile")},{"scene_update",diag.value("scene_update")},
+                {"pipeline_handoffs",diag.value("pipeline_handoffs")}});
         if (i==count-1 && s.value("save_image").toBool()) {
             const QString name=QString("render-%1.png").arg(c.index,4,10,QChar('0'));
             if (!frame.image.save(QDir(c.directory).filePath(name))) { error="Écriture image impossible"; return false; }

@@ -207,3 +207,7 @@ CSE_WARP_UPDATE_GITHUB_TOKEN en lecture. Le SHA-256 vérifie la cohérence du
 paquet avec le manifeste publié. Il ne constitue pas une signature indépendante.
 Les droits de publication sur le dépôt doivent rester contrôlés.
 
+
+## Campagne des échanges V18.042
+
+Le scénario en ligne du laboratoire et ses limites sont décrits dans [la documentation de campagne](docs/benchmark-handoffs-042.md).

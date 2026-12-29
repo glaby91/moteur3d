@@ -1,5 +1,18 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.042 — campagne des échanges
+
+Le laboratoire propose un scénario en ligne pour comparer DX11, Vulkan et
+LumaTrace en rendu fixe et pendant le mouvement de la verrière. Il exporte les
+temps des fonctions et des échanges, les compteurs de copies et les mesures de
+physique et de BVH. Le scénario vise 18 minutes au maximum par défaut.
+Voir [la campagne](v18/docs/benchmark-handoffs-042.md) pour les limites de mesure.
+
+La révision corrige aussi la direction utilisée lors du calcul des échantillons
+d’ombre du module CPU. Modules concernés `cpu_shading` 007 et
+`v18_viewer` 017.
+
+
 ## WARP V18.041 — organisation des échanges entre modules
 
 La capture scène → rendu ne recopie plus systématiquement toutes les pièces déjà modifiées depuis le chargement. Le worker confirme la dernière révision appliquée. Les images en attente peuvent être remplacées tout en conservant les changements nécessaires. Une base complète reste disponible si les révisions sont incompatibles.

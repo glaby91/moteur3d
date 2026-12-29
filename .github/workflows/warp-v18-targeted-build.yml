@@ -1,8 +1,8 @@
 name: WARP V18 targeted Windows build
-# Validate and package WARP V18.041 with the targeted Windows build.
+# Validate and package WARP V18.042 with the targeted Windows build.
 # Rebuild with independently versioned civic-main scene SCENE-18.001.
 # Build V18.024 with independently published civic scene.
-run-name: V18.041 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
+run-name: V18.042 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
     paths:
@@ -54,6 +54,18 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $sceneDir -Force
           $pack = Get-Content "$sceneDir/scene-resources.json" -Raw | ConvertFrom-Json
           if ($pack.sceneId -ne $lock.sceneId -or $pack.sceneVersion -ne $lock.sceneVersion) { throw 'Scene identity mismatch' }
+      - name: Validate online benchmark script
+        run: |
+          $path = 'v18/tools/scenarios/warp-v18-042-handoffs.ps1'
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List | Out-String | Write-Error; exit 1 }
+          $catalog = Get-Content v18/tools/scenarios/catalog.json -Raw | ConvertFrom-Json
+          $entry = @($catalog.scenarios | Where-Object id -eq 'module-handoffs-042')
+          if ($entry.Count -ne 1 -or (Get-FileHash $path -Algorithm SHA256).Hash -ne $entry[0].sha256) {
+            throw 'Benchmark catalog checksum mismatch'
+          }
       - name: Configure targeted build
         run: |
           cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18" -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
@@ -91,7 +103,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
           Copy-Item v18/app/LISEZ-MOI.txt $root
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
-          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
+          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP.exe"') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
           $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json

@@ -1,6 +1,6 @@
 #include "m3d_engine.h"
 #include "m3d_zshadow.h"
-#include "m3d_zshadow004.h"
+#include "m3d_zshadow006.h"
 #include "m3d_zshadow005.h"
 
 namespace m3d {
@@ -28,7 +28,7 @@ ShadowMap buildShadowLimited(const Scene&s,Stats&st,V projectionDirection,unsign
  zshadow005::traceRows(s,m,m.d,width,m.size,2*m.span/m.size,0.f,0.f,st,true,workerLimit);
  zshadow005::buildGlobal(m,s,st,workerLimit);
  // Z Shadow 004: refine actual depth discontinuities with true subtexel samples.
- zshadow004::build(m,s,st);
+ zshadow006::build(m,s,st);
  // Optional optical/atmosphere passes retain the unchanged center depth map.
  // Keep legacy extrema members empty.
  return m;
@@ -64,7 +64,7 @@ static float visibility(const ShadowMap&m,V p,V receiverN,Stats*st){
   float v=0.f;
   for(int j=0;j<2;++j)for(int i=0;i<2;++i){
    const float dx=ix+i-sx,dy=iy+j-sy;
-   v+=(i?fx:1.f-fx)*(j?fy:1.f-fy)*zshadow004::cell(m,ix+i,iy+j,td+rx*dx+ry*dy,rx,ry,bias,st);
+   v+=(i?fx:1.f-fx)*(j?fy:1.f-fy)*zshadow006::cell(m,ix+i,iy+j,td+rx*dx+ry*dy,rx,ry,bias,st);
   }
   return combine(.16f+.84f*clampf(v,0.f,1.f));
  }

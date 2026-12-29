@@ -58,7 +58,7 @@
     },
     {
       "id": "cpu_shading",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v16",
         "v17"
@@ -66,7 +66,8 @@
       "optional": false,
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_shading.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
       ]
     },
     {
@@ -990,12 +991,12 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Qt viewer and laboratory. R016 coordinates acknowledged scene snapshots, event-driven idle physics and measured handoffs between the host and backends.",
+      "description": "Qt viewer and laboratory. R017 exports handoff timings and copy counters for scripted motion frames as well as static benchmarks.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
