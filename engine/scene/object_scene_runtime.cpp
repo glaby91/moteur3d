@@ -66,12 +66,15 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
     children_.clear();
     drawItemsByInstance_.clear();
     drawItems_.clear();
+    changedDrawItems_.clear();
+    changedDrawItemSet_.clear();
     meshBounds_.clear();
     objectBounds_.clear();
     authoredPartTransforms_.clear();
     pending_.clear();
     pendingPartOffsets_.clear();
     revision_ = 1;
+    ++generation_;
 
     std::vector<std::string> instanceIds;
     instanceIds.reserve(scene_.instances.size());
@@ -135,9 +138,13 @@ bool Runtime::setZEscargotPolicy(const std::string& instanceId,ZEscargotPolicy p
     instance->second.zEscargotPolicy=policy;
     const auto effective=effectiveZEscargotPolicy(instance->second);
     const auto draws=drawItemsByInstance_.find(instanceId);
-    if(draws!=drawItemsByInstance_.end())
-        for(const auto index:draws->second)drawItems_[index].zEscargotPolicy=effective;
     ++revision_;
+    if(draws!=drawItemsByInstance_.end())
+        for(const auto index:draws->second) {
+            drawItems_[index].zEscargotPolicy=effective;
+            drawItems_[index].transformRevision=revision_;
+            markDrawItemChanged(index);
+        }
     return true;
 }
 
@@ -245,6 +252,7 @@ bool Runtime::applyPendingTransforms(std::string& error) {
         item.partTransform.values[14] += change.second.z;
         item.worldTransform = multiplyMatrices(instances_.at(item.instanceId).worldTransform, item.partTransform);
         item.transformRevision = revision_;
+        markDrawItemChanged(index);
         boundsChanged.insert(item.instanceId);
     }
     for(const auto& id:boundsChanged) updateObjectBounds(id);
@@ -277,6 +285,17 @@ bool Runtime::recomputeSubtree(const std::string& instanceId, std::string& error
     return true;
 }
 
+void Runtime::markDrawItemChanged(size_t index) {
+    if(changedDrawItemSet_.insert(index).second)changedDrawItems_.push_back(index);
+}
+
+std::vector<size_t> Runtime::changedDrawItemsSince(uint64_t revision) const {
+    std::vector<size_t> result;
+    for(const size_t index:changedDrawItems_)
+        if(drawItems_[index].transformRevision>revision)result.push_back(index);
+    return result;
+}
+
 void Runtime::updateDrawItems(const std::string& instanceId) {
     const auto range = drawItemsByInstance_.find(instanceId);
     if (range == drawItemsByInstance_.end()) return;
@@ -285,6 +304,7 @@ void Runtime::updateDrawItems(const std::string& instanceId) {
         DrawItem& item = drawItems_[index];
         item.worldTransform = multiplyMatrices(state.worldTransform, item.partTransform);
         item.transformRevision = state.transformRevision;
+        markDrawItemChanged(index);
     }
 }
 

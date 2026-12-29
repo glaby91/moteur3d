@@ -462,7 +462,13 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                     cse::warp::profile::Scope copy(cse::warp::profile::Stage::ShadowCopy);
                     next=std::make_shared<m3d::ShadowMap>(*scene->shadow);
                 }
-                partial=updateShadowRegions(runtime.renderScene,*next,scene->adapted.shadowDirtyBounds,shadowStats,scene->shadowDepthRanks);
+                std::vector<AdaptedScene::Bounds> dirty;
+                dirty.reserve(scene->adapted.shadowDirtyBounds.size()*2);
+                for(const auto& entry:scene->adapted.shadowDirtyBounds) {
+                    dirty.push_back(entry.second.before);
+                    dirty.push_back(entry.second.after);
+                }
+                partial=updateShadowRegions(runtime.renderScene,*next,dirty,shadowStats,scene->shadowDepthRanks);
                 if(partial)scene->shadow=std::move(next);
             }
             if(!partial) {

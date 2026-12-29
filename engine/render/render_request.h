@@ -167,6 +167,10 @@ struct SceneDrawView {
     const scene::DrawItem* items = nullptr;
     std::size_t itemCount = 0;
     std::uint64_t transformRevision = 0;
+    std::uint64_t sceneGeneration = 0;
+    // Optional indices covering every change since changeBaseRevision.
+    const std::vector<size_t>* changedIndices = nullptr;
+    std::uint64_t changeBaseRevision = 0;
 };
 
 SceneDrawView makeSceneDrawView(std::shared_ptr<const scene::Runtime> runtime);

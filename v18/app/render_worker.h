@@ -29,13 +29,21 @@ public:
 private:
     struct Job {
         render::RenderRequest request;
+        std::shared_ptr<const std::vector<scene::DrawItem>> base;
+        std::vector<size_t> indices;
         std::vector<scene::DrawItem> items;
         Completion done;
         std::shared_ptr<std::promise<RenderedFrame>> promise;
         std::chrono::steady_clock::time_point queuedAt{};
         bool measureQueue=false;
     };
-    static Job makeJob(const render::RenderRequest& request);
+    Job makeJob(const render::RenderRequest& request);
+    // Capture is performed on the scene owner thread. The worker only reads
+    // immutable bases and the copies carried by each job.
+    std::shared_ptr<const scene::Runtime> captureOwner_;
+    std::shared_ptr<const scene::ResourceCatalog> captureResources_;
+    std::shared_ptr<const std::vector<scene::DrawItem>> captureBase_;
+    uint64_t captureRevision_=0,captureGeneration_=0;
     void run();
     bool software_, stopping_=false;
     CseWarpProgressV1 progress_{};

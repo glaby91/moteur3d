@@ -766,6 +766,8 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
     for(size_t i=0;i<runtime->renderScene.sourceObjects.size();++i)
         output.visibilityGroups[runtime->renderScene.sourceObjects[i].id].push_back(i);
 
+    for(size_t i=0;i<runtime->renderScene.sourceBoxes.size();++i)
+        output.boxByFirstTriangle.emplace(runtime->renderScene.sourceBoxes[i].firstTriangle,i);
     output.runtime = std::move(runtime);
     output.database = std::move(database);
     output.items = std::move(ranges);
@@ -811,15 +813,21 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         std::copy_n(update.world_from_local, 16, change.world.begin());
         changes.push_back(std::move(change));
     }
-    // Preserve the analytic box instance when the new transform is still
-    // axis-aligned. Rotated or sheared boxes retain their exact triangles.
-    std::unordered_map<uint32_t,const Change*> movedBoxes;
-    for(const auto& change:changes)movedBoxes.emplace(uint32_t(change.range->first),&change);
+    // Direct lookup avoids scanning every static box on each physics tick.
+    // Rotated or sheared boxes must use their exact triangles instead.
     auto& boxes=scene.sourceBoxes;
-    boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const SourceBox& box) {
-        const auto it=movedBoxes.find(box.firstTriangle);
-        return it!=movedBoxes.end() && !axisAligned(it->second->world.data());
-    }),boxes.end());
+    std::vector<size_t> removeBoxes;
+    for(const auto& change:changes) {
+        const auto it=adapted.boxByFirstTriangle.find(uint32_t(change.range->first));
+        if(it!=adapted.boxByFirstTriangle.end() && !axisAligned(change.world.data()))
+            removeBoxes.push_back(it->second);
+    }
+    if(!removeBoxes.empty()) {
+        std::sort(removeBoxes.begin(),removeBoxes.end(),std::greater<size_t>());
+        for(const auto index:removeBoxes)boxes.erase(boxes.begin()+index);
+        adapted.boxByFirstTriangle.clear();
+        for(size_t i=0;i<boxes.size();++i)adapted.boxByFirstTriangle.emplace(boxes[i].firstTriangle,i);
+    }
     for (auto& change : changes) {
         auto& range=*change.range;
         // Promote a previously unique opaque mesh on first movement. Existing
@@ -852,7 +860,9 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         NormalTransform normalTransform;
         if(!normalTransform.initialize(m)){error="singular V18 transform";return false;}
         auto& object=scene.sourceObjects[change.range->sourceObject];
-        adapted.shadowDirtyBounds.emplace_back(object.mn,object.mx);
+        const AdaptedScene::Bounds oldBounds{object.mn,object.mx};
+        auto dirty=adapted.shadowDirtyBounds.try_emplace(change.range->sourceObject,
+            AdaptedScene::ShadowBounds{oldBounds,oldBounds}).first;
         object.mn={INF,INF,INF}; object.mx={-INF,-INF,-INF};
         for (int j = 0; j < change.range->count; ++j) {
             auto& tri = scene.obj[size_t(change.range->first+j)];
@@ -868,7 +878,7 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
             object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
             object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
         }
-        adapted.shadowDirtyBounds.emplace_back(object.mn,object.mx);
+        dirty->second.after={object.mn,object.mx};
         object.transformRevision=scene.gpuGeometryRevision+1;
         if(change.range->meshBatch<scene.sourceMeshBatches.size()){
             auto& batch=scene.sourceMeshBatches[change.range->meshBatch];
@@ -882,11 +892,11 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         }
         change.range->world = change.world;
     }
-    // Update analytic boxes in one pass for the entire batch of moved items.
-    for(auto& box:scene.sourceBoxes) {
-        const auto it=movedBoxes.find(box.firstTriangle);
-        if(it==movedBoxes.end())continue;
-        const auto& object=scene.sourceObjects[it->second->range->sourceObject];
+    for(const auto& change:changes) {
+        const auto it=adapted.boxByFirstTriangle.find(uint32_t(change.range->first));
+        if(it==adapted.boxByFirstTriangle.end())continue;
+        auto& box=boxes[it->second];
+        const auto& object=scene.sourceObjects[change.range->sourceObject];
         box.mn=object.mn;box.mx=object.mx;
     }
     adapted.transformTimings.transformsMs=milliseconds(timingStart);

@@ -15,8 +15,23 @@ RenderWorker::~RenderWorker() {
 RenderWorker::Job RenderWorker::makeJob(const render::RenderRequest& request) {
     Job job;
     job.request=request;
-    if (request.scene.items && request.scene.itemCount)
-        job.items.assign(request.scene.items,request.scene.items+request.scene.itemCount);
+    const auto& view=request.scene;
+    if(view.owner && view.items && view.itemCount) {
+        if(!captureBase_ || captureOwner_!=view.owner || captureResources_!=view.resources ||
+           captureBase_->size()!=view.itemCount || captureGeneration_!=view.sceneGeneration ||
+           view.transformRevision<captureRevision_) {
+            captureBase_=std::make_shared<const std::vector<scene::DrawItem>>(view.items,view.items+view.itemCount);
+            captureOwner_=view.owner;captureResources_=view.resources;captureRevision_=view.transformRevision;
+            captureGeneration_=view.sceneGeneration;
+        }
+        job.base=captureBase_;
+        job.indices=view.owner->changedDrawItemsSince(captureRevision_);
+        job.items.reserve(job.indices.size());
+        for(const auto index:job.indices)job.items.push_back(view.items[index]);
+        job.request.scene.changeBaseRevision=captureRevision_;
+    }
+    job.request.scene.items=nullptr;
+    job.request.scene.changedIndices=nullptr;
     job.measureQueue=cse::warp::profile::activitiesEnabled();
     if(job.measureQueue) job.queuedAt=std::chrono::steady_clock::now();
     return job;
@@ -38,6 +53,9 @@ RenderedFrame RenderWorker::renderSync(const render::RenderRequest& request) {
 }
 void RenderWorker::run() {
     BackendHost host(software_,progress_);
+    std::shared_ptr<const std::vector<scene::DrawItem>> base;
+    std::vector<scene::DrawItem> draws;
+    uint64_t cachedRevision=0;
     for (;;) {
         std::unique_ptr<Job> job;
         { std::unique_lock<std::mutex> lock(mutex_);
@@ -50,7 +68,14 @@ void RenderWorker::run() {
         frame.size=QSize(int(job->request.output.extent.width),int(job->request.output.extent.height));
         const auto start=std::chrono::steady_clock::now();
         try {
-            job->request.scene.items=job->items.data();
+            if(base!=job->base || job->request.scene.transformRevision<cachedRevision) {
+                base=job->base;
+                draws=base ? *base : std::vector<scene::DrawItem>{};
+            }
+            for(size_t i=0;i<job->indices.size();++i)draws[job->indices[i]]=std::move(job->items[i]);
+            cachedRevision=job->request.scene.transformRevision;
+            job->request.scene.items=draws.data();
+            job->request.scene.changedIndices=base ? &job->indices : nullptr;
             if(progress_.report)progress_.report(progress_.user_data,CSE_WARP_PROGRESS_SELECT);
             if (host.select(QString::fromStdString(job->request.backendId),frame.error))
                 host.render(job->request,frame.image,frame.error,&frame.diagnostics);

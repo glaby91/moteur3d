@@ -119,34 +119,51 @@ bool BackendHost::select(const QString& id, QString& error) {
 bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<scene::Vec3>& shadowFocus, QString& error) {
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::BackendPrepare);
     if (snapshot_ && snapshot_->view.owner == view.owner &&
-        snapshot_->view.resources == view.resources && snapshot_->view.transformRevision == view.transformRevision)
+        snapshot_->view.resources == view.resources && snapshot_->view.sceneGeneration==view.sceneGeneration &&
+        snapshot_->view.transformRevision == view.transformRevision)
         return true;
-    bool samePolicies=snapshot_ && view.items && snapshot_->drawPolicies.size()==view.itemCount;
-    if(samePolicies)
-        for(size_t i=0;i<view.itemCount;++i)
-            if(snapshot_->drawPolicies[i]!=view.items[i].zEscargotPolicy){samePolicies=false;break;}
-    if (snapshot_ && scene_ && api_->update_scene && samePolicies && snapshot_->view.owner == view.owner &&
-        snapshot_->view.resources == view.resources && snapshot_->draws.size() == view.itemCount) {
+    const bool compatible=snapshot_ && scene_ && api_->update_scene &&
+        snapshot_->view.owner==view.owner && snapshot_->view.resources==view.resources &&
+        snapshot_->view.sceneGeneration==view.sceneGeneration && snapshot_->draws.size()==view.itemCount && view.items &&
+        snapshot_->drawPolicies.size()==view.itemCount;
+    if(compatible) {
+        const bool incremental=view.changedIndices &&
+            snapshot_->view.transformRevision>=view.changeBaseRevision &&
+            snapshot_->view.transformRevision<=view.transformRevision;
+        std::vector<size_t> all;
+        if(!incremental) {
+            all.reserve(view.itemCount);
+            for(size_t i=0;i<view.itemCount;++i)all.push_back(i);
+        }
+        const auto& candidates=incremental ? *view.changedIndices : all;
+        bool samePolicies=true;
         std::vector<CseWarpTransformUpdateV1> changes;
-        for (size_t i=0; i<view.itemCount; ++i) {
-            const auto& item=view.items[i]; auto& draw=snapshot_->draws[i];
+        std::vector<size_t> changedDraws;
+        for(const size_t i:candidates) {
+            if(i>=view.itemCount || snapshot_->drawPolicies[i]!=view.items[i].zEscargotPolicy) {
+                samePolicies=false;break;
+            }
+            const auto& item=view.items[i]; const auto& draw=snapshot_->draws[i];
             float world[16];
-            for (size_t k=0; k<16; ++k) world[k]=float(item.worldTransform.values[k]);
-            if (std::memcmp(world, draw.world_from_local, sizeof(world)) != 0) {
-                CseWarpTransformUpdateV1 update{}; update.item_id=draw.item_id;
-                std::copy_n(world,16,update.world_from_local); changes.push_back(update);
+            for(size_t k=0;k<16;++k)world[k]=float(item.worldTransform.values[k]);
+            if(std::memcmp(world,draw.world_from_local,sizeof(world))!=0) {
+                CseWarpTransformUpdateV1 update{};update.item_id=draw.item_id;
+                std::copy_n(world,16,update.world_from_local);
+                changes.push_back(update);changedDraws.push_back(i);
             }
         }
-        CseWarpSceneDeltaV1 delta{}; delta.struct_size=sizeof(delta);
-        delta.resource_revision=snapshot_->resourceRevision; delta.transform_revision=view.transformRevision;
-        delta.transform_count=uint32_t(changes.size()); delta.transforms=changes.data();
-        char message[2048]{};
-        if (api_->update_scene(instance_,scene_,&delta,message,sizeof(message)) == CSE_WARP_BACKEND_OK) {
-            size_t n=0;
-            for (auto& draw:snapshot_->draws) if (n<changes.size() && draw.item_id==changes[n].item_id) {
-                std::copy_n(changes[n].world_from_local,16,draw.world_from_local); ++n;
+        if(samePolicies) {
+            CseWarpSceneDeltaV1 delta{};delta.struct_size=sizeof(delta);
+            delta.resource_revision=snapshot_->resourceRevision;delta.transform_revision=view.transformRevision;
+            delta.transform_count=uint32_t(changes.size());delta.transforms=changes.data();
+            char message[2048]{};
+            if(api_->update_scene(instance_,scene_,&delta,message,sizeof(message))==CSE_WARP_BACKEND_OK) {
+                for(size_t n=0;n<changes.size();++n)
+                    std::copy_n(changes[n].world_from_local,16,snapshot_->draws[changedDraws[n]].world_from_local);
+                snapshot_->view=view;
+                snapshot_->view.items=nullptr;snapshot_->view.changedIndices=nullptr;
+                return true;
             }
-            snapshot_->view=view; return true;
         }
     }
     // A changed resource catalog or unsupported delta requires a new snapshot.
@@ -158,6 +175,7 @@ bool BackendHost::prepare(const render::SceneDrawView& view, const std::vector<s
     }
     auto s = std::make_unique<Snapshot>();
     s->view = view;
+    s->view.items=nullptr;s->view.changedIndices=nullptr;
     s->resourceRevision = uint64_t(reinterpret_cast<uintptr_t>(view.resources.get()));
     std::unordered_map<const scene::MeshResource*, uint32_t> meshIds;
     std::unordered_map<const scene::MaterialResource*, uint32_t> materialIds;

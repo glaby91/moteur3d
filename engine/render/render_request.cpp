@@ -51,6 +51,7 @@ SceneDrawView makeSceneDrawView(std::shared_ptr<const scene::Runtime> runtime) {
     view.items = items.data();
     view.itemCount = items.size();
     view.transformRevision = view.owner->revision();
+    view.sceneGeneration = view.owner->generation();
     return view;
 }
 

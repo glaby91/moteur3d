@@ -1,5 +1,14 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.033 — mises à jour des objets mobiles
+
+Le coût de préparation des transformations augmentait avec le nombre d’objets statiques. Le runtime conserve les indices des pièces modifiées. Le rendu copie une base de scène au chargement, puis transmet les pièces modifiées depuis cette base. Le backend compare leurs transformations et évite le parcours des objets statiques. Les boîtes analytiques sont retrouvées par index. Pour les ombres, seules les premières et dernières limites de chaque objet en attente sont conservées.
+
+Objectif de performance avec physique active, 30 à 40 images/s, soit 33,3 à 25 ms par image. Les mesures sur DX11, Vulkan et LumaTrace restent nécessaires. Le calcul des ombres et la transformation des triangles des objets mobiles restent des coûts à surveiller. Les indices cumulés peuvent couvrir tous les objets ayant bougé depuis le chargement.
+
+Modules modifiés `object_scene_runtime` 006, `render_request` 007, `object_first_visibility` 007 et `v18_viewer` 013.
+
+
 ## WARP V18.032 — cadence physique et présentation
 
 La physique avance selon une horloge monotone indépendante du rendu. La cadence d’intégration est ajustée à partir de la fréquence de présentation mesurée, entre 35 et 200 Hz. Les positions modifiées restent dans la mémoire de la scène physique. Le rendu récupère une copie cohérente des seules articulations modifiées quand il est prêt. Une seule image interactive est en cours de préparation ou de rendu à la fois, et les changements en attente sont regroupés par pièce. Si le rendu prend du retard, il affiche le dernier état disponible et le statut indique les pas non affichés. Aucun pas physique n’attend la présentation. Le temps simulé rattrape le temps écoulé par des pas bornés.

@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cse::warp::scene {
@@ -58,7 +59,10 @@ public:
     const std::vector<DrawItem>& drawItems() const noexcept { return drawItems_; }
     std::shared_ptr<const ResourceCatalog> resourceCatalog() const noexcept { return resources_; }
     const std::unordered_map<std::string,Bounds3>& objectBounds() const noexcept { return objectBounds_; }
+    // Owner-thread only. Indices remain stable until initialize().
+    std::vector<size_t> changedDrawItemsSince(uint64_t revision) const;
     uint64_t revision() const noexcept { return revision_; }
+    uint64_t generation() const noexcept { return generation_; }
     const Scene& scene() const noexcept { return scene_; }
 
 private:
@@ -71,6 +75,7 @@ private:
     };
 
     bool recomputeSubtree(const std::string& instanceId, std::string& error);
+    void markDrawItemChanged(size_t index);
     void updateDrawItems(const std::string& instanceId);
     void updateObjectBounds(const std::string& instanceId);
 
@@ -80,6 +85,8 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> children_;
     std::unordered_map<std::string, std::vector<size_t>> drawItemsByInstance_;
     std::vector<DrawItem> drawItems_;
+    std::vector<size_t> changedDrawItems_;
+    std::unordered_set<size_t> changedDrawItemSet_;
     std::unordered_map<const MeshResource*,Bounds3> meshBounds_;
     std::unordered_map<std::string,Bounds3> objectBounds_;
     std::vector<Matrix4> authoredPartTransforms_;
@@ -87,7 +94,7 @@ private:
     std::vector<TransformCommand> pending_;
     // Only the latest absolute offset of each part is needed by the renderer.
     std::map<std::pair<std::string,std::string>,Vec3> pendingPartOffsets_;
-    uint64_t revision_ = 0;
+    uint64_t revision_ = 0, generation_ = 0;
 };
 
 } // namespace cse::warp::scene

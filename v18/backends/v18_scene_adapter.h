@@ -25,11 +25,14 @@ struct AdaptedScene {
         uint64_t items=0,triangles=0;
     } transformTimings;
     SceneRefitIndex refit;
-    // Old and new bounds since the last shadow update, in world space.
-    std::vector<std::pair<m3d::V,m3d::V>> shadowDirtyBounds;
+    // Keep the first and latest bounds per object until shadows are updated.
+    using Bounds = std::pair<m3d::V,m3d::V>;
+    struct ShadowBounds { Bounds before, after; };
+    std::unordered_map<std::size_t,ShadowBounds> shadowDirtyBounds;
     std::shared_ptr<m3d::v16::Runtime> runtime;
     std::shared_ptr<m3d::v16::SceneDatabase> database;
     std::unordered_map<uint64_t, ItemRange> items;
+    std::unordered_map<uint32_t,std::size_t> boxByFirstTriangle;
     std::unordered_map<uint64_t,std::vector<std::size_t>> visibilityGroups;
 };
 
