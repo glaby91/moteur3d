@@ -109,7 +109,11 @@ bool applyOptions(const QJsonObject& obj,render::RenderOptions& o,QString& error
 }
 }
 bool applyBenchmarkOptions(const QJsonObject& json, render::RenderOptions& options, QString& error) {
-    error.clear(); return applyOptions(json,options,error);
+    error.clear();
+    auto candidate=options;
+    if(!applyOptions(json,candidate,error))return false;
+    options=candidate;
+    return true;
 }
 QJsonObject benchmarkOptionsJson(const render::RenderOptions& o) {
     QJsonObject result;

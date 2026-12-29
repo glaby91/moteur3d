@@ -13,7 +13,15 @@ bool finite(const LightColor& color) {
 }
 
 bool nonZero(const scene::Vec3& value) {
-    return value.x * value.x + value.y * value.y + value.z * value.z > 1.0e-20;
+    const double length = std::hypot(value.x, value.y, value.z);
+    return std::isfinite(length) && length > 1.0e-10;
+}
+
+bool independent(const scene::Vec3& a, const scene::Vec3& b) {
+    const double al = std::hypot(a.x, a.y, a.z), bl = std::hypot(b.x, b.y, b.z);
+    if (!std::isfinite(al) || !std::isfinite(bl) || al <= 1.e-10 || bl <= 1.e-10) return false;
+    const double ax=a.x/al, ay=a.y/al, az=a.z/al, bx=b.x/bl, by=b.y/bl, bz=b.z/bl;
+    return std::hypot(ay*bz-az*by, az*bx-ax*bz, ax*by-ay*bx) > 1.e-8;
 }
 
 std::size_t bytesPerPixel(PixelFormat format) {
@@ -84,7 +92,8 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
     }
     const std::size_t minimumRowBytes = std::size_t(request.output.extent.width) * pixelBytes;
     if (request.output.kind == OutputKind::CpuPixels) {
-        if (!request.output.pixels || request.output.rowStrideBytes < minimumRowBytes) {
+        if (!request.output.pixels || request.output.rowStrideBytes < minimumRowBytes ||
+            request.output.rowStrideBytes > std::numeric_limits<std::size_t>::max() / request.output.extent.height) {
             error = "CPU output requires a pixel buffer and a row stride large enough for the format";
             return false;
         }
@@ -106,7 +115,7 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
         request.camera.target.z - request.camera.position.z
     };
     if (!scene::finite(request.camera.position) || !scene::finite(request.camera.target) ||
-        !scene::finite(request.camera.up) || !nonZero(view) || !nonZero(request.camera.up) ||
+        !scene::finite(request.camera.up) || !nonZero(view) || !nonZero(request.camera.up) || !independent(view, request.camera.up) ||
         !std::isfinite(request.camera.fieldOfViewDegrees) ||
         request.camera.fieldOfViewDegrees <= 1.0 || request.camera.fieldOfViewDegrees >= 179.0 ||
         (request.camera.fieldOfViewAxis != FieldOfViewAxis::Horizontal &&
@@ -118,7 +127,12 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
     }
 
     if (!std::isfinite(request.options.exposure) || request.options.exposure < 0.0 ||
-        request.options.exposure > 10000.0 || request.options.sampleCount == 0 ||
+        request.options.exposure > 10000.0 ||
+        !std::isfinite(request.options.rainIntensity) || request.options.rainIntensity < 0 ||
+        request.options.rainIntensity > 1 || request.options.rainMode > 2 ||
+        !std::isfinite(request.options.weatherSeconds) || request.options.weatherSeconds < 0 ||
+        !std::isfinite(request.options.zAtmosphereGain) || request.options.zAtmosphereGain < 0 ||
+        request.options.zAtmosphereGain > .0066 || request.options.sampleCount == 0 ||
         request.options.sampleCount > 65536 || request.options.maximumRayBounces > 64 ||
         (request.options.msaaSamples != 1 && request.options.msaaSamples != 2 &&
          request.options.msaaSamples != 4 && request.options.msaaSamples != 8)) {
@@ -126,7 +140,10 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
         return false;
     }
     if (!std::isfinite(request.lighting.hourOfDay) || request.lighting.hourOfDay < 0.0 ||
-        request.lighting.hourOfDay >= 24.0 || !finite(request.lighting.ambientColor) ||
+        request.lighting.hourOfDay >= 24.0 ||
+        !std::isfinite(request.lighting.shadowHour) || request.lighting.shadowHour < 0 || request.lighting.shadowHour >= 24 ||
+        !std::isfinite(request.lighting.shadowPrefetchHour) || request.lighting.shadowPrefetchHour < 0 ||
+        request.lighting.shadowPrefetchHour >= 24 || !finite(request.lighting.ambientColor) ||
         !std::isfinite(request.lighting.ambientIntensity) || request.lighting.ambientIntensity < 0.0) {
         error = "environment lighting values are invalid";
         return false;
@@ -141,7 +158,9 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
     for (const PointLight& light : request.lighting.localLights) {
         if (light.id.empty() || !scene::finite(light.position) || !finite(light.color) ||
             !std::isfinite(light.intensity) || light.intensity < 0.0 ||
-            !std::isfinite(light.radius) || light.radius <= 0.0) {
+            !std::isfinite(light.radius) || light.radius <= 0.0 ||
+            (light.spot && (!scene::finite(light.emissionDirection) || !nonZero(light.emissionDirection) ||
+             !std::isfinite(light.coneCos) || light.coneCos < -1 || light.coneCos > 1))) {
             error = "a local light has invalid ID, position, color, intensity or radius";
             return false;
         }

@@ -16,7 +16,7 @@ struct CharacterState {
 // displacement and reads the resulting eye position.
 class CharacterController final {
 public:
-    explicit CharacterController(CharacterSettings settings={}) : settings_(settings) {}
+    explicit CharacterController(CharacterSettings settings={});
     void spawn(const CollisionWorld&,Vec3 eye);
     void advance(const CollisionWorld&,Vec3 horizontalDisplacement,float seconds);
     bool jump();

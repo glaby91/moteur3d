@@ -18,8 +18,6 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/scene_collision.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/rain_overlay.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark_settings.cpp"
-    "${V18_REPOSITORY_ROOT}/engine/physics/collision_world.cpp"
-    "${V18_REPOSITORY_ROOT}/engine/physics/character_controller.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_audio.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_inspector.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/hardware_lab.cpp"
@@ -29,7 +27,7 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark_window.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/github_store.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/update_service.cpp"
-    "${V18_REPOSITORY_ROOT}/engine/physics/physics_core.cpp")
+)
 target_compile_definitions(warp_viewer PRIVATE WARP_GIT_SHA="${WARP_SHORT_SHA}"
     WARP_GIT_FULL_SHA="${WARP_GIT_SHA}" WARP_GIT_BRANCH="${WARP_GIT_BRANCH}")
 target_link_libraries(warp_viewer PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Threads::Threads warp_v18_scene_runtime cse_warp::core)

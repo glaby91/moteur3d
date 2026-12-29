@@ -1,22 +1,37 @@
 #include "physics_core.h"
 #include <algorithm>
 #include <cmath>
-#include <algorithm>
 
 namespace cse::warp::physics {
+namespace {
+bool finite(Vec3 v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+}
 
-void World::setGravity(Vec3 gravity) { gravity_ = gravity; }
+void World::setGravity(Vec3 gravity) { if (finite(gravity)) gravity_ = gravity; }
 void World::setEventSink(EventSink sink) { sink_ = std::move(sink); }
 
 bool World::addBody(Body body) {
-    if (body.id.empty() || findBody(body.id)) return false;
+    if (body.id.empty() || findBody(body.id) || !finite(body.transform.position) ||
+        !finite(body.transform.rotation) || !finite(body.velocity) || !finite(body.accumulatedForce) ||
+        !std::isfinite(body.mass) || body.mass <= 0) return false;
     bodies_.push_back(std::move(body));
     return true;
 }
 
 bool World::addSlider(SliderConstraint slider) {
     if (slider.id.empty() || slider.bodyId.empty() || findSlider(slider.id)
-        || !findBody(slider.bodyId) || slider.maxOffset < slider.minOffset) return false;
+        || !findBody(slider.bodyId) || !finite(slider.axis) ||
+        !std::isfinite(slider.minOffset) || !std::isfinite(slider.maxOffset) ||
+        !std::isfinite(slider.offset) || !std::isfinite(slider.target) ||
+        !std::isfinite(slider.maxSpeed) || slider.maxSpeed <= 0 ||
+        !std::isfinite(slider.motorForce) || slider.motorForce < 0 ||
+        !std::isfinite(slider.resistance) || slider.resistance < 0 ||
+        slider.maxOffset < slider.minOffset) return false;
+    const double length = std::hypot(double(slider.axis.x), double(slider.axis.y), double(slider.axis.z));
+    if (!(length > 1.e-12)) return false;
+    slider.axis = slider.axis * float(1.0 / length);
     slider.offset = std::clamp(slider.offset, slider.minOffset, slider.maxOffset);
     slider.target = std::clamp(slider.target, slider.minOffset, slider.maxOffset);
     sliders_.push_back(std::move(slider));
@@ -33,7 +48,7 @@ bool World::enableMotor(const std::string& id, bool enabled) {
 
 bool World::setTarget(const std::string& id, float target) {
     auto* s = findSlider(id);
-    if (!s) return false;
+    if (!s || !std::isfinite(target)) return false;
     s->target = std::clamp(target, s->minOffset, s->maxOffset);
     return true;
 }
@@ -48,13 +63,15 @@ bool World::configureSlider(const std::string& id, float speed, float force, flo
 
 bool World::applyForce(const std::string& id, Vec3 force) {
     auto* b = findBody(id);
-    if (!b || b->mode != BodyMode::Dynamic) return false;
-    b->accumulatedForce = b->accumulatedForce + force;
+    if (!b || b->mode != BodyMode::Dynamic || !finite(force)) return false;
+    const Vec3 total = b->accumulatedForce + force;
+    if (!finite(total)) return false;
+    b->accumulatedForce = total;
     return true;
 }
 
 void World::step(float dt) {
-    if (dt <= 0) return;
+    if (!std::isfinite(dt) || dt <= 0) return;
     dt = std::min(dt, 0.05f);
 
     for (auto& b : bodies_) {

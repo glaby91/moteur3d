@@ -19,7 +19,8 @@ int main() {
     cse::warp::v18backends::SceneRefitIndex index;
     if(!index.initialize(scene,wide))return 1;
     scene.obj[0].mn={-3,0,0}; scene.obj[0].mx={-2,1,1};
-    index.refit(scene,wide,{{0,1}});
+    if(index.refit(scene,wide,{{-1,1}}) || index.refit(scene,wide,{{1,2}}))return 3;
+    if(!index.refit(scene,wide,{{0,1}}))return 4;
     if(scene.node[0].mn.x!=-3 || scene.node[0].mx.x!=5 ||
        scene.node[2].mn.x!=4 || wide.nodes[0].minX!=-3 ||
        wide.nodes[0].maxX!=5 || wide.nodes[2].minX!=4)return 2;

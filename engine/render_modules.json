@@ -830,7 +830,7 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v18"
       ],
@@ -900,7 +900,7 @@
     },
     {
       "id": "render_request",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v18"
       ],
@@ -935,8 +935,25 @@
       ]
     },
     {
+      "id": "physics_runtime_v18",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": false,
+      "description": "Finite physics inputs, bounded character movement and collision transform validation.",
+      "sources": [
+        "engine/physics/physics_core.h",
+        "engine/physics/physics_core.cpp",
+        "engine/physics/collision_world.h",
+        "engine/physics/collision_world.cpp",
+        "engine/physics/character_controller.h",
+        "engine/physics/character_controller.cpp"
+      ]
+    },
+    {
       "id": "v18_viewer",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v18"
       ],
@@ -944,7 +961,8 @@
       "description": "Windows Qt viewer and benchmark laboratory with backend verification, per-frame watchdog, local image comparisons and scene update timings.",
       "dependencies": [
         "dx11_object_renderer",
-        "backend_progress_v18"
+        "backend_progress_v18",
+        "physics_runtime_v18"
       ],
       "sources": [
         "v18/app/viewer_scene.h",

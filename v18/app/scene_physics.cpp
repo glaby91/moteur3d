@@ -43,7 +43,7 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
                 const float lo=float(limits[0].toDouble()), hi=float(limits[1].toDouble());
                 physics::Vec3 a{float(axis[0].toDouble()),float(axis[1].toDouble()),float(axis[2].toDouble())};
                 const float length=std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z);
-                if (!std::isfinite(lo) || !std::isfinite(hi) || lo>0 || hi<0 || !(length>0)) continue;
+                if (!std::isfinite(lo) || !std::isfinite(hi) || lo>0 || hi<0 || !std::isfinite(length) || !(length>0)) continue;
                 a=a*(1.f/length);
                 Joint joint{entry.first,part,entry.first+"/"+part,entry.first+"/"+part+"/rail",a,lo,hi,0};
                 if (!world_.addBody({joint.body,{}, {}, {},1200,physics::BodyMode::Kinematic})) continue;
@@ -72,7 +72,7 @@ void ScenePhysics::toggle() {
 }
 void ScenePhysics::setTarget(int index, float fraction) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!enabled_ || index<0 || index>=int(joints_.size())) return;
+    if (!enabled_ || !std::isfinite(fraction) || index<0 || index>=int(joints_.size())) return;
     const auto& j=joints_[size_t(index)];
     const float target=j.maximum+(j.minimum-j.maximum)*std::clamp(fraction,0.f,1.f);
     world_.setTarget(j.slider,target); world_.enableMotor(j.slider,true);

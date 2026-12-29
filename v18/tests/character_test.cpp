@@ -1,5 +1,7 @@
 #include "../../engine/physics/character_controller.h"
+#include "../../engine/physics/physics_core.h"
 #include <cmath>
+#include <limits>
 #include <cstdio>
 
 using namespace cse::warp::physics;
@@ -38,5 +40,26 @@ int main() {
     world.updateBounds();
     hit=world.raycast({0,1,0},{1,0,0},8);
     check(hit.hit && std::abs(hit.distance-5)<.01f,"refit moved wall");
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    auto invalid=identity();invalid[12]=std::numeric_limits<double>::quiet_NaN();
+    check(!world.setTransform(wallInstance,invalid),"reject invalid transform");
+    world.updateBounds();
+    hit=world.raycast({0,1,0},{1,0,0},8);
+    check(hit.hit && std::abs(hit.distance-5)<.01f,"rejected transform preserves wall");
+    check(!world.raycast({nan,0,0},{1,0,0},8).hit,"reject invalid ray");
+    World physics;
+    check(physics.addBody({"body",{}, {}, {},1,BodyMode::Kinematic}),"add body");
+    SliderConstraint slider;slider.id="slider";slider.bodyId="body";slider.axis={2,0,0};
+    check(physics.addSlider(slider),"add normalized slider");
+    check(!physics.setTarget("slider",nan),"reject invalid target");
+    check(physics.setTarget("slider",10) && physics.enableMotor("slider",true),"clamp target");
+    physics.step(nan);
+    check(physics.slider("slider")->offset==0,"reject invalid timestep");
+    physics.step(1);
+    check(std::abs(physics.slider("slider")->offset-.05f)<.0001f,"bounded timestep");
+    CharacterSettings settings;settings.maxSubstep=0;
+    CharacterController guarded(settings);guarded.spawn(world,{0,1.7f,0});
+    guarded.advance(world,{100000,0,0},.02f);
+    check(guarded.state().feet.x<5,"bounded displacement and substeps");
     return failures?1:0;
 }

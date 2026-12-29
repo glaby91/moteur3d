@@ -372,6 +372,8 @@ struct NormalTransform {
 
 bool makeTriangle(Obj& result, V a, V b, V c, V na, V nb, V nc,
                     V uva, V uvb, V uvc, uint8_t material) {
+    if(!finite(a.x)||!finite(a.y)||!finite(a.z)||!finite(b.x)||!finite(b.y)||!finite(b.z)||
+       !finite(c.x)||!finite(c.y)||!finite(c.z))return false;
     const V edge1 = b - a, edge2 = c - a;
     const V face = norm(cross(edge1, edge2));
     if (!finite(face.x) || !finite(face.y) || !finite(face.z) || length(face) < 1.e-8f) return false;
@@ -782,8 +784,13 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
     struct Change { AdaptedScene::ItemRange* range; std::array<float, 16> world; QMatrix4x4 relative; };
     std::vector<Change> changes;
     changes.reserve(delta.transform_count);
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(delta.transform_count);
     for (uint32_t i = 0; i < delta.transform_count; ++i) {
         const auto& update = delta.transforms[i];
+        if(!seen.insert(update.item_id).second){error="duplicate V18 draw item update";return false;}
+        for(float value:update.world_from_local)
+            if(!std::isfinite(value)){error="non-finite V18 transform";return false;}
         auto found = adapted.items.find(update.item_id);
         if (found == adapted.items.end()) { error = "unknown V18 draw item"; return false; }
         QMatrix4x4 oldMatrix, next;
@@ -793,8 +800,14 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         }
         bool invertible = false;
         const QMatrix4x4 inverse = oldMatrix.inverted(&invertible);
-        if (!invertible || !next.isAffine()) { error = "invalid V18 transform"; return false; }
+        bool nextInvertible=false;
+        next.inverted(&nextInvertible);
+        if (!invertible || !nextInvertible || !next.isAffine()) { error = "invalid V18 transform"; return false; }
         Change change{&found->second, {}, next * inverse};
+        float relative[16];
+        for(int c=0;c<4;++c)for(int r=0;r<4;++r)relative[c*4+r]=change.relative(r,c);
+        NormalTransform normal;
+        if(!normal.initialize(relative)){error="singular V18 transform";return false;}
         std::copy_n(update.world_from_local, 16, change.world.begin());
         changes.push_back(std::move(change));
     }
@@ -857,9 +870,6 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         }
         adapted.shadowDirtyBounds.emplace_back(object.mn,object.mx);
         object.transformRevision=scene.gpuGeometryRevision+1;
-        for(auto& box:scene.sourceBoxes)if(box.firstTriangle==uint32_t(change.range->first)){
-            box.mn=object.mn;box.mx=object.mx;break;
-        }
         if(change.range->meshBatch<scene.sourceMeshBatches.size()){
             auto& batch=scene.sourceMeshBatches[change.range->meshBatch];
             if(change.range->meshInstance<batch.instances.size()){
@@ -872,6 +882,13 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         }
         change.range->world = change.world;
     }
+    // Update analytic boxes in one pass for the entire batch of moved items.
+    for(auto& box:scene.sourceBoxes) {
+        const auto it=movedBoxes.find(box.firstTriangle);
+        if(it==movedBoxes.end())continue;
+        const auto& object=scene.sourceObjects[it->second->range->sourceObject];
+        box.mn=object.mn;box.mx=object.mx;
+    }
     adapted.transformTimings.transformsMs=milliseconds(timingStart);
     adapted.transformTimings.items=changes.size();
     for(const auto& change:changes)adapted.transformTimings.triangles+=change.range->count;
@@ -882,7 +899,9 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         std::vector<std::pair<int,int>> ranges;
         ranges.reserve(changes.size());
         for (const auto& change:changes) ranges.emplace_back(change.range->first,change.range->count);
-        adapted.refit.refit(scene,adapted.runtime->lumaTraceBvh4,ranges);
+        if(!adapted.refit.refit(scene,adapted.runtime->lumaTraceBvh4,ranges)) {
+            error="invalid V18 hierarchy refit range";return false;
+        }
     }
     adapted.transformTimings.refitMs=milliseconds(refitStart);
     const auto visibilityStart=std::chrono::steady_clock::now();

@@ -1,5 +1,11 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.031 — audit des limites et mises à jour locales
+
+Les entrées physiques non finies sont rejetées, les déplacements du contrôleur sont bornés et les transformations des instances sont contrôlées avant leur application. Le refit BVH vérifie ses plages. Les boîtes analytiques déplacées sont mises à jour en un seul parcours. La validation du contrat de rendu couvre aussi les axes de caméra et les paramètres météo.
+
+Les limites et les coûts restant à mesurer sont détaillés dans le [registre d’audit V18](v18/docs/audit-limits.md). La compilation ciblée exécute les tests de physique, de refit, de météo et de diagnostics du laboratoire.
+
 ## WARP V18.030 — contrôle du laboratoire
 
 Les mesures pouvaient masquer un repli de backend ou rester bloquées dans un rendu synchrone. Les comparaisons d’images et la séparation des coûts de la verrière étaient également incomplètes.

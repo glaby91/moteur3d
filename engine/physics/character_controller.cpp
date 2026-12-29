@@ -4,6 +4,25 @@
 #include <initializer_list>
 
 namespace cse::warp::physics {
+CharacterController::CharacterController(CharacterSettings settings) : settings_(settings) {
+    const CharacterSettings defaults{};
+    auto positive=[](float& value,float fallback) {
+        if(!std::isfinite(value) || value<=0) value=fallback;
+    };
+    positive(settings_.eyeHeight,defaults.eyeHeight);
+    positive(settings_.bodyHeight,defaults.bodyHeight);
+    positive(settings_.crouchEyeHeight,defaults.crouchEyeHeight);
+    positive(settings_.crouchBodyHeight,defaults.crouchBodyHeight);
+    positive(settings_.radius,defaults.radius);
+    positive(settings_.stepUp,defaults.stepUp);
+    positive(settings_.stepDown,defaults.stepDown);
+    positive(settings_.gravity,defaults.gravity);
+    positive(settings_.jumpSpeed,defaults.jumpSpeed);
+    positive(settings_.maxSubstep,defaults.maxSubstep);
+    settings_.maxSubstep=std::clamp(settings_.maxSubstep,.01f,1.f);
+    if(!std::isfinite(settings_.minFloorNormalY) || settings_.minFloorNormalY<0 ||
+       settings_.minFloorNormalY>1) settings_.minFloorNormalY=defaults.minFloorNormalY;
+}
 bool CharacterController::support(const CollisionWorld& w,float x,float z,float top,float bottom,float& y) const {
     for(int n=0;n<16 && top>bottom+.0001f;++n) {
         const auto h=w.raycast({x,top,z},{0,-1,0},top-bottom);
@@ -15,7 +34,9 @@ bool CharacterController::support(const CollisionWorld& w,float x,float z,float 
     return false;
 }
 void CharacterController::spawn(const CollisionWorld& w,Vec3 cameraEye) {
-    state_={};state_.feet=cameraEye-Vec3{0,settings_.eyeHeight,0};
+    state_={};
+    if(!std::isfinite(cameraEye.x)||!std::isfinite(cameraEye.y)||!std::isfinite(cameraEye.z))return;
+    state_.feet=cameraEye-Vec3{0,settings_.eyeHeight,0};
     float floor=0;
     if(support(w,cameraEye.x,cameraEye.z,cameraEye.y-.05f,cameraEye.y-320.f,floor)) {
         state_.feet.y=floor;state_.grounded=state_.hasSafeGround=true;state_.lastSafeFeet=state_.feet;
@@ -62,8 +83,14 @@ bool CharacterController::paverSupport(const CollisionWorld& w,Vec3 next,float p
     return false;
 }
 void CharacterController::advance(const CollisionWorld& w,Vec3 displacement,float dt) {
-    if(!std::isfinite(dt) || !std::isfinite(displacement.x) || !std::isfinite(displacement.z))return;
+    if(!std::isfinite(dt) || dt<=0 || !std::isfinite(displacement.x) || !std::isfinite(displacement.z))return;
     dt=std::clamp(dt,0.f,.1f);
+    const double distance=std::hypot(double(displacement.x),double(displacement.z));
+    // A paused frame or invalid input must not turn a bounded sweep into a teleport.
+    if(distance>5.) {
+        const float scale=float(5./distance);
+        displacement.x*=scale;displacement.z*=scale;
+    }
     if(!state_.hasSafeGround) {
         float floor=0;
         if(support(w,state_.feet.x,state_.feet.z,state_.feet.y+settings_.stepUp+.01f,state_.feet.y-320.f,floor)) {

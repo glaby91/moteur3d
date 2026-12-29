@@ -73,8 +73,17 @@ public:
                std::find(wideLeaf_.begin(),wideLeaf_.end(),-1)==wideLeaf_.end();
     }
 
-    void refit(m3d::Scene& scene,m3d::LumaTraceBvh4& wide,
+    bool refit(m3d::Scene& scene,m3d::LumaTraceBvh4& wide,
                const std::vector<std::pair<int,int>>& ranges) const {
+        // Reject malformed ranges before touching either hierarchy.
+        for(const auto& range:ranges) {
+            if(range.first<0 || range.second<0) return false;
+            const auto first=std::size_t(range.first),count=std::size_t(range.second);
+            if(first>binaryLeaf_.size() || count>binaryLeaf_.size()-first ||
+               first>wideLeaf_.size() || count>wideLeaf_.size()-first) return false;
+        }
+        if(scene.node.size()!=binaryParent_.size() || wide.nodes.size()!=wideParent_.size() ||
+           scene.obj.size()!=binaryLeaf_.size())return false;
         std::vector<int> nodes;
         auto extend=[](m3d::V& lo,m3d::V& hi,m3d::V a,m3d::V b) {
             lo={std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
@@ -115,6 +124,7 @@ public:
             n.minX=lo.x;n.minY=lo.y;n.minZ=lo.z;
             n.maxX=hi.x;n.maxY=hi.y;n.maxZ=hi.z;
         }
+        return true;
     }
 };
 }

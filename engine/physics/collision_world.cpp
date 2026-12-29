@@ -20,12 +20,13 @@ bool inverse(const Affine& m,Affine& out) {
     if(std::abs(m[3])+std::abs(m[7])+std::abs(m[11])+std::abs(m[15]-1)>1.e-8) return false;
     const double a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=m[2],h=m[6],i=m[10];
     const double det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
-    if(std::abs(det)<1.e-12) return false;
+    if(!std::isfinite(det) || std::abs(det)<1.e-12) return false;
     out={{(e*i-f*h)/det,(f*g-d*i)/det,(d*h-e*g)/det,0,
           (c*h-b*i)/det,(a*i-c*g)/det,(b*g-a*h)/det,0,
           (b*f-c*e)/det,(c*d-a*f)/det,(a*e-b*d)/det,0,0,0,0,1}};
     const auto t=transform(out,{float(m[12]),float(m[13]),float(m[14])},false);
     out[12]=-t.x;out[13]=-t.y;out[14]=-t.z;
+    for(double v:out) if(!std::isfinite(v)) return false;
     return true;
 }
 bool triangle(Vec3 o,Vec3 d,Vec3 a,Vec3 b,Vec3 c,float limit,float& t) {
@@ -72,6 +73,9 @@ int CollisionWorld::build(std::vector<Node>& nodes,std::vector<std::uint32_t>& o
 }
 CollisionWorld::MeshId CollisionWorld::addMesh(const std::vector<Vec3>& vertices,
                                                const std::vector<std::uint32_t>& indices) {
+    if(indices.size()%3 || vertices.size()>UINT32_MAX) return invalid;
+    for(const auto& v:vertices)
+        if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z))return invalid;
     Mesh m;m.vertices=vertices;
     for(std::size_t j=0;j+2<indices.size();j+=3) {
         const auto a=indices[j],b=indices[j+1],c=indices[j+2];
@@ -98,16 +102,20 @@ CollisionWorld::InstanceId CollisionWorld::addInstance(MeshId mesh,const Affine&
 bool CollisionWorld::setTransform(InstanceId id,const Affine& m) {
     if(id>=instances_.size())return false;
     auto& inst=instances_[id];Affine inv{};
-    if(!inverse(m,inv)){inst.valid=false;return false;}
-    inst.transform=m;inst.inverse=inv;inst.valid=true;
+    if(!inverse(m,inv))return false;
     const auto b=meshes_[inst.mesh].nodes.front().bounds;
-    Vec3 p=transform(m,b.lo,true);inst.bounds={p,p};
+    auto finitePoint=[](Vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
+    Vec3 p=transform(m,b.lo,true);
+    if(!finitePoint(p))return false;
+    Bounds bounds{p,p};
     for(int k=1;k<8;++k) {
         p=transform(m,{k&1?b.hi.x:b.lo.x,k&2?b.hi.y:b.lo.y,k&4?b.hi.z:b.lo.z},true);
-        auto& a=inst.bounds;
+        if(!finitePoint(p))return false;
+        auto& a=bounds;
         a.lo={std::min(a.lo.x,p.x),std::min(a.lo.y,p.y),std::min(a.lo.z,p.z)};
         a.hi={std::max(a.hi.x,p.x),std::max(a.hi.y,p.y),std::max(a.hi.z,p.z)};
     }
+    inst.transform=m;inst.inverse=inv;inst.bounds=bounds;inst.valid=true;
     return true;
 }
 void CollisionWorld::updateBounds() {
@@ -137,7 +145,9 @@ void CollisionWorld::updateBounds() {
 }
 RayHit CollisionWorld::raycast(Vec3 origin,Vec3 direction,float limit) const {
     RayHit result{limit,{},false};
-    if(nodes_.empty() || !(limit>0))return result;
+    auto finitePoint=[](Vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
+    if(nodes_.empty() || !std::isfinite(limit) || !(limit>0) ||
+       !finitePoint(origin) || !finitePoint(direction))return result;
     std::vector<int> top{0},local;
     while(!top.empty()) {
         const int ni=top.back();top.pop_back();const auto& n=nodes_[ni];
