@@ -990,7 +990,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v18"
       ],
@@ -999,7 +999,8 @@
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
-        "physics_runtime_v18"
+        "physics_runtime_v18",
+        "benchmark_catalog_v18"
       ],
       "sources": [
         "v18/app/viewer_scene.h",
@@ -1031,6 +1032,18 @@
         "v18/app/render_worker.cpp",
         "v18/app/backend_host.h",
         "v18/app/backend_host.cpp"
+      ]
+    },
+    {
+      "id": "benchmark_catalog_v18",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Branch-specific GitHub benchmark catalog, validation and script integrity.",
+      "sources": [
+        "v18/app/benchmark_catalog.h",
+        "v18/app/benchmark_catalog.cpp",
+        "v18/tools/scenarios/catalog.json"
       ]
     },
     {

@@ -1,5 +1,16 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.039 — catalogue du laboratoire
+
+Le laboratoire propose les scénarios PowerShell d’une branche GitHub sous forme de liste. Chaque entrée affiche sa description et peut être désactivée. Le catalogue et le script sont résolus sur le même commit. Le script est vérifié par SHA-256 avant la confirmation d’exécution. Une branche ou un scénario inaccessible bloque son lancement. La saisie manuelle reste disponible.
+
+Le titre de la fenêtre affiche la version indépendante de la scène, par exemple SCENE-18.001. La révision source V17.653 reste utilisée pour la compatibilité des données.
+
+Le [format du catalogue](v18/docs/benchmark-catalog.md) décrit les entrées et leur vérification.
+
+Modules modifiés `v18_viewer` 014 et `benchmark_catalog_v18` 001. La compilation et le test Windows restent à effectuer.
+
+
 ## WARP V18.038 — correction du registre de compilation
 
 Le registre commun ne référence plus `backend_module.cpp`. CMake le compile déjà séparément pour chaque backend avec son identifiant et ses définitions. La compilation ciblée inclut le test des rangs d’ombre.

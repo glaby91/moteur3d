@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "scenarios": [
+    {
+      "id": "render-physics-038",
+      "name": "Rendu et verrière · V18.038",
+      "description": "Compare DX11, Vulkan et LumaTrace à 960 × 540. Mesure les ombres, Z-Escargot, le BVH et les déplacements de la verrière. Durée maximale de 18 minutes par défaut.",
+      "file": "warp-v18-038-render-physics.ps1",
+      "sha256": "4c025ccbc54540f28933ef2aa1fd421d27aaba2dd9f64a4b58357320828798b4",
+      "minimumBuild": 38,
+      "enabled": true
+    },
+    {
+      "id": "physics-roof-profile",
+      "name": "Profil détaillé de la verrière",
+      "description": "Mesure la physique, les transformations, le BVH et les ombres pendant l’ouverture de la verrière. Le script utilise DX11 par défaut.",
+      "file": "physics-roof-profile.ps1",
+      "sha256": "ae84c1c00ccb8fe7dd9280e20e8154b2edcca884c6b00649263df4cf30714f34",
+      "minimumBuild": 38,
+      "enabled": true
+    },
+    {
+      "id": "physics-roof",
+      "name": "Cycle physique de la verrière",
+      "description": "Exécute un cycle d’ouverture et de fermeture avec les paramètres physiques du scénario.",
+      "file": "physics-roof.ps1",
+      "sha256": "7153071f8f9ef0ffa85942dde2882ca19f73da10ff2d4fe805e6be571d30b576",
+      "minimumBuild": 38,
+      "enabled": true
+    },
+    {
+      "id": "render-bvh",
+      "name": "Rendu et BVH",
+      "description": "Compare DX11, Vulkan et LumaTrace avec Z-Escargot activé puis désactivé. Enregistre des images locales et effectue des requêtes BVH.",
+      "file": "render-bvh.ps1",
+      "sha256": "bb4158cbb5b7aa9bbd1e35c838204ad3c5969ab1ba3498c256b6fa6561e45373",
+      "minimumBuild": 38,
+      "enabled": true
+    }
+  ]
+}

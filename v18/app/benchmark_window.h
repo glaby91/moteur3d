@@ -3,6 +3,7 @@
 #include <QString>
 #include <QByteArray>
 #include <functional>
+#include "benchmark_catalog.h"
 class QProcess;
 class QLineEdit;
 class QComboBox;
@@ -13,6 +14,7 @@ class QTimer;
 class QProgressBar;
 class QSpinBox;
 class QCloseEvent;
+class QWidget;
 namespace cse::warp::viewer {
 class BenchmarkWindow final : public QDialog {
 public:
@@ -28,14 +30,29 @@ private:
     void drain(bool flush=false);
     void record(const QString& line);
     void resetLog();
+    void reloadCatalog();
+    void invalidateCatalog();
+    void selectCatalogScenario();
+    void updateStartAvailability();
     QString scene_,runDir_,cancelFile_;
-    QProcess* process_;
+    QProcess* process_=nullptr;
     QTimer* timer_;
     QLineEdit *output_,*baseline_,*repository_,*scriptUrl_,*scriptHash_,*imageReference_;
     QSpinBox* frameTimeout_;
     QComboBox* mode_;
     QCheckBox *dx_,*vk_,*lt_,*compute_,*cpu_,*upload_,*remote_,*saveImages_;
-    QPushButton *start_,*cancel_;
+    QCheckBox* manual_=nullptr;
+    QWidget* catalogWidget_=nullptr;
+    QLineEdit* branch_=nullptr;
+    QComboBox* scenarios_=nullptr;
+    QLabel *description_=nullptr,*catalogStatus_=nullptr;
+    QTimer* catalogTimer_=nullptr;
+    BenchmarkCatalogClient* catalog_=nullptr;
+    QVector<BenchmarkCatalogEntry> entries_;
+    QString catalogCommit_;
+    quint64 catalogGeneration_=0,selectionGeneration_=0;
+    bool catalogVerified_=false;
+    QPushButton *start_=nullptr,*cancel_=nullptr;
     QLabel* status_;
     QProgressBar* progress_;
     QByteArray stdoutBuffer_,stderrBuffer_;

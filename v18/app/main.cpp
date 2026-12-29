@@ -593,7 +593,13 @@ public:
     Viewer(Scene data, bool software, bool captureMode, const QString& initialBackend,const QString& sceneFolder, UpdateService& updates) : scene_(std::move(data)), physics_(scene_.runtime),
         authoredLighting_(scene_.lighting) {
         sceneFolder_=sceneFolder;
-        const auto revision = QString::fromStdString(scene_.runtime->scene().revision);
+        const auto sourceRevision = QString::fromStdString(scene_.runtime->scene().revision);
+        QFile manifest(QDir(sceneFolder).filePath("scene-resources.json"));
+        QString revision=sourceRevision;
+        if(manifest.open(QIODevice::ReadOnly)) {
+            const auto version=QJsonDocument::fromJson(manifest.readAll()).object().value("sceneVersion").toString();
+            if(!version.isEmpty())revision=version;
+        }
         setWindowTitle(QString("CSE WARP %1  ·  Scène %2  ·  %3")
             .arg(QApplication::applicationVersion(), revision, QStringLiteral(WARP_GIT_SHA)));
         setWindowIcon(QIcon(":/branding/warp-v18-icon-01.svg"));

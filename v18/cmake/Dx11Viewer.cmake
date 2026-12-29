@@ -25,6 +25,7 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/scenario_runner.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark_window.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/benchmark_catalog.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/github_store.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/update_service.cpp"
 )

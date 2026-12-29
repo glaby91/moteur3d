@@ -1,8 +1,8 @@
 name: WARP V18 targeted Windows build
-# Validate and package WARP V18.038 with the targeted Windows build.
+# Validate and package WARP V18.039 with the targeted Windows build.
 # Rebuild with independently versioned civic-main scene SCENE-18.001.
 # Build V18.024 with independently published civic scene.
-run-name: V18.038 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
+run-name: V18.039 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
     paths:
@@ -60,11 +60,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build viewer and physics smoke test
         run: |
-          cmake --build build-v18 --config Release --target warp_viewer warp_v18_physics_smoke warp_v18_nru_reference_test warp_v18_scene_pack_smoke warp_v18_character_test warp_v18_scene_refit_test warp_v18_shadow_depth_ranks_test warp_v18_benchmark_diagnostics_test warp_v18_weather_test --parallel 4
+          cmake --build build-v18 --config Release --target warp_viewer warp_v18_physics_smoke warp_v18_nru_reference_test warp_v18_scene_pack_smoke warp_v18_character_test warp_v18_scene_refit_test warp_v18_shadow_depth_ranks_test warp_v18_benchmark_diagnostics_test warp_v18_benchmark_catalog_test warp_v18_weather_test --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run physics smoke test
         run: |
-          ctest --test-dir build-v18 -C Release -R '^warp_v18_(physics_smoke|nru_reference_test|scene_pack_smoke|character_test|scene_refit_test|shadow_depth_ranks_test|benchmark_diagnostics_test|weather_test)$' --output-on-failure --no-tests=error
+          ctest --test-dir build-v18 -C Release -R '^warp_v18_(physics_smoke|nru_reference_test|scene_pack_smoke|character_test|scene_refit_test|shadow_depth_ranks_test|benchmark_diagnostics_test|benchmark_catalog_test|weather_test)$' --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble portable runtime
         id: package
@@ -91,7 +91,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
           Copy-Item v18/app/LISEZ-MOI.txt $root
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
-          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1 "$root/tools/scenarios"
+          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
           @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP.exe"') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
           $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json

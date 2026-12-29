@@ -17,6 +17,8 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QRegularExpression>
+#include <QSignalBlocker>
+#include <QStandardItemModel>
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
@@ -65,11 +67,55 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     upload_->setToolTip("Nécessite CSE_WARP_BENCH_GITHUB_TOKEN avec accès Contents en écriture.");
     repository_=new QLineEdit("glaby91/moteur3d",this); repository_->setEnabled(false);
     remote_=new QCheckBox("Exécuter un scénario PowerShell en ligne",this);
+    layout->addWidget(remote_);
+    manual_=new QCheckBox("Saisir une URL manuellement",this);
+    manual_->setVisible(false);layout->addWidget(manual_);
+    catalogWidget_=new QWidget(this);
+    auto* catalogForm=new QFormLayout(catalogWidget_);
+    catalogForm->setContentsMargins(0,0,0,0);
+    auto* branchRow=new QWidget(catalogWidget_);
+    auto* branchLayout=new QHBoxLayout(branchRow);
+    branchLayout->setContentsMargins(0,0,0,0);
+    QString initialBranch=QStringLiteral(WARP_GIT_BRANCH);
+    if(initialBranch=="local")initialBranch="codex/v18-backend-adaptation";
+    branch_=new QLineEdit(initialBranch,branchRow);
+    auto* refresh=new QPushButton("Actualiser",branchRow);
+    branchLayout->addWidget(branch_,1);branchLayout->addWidget(refresh);
+    catalogForm->addRow("Branche de benchmark",branchRow);
+    scenarios_=new QComboBox(catalogWidget_);
+    catalogForm->addRow("Scénario GitHub",scenarios_);
+    description_=new QLabel(catalogWidget_);description_->setWordWrap(true);description_->setTextFormat(Qt::PlainText);
+    catalogStatus_=new QLabel(catalogWidget_);catalogStatus_->setWordWrap(true);catalogStatus_->setTextFormat(Qt::PlainText);
+    catalogForm->addRow(description_);catalogForm->addRow(catalogStatus_);
+    catalogWidget_->setVisible(false);layout->addWidget(catalogWidget_);
+    catalog_=new BenchmarkCatalogClient(this);
+    catalogTimer_=new QTimer(this);catalogTimer_->setSingleShot(true);catalogTimer_->setInterval(700);
+    connect(catalogTimer_,&QTimer::timeout,this,[this]{reloadCatalog();});
+    connect(refresh,&QPushButton::clicked,this,[this]{reloadCatalog();});
+    connect(branch_,&QLineEdit::textChanged,this,[this]{
+        invalidateCatalog();
+        if(remote_->isChecked() && !manual_->isChecked())catalogTimer_->start();
+    });
+    connect(scenarios_,&QComboBox::currentIndexChanged,this,[this]{selectCatalogScenario();});
+    connect(remote_,&QCheckBox::toggled,this,[this](bool on){
+        manual_->setVisible(on);catalogWidget_->setVisible(on && !manual_->isChecked());
+        if(on && !manual_->isChecked())reloadCatalog();
+        else {catalogTimer_->stop();invalidateCatalog();}
+        updateStartAvailability();
+    });
+    connect(manual_,&QCheckBox::toggled,this,[this](bool manual){
+        catalogWidget_->setVisible(remote_->isChecked() && !manual);
+        catalogTimer_->stop();invalidateCatalog();
+        scriptUrl_->setReadOnly(!manual);scriptHash_->setReadOnly(!manual);
+        if(remote_->isChecked() && !manual)reloadCatalog();
+        updateStartAvailability();
+    });
     scriptUrl_=new QLineEdit(this);scriptUrl_->setPlaceholderText("https://…/scenario.ps1");
     scriptHash_=new QLineEdit(this);scriptHash_->setPlaceholderText("SHA-256 attendu (64 caractères)");
+    scriptUrl_->setReadOnly(true);scriptHash_->setReadOnly(true);
     auto* remoteForm=new QFormLayout;
     remoteForm->addRow("URL du script",scriptUrl_);remoteForm->addRow("Empreinte",scriptHash_);
-    layout->addWidget(remote_);layout->addLayout(remoteForm);
+    layout->addLayout(remoteForm);
     auto* remoteNote=new QLabel("En mode script, les paramètres de campagne ci-dessus sont définis par le script.",this);
     remoteNote->setWordWrap(true); remoteNote->setVisible(false); layout->addWidget(remoteNote);
     connect(remote_,&QCheckBox::toggled,remoteNote,&QWidget::setVisible);
@@ -101,10 +147,11 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
         if(e==QProcess::FailedToStart) {timer_->stop();start_->setEnabled(true);cancel_->setEnabled(false);
             progress_->setRange(0,1000); progress_->setValue(0);
             record("Démarrage impossible · "+process_->errorString());
-            status_->setText("Démarrage impossible · "+process_->errorString());}
+            status_->setText("Démarrage impossible · "+process_->errorString());updateStartAvailability();}
     });
     connect(process_,&QProcess::finished,this,[this](int code,QProcess::ExitStatus exit){
         timer_->stop();drain(true);poll();start_->setEnabled(true);cancel_->setEnabled(false);
+        updateStartAvailability();
         if (progress_->maximum()==0) progress_->setRange(0,1000);
         if (code==0 || code==4) progress_->setValue(1000);
         record(QString("Processus terminé · code %1 · %2").arg(code).arg(exit==QProcess::NormalExit?"normal":"interrompu"));
@@ -147,12 +194,89 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
         if(closeAfter_) {closeAfter_=false; close();}
     });
 }
+void BenchmarkWindow::updateStartAvailability() {
+    if(!start_ || !process_)return;
+    start_->setEnabled(process_->state()==QProcess::NotRunning &&
+        (!remote_->isChecked() || manual_->isChecked() || catalogVerified_));
+}
+void BenchmarkWindow::invalidateCatalog() {
+    ++catalogGeneration_;++selectionGeneration_;
+    catalogVerified_=false;catalogCommit_.clear();entries_.clear();
+    { QSignalBlocker block(scenarios_);scenarios_->clear(); }
+    description_->clear();catalogStatus_->clear();
+    if(!manual_->isChecked()) {scriptUrl_->clear();scriptHash_->clear();}
+    updateStartAvailability();
+}
+void BenchmarkWindow::reloadCatalog() {
+    catalogTimer_->stop();invalidateCatalog();
+    if(!remote_->isChecked() || manual_->isChecked())return;
+    const auto branch=branch_->text().trimmed();
+    if(!validBenchmarkBranch(branch)) {catalogStatus_->setText("Nom de branche invalide.");return;}
+    catalogStatus_->setText("Chargement du catalogue GitHub…");
+    const auto generation=catalogGeneration_;
+    catalog_->load(branch,[this,generation](QString commit,QVector<BenchmarkCatalogEntry> entries,QString error) {
+        if(generation!=catalogGeneration_)return;
+        if(!error.isEmpty()) {
+            catalogStatus_->setText("Catalogue indisponible pour cette branche. "+error);return;
+        }
+        catalogCommit_=std::move(commit);entries_=std::move(entries);
+        int first=-1;
+        {
+            QSignalBlocker block(scenarios_);
+            auto* model=qobject_cast<QStandardItemModel*>(scenarios_->model());
+            for(int i=0;i<entries_.size();++i) {
+                const auto& entry=entries_[i];
+                scenarios_->addItem(entry.name);
+                const bool available=entry.enabled && entry.minimumBuild<=CSE_WARP_ENGINE_BUILD;
+                if(!available && model && model->item(i)) {
+                    model->item(i)->setEnabled(false);
+                    model->item(i)->setToolTip(entry.unavailableReason.isEmpty()
+                        ? "Scénario indisponible pour cette version." : entry.unavailableReason);
+                }
+                if(available && first<0)first=i;
+            }
+            scenarios_->setCurrentIndex(first);
+        }
+        if(first<0) {catalogStatus_->setText("Aucun scénario disponible pour cette version.");return;}
+        selectCatalogScenario();
+    });
+}
+void BenchmarkWindow::selectCatalogScenario() {
+    ++selectionGeneration_;catalogVerified_=false;
+    scriptUrl_->clear();scriptHash_->clear();description_->clear();updateStartAvailability();
+    const int index=scenarios_->currentIndex();
+    if(index<0 || index>=entries_.size() || catalogCommit_.isEmpty())return;
+    const auto entry=entries_[index];
+    description_->setText(entry.description);
+    if(!entry.enabled || entry.minimumBuild>CSE_WARP_ENGINE_BUILD) {
+        catalogStatus_->setText(entry.unavailableReason.isEmpty() ? "Scénario indisponible." : entry.unavailableReason);return;
+    }
+    catalogStatus_->setText("Vérification du script et de son empreinte…");
+    const auto generation=catalogGeneration_,selection=selectionGeneration_;
+    catalog_->verify(catalogCommit_,entry,[this,generation,selection,entry](QString error) {
+        if(generation!=catalogGeneration_ || selection!=selectionGeneration_)return;
+        if(!error.isEmpty()) {
+            catalogStatus_->setText("Scénario inaccessible ou invalide. "+error);
+            auto* model=qobject_cast<QStandardItemModel*>(scenarios_->model());
+            if(model && model->item(scenarios_->currentIndex()))model->item(scenarios_->currentIndex())->setEnabled(false);
+            return;
+        }
+        const auto url=benchmarkScriptUrl(catalogCommit_,entry.file);
+        scriptUrl_->setText(url.toString());scriptHash_->setText(entry.sha256);
+        catalogVerified_=true;
+        catalogStatus_->setText("Script vérifié · commit "+catalogCommit_.left(12));
+        updateStartAvailability();
+    });
+}
 BenchmarkWindow::~BenchmarkWindow() {
     if(process_->state()!=QProcess::NotRunning) {process_->kill();process_->waitForFinished(2000);}
 }
 void BenchmarkWindow::start() {
     if(process_->state()!=QProcess::NotRunning)return;
     if (remote_->isChecked()) {
+        if(!manual_->isChecked() && !catalogVerified_) {
+            status_->setText("Choisir un scénario GitHub vérifié ou saisir une URL manuellement.");return;
+        }
         const QUrl url(scriptUrl_->text().trimmed());
         const QString hash=scriptHash_->text().trimmed();
         if (!url.isValid() || url.scheme()!="https" || url.host().isEmpty() || !url.userInfo().isEmpty() ||
