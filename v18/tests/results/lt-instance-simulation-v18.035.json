@@ -1,0 +1,81 @@
+{
+  "scope": "Synthetic CPU reference only; no WARP, GPU or HLSL execution",
+  "seed": 18035,
+  "ray_traversal": {
+    "prototype_triangles": 128,
+    "instances": 36,
+    "expanded_triangles": 4610,
+    "blas_nodes": 63,
+    "tlas_nodes": 23,
+    "phases": [
+      {
+        "phase": "initial",
+        "rays": 500,
+        "closest": 250,
+        "shadows": 250,
+        "closest_hits": 198,
+        "tlas_nodes_refit": 0,
+        "world_bvh_nodes_refit": 0,
+        "brute_force_triangle_tests": 1883229,
+        "world_bvh_triangle_tests": 2876,
+        "instanced_triangle_tests": 1291,
+        "world_bvh_node_tests": 15815,
+        "instanced_node_tests": 4295,
+        "instance_visits": 773,
+        "python_query_median_ms_5_runs": {
+          "world_bvh": 50.694,
+          "instanced": 22.211
+        },
+        "triangle_test_reduction_vs_world_bvh_pct": 55.11
+      },
+      {
+        "phase": "refit",
+        "rays": 500,
+        "closest": 250,
+        "shadows": 250,
+        "closest_hits": 190,
+        "tlas_nodes_refit": 12,
+        "world_bvh_nodes_refit": 413,
+        "brute_force_triangle_tests": 1881987,
+        "world_bvh_triangle_tests": 2949,
+        "instanced_triangle_tests": 1235,
+        "world_bvh_node_tests": 16294,
+        "instanced_node_tests": 4231,
+        "instance_visits": 734,
+        "python_query_median_ms_5_runs": {
+          "world_bvh": 48.19,
+          "instanced": 18.87
+        },
+        "triangle_test_reduction_vs_world_bvh_pct": 58.12
+      }
+    ]
+  },
+  "lighting": [
+    {
+      "group_size": 16,
+      "total_groups": 33,
+      "dirty_groups": 23,
+      "changed_triangles": 26,
+      "total_triangles": 514,
+      "selected_probes": 420,
+      "total_probes": 720,
+      "changed_probes": 103,
+      "sparse_lighting_policy": "eligible",
+      "sparse_probe_policy": "eligible"
+    },
+    {
+      "group_size": 256,
+      "total_groups": 3,
+      "dirty_groups": 3,
+      "changed_triangles": 26,
+      "total_triangles": 514,
+      "selected_probes": 547,
+      "total_probes": 720,
+      "changed_probes": 103,
+      "sparse_lighting_policy": "full fallback",
+      "sparse_probe_policy": "full fallback"
+    }
+  ],
+  "assertions": "passed",
+  "python_elapsed_seconds": 17.363
+}

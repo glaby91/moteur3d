@@ -76,7 +76,93 @@ bool triangleHit(uint id,uint slot,float3 o,float3 d,float maxT,out float hitT,o
  float det=dot(e1,p);if(abs(det)<1.e-8){hitT=0;hitU=0;hitV=0;return false;}float inv=rcp(det);float3 t=o-a;
  hitU=dot(t,p)*inv;if(hitU<0||hitU>1){hitT=0;hitV=0;return false;}float3 q=cross(t,e1);hitV=dot(d,q)*inv;
  if(hitV<0||hitU+hitV>1){hitT=0;return false;}hitT=dot(e2,q)*inv;return hitT>.015&&hitT<maxT;}
+#ifdef CSE_LT_RAY_INSTANCES
+// Static world triangles and shared local meshes use separate trees.
+// Instance rays retain their original parameter under an affine transform.
+struct StaticPrimitive {uint id,slot;};
+struct RayTriangle {float3 a,b,c;uint id;};
+struct RayInstance {float4 r0,r1,r2;uint base,root;float determinant;uint pad;};
+StructuredBuffer<Node> StaticBvh : register(t16);
+StructuredBuffer<StaticPrimitive> StaticOrder : register(t17);
+StructuredBuffer<Node> InstanceBvh : register(t18);
+StructuredBuffer<RayInstance> Instances : register(t19);
+StructuredBuffer<Node> MeshBvh : register(t20);
+StructuredBuffer<RayTriangle> MeshTriangles : register(t21);
+bool rayBounds(Node n,float3 o,float3 d,float limit){
+ float nearT=0,farT=limit;
+ [unroll]for(uint a=0;a<3;++a){
+  if(abs(d[a])<1.e-20){if(o[a]<n.lo[a]||o[a]>n.hi[a])return false;}
+  else {float x=(n.lo[a]-o[a])/d[a],y=(n.hi[a]-o[a])/d[a];
+        nearT=max(nearT,min(x,y));farT=min(farT,max(x,y));if(farT<nearT)return false;}
+ }
+ return true;
+}
+bool localHit(RayTriangle tri,float3 o,float3 d,float detScale,float maxT,
+              out float t,out float u,out float v){
+ float3 e1=tri.b-tri.a,e2=tri.c-tri.a,p=cross(d,e2);
+ float det=dot(e1,p);t=u=v=0;
+ // Match the world-space determinant test, including nonuniform scales.
+ if(abs(det)*detScale<1.e-8)return false;
+ float inv=rcp(det);float3 q0=o-tri.a;u=dot(q0,p)*inv;
+ if(u<0||u>1)return false;
+ float3 q=cross(q0,e1);v=dot(d,q)*inv;if(v<0||u+v>1)return false;
+ t=dot(e2,q)*inv;return t>.015&&t<maxT;
+}
+bool traceMesh(RayInstance inst,float3 o,float3 d,uint source,bool anyHit,
+               inout uint hitId,inout float hitT,inout float hitU,inout float hitV){
+ float4 op=float4(o,1),dp=float4(d,0);
+ float3 ro=float3(dot(inst.r0,op),dot(inst.r1,op),dot(inst.r2,op));
+ float3 rd=float3(dot(inst.r0,dp),dot(inst.r1,dp),dot(inst.r2,dp));
+ uint stack[64];uint top=1;stack[0]=inst.root;
+ [loop]while(top){
+  Node n=MeshBvh[stack[--top]];if(!rayBounds(n,ro,rd,hitT))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){
+   RayTriangle tri=MeshTriangles[n.first+j];uint id=inst.base+tri.id;
+   float t,u,v;if(id==source||id>=Counts.x||!localHit(tri,ro,rd,inst.determinant,hitT,t,u,v))continue;
+   if(!anyHit&&t<=.20)continue;
+   hitId=id;hitT=t;hitU=u;hitV=v;if(anyHit)return true;
+  }}else if(n.children){
+   uint kids[4]={n.c0,n.c1,n.c2,n.c3};
+   [loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];
+  }
+ }
+ return hitId!=0xffffffffu;
+}
+bool traceInstanced(float3 o,float3 d,float maxT,uint source,bool anyHit,
+                    out uint hitId,out float hitT,out float hitU,out float hitV){
+ hitId=0xffffffffu;hitT=maxT;hitU=hitV=0;
+ uint stack[64];uint top=1;stack[0]=0;
+ [loop]while(top){
+  Node n=StaticBvh[stack[--top]];
+  if((n.count==0&&n.children==0)||!rayBounds(n,o,d,hitT))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){
+   StaticPrimitive prim=StaticOrder[n.first+j];float t,u,v;
+   if(prim.id==source||prim.id>=Counts.x||!triangleHit(prim.id,prim.slot,o,d,hitT,t,u,v))continue;
+   if(!anyHit&&t<=.20)continue;
+   hitId=prim.id;hitT=t;hitU=u;hitV=v;if(anyHit)return true;
+  }}else{
+   uint kids[4]={n.c0,n.c1,n.c2,n.c3};
+   [loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];
+  }
+ }
+ top=1;stack[0]=0;
+ [loop]while(top){
+  Node n=InstanceBvh[stack[--top]];if(!rayBounds(n,o,d,hitT))continue;
+  if(n.count){[loop]for(uint j=0;j<n.count;++j){
+   bool found=traceMesh(Instances[n.first+j],o,d,source,anyHit,hitId,hitT,hitU,hitV);
+   if(anyHit&&found)return true;
+  }}else{
+   uint kids[4]={n.c0,n.c1,n.c2,n.c3};
+   [loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];
+  }
+ }
+ return hitId!=0xffffffffu;
+}
+#endif
 bool traceClosest(float3 o,float3 d,float maxT,uint source,out uint hitId,out float hitT,out float hitU,out float hitV){
+#ifdef CSE_LT_RAY_INSTANCES
+ if((GeometryLayout.x&4u)!=0u)return traceInstanced(o,d,maxT,source,false,hitId,hitT,hitU,hitV);
+#endif
  float3 sd=float3(abs(d.x)<1.e-8?1.e-8:d.x,abs(d.y)<1.e-8?1.e-8:d.y,abs(d.z)<1.e-8?1.e-8:d.z);float3 invD=rcp(sd);
  uint stack[64];uint top=1;stack[0]=0;hitId=0xffffffff;hitT=maxT;hitU=0;hitV=0;
  [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,hitT,nt))continue;
@@ -85,6 +171,9 @@ bool traceClosest(float3 o,float3 d,float maxT,uint source,out uint hitId,out fl
   else{uint kids[4]={n.c0,n.c1,n.c2,n.c3};[loop]for(uint k=0;k<n.children&&top<60;++k)stack[top++]=kids[k];}}
  return hitId!=0xffffffff;}
 bool occluded(float3 o,float3 d,float maxT,uint source){
+#ifdef CSE_LT_RAY_INSTANCES
+ if((GeometryLayout.x&4u)!=0u){uint id;float t,u,v;return traceInstanced(o,d,maxT,source,true,id,t,u,v);}
+#endif
  float3 sd=float3(abs(d.x)<1.e-8?1.e-8:d.x,abs(d.y)<1.e-8?1.e-8:d.y,abs(d.z)<1.e-8?1.e-8:d.z);float3 invD=rcp(sd);
  uint stack[64];uint top=1;stack[0]=0;
  [loop]while(top){Node n=Bvh[stack[--top]];float nt;if(!bounds(n,o,invD,maxT,nt))continue;
@@ -223,7 +312,7 @@ float3 surfaceAtHit(uint id,float3 p){
  }
  return DirectRadiance[id].rgb;
 }
-[numthreads(64,1,1)] void CSShadeTriangles(uint3 tid:SV_DispatchThreadID){uint id=tid.x;if(id>=Counts.x)return;
+void shadeTriangle(uint id){if(id>=Counts.x)return;
  [branch]if(SurfaceControls.x>0){uint m=surfaceChartId(id);if(m>0&&m<=SurfaceControls.x){Radiance[id]=float4(0,0,0,1);return;}}
  if(GeometryLayout.y!=0u){uint group=id>>8;uint word=group>>5;
   if((AdaptiveZero[word>>2][word&3u]&(1u<<(group&31u)))!=0u){Radiance[id]=float4(0,0,0,1);return;}}
@@ -231,6 +320,14 @@ float3 surfaceAtHit(uint id,float3 p){
  float3 na=decodeNormal(a.normalPacked);
  float3 n=safeNormal(na+decodeNormal(b.normalPacked)+decodeNormal(c.normalPacked),safeNormal(cross(b.p-a.p,c.p-a.p),na));float3 sum=0;
  sum=localLightsAt(id,p,n);Radiance[id]=float4(sum,1);}
+[numthreads(64,1,1)] void CSShadeTriangles(uint3 tid:SV_DispatchThreadID){shadeTriangle(tid.x);}
+#ifdef CSE_LT_RAY_INSTANCES
+StructuredBuffer<uint> ChangedLightGroups : register(t22);
+StructuredBuffer<uint> ChangedProbes : register(t23);
+[numthreads(64,1,1)] void CSShadeGroups(uint3 tid:SV_DispatchThreadID){
+ shadeTriangle(ChangedLightGroups[tid.y]*256u+tid.x);
+}
+#endif
 // Dedicated registers: t3 remains DirectRadiance for GI.
 StructuredBuffer<uint2> ExtendedWork : register(t8);
 RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
@@ -247,8 +344,8 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
  sum=localLightsAt(id,a.p,n);
  ExtendedRadiance[item.y]=float4(all(isfinite(sum))?sum:float3(0,0,0),1);
 }
-[numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){
- uint id=tid.x;uint nx=ProbeDims.x,ny=ProbeDims.y,nz=ProbeDims.z;if(id>=nx*ny*nz)return;
+void buildProbe(uint id){
+ uint nx=ProbeDims.x,ny=ProbeDims.y,nz=ProbeDims.z;if(id>=nx*ny*nz)return;
  #ifdef GENESIS013_COST_PROFILE
  uint2 qx=ltDivRem(id,nx),qy=ltDivRem(qx.x,ny);
  uint3 cell=uint3(qx.y,qy.y,qy.x);
@@ -291,12 +388,20 @@ RWStructuredBuffer<float4> ExtendedRadiance : register(u3);
                            (coarseHits+(float)hits)/(float)kProbeTotalRayCount);
  }
 }
+[numthreads(64,1,1)] void CSBuildProbeVolume(uint3 tid:SV_DispatchThreadID){buildProbe(tid.x);}
+#ifdef CSE_LT_RAY_INSTANCES
+[numthreads(64,1,1)] void CSBuildDirtyProbes(uint3 tid:SV_DispatchThreadID){
+ if(tid.x<GeometryLayout.z)buildProbe(ChangedProbes[tid.x]);
+}
+#endif
 )HLSL";
-inline const std::string& computeShaderSource(){
+inline const std::string& computeShaderSource(bool rayInstances=false){
  static const std::string original(kComputeShader);
  static const std::string optimized=std::string("#define GENESIS013_COST_PROFILE 1\n")+kComputeShader;
+ static const std::string originalInstances=std::string("#define CSE_LT_RAY_INSTANCES 1\n")+original;
+ static const std::string optimizedInstances=std::string("#define CSE_LT_RAY_INSTANCES 1\n")+optimized;
  const char* p=std::getenv("CSE_WARP_GENESIS013_OPT");
- return p&&std::strcmp(p,"0")==0?original:optimized;
+ return p&&std::strcmp(p,"0")==0?(rayInstances?originalInstances:original):(rayInstances?optimizedInstances:optimized);
 }
 
 }

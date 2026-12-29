@@ -12,6 +12,8 @@
 #include <cstring>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
+#include <type_traits>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -23,7 +25,8 @@ namespace m3d { namespace lumatrace_gpu {
 
 void Compute::reset() noexcept {
     paramsMemo_.invalidate();beginUploadFrame();
-    resetSurface();resetExtended();lightGeneration_=0;sharedRaySrv_.Reset();
+    resetSurface();resetExtended();resetRayInstances();resetLightUpdates();rayShaderVariant_=false;
+    lightGeneration_=0;sharedRaySrv_.Reset();
     bvhBuffer_.Reset();orderBuffer_.Reset();radianceBuffer_.Reset();paramsBuffer_.Reset();
     bvhSrv_.Reset();orderSrv_.Reset();radianceSrv_.Reset();radianceUav_.Reset();shader_.Reset();
     probeSrv_.Reset();coarseSrv_.Reset();probeUav_.Reset();coarseUav_.Reset();
@@ -81,6 +84,88 @@ bool Compute::updateLightIndex(ID3D11DeviceContext* context,const std::vector<lu
     return true;
 }
 
+void Compute::resetLightUpdates() noexcept {
+    lightUpdates_.clear();lightGroupsShader_.Reset();dirtyProbesShader_.Reset();
+    lightGroupsBuffer_.Reset();dirtyProbesBuffer_.Reset();lightGroupsView_.Reset();dirtyProbesView_.Reset();
+    partialRadiancePending_=partialProbesPending_=false;
+}
+
+void Compute::resetRayInstances() noexcept {
+    rayInstancesEnabled_=false;
+    for(auto& view:rayViews_)view.Reset();
+    for(auto& buffer:rayBuffers_)buffer.Reset();
+    rayInstances_.clear();
+}
+
+void Compute::bindRayInstances(ID3D11DeviceContext* context) const {
+    ID3D11ShaderResourceView* views[6]{};
+    if(rayInstancesEnabled_)for(size_t i=0;i<6;++i)views[i]=rayViews_[i].Get();
+    context->CSSetShaderResources(16,6,views);
+}
+
+void Compute::prepareRayInstances(ID3D11Device* device,ID3D11DeviceContext* context,
+                                  const Scene& scene,const LumaTraceCpuScene& cpu,
+                                  const LumaTraceBvh4& bvh,bool refit) noexcept {
+    if(!rayShaderVariant_||!cpu.instanceTraversal||!device||!context) {
+        resetRayInstances();return;
+    }
+    try {
+        if(refit&&rayInstancesEnabled_) {
+            std::vector<uint32_t> slots,nodes;
+            if(rayInstances_.refit(scene,cpu,slots,nodes)) {
+                auto upload=[&](size_t bufferIndex,const auto& values,auto& indices) {
+                    if(indices.empty())return;
+                    std::sort(indices.begin(),indices.end());
+                    indices.erase(std::unique(indices.begin(),indices.end()),indices.end());
+                    using Element=typename std::decay_t<decltype(values)>::value_type;
+                    auto send=[&](size_t begin,size_t end) {
+                        const UINT left=UINT(begin*sizeof(Element)),right=UINT(end*sizeof(Element));
+                        const D3D11_BOX box{left,0,0,right,1,1};
+                        context->UpdateSubresource(rayBuffers_[bufferIndex].Get(),0,&box,values.data()+begin,0,0);
+                    };
+                    if(indices.size()*4>=values.size()||indices.size()>128) {send(0,values.size());return;}
+                    size_t first=indices[0],end=first+1;
+                    for(size_t j=1;j<indices.size();++j) {
+                        if(indices[j]==end)++end;
+                        else {send(first,end);first=indices[j];end=first+1;}
+                    }
+                    send(first,end);
+                };
+                upload(3,rayInstances_.instances,slots);
+                upload(2,rayInstances_.tlas,nodes);
+                return;
+            }
+        }
+        resetRayInstances();
+        if(!rayInstances_.build(scene,cpu,bvh)) {resetRayInstances();return;}
+        auto create=[&](size_t i,const auto& values) {
+            using Element=typename std::decay_t<decltype(values)>::value_type;
+            const Element dummy{};
+            const size_t count=std::max<size_t>(1,values.size());
+            const void* data=values.empty()?static_cast<const void*>(&dummy):static_cast<const void*>(values.data());
+            if(count>std::numeric_limits<UINT>::max())return false;
+            return makeStructuredBuffer(device,data,count,sizeof(Element),D3D11_BIND_SHADER_RESOURCE,
+                       D3D11_USAGE_DEFAULT,rayBuffers_[i]) &&
+                   makeSrv(device,rayBuffers_[i].Get(),UINT(count),rayViews_[i]);
+        };
+        if(!create(0,rayInstances_.staticNodes)||!create(1,rayInstances_.staticOrder)||
+           !create(2,rayInstances_.tlas)||!create(3,rayInstances_.instances)||
+           !create(4,rayInstances_.blas)||!create(5,rayInstances_.triangles)) {
+            resetRayInstances();return;
+        }
+        rayInstancesEnabled_=true;
+        char message[256]{};
+        std::snprintf(message,sizeof(message),
+            "[WARP LT] ray instances=%zu shared triangles=%zu static triangles=%zu TLAS nodes=%zu\n",
+            rayInstances_.instances.size(),rayInstances_.triangles.size(),
+            rayInstances_.staticOrder.size(),rayInstances_.tlas.size());
+        OutputDebugStringA(message);
+    } catch(...) {
+        resetRayInstances();
+        OutputDebugStringW(L"LT ray instancing allocation failed; using world BVH.\n");
+    }
+}
+
 bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
                       const LumaTraceCpuScene& cpuScene,const Scene& scene,bool adaptive,std::wstring& error) {
     const uint32_t triangleCount=cpuScene.triangleCount;
@@ -112,11 +197,26 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         const V size=root.mx-root.mn;
         const V padding={std::max(1.f,size.x*.01f),std::max(1.f,size.y*.03f),std::max(1.f,size.z*.01f)};
         origin_=root.mn-padding;span_=size+padding*2.f;
+        // Preserve the old radiance/probe values only when the conservative
+        // tracker can describe every affected receiver and occluder.
+        const bool keepRadiance=radianceCacheValid_ && !surfaceReady() && bool(lightGroupsShader_);
+        const bool keepProbes=keepRadiance && probeCacheValid_ && bool(dirtyProbesShader_);
+        const bool hadBounds=adaptiveBoundsPrepared_;
+        bool tracked=false;
+        try {tracked=lightUpdates_.update(scene,cpuScene);}
+        catch(...) {tracked=false;}
+        if(!tracked)lightUpdates_.clear();
+        partialRadiancePending_=keepRadiance && tracked;
+        partialProbesPending_=keepProbes && tracked;
         radianceCacheValid_=false;probeCacheValid_=false;
         adaptiveMaskValid_=false;adaptiveBoundsPrepared_=false;adaptiveBounds_.clear();
         zeroMask_.fill(0);zeroTriangles_=0;lightIndexReady_=false;
         paramsMemo_.invalidate();resetSurface();resetExtended();
-        if(adaptive){adaptiveBounds_=lumatrace_adaptive::prepare(scene,cpuScene);adaptiveBoundsPrepared_=true;}
+        prepareRayInstances(device,context.Get(),scene,cpuScene,bvh,true);
+        if(adaptive||hadBounds){
+            adaptiveBounds_=lightUpdates_.valid?lightUpdates_.groups:lumatrace_adaptive::prepare(scene,cpuScene);
+            adaptiveBoundsPrepared_=true;
+        }
         sceneRevision_=cpuScene.sceneRevision;
         return true;
     }
@@ -159,9 +259,11 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         return false;
     }
 
+    const char* rayOpt=std::getenv("CSE_WARP_LT_RAY_INSTANCING");
+    rayShaderVariant_=cpuScene.instanceTraversal && !(rayOpt && std::strcmp(rayOpt,"0")==0);
     auto compileShader=[&](const char* entry,ComPtr<ID3D11ComputeShader>& output){
         ComPtr<ID3DBlob> code,diagnostics;
-        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::computeShaderSource().data(),lumatrace_detail::computeShaderSource().size(),
+        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::computeShaderSource(rayShaderVariant_).data(),lumatrace_detail::computeShaderSource(rayShaderVariant_).size(),
             "m3d_lumatrace_compute",nullptr,nullptr,entry,"cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
         if(FAILED(hr)){
             error=L"Compilation LumaTrace impossible (HRESULT "+std::to_wstring(uint32_t(hr))+L")";
@@ -175,7 +277,13 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         hr=device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&output);
         if(FAILED(hr)){error=L"Création du shader LumaTrace impossible.";return false;}return true;
     };
-    if(!compileShader("CSShadeTriangles",shader_)||!compileShader("CSBuildProbeVolume",probeShader_)){reset();return false;}
+    if(!compileShader("CSShadeTriangles",shader_)||!compileShader("CSBuildProbeVolume",probeShader_)){
+        if(!rayShaderVariant_){reset();return false;}
+        // Preserve the established shader if the optional variant is rejected.
+        shader_.Reset();probeShader_.Reset();rayShaderVariant_=false;error.clear();
+        OutputDebugStringW(L"LT ray instancing shader unavailable; using world BVH.\n");
+        if(!compileShader("CSShadeTriangles",shader_)||!compileShader("CSBuildProbeVolume",probeShader_)){reset();return false;}
+    }
     D3D11_TEXTURE3D_DESC td{};td.Width=12;td.Height=5;td.Depth=12;td.MipLevels=1;
     td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.Usage=D3D11_USAGE_DEFAULT;
     td.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
@@ -202,12 +310,34 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         reset();
         return false;
     }
-    if(adaptive){adaptiveBounds_=lumatrace_adaptive::prepare(scene,cpuScene);adaptiveBoundsPrepared_=true;}
+    // Optional sparse updates are independent of the reference shaders.
+    // Allocation or shader failure simply retains the full passes.
+    const char* sparseOpt=std::getenv("CSE_WARP_LT_SPARSE_LIGHT_UPDATES");
+    if(rayShaderVariant_ && !(sparseOpt && std::strcmp(sparseOpt,"0")==0)) {
+        try {
+            if(lightUpdates_.initialize(scene,cpuScene) &&
+               compileShader("CSShadeGroups",lightGroupsShader_) &&
+               compileShader("CSBuildDirtyProbes",dirtyProbesShader_) &&
+               makeStructuredBuffer(device,nullptr,lightUpdates_.groups.size(),4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,lightGroupsBuffer_) &&
+               makeSrv(device,lightGroupsBuffer_.Get(),UINT(lightUpdates_.groups.size()),lightGroupsView_) &&
+               makeStructuredBuffer(device,nullptr,720,4,D3D11_BIND_SHADER_RESOURCE,D3D11_USAGE_DEFAULT,dirtyProbesBuffer_) &&
+               makeSrv(device,dirtyProbesBuffer_.Get(),720,dirtyProbesView_)) {
+                // Ready for transform-only updates after the first full pass.
+            } else {resetLightUpdates();error.clear();}
+        } catch(...) {resetLightUpdates();error.clear();}
+    }
+    if(adaptive){
+        adaptiveBounds_=lightUpdates_.valid?lightUpdates_.groups:lumatrace_adaptive::prepare(scene,cpuScene);
+        adaptiveBoundsPrepared_=true;
+    }
     triangleCount_=triangleCount;
     nodeCount_=uint32_t(bvh.nodes.size());
     orderCount_=uint32_t(cpuScene.primitiveOrder.size());
     sceneIdentity_=cpuScene.sceneIdentity;
     sceneRevision_=cpuScene.sceneRevision;
+    ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(context.GetAddressOf());
+    if(context)prepareRayInstances(device,context.Get(),scene,cpuScene,bvh,false);
     return true;
 }
 
@@ -229,7 +359,8 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         error=L"Ressources compute LumaTrace non préparées.";return false;
     }
     if(splitCount>12000000u){error=L"Z Memory 004: invalid split count";return false;}
-    Params p{};p.geometryLayout[0]=(indices?1u:0u)|(sharedRaySrv_?2u:0u)|(splitCount<<3u);
+    Params p{};p.geometryLayout[0]=(indices?1u:0u)|(sharedRaySrv_?2u:0u)|
+        (rayInstancesEnabled_?4u:0u)|(splitCount<<3u);
     p.counts[0]=triangleCount_;p.counts[1]=orderCount_;p.counts[2]=nodeCount_;
     p.probeDims[0]=12;p.probeDims[1]=5;p.probeDims[2]=12;
     p.probeOrigin[0]=origin_.x;p.probeOrigin[1]=origin_.y;p.probeOrigin[2]=origin_.z;
@@ -327,37 +458,76 @@ bool Compute::dispatch(ID3D11DeviceContext* context,ID3D11ShaderResourceView* ve
         return true;
     };
     auto unbind=[&](){
-        ID3D11ShaderResourceView* ns[16]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
-        context->CSSetUnorderedAccessViews(0,3,nu,nullptr);context->CSSetShaderResources(0,16,ns);
+        ID3D11ShaderResourceView* ns[24]{};ID3D11UnorderedAccessView* nu[3]{};ID3D11SamplerState* sm[1]{};
+        context->CSSetUnorderedAccessViews(0,3,nu,nullptr);context->CSSetShaderResources(0,24,ns);
         context->CSSetSamplers(0,1,sm);context->CSSetShader(nullptr,nullptr,0);
     };
     ID3D11Buffer* constants[]={paramsBuffer_.Get()};
+    const bool sameLocal=localKey==radianceKey_;
+    std::vector<uint32_t> dirtyGroups,dirtyProbes;
+    bool sparse=partialRadiancePending_ && sameLocal && !surfaceReady() && lightGroupsShader_ && lightGroupsView_;
+    bool sparseProbes=partialProbesPending_ && sparse && fullKey==probeKey_ &&
+        probeAlbedoKey_==albedo && probePreservedKey_==preserved &&
+        p.sunColor[3]<=0.f && dirtyProbesShader_ && dirtyProbesView_;
+    if(sparse) {
+        try {
+            sparse=lightUpdates_.select(p.lights,p.colors,p.counts[3],dirtyGroups);
+            // Dense updates use the existing full dispatch. The 75% threshold
+            // is a conservative starting point pending hardware profiling.
+            if(sparse && dirtyGroups.size()*4>=lightUpdates_.groups.size()*3)sparse=false;
+            if(sparseProbes)sparseProbes=sparse && lightUpdates_.selectProbes(
+                p.probeOrigin,p.probeSpan,dirtyGroups,dirtyProbes);
+            if(sparseProbes && dirtyProbes.size()*4>=720u*3u)sparseProbes=false;
+        } catch(...) {sparse=false;sparseProbes=false;}
+    }
+    if(!sparse)sparseProbes=false;
     if(!radianceCacheValid_||localKey!=radianceKey_){
         if(!upload(p))return false;
         ID3D11ShaderResourceView* noRadiance[]={nullptr};context->PSSetShaderResources(7,1,noRadiance);
         ID3D11ShaderResourceView* srvs[15]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,nullptr,p.geometryLayout[3]?lightIndexSrv_.Get():nullptr,surfaceReady()?surfaceMapSrv_.Get():nullptr,nullptr,nullptr,nullptr,nullptr};
         ID3D11UnorderedAccessView* uavs[]={radianceUav_.Get()};
-        context->CSSetShader(shader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-        context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
-        context->Dispatch((triangleCount_+63)/64,1,1);unbind();
+        context->CSSetShader(sparse?lightGroupsShader_.Get():shader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
+        context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);bindRayInstances(context);context->CSSetUnorderedAccessViews(0,1,uavs,nullptr);
+        if(sparse) {
+            if(!dirtyGroups.empty()) {
+                const D3D11_BOX range{0,0,0,UINT(dirtyGroups.size()*4),1,1};
+                context->UpdateSubresource(lightGroupsBuffer_.Get(),0,&range,dirtyGroups.data(),0,0);
+                ID3D11ShaderResourceView* groups=lightGroupsView_.Get();context->CSSetShaderResources(22,1,&groups);
+                context->Dispatch(4,UINT(dirtyGroups.size()),1);
+            }
+        } else context->Dispatch((triangleCount_+63)/64,1,1);
+        unbind();
         radianceKey_=localKey;radianceCacheValid_=true;probeCacheValid_=false;++lightGeneration_;
     }else radianceReused_=true;
     if(probes&&(!probeCacheValid_||fullKey!=probeKey_||probeAlbedoKey_!=albedo||probePreservedKey_!=preserved)){
         probeCacheValid_=false;
         ID3D11ShaderResourceView* noProbes[2]{};context->PSSetShaderResources(4,2,noProbes);
+        if(sparseProbes && !dirtyProbes.empty()) {
+            const D3D11_BOX range{0,0,0,UINT(dirtyProbes.size()*4),1,1};
+            context->UpdateSubresource(dirtyProbesBuffer_.Get(),0,&range,dirtyProbes.data(),0,0);
+        }
         for(uint32_t mode=0;mode<2;++mode){
-            p.probeDims[3]=mode;if(!upload(p)){unbind();return false;}
+            p.probeDims[3]=mode;
+            if(sparseProbes && dirtyProbes.empty())continue;
+            if(sparseProbes)p.geometryLayout[2]=UINT(dirtyProbes.size());
+            if(!upload(p)){unbind();return false;}
             ID3D11ShaderResourceView* srvs[15]={vertexStream,orderSrv_.Get(),bvhSrv_.Get(),
                 radianceSrv_.Get(),albedo,preserved?preserved:albedo,mode?coarseSrv_.Get():nullptr,indices,nullptr,p.geometryLayout[3]?lightIndexSrv_.Get():nullptr,
                 surfaceReady()?surfaceMapSrv_.Get():nullptr,surfaceReady()?surfaceChartsSrv_.Get():nullptr,nullptr,nullptr,surfaceReady()?surfaceAtlasSrv_.Get():nullptr};
             ID3D11UnorderedAccessView* uavs[3]={nullptr,mode?probeUav_.Get():nullptr,mode?nullptr:coarseUav_.Get()};
-            context->CSSetShader(probeShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-            context->CSSetSamplers(0,1,&sampler);context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);
+            context->CSSetShader(sparseProbes?dirtyProbesShader_.Get():probeShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
+            context->CSSetSamplers(0,1,&sampler);context->CSSetShaderResources(0,15,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);bindRayInstances(context);
             context->CSSetUnorderedAccessViews(0,3,uavs,nullptr);
-            context->Dispatch((12u*5u*12u+63u)/64u,1,1);unbind();
+            if(sparseProbes) {
+                ID3D11ShaderResourceView* probesView=dirtyProbesView_.Get();context->CSSetShaderResources(23,1,&probesView);
+                context->Dispatch((UINT(dirtyProbes.size())+63u)/64u,1,1);
+            } else context->Dispatch((12u*5u*12u+63u)/64u,1,1);
+            unbind();
         }
+        p.geometryLayout[2]=0;
         probeKey_=fullKey;probeAlbedoKey_=albedo;probePreservedKey_=preserved;probeCacheValid_=true;
     }else if(probes)probeReused_=true;
+    partialRadiancePending_=partialProbesPending_=false;
     if(extendedReady())extendedParams_=p;
     return true;
 }

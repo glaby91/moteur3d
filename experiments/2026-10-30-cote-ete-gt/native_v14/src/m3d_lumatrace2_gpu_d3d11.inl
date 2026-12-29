@@ -91,7 +91,7 @@ bool Compute::allocateExtendedResources(ID3D11Device* device){
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.Format=DXGI_FORMAT_UNKNOWN;ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Buffer.NumElements=samples;
     if(FAILED(device->CreateUnorderedAccessView(extendedRadiance_.Get(),&ud,&extendedUav_)))return false;
     ComPtr<ID3DBlob> code,diagnostics;
-    if(FAILED(m3d::dx11::compileCached(lumatrace_detail::computeShaderSource().data(),lumatrace_detail::computeShaderSource().size(),
+    if(FAILED(m3d::dx11::compileCached(lumatrace_detail::computeShaderSource(rayShaderVariant_).data(),lumatrace_detail::computeShaderSource(rayShaderVariant_).size(),
             "m3d_lumatrace2",nullptr,nullptr,"CSShadeSelectedPoints","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics)))return false;
     if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&extendedShader_)))return false;
     return true;
@@ -118,10 +118,11 @@ bool Compute::submitExtendedWork(ID3D11DeviceContext* context,ID3D11ShaderResour
         ID3D11ShaderResourceView* srvs[10]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,extendedWorkSrv_.Get(),p.geometryLayout[3]?lightIndexSrv_.Get():nullptr};
         ID3D11UnorderedAccessView* uavs[]={extendedUav_.Get()};
         context->CSSetShader(extendedShader_.Get(),nullptr,0);context->CSSetConstantBuffers(0,1,constants);
-        context->CSSetShaderResources(0,10,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);context->CSSetUnorderedAccessViews(3,1,uavs,nullptr);
+        context->CSSetShaderResources(0,10,srvs);ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);bindRayInstances(context);context->CSSetUnorderedAccessViews(3,1,uavs,nullptr);
         context->Dispatch((UINT(extendedPlan_.work.size())+63)/64,1,1);
         ID3D11ShaderResourceView* clear[10]{};ID3D11UnorderedAccessView* clearU=nullptr;
-        context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,10,clear);ID3D11ShaderResourceView* noRay=nullptr;context->CSSetShaderResources(15,1,&noRay);context->CSSetShader(nullptr,nullptr,0);
+        context->CSSetUnorderedAccessViews(3,1,&clearU,nullptr);context->CSSetShaderResources(0,10,clear);ID3D11ShaderResourceView* noRay=nullptr;context->CSSetShaderResources(15,1,&noRay);ID3D11ShaderResourceView* noInstances[6]{};
+        context->CSSetShaderResources(16,6,noInstances);context->CSSetShader(nullptr,nullptr,0);
     return true;
 }
 void Compute::publishExtendedState(ID3D11DeviceContext* context){

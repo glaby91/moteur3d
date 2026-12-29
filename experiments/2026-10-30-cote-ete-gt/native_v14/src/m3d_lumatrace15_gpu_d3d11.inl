@@ -63,7 +63,7 @@ bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const Lum
         return fallback(L"LT2 V15: atlas allocation failed");
     auto compile=[&](const char* entry,ComPtr<ID3D11ComputeShader>& out){
         ComPtr<ID3DBlob> code,diag;
-        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::computeShaderSource().data(),lumatrace_detail::computeShaderSource().size(),
+        HRESULT hr=m3d::dx11::compileCached(lumatrace_detail::computeShaderSource(rayShaderVariant_).data(),lumatrace_detail::computeShaderSource(rayShaderVariant_).size(),
             "m3d_lumatrace15_compute",nullptr,nullptr,entry,"cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diag);
         if(FAILED(hr)){
             if(diag&&diag->GetBufferPointer())OutputDebugStringA(static_cast<const char*>(diag->GetBufferPointer()));
@@ -130,7 +130,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         ID3D11ShaderResourceView* srvs[15]={vertices,orderSrv_.Get(),bvhSrv_.Get(),nullptr,nullptr,nullptr,nullptr,indices,nullptr,nullptr,
             surfaceMapSrv_.Get(),surfaceChartsSrv_.Get(),surfaceJobsSrv_.Get(),nullptr,nullptr};
         context->CSSetShaderResources(0,15,srvs);
-        ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);
+        ID3D11ShaderResourceView* ray=sharedRaySrv_.Get();context->CSSetShaderResources(15,1,&ray);bindRayInstances(context);
         ID3D11UnorderedAccessView* nullUav=nullptr;
         if(surfacePlan_.visibility&&!visibilityReused){
             ID3D11UnorderedAccessView* vis=surfaceVisibilityUav_.Get();
@@ -148,7 +148,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         context->CSSetShader(surfaceAtlasShader_.Get(),nullptr,0);
         if(surfacePlan_.activeAtlasCount)context->Dispatch((lumatrace15::side*lumatrace15::side+63)/64,surfacePlan_.activeAtlasCount,1);
         context->CSSetUnorderedAccessViews(5,1,&nullUav,nullptr);
-        ID3D11ShaderResourceView* clearCS[16]{};context->CSSetShaderResources(0,16,clearCS);
+        ID3D11ShaderResourceView* clearCS[22]{};context->CSSetShaderResources(0,22,clearCS);
         context->CSSetShader(nullptr,nullptr,0);
         surfaceKey_=sk;surfaceVertexKey_=vertices;surfaceIndexKey_=indices;surfaceRayKey_=sharedRaySrv_.Get();
         surfaceCacheValid_=surfaceUpdated_=true;

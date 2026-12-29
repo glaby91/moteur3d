@@ -2768,6 +2768,7 @@ private:
         if(queryBvh){
             m3d::dx11::StartupTimer timing("lt_cpu_primitive_tables");
             if(!prepareLumaTraceCpuScene(scene,*queryBvh,lumaCpuScene_,error))return false;
+            lumaCpuScene_.instanceTraversal=lumaTrace && ltFastRequested;
         }
         const uint32_t lumaTriangleCount=lumaTrace?lumaCpuScene_.triangleCount:0;
         zRuntime_.build(scene);

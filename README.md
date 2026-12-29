@@ -1,5 +1,17 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.035 — parcours LT instancié et éclairage local
+
+Le parcours des rayons LumaTrace peut partager un BVH de maillage (BLAS) entre les instances. Un BVH d’instances (TLAS) est mis à jour lors des transformations. Les triangles non instanciés restent dans un BVH mondial élagué. Les rayons sont transformés sans normaliser leur direction locale pour conserver les distances. Le flux mondial demeure disponible pour les autres passes, les ombres et Z-Escargot.
+
+Après un déplacement, l’éclairage direct peut être recalculé par groupes de 256 triangles. Les bornes des objets déplacés et les rayons d’influence des lumières déterminent les groupes concernés. Pour les sondes d’éclairage indirect, la sélection des rayons est disponible de nuit. En présence du soleil, si les paramètres changent, si les données sont incertaines ou si la sélection devient dense, le calcul complet est conservé. Le seuil de 75 % est un choix initial à profiler sur le matériel.
+
+Les comparaisons peuvent désactiver le parcours instancié avec `CSE_WARP_LT_RAY_INSTANCING=0` et les mises à jour locales avec `CSE_WARP_LT_SPARSE_LIGHT_UPDATES=0`. La désactivation de l’instanciation désactive aussi ces mises à jour. `CSE_WARP_LT_INSTANCING=0` conserve le repli du dessin instancié V18.034.
+
+Une [simulation Python reproductible](v18/tests/lt_instance_simulation.py) compare le parcours instancié au BVH mondial et à la recherche exhaustive. Le [rapport](v18/tests/results/lt-instance-simulation-v18.035.json) couvre 1 000 rayons, 36 instances, une transformation avec échelles non uniformes et négatives, ainsi que l’invalidation de l’éclairage. Après déplacement, le modèle teste 1 235 triangles contre 2 949 pour le BVH mondial. Les deux parcours concordent avec la référence exhaustive. Ce modèle utilise des BVH binaires équilibrés et des calculs Python sur CPU. Les temps du rapport ne prédisent pas ceux du GPU ou de WARP. Le moteur conserve aussi son BVH mondial pour les autres usages.
+
+Modules modifiés `d3d11_raster` 033, `lumatrace_cpu` 006, `lumatrace_gpu_compute` 019 et `lumatrace2` 023. Nouveaux modules `lumatrace_ray_instances` 001 et `lumatrace_light_updates` 001. Aucune compilation de WARP ni exécution GPU n’a été effectuée pour cette révision.
+
 ## WARP V18.034 — instanciation LumaTrace
 
 Le dessin opaque LT, y compris les passes de réflexion raster, partage les maillages des objets répétés et des objets uniques promus lors de leur premier déplacement. Les identifiants de triangles restent associés à chaque instance. Les transformations seules mettent à jour les plages concernées du flux mondial, les tampons d’instances et les bornes du BVH. Les surfaces transparentes conservent leur tri. Une modification de topologie, de matériaux ou des identifiants optiques peut déclencher une reconstruction complète.

@@ -3,6 +3,8 @@
 #define M3D_LUMATRACE_GPU_D3D11_H
 
 #include "m3d_lumatrace_cpu.h"
+#include "m3d_lumatrace_instances.h"
+#include "m3d_lumatrace_light_updates.h"
 #include "m3d_lumatrace_adaptive.h"
 #include "m3d_lumatrace2_plan.h"
 #include "m3d_lumatrace2_safety.h"
@@ -124,6 +126,22 @@ private:
                               ComPtr<ID3D11Buffer>& output);
     bool makeSrv(ID3D11Device* device,ID3D11Buffer* buffer,UINT count,
                  ComPtr<ID3D11ShaderResourceView>& output);
+    // t16..t21 are reserved for the optional two-level ray traversal.
+    lt_instances::Acceleration rayInstances_;
+    std::array<ComPtr<ID3D11Buffer>,6> rayBuffers_;
+    std::array<ComPtr<ID3D11ShaderResourceView>,6> rayViews_;
+    bool rayShaderVariant_=false,rayInstancesEnabled_=false;
+    lt_light_updates::Tracker lightUpdates_;
+    ComPtr<ID3D11ComputeShader> lightGroupsShader_,dirtyProbesShader_;
+    ComPtr<ID3D11Buffer> lightGroupsBuffer_,dirtyProbesBuffer_;
+    ComPtr<ID3D11ShaderResourceView> lightGroupsView_,dirtyProbesView_;
+    bool partialRadiancePending_=false,partialProbesPending_=false;
+    void resetLightUpdates() noexcept;
+    void resetRayInstances() noexcept;
+    void prepareRayInstances(ID3D11Device* device,ID3D11DeviceContext* context,
+                             const Scene& scene,const LumaTraceCpuScene& cpu,
+                             const LumaTraceBvh4& bvh,bool refit) noexcept;
+    void bindRayInstances(ID3D11DeviceContext* context) const;
     ComPtr<ID3D11Buffer> bvhBuffer_,orderBuffer_,radianceBuffer_,paramsBuffer_;
     ComPtr<ID3D11ShaderResourceView> sharedRaySrv_;
     ComPtr<ID3D11ShaderResourceView> bvhSrv_,orderSrv_,radianceSrv_,probeSrv_,coarseSrv_;

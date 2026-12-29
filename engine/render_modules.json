@@ -260,10 +260,11 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "032",
+      "revision": "033",
       "engines": [
         "v16",
-        "v17"
+        "v17",
+        "v18"
       ],
       "optional": false,
       "status": "single-source; internal feature extraction remains",
@@ -283,17 +284,18 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve."
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path."
     },
     {
       "id": "lumatrace_cpu",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v16",
-        "v17"
+        "v17",
+        "v18"
       ],
       "optional": false,
-      "description": "CPU-only LumaTrace scene preparation: BVH4 conversion, primitive validation, triangle mapping and traversal order",
+      "description": "CPU-only LumaTrace scene preparation: BVH4 conversion, primitive validation, triangle mapping and traversal order R006 exposes the optional V18 instance-traversal contract.",
       "dependencies": [
         "scene_runtime"
       ],
@@ -305,18 +307,51 @@
       ]
     },
     {
-      "id": "lumatrace_gpu_compute",
-      "revision": "018",
+      "id": "lumatrace_ray_instances",
+      "revision": "001",
       "engines": [
-        "v16",
-        "v17"
+        "v18"
       ],
       "optional": true,
-      "description": "GPU direct radiance, indexed lights, spatial GI, V15 surface atlas and MEMORY 004 geometry/cache integration; GENESIS013 exact grid division/remapping with A/B switch. R017 uses exact local light lists for LT1 compute, preserving the 64-light cap and legacy raster adaptive switch.",
+      "description": "Shared prototype BLAS, instance TLAS, conservative static-tree pruning and transform-only refit. Falls back to the world BVH.",
+      "dependencies": [
+        "lumatrace_cpu"
+      ],
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_instances.h"
+      ]
+    },
+    {
+      "id": "lumatrace_light_updates",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": true,
+      "description": "Conservative receiver-group and night-probe invalidation after opaque transforms.",
+      "dependencies": [
+        "lumatrace_adaptive"
+      ],
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_light_updates.h"
+      ]
+    },
+    {
+      "id": "lumatrace_gpu_compute",
+      "revision": "019",
+      "engines": [
+        "v16",
+        "v17",
+        "v18"
+      ],
+      "optional": true,
+      "description": "Direct radiance and spatial GI on DX11. R019 adds optional shared-mesh ray traversal and conservative local lighting updates with full-pass fallback.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive",
-        "dx11_shader_cache"
+        "dx11_shader_cache",
+        "lumatrace_ray_instances",
+        "lumatrace_light_updates"
       ],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_gpu_d3d11.cpp",
@@ -513,13 +548,14 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "022",
+      "revision": "023",
       "engines": [
         "v16",
-        "v17"
+        "v17",
+        "v18"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
