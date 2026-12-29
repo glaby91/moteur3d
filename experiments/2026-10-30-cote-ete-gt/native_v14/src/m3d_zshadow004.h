@@ -41,14 +41,89 @@ inline float cell(const ShadowMap& m,int x,int y,float receiver,float rx,float r
     if(st)++st->depthReads;
     return receiver<=m.d[size_t(y)*shadowWidth(m)+x]+bias?1.f:0.f;
 }
+// Per-map cache of depth-derived ranks only. Thin-box ranks are deliberately
+// rebuilt from the current scene before atlas selection.
+struct DepthRankCache {
+    int width=0,height=0;
+    float span=0.f;
+    std::vector<uint8_t> ranks;
+    void clear(){width=height=0;span=0.f;ranks.clear();}
+};
+inline void updateDepthRanks(const ShadowMap& m,const std::vector<uint8_t>* dirtyTiles,
+                             DepthRankCache& cache){
+    const int w=shadowWidth(m),h=m.size,tw=(w+3)/4,th=(h+3)/4;
+    const size_t n=size_t(w)*h;
+    const float threshold=std::max(.10f,4.f*(2.f*m.span/h));
+    const auto at=[&](int x,int y){return m.d[size_t(y)*w+x];};
+    const auto edge=[&](float a,float b,float before,float after){
+        const float jump=depthJump(a,b);
+        return jump>threshold&&(jump>1.e8f||
+            jump>2.f*std::min(depthJump(a,before),depthJump(b,after))+.025f);
+    };
+    const auto horizontal=[&](int x,int y){
+        return x+1<w&&edge(at(x,y),at(x+1,y),at(std::max(0,x-1),y),at(std::min(w-1,x+2),y));
+    };
+    const auto vertical=[&](int x,int y){
+        return y+1<h&&edge(at(x,y),at(x,y+1),at(x,std::max(0,y-1)),at(x,std::min(h-1,y+2)));
+    };
+    const auto near=[&](int x,int y,int x0,int y0,int x1,int y1){
+        for(int j=std::max(y0,y-1);j<std::min(y1,y+2);++j)
+            for(int i=std::max(x0,x-1);i<std::min(x1,x+2);++i)
+                cache.ranks[size_t(j)*w+i]=2;
+    };
+    bool partial=dirtyTiles && dirtyTiles->size()==size_t(tw)*th &&
+        cache.width==w && cache.height==h && cache.span==m.span && cache.ranks.size()==n;
+    if(partial){
+        // Depth comparisons reach two texels away, and rank dilation one
+        // more. One 4x4 tile of padding covers that dependency.
+        std::vector<uint8_t> affected(size_t(tw)*th,0);
+        size_t count=0;
+        for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx){
+            if(!(*dirtyTiles)[size_t(ty)*tw+tx])continue;
+            for(int y=std::max(0,ty-1);y<std::min(th,ty+2);++y)
+                for(int x=std::max(0,tx-1);x<std::min(tw,tx+2);++x){
+                    auto& a=affected[size_t(y)*tw+x];if(!a){a=1;++count;}
+                }
+        }
+        // Large updates are cheaper to scan in raster order.
+        if(count>size_t(tw)*th/4)partial=false;
+        if(partial){
+            for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx){
+                if(!affected[size_t(ty)*tw+tx])continue;
+                const int x0=tx*4,y0=ty*4,x1=std::min(w,x0+4),y1=std::min(h,y0+4);
+                for(int y=y0;y<y1;++y)
+                    std::fill(cache.ranks.begin()+size_t(y)*w+x0,cache.ranks.begin()+size_t(y)*w+x1,uint8_t(0));
+                // Include edges whose endpoints can dilate into this tile.
+                for(int y=std::max(0,y0-2);y<std::min(h,y1+2);++y)
+                    for(int x=std::max(0,x0-2);x<std::min(w,x1+2);++x){
+                        if(horizontal(x,y)){near(x,y,x0,y0,x1,y1);near(x+1,y,x0,y0,x1,y1);}
+                        if(vertical(x,y)){near(x,y,x0,y0,x1,y1);near(x,y+1,x0,y0,x1,y1);}
+                    }
+            }
+        }
+    }
+    if(!partial){
+        cache.ranks.assign(n,0);
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            if(horizontal(x,y)){near(x,y,0,0,w,h);near(x+1,y,0,0,w,h);}
+            if(vertical(x,y)){near(x,y,0,0,w,h);near(x,y+1,0,0,w,h);}
+        }
+    }
+    cache.width=w;cache.height=h;cache.span=m.span;
+}
 inline void build(ShadowMap& m,const Scene& s,Stats& st,
-                  const std::vector<uint8_t>* dirtyTiles=nullptr){
+                  const std::vector<uint8_t>* dirtyTiles=nullptr,
+                  DepthRankCache* depthRanks=nullptr){
     const int w=shadowWidth(m),h=m.size;
     if(w<5||h<5||w>4096||h>4096||m.d.size()!=size_t(w)*h||!(m.span>0.f))return;
-    const size_t n=size_t(w)*h;
-    const float pitch=2.f*m.span/h,threshold=std::max(.10f,4.f*pitch);
+    const float pitch=2.f*m.span/h;
     try {
-        std::vector<uint8_t> mark(n,0);
+        DepthRankCache temporary;
+        auto& cache=depthRanks?*depthRanks:temporary;
+        updateDepthRanks(m,dirtyTiles,cache);
+        // Thin source boxes can change independently of depth edges. Reapply
+        // their ranks from the current scene on every build.
+        std::vector<uint8_t> mark=cache.ranks;
         auto at=[&](int x,int y){return m.d[size_t(y)*w+x];};
         auto near=[&](int x,int y,uint8_t rank){
             if(x<0||y<0||x>=w||y>=h)return;
@@ -57,21 +132,6 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
                     auto& q=mark[size_t(j)*w+i];q=std::max(q,rank);
                 }
         };
-        // Compare both adjacent slopes; do not refine a continuous tilted
-        // receiver merely because its depth varies smoothly across the grid.
-        auto edge=[&](float a,float b,float before,float after){
-            const float jump=depthJump(a,b);
-            return jump>threshold&&(jump>1.e8f||
-                jump>2.f*std::min(depthJump(a,before),depthJump(b,after))+.025f);
-        };
-        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
-            if(x+1<w&&edge(at(x,y),at(x+1,y),at(std::max(0,x-1),y),at(std::min(w-1,x+2),y))){
-                near(x,y,2);near(x+1,y,2);
-            }
-            if(y+1<h&&edge(at(x,y),at(x,y+1),at(x,std::max(0,y-1)),at(x,std::min(h-1,y+2)))){
-                near(x,y,2);near(x,y+1,2);
-            }
-        }
         // Thin opaque source boxes may be missed by all center samples.
         // Mark their actual projected edges, never stamp fictitious depths.
         const V L=zshadow::direction(m);
@@ -156,7 +216,8 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
         if(written!=kept){clearAtlas();return;}
         m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=rows;m.edgeRefined=kept;m.edgeRequested=requested;
     } catch(const std::bad_alloc&){
-        // No partially published atlas. Existing immutable center map valid.
+        // No partially published atlas or rank cache.
+        if(depthRanks)depthRanks->clear();
         m.edgeAtlas.clear();m.edgeAtlasHeight=0;m.edgeRefined=0;
     }
 }

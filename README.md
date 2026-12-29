@@ -1,5 +1,13 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.028 — contours d’ombres adaptatifs
+
+La reconstruction des contours parcourait encore toute la carte après chaque mouvement. Le module `shadow_regions_v18` 002 conserve les rangs issus de la profondeur et recalcule les tuiles affectées avec une marge de voisinage. Une modification étendue ou un cache absent déclenche le parcours complet. Les rangs des boîtes fines sont reconstruits depuis la scène à chaque passage.
+
+Sur 50 scénarios synthétiques Python, la médiane de calcul des rangs et de sélection passe de 22,20 ms à 3,03 ms avec les régions adaptatives. Ces chiffres ne mesurent ni le rendu natif ni les rayons GPU. Un contrôle séparé de l’algorithme de tuiles sur 150 cas synthétiques a retrouvé les rangs du parcours intégral.
+
+Un test natif de comparaison est ajouté aux sources. Aucune compilation ni mesure matérielle n’a été lancée. Les ombres dynamiques restent générées sur CPU.
+
 ## WARP V18.027 — ombres et objets mobiles
 
 La campagne de mesure a montré que les déplacements de la verrière peuvent entraîner plusieurs secondes de préparation des ombres et de la géométrie, alors que le calcul physique lui-même reste court. Les contours d’ombres étaient reconstruits intégralement après chaque mise à jour locale. La révision réduit ce travail et permet aux maillages opaques mobiles compatibles d’utiliser les instances GPU existantes.

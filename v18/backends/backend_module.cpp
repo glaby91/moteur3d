@@ -41,6 +41,7 @@ struct V18BackendScene {
     AdaptedScene adapted;
     uint64_t resourceRevision = 0, transformRevision = 0;
     std::shared_ptr<m3d::ShadowMap> shadow;
+    m3d::zshadow004::DepthRankCache shadowDepthRanks;
     float shadowHour = -1.f;
     uint64_t shadowRevision = 0;
     bool shadowsEnabled = true;
@@ -452,11 +453,14 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                     cse::warp::profile::Scope copy(cse::warp::profile::Stage::ShadowCopy);
                     next=std::make_shared<m3d::ShadowMap>(*scene->shadow);
                 }
-                partial=updateShadowRegions(runtime.renderScene,*next,scene->adapted.shadowDirtyBounds,shadowStats);
+                partial=updateShadowRegions(runtime.renderScene,*next,scene->adapted.shadowDirtyBounds,shadowStats,scene->shadowDepthRanks);
                 if(partial)scene->shadow=std::move(next);
             }
-            if(!partial)scene->shadow=std::make_shared<m3d::ShadowMap>(m3d::buildShadow(runtime.renderScene,shadowStats,
-                m3d::V{shadowDirection[0],shadowDirection[1],shadowDirection[2]}));
+            if(!partial) {
+                scene->shadowDepthRanks.clear();
+                scene->shadow=std::make_shared<m3d::ShadowMap>(m3d::buildShadow(runtime.renderScene,shadowStats,
+                    m3d::V{shadowDirection[0],shadowDirection[1],shadowDirection[2]}));
+            }
             if (!shadowsEnabled) {
                 auto& map=*scene->shadow;
                 std::fill(map.d.begin(),map.d.end(),m3d::INF);

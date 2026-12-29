@@ -14,7 +14,8 @@ namespace cse::warp::v18backends {
 // Re-trace only rays crossing old or new world-space bounds. Projection and
 // light must remain unchanged; callers perform a full fit when that is unsafe.
 inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
-    const std::vector<std::pair<m3d::V,m3d::V>>& dirty,m3d::Stats& stats) {
+    const std::vector<std::pair<m3d::V,m3d::V>>& dirty,m3d::Stats& stats,
+    m3d::zshadow004::DepthRankCache& depthRanks) {
     using namespace m3d;
     const int width=shadowWidth(target),height=target.size;
     if(dirty.empty() || width<5 || height<5 ||
@@ -119,7 +120,7 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
             profile::Scope timing(profile::Stage::ShadowEdges);
             std::vector<uint8_t> edgeTiles;
             if(!markTiles(width,height,4,2.f*next.span/height,0.f,0.f,edgeTiles))return false;
-            zshadow004::build(next,scene,stats,&edgeTiles);
+            zshadow004::build(next,scene,stats,&edgeTiles,&depthRanks);
         }
         stampImmutableShadow(next);
         return true;

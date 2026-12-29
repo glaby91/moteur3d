@@ -1015,12 +1015,12 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Projected dirty-region shadow depth updates and reuse of unchanged subtexel edge samples. Dynamic shadow depth remains CPU-generated.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse.",
       "dependencies": [
         "function_profile"
       ],
