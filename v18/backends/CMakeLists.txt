@@ -11,6 +11,15 @@ function(warp_v18_backend name id define renderer)
         set(module_id lumatrace2)
     endif()
     m3d_render_module_revision("${V18_MODULE_MANIFEST}" "${module_id}" module_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" object_first_visibility visibility_revision)
+    m3d_render_module_revision("${V18_MODULE_MANIFEST}" shadow_regions_v18 shadow_revision)
+    if(V18_ENGINE_BUILD LESS 10)
+        set(engine_build_label "00${V18_ENGINE_BUILD}")
+    elseif(V18_ENGINE_BUILD LESS 100)
+        set(engine_build_label "0${V18_ENGINE_BUILD}")
+    else()
+        set(engine_build_label "${V18_ENGINE_BUILD}")
+    endif()
     m3d_render_module_revision("${V18_MODULE_MANIFEST}" z_escargot esc_revision)
     m3d_render_module_revision("${V18_MODULE_MANIFEST}" zreflect_optical reflect_revision)
     m3d_render_module_revision("${V18_MODULE_MANIFEST}" z_memory memory_revision)
@@ -26,7 +35,7 @@ function(warp_v18_backend name id define renderer)
         "${V18_REPOSITORY_ROOT}/v17")
     target_compile_definitions(warp_v18_backend_${name} PRIVATE
         CSE_WARP_BACKEND_BUILD CSE_BACKEND_BUILD CSE_WARP_V18_BACKEND_ID="${id}" ${define}
-        CSE_WARP_V18_BACKEND_VERSION="18.019/${module_id}-${module_revision}"
+        CSE_WARP_V18_BACKEND_VERSION="${V18_ENGINE_MAJOR}.${engine_build_label}/${module_id}-${module_revision}/visibility-${visibility_revision}/shadows-${shadow_revision}"
         CSE_WARP_V18_ESC_REV="${esc_revision}" CSE_WARP_V18_REFLECT_REV="${reflect_revision}"
         CSE_WARP_V18_MEMORY_REV="${memory_revision}" CSE_WARP_V18_LT_REV="${lt_revision}"
         NOMINMAX WIN32_LEAN_AND_MEAN)

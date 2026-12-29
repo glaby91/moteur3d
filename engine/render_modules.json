@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],
@@ -830,21 +830,21 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Object-first visibility, shared mesh instancing, conservative optional Hi-Z and incremental raster updates.",
+      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates.",
       "dependencies": [
         "object_scene_runtime",
-        "render_request"
+        "render_request",
+        "shadow_regions_v18"
       ],
       "sources": [
         "v18/backends/v18_scene_adapter.cpp",
         "v18/backends/v18_scene_adapter.h",
         "v18/backends/scene_refit.h",
-        "v18/backends/shadow_regions.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_draw_spans.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_occlusion.h",
         "v17/vulkan/shaders/object_cull.comp",
@@ -1011,6 +1011,22 @@
         "v18/nru/nru_composer.cpp",
         "v18/nru/nru_render.cpp",
         "v18/nru/nru_backend.cpp"
+      ]
+    },
+    {
+      "id": "shadow_regions_v18",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": false,
+      "description": "Projected dirty-region shadow depth updates and reuse of unchanged subtexel edge samples. Dynamic shadow depth remains CPU-generated.",
+      "dependencies": [
+        "function_profile"
+      ],
+      "sources": [
+        "v18/backends/shadow_regions.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow004.h"
       ]
     }
   ]

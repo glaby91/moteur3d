@@ -23,7 +23,7 @@ struct GenericInstances {
         if((opt&&std::strcmp(opt,"0")==0)||scene.sourceMeshBatches.empty())return false;
         uint64_t vertices=0,instances=0;
         for(const auto& batch:scene.sourceMeshBatches){
-            if(batch.prototype.empty()||batch.instances.size()<2)return false;
+            if(batch.prototype.empty()||batch.instances.empty())return false;
             vertices+=uint64_t(batch.prototype.size())*3;instances+=batch.instances.size();
             if(vertices>12000000u||instances>std::numeric_limits<uint32_t>::max()/sizeof(InstanceTransform))return false;
             for(const auto& inst:batch.instances){

@@ -369,11 +369,11 @@ struct NormalTransform {
     }
 };
 
-void appendTriangle(Scene& scene, V a, V b, V c, V na, V nb, V nc,
+bool makeTriangle(Obj& result, V a, V b, V c, V na, V nb, V nc,
                     V uva, V uvb, V uvc, uint8_t material) {
     const V edge1 = b - a, edge2 = c - a;
     const V face = norm(cross(edge1, edge2));
-    if (!finite(face.x) || !finite(face.y) || !finite(face.z) || length(face) < 1.e-8f) return;
+    if (!finite(face.x) || !finite(face.y) || !finite(face.z) || length(face) < 1.e-8f) return false;
     Obj o;
     o.kind = Kind::Triangle;
     o.mat = material;
@@ -391,7 +391,14 @@ void appendTriangle(Scene& scene, V a, V b, V c, V na, V nb, V nc,
     o.uv2.z = dot(edge2, edge2);
     const float det = o.uv0.z * o.uv2.z - o.uv1.z * o.uv1.z;
     o.len2 = std::abs(det) > 1.e-20f ? 1.f / det : 0.f;
-    scene.obj.push_back(o);
+    result=o;
+    return true;
+}
+
+void appendTriangle(Scene& scene, V a, V b, V c, V na, V nb, V nc,
+                    V uva, V uvb, V uvc, uint8_t material) {
+    Obj o;
+    if(makeTriangle(o,a,b,c,na,nb,nc,uva,uvb,uvc,material))scene.obj.push_back(o);
 }
 
 V centroid(const Obj& o) { return (o.mn + o.mx) * .5f; }
@@ -697,7 +704,10 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
             groups[{item.mesh_index,item.material_index}].push_back(i);
         }
         for(const auto& group:groups){
-            if(group.second.size()<2)continue;
+            if(group.second.size()<2){
+                ranges.at(source.draw_items[group.second.front()].item_id).allowDynamicInstance=true;
+                continue;
+            }
             const auto& first=source.draw_items[group.second.front()];
             bool ok=false;
             const QMatrix4x4 inverse=matrixFromColumns(first.world_from_local).inverted(&ok);
@@ -791,8 +801,33 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         const auto it=movedBoxes.find(box.firstTriangle);
         return it!=movedBoxes.end() && !axisAligned(it->second->world.data());
     }),boxes.end());
-    Scene scratch;
     for (auto& change : changes) {
+        auto& range=*change.range;
+        // Promote a previously unique opaque mesh on first movement. Existing
+        // repeated meshes already have a batch. Optical geometry keeps its
+        // original submission path.
+        if(range.allowDynamicInstance && !range.opticalIndexed &&
+           range.meshBatch==size_t(-1) && range.count>0) {
+            bool invertible=false;
+            const QMatrix4x4 inverse=matrixFromColumns(range.world.data()).inverted(&invertible);
+            if(invertible) {
+                SourceMeshBatch batch;
+                for(int c=0;c<4;++c)for(int r=0;r<4;++r)
+                    batch.referenceInverse[c*4+r]=inverse(r,c);
+                batch.prototype.assign(scene.obj.begin()+range.first,
+                                       scene.obj.begin()+range.first+range.count);
+                const auto& bounds=scene.sourceObjects[range.sourceObject];
+                SourceMeshInstance instance;
+                instance.firstTriangle=uint32_t(range.first);
+                instance.triangleCount=uint32_t(range.count);
+                instance.mn=bounds.mn;instance.mx=bounds.mx;
+                if(instanceTransform(range.world.data(),batch.referenceInverse,instance.transform)) {
+                    batch.instances.push_back(instance);
+                    range.meshBatch=scene.sourceMeshBatches.size();range.meshInstance=0;
+                    scene.sourceMeshBatches.push_back(std::move(batch));
+                }
+            }
+        }
         float m[16];
         for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c*4+r] = change.relative(r,c);
         NormalTransform normalTransform;
@@ -805,11 +840,12 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
             V na{}, nb{}, nc{};
             if (!normalTransform.apply(tri.n0, na) || !normalTransform.apply(tri.n1, nb) ||
                 !normalTransform.apply(tri.n2, nc)) { error = "singular V18 transform"; return false; }
-            scratch.obj.clear();
-            appendTriangle(scratch, transformPoint(m, tri.a), transformPoint(m, tri.b), transformPoint(m, tri.c),
-                na, nb, nc, tri.uv0, tri.uv1, tri.uv2, tri.mat);
-            if (scratch.obj.empty()) { error = "degenerate V18 transform"; return false; }
-            tri = scratch.obj.front();
+            Obj updated;
+            if(!makeTriangle(updated,transformPoint(m,tri.a),transformPoint(m,tri.b),transformPoint(m,tri.c),
+                na,nb,nc,tri.uv0,tri.uv1,tri.uv2,tri.mat)) {
+                error="degenerate V18 transform";return false;
+            }
+            tri=updated;
             object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
             object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
         }

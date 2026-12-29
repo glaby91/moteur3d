@@ -40,5 +40,26 @@ int main(){
     SourceObject other;other.firstTriangle=9;other.transformRevision=3;
     scene.sourceObjects.push_back(other);
     if(plan.update(scene,[&](uint32_t,const InstanceTransform&){std::abort();}))return 4;
+    // A unique moving mesh uses the same transform-only submission path.
+    Scene single;
+    single.gpuGeometryRevision=1;
+    single.obj.resize(1);
+    SourceMeshBatch unique;unique.prototype.resize(1);
+    SourceMeshInstance instance;instance.firstTriangle=0;instance.triangleCount=1;
+    unique.instances.push_back(instance);
+    single.sourceMeshBatches.push_back(unique);
+    SourceObject source;source.firstTriangle=0;source.triangleCount=1;
+    single.sourceObjects.push_back(source);
+    GenericInstances uniquePlan;
+    std::vector<uint8_t> uniqueSkip;
+    if(!uniquePlan.prepare(single,uniqueSkip)||uniqueSkip.size()!=1||!uniqueSkip[0])return 5;
+    single.gpuGeometryRevision=2;
+    single.sourceObjects[0].transformRevision=2;
+    single.sourceMeshBatches[0].instances[0].transformRevision=2;
+    unsigned uniqueUploads=0;
+    if(!uniquePlan.update(single,[&](uint32_t slot,const InstanceTransform&){
+        if(slot!=0)std::abort();
+        ++uniqueUploads;
+    })||uniqueUploads!=1)return 6;
     return 0;
 }

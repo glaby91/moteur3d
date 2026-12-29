@@ -41,7 +41,8 @@ inline float cell(const ShadowMap& m,int x,int y,float receiver,float rx,float r
     if(st)++st->depthReads;
     return receiver<=m.d[size_t(y)*shadowWidth(m)+x]+bias?1.f:0.f;
 }
-inline void build(ShadowMap& m,const Scene& s,Stats& st){
+inline void build(ShadowMap& m,const Scene& s,Stats& st,
+                  const std::vector<uint8_t>* dirtyTiles=nullptr){
     const int w=shadowWidth(m),h=m.size;
     if(w<5||h<5||w>4096||h>4096||m.d.size()!=size_t(w)*h||!(m.span>0.f))return;
     const size_t n=size_t(w)*h;
@@ -114,14 +115,14 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st){
             }
         }
         uint32_t requested=0;for(auto rank:mark)requested+=rank!=0;
-        m.edgeRequested=requested;
-        if(!requested)return;
+        const auto clearAtlas=[&](){m.edgeAtlas.clear();m.edgeAtlasHeight=m.edgeRefined=0;m.edgeRequested=requested;};
+        if(!requested){clearAtlas();return;}
         // Bound memory and work, protect thin geometry before generic edges.
         uint32_t kept=0;
         for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank){
             if(kept<shadowEdgeMaxCells){cell=1;++kept;}else cell=0;
         }
-        if(!kept)return;
+        if(!kept){clearAtlas();return;}
         const uint32_t rows=headerRows(w,h)+(kept+shadowEdgeAtlasWidth-1u)/shadowEdgeAtlasWidth;
         std::vector<std::array<float,4>> atlas(size_t(rows)*shadowEdgeAtlasWidth);
         const size_t dataStart=size_t(headerRows(w,h))*shadowEdgeAtlasWidth;
@@ -135,8 +136,15 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st){
                 const int x=tx*4+lx,y=ty*4+ly;
                 if(x>=w||y>=h||!mark[size_t(y)*w+x])continue;
                 mask|=1u<<uint32_t(ly*4+lx);
-                const float vx=(x+.5f-w*.5f)*pitch,vy=(y+.5f-h*.5f)*pitch;
                 auto& samples=atlas[dataStart+written++];
+                // The old atlas remains immutable until publication. Reuse its
+                // subtexel samples only outside every changed projected bound.
+                size_t oldOffset=0;
+                if(dirtyTiles && dirtyTiles->size()==size_t(tw)*th &&
+                   !(*dirtyTiles)[size_t(ty)*tw+tx] && edgeOffset(m,x,y,oldOffset)) {
+                    samples=m.edgeAtlas[oldOffset];continue;
+                }
+                const float vx=(x+.5f-w*.5f)*pitch,vy=(y+.5f-h*.5f)*pitch;
                 for(int j=0;j<2;++j)for(int i=0;i<2;++i){
                     const Ray ray{m.base+L*m.dist+m.dualRight*(vx+(i?.25f:-.25f)*pitch)+
                         m.dualUp*(vy+(j?.25f:-.25f)*pitch),L*-1.f};
@@ -145,8 +153,8 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st){
             }
             meta[comp+1u]=float(mask);
         }
-        if(written!=kept)return;
-        m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=rows;m.edgeRefined=kept;
+        if(written!=kept){clearAtlas();return;}
+        m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=rows;m.edgeRefined=kept;m.edgeRequested=requested;
     } catch(const std::bad_alloc&){
         // No partially published atlas. Existing immutable center map valid.
         m.edgeAtlas.clear();m.edgeAtlasHeight=0;m.edgeRefined=0;

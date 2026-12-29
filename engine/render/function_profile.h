@@ -12,14 +12,16 @@ namespace cse::warp::profile {
 enum class Stage : size_t {
     Scene, Camera, Lighting, Shadows, CpuRender, CpuIntegrate, CpuPost,
     DxSubmit, DxDevice, DxScene, DxTargets, DxShadow, DxReadback, DxMap, DxConvert,
-    OpticalPlan, OpticalRender, Vulkan, Compute, Output, CpuWorker, Count
+    OpticalPlan, OpticalRender, Vulkan, Compute, Output, CpuWorker,
+    ShadowCopy, ShadowDepth, ShadowEdges, Count
 };
 inline constexpr const char* names[]={
     "Adaptation scène", "Caméra", "Éclairage", "Ombres", "Rendu CPU",
     "Intégration CPU", "Post-traitement CPU", "Soumission DX11",
     "Périphérique DX11", "Géométrie DX11", "Cibles DX11", "Ombres DX11",
     "Lecture GPU → CPU", "Attente Map", "Conversion pixels",
-    "Plan optique", "Rendu optique", "Rendu Vulkan", "Compute", "Copie de sortie", "Travail des threads CPU"
+    "Plan optique", "Rendu optique", "Rendu Vulkan", "Compute", "Copie de sortie", "Travail des threads CPU",
+    "Copie carte d’ombre", "Profondeur des ombres", "Contours des ombres"
 };
 constexpr size_t count=static_cast<size_t>(Stage::Count);
 using Clock=std::chrono::steady_clock;

@@ -447,7 +447,11 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                scene->shadowHour==request.shadowHour && scene->shadowDirection==shadowDirection &&
                !scene->adapted.shadowDirtyBounds.empty()) {
                 // A renderer may retain a reference to the old immutable map.
-                auto next=std::make_shared<m3d::ShadowMap>(*scene->shadow);
+                std::shared_ptr<m3d::ShadowMap> next;
+                {
+                    cse::warp::profile::Scope copy(cse::warp::profile::Stage::ShadowCopy);
+                    next=std::make_shared<m3d::ShadowMap>(*scene->shadow);
+                }
                 partial=updateShadowRegions(runtime.renderScene,*next,scene->adapted.shadowDirtyBounds,shadowStats);
                 if(partial)scene->shadow=std::move(next);
             }

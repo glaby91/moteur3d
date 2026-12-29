@@ -1,4 +1,20 @@
-# CSE WARP — moteur 3D V17
+# CSE WARP — moteur 3D
+
+## WARP V18.027 — ombres et objets mobiles
+
+La campagne de mesure a montré que les déplacements de la verrière peuvent entraîner plusieurs secondes de préparation des ombres et de la géométrie, alors que le calcul physique lui-même reste court. Les contours d’ombres étaient reconstruits intégralement après chaque mise à jour locale. La révision réduit ce travail et permet aux maillages opaques mobiles compatibles d’utiliser les instances GPU existantes.
+
+| Module | Révision | Changement |
+|---|---|---|
+| `object_first_visibility` | 004 | Promotion des maillages opaques uniques en instances lors du premier déplacement. Les déplacements suivants peuvent mettre à jour les transformations GPU. |
+| `shadow_regions_v18` | 001 | Mise à jour des profondeurs par régions projetées, parallélisation des régions suffisamment grandes et réutilisation des échantillons de contour hors des zones affectées. |
+| `function_profile` | 002 | Mesures séparées pour la copie, la profondeur et les contours de la carte d’ombre. |
+
+Les chemins DX11 et Vulkan conservent leurs mécanismes d’instances existants lorsqu’ils sont compatibles. Le BVH conserve son refit local. Le premier déplacement peut encore provoquer une préparation GPU et les triangles en espace monde restent nécessaires aux requêtes CPU. Les chemins optiques ou transparents gardent leur traitement existant.
+
+La génération des ombres dynamiques reste effectuée sur CPU dans cette révision. Un passage d’ombres dynamiques entièrement GPU reste à développer et à valider pour chaque backend. Aucune compilation ni mesure matérielle n’a été lancée pour V18.027. Une nouvelle campagne sur la verrière est nécessaire pour quantifier le gain.
+
+## CSE WARP — moteur 3D V17
 
 ## GENESIS 008 / WARP V17.039 — état candidat
 - Interface 013, gestion des profils 001, cache DXBC 001, laboratoire GENESIS 008. [Index des modules](v17/tools/MODULE_INDEX_GENESIS008.json).
