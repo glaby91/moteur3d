@@ -151,13 +151,13 @@ bool Runtime::queueTransform(std::string instanceId, Transform localTransform) {
 bool Runtime::queuePartOffset(std::string instanceId, std::string partId, Vec3 offset) {
     if (instanceId.empty() || partId.empty() || !finite(offset)) return false;
     std::lock_guard<std::mutex> lock(pendingMutex_);
-    pendingPartOffsets_.push_back({std::move(instanceId), std::move(partId), offset});
+    pendingPartOffsets_[{std::move(instanceId),std::move(partId)}]=offset;
     return true;
 }
 
 bool Runtime::applyPendingTransforms(std::string& error) {
     std::vector<TransformCommand> commands;
-    std::vector<PartOffsetCommand> offsets;
+    std::map<std::pair<std::string,std::string>,Vec3> offsets;
     {
         std::lock_guard<std::mutex> lock(pendingMutex_);
         commands.swap(pending_);
@@ -167,11 +167,8 @@ bool Runtime::applyPendingTransforms(std::string& error) {
 
     // Physics may enqueue several positions for one part before a frame.
     // Apply only its most recent position to avoid repeating scene updates.
-    std::map<std::pair<std::string,std::string>,Vec3> latestOffsets;
-    for (const auto& offset : offsets)
-        latestOffsets[{offset.instanceId,offset.partId}]=offset.offset;
     std::vector<std::pair<size_t, Vec3>> partChanges;
-    for (const auto& entry : latestOffsets) {
+    for (const auto& entry : offsets) {
         const auto& instanceId=entry.first.first;
         const auto& partId=entry.first.second;
         const auto range = drawItemsByInstance_.find(instanceId);

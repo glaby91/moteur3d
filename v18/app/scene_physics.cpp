@@ -82,17 +82,43 @@ bool ScenePhysics::configure(int index, float speed, float force, float resistan
     if (index<0 || index>=int(joints_.size())) return false;
     return world_.configureSlider(joints_[size_t(index)].slider,speed,force,resistance);
 }
-void ScenePhysics::step(float seconds) {
+void ScenePhysics::step(float seconds,bool queueToScene) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Physics);
     if (!enabled_) return;
     world_.step(seconds);
+    bool changed=false;
     for (auto& j:joints_) {
         const auto* s=world_.slider(j.slider);
         if (!s || std::abs(s->offset-j.last)<1.e-6f) continue;
         j.last=s->offset;
-        runtime_->queuePartOffset(j.instance,j.part,{j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last});
+        changed=true;
+        j.revision=sequence_+1;
+        if(queueToScene)runtime_->queuePartOffset(j.instance,j.part,
+            {j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last});
     }
+    if(changed)++sequence_;
+}
+bool ScenePhysics::publishLatest(std::string& error,std::uint64_t& sequence) {
+    std::vector<Joint> poses;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        sequence=sequence_;
+        if(sequence!=publishedSequence_)
+            for(const auto& joint:joints_)
+                if(joint.revision>publishedSequence_)poses.push_back(joint);
+    }
+    // Scene updates may be expensive. The physics thread does not wait for them.
+    if(!runtime_) { error="Scene physique absente";return false; }
+    for(const auto& j:poses) {
+        if(!runtime_->queuePartOffset(j.instance,j.part,
+            {j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last})) {
+            error="Position physique invalide";return false;
+        }
+    }
+    if(!runtime_->applyPendingTransforms(error))return false;
+    publishedSequence_=sequence;
+    return true;
 }
 QJsonArray ScenePhysics::state() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);

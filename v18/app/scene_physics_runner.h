@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -12,10 +13,16 @@ public:
     ScenePhysicsRunner(const ScenePhysicsRunner&)=delete;
     ScenePhysicsRunner& operator=(const ScenePhysicsRunner&)=delete;
     bool takeChanged() { return changed_.exchange(false); }
+    // Presentation cadence chooses the integration interval, never elapsed time.
+    void setPresentationFps(double fps,double renderMilliseconds);
+    double targetHz() const { return targetHz_.load(); }
 private:
     void run();
     ScenePhysics& physics_;
     std::atomic<bool> changed_{false};
+    std::atomic<double> targetHz_{60.0};
+    // Updated only on the presentation thread.
+    std::chrono::steady_clock::time_point lastRateUpdate_{};
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stop_=false;

@@ -1,5 +1,11 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.032 — cadence physique et présentation
+
+La physique avance selon une horloge monotone indépendante du rendu. La cadence d’intégration est ajustée à partir de la fréquence de présentation mesurée, entre 35 et 200 Hz. Les positions modifiées restent dans la mémoire de la scène physique. Le rendu récupère une copie cohérente des seules articulations modifiées quand il est prêt. Une seule image interactive est en cours de préparation ou de rendu à la fois, et les changements en attente sont regroupés par pièce. Si le rendu prend du retard, il affiche le dernier état disponible et le statut indique les pas non affichés. Aucun pas physique n’attend la présentation. Le temps simulé rattrape le temps écoulé par des pas bornés.
+
+Modules modifiés `object_scene_runtime` 005 et `v18_viewer` 012. En dessous de 35 images/s, la physique reste à au moins 35 Hz. La cadence de présentation réelle dépend du matériel.
+
 ## WARP V18.031 — audit des limites et mises à jour locales
 
 Les entrées physiques non finies sont rejetées, les déplacements du contrôleur sont bornés et les transformations des instances sont contrôlées avant leur application. Le refit BVH vérifie ses plages. Les boîtes analytiques déplacées sont mises à jour en un seul parcours. La validation du contrat de rendu couvre aussi les axes de caméra et les paramètres météo.

@@ -192,6 +192,8 @@ public:
     std::function<void(const QString&)> error;
     std::function<void(const QString&)> log;
     std::function<void(const QString&)> diagnostics;
+    std::function<void(double,double)> presentationRate;
+    void setScenePhysics(ScenePhysics* physics) { physics_=physics; }
     bool automated = false;
 
     void setCamera(int index) {
@@ -304,7 +306,10 @@ public:
         cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::FramePrepare);
         if (width()<1 || height()<1) return "Fenêtre de rendu vide";
         std::string message;
-        if (!scene_.runtime->applyPendingTransforms(message)) return QString::fromStdString(message);
+        preparedPhysicsStep_=0;
+        const bool published=physics_ ? physics_->publishLatest(message,preparedPhysicsStep_) :
+            scene_.runtime->applyPendingTransforms(message);
+        if (!published) return QString::fromStdString(message);
         request_.scene=render::makeSceneDrawView(scene_.runtime);
         const auto ratio=devicePixelRatioF();
         const QSize size=renderSize_.isEmpty() ? QSize(qRound(width()*ratio),qRound(height()*ratio)) : renderSize_;
@@ -318,7 +323,28 @@ public:
         ++request_.frameId;
         return {};
     }
-    void acceptFrame(RenderedFrame frame) {
+    void recordPresentation(uint64_t frameId,uint64_t physicsStep,double renderMs) {
+        if(!frameId || frameId<=lastPresentedFrame_)return;
+        lastPresentedFrame_=frameId;
+        const bool physicsAdvanced=physicsStep>lastPresentedPhysicsStep_;
+        if(physicsStep>lastPresentedPhysicsStep_) {
+            if(physicsStep-lastPresentedPhysicsStep_>1)
+                skippedPhysicsSteps_+=physicsStep-lastPresentedPhysicsStep_-1;
+            lastPresentedPhysicsStep_=physicsStep;
+        }
+        using Clock=std::chrono::steady_clock;
+        const auto now=Clock::now();
+        if(hasPresentationTime_) {
+            const double seconds=std::chrono::duration<double>(now-lastPresentationTime_).count();
+            // Include slow frames while physics advances, but exclude idle time.
+            if(seconds>0 && (seconds<=.25 || physicsAdvanced)) {
+                presentationPeriod_=presentationPeriod_>0 ? .85*presentationPeriod_+.15*seconds : seconds;
+                if(presentationRate) presentationRate(1./presentationPeriod_,renderMs);
+            } else presentationPeriod_=0.;
+        }
+        lastPresentationTime_=now;hasPresentationTime_=true;
+    }
+    void acceptFrame(RenderedFrame frame,uint64_t physicsStep=0) {
         if (frame.id<=presented_) return;
         presented_=frame.id;
         if (!frame.error.isEmpty()) {
@@ -329,10 +355,13 @@ public:
             return;
         }
         lastImage_=std::move(frame.image);
+        imageFrameId_=frame.id;imagePhysicsStep_=physicsStep;imageRenderMs_=frame.milliseconds;
+        if(nativeWindow_)recordPresentation(frame.id,physicsStep,frame.milliseconds);
         loading_=false; loadingPulse_.stop();
         if (diagnostics && !frame.diagnostics.isEmpty()) diagnostics(frame.diagnostics);
-        lastFrame=QString("%1 × %2   ·   %3   ·   %4 ms")
-            .arg(frame.size.width()).arg(frame.size.height()).arg(frame.backend).arg(frame.milliseconds,0,'f',1);
+        lastFrame=QString("%1 × %2   ·   %3   ·   %4 ms · Affichage %5 Hz · Pas physiques non affichés %6")
+            .arg(frame.size.width()).arg(frame.size.height()).arg(frame.backend).arg(frame.milliseconds,0,'f',1)
+            .arg(presentationPeriod_>0 ? 1./presentationPeriod_ : 60.,0,'f',1).arg(qulonglong(skippedPhysicsSteps_));
         if (status) status(lastFrame);
     }
     QString renderFrame(QImage* image=nullptr) {
@@ -341,7 +370,7 @@ public:
         auto frame=worker_.renderSync(request_);
         if (!frame.error.isEmpty()) return frame.error;
         if (image) *image=frame.image;
-        acceptFrame(std::move(frame));
+        acceptFrame(std::move(frame),preparedPhysicsStep_);
         if (nativeWindow_) invalidate();
         return {};
     }
@@ -368,17 +397,23 @@ protected:
     }
     void submitDirtyFrame() {
         if (!isVisible() || window()->isMinimized() || !dirty_ || failed_) return;
-        if (dirty_ && !failed_) {
+        if (dirty_ && !failed_ && !rendering_) {
             dirty_=false;
             const auto problem=prepareFrame();
             if (!problem.isEmpty()) {
                 failed_=true;
                 QTimer::singleShot(0,this,[this,problem]{ if (error) error(problem); });
-            } else worker_.submit(request_,[this](RenderedFrame frame) {
-                QMetaObject::invokeMethod(this,[this,frame=std::move(frame)]() mutable {
-                    acceptFrame(std::move(frame)); if (!nativeWindow_) update();
-                },Qt::QueuedConnection);
-            });
+            } else {
+                rendering_=true;
+                worker_.submit(request_,[this,step=preparedPhysicsStep_](RenderedFrame frame) {
+                    QMetaObject::invokeMethod(this,[this,step,frame=std::move(frame)]() mutable {
+                        rendering_=false;
+                        acceptFrame(std::move(frame),step);
+                        if (nativeWindow_) { if(dirty_) invalidate(); }
+                        else update();
+                    },Qt::QueuedConnection);
+                });
+            }
         }
     }
     void showEvent(QShowEvent* event) override {
@@ -411,6 +446,8 @@ protected:
             painter.setPen(QColor("#9fb3c7"));
             painter.drawText(box.adjusted(78,49,-12,-8),Qt::AlignVCenter|Qt::TextWordWrap,"Calcul de la première image…");
         }
+        painter.end();
+        if(!lastImage_.isNull())recordPresentation(imageFrameId_,imagePhysicsStep_,imageRenderMs_);
     }
     void keyPressEvent(QKeyEvent* event) override {
         const int key = event->key();
@@ -539,11 +576,16 @@ private:
     bool loading_=true;
     int pulse_=0;
     quintptr nativeWindow_=0;
-    bool renderScheduled_=false, profiling_=false;
+    bool renderScheduled_=false, profiling_=false, rendering_=false;
     bool walking_=false, physicsEnabled_=true;
     unsigned requestedMsaa_=4;
     bool fastNavigation_=false, navigating_=false;
-    uint64_t presented_=0;
+    uint64_t presented_=0,preparedPhysicsStep_=0,imagePhysicsStep_=0,imageFrameId_=0;
+    uint64_t lastPresentedFrame_=0,lastPresentedPhysicsStep_=0,skippedPhysicsSteps_=0;
+    ScenePhysics* physics_=nullptr;
+    std::chrono::steady_clock::time_point lastPresentationTime_{};
+    double presentationPeriod_=0.,imageRenderMs_=0.;
+    bool hasPresentationTime_=false;
 };
 
 class Viewer final : public QMainWindow {
@@ -989,7 +1031,12 @@ private:
         connect(enabled,&QCheckBox::toggled,this,[this](bool on){ physics_.setEnabled(on); view_->setPhysicsEnabled(on); appendLog(on?"Physique active":"Physique en pause"); });
         physicsDock_=dock("Moteur physique",physics);
         physicsRunner_=std::make_unique<ScenePhysicsRunner>(physics_);
-        physicsTimer_.setInterval(33); physicsClock_.start();
+        view_->setScenePhysics(&physics_);
+        view_->presentationRate=[this](double fps,double renderMs) {
+            if(physicsRunner_)physicsRunner_->setPresentationFps(fps,renderMs);
+        };
+        physicsTimer_.setTimerType(Qt::PreciseTimer);
+        physicsTimer_.setInterval(5); physicsClock_.start();
         connect(&physicsTimer_,&QTimer::timeout,this,[this]{
             if (!physicsRunner_->takeChanged()) return;
             view_->refresh();

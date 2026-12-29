@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <map>
+#include <utility>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -83,7 +85,8 @@ private:
     std::vector<Matrix4> authoredPartTransforms_;
     mutable std::mutex pendingMutex_;
     std::vector<TransformCommand> pending_;
-    std::vector<PartOffsetCommand> pendingPartOffsets_;
+    // Only the latest absolute offset of each part is needed by the renderer.
+    std::map<std::pair<std::string,std::string>,Vec3> pendingPartOffsets_;
     uint64_t revision_ = 0;
 };
 
