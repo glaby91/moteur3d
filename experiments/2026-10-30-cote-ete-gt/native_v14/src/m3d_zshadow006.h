@@ -3,6 +3,26 @@
 #include <new>
 #include <utility>
 namespace m3d::zshadow006 {
+// Optional phase notifications allow hosts to time work without coupling the
+// native renderer to a particular profiler. Notifications are synchronous.
+enum class BuildPhase { Ranks, Thin, Atlas, Rays };
+struct BuildEvents {
+    void* user=nullptr;
+    void (*begin)(void*,BuildPhase)=nullptr;
+    void (*end)(void*)=nullptr;
+};
+class PhaseScope {
+public:
+    PhaseScope(const BuildEvents* events,BuildPhase phase):events_(events) {
+        if(events_ && events_->begin && events_->end) events_->begin(events_->user,phase);
+        else events_=nullptr;
+    }
+    ~PhaseScope(){if(events_)events_->end(events_->user);}
+    PhaseScope(const PhaseScope&)=delete;
+    PhaseScope& operator=(const PhaseScope&)=delete;
+private:
+    const BuildEvents* events_;
+};
 // Sparse true 2x2 depth samples. Original center depth map stays immutable,
 // including optional Escargot/atmosphere users. One RGBA32F texture packs
 // two tile headers per texel (base index, 16-bit mask), then four depths
@@ -223,7 +243,7 @@ inline void updateThinSamples(const ShadowMap& m,std::vector<ThinBounds> boxes,D
 }
 inline void build(ShadowMap& m,const Scene& s,Stats& st,
                   const std::vector<uint8_t>* dirtyTiles=nullptr,
-                  DepthRankCache* depthRanks=nullptr){
+                  DepthRankCache* depthRanks=nullptr,const BuildEvents* events=nullptr){
     const int w=shadowWidth(m),h=m.size;
     if(w<5||h<5||w>4096||h>4096||m.d.size()!=size_t(w)*h||!(m.span>0.f))return;
     const float pitch=2.f*m.span/h;
@@ -231,10 +251,13 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
     try {
         DepthRankCache temporary;
         auto& cache=depthRanks?*depthRanks:temporary;
-        updateDepthRanks(m,dirtyTiles,cache);
+        {
+            PhaseScope timing(events,BuildPhase::Ranks);
+            updateDepthRanks(m,dirtyTiles,cache);
+        }
         // Thin source boxes can change independently of depth edges. Reapply
         // their ranks from the current scene on every build.
-        std::vector<uint8_t> mark=cache.ranks;
+        std::vector<uint8_t> mark;
         auto at=[&](int x,int y){return m.d[size_t(y)*w+x];};
         auto near=[&](int x,int y,uint8_t rank){
             if(x<0||y<0||x>=w||y>=h)return;
@@ -252,59 +275,80 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
             if(z<=far+.25f)near(x,y,3);
             return true;
         };
-        auto boxes=thinBounds(s,pitch);
-        if(depthRanks) {
-            updateThinSamples(m,std::move(boxes),cache);
-            if(cache.thinComplete) {
-                for(const auto& sample:cache.thinSamples)
-                    applyThin(int(sample.index%uint32_t(w)),int(sample.index/uint32_t(w)),sample.depth);
-            } else visitThinEdges(m,cache.thinBoxes,applyThin);
-        } else visitThinEdges(m,boxes,applyThin);
-        uint32_t requested=0;for(auto rank:mark)requested+=rank!=0;
-        const auto clearAtlas=[&](){m.edgeAtlas.clear();m.edgeAtlasHeight=m.edgeRefined=0;m.edgeRequested=requested;};
-        if(!requested){clearAtlas();return;}
-        // Preserve raster order and thin-box priority when the atlas is full.
-        // The common case needs no additional full-map selection passes.
-        uint32_t kept=requested;
-        if(requested>shadowEdgeMaxCells) {
-            kept=0;
-            for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank) {
-                if(kept<shadowEdgeMaxCells)++kept;else cell=0;
-            }
+        {
+            PhaseScope timing(events,BuildPhase::Thin);
+            mark=cache.ranks;
+            auto boxes=thinBounds(s,pitch);
+            if(depthRanks) {
+                updateThinSamples(m,std::move(boxes),cache);
+                if(cache.thinComplete) {
+                    for(const auto& sample:cache.thinSamples)
+                        applyThin(int(sample.index%uint32_t(w)),int(sample.index/uint32_t(w)),sample.depth);
+                } else visitThinEdges(m,cache.thinBoxes,applyThin);
+            } else visitThinEdges(m,boxes,applyThin);
         }
-        if(!kept){clearAtlas();return;}
-        const uint32_t rows=headerRows(w,h)+(kept+shadowEdgeAtlasWidth-1u)/shadowEdgeAtlasWidth;
-        std::vector<std::array<float,4>> atlas(size_t(rows)*shadowEdgeAtlasWidth);
-        const size_t dataStart=size_t(headerRows(w,h))*shadowEdgeAtlasWidth;
-        uint32_t written=0;
-        const int tw=(w+3)/4,th=(h+3)/4;
-        for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx){
-            const uint32_t tile=uint32_t(ty*tw+tx),comp=(tile&1u)*2u;
-            auto& meta=atlas[tile>>1u];meta[comp]=float(written);
-            uint32_t mask=0;
-            for(int ly=0;ly<4;++ly)for(int lx=0;lx<4;++lx){
-                const int x=tx*4+lx,y=ty*4+ly;
-                if(x>=w||y>=h||!mark[size_t(y)*w+x])continue;
-                mask|=1u<<uint32_t(ly*4+lx);
-                auto& samples=atlas[dataStart+written++];
-                // The old atlas remains immutable until publication. Reuse its
-                // subtexel samples only outside every changed projected bound.
-                size_t oldOffset=0;
-                if(dirtyTiles && dirtyTiles->size()==size_t(tw)*th &&
-                   !(*dirtyTiles)[size_t(ty)*tw+tx] && edgeOffset(m,x,y,oldOffset)) {
-                    samples=m.edgeAtlas[oldOffset];continue;
+        struct PendingCell { int x,y;size_t offset; };
+        std::vector<PendingCell> pending;
+        std::vector<std::array<float,4>> atlas;
+        uint32_t requested=0,kept=0,atlasRows=0;
+        {
+            PhaseScope timing(events,BuildPhase::Atlas);
+            for(auto rank:mark)requested+=rank!=0;
+            const auto clearAtlas=[&](){m.edgeAtlas.clear();m.edgeAtlasHeight=m.edgeRefined=0;m.edgeRequested=requested;};
+            if(!requested){clearAtlas();return;}
+            // Preserve raster order and thin-box priority when the atlas is full.
+            // The common case needs no additional full-map selection passes.
+            kept=requested;
+            if(requested>shadowEdgeMaxCells) {
+                kept=0;
+                for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank) {
+                    if(kept<shadowEdgeMaxCells)++kept;else cell=0;
                 }
-                const float vx=(x+.5f-w*.5f)*pitch,vy=(y+.5f-h*.5f)*pitch;
+            }
+            if(!kept){clearAtlas();return;}
+            atlasRows=headerRows(w,h)+(kept+shadowEdgeAtlasWidth-1u)/shadowEdgeAtlasWidth;
+            atlas.resize(size_t(atlasRows)*shadowEdgeAtlasWidth);
+            if(!dirtyTiles)pending.reserve(kept);
+            const size_t dataStart=size_t(headerRows(w,h))*shadowEdgeAtlasWidth;
+            uint32_t written=0;
+            const int tw=(w+3)/4,th=(h+3)/4;
+            for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx){
+                const uint32_t tile=uint32_t(ty*tw+tx),comp=(tile&1u)*2u;
+                auto& meta=atlas[tile>>1u];meta[comp]=float(written);
+                uint32_t mask=0;
+                for(int ly=0;ly<4;++ly)for(int lx=0;lx<4;++lx){
+                    const int x=tx*4+lx,y=ty*4+ly;
+                    if(x>=w||y>=h||!mark[size_t(y)*w+x])continue;
+                    mask|=1u<<uint32_t(ly*4+lx);
+                    const size_t offset=dataStart+written++;
+                    auto& samples=atlas[offset];
+                    // The old atlas remains immutable until publication. Reuse its
+                    // subtexel samples only outside every changed projected bound.
+                    size_t oldOffset=0;
+                    if(dirtyTiles && dirtyTiles->size()==size_t(tw)*th &&
+                       !(*dirtyTiles)[size_t(ty)*tw+tx] && edgeOffset(m,x,y,oldOffset)) {
+                        samples=m.edgeAtlas[oldOffset];continue;
+                    }
+                    pending.push_back({x,y,offset});
+                }
+                meta[comp+1u]=float(mask);
+            }
+            if(written!=kept){clearAtlas();return;}
+        }
+        {
+            PhaseScope timing(events,BuildPhase::Rays);
+            for(const auto& cell:pending) {
+                const float vx=(cell.x+.5f-w*.5f)*pitch,vy=(cell.y+.5f-h*.5f)*pitch;
+                auto& samples=atlas[cell.offset];
                 for(int j=0;j<2;++j)for(int i=0;i<2;++i){
                     const Ray ray{m.base+L*m.dist+m.dualRight*(vx+(i?.25f:-.25f)*pitch)+
                         m.dualUp*(vy+(j?.25f:-.25f)*pitch),L*-1.f};
                     Hit hit;closest(s,ray,hit,&st,false,-1,true);samples[j*2+i]=hit.t;
                 }
             }
-            meta[comp+1u]=float(mask);
         }
-        if(written!=kept){clearAtlas();return;}
-        m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=rows;m.edgeRefined=kept;m.edgeRequested=requested;
+        m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=atlasRows;
+        m.edgeRefined=kept;m.edgeRequested=requested;
     } catch(const std::bad_alloc&){
         // No partially published atlas or rank cache.
         if(depthRanks)depthRanks->clear();

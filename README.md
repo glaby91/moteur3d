@@ -1,5 +1,16 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.043 — coût des ombres pendant les mouvements
+
+La campagne V18.042 a montré un premier déplacement coûteux, surtout dans les contours d’ombre. La carte initiale conserve maintenant les classements de profondeur et les projections des objets fins pour les mises à jour suivantes. Lorsque les ombres sont coupées, le moteur fournit une carte neutre sans tracer les rayons de la scène.
+
+Le profilage sépare l’ajustement, les rayons proches et globaux, le classement, les contours fins, l’assemblage de l’atlas et ses rayons. Le transfert de pixels DX11/LumaTrace évite une copie intermédiaire dans le cas des pixels déjà empaquetés. La conversion opaque DX11 utilise SSE2 lorsqu’il est disponible.
+
+Les gains sur la machine cible restent à mesurer. La campagne **Échanges V18.042** reste utilisable pour comparer les mêmes poses. Voir [les mesures d’ombres](v18/docs/shadow-performance-043.md).
+
+Modules révisés `function_profile` 005, `shadow_regions_v18` 008 et `d3d11_raster` 035.
+
+
 ## WARP V18.042 — campagne des échanges
 
 Le laboratoire propose un scénario en ligne pour comparer DX11, Vulkan et

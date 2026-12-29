@@ -4,12 +4,12 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Opt-in frame function spans and application-wide activity counters. R004 adds LT surface catalogue and BVH upload spans.",
+      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays.",
       "sources": [
         "engine/render/function_profile.h",
         "engine/render/function_profile.cpp"
@@ -260,7 +260,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "034",
+      "revision": "035",
       "engines": [
         "v16",
         "v17",
@@ -282,9 +282,10 @@
       ,"raster_object_updates_v18"],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback."
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback. R035 converts opaque GPU readback in four-pixel blocks on SSE2 systems, with scalar and alpha-preserving fallbacks."
     },
     {
       "id": "lumatrace_cpu",
@@ -1110,12 +1111,12 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled.",
       "dependencies": [
         "function_profile"
       ],

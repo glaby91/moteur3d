@@ -5,12 +5,63 @@
 #include <algorithm>
 #include <cmath>
 #include <future>
+#include <optional>
 #include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
 namespace cse::warp::v18backends {
+// The native shadow builder emits sequential phase events. Bind them to the
+// current frame profiler without imposing a dependency on legacy renderers.
+class ShadowPhaseProfile {
+    std::optional<profile::Scope> scope_;
+public:
+    m3d::zshadow006::BuildEvents events() {
+        return {this,[](void* user,m3d::zshadow006::BuildPhase phase) {
+            using P=m3d::zshadow006::BuildPhase;
+            using S=profile::Stage;
+            S stage=S::ShadowAtlas;
+            switch(phase) {
+                case P::Ranks: stage=S::ShadowRanks;break;
+                case P::Thin: stage=S::ShadowThin;break;
+                case P::Atlas: stage=S::ShadowAtlas;break;
+                case P::Rays: stage=S::ShadowRays;break;
+            }
+            static_cast<ShadowPhaseProfile*>(user)->scope_.emplace(stage);
+        },[](void* user) {static_cast<ShadowPhaseProfile*>(user)->scope_.reset();}};
+    }
+};
+
+// Build the same maps as the native full builder, retaining the rank and
+// thin-box projection caches for the first subsequent moving frame.
+inline m3d::ShadowMap buildShadowWithRanks(const m3d::Scene& scene,m3d::Stats& stats,
+        m3d::V light,m3d::zshadow006::DepthRankCache& ranks) {
+    using namespace m3d;
+    ShadowMap map;
+    {profile::Scope t(profile::Stage::ShadowFit);zshadow::fit(map,scene,light);}
+    const int width=shadowWidth(map);
+    map.d.resize(size_t(width)*map.size);
+    {profile::Scope t(profile::Stage::ShadowTraceFine);
+        zshadow005::traceRows(scene,map,map.d,width,map.size,2*map.span/map.size,0.f,0.f,stats,true);}
+    {profile::Scope t(profile::Stage::ShadowTraceGlobal);zshadow005::buildGlobal(map,scene,stats);}
+    {profile::Scope t(profile::Stage::ShadowEdges);
+        ShadowPhaseProfile phase;const auto events=phase.events();
+        zshadow006::build(map,scene,stats,nullptr,&ranks,&events);}
+    return map;
+}
+
+// A small all-visible map satisfies the backend texture contract. No scene
+// rays, edge construction or global atlas are needed while shadows are off.
+inline m3d::ShadowMap unshadowedMap(m3d::V light) {
+    m3d::ShadowMap map;
+    map.size=5;
+    const m3d::Scene empty;
+    m3d::zshadow::fit(map,empty,light);
+    map.d.assign(size_t(map.size)*map.size,m3d::INF);
+    return map;
+}
+
 // Re-trace only rays crossing old or new world-space bounds. Projection and
 // light must remain unchanged; callers perform a full fit when that is unsafe.
 inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
@@ -140,15 +191,22 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
                 for(const auto& a:done)merge(a);
                 return true;
             };
-            if(!retrace(next.d,width,height,2.f*next.span/height,0.f,0.f) ||
-               !retrace(next.globalDepth,zshadow005::globalSide,zshadow005::globalSide,
-                        next.globalPitch,next.globalCenterX,next.globalCenterY))return false;
+            {
+                profile::Scope timing(profile::Stage::ShadowTraceFine);
+                if(!retrace(next.d,width,height,2.f*next.span/height,0.f,0.f))return false;
+            }
+            {
+                profile::Scope timing(profile::Stage::ShadowTraceGlobal);
+                if(!retrace(next.globalDepth,zshadow005::globalSide,zshadow005::globalSide,
+                            next.globalPitch,next.globalCenterX,next.globalCenterY))return false;
+            }
         }
         {
             profile::Scope timing(profile::Stage::ShadowEdges);
             std::vector<uint8_t> edgeTiles;
             if(!markTiles(width,height,4,2.f*next.span/height,0.f,0.f,edgeTiles))return false;
-            zshadow006::build(next,scene,stats,&edgeTiles,&depthRanks);
+            ShadowPhaseProfile phase;const auto events=phase.events();
+            zshadow006::build(next,scene,stats,&edgeTiles,&depthRanks,&events);
         }
         return true;
     } catch(const std::bad_alloc&) { return false; }

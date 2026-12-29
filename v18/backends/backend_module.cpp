@@ -446,8 +446,10 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         if (sunDirection && request.shadowHour==request.renderHour)
             std::copy_n(sunDirection,3,shadowDirection.begin());
         const bool shadowsEnabled=(frame->flags & CSE_WARP_FRAME_SHADOWS)!=0;
-        const bool shadowReused = scene->shadow && scene->shadowsEnabled==shadowsEnabled && scene->shadowHour == request.shadowHour &&
-            (!shadowsEnabled || scene->shadowRevision == runtime.renderScene.gpuGeometryRevision) && scene->shadowDirection==shadowDirection;
+        const bool shadowReused = scene->shadow && scene->shadowsEnabled==shadowsEnabled &&
+            (!shadowsEnabled || (scene->shadowHour==request.shadowHour &&
+                scene->shadowRevision==runtime.renderScene.gpuGeometryRevision &&
+                scene->shadowDirection==shadowDirection));
         const char* shadowUpdateMode="reused";
         if (!shadowReused) {
             cse::warp::profile::Scope timing(cse::warp::profile::Stage::Shadows);
@@ -477,22 +479,21 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             }
             if(!partial) {
                 scene->shadowDepthRanks.clear();
-                scene->shadow=std::make_shared<m3d::ShadowMap>(m3d::buildShadow(runtime.renderScene,shadowStats,
-                    m3d::V{shadowDirection[0],shadowDirection[1],shadowDirection[2]}));
-            }
-            if (!shadowsEnabled) {
-                auto& map=*scene->shadow;
-                std::fill(map.d.begin(),map.d.end(),m3d::INF);
-                std::fill(map.globalDepth.begin(),map.globalDepth.end(),m3d::INF);
-                map.edgeAtlas.clear(); map.edgeRefined=0; map.edgeAtlasHeight=0;
+                const m3d::V light{shadowDirection[0],shadowDirection[1],shadowDirection[2]};
+                if(shadowsEnabled)
+                    scene->shadow=std::make_shared<m3d::ShadowMap>(
+                        buildShadowWithRanks(runtime.renderScene,shadowStats,light,scene->shadowDepthRanks));
+                else
+                    scene->shadow=std::make_shared<m3d::ShadowMap>(unshadowedMap(light));
             }
             m3d::stampImmutableShadow(*scene->shadow);
             scene->shadowsEnabled=shadowsEnabled;
             scene->shadowDirection=shadowDirection;
             scene->shadowHour=request.shadowHour; scene->shadowRevision=runtime.renderScene.gpuGeometryRevision;
-            shadowUpdateMode=partial?"regions":"full";
+            shadowUpdateMode=!shadowsEnabled?"disabled":partial?"regions":"full";
             scene->adapted.shadowDirtyBounds.clear();
         }
+        if(!shadowsEnabled)scene->adapted.shadowDirtyBounds.clear();
         const auto& shadow=*scene->shadow;
 
         const auto start = std::chrono::steady_clock::now();
@@ -545,18 +546,32 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         }
         {
         cse::warp::profile::Scope timing(cse::warp::profile::Stage::Output);
-        if (rendered.image.isNull() && !rendered.pixels.empty()) {
+        const bool paintMarkers=request.snailVision && !rendered.snailMarkers.empty();
+        if (rendered.image.isNull() && !rendered.pixels.empty() && paintMarkers) {
             rendered.image = QImage(reinterpret_cast<const uchar*>(rendered.pixels.data()),
                 request.width, request.height, request.width * int(sizeof(uint32_t)), QImage::Format_ARGB32).copy();
         }
-        if (!rendered.image.isNull()) rendered.image=rendered.image.convertToFormat(QImage::Format_ARGB32);
-        if (request.snailVision && !rendered.snailMarkers.empty() && !rendered.image.isNull())
-            snail::paint(rendered.image,rendered.snailMarkers);
-        if (!rendered.image.isNull() && output->pixels) {
-            const uint64_t stride = output->row_stride_bytes ? output->row_stride_bytes : uint64_t(output->width) * 4;
-            if (stride < uint64_t(output->width) * 4) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
-            for (uint32_t y = 0; y < output->height; ++y)
-                std::memcpy(output->pixels + y * stride, rendered.image.constScanLine(int(y)), size_t(output->width) * 4);
+        if (!rendered.image.isNull() && rendered.image.format()!=QImage::Format_ARGB32)
+            rendered.image=rendered.image.convertToFormat(QImage::Format_ARGB32);
+        if (paintMarkers && !rendered.image.isNull()) snail::paint(rendered.image,rendered.snailMarkers);
+        if (output->pixels && (!rendered.image.isNull() || !rendered.pixels.empty())) {
+            const uint64_t rowBytes=uint64_t(output->width)*4;
+            const uint64_t stride=output->row_stride_bytes?output->row_stride_bytes:rowBytes;
+            if (stride<rowBytes || output->width!=uint32_t(request.width) ||
+                output->height!=uint32_t(request.height)) return CSE_WARP_BACKEND_INVALID_ARGUMENT;
+            if(rendered.image.isNull() &&
+                rendered.pixels.size()<size_t(output->width)*output->height)
+                return CSE_WARP_BACKEND_FAILURE;
+            if(rendered.image.isNull() && stride==rowBytes) {
+                std::memcpy(output->pixels,rendered.pixels.data(),size_t(rowBytes)*output->height);
+            } else {
+                for (uint32_t y=0;y<output->height;++y) {
+                    const void* src=rendered.image.isNull()
+                        ? static_cast<const void*>(rendered.pixels.data()+size_t(y)*output->width)
+                        : static_cast<const void*>(rendered.image.constScanLine(int(y)));
+                    std::memcpy(output->pixels+y*stride,src,size_t(rowBytes));
+                }
+            }
         }
         }
         profileFrame.finish();

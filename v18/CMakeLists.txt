@@ -61,6 +61,16 @@ if(BUILD_TESTING)
     add_executable(warp_v18_pipeline_handoffs_test tests/pipeline_handoffs_test.cpp)
     add_test(NAME warp_v18_pipeline_handoffs_test COMMAND warp_v18_pipeline_handoffs_test)
     set_tests_properties(warp_v18_pipeline_handoffs_test PROPERTIES LABELS "quick;v18;pipeline")
+    add_executable(warp_v18_shadow_build_test tests/shadow_build_test.cpp)
+    target_include_directories(warp_v18_shadow_build_test PRIVATE
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")
+    add_test(NAME warp_v18_shadow_build_test COMMAND warp_v18_shadow_build_test)
+    set_tests_properties(warp_v18_shadow_build_test PROPERTIES LABELS "quick;v18;shadows")
+    add_executable(warp_v18_dx11_readback_test tests/dx11_readback_test.cpp)
+    target_include_directories(warp_v18_dx11_readback_test PRIVATE
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src")
+    add_test(NAME warp_v18_dx11_readback_test COMMAND warp_v18_dx11_readback_test)
+    set_tests_properties(warp_v18_dx11_readback_test PROPERTIES LABELS "quick;v18;dx11")
     add_executable(warp_v18_shadow_depth_ranks_test tests/shadow_depth_ranks_test.cpp)
     target_include_directories(warp_v18_shadow_depth_ranks_test PRIVATE
         "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")

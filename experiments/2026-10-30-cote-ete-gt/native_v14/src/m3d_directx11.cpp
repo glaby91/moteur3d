@@ -24,6 +24,7 @@
 #include "m3d_genesis002.h"
 #include "m3d_lt2_experimental004.h"
 #include "m3d_dx11_r001.h"
+#include "m3d_dx11_readback.h"
 #include "m3d_dx11_emission.h"
 #include "m3d_zmaterial.h"
 #include "m3d_raster_material.h"
@@ -1826,17 +1827,10 @@ public:
             const uint8_t* row=static_cast<const uint8_t*>(mapped.pData)
                 +size_t(y)*mapped.RowPitch;
             uint32_t* dest=pixels.data()+size_t(y)*slot.width;
-            if(fastSwizzle){
-                // Windows x64: R8G8B8A8_UNORM is a little-endian DWORD
-                // 0xAABBGGRR. QImage::Format_ARGB32 expects 0xFFRRGGBB.
-                // One aligned 32-bit load replaces three byte loads.
-                const uint32_t* src=reinterpret_cast<const uint32_t*>(row);
-                for(int x=0;x<slot.width;++x){
-                    const uint32_t rgba=src[x];
-                    dest[x]=packPixel(rgba);
-                }
+            if(fastSwizzle && !preserveAlpha){
+                dx11readback::opaqueRow(row,dest,size_t(slot.width));
             }else{
-                // Unmodified reference path for pixel-exact A/B.
+                // Reference and alpha-preserving paths for pixel-exact A/B.
                 for(int x=0;x<slot.width;++x){
                     const uint8_t* p=row+size_t(x)*4;
                     const uint32_t rgba=uint32_t(p[0])|(uint32_t(p[1])<<8)

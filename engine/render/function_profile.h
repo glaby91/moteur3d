@@ -13,7 +13,8 @@ enum class Stage : size_t {
     Scene, Camera, Lighting, Shadows, CpuRender, CpuIntegrate, CpuPost,
     DxSubmit, DxDevice, DxScene, DxTargets, DxShadow, DxReadback, DxMap, DxConvert,
     OpticalPlan, OpticalRender, Vulkan, Compute, Output, CpuWorker,
-    ShadowCopy, ShadowDepth, ShadowEdges, BackendDispatch, LtSurfacePlan, LtBvhUpload, Count
+    ShadowCopy, ShadowDepth, ShadowEdges, BackendDispatch, LtSurfacePlan, LtBvhUpload,
+    ShadowFit, ShadowTraceFine, ShadowTraceGlobal, ShadowRanks, ShadowThin, ShadowAtlas, ShadowRays, Count
 };
 inline constexpr const char* names[]={
     "Adaptation scène", "Caméra", "Éclairage", "Ombres", "Rendu CPU",
@@ -22,7 +23,9 @@ inline constexpr const char* names[]={
     "Lecture GPU → CPU", "Attente Map", "Conversion pixels",
     "Plan optique", "Rendu optique", "Rendu Vulkan", "Compute", "Copie de sortie", "Travail des threads CPU",
     "Copie carte d’ombre", "Profondeur des ombres", "Contours des ombres", "Soumission du backend",
-    "Catalogue surfaces LT", "Transfert BVH LT"
+    "Catalogue surfaces LT", "Transfert BVH LT",
+    "Ajustement des ombres", "Rayons ombres proches", "Rayons ombres globales",
+    "Classement des profondeurs", "Contours des objets fins", "Assemblage atlas ombres", "Rayons des contours"
 };
 static_assert(sizeof(names)/sizeof(*names)==static_cast<size_t>(Stage::Count),
               "Keep profiling labels aligned with stages");
