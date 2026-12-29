@@ -1,0 +1,17 @@
+# Publications du gestionnaire WARP
+
+Le gestionnaire cherche les versions dans les publications GitHub de la branche
+de l'exécutable installé. Les artefacts Actions restent disponibles pour les
+téléchargements manuels et ne sont pas des publications de mise à jour.
+
+Après la réussite du workflow Windows, le job de publication crée une archive
+dont la racine contient `CSE_WARP.exe` et `BUILD_INFO.json`. Le corps de la
+publication contient le manifeste JSON avec le nom de branche, le commit,
+le nom de l'archive et son SHA-256. Le préfixe du tag est
+`warp-v18-` suivi des 12 premiers caractères du SHA-256 du nom de branche,
+puis du commit complet. Le gestionnaire vérifie aussi la filiation des commits.
+
+Les publications de branche sont marquées préversions. Une publication
+existante différente n'est jamais remplacée. Pour un lancement manuel, activer
+la construction du visualiseur et l'option de publication. Les permissions
+d'écriture des publications sont limitées au job de publication.

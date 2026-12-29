@@ -31,6 +31,10 @@ on:
         description: Build the DX11 viewer, capture views and publish the Windows ZIP
         type: boolean
         default: true
+      publish_update:
+        description: Publish this branch's verified update release
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -40,10 +44,12 @@ concurrency:
 jobs:
   scene-runtime-smoke:
     name: Windows x64 / V18 runtime and V17.653 scene
+    outputs:
+      package_name: ${{ steps.package.outputs.name }}
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      BUILD_VIEWER: ${{ (github.event_name == 'push' && (github.ref_name == 'feature/warp-v18-object-runtime' || github.ref_name == 'codex/v18-backend-adaptation')) || (github.event_name == 'workflow_dispatch' && inputs.viewer) }}
+      BUILD_VIEWER: ${{ (github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == 'feature/warp-v18-object-runtime' || github.ref_name == 'codex/v18-backend-adaptation')) || (github.event_name == 'workflow_dispatch' && inputs.viewer) }}
     defaults:
       run:
         shell: pwsh
@@ -225,3 +231,36 @@ jobs:
           path: package/
           if-no-files-found: error
           compression-level: 1
+
+  publish-update:
+    name: Publish branch update
+    needs: scene-runtime-smoke
+    if: >-
+      github.ref_type == 'branch' &&
+      needs.scene-runtime-smoke.outputs.package_name != '' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_update))
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test update publication contract
+        run: python -m unittest discover -s v18/tests -p test_update_publication.py -v
+      - name: Download verified Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.scene-runtime-smoke.outputs.package_name }}
+          path: ${{ runner.temp }}/warp-update-input
+      - name: Publish branch release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/publish_warp_update.py --input "$env:RUNNER_TEMP/warp-update-input" --output "$env:RUNNER_TEMP/warp-update-release" --branch "$env:GITHUB_REF_NAME" --commit "$env:GITHUB_SHA" --repository "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

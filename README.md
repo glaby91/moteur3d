@@ -1,5 +1,9 @@
 # CSE WARP — moteur 3D
 
+## Publication des mises à jour WARP
+
+Le workflow Windows publie les archives de mise à jour après validation, avec un manifeste lié à la branche et au commit. Les artefacts Actions restent disponibles pour les téléchargements manuels. Le gestionnaire suit uniquement la branche de l'exécutable installé. Voir [la procédure de publication](v18/docs/update-publication.md).
+
 ## WARP V18.043 — coût des ombres pendant les mouvements
 
 La campagne V18.042 a montré un premier déplacement coûteux, surtout dans les contours d’ombre. La carte initiale conserve maintenant les classements de profondeur et les projections des objets fins pour les mises à jour suivantes. Lorsque les ombres sont coupées, le moteur fournit une carte neutre sans tracer les rayons de la scène.
