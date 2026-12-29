@@ -43,11 +43,21 @@ inline float cell(const ShadowMap& m,int x,int y,float receiver,float rx,float r
 }
 // Per-map cache of depth-derived ranks only. Thin-box ranks are deliberately
 // rebuilt from the current scene before atlas selection.
+using ThinBounds=std::array<float,6>;
+struct ThinSample {uint32_t index;float depth;};
 struct DepthRankCache {
     int width=0,height=0;
     float span=0.f;
     std::vector<uint8_t> ranks;
-    void clear(){width=height=0;span=0.f;ranks.clear();}
+    // Projection depends on the map and thin boxes, while visibility still
+    // depends on the current depth map. Cache only the projected samples.
+    int thinWidth=0,thinHeight=0;
+    std::array<float,14> thinProjection{};
+    std::vector<ThinBounds> thinBoxes;
+    std::vector<ThinSample> thinSamples;
+    bool thinValid=false,thinComplete=false;
+    void clear(){width=height=thinWidth=thinHeight=0;span=0.f;ranks.clear();
+        thinBoxes.clear();thinSamples.clear();thinValid=thinComplete=false;}
 };
 inline void updateDepthRanks(const ShadowMap& m,const std::vector<uint8_t>* dirtyTiles,
                              DepthRankCache& cache){
@@ -111,6 +121,62 @@ inline void updateDepthRanks(const ShadowMap& m,const std::vector<uint8_t>* dirt
     }
     cache.width=w;cache.height=h;cache.span=m.span;
 }
+// Visit exactly the samples used by the thin-box edge projection. Returning
+// false from the visitor stops the walk, allowing the bounded cache to fall
+// back to the original streaming path.
+template<class Emit>
+inline bool visitThinEdges(const ShadowMap& m,const std::vector<ThinBounds>& boxes,const Emit& emit) {
+    const int w=shadowWidth(m),h=m.size;
+    const float pitch=2.f*m.span/h;
+    const V L=zshadow::direction(m);
+    const auto project=[&](V p){
+        const V q=p-m.base;
+        return V{dot(q,m.right)/pitch+w*.5f-.5f,dot(q,m.up)/pitch+h*.5f-.5f,m.dist-dot(q,L)};
+    };
+    for(const auto& box:boxes) {
+        const V mn{box[0],box[1],box[2]},mx{box[3],box[4],box[5]};
+        std::array<V,8> p{};
+        bool finite=true;
+        for(unsigned k=0;k<8;++k){
+            p[k]=project({k&1u?mx.x:mn.x,k&2u?mx.y:mn.y,k&4u?mx.z:mn.z});
+            finite=finite&&std::isfinite(p[k].x)&&std::isfinite(p[k].y)&&std::isfinite(p[k].z);
+        }
+        if(!finite)continue;
+        for(unsigned k=0;k<8;++k)for(unsigned bit:{1u,2u,4u}){
+            const unsigned j=k^bit;if(j<=k)continue;
+            const V a=p[k],d=p[j]-a;
+            float lo=0.f,hi=1.f;
+            const auto clip=[&](float v,float dv,float maxv){
+                if(std::abs(dv)<1.e-10f)return v>=-.5f&&v<=maxv;
+                const float t0=(-.5f-v)/dv,t1=(maxv-v)/dv;
+                lo=std::max(lo,std::min(t0,t1));hi=std::min(hi,std::max(t0,t1));return lo<=hi;
+            };
+            if(!clip(a.x,d.x,w-.5f)||!clip(a.y,d.y,h-.5f))continue;
+            const float extent=std::max(std::abs(d.x),std::abs(d.y))*(hi-lo)*2.f;
+            const int steps=std::max(1,int(std::ceil(std::min(float(2*std::max(w,h)+2),extent))));
+            for(int i=0;i<=steps;++i){
+                const V v=a+d*(lo+(hi-lo)*float(i)/steps);
+                if(!std::isfinite(v.x)||!std::isfinite(v.y)||v.x<-.5f||v.y<-.5f||v.x>=w-.5f||v.y>=h-.5f)continue;
+                const int x=int(std::floor(v.x+.5f)),y=int(std::floor(v.y+.5f));
+                if(!emit(x,y,v.z))return false;
+            }
+        }
+    }
+    return true;
+}
+inline std::vector<ThinBounds> thinBounds(const Scene& s,float pitch) {
+    std::vector<ThinBounds> boxes;
+    for(const auto& box:s.sourceBoxes) {
+        if(box.material>=s.mat.size()||s.mat[box.material].transmissionPercent)continue;
+        const V e=box.mx-box.mn;
+        if(std::min({e.x,e.y,e.z})<=0.f||std::min({e.x,e.y,e.z})>1.5f*pitch||
+            std::max({e.x,e.y,e.z})<2.f*pitch)continue;
+        if(!std::isfinite(box.mn.x)||!std::isfinite(box.mn.y)||!std::isfinite(box.mn.z)||
+           !std::isfinite(box.mx.x)||!std::isfinite(box.mx.y)||!std::isfinite(box.mx.z))continue;
+        boxes.push_back({box.mn.x,box.mn.y,box.mn.z,box.mx.x,box.mx.y,box.mx.z});
+    }
+    return boxes;
+}
 inline void build(ShadowMap& m,const Scene& s,Stats& st,
                   const std::vector<uint8_t>* dirtyTiles=nullptr,
                   DepthRankCache* depthRanks=nullptr){
@@ -132,55 +198,48 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
                     auto& q=mark[size_t(j)*w+i];q=std::max(q,rank);
                 }
         };
-        // Thin opaque source boxes may be missed by all center samples.
-        // Mark their actual projected edges, never stamp fictitious depths.
-        const V L=zshadow::direction(m);
-        const auto project=[&](V p){
-            const V q=p-m.base;
-            return V{dot(q,m.right)/pitch+w*.5f-.5f,dot(q,m.up)/pitch+h*.5f-.5f,m.dist-dot(q,L)};
+        // Re-evaluate visibility against current depths, even when projected
+        // samples can be reused. Thin boxes may be absent from center samples.
+        const auto applyThin=[&](int x,int y,float z) {
+            float far=0.f;
+            for(int yy=std::max(0,y-1);yy<=std::min(h-1,y+1);++yy)
+                for(int xx=std::max(0,x-1);xx<=std::min(w-1,x+1);++xx)far=std::max(far,at(xx,yy));
+            if(z<=far+.25f)near(x,y,3);
+            return true;
         };
-        for(const auto& box:s.sourceBoxes){
-            if(box.material>=s.mat.size()||s.mat[box.material].transmissionPercent)continue;
-            const V e=box.mx-box.mn;
-            if(std::min({e.x,e.y,e.z})<=0.f||std::min({e.x,e.y,e.z})>1.5f*pitch||
-                std::max({e.x,e.y,e.z})<2.f*pitch)continue;
-            std::array<V,8> p{};
-            bool finite=true;
-            for(unsigned k=0;k<8;++k){
-                p[k]=project({k&1u?box.mx.x:box.mn.x,k&2u?box.mx.y:box.mn.y,k&4u?box.mx.z:box.mn.z});
-                finite=finite&&std::isfinite(p[k].x)&&std::isfinite(p[k].y)&&std::isfinite(p[k].z);
+        auto boxes=thinBounds(s,pitch);
+        if(depthRanks) {
+            const V L=zshadow::direction(m);
+            const std::array<float,14> projection{m.base.x,m.base.y,m.base.z,m.right.x,m.right.y,m.right.z,
+                m.up.x,m.up.y,m.up.z,L.x,L.y,L.z,m.dist,m.span};
+            if(!cache.thinValid || cache.thinWidth!=w || cache.thinHeight!=h ||
+               cache.thinProjection!=projection || cache.thinBoxes!=boxes) {
+                cache.thinValid=false;cache.thinSamples.clear();
+                constexpr size_t sampleLimit=1u<<20u;
+                cache.thinComplete=visitThinEdges(m,boxes,[&](int x,int y,float z) {
+                    if(cache.thinSamples.size()>=sampleLimit)return false;
+                    cache.thinSamples.push_back({uint32_t(y*w+x),z});return true;
+                });
+                if(!cache.thinComplete)cache.thinSamples.clear();
+                cache.thinBoxes=std::move(boxes);cache.thinProjection=projection;
+                cache.thinWidth=w;cache.thinHeight=h;cache.thinValid=true;
             }
-            if(!finite)continue;
-            for(unsigned k=0;k<8;++k)for(unsigned bit:{1u,2u,4u}){
-                const unsigned j=k^bit;if(j<=k)continue;
-                const V a=p[k],d=p[j]-a;
-                float lo=0.f,hi=1.f;
-                const auto clip=[&](float v,float dv,float maxv){
-                    if(std::abs(dv)<1.e-10f)return v>=-.5f&&v<=maxv;
-                    const float t0=(-.5f-v)/dv,t1=(maxv-v)/dv;
-                    lo=std::max(lo,std::min(t0,t1));hi=std::min(hi,std::max(t0,t1));return lo<=hi;
-                };
-                if(!clip(a.x,d.x,w-.5f)||!clip(a.y,d.y,h-.5f))continue;
-                const float extent=std::max(std::abs(d.x),std::abs(d.y))*(hi-lo)*2.f;
-                const int steps=std::max(1,int(std::ceil(std::min(float(2*std::max(w,h)+2),extent))));
-                for(int i=0;i<=steps;++i){
-                    const V v=a+d*(lo+(hi-lo)*float(i)/steps);
-                    if(!std::isfinite(v.x)||!std::isfinite(v.y)||v.x<-.5f||v.y<-.5f||v.x>=w-.5f||v.y>=h-.5f)continue;
-                    const int x=int(std::floor(v.x+.5f)),y=int(std::floor(v.y+.5f));
-                    float far=0.f;
-                    for(int yy=std::max(0,y-1);yy<=std::min(h-1,y+1);++yy)
-                        for(int xx=std::max(0,x-1);xx<=std::min(w-1,x+1);++xx)far=std::max(far,at(xx,yy));
-                    if(v.z<=far+.25f)near(x,y,3);
-                }
-            }
-        }
+            if(cache.thinComplete) {
+                for(const auto& sample:cache.thinSamples)
+                    applyThin(int(sample.index%uint32_t(w)),int(sample.index/uint32_t(w)),sample.depth);
+            } else visitThinEdges(m,cache.thinBoxes,applyThin);
+        } else visitThinEdges(m,boxes,applyThin);
         uint32_t requested=0;for(auto rank:mark)requested+=rank!=0;
         const auto clearAtlas=[&](){m.edgeAtlas.clear();m.edgeAtlasHeight=m.edgeRefined=0;m.edgeRequested=requested;};
         if(!requested){clearAtlas();return;}
-        // Bound memory and work, protect thin geometry before generic edges.
-        uint32_t kept=0;
-        for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank){
-            if(kept<shadowEdgeMaxCells){cell=1;++kept;}else cell=0;
+        // Preserve raster order and thin-box priority when the atlas is full.
+        // The common case needs no additional full-map selection passes.
+        uint32_t kept=requested;
+        if(requested>shadowEdgeMaxCells) {
+            kept=0;
+            for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank) {
+                if(kept<shadowEdgeMaxCells)++kept;else cell=0;
+            }
         }
         if(!kept){clearAtlas();return;}
         const uint32_t rows=headerRows(w,h)+(kept+shadowEdgeAtlasWidth-1u)/shadowEdgeAtlasWidth;

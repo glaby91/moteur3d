@@ -1,5 +1,20 @@
 # CSE WARP — moteur 3D
 
+## WARP V18.036 — mises à jour locales de la verrière et de LT
+
+Cette révision vise à réduire le travail répété pendant les mouvements physiques. Le budget recherché reste de 33,3 ms par image pour 30 FPS, avec une cible de 25 ms pour 40 FPS.
+
+- Le catalogue des surfaces planes LT25 est conservé si aucun triangle déplacé n’appartient à une surface cartographiée. Les preuves de visibilité sont invalidées et les atlas sont recalculés. Si une surface cartographiée bouge, le catalogue est reconstruit.
+- Le BVH LT garde la révision de chaque nœud modifié. Les plages voisines sont regroupées avant transfert au GPU. Un transfert complet reste utilisé si la sélection est invalide, dépasse 25 % des nœuds ou demande plus de 64 plages. Les révisions tiennent compte des images sautées.
+- La carte d’ombre est mise à jour sur place lorsque sa propriété est unique. Si une autre propriété partagée existe, une copie conserve l’ancienne carte. Les appels de rendu empruntent la carte pendant leur exécution.
+- Les rayons d’ombre sont retracés sur des intervalles de pixels projetés, élargis et fusionnés par ligne. Les contours conservent leurs marges de sécurité. Les projections des boîtes fines sont réutilisées si leurs bornes et la projection restent identiques. Leur visibilité est vérifiée avec les profondeurs actuelles. La sélection des contours conserve la priorité des boîtes fines lorsque l’atlas est plein.
+
+Les mesures facultatives « Catalogue surfaces LT » et « Transfert BVH LT » distinguent ces deux étapes dans le profil par fonction. Les temps de transfert indiquent la durée CPU de soumission des commandes.
+
+La [simulation reproductible](v18/tests/partial_updates_simulation.py) et son [rapport](v18/tests/results/partial-updates-v18.036.json) comparent les mises à jour à des références Python indépendantes. Sur les rectangles synthétiques du rapport, les intervalles nécessitent 407 280 pixels contre 792 320 pour les tuiles précédentes, soit 48,6 % de moins. Le modèle illustratif part des 48,2 ms LT simulées précédemment à 540p et donne 38,85 ms si tous les gains supposés s’additionnent, ou 43,53 ms si la moitié se trouve sur le chemin critique. Les budgets par étape et taux de réutilisation sont des hypothèses consignées dans le rapport. Ils ne constituent pas une mesure de WARP. Le seuil de 33,3 ms reste à vérifier sur la machine cible.
+
+Modules révisés `function_profile` 004, `lumatrace_cpu` 007, `lumatrace_gpu_compute` 020, `lumatrace2` 024, `object_first_visibility` 009 et `shadow_regions_v18` 003. Aucune compilation de WARP ni exécution GPU pour cette révision.
+
 ## WARP V18.035 — parcours LT instancié et éclairage local
 
 Le parcours des rayons LumaTrace peut partager un BVH de maillage (BLAS) entre les instances. Un BVH d’instances (TLAS) est mis à jour lors des transformations. Les triangles non instanciés restent dans un BVH mondial élagué. Les rayons sont transformés sans normaliser leur direction locale pour conserver les distances. Le flux mondial demeure disponible pour les autres passes, les ombres et Z-Escargot.

@@ -15,6 +15,7 @@ bool Compute::configureSurface(ID3D11Device* device,const Scene& scene,const Lum
                                const LumaTraceBvh4& bvh,bool enabled,std::wstring& error){
     if(!enabled){if(surfaceConfigured_)resetSurface();return true;}
     if(surfaceConfigured_)return true;
+    cse::warp::profile::Scope profileTiming(cse::warp::profile::Stage::LtSurfacePlan);
     m3d::dx11::StartupTimer startupTiming("lt2_v15_chart_plan_and_atlas");
     resetSurface();
     auto fallback=[&](const wchar_t* reason){

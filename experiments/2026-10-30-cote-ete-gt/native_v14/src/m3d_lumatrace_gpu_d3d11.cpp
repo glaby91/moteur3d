@@ -1,6 +1,8 @@
 #if defined(_WIN32)
 
 #include "m3d_lumatrace_gpu_d3d11.h"
+#include "m3d_lumatrace_bvh4_upload.h"
+#include "../../../../engine/render/function_profile.h"
 #include "m3d_surface_continuity.h"
 #include "m3d_lumatrace_shader.h"
 
@@ -33,7 +35,7 @@ void Compute::reset() noexcept {
     probeTexture_.Reset();coarseTexture_.Reset();probeShader_.Reset();probeCacheValid_=false;
     probeAlbedoKey_=probePreservedKey_=nullptr;
     triangleCount_=nodeCount_=orderCount_=0;
-    sceneIdentity_=sceneRevision_=0;
+    sceneIdentity_=sceneRevision_=geometryRevision_=0;
     radianceCacheValid_=false;
     adaptiveBounds_.clear();zeroMask_.fill(0);zeroTriangles_=0;
     lightIndexBuffer_.Reset();lightIndexSrv_.Reset();lightIndexReady_=false;lightOverflowReported_=false;
@@ -192,7 +194,23 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         ComPtr<ID3D11DeviceContext> context;
         device->GetImmediateContext(&context);
         if(!context) {error=L"Contexte D3D11 LumaTrace indisponible.";return false;}
-        context->UpdateSubresource(bvhBuffer_.Get(),0,nullptr,bvh.nodes.data(),0,0);
+        {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::LtBvhUpload);
+            std::vector<lumatrace_bvh_upload::Range> ranges;
+            bool sparse=false;
+            try {sparse=lumatrace_bvh_upload::ranges(bvh,geometryRevision_,scene.gpuGeometryRevision,ranges);}
+            catch(const std::bad_alloc&) {}
+            catch(const std::length_error&) {}
+            const uint64_t bytes=uint64_t(bvh.nodes.size())*sizeof(LumaTraceBvh4Node);
+            if(sparse && bytes<=std::numeric_limits<UINT>::max()) {
+                for(const auto& r:ranges) {
+                    const UINT first=UINT(uint64_t(r.first)*sizeof(LumaTraceBvh4Node));
+                    const UINT end=UINT((uint64_t(r.first)+r.count)*sizeof(LumaTraceBvh4Node));
+                    const D3D11_BOX box{first,0,0,end,1,1};
+                    context->UpdateSubresource(bvhBuffer_.Get(),0,&box,bvh.nodes.data()+r.first,0,0);
+                }
+            } else context->UpdateSubresource(bvhBuffer_.Get(),0,nullptr,bvh.nodes.data(),0,0);
+        }
         const Node& root=scene.node[size_t(scene.root)];
         const V size=root.mx-root.mn;
         const V padding={std::max(1.f,size.x*.01f),std::max(1.f,size.y*.03f),std::max(1.f,size.z*.01f)};
@@ -211,13 +229,19 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         radianceCacheValid_=false;probeCacheValid_=false;
         adaptiveMaskValid_=false;adaptiveBoundsPrepared_=false;adaptiveBounds_.clear();
         zeroMask_.fill(0);zeroTriangles_=0;lightIndexReady_=false;
-        paramsMemo_.invalidate();resetSurface();resetExtended();
+        paramsMemo_.invalidate();
+        if(surfaceReady() && surfacePlan_.canRetain(scene,cpuScene,geometryRevision_)) {
+            // Chart members are still at the same world positions. Occlusion
+            // may have changed, so schedule a fresh visibility and atlas pass.
+            surfaceCacheValid_=surfaceUpdated_=surfaceVisibilityUpdated_=false;
+        } else resetSurface();
+        resetExtended();
         prepareRayInstances(device,context.Get(),scene,cpuScene,bvh,true);
         if(adaptive||hadBounds){
             adaptiveBounds_=lightUpdates_.valid?lightUpdates_.groups:lumatrace_adaptive::prepare(scene,cpuScene);
             adaptiveBoundsPrepared_=true;
         }
-        sceneRevision_=cpuScene.sceneRevision;
+        sceneRevision_=cpuScene.sceneRevision;geometryRevision_=scene.gpuGeometryRevision;
         return true;
     }
 
@@ -334,7 +358,7 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
     nodeCount_=uint32_t(bvh.nodes.size());
     orderCount_=uint32_t(cpuScene.primitiveOrder.size());
     sceneIdentity_=cpuScene.sceneIdentity;
-    sceneRevision_=cpuScene.sceneRevision;
+    sceneRevision_=cpuScene.sceneRevision;geometryRevision_=scene.gpuGeometryRevision;
     ComPtr<ID3D11DeviceContext> context;
     device->GetImmediateContext(context.GetAddressOf());
     if(context)prepareRayInstances(device,context.Get(),scene,cpuScene,bvh,false);

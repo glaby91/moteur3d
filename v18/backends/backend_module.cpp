@@ -456,9 +456,12 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             if(scene->shadow && shadowsEnabled && scene->shadowsEnabled &&
                scene->shadowHour==request.shadowHour && scene->shadowDirection==shadowDirection &&
                !scene->adapted.shadowDirtyBounds.empty()) {
-                // A renderer may retain a reference to the old immutable map.
+                // Backend calls borrow the map for the duration of render().
+                // A separately owned snapshot must remain immutable.
                 std::shared_ptr<m3d::ShadowMap> next;
-                {
+                if(scene->shadow.use_count()==1) {
+                    next=scene->shadow;
+                } else {
                     cse::warp::profile::Scope copy(cse::warp::profile::Stage::ShadowCopy);
                     next=std::make_shared<m3d::ShadowMap>(*scene->shadow);
                 }
@@ -470,6 +473,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 }
                 partial=updateShadowRegions(runtime.renderScene,*next,dirty,shadowStats,scene->shadowDepthRanks);
                 if(partial)scene->shadow=std::move(next);
+                else if(next.get()==scene->shadow.get())scene->shadow.reset();
             }
             if(!partial) {
                 scene->shadowDepthRanks.clear();

@@ -68,6 +68,27 @@ struct Plan {
     const LumaTraceBvh4* proofBvh=nullptr;
     uint64_t proofIdentity=0,proofRevision=0,proofGeometry=0,proofMaterial=0;
     uint32_t proofReuseCount=0;
+    // Chart origins and planes are world-space. Keep the catalogue only when
+    // every moved opaque triangle is outside all mapped charts. Occluder
+    // proofs are still invalidated by prepareProofs on the new revision.
+    bool canRetain(const Scene& scene,const LumaTraceCpuScene& cpu,uint64_t since) const noexcept {
+        if(!since || !scene.gpuObjectTransformsOnly || !cpu.refitOnly ||
+           map.size()!=cpu.triangleCount || cpu.objectToTriangle.size()!=scene.obj.size())return false;
+        bool found=false;
+        for(uint32_t index:scene.gpuMovedObjectIndices) {
+            if(index>=scene.sourceObjects.size())return false;
+            const auto& object=scene.sourceObjects[index];
+            if(object.transformRevision<=since)continue;
+            found=true;
+            const uint64_t end=uint64_t(object.firstTriangle)+object.triangleCount;
+            if(end>cpu.objectToTriangle.size())return false;
+            for(uint64_t i=object.firstTriangle;i<end;++i) {
+                const uint32_t slot=cpu.objectToTriangle[size_t(i)];
+                if(slot!=none && (slot>=map.size() || map[slot]!=0))return false;
+            }
+        }
+        return found;
+    }
     template<class P> bool prepareProofs(const Scene& scene,const LumaTraceCpuScene& cpu,
                                          const LumaTraceBvh4& bvh,const P& p){
         static const bool enabled=[](){

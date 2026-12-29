@@ -1,0 +1,63 @@
+{
+  "version": "18.036",
+  "seed": 36035,
+  "scope": "Independent Python models, no WARP compilation or GPU execution",
+  "checks": {
+    "shadow_reference_cases": 120,
+    "bvh_sparse_uploads": 8,
+    "bvh_full_fallbacks": 3,
+    "chart_decisions": "passed",
+    "thin_depth_revalidation": "passed",
+    "thin_cache_hits": 27,
+    "thin_cache_misses": 3
+  },
+  "synthetic_shadow_pixels": {
+    "previous_tiles": 792320,
+    "new_spans": 407280
+  },
+  "model": {
+    "assumed_stage_budgets_ms": {
+      "lt_chart_rebuild": 4.0,
+      "lt_bvh_upload": 1.0,
+      "shadow_copy": 1.5,
+      "shadow_depth": 7.0,
+      "shadow_edges": 4.0
+    },
+    "assumed_chart_reuse_fraction": 0.75,
+    "assumed_extra_upload_call_cost_ms": 0.01,
+    "synthetic_bvh_upload_fraction": 0.2871,
+    "synthetic_bvh_calls_per_update": 32.82,
+    "assumed_exclusive_shadow_fraction": 0.9,
+    "assumed_edge_projection_share": 0.4,
+    "assumed_thin_cache_hit_fraction": 0.75,
+    "synthetic_depth_pixel_saving_fraction": 0.486,
+    "assumed_savings_ms": {
+      "lt_chart_rebuild": 3.0,
+      "lt_bvh_upload": 0.39,
+      "shadow_copy": 1.35,
+      "shadow_depth": 3.4,
+      "shadow_edges": 1.2
+    },
+    "illustrative_backend_models": {
+      "DX11": {
+        "previous_model_ms": 88.7,
+        "fully_serial_gain_ms": 5.95,
+        "fully_serial_result_ms": 82.75,
+        "half_on_critical_path_result_ms": 85.72
+      },
+      "Vulkan": {
+        "previous_model_ms": 90.8,
+        "fully_serial_gain_ms": 5.95,
+        "fully_serial_result_ms": 84.85,
+        "half_on_critical_path_result_ms": 87.82
+      },
+      "LT": {
+        "previous_model_ms": 48.2,
+        "fully_serial_gain_ms": 9.35,
+        "fully_serial_result_ms": 38.85,
+        "half_on_critical_path_result_ms": 43.53
+      }
+    }
+  },
+  "limits": "Stage budgets, hit rates and overlap are assumptions. GPU time and quality require a real WARP benchmark."
+}

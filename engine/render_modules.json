@@ -4,12 +4,12 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Opt-in frame function spans and application-wide activity counters.",
+      "description": "Opt-in frame function spans and application-wide activity counters. R004 adds LT surface catalogue and BVH upload spans.",
       "sources": [
         "engine/render/function_profile.h",
         "engine/render/function_profile.cpp"
@@ -288,14 +288,14 @@
     },
     {
       "id": "lumatrace_cpu",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": false,
-      "description": "CPU-only LumaTrace scene preparation: BVH4 conversion, primitive validation, triangle mapping and traversal order R006 exposes the optional V18 instance-traversal contract.",
+      "description": "CPU-only LumaTrace scene preparation: BVH4 conversion, primitive validation, triangle mapping and traversal order R006 exposes the optional V18 instance-traversal contract. R007 adds optional per-node refit revisions for skipped render frames.",
       "dependencies": [
         "scene_runtime"
       ],
@@ -338,14 +338,14 @@
     },
     {
       "id": "lumatrace_gpu_compute",
-      "revision": "019",
+      "revision": "020",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": true,
-      "description": "Direct radiance and spatial GI on DX11. R019 adds optional shared-mesh ray traversal and conservative local lighting updates with full-pass fallback.",
+      "description": "Direct radiance and spatial GI on DX11. R019 adds optional shared-mesh ray traversal and conservative local lighting updates with full-pass fallback. R020 uploads bounded BVH refit ranges and retains unchanged LT surface catalogues.",
       "dependencies": [
         "lumatrace_cpu",
         "lumatrace_adaptive",
@@ -356,7 +356,8 @@
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_gpu_d3d11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_gpu_d3d11.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_shader.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_bvh4_upload.h"
       ]
     },
     {
@@ -548,14 +549,14 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "023",
+      "revision": "024",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes. R024 retains world-space charts when moved triangles are unmapped and revalidates visibility.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
@@ -866,12 +867,12 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates.",
+      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads.",
       "dependencies": [
         "object_scene_runtime",
         "render_request",
@@ -1079,18 +1080,19 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R003 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth.",
       "dependencies": [
         "function_profile"
       ],
       "sources": [
         "v18/backends/shadow_regions.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow004.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow004.h",
+        "v18/backends/backend_module.cpp"
       ]
     },
     {

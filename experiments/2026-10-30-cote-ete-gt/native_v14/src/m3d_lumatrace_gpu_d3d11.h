@@ -154,7 +154,7 @@ private:
     ID3D11ShaderResourceView* probeAlbedoKey_=nullptr;
     ID3D11ShaderResourceView* probePreservedKey_=nullptr;
     uint32_t triangleCount_=0,nodeCount_=0,orderCount_=0;
-    uint64_t sceneIdentity_=0,sceneRevision_=0;
+    uint64_t sceneIdentity_=0,sceneRevision_=0,geometryRevision_=0;
     bool radianceCacheValid_=false,probeCacheValid_=false;
     std::vector<lumatrace_adaptive::Bounds> adaptiveBounds_;
     lumatrace_adaptive::Mask zeroMask_{};

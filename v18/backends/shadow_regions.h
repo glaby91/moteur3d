@@ -18,7 +18,7 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
     m3d::zshadow004::DepthRankCache& depthRanks) {
     using namespace m3d;
     const int width=shadowWidth(target),height=target.size;
-    if(dirty.empty() || width<5 || height<5 ||
+    if(dirty.empty() || width<5 || height<5 || width>4096 || height>4096 ||
        target.d.size()!=size_t(width)*height || !(target.span>0.f) ||
        !zshadow005::globalReady(target) || scene.root<0 ||
        size_t(scene.root)>=scene.node.size())return false;
@@ -36,13 +36,12 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
     }
     try {
         ShadowMap& next=target;
+        // Invalid until all updates are complete and the caller stamps it.
+        next.immutableSerial=0;
         // The extra margin covers the four subtexel samples and neighbouring
         // depth comparisons used to select edge cells.
-        const auto markTiles=[&](int w,int h,int tile,float pitch,float cx,float cy,
-                                 std::vector<uint8_t>& marked) {
+        const auto projectBounds=[&](int w,int h,float pitch,float cx,float cy,const auto& emit) {
             if(!(pitch>0.f)||!std::isfinite(pitch))return false;
-            const int nx=(w+tile-1)/tile,ny=(h+tile-1)/tile;
-            marked.assign(size_t(nx)*ny,0);
             for(const auto& bounds:dirty) {
                 float lx=INF,ly=INF,hx=-INF,hy=-INF;
                 for(unsigned i=0;i<8;++i) {
@@ -57,35 +56,64 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
                 const float y0=(ly-cy)/pitch+h*.5f-2.5f,y1=(hy-cy)/pitch+h*.5f+1.5f;
                 if(!std::isfinite(x0)||!std::isfinite(x1)||!std::isfinite(y0)||!std::isfinite(y1))return false;
                 if(x1<0||y1<0||x0>=w||y0>=h)continue;
-                const int ax=int(std::max(0.f,std::min(float(w-1),std::floor(x0))))/tile;
-                const int bx=int(std::max(0.f,std::min(float(w-1),std::ceil(x1))))/tile;
-                const int ay=int(std::max(0.f,std::min(float(h-1),std::floor(y0))))/tile;
-                const int by=int(std::max(0.f,std::min(float(h-1),std::ceil(y1))))/tile;
-                for(int y=ay;y<=by;++y)for(int x=ax;x<=bx;++x)marked[size_t(y)*nx+x]=1;
+                const int ax=int(std::max(0.f,std::min(float(w-1),std::floor(x0))));
+                const int bx=int(std::max(0.f,std::min(float(w-1),std::ceil(x1))));
+                const int ay=int(std::max(0.f,std::min(float(h-1),std::floor(y0))));
+                const int by=int(std::max(0.f,std::min(float(h-1),std::ceil(y1))));
+                emit(ax,ay,bx,by);
             }
             return true;
+        };
+        const auto markTiles=[&](int w,int h,int tile,float pitch,float cx,float cy,
+                                 std::vector<uint8_t>& marked) {
+            const int nx=(w+tile-1)/tile,ny=(h+tile-1)/tile;
+            marked.assign(size_t(nx)*ny,0);
+            return projectBounds(w,h,pitch,cx,cy,[&](int ax,int ay,int bx,int by) {
+                for(int y=ay/tile;y<=by/tile;++y)for(int x=ax/tile;x<=bx/tile;++x)
+                    marked[size_t(y)*nx+x]=1;
+            });
         };
         {
             profile::Scope timing(profile::Stage::ShadowDepth);
             const auto retrace=[&](std::vector<float>& data,int w,int h,float pitch,float cx,float cy) {
-                constexpr int tile=16;
                 if(data.size()!=size_t(w)*h)return false;
-                std::vector<uint8_t> marked;
-                if(!markTiles(w,h,tile,pitch,cx,cy,marked))return false;
-                const int nx=(w+tile-1)/tile,ny=(h+tile-1)/tile;
+                // Merge padded pixel intervals per row. Tracing whole 16x16
+                // tiles wastes rays along narrow moving panels.
+                using Span=std::pair<int,int>;
+                std::vector<std::vector<Span>> rows(size_t(h),std::vector<Span>{});
+                if(!projectBounds(w,h,pitch,cx,cy,[&](int x0,int y0,int x1,int y1) {
+                    for(int y=y0;y<=y1;++y)rows[size_t(y)].emplace_back(x0,x1);
+                }))return false;
+                size_t pixels=0;
+                std::vector<int> activeRows;
+                for(int y=0;y<h;++y) {
+                    auto& row=rows[size_t(y)];
+                    if(row.empty())continue;
+                    activeRows.push_back(y);
+                    std::sort(row.begin(),row.end());
+                    size_t end=0;
+                    for(const auto span:row) {
+                        if(end && span.first<=row[end-1].second+1)
+                            row[end-1].second=std::max(row[end-1].second,span.second);
+                        else row[end++]=span;
+                    }
+                    row.resize(end);
+                    for(const auto span:row)pixels+=size_t(span.second-span.first+1);
+                }
+                if(!pixels)return true;
                 const auto work=[&](int first,int last) {
                     Stats local{};local.avx2=stats.avx2;
-                    for(int ty=first;ty<last;++ty)for(int tx=0;tx<nx;++tx) {
-                        if(!marked[size_t(ty)*nx+tx])continue;
-                        for(int y=ty*tile;y<std::min(h,(ty+1)*tile);++y)
-                            for(int x=tx*tile;x<std::min(w,(tx+1)*tile);++x) {
-                                const float vx=cx+(x+.5f-w*.5f)*pitch;
-                                const float vy=cy+(y+.5f-h*.5f)*pitch;
-                                Hit hit;
-                                closest(scene,Ray{next.base+light*next.dist+next.dualRight*vx+next.dualUp*vy,
-                                        light*-1.f},hit,&local,false,-1,true);
-                                data[size_t(y)*w+x]=hit.t;
-                            }
+                    for(int row=first;row<last;++row) {
+                        const int y=activeRows[size_t(row)];
+                        for(const auto span:rows[size_t(y)])
+                        for(int x=span.first;x<=span.second;++x) {
+                            const float vx=cx+(x+.5f-w*.5f)*pitch;
+                            const float vy=cy+(y+.5f-h*.5f)*pitch;
+                            Hit hit;
+                            closest(scene,Ray{next.base+light*next.dist+next.dualRight*vx+next.dualUp*vy,
+                                    light*-1.f},hit,&local,false,-1,true);
+                            data[size_t(y)*w+x]=hit.t;
+                        }
                     }
                     return local;
                 };
@@ -95,19 +123,19 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
                 };
                 const unsigned hw=std::thread::hardware_concurrency();
                 const unsigned workers=std::min(8u,std::max(1u,hw>2?hw-1:hw));
-                size_t markedCount=0;for(auto v:marked)markedCount+=v!=0;
-                if(workers==1||ny<2||markedCount<8){merge(work(0,ny));return true;}
-                const unsigned count=std::min(workers,unsigned(ny));
+                const int rowCount=int(activeRows.size());
+                if(workers==1||rowCount<2||pixels<8192){merge(work(0,rowCount));return true;}
+                const unsigned count=std::min(workers,unsigned(rowCount));
                 std::vector<std::future<Stats>> pending;
                 std::vector<Stats> done;
                 try {
                     for(unsigned k=1;k<count;++k)
-                        pending.emplace_back(std::async(std::launch::async,work,int(k*ny/count),int((k+1)*ny/count)));
-                    done.push_back(work(0,int(ny/count)));
+                        pending.emplace_back(std::async(std::launch::async,work,int(k*rowCount/count),int((k+1)*rowCount/count)));
+                    done.push_back(work(0,int(rowCount/count)));
                     for(auto& f:pending)done.push_back(f.get());
                 } catch(const std::system_error&) {
                     for(auto& f:pending)if(f.valid())f.wait();
-                    merge(work(0,ny));return true;
+                    merge(work(0,rowCount));return true;
                 }
                 for(const auto& a:done)merge(a);
                 return true;
@@ -122,7 +150,6 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
             if(!markTiles(width,height,4,2.f*next.span/height,0.f,0.f,edgeTiles))return false;
             zshadow004::build(next,scene,stats,&edgeTiles,&depthRanks);
         }
-        stampImmutableShadow(next);
         return true;
     } catch(const std::bad_alloc&) { return false; }
 }

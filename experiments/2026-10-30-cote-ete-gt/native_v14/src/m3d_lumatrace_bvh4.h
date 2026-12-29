@@ -25,6 +25,10 @@ static_assert(sizeof(LumaTraceBvh4Node)==56,
 struct LumaTraceBvh4 {
     std::vector<LumaTraceBvh4Node> nodes;
     std::uint32_t primitiveCount=0;
+    // Optional transform-refit history. Each node is listed once and carries
+    // its latest geometry revision, including when render frames are skipped.
+    std::vector<std::uint64_t> refitNodeRevisions;
+    std::vector<std::uint32_t> refitChangedNodes;
 };
 
 // Collapse V17's existing binary hierarchy into four-way nodes. The returned

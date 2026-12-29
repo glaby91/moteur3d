@@ -30,7 +30,7 @@ class SceneRefitIndex {
         std::sort(result.begin(),result.end(),std::greater<int>());
     }
 public:
-    bool initialize(const m3d::Scene& scene,const m3d::LumaTraceBvh4& wide) {
+    bool initialize(const m3d::Scene& scene,m3d::LumaTraceBvh4& wide) {
         binaryParent_.assign(scene.node.size(),-1);
         wideParent_.assign(wide.nodes.size(),-1);
         binaryLeaf_.assign(scene.obj.size(),-1);
@@ -69,8 +69,14 @@ public:
                 }
             }
         }
-        return std::find(binaryLeaf_.begin(),binaryLeaf_.end(),-1)==binaryLeaf_.end() &&
-               std::find(wideLeaf_.begin(),wideLeaf_.end(),-1)==wideLeaf_.end();
+        const bool valid=std::find(binaryLeaf_.begin(),binaryLeaf_.end(),-1)==binaryLeaf_.end() &&
+                         std::find(wideLeaf_.begin(),wideLeaf_.end(),-1)==wideLeaf_.end();
+        if(valid) {
+            wide.refitNodeRevisions.assign(wide.nodes.size(),0);
+            wide.refitChangedNodes.clear();
+            wide.refitChangedNodes.reserve(wide.nodes.size());
+        }
+        return valid;
     }
 
     bool refit(m3d::Scene& scene,m3d::LumaTraceBvh4& wide,
@@ -106,6 +112,14 @@ public:
             n.mn=lo;n.mx=hi;
         }
         dirtyNodes(wideLeaf_,wideParent_,ranges,nodes);
+        const uint64_t revision=scene.gpuGeometryRevision+1;
+        const bool track=revision!=0 && wide.refitNodeRevisions.size()==wide.nodes.size() &&
+            wide.refitChangedNodes.capacity()>=wide.nodes.size();
+        if(!track) {
+            // An untracked hierarchy always uses the complete GPU upload.
+            wide.refitNodeRevisions.clear();
+            wide.refitChangedNodes.clear();
+        }
         for(int index:nodes) {
             auto& n=wide.nodes[std::size_t(index)];
             m3d::V lo{m3d::INF,m3d::INF,m3d::INF},hi{-m3d::INF,-m3d::INF,-m3d::INF};
@@ -123,6 +137,11 @@ public:
             }
             n.minX=lo.x;n.minY=lo.y;n.minZ=lo.z;
             n.maxX=hi.x;n.maxY=hi.y;n.maxZ=hi.z;
+            if(track) {
+                auto& last=wide.refitNodeRevisions[std::size_t(index)];
+                if(!last)wide.refitChangedNodes.push_back(uint32_t(index));
+                last=revision;
+            }
         }
         return true;
     }
