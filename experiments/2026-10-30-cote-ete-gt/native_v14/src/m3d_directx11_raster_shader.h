@@ -4,6 +4,26 @@
 namespace m3d::dx11::shaders::raster {
 
 inline constexpr char kShader[] = R"(
+// Fixed powers on [0,1] avoid a general logarithm/exponential sequence.
+// The reference variant retains the original intrinsic for A/B tests.
+float rasterFifthPower(float x){
+#if defined(CSE_RASTER_ARITHMETIC_045)
+    float x2=x*x;
+    return x2*x2*x;
+#else
+    return pow(x,5.0);
+#endif
+}
+float rasterFourteenthPower(float x){
+#if defined(CSE_RASTER_ARITHMETIC_045)
+    float x2=x*x;
+    float x4=x2*x2;
+    float x8=x4*x4;
+    return x8*x4*x2;
+#else
+    return pow(x,14.0);
+#endif
+}
 cbuffer Frame : register(b0) {
     float3 eye; float tanHalf;
     float3 forward; float aspect;
@@ -606,7 +626,7 @@ inline constexpr char kShaderAfterEscargot[] = R"(bool sampleEscargot(VSOut i,ou
             reflected+=env*(1-saturate(opticalSample.a));
         }
         float f0=max(saturate(materialOpacity[i.mat].z),saturate(materialSpecular[i.mat].w)*.85);
-        weight=f0+(1-f0)*pow(1-saturate(abs(dot(normalize(i.n),normalize(eye-i.world)))),5.0);
+        weight=f0+(1-f0)*rasterFifthPower(1-saturate(abs(dot(normalize(i.n),normalize(eye-i.world)))));
         coverage=1;return true;
     }
 #ifdef CSE_ESCARGOT_RASTER_DIRECT
@@ -951,6 +971,10 @@ float lt2RasterRoughness(VSOut i,float2 dx,float2 dy,uint mask){
     return roughnessMap.SampleGrad(wrapSampler,float3(i.uv,abs(materialSpecular[i.mat].z)-1.0),dx,dy);
 }
 float lt2RasterSolarSpecular(float3 viewDir,float3 normal,float power,float strength,float shadow,float daylight){
+#if defined(CSE_RASTER_ARITHMETIC_045)
+    // All three factors multiply the lobe. Avoid a general pow when it is zero.
+    [branch] if(daylight==0.0 || strength==0.0 || shadow==0.0)return 0.0;
+#endif
 #if defined(CSE_LT2_LIGHT_002)
     [branch] if(peripheralControls.w>.5 && (daylight==0.0 || strength==0.0))return 0.0;
 #endif
@@ -1052,8 +1076,8 @@ float4 PSMain(VSOut i):SV_TARGET {
         // Grazing-angle Fresnel, soft cool highlights and bottom visibility
         // through the transparent polygon. No DXR/SSR dependency.
         const float incidence=1.0-saturate(dot(normal,viewDir));
-        const float fresnelWater=.02+.98*pow(incidence,5.0);
-        float stripe=pow(saturate(.5+.5*sin(i.world.x*1.4+i.world.z*.37)),14.0);
+        const float fresnelWater=.02+.98*rasterFifthPower(incidence);
+        float stripe=rasterFourteenthPower(saturate(.5+.5*sin(i.world.x*1.4+i.world.z*.37)));
         color=lerp(color,float3(.24,.57,.69),.07+fresnelWater*.20);
         color+=float3(.19,.32,.37)*stripe*(.025+.13*fresnelWater);
         // Underwater ladders must remain visible through the surface from the deck.
@@ -1079,7 +1103,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     float3 reflected;
     if(sampleOptical(i,float2(0,0),reflected)){
         float f0=saturate(materialOpacity[i.mat].z);
-        float f=f0+(1.0-f0)*pow(1.0-saturate(abs(dot(normal,viewDir))),5.0);
+        float f=f0+(1.0-f0)*rasterFifthPower(1.0-saturate(abs(dot(normal,viewDir))));
         float alpha=saturate(materialOpacity[i.mat].x);
         float combined=f+(1.0-f)*alpha;
         return float4((reflected*f+color*alpha*(1.0-f))/max(combined,.00001),combined);
@@ -1095,7 +1119,7 @@ float4 PSMain(VSOut i):SV_TARGET {
         }
         if(alpha<.999){
             const float f0=saturate(materialOpacity[i.mat].z);
-            const float f=(f0+(1.0-f0)*pow(1.0-saturate(abs(dot(normal,viewDir))),5.0))*escCoverage;
+            const float f=(f0+(1.0-f0)*rasterFifthPower(1.0-saturate(abs(dot(normal,viewDir)))))*escCoverage;
             const float combined=f+(1.0-f)*alpha;
             return float4((reflected*f+color*alpha*(1.0-f))/max(combined,.00001),combined);
         }

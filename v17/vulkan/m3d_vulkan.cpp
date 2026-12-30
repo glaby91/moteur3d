@@ -42,6 +42,8 @@
 #include "../atmosphere/atmosphere.h"
 #include "../../engine/atmosphere/runtime_weather.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lt25_upload_memo.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
 #include <vulkan/vulkan.h>
@@ -50,6 +52,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -274,6 +277,10 @@ class VulkanRaster final {
     float giMix_=0.f;
     VkFramebuffer framebuffer_=VK_NULL_HANDLE;
     Buffer vertices_,indices_,transparent_,boxTemplate_,boxInstances_,foliageTemplate_,foliageInstances_,uniform_,parity_,readback_;
+    raster_material::PreparedCache materialCache_;
+    // Upload history belongs to the physical buffer in each in-flight slot.
+    using ParityMemo=lt25::UploadMemo<RasterParityData>;
+    std::unique_ptr<ParityMemo> parityMemo_;
     uint32_t vertexCount_=0,indexCount_=0,transparentCount_=0,boxCount_=0,foliageCount_=0,foliageTemplateCount_=0;
     bool staticGeometryPrepared_=false; double geometryPrepareMs_=0.,geometryUploadMs_=0.;
     std::size_t sourceVertexCount_=0,uniqueVertexCount_=0;
@@ -368,6 +375,7 @@ class VulkanRaster final {
         VkFramebuffer framebuffer=VK_NULL_HANDLE;
         Texture color{},msColor{},depth{};
         Buffer readback{},transparent{},uniform{},parity{},packedBoxes002{},indirectCommands{};
+        std::unique_ptr<ParityMemo> parityMemo;
         VkDescriptorSet indirectSet=VK_NULL_HANDLE;
         std::vector<uint32_t> glassUploaded006;
         uint64_t glassUploadedRevision006=~uint64_t(0);
@@ -393,6 +401,7 @@ class VulkanRaster final {
         swap(indirectCommands_,slot.indirectCommands);swap(indirectSet_,slot.indirectSet);
         swap(glassUploaded006_,slot.glassUploaded006);swap(glassUploadedRevision006_,slot.glassUploadedRevision006);
         swap(uniform_,slot.uniform);swap(parity_,slot.parity);
+        swap(parityMemo_,slot.parityMemo);
         swap(width_,slot.width);swap(height_,slot.height);
         swap(activePending_,slot.pending);
         swap(activeDescriptorReady_,slot.descriptorReady);
@@ -460,6 +469,7 @@ class VulkanRaster final {
         vkcheck(vkCreateFence(device_,&acquiredFence,nullptr,&imageAcquiredFence_),
                 "second-frame image acquired fence");
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        if(parityMemo_)parityMemo_->invalidate();
         parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         da.descriptorPool=descriptorPool_;da.descriptorSetCount=1;da.pSetLayouts=&descriptorLayout_;
@@ -1373,6 +1383,7 @@ class VulkanRaster final {
         si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;si.maxLod=0.f;
         vkcheck(vkCreateSampler(device_,&si,nullptr,&giSampler_),"GI sampler");
         uniform_=buffer(sizeof(Uniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        if(parityMemo_)parityMemo_->invalidate();
         parity_=buffer(sizeof(RasterParityData),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         VkAttachmentDescription attach[3]{};
         attach[0].format=colorFormat_;
@@ -2924,9 +2935,19 @@ class VulkanRaster final {
         parity.controls[0]=rasterColorEnergyBalanceEnabled()?1.f:0.f;
         parity.controls[1]=rasterColorExposure();
         parity.controls[2]=rasterFilmicTonemapEnabled()?1.f:0.f;
+        const char* cacheOpt=std::getenv("CSE_WARP_VK_MATERIAL_CACHE");
+        const bool cacheHit=materialCache_.update(scene,lampFactor,zMaterialOn,
+            !(cacheOpt&&std::strcmp(cacheOpt,"0")==0));
+        if(cacheHit){
+            const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+            static std::atomic<bool> reported{false};
+            if(diagnostic&&std::strcmp(diagnostic,"1")==0&&!reported.exchange(true)){
+                std::fprintf(stderr,"WARP_045_VK_MATERIAL_CACHE_HIT=1\n");std::fflush(stderr);
+            }
+        }
         for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
             const Material& m=scene.mat[i];
-            const auto p=raster_material::prepare(m,lampFactor,zMaterialOn);
+            const auto& p=materialCache_.material(i);
             f.textureDetail[i][0]=float(protectedLayer_[i]);
             f.textureDetail[i][1]=p.emissionStrength<0.f?1.f:0.f;
             f.textureDetail[i][2]=p.zm.metal;f.textureDetail[i][3]=p.zm.diffuse;
@@ -2935,7 +2956,7 @@ class VulkanRaster final {
             f.material[i][2]=1.f-float(m.transmissionPercent)/100.f;
             f.material[i][3]=m.normalMip.empty()?0.f:1.f;
             f.emission[i][0]=p.emissionR;f.emission[i][1]=p.emissionG;f.emission[i][2]=p.emissionB;f.emission[i][3]=p.emissionStrength;
-            parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;parity.diffuse[i][3]=float(raster_material::authoredMask(m));
+            parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;parity.diffuse[i][3]=float(materialCache_.mask(i));
             parity.specular[i][0]=p.spec;parity.specular[i][1]=p.power;
             parity.specular[i][2]=(!m.roughnessMip.empty()&&m.rasterSpecularPower<0.f)?1.f:0.f;
             parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;
@@ -2951,7 +2972,27 @@ class VulkanRaster final {
             }
         });
         parity.controls[3]=float(lights);
-        std::memcpy(parity_.mapped,&parity,sizeof(parity));flush(parity_);
+        auto uploadParity=[&](const RasterParityData& value){
+            std::memcpy(parity_.mapped,&value,sizeof(value));flush(parity_);return true;
+        };
+        const char* parityOpt=std::getenv("CSE_WARP_VK_PARITY_MEMO");
+        if(parityOpt&&std::strcmp(parityOpt,"1")==0){
+            if(!parityMemo_)parityMemo_=std::make_unique<ParityMemo>();
+            bool uploaded=false;
+            parityMemo_->submit(parity,parity_.mapped,this,true,[&](const RasterParityData& value){
+                uploaded=true;return uploadParity(value);
+            });
+            if(!uploaded){
+                const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+                static std::atomic<bool> reported{false};
+                if(diagnostic&&std::strcmp(diagnostic,"1")==0&&!reported.exchange(true)){
+                    std::fprintf(stderr,"WARP_045_VK_PARITY_SKIP=1\n");std::fflush(stderr);
+                }
+            }
+        }else{
+            if(parityMemo_)parityMemo_->invalidate();
+            uploadParity(parity);
+        }
         if(giAvailable_){
             f.giOrigin[0]=giTable_.origin.x;f.giOrigin[1]=giTable_.origin.y;
             f.giOrigin[2]=giTable_.origin.z;

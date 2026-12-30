@@ -28,6 +28,7 @@
 #include "m3d_dx11_emission.h"
 #include "m3d_zmaterial.h"
 #include "m3d_raster_material.h"
+#include "m3d_raster_material_cache.h"
 #include "m3d_raster_quality.h"
 #include "m3d_raster_lights.h"
 #include "m3d_scene_resource_policy.h"
@@ -662,11 +663,20 @@ public:
         cb.peripheralControls[3]=lumaBvh?1.f:0.f;
         cb.reflectionControls[3]=dxR001?1.f:0.f;
         const bool zMaterialOn=zmaterial::enabled();
-        for(size_t m=0;m<scene.mat.size()&&m<256;m++){
-            const std::string& name=scene.mat[m].name;
+        const char* materialCacheOpt=std::getenv("CSE_WARP_DX11_MATERIAL_CACHE");
+        const bool materialCacheHit=materialCache_.update(scene,lampFactor,zMaterialOn,
+            !(materialCacheOpt&&std::strcmp(materialCacheOpt,"0")==0));
+        if(materialCacheHit){
+            const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+            static std::atomic<bool> reported{false};
+            if(diagnostic&&std::strcmp(diagnostic,"1")==0&&!reported.exchange(true)){
+                std::fprintf(stderr,"WARP_045_MATERIAL_CACHE_HIT=1\n");std::fflush(stderr);
+            }
+        }
+        for(size_t m=0;m<scene.mat.size()&&m<raster_material::PreparedCache::capacity;m++){
             if(preservedTextureLayers_[m]>=0)
                 cb.materialTextureDetail[m][0]=float(preservedTextureLayers_[m]);
-            const auto prepared=raster_material::prepare(scene.mat[m],lampFactor,zMaterialOn);
+            const auto& prepared=materialCache_.material(m);
             const auto& zm=prepared.zm;
             cb.materialGlow[m][0]=prepared.glowR;cb.materialGlow[m][1]=prepared.glowG;cb.materialGlow[m][2]=prepared.glowB;cb.materialGlow[m][3]=prepared.glowStrength;
             cb.materialTextureDetail[m][1]=zm.metal;
@@ -676,7 +686,7 @@ public:
             cb.materialOpacity[m][0]=1.f-float(scene.mat[m].transmissionPercent)/100.f;
             cb.materialOpacity[m][1]=float(normalLayers_[m]);
             cb.materialOpacity[m][2]=zreflect::dielectricF0(scene.mat[m].refractiveIndex);
-            cb.materialOpacity[m][3]=float(raster_material::authoredMask(scene.mat[m])|
+            cb.materialOpacity[m][3]=float(materialCache_.mask(m)|
                 (uint32_t(lt2ConstantRoughness_[m])<<8u));
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
@@ -1103,10 +1113,24 @@ public:
             context_->IASetInputLayout(ltInstanceLayout_.Get());
             context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
             context_->VSSetShader(ltInstanceVs_.Get(),nullptr,0);
+            // Only these instances use exactly the same VS and geometry in
+            // both passes. Other geometry may use a position-only depth VS.
+            const char* equalOpt=std::getenv("CSE_WARP_LT_DEPTH_EQUAL");
+            const bool equalColor=!depthPass&&depthPrepass&&!secondary&&!multires&&
+                !escDirect&&!genesis010Bench&&ltEqualDepth_&&
+                equalOpt&&std::strcmp(equalOpt,"1")==0;
+            if(equalColor)context_->OMSetDepthStencilState(ltEqualDepth_.Get(),0);
             for(const auto& batch:ltBatches_) {
                 UINT first=0,n=0;
                 auto submit=[&] {
                     if(!n)return;
+                    if(equalColor){
+                        const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+                        static std::atomic<bool> reported{false};
+                        if(diagnostic&&std::strcmp(diagnostic,"1")==0&&!reported.exchange(true)){
+                            std::fprintf(stderr,"WARP_045_DEPTH_EQUAL=1\n");std::fflush(stderr);
+                        }
+                    }
                     context_->DrawInstanced(batch.count,n,batch.firstVertex,first);
                     const uint64_t vertices=uint64_t(batch.count)*n;
                     if(depthPass)reflectDepthTriangles+=vertices/3;
@@ -1122,6 +1146,7 @@ public:
                 }
                 submit();
             }
+            if(equalColor)context_->OMSetDepthStencilState(depth_.Get(),0);
             bindMainGeometry();
         };
         if(depthPrepass){
@@ -2149,6 +2174,14 @@ private:
         const char* lt2ShaderMode=std::getenv("CSE_WARP_LT2_SHADER_002");
         const int lt2Mode=!lt2ShaderMode?0:(std::strcmp(lt2ShaderMode,"1")==0?1:std::strcmp(lt2ShaderMode,"2")==0?2:std::strcmp(lt2ShaderMode,"3")==0?3:0);
         std::string lt2ShaderPrefix;
+        const char* arithmetic045=std::getenv("CSE_WARP_DX11_SHADER_045");
+        if(!(arithmetic045&&std::strcmp(arithmetic045,"0")==0)){
+            lt2ShaderPrefix+="#define CSE_RASTER_ARITHMETIC_045 1\n";
+            const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+            if(diagnostic&&std::strcmp(diagnostic,"1")==0){
+                std::fprintf(stderr,"WARP_045_SHADER_ARITHMETIC=1\n");std::fflush(stderr);
+            }
+        }
         if(lt2Mode&1)lt2ShaderPrefix+="#define CSE_LT2_TEXTURE_002 1\n";
         if(lt2Mode&2)lt2ShaderPrefix+="#define CSE_LT2_LIGHT_002 1\n";
         const char* main012=std::getenv("CSE_WARP_LT25_MAIN_012");
@@ -2367,6 +2400,10 @@ private:
         if(FAILED(device_->CreateDepthStencilState(&dd,&depth_))){error=L"Création du depth buffer DirectX 11 impossible.";return false;}
         dd.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
         if(FAILED(device_->CreateDepthStencilState(&dd,&transparentDepth_))){error=L"Création de l’état de profondeur transparent DirectX 11 impossible.";return false;}
+        // Optional state. Failure leaves the existing depth path available.
+        dd.DepthFunc=D3D11_COMPARISON_EQUAL;
+        ltEqualDepth_.Reset();
+        device_->CreateDepthStencilState(&dd,&ltEqualDepth_);
         dd.DepthEnable=FALSE;dd.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
         if(FAILED(device_->CreateDepthStencilState(&dd,&skyDepth_))){error=L"Création du ciel sans profondeur impossible.";return false;}
         D3D11_BLEND_DESC blendDesc{};blendDesc.RenderTarget[0].BlendEnable=TRUE;blendDesc.RenderTarget[0].SrcBlend=D3D11_BLEND_SRC_ALPHA;blendDesc.RenderTarget[0].DestBlend=D3D11_BLEND_INV_SRC_ALPHA;blendDesc.RenderTarget[0].BlendOp=D3D11_BLEND_OP_ADD;blendDesc.RenderTarget[0].SrcBlendAlpha=D3D11_BLEND_ONE;blendDesc.RenderTarget[0].DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;blendDesc.RenderTarget[0].BlendOpAlpha=D3D11_BLEND_OP_ADD;blendDesc.RenderTarget[0].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
@@ -3736,6 +3773,7 @@ private:
     ComPtr<ID3D11VertexShader> vs_,lumaVs_,boxVs_,ellipseVs_,mergeVs_,skyVs_,splitVs_,depthVs_;
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_,r027SpecialPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
+    raster_material::PreparedCache materialCache_;
     m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
     m3d::lt25::ConstantRanges<sizeof(FrameConstants)> frameRanges_;
     m3d::lt25::DepthRuns depthRunsStatic_,depthRunsBoxes_;
@@ -3755,7 +3793,7 @@ private:
     std::array<UINT,3> foliageVertexCounts_{{0,0,0}};
     std::vector<GpuEllipseInstance> foliage_;
     UINT foliageInstanceCount_=0;
-    ComPtr<ID3D11RasterizerState> raster_,scissorRaster_;ComPtr<ID3D11DepthStencilState> depth_,transparentDepth_,skyDepth_;ComPtr<ID3D11BlendState> blend_;ComPtr<ID3D11SamplerState> sampler_,probeSampler_;ComPtr<ID3D11ShaderResourceView> albedo_,roughness_,normal_,shadowSrv_,probeSrv_,preservedAlbedo_;ComPtr<ID3D11Texture3D> probeTexture_,probeNextTexture_;
+    ComPtr<ID3D11RasterizerState> raster_,scissorRaster_;ComPtr<ID3D11DepthStencilState> depth_,transparentDepth_,skyDepth_,ltEqualDepth_;ComPtr<ID3D11BlendState> blend_;ComPtr<ID3D11SamplerState> sampler_,probeSampler_;ComPtr<ID3D11ShaderResourceView> albedo_,roughness_,normal_,shadowSrv_,probeSrv_,preservedAlbedo_;ComPtr<ID3D11Texture3D> probeTexture_,probeNextTexture_;
     std::array<int32_t,256> preservedTextureLayers_=[](){
         std::array<int32_t,256> layers{};layers.fill(-1);return layers;
     }();

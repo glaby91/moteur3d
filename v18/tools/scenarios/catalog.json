@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "backend-ab-045",
+      "name": "Comparaison ciblée des backends · V18.045",
+      "description": "Compare les matériaux, le shader et la profondeur LT sous DX11, ou les matériaux et transferts sous Vulkan. Vérifie leur activation. Limite de 8 minutes par défaut.",
+      "file": "warp-v18-045-backend-ab.ps1",
+      "sha256": "40cdf6f9294a7c2b62f5457549f6de2db0ee03b65e463b1e57a5c17fb0cac761",
+      "minimumBuild": 45,
+      "enabled": true
+    },
+    {
       "id": "targeted-ab-044",
       "name": "Comparaison courte des backends · V18.044",
       "description": "Mesure le premier rendu et le régime stabilisé de DX11, Vulkan, LumaTrace et Compute. Vérifie le mouvement de la verrière. Comparaison avec un exécutable de référence facultatif. Limite de 12 minutes.",

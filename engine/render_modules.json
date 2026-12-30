@@ -207,7 +207,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v16",
         "v17"
@@ -217,7 +217,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zflow_r027_specialize.h"
       ],
-      "description": "DX11 shader with opt-in R027 guarded LumaTrace atlas specialization and independent experimental shadow header reuse."
+      "description": "DX11 shader with opt-in R027 guarded LumaTrace atlas specialization and independent experimental shadow header reuse. R018 adds fixed-power arithmetic and zero-solar-specular rejection, with a reference shader option."
     },
     {
       "id": "d3d11_sky_shader",
@@ -262,7 +262,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "036",
+      "revision": "037",
       "engines": [
         "v16",
         "v17",
@@ -284,10 +284,11 @@
       ,"raster_object_updates_v18"],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback. R035 converts opaque GPU readback in four-pixel blocks on SSE2 systems, with scalar and alpha-preserving fallbacks."
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback. R035 converts opaque GPU readback in four-pixel blocks on SSE2 systems, with scalar and alpha-preserving fallbacks. R037 caches prepared materials using scene revisions and adds an opt-in equal-depth, read-only color pass for identical LT instance geometry."
     },
     {
       "id": "lumatrace_cpu",
@@ -377,7 +378,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "020",
+      "revision": "021",
       "engines": [
         "v16",
         "v17"
@@ -395,10 +396,11 @@
       ,"raster_object_updates_v18"],
       "sources": [
         "v17/vulkan/m3d_vulkan.cpp",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h",
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes. R019 batches shadow image uploads and updates changed authored raster triangles through a single staging submission. Full rebuild remains the fallback."
+      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes. R019 batches shadow image uploads and updates changed authored raster triangles through a single staging submission. Full rebuild remains the fallback. R021 reuses prepared materials and offers byte-exact, per-frame-slot parity upload suppression for A/B testing."
     },
     {
       "id": "lumatrace_adaptive",

@@ -10,7 +10,8 @@ int main() {
     const std::string source = std::string(kShader) + kShadow005Continuation +
         kEscargotGpuShader + kShaderAfterEscargot + kShaderPart2;
     const char* prefixes[] = {
-        "", "#define CSE_LT25_PCF_013 1\n",
+        "", "#define CSE_RASTER_ARITHMETIC_045 1\n",
+        "#define CSE_LT25_PCF_013 1\n",
         "#define CSE_LT2_LIGHT_002 1\n#define CSE_LT2_TEXTURE_002 1\n",
         "#define CSE_ZFLOW_RASTER_027 1\n"
     };
@@ -18,6 +19,7 @@ int main() {
         const std::string shader = prefix + source;
         for (const auto& entry : {std::pair{"VSMain", "vs_4_0"},
                                   std::pair{"VSLumaMain", "vs_4_0"},
+                                  std::pair{"VSInstanceLumaMain", "vs_4_0"},
                                   std::pair{"PSMain", "ps_4_0"}}) {
             Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
             const HRESULT result = D3DCompile(shader.data(), shader.size(), "warp_raster_test",
