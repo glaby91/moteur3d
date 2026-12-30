@@ -19,18 +19,9 @@ tiers n’est repris tel quel dans cette passe.
 
 ## Analyse de Bevy
 
-L’article présente Bevy 0.1 en 2020. Les noms d’API et les temps de compilation cités décrivent cette version. Ils ne constituent pas une mesure de WARP.
+L’[examen de la documentation et du code](bevy-review.md) compare les mécanismes de Bevy aux contrats V18. Les révisions étudiées, les limites de couverture et les protocoles proposés y sont indiqués.
 
-| Idée | État dans WARP | Suite proposée |
-| --- | --- | --- |
-| Suivi des changements | Le runtime partage les ressources et publie les révisions des transformations. Le worker accepte des images sautées. `changedDrawItemsSince` parcourt les indices déjà modifiés lorsque la révision avance. | Mesurer ce parcours après de nombreux déplacements. Si son coût devient notable, comparer un journal borné des changements avec le parcours actuel. Prévoir une capture complète si un consommateur est trop ancien ou si la scène change. |
-| Dépendances entre passes | Les backends disposent d’étapes séparées et le profilage mesure leurs échanges. Le SSR et l’étalonnage ne sont pas universels ni gratuits. | Décrire les entrées, sorties et durées de vie des ressources pour une passe ciblée. Vérifier les barrières Vulkan et les conflits de ressources DX11 avant d’envisager un ordonnanceur commun. |
-| Ressources asynchrones | Les ressources de scène sont partagées après publication. Le chargement progressif des cellules reste à intégrer. | Étudier le chargement en arrière-plan avec validation des versions, publication cohérente et respect des ressources encore utilisées par le GPU. Mesurer aussi la mémoire et le temps de première image. |
-| Modules et compilation | WARP possède ses contrats C++, ses bibliothèques et ses révisions de modules. | Garder les cibles CMake indépendantes. Comparer les temps d’une modification locale et de ses tests avant de modifier les dépendances de compilation. |
-
-La priorité proposée est de mesurer le coût CPU du suivi des changements sur des scènes statiques, peu mobiles et très mobiles. Comparer les temps médian et au 95e percentile, la mémoire et les indices transmis. Vérifier aussi les images sautées, le changement de génération de scène et l’égalité des transformations appliquées. Sur HD620, mesurer séparément le temps GPU et le temps total de l’image.
-
-Une migration générale vers ECS ou `wgpu` n’est pas prévue par cette analyse. Aucun code Rust ni dépendance Bevy n’est ajouté. Les dépendances de rendu et les transferts GPU restent propres à chaque backend.
+Les premières pistes concernent le suivi des transformations, le transfert des ressources et le SSR par matériau. Les effets et la visibilité GPU demandent des mesures sur la HD620. Aucun code Rust ni dépendance Bevy n’est ajouté.
 
 ## Physique
 
