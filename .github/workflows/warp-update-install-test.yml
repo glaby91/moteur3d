@@ -5,6 +5,7 @@ on:
       - '.github/workflows/warp-update-install-test.yml'
       - 'v18/tests/verify_update_install.ps1'
       - 'v18/tests/verify_real_update.ps1'
+      - 'v18/tests/verify_update_shutdown.ps1'
       - 'v18/tests/make_update_fixture.py'
       - 'v18/updater/install.ps1'
   workflow_dispatch:
@@ -14,7 +15,7 @@ permissions:
 jobs:
   install-test:
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -38,3 +39,10 @@ jobs:
           CSE_WARP_UPDATE_GITHUB_TOKEN: ${{ github.token }}
           QT_QPA_PLATFORM: windows
         run: ./v18/tests/verify_real_update.ps1
+      - name: Test automatic installation after closing WARP
+        if: contains(github.event.head_commit.message, '[real-gui-smoke]')
+        shell: pwsh
+        env:
+          CSE_WARP_UPDATE_GITHUB_TOKEN: ${{ github.token }}
+          QT_QPA_PLATFORM: windows
+        run: ./v18/tests/verify_update_shutdown.ps1
