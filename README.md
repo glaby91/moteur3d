@@ -1,5 +1,78 @@
 # CSE WARP — moteur 3D
 
+## État actuel · WARP V18.049
+
+Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
+La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
+V17.653. Sa version évolue séparément de celle du moteur.
+
+- [Télécharger WARP V18.049 complet avec la scène](https://github.com/glaby91/moteur3d/releases/download/warp-v18-98e043f2c06f-271be1e1a67ba88c2b1372e8cc3ed5ff40ccbbe2/CSE-WARP-Windows-x64.zip)
+- [Artefact Windows léger, scène téléchargée au premier lancement](https://github.com/glaby91/moteur3d/actions/runs/52731785860/artifacts/18234025261) · accès et durée de conservation des artefacts GitHub applicables
+- [Guide du moteur V18](v18/README.md) · [Feuille de route et limites](v18/docs/roadmap.md)
+
+Extraire toute l’archive dans un dossier accessible en écriture. Lancer
+`LANCER_WARP.bat`. Le paquet complet contient `scene/`. Dans le paquet léger,
+le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
+DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
+l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Fonctions et contrôles
+
+- DX11 Raster, Vulkan, LumaTrace, Compute et CPU/GI sont sélectionnables selon le matériel.
+- Le panneau **Modules** règle notamment Z-Escargot et Z-Reflect. Z-Reflect reste expérimental et désactivé par défaut.
+- **Atmosphère** propose une brume de hauteur expérimentale, désactivée par défaut. Les ombres des lumières locales et la diffusion multiple restent à développer.
+- **Physique** expose les articulations et les commandes de scène. La V18.049 ajoute les corps sphériques et les plans statiques avec gravité, frottement et rotation.
+- Tous les outils sont accessibles depuis le panneau latéral, dont **Profilage**, **Laboratoire**, **Debug** et **Mises à jour**.
+
+Les collisions des corps rigides restent discrètes. Le chargement progressif
+des grandes scènes et les vérifications visuelles sur GPU physique restent à
+faire. Voir la [feuille de route](v18/docs/roadmap.md) pour les limites détaillées.
+
+### Laboratoire et mesures
+
+Dans **Laboratoire**, cocher **Exécuter un scénario PowerShell en ligne**,
+choisir la branche `codex/v18-backend-adaptation`, actualiser le catalogue
+et sélectionner un scénario. Le catalogue et le script sont résolus sur le
+même commit, puis le SHA-256 du script est vérifié avant lancement.
+
+| Scénario | Usage |
+| --- | --- |
+| [Comparaison rapide 045](v18/docs/optimisations-backends-045.md) | Options de rendu sur le même exécutable, surtout LumaTrace et Vulkan |
+| [Comparaison ciblée 044](v18/docs/benchmark-targeted-ab-044.md) | DX11, Vulkan, LumaTrace, Compute et cycle de verrière ; comparaison entre deux exécutables si une référence est fournie |
+| [Campagne longue 043](v18/docs/benchmark-long-5h-043.md) | Mesures prolongées du rendu, de la physique, du BVH et des échanges |
+
+Les scénarios 044 et 045 prévoient **8 minutes et 25 % de marge**, soit
+**10 minutes au maximum**. Les essais principaux passent avant les essais
+complémentaires. Une limite de temps conserve les résultats partiels et se
+distingue d’un échec réel. Les CSV, JSON et journaux restent dans le dossier
+de sortie. Les temps de worker incluent la lecture des pixels vers l’hôte.
+
+#### Dernières révisions
+
+| Version | Changements principaux |
+| --- | --- |
+| 18.045 | Réutilisation des matériaux raster, optimisations des shaders et comparaison ciblée des backends. |
+| 18.046 | Tous les outils du visualiseur sont affichés dans le panneau latéral. |
+| 18.047 | Réutilisation des entrées de caméra et d’éclairage inchangées. Suppression des ombres inutilisées par Compute. |
+| 18.048 | Correction de la liaison de la direction solaire dans les modules de rendu. |
+| 18.049 | Budget des campagnes corrigé, brume expérimentale, scripts de scène et physique des corps rigides. |
+
+Révisions de modules en 18.049 parmi les plus concernées
+`d3d11_raster` 039, `vulkan_raster` 023, `render_request` 008,
+`physics_runtime_v18` 003, `z_atmosphere_v18` 003 et `v18_viewer` 020.
+Le [registre complet](engine/render_modules.json) reste la référence.
+
+## Mises à jour
+
+Le gestionnaire suit la branche fixée à la compilation et indiquée dans `BUILD_INFO.json`. Les
+publications et archives sont vérifiées par commit et SHA-256. Une mise à jour
+conserve la scène locale. Voir la [procédure de publication](v18/docs/update-publication.md)
+et le [guide de compilation V18](v18/README.md#compilation-windows).
+
+## Historique des révisions
+
+Les sections suivantes conservent les notes et résultats des versions précédentes.
+
 ## Campagne PowerShell longue · 5 h
 
 Le laboratoire propose une campagne en ligne pour mesurer les backends, la physique, le BVH et les échanges entre modules. Les résultats restent locaux. Voir [le protocole et les fichiers de sortie](v18/docs/benchmark-long-5h-043.md). Cette campagne ne nécessite pas de recompilation de WARP.

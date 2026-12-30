@@ -17,15 +17,37 @@ Les variables sont lues par le processus de rendu.
 | `CSE_WARP_LT_DEPTH_EQUAL` | `1` active la comparaison stricte pour les instances LT admissibles. |
 | `CSE_WARP_OPT_DIAGNOSTICS` | `1` signale dans la sortie d’erreur les chemins réellement utilisés. |
 
-## Comparaison courte
+## Comparaison des options
 
-Dans **Outils → Laboratoire**, choisir **Comparaison ciblée des backends · V18.045**. Le scénario alterne l’ordre des variantes sur deux tours. Il teste LumaTrace et Vulkan sur le même exécutable. Sous LumaTrace, il mesure la référence, les matériaux, le shader, la profondeur et leur combinaison. Les vues sont testées à 1280 × 720 avec et sans Z-Escargot.
+Dans **Laboratoire**, activer le scénario PowerShell en ligne et sélectionner
+**Comparaison rapide des backends · V18.049**. Le profil rapide prévoit
+8 minutes et 25 % de marge, soit 10 minutes au maximum. Il mesure d’abord les
+références et les combinaisons sur LumaTrace et Vulkan, puis les options
+individuelles si le temps le permet. Les deux vues sont rendues en
+1280 × 720 avec et sans Z-Escargot.
 
-Le paramètre `-Backend vulkan` limite le test à Vulkan et compare la référence, les matériaux, les transferts et leur combinaison. `-Backend dx11_raster` examine le raster seul. Dans ce dernier cas, le test de profondeur propre aux instances LT ne s’active pas. Une comparaison dont le chemin requis n’a pas été observé est marquée non vérifiée.
+`-Backend vulkan` limite le test à Vulkan. `-Backend dx11_raster` examine
+le raster DX11. Le test de profondeur propre aux instances LT ne s’active pas
+sur ce dernier chemin. Les comparaisons qui n’ont pas observé le chemin
+requis sont marquées non vérifiées.
 
-Les résultats figurent dans `comparisons.csv`, `render-summary.csv`, `functions.csv` et `runs.csv`. Les temps du worker comprennent la lecture des pixels vers l’hôte. L’affichage interactif natif dispose de son propre chemin de présentation. Les temps CPU et GPU peuvent se chevaucher.
+Le profil `-CampaignProfile detailed` prévoit 30 minutes, deux tours et
+25 % de marge par défaut. Les paramètres `-Rounds`, `-MaxMinutes` et
+`-OverrunPercent` permettent de les adapter.
 
-Ajouter `-SaveImages` pour conserver des images et contrôler les différences. Une empreinte différente ne permet pas à elle seule de juger la gravité d’une différence visuelle. La validation graphique et les gains restent à mesurer sur le matériel cible.
+Les résultats figurent dans `comparisons.csv`, `render-summary.csv`,
+`functions.csv` et `runs.csv`. `campaign-summary.json` indique la raison
+de l’arrêt. Le code 2 indique une annulation, 4 un échec d’essai et 6 une
+limite de temps avant les comparaisons principales. Si ces dernières sont
+terminées, un arrêt des essais complémentaires peut donner le code 0 avec
+`stop_reason=optional_budget`.
+
+Les temps du worker comprennent la lecture des pixels vers l’hôte. L’affichage
+interactif natif dispose de son propre chemin de présentation. Les temps CPU
+et GPU peuvent se chevaucher. Ajouter `-SaveImages` pour conserver des PNG
+locaux et contrôler les différences. Une empreinte différente ne suffit pas
+pour juger leur gravité. La validation graphique et les gains restent à
+mesurer sur le matériel cible.
 
 ## Vulkan
 

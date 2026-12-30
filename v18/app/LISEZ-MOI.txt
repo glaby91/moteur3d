@@ -1,56 +1,54 @@
-CSE WARP V18.011 / Windows x64
+CSE WARP V18.049 / Windows x64
 
-Extraire le dossier entier, puis ouvrir CSE_WARP.exe ou LANCER_WARP.bat.
-Conserver les dossiers backends, vulkan, shaders, materials, audio et scene à côté de
-l’exécutable. BUILD_INFO.json indique la révision et le commit.
+Extraire le dossier entier, puis lancer LANCER_WARP.bat.
+Le paquet complet contient scene/. Le paquet léger télécharge et vérifie la
+scène au premier lancement avec Start-Warp.ps1. Conserver les DLL et les
+dossiers backends, vulkan, shaders, materials, audio et scene avec CSE_WARP.exe.
+BUILD_INFO.json indique la branche et le commit. La scène de référence
+SCENE-18.001 est versionnée indépendamment du moteur.
 
-Le bandeau permet de choisir le backend, la résolution, l’anticrénelage et le FOV.
-DX11 raster, Vulkan et LumaTrace utilisent le MSAA du rasteriseur. CPU/GI et
-Compute utilisent un échantillonnage spatial supplémentaire pour les valeurs
-supérieures à 1×. Le coût augmente avec le nombre d’échantillons. Le matériel
-peut limiter le nombre d’échantillons MSAA pris en charge.
+Commandes du visualiseur
+ZQSD, WASD ou flèches  Déplacement
+Glisser               Orientation
+Molette               Champ de vision
+Espace / Ctrl         Monter / descendre
+Maj                   Accélérer
+R                     Revenir à la caméra sélectionnée
+O                     Verrière, ou commande de scène associée
+F11 / Échap           Plein écran / quitter le plein écran
+F12                   Capture PNG sans l’interface
 
-Son active ou coupe la radio. Audio permet de choisir la radio Internet ou un
-WAV local et de régler le volume. La radio Internet utilise la playlist de la
-V17. Si le flux échoue, le WAV local est lu en secours. Aucun accès réseau audio
-ne démarre avant activation. Le WAV fourni est le signal de test V17.
+Le panneau latéral donne accès aux outils.
+Modules règle le backend, la qualité et les options optiques selon le rendu.
+Atmosphère propose une brume de hauteur expérimentale, désactivée par défaut.
+Physique expose les articulations, les commandes de scène et la marche avec
+collisions. Environnement règle l’heure et l’éclairage. Son active ou coupe
+la radio. Audio permet de choisir la source et le volume. Un WAV local sert
+de secours si la radio Internet échoue.
 
-Modules permet de régler les options optiques disponibles et la navigation
-rapide. Cette dernière réduit la résolution pendant les déplacements puis
-restaure la qualité sélectionnée à l’arrêt. Debug affiche les versions et les
-options rapportées par le backend.
+Profilage affiche les temps des sections instrumentées. Fermer la fenêtre
+arrête la collecte. Exporter JSON enregistre les mesures. Debug affiche et
+enregistre le journal.
 
-Debug ouvre le journal horodaté, enregistrable sur disque.
-Physique ouvre les articulations et leur logique de commande. O ouvre ou ferme
-la verrière. Une cible intermédiaire peut être appliquée à chaque panneau.
-Environnement règle l’heure, l’intensité solaire, l’exposition et les lumières
-locales. Le bouton Valeurs de la scène restaure les réglages d’origine.
+Laboratoire ouvre les campagnes et exporte les résultats. Pour un scénario
+en ligne, cocher « Exécuter un scénario PowerShell en ligne », choisir la
+branche, actualiser le catalogue et sélectionner le scénario. Le script est
+vérifié par SHA-256. Les scénarios 044 et 045 prévoient 8 minutes avec 25 %
+de marge, soit 10 minutes au maximum. Les résultats partiels sont conservés.
+Le 044 compare deux exécutables si CSE_WARP_BASELINE_EXE est renseigné avant
+le démarrage. Le 045 compare les options du même exécutable. Les images
+facultatives restent locales. L’envoi facultatif des rapports depuis le
+laboratoire local nécessite CSE_WARP_BENCH_GITHUB_TOKEN en écriture sur le dépôt.
 
-ZQSD ou flèches     Se déplacer
-Glisser             Orienter la caméra
-Molette             Régler le champ de vision
-Espace / Ctrl       Monter / descendre
-Maj                 Accélérer
-R                   Revenir à la caméra sélectionnée
-F11 / Échap         Basculer le plein écran / en sortir
-F12                 Enregistrer une image PNG sans l’interface
+Mises à jour ou Outils > Vérifier les mises à jour ouvre le gestionnaire.
+La branche est fixée à la compilation. Les mises à jour vérifiées conservent
+la scène existante. Une installation dans un dossier protégé peut échouer
+faute de droits.
 
-CSE_WARP.exe --software demande le pilote logiciel Microsoft pour DirectX.
-Pour une capture automatisée, utiliser --capture-dir vues --check-all-views.
-Les options --backend, --camera et --size permettent de sélectionner un backend,
-une caméra et une résolution, par exemple --backend cpu_gi --camera overview
---size 320x180. Le rendu CPU et la préparation initiale peuvent être longs.
+Exemples depuis le dossier installé
+CSE_WARP.exe --profile
+CSE_WARP.exe --software --capture-dir captures --check-all-views
+CSE_WARP.exe --backend cpu_gi --camera overview --size 320x180 --capture-dir captures
 
-Profilage ouvre une fenêtre séparée avec une barre CPU par fonction instrumentée,
-les temps GPU disponibles, les threads et les activités de l’application.
-Fermer la fenêtre arrête la collecte. Exporter JSON enregistre les mesures.
-Utiliser --profile au démarrage pour inclure le chargement initial.
-
-Laboratoire ouvre les campagnes rapides ou complètes et exporte JSON et CSV.
-La comparaison accepte un rapport de référence. L’envoi GitHub facultatif
-nécessite CSE_WARP_BENCH_GITHUB_TOKEN. Les images ne sont pas envoyées.
-
-Mises à jour et Outils > Vérifier les mises à jour affichent la progression.
-La branche est fixée à la compilation. Les mises à jour vérifiées sont
-installées à la fermeture ou via Installer et redémarrer. La scène existante
-est conservée. Le contrôle automatique peut être désactivé dans cette fenêtre.
+Le pilote logiciel DirectX et le rendu CPU peuvent être lents. Les mesures
+GPU et les options disponibles dépendent du pilote et du matériel.
