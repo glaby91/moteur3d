@@ -4,18 +4,18 @@
     {
       "id": "backend-ab-045",
       "name": "Comparaison rapide des backends · V18.049",
-      "description": "Compare LumaTrace et Vulkan sur deux vues, avec et sans Z-Escargot. Commence par une référence et une passe avec toutes les optimisations par backend, puis teste chaque optimisation si le temps le permet. 8 minutes prévues, 25 % de marge, soit 10 minutes au maximum. Le profil détaillé reste disponible en ligne de commande.",
+      "description": "Compare LumaTrace et Vulkan sur deux vues, avec et sans Z-Escargot. Commence par une référence et une passe avec toutes les optimisations par backend, puis teste chaque optimisation si le temps le permet. 12 minutes prévues, 25 % de marge, soit 15 minutes au maximum. Le profil détaillé reste disponible en ligne de commande.",
       "file": "warp-v18-045-backend-ab.ps1",
-      "sha256": "dc0036dc6729dc72f565c181d22f52d43249fa33fcd1646aba747928915c9219",
+      "sha256": "e6d92fe48e63ca37de1f58e43c7986a26632b6b4298cb529ebd59c42456d8559",
       "minimumBuild": 45,
       "enabled": true
     },
     {
       "id": "targeted-ab-044",
       "name": "Comparaison courte des backends · V18.049",
-      "description": "Mesure le premier rendu et le régime stabilisé de DX11, Vulkan, LumaTrace et Compute. Vérifie le mouvement de la verrière. Comparaison avec un exécutable de référence facultatif. 8 minutes prévues et 25 % de marge, soit 10 minutes au maximum. Le premier passage couvre tous les backends avant la physique et les répétitions.",
+      "description": "Mesure le premier rendu et le régime stabilisé de DX11, Vulkan, LumaTrace et Compute. Vérifie le mouvement de la verrière. Comparaison avec un exécutable de référence facultatif. 12 minutes prévues et 25 % de marge, soit 15 minutes au maximum. Le premier passage couvre tous les backends avant la physique et les répétitions.",
       "file": "warp-v18-044-targeted-ab.ps1",
-      "sha256": "aa07f2d96fbb4e948143696a30f5e733128cfe97049402b45fed7cd8e3faa656",
+      "sha256": "f540ebc6e87aa8c054bacc823790e1257ef460bf0718317d3ceff26140a115b1",
       "minimumBuild": 42,
       "enabled": true
     },

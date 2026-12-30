@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Output,
     [Parameter(Mandatory=$true)][string]$CancelFile,
     [string]$BaselineExecutable = $env:CSE_WARP_BASELINE_EXE,
-    [ValidateRange(1,120)][int]$MaxMinutes = 8,
+    [ValidateRange(1,120)][int]$MaxMinutes = 12,
     [ValidateRange(0,25)][int]$OverrunPercent = 25,
     [ValidateRange(1,5)][int]$Rounds = 2,
     [switch]$SaveImages

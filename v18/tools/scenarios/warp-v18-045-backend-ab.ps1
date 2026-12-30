@@ -6,7 +6,7 @@ param(
     [ValidateSet('all','lumatrace','dx11_raster','vulkan')][string]$Backend = 'all',
     [ValidateSet('quick','detailed')][string]$CampaignProfile = 'quick',
     [ValidateRange(1,5)][int]$Rounds = 1,
-    [ValidateRange(1,30)][int]$MaxMinutes = 8,
+    [ValidateRange(1,30)][int]$MaxMinutes = 12,
     [ValidateRange(0,25)][int]$OverrunPercent = 25,
     [switch]$SaveImages
 )

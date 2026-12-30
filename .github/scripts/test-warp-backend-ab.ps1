@@ -87,7 +87,7 @@ public class WarpMockRenderer {
     }
     $quick=Run-Case 'quick' 0
     if($quick.stop_reason -ne 'completed' -or $quick.completed_blocks -ne 9 -or
-       $quick.nominal_minutes -ne 8 -or $quick.limit_minutes -ne 10 -or $quick.paired_samples -ne 28) {
+       $quick.nominal_minutes -ne 12 -or $quick.overrun_percent -ne 25 -or $quick.limit_minutes -ne 15 -or $quick.paired_samples -ne 28) {
         throw 'Quick campaign contract failed.'
     }
     $rows=@(Import-Csv (Join-Path $temp 'quick/runs.csv'))
@@ -114,7 +114,8 @@ public class WarpMockRenderer {
     if($LASTEXITCODE -ne 0){throw 'Targeted comparison failed.'}
     $shortSummary=Get-Content (Join-Path $shortOut 'campaign-summary.json') -Raw | ConvertFrom-Json
     if($shortSummary.stop_reason -ne 'completed' -or $shortSummary.blocks -ne 8 -or !$shortSummary.baseline_provided -or
-       $shortSummary.limit_minutes -ne 10 -or $shortSummary.paired_samples -le 0) {
+       $shortSummary.nominal_minutes -ne 12 -or $shortSummary.overrun_percent -ne 25 -or
+       $shortSummary.limit_minutes -ne 15 -or $shortSummary.paired_samples -le 0) {
         throw 'Targeted comparison contract failed.'
     }
     $physics=@(Import-Csv (Join-Path $shortOut 'physics-validation.csv'))
