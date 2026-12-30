@@ -26,13 +26,13 @@ public static class WarpTestWindows {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
-    public static IntPtr Find(int processId) {
+    public static IntPtr Find(int processId, string prefix) {
         IntPtr found=IntPtr.Zero;
         EnumWindows((window,data) => {
             uint process; GetWindowThreadProcessId(window,out process);
             if (process!=(uint)processId || !IsWindowVisible(window)) return true;
             var text=new StringBuilder(512); GetWindowText(window,text,text.Capacity);
-            if (text.ToString().StartsWith("CSE WARP V18.053")) { found=window; return false; }
+            if (text.ToString().StartsWith(prefix)) { found=window; return false; }
             return true;
         },IntPtr.Zero);
         return found;
@@ -47,7 +47,7 @@ try {
     while ((Get-Date) -lt $deadline) {
         $proc.Refresh()
         if ($proc.HasExited) { throw "WARP exited early: $($proc.ExitCode)" }
-        $window = [WarpTestWindows]::Find($proc.Id)
+        $window = [WarpTestWindows]::Find($proc.Id, 'CSE WARP V18.053')
         if ($window -ne [IntPtr]::Zero -and (Test-Path -LiteralPath $staged)) { break }
         Start-Sleep -Seconds 2
     }
@@ -59,7 +59,13 @@ try {
     $expected = Get-Content -LiteralPath $staged -Raw | ConvertFrom-Json
     Write-Host 'Update staged; closing the actual WARP window.'
     if (![WarpTestWindows]::PostMessage($window,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Cannot close WARP window' }
-    if (!$proc.WaitForExit(180000)) { throw 'WARP did not exit' }
+    if (!$proc.WaitForExit(15000)) {
+        $dialog = [WarpTestWindows]::Find($proc.Id, 'CSE WARP — Mises à jour')
+        if ($dialog -eq [IntPtr]::Zero) { throw 'WARP did not exit and update dialog was not found' }
+        Write-Host 'Main window closed but update dialog remains open; closing that dialog.'
+        if (![WarpTestWindows]::PostMessage($dialog,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Cannot close update dialog' }
+        if (!$proc.WaitForExit(120000)) { throw 'WARP did not exit after closing its update dialog' }
+    }
     $deadline = (Get-Date).AddSeconds(180)
     $installed = $false
     while ((Get-Date) -lt $deadline) {
