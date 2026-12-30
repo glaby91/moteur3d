@@ -15,7 +15,6 @@ tiers n’est repris tel quel dans cette passe.
 | [Richard’s Software, tutoriels DirectX 11](https://richardssoftware.blogspot.com/p/directx-11-tutorials.html) | Exemples de terrain avec LOD, instanciation, ombres, réflexions et SSAO. | Repères pour vérifier les fonctions existantes et comparer un effet isolé. Les exemples utilisent C# et SlimDX, que WARP n’ajoute pas. |
 | [Microsoft, multithreading DX11](https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-render-multi-thread-support) | Vérifier les capacités du pilote avant de multiplier les contextes différés. | Garder les contextes actuels tant qu’un essai sur la machine cible ne démontre pas de gain. |
 | [O3DE](https://o3de.org/download/), [Gems](https://docs.o3de.org/docs/user-guide/gems/), [Atom](https://docs.o3de.org/docs/atom-guide/what-is-atom/), [passes](https://www.docs.o3de.org/docs/atom-guide/dev-guide/render-pipelines/), [matériaux](https://docs.o3de.org/docs/atom-guide/look-dev/materials/material-system/) | Observer la séparation des passes, du matériel graphique et des données de matériaux. | Référence d’architecture uniquement. Aucun composant O3DE n’est ajouté. Conserver les contrats et backends propres à WARP. |
-
 | [Bevy 0.1, article de présentation (2020)](https://bevy.org/news/introducing-bevy/) | ECS, suivi des changements, dépendances entre systèmes et passes, chargement asynchrone des ressources, modules et compilation incrémentale. | Pistes pertinentes à évaluer dans les contrats C++ existants. Voir l’analyse Bevy ci-dessous. |
 
 ## Analyse de Bevy
