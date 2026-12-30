@@ -1,9 +1,5 @@
-name: WARP V18 targeted Windows build
-# Validate and package WARP V18.043 with the targeted Windows build.
-# Render module source ownership is validated during configuration.
-# Rebuild with independently versioned civic-main scene SCENE-18.001.
-# Build V18.024 with independently published civic scene.
-run-name: V18.043 targeted build - ${{ github.ref_name }} · ${{ github.run_number }}
+name: WARP V18 complete Windows build
+run-name: WARP V18 complete build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
   push:
     paths:
@@ -17,7 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -68,17 +64,17 @@ jobs:
           $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
           Write-Host "Benchmark SHA-256: $actual; expected: $($entry[0].sha256)"
           if ($actual -ne $entry[0].sha256) { throw 'Benchmark catalog checksum mismatch' }
-      - name: Configure targeted build
+      - name: Configure complete build
         run: |
           cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON "-DV18_TEST_SCENE_DIR=$env:RUNNER_TEMP/scene-v18" -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build viewer and targeted tests
+      - name: Build all modules, shaders, viewer and tests
         run: |
-          cmake --build build-v18 --config Release --target warp_viewer warp_v18_pipeline_handoffs_test warp_v18_raster_updates_test warp_v18_physics_index_test warp_v18_physics_smoke warp_v18_nru_reference_test warp_v18_scene_pack_smoke warp_v18_character_test warp_v18_scene_refit_test warp_v18_shadow_depth_ranks_test warp_v18_shadow_build_test warp_v18_dx11_readback_test warp_v18_benchmark_diagnostics_test warp_v18_benchmark_catalog_test warp_v18_weather_test --parallel 4
+          cmake --build build-v18 --config Release --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Run targeted tests
+      - name: Run all configured tests
         run: |
-          ctest --test-dir build-v18 -C Release -R '^warp_v18_(pipeline_handoffs_test|raster_updates_test|physics_index_test|physics_smoke|nru_reference_test|scene_pack_smoke|character_test|scene_refit_test|shadow_depth_ranks_test|shadow_build_test|dx11_readback_test|benchmark_diagnostics_test|benchmark_catalog_test|weather_test)$' --output-on-failure --no-tests=error
+          ctest --test-dir build-v18 -C Release --output-on-failure --timeout 180 --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble portable runtime
         id: package
@@ -102,12 +98,17 @@ jobs:
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC runtime not found' }
           Copy-Item "$($crt.FullName)/*.dll" $root
-          Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
+          # The scene is verified for CI and downloaded separately on first launch.
+          Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
+          Copy-Item .github/scripts/start_warp.ps1 "$root/Start-Warp.ps1"
           Copy-Item v18/app/LISEZ-MOI.txt $root
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
           Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
-          @('@echo off','cd /d "%~dp0"','start "" "%~dp0CSE_WARP.exe"') |
+          @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Warp.ps1"','if errorlevel 1 pause') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$root/Start-Warp.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List | Out-String | Write-Error; exit 1 }
           $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json
           @{product=$name; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; sceneId=$lock.sceneId; sceneVersion=$lock.sceneVersion} |
             ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
@@ -118,7 +119,7 @@ jobs:
           QT_QPA_PLATFORM: windows
         run: |
           $root = '${{ steps.package.outputs.root }}'
-          ./v18/tools/Test-WarpScenario.ps1 -Executable "$root/CSE_WARP.exe" -Scene "$root/scene" -Output "$env:RUNNER_TEMP/scenario-test"
+          ./v18/tools/Test-WarpScenario.ps1 -Executable "$root/CSE_WARP.exe" -Scene "$env:RUNNER_TEMP/scene-v18" -Output "$env:RUNNER_TEMP/scenario-test"
           $report = Get-Content "$env:RUNNER_TEMP/scenario-test/scenario.report.json" -Raw | ConvertFrom-Json
           $steps = @($report.results | Where-Object op -eq "physics.step")
           if (!$steps.Count) { throw "No physics timing samples" }
@@ -134,7 +135,7 @@ jobs:
           $url = 'https://raw.githubusercontent.com/glaby91/moteur3d/cd9d59d20893128f92810fdfbf12e04b82e99cb7/v18/tools/scenarios/physics-roof.ps1'
           $hash = '7153071f8f9ef0ffa85942dde2882ca19f73da10ff2d4fe805e6be571d30b576'
           $ps = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
-          & $ps -NoProfile -NonInteractive -File v18/tools/Invoke-WarpRemoteBenchmark.ps1 -Url $url -Sha256 $hash -Executable "$root/CSE_WARP.exe" -Scene "$root/scene" -Output $out -CancelFile "$out/cancel.request"
+          & $ps -NoProfile -NonInteractive -File v18/tools/Invoke-WarpRemoteBenchmark.ps1 -Url $url -Sha256 $hash -Executable "$root/CSE_WARP.exe" -Scene "$env:RUNNER_TEMP/scene-v18" -Output $out -CancelFile "$out/cancel.request"
           if ($LASTEXITCODE) {
             if (Test-Path "$out/script-error.txt") { Get-Content "$out/script-error.txt" }
             throw "Remote scenario exited with $LASTEXITCODE"
@@ -168,3 +169,4 @@ jobs:
             ${{ runner.temp }}/remote-scenario-test/script-error.txt
           if-no-files-found: warn
           retention-days: 14
+
