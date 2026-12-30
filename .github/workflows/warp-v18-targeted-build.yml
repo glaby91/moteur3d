@@ -90,15 +90,17 @@ jobs:
           cmake --build build-v18 --config Release --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run all configured tests
+        id: tests
         run: |
-          ctest --test-dir build-v18 -C Release --output-on-failure --timeout 180 --no-tests=error --output-junit build-v18/warp-tests.xml
+          ctest --test-dir build-v18 -C Release --output-on-failure --timeout 180 --no-tests=error --output-junit "$env:GITHUB_WORKSPACE/build-v18/warp-tests.xml"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Upload Windows test report
-        if: always() && hashFiles('build-v18/warp-tests.xml') != ''
+        if: always() && steps.tests.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
           name: warp-test-report-${{ github.run_number }}
           path: build-v18/warp-tests.xml
+          if-no-files-found: ignore
           retention-days: 14
       - name: Assemble portable runtime
         id: package
