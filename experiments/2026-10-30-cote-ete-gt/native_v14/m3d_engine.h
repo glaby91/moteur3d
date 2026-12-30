@@ -212,6 +212,7 @@ struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPe
     bool emissionAuthored=false;
     bool waterSurface=false;
     bool surfaceAuthored=false;
+    bool opticalMirror=false;
     // Beer-Lambert absorption coefficient in inverse scene units. Thin panes
     // use opticalThickness directly; closed solids use ray distance while
     // the path remains inside the active medium.

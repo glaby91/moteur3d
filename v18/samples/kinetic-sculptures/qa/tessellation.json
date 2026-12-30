@@ -1,0 +1,10 @@
+{
+  "method": "9 interior parameter samples per grid cell, analytic surface versus linear triangles",
+  "sampleCount": 20736,
+  "maxDeviationMeters": 0.0021852026762949344,
+  "rmsDeviationMeters": 0.00097825053084696,
+  "maxDeviationPercentOfLeafWidth": 0.44577564245237283,
+  "thresholdPercent": 1.0,
+  "photoAccuracy": "No calibrated views or measurements were supplied; visual agreement with the reference image cannot be certified.",
+  "tessellationPass": true
+}

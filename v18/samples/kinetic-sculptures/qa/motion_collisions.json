@@ -1,0 +1,8 @@
+{
+  "samples": 41,
+  "intervalSeconds": 3,
+  "durationSeconds": 120,
+  "maxIntersectingLeafPairs": 0,
+  "intersections": [],
+  "scope": "Leaf versus leaf only. Sampled times do not guarantee continuous collision freedom. Intended bearing contacts excluded."
+}

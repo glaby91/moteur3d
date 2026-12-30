@@ -847,7 +847,7 @@ public:
         new QShortcut(QKeySequence(Qt::Key_F12), this, [this] { saveImage(); });
         new QShortcut(QKeySequence(Qt::Key_R), this, select);
         new QShortcut(QKeySequence(Qt::Key_O),this,[this]{
-            if(!physics_.triggerKey("O"))togglePhysics();
+            if(!physics_.triggerKey("O") && physics_.legacyToggleAvailable())togglePhysics();
             else updatePhysicsPanel();
         });
         for(const auto& key:physics_.scriptKeys()) {
@@ -959,7 +959,7 @@ private:
     }
     void togglePhysics() {
         physics_.toggle();
-        if (!physics_.available()) appendLog("Aucune articulation dans cette scène");
+        if (!physics_.legacyToggleAvailable()) appendLog("Aucune articulation historique dans cette scène");
         physicsClock_.restart();
         updatePhysicsPanel();
     }
@@ -1026,7 +1026,7 @@ private:
         auto* physicsLayout=new QVBoxLayout(physics);
         auto* enabled=new QCheckBox("Simulation active",physics); enabled->setChecked(true);
         auto* toggle=new QPushButton("Ouvrir / fermer la verrière  ·  O",physics);
-        toggle->setEnabled(physics_.available());
+        toggle->setVisible(physics_.legacyToggleAvailable());
         auto* walking=new QCheckBox("Marche au sol et collisions",physics);
         walking->setToolTip("ZQSD pour marcher, Espace pour sauter, Ctrl pour s’accroupir, Maj pour courir.");
         physicsLayout->addWidget(enabled); physicsLayout->addWidget(walking); physicsLayout->addWidget(toggle);
@@ -1041,26 +1041,21 @@ private:
                 appendLog("Marche : "+error); QMessageBox::warning(this,"Marche",error);
             } else { appendLog(on?"Marche active":"Vol libre"); view_->setFocus(); }
         });
-        auto* flow=new QTreeWidget(physics); flow->setHeaderLabel("Script de la verrière");
-        QTreeWidgetItem *root=nullptr,*current=nullptr;
-        for (const auto& line:physics_.scriptDescription()) {
-            if (line.startsWith("Commande")) { root=new QTreeWidgetItem(flow,QStringList{line}); current=root; }
-            else if (line.startsWith("Articulation")) {
-                if (!root) root=new QTreeWidgetItem(flow,QStringList{"Articulations"});
-                current=new QTreeWidgetItem(root,QStringList{line});
-            } else if (current) new QTreeWidgetItem(current,QStringList{line});
-        }
-        flow->expandAll(); physicsLayout->addWidget(flow);
-        jointState_=new QTreeWidget(physics); jointState_->setHeaderLabel("État des articulations");
+        auto* flow=new QTreeWidget(physics); flow->setHeaderLabel("Script de physique");
+        for(const auto& line:physics_.scriptDescription())new QTreeWidgetItem(flow,QStringList{line});
+        physicsLayout->addWidget(flow);
+        jointState_=new QTreeWidget(physics); jointState_->setHeaderLabel("Objets physiques et état");
         physicsLayout->addWidget(jointState_); updatePhysicsPanel();
         auto* controls=new QHBoxLayout;
         auto* joint=new QComboBox(physics);
-        for (const auto& row:physics_.describe()) joint->addItem(row.section(" · ",0,0));
+        for (const auto& name:physics_.jointNames()) joint->addItem(name);
         auto* target=new QSlider(Qt::Horizontal,physics); target->setRange(0,100);
         target->setToolTip("Ouverture de l’articulation (%)");
         auto* applyTarget=new QPushButton("Appliquer",physics);
         controls->addWidget(joint); controls->addWidget(target); controls->addWidget(applyTarget);
         physicsLayout->addLayout(controls);
+        joint->setVisible(joint->count()>0);target->setVisible(joint->count()>0);
+        applyTarget->setVisible(joint->count()>0);
         connect(applyTarget,&QPushButton::clicked,this,[this,joint,target]{
             physics_.setTarget(joint->currentIndex(),target->value()/100.f);
             updatePhysicsPanel();

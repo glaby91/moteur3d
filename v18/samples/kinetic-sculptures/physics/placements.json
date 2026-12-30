@@ -1,0 +1,25 @@
+{
+  "sceneReference": "V17.653 legacy source, not verified against SCENE-18.001",
+  "units": "metres",
+  "up": "Y",
+  "clearanceRadius": 2.5,
+  "method": "AABB obstacles and nine ground samples; symmetric shallow arc",
+  "positions": [
+    [
+      -19.0,
+      0.1555,
+      43.0
+    ],
+    [
+      1.0,
+      0.047,
+      53.0
+    ],
+    [
+      19.0,
+      0.1555,
+      43.0
+    ]
+  ],
+  "candidateCount": 920
+}
