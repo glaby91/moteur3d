@@ -137,7 +137,7 @@ Scene load(const QString& folder, const LoadProgress& progress) {
     if (result.lighting.hasSun) {
         result.lighting.sun.direction = vector3(sun.value("direction"));
         // V17's renderer evaluates the solar path from the scene hour.
-        if (revision.startsWith("V17.")) {
+        if (revision.startsWith("V17.") || lightingDocument.value("solarModel").toString()=="legacy-v17") {
             const auto motion=cse::weather::solarMotion(float(result.lighting.hourOfDay));
             result.lighting.sun.direction={motion.east,motion.up,motion.north};
         }
@@ -191,3 +191,4 @@ Scene load(const QString& folder, const LoadProgress& progress) {
     return result;
 }
 } // namespace cse::warp::viewer
+

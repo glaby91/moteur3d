@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "sceneId": "civic-main",
-  "sceneVersion": "SCENE-18.001",
+  "sceneVersion": "SCENE-18.002",
   "repository": "glaby91/moteur3d-scene",
-  "release": "scene-civic-main-SCENE-18.001",
-  "asset": "SCENE-18.001-civic-main.zip",
-  "sha256": "19097a161f4d92017071ca09d77682b08fbbfff6a50824b46b2404e4582cc716"
+  "release": "scene-civic-main-SCENE-18.002",
+  "asset": "SCENE-18.002-civic-main.zip",
+  "sha256": "dae02911ca38c508bba6c8861a51c9f040b96d646e8e4ec13478512ebd0819fc"
 }

@@ -107,8 +107,12 @@ inline Prepared prepare(const Material& mat,float lampFactor,bool zMaterialOn){
     if(mat.rasterSun>=0.f)diffuseDirect=mat.rasterSun;
     if(mat.rasterSpecular>=0.f)spec=mat.rasterSpecular;
     if(mat.rasterSpecularPower>=0.f)power=mat.rasterSpecularPower;
-    const auto zm=zmaterial::prepare(metal,mat.roughnessScale,transmission==0.f,
-        emissionStrength<0.f,emissionStrength>0.f||strength>0.f,zMaterialOn);
+    // A nearly opaque, explicitly authored mirror retains its metallic
+    // response. A small transmission value must not turn it into diffuse glass.
+    const bool polishedMirror=mat.opticalMirror && metal>=.8f &&
+        surfaceRough<=.15f && transmission<=.05f;
+    const auto zm=zmaterial::prepare(metal,mat.roughnessScale,transmission==0.f||polishedMirror,
+        emissionStrength<0.f,emissionStrength>0.f||strength>0.f,zMaterialOn||polishedMirror);
     return {diffuseBase,diffuseDay,diffuseDirect,spec,power,metal,emissionR,emissionG,emissionB,emissionStrength,r,g,b,strength,zm};
 }
 } // namespace m3d::raster_material

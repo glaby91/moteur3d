@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 
 int main(int argc,char** argv) {
@@ -43,6 +44,8 @@ int main(int argc,char** argv) {
     auto button=rule("button",1);button.insert("button","Ouvrir");
     auto limit=rule("limit",0);limit.insert("sourceInstance",instance);limit.insert("sourcePart",part);limit.insert("limit","minimum");
     const auto scriptJson=QJsonDocument(QJsonObject{{"rules",QJsonArray{key,hour,button,limit}}}).toJson(QJsonDocument::Compact);
+    scripted.extensions.erase(std::remove_if(scripted.extensions.begin(),scripted.extensions.end(),
+        [](const auto& e){return e.id=="warp.scene-script" && e.version=="1.0";}),scripted.extensions.end());
     scripted.extensions.push_back({"warp.scene-script","1.0",{},scriptJson.toStdString()});
     auto scriptedRuntime=std::make_shared<cse::warp::scene::Runtime>();
     std::string scriptError;
@@ -66,17 +69,60 @@ int main(int argc,char** argv) {
     joint=target();
     if(scripts.moving() || std::abs(joint.value("offset_m").toDouble()-joint.value("max_m").toDouble())>1.e-4)return 17;
     }
+    {
+    // The instance is chosen at runtime. Legacy articulations must remain idle
+    // when an explicit actor registry is present.
+    auto scripted=scene.scene;
+    if(scripted.instances.empty())return 20;
+    const auto id=QString::fromStdString(scripted.instances.begin()->first);
+    scripted.extensions.erase(std::remove_if(scripted.extensions.begin(),scripted.extensions.end(),
+        [](const auto& e){return e.id=="warp.scene-script" && e.version=="1.0";}),scripted.extensions.end());
+    const QJsonObject actor{{"type","rotation"},{"instance",id},{"axisLocal",QJsonArray{0,1,0}},
+        {"amplitudeDegrees",10},{"periodSeconds",4},{"control","Lecture"}};
+    const QJsonObject invalid{{"type","rotation"},{"instance","missing.instance"},
+        {"axisLocal",QJsonArray{0,1,0}},{"amplitudeDegrees",10},{"periodSeconds",4}};
+    const auto json=QJsonDocument(QJsonObject{{"actors",QJsonArray{actor,invalid}}}).toJson(QJsonDocument::Compact);
+    scripted.extensions.push_back({"warp.scene-script","1.0",{},json.toStdString()});
+    auto runtime=std::make_shared<cse::warp::scene::Runtime>();
+    std::string error;
+    if(!runtime->initialize(std::move(scripted),resources.catalog,error))return 21;
+    cse::warp::viewer::ScenePhysics physics(runtime);
+    if(physics.state().size()!=1 || physics.describe().size()!=1 || !physics.jointNames().isEmpty())return 22;
+    if(physics.state().at(0).toObject().value("instance").toString()!=id)return 23;
+    physics.step(1.f);
+    const double angle=physics.state().at(0).toObject().value("angle_deg").toDouble();
+    if(std::abs(angle-10.)>1.e-5 || !physics.triggerButton("Lecture"))return 24;
+    physics.step(1.f);
+    if(std::abs(physics.state().at(0).toObject().value("angle_deg").toDouble()-angle)>1.e-5)return 25;
+    if(!physics.triggerButton("Lecture") || !physics.moving())return 26;
+    }
+    {
+    // Check discovery and group controls against the actual installed scene.
+    auto runtime=std::make_shared<cse::warp::scene::Runtime>();
+    std::string error;
+    if (!runtime->initialize(scene.scene,resources.catalog,error)) return 30;
+    cse::warp::viewer::ScenePhysics physical(runtime);
+    int rotations=0;
+    for (const auto& value:physical.state())
+        if (value.toObject().value("type").toString()=="rotation") ++rotations;
+    if (rotations!=60 || physical.jointNames().size()!=2 ||
+        !physical.triggerButton("Sculptures · lecture/pause")) return 31;
+    if (!physical.triggerButton("Sculptures · lecture/pause")) return 32;
+    }
+    // Test the legacy fallback separately from the explicit scene registry.
+    scene.scene.extensions.erase(std::remove_if(scene.scene.extensions.begin(),scene.scene.extensions.end(),
+        [](const auto& e){return e.id=="warp.scene-script" && e.version=="1.0";}),scene.scene.extensions.end());
     auto runtime=std::make_shared<cse::warp::scene::Runtime>();
     std::string error;
     if (!runtime->initialize(std::move(scene.scene),resources.catalog,error)) return 3;
     cse::warp::viewer::ScenePhysics physics(runtime);
-    if (!physics.available() || physics.describe().size()!=2 || physics.scriptDescription().size()<5) return 4;
+    if (!physics.available() || physics.jointNames().size()!=2 || physics.scriptDescription().size()<5) return 4;
     const auto initial=physics.state();
     const auto original=initial.at(0).toObject();
     if (physics.configure(-1,1,1,0) || physics.configure(0,0,1,0) ||
         physics.configure(0,1,-1,0) || !physics.configure(0,0.5f,900,0)) return 8;
     const auto state=physics.state();
-    if (state.size()!=2 || std::abs(state.at(0).toObject().value("speed_m_s").toDouble()-0.5)>1.e-6 ||
+    if (physics.jointNames().size()!=2 || std::abs(state.at(0).toObject().value("speed_m_s").toDouble()-0.5)>1.e-6 ||
         state.at(0).toObject().value("force_n").toDouble()!=900) return 9;
     // Restore the authored speed before testing the end stops.
     if (!physics.configure(0,float(original.value("speed_m_s").toDouble()),
@@ -97,4 +143,5 @@ int main(int argc,char** argv) {
     std::cout << "V18 articulated scene physics passed\n";
     return 0;
 }
+
 

@@ -204,6 +204,15 @@ if(BUILD_TESTING)
     add_test(NAME warp_v18_physics_smoke COMMAND warp_v18_physics_smoke
         "${V18_TEST_SCENE_DIR}/scene.json" "${V18_TEST_SCENE_DIR}/scene-resources.json")
     set_tests_properties(warp_v18_physics_smoke PROPERTIES LABELS "quick;v18;physics" TIMEOUT 180)
+    add_executable(warp_v18_optical_mirror_material_test tests/optical_mirror_material_test.cpp)
+    target_include_directories(warp_v18_optical_mirror_material_test PRIVATE
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14"
+        "${V18_NATIVE_SRC}")
+    add_test(NAME warp_v18_optical_mirror_material_test COMMAND warp_v18_optical_mirror_material_test)
+    set_tests_properties(warp_v18_optical_mirror_material_test PROPERTIES LABELS "quick;v18;materials")
+    add_executable(warp_v18_scene_rotation_script_test tests/scene_rotation_script_test.cpp)
+    add_test(NAME warp_v18_scene_rotation_script_test COMMAND warp_v18_scene_rotation_script_test)
+    set_tests_properties(warp_v18_scene_rotation_script_test PROPERTIES LABELS "quick;v18;physics;scripts")
     add_executable(warp_v18_collision_refit_test tests/collision_refit_test.cpp
         "${V18_REPOSITORY_ROOT}/engine/physics/collision_world.cpp")
     add_test(NAME warp_v18_collision_refit_test COMMAND warp_v18_collision_refit_test)

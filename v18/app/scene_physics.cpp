@@ -30,46 +30,54 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
         if (log && e.type != physics::EventType::TransformChanged)
             log(eventName(e.type) + " · " + QString::fromStdString(e.objectId) + " · " + QString::number(e.value,'f',2));
     });
-    for (const auto& entry : runtime_->scene().instances) {
-        const auto asset=runtime_->scene().assets.find(entry.second.asset);
-        if (asset == runtime_->scene().assets.end()) continue;
-        for (const auto& extension : asset->second.extensions) {
-            if (extension.id != "warp.articulation" || extension.version != "1.0") continue;
-            const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(extension.dataJson)).object();
-            for (const auto& value : data.value("joints").toArray()) {
-                const auto j=value.toObject();
-                if (j.value("type").toString() != "prismatic") continue;
-                const auto part=j.value("partId").toString().toStdString();
-                const auto limits=j.value("limitsMeters").toArray(), axis=j.value("axisLocal").toArray();
-                if (part.empty() || limits.size()!=2 || axis.size()!=3 ||
-                    std::none_of(asset->second.parts.begin(),asset->second.parts.end(),[&](const auto& p){return p.id==part;})) continue;
-                const float lo=float(limits[0].toDouble()), hi=float(limits[1].toDouble());
-                physics::Vec3 a{float(axis[0].toDouble()),float(axis[1].toDouble()),float(axis[2].toDouble())};
-                const float length=std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z);
-                if (!std::isfinite(lo) || !std::isfinite(hi) || lo>0 || hi<0 || !std::isfinite(length) || !(length>0)) continue;
-                a=a*(1.f/length);
-                Joint joint{entry.first,part,entry.first+"/"+part,entry.first+"/"+part+"/rail",a,lo,hi,0};
-                if (!world_.addBody({joint.body,{}, {}, {},1200,physics::BodyMode::Kinematic})) continue;
-                physics::SliderConstraint slider;
-                slider.id=joint.slider; slider.bodyId=joint.body; slider.axis=a;
-                slider.minOffset=lo; slider.maxOffset=hi; slider.offset=slider.target=0;
-                slider.maxSpeed=std::max(hi-lo,.1f)/30.f; slider.motorForce=800;
-                if (world_.addSlider(slider)) {
-                    joint.sliderIndex=world_.sliders().size()-1;
-                    joints_.push_back(std::move(joint));
-                }
-            }
+    bool explicitActors=false;
+    QJsonArray actors;
+    for(const auto& ext:runtime_->scene().extensions) {
+        if(ext.id!="warp.scene-script" || ext.version!="1.0")continue;
+        const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object();
+        if(!data.contains("actors"))continue;
+        const bool duplicate=explicitActors;
+        explicitActors=true;
+        const auto list=data.value("actors");
+        if(!list.isArray() || list.toArray().size()>4096 || duplicate) {
+            sceneWarnings_ << "Registre des objets physiques invalide";
+            actors=QJsonArray{};
+            break;
         }
+        actors=list.toArray();
     }
-    std::sort(joints_.begin(),joints_.end(),[](const auto& a,const auto& b){return a.body<b.body;});
-
-    // Rigid bodies are authored on root instances. Dimensions and normals
-    // are in world units. Existing articulated parts remain kinematic.
-    for(const auto& entry:runtime_->scene().instances) {
-        for(const auto& ext:entry.second.extensions) {
-            if(ext.id!="warp.rigid-body" || ext.version!="1.0")continue;
-            const auto o=QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object();
-            bool valid=entry.second.parent.empty();
+    const auto registerJoint=[&](const std::string& id,const std::string& part,const QJsonObject& j) {
+        const auto instance=runtime_->scene().instances.find(id);
+        if(instance==runtime_->scene().instances.end() || part.empty())return false;
+        const auto asset=runtime_->scene().assets.find(instance->second.asset);
+        if(asset==runtime_->scene().assets.end() ||
+           std::none_of(asset->second.parts.begin(),asset->second.parts.end(),[&](const auto& p){return p.id==part;}))return false;
+        const auto limits=j.value("limitsMeters").toArray(), axis=j.value("axisLocal").toArray();
+        if(limits.size()!=2 || axis.size()!=3 || !limits[0].isDouble() || !limits[1].isDouble())return false;
+        for(const auto& v:axis)if(!v.isDouble())return false;
+        const float lo=float(limits[0].toDouble()),hi=float(limits[1].toDouble());
+        physics::Vec3 a{float(axis[0].toDouble()),float(axis[1].toDouble()),float(axis[2].toDouble())};
+        const float length=std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z);
+        if(!std::isfinite(lo) || !std::isfinite(hi) || lo>0 || hi<0 || !(lo<hi) ||
+           !std::isfinite(length) || !(length>1.e-8f))return false;
+        if(std::any_of(joints_.begin(),joints_.end(),[&](const auto& q){return q.instance==id && q.part==part;}))return false;
+        a=a*(1.f/length);
+        Joint joint{id,part,id+"/"+part,id+"/"+part+"/rail",a,lo,hi,0};
+        if(!world_.addBody({joint.body,{}, {}, {},1200,physics::BodyMode::Kinematic}))return false;
+        physics::SliderConstraint slider;
+        slider.id=joint.slider;slider.bodyId=joint.body;slider.axis=a;
+        slider.minOffset=lo;slider.maxOffset=hi;slider.offset=slider.target=0;
+        slider.maxSpeed=std::max(hi-lo,.1f)/30.f;slider.motorForce=800;
+        if(!world_.addSlider(slider))return false;
+        joint.sliderIndex=world_.sliders().size()-1;
+        joints_.push_back(std::move(joint));
+        return true;
+    };
+    const auto registerRigid=[&](const std::string& id,const QJsonObject& o) {
+            const auto instance=runtime_->scene().instances.find(id);
+            if(instance==runtime_->scene().instances.end())return false;
+            
+            bool valid=instance->second.parent.empty();
             const auto number=[&](const char* key,float fallback,float lo,float hi) {
                 const auto v=o.value(QLatin1String(key));
                 if(v.isUndefined())return fallback;
@@ -91,8 +99,8 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
                 return physics::Vec3{out[0],out[1],out[2]};
             };
             physics::Body b;
-            b.id="rigid/"+entry.first;
-            const auto& t=entry.second.transform;
+            b.id="rigid/"+id;
+            const auto& t=instance->second.transform;
             b.transform.position={float(t.translation.x),float(t.translation.y),float(t.translation.z)};
             b.orientation={float(t.rotation.x),float(t.rotation.y),float(t.rotation.z),float(t.rotation.w)};
             const auto mode=o.value("mode").toString("static");
@@ -108,12 +116,81 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
             b.friction=number("friction",.5f,0,2);
             b.velocity=vector("velocity",{});b.angularVelocity=vector("angularVelocity",{});
             if(!valid || !world_.addBody(b)) {
-                sceneWarnings_ << "Corps invalide · "+QString::fromStdString(entry.first);
-                continue;
+                sceneWarnings_ << "Corps invalide · "+QString::fromStdString(id);
+                return false;
             }
-            if(b.mode==physics::BodyMode::Dynamic)rigid_.push_back({b.id,entry.first,t,0});
+            rigid_.push_back({b.id,id,t,0,b.mode==physics::BodyMode::Dynamic});
+            return true;
+    };
+    const auto registerRotation=[&](const QJsonObject& o) {
+        const auto id=o.value("instance").toString().toStdString();
+        const auto it=runtime_->scene().instances.find(id);
+        const auto axis=o.value("axisLocal").toArray();
+        const auto amp=o.value("amplitudeDegrees"),period=o.value("periodSeconds");
+        const auto phase=o.value("phaseDegrees"),control=o.value("control");
+        bool valid=it!=runtime_->scene().instances.end() && axis.size()==3 &&
+            amp.isDouble() && period.isDouble() &&
+            (phase.isUndefined() || phase.isDouble()) &&
+            (control.isUndefined() || control.isString());
+        for(const auto& a:axis)valid=valid && a.isDouble();
+        const auto group=control.toString().toStdString();
+        valid=valid && group.size()<=80 &&
+            std::none_of(rotationTracks_.begin(),rotationTracks_.end(),
+                [&](const auto& t){return t.instance==id;}) &&
+            std::none_of(rigid_.begin(),rigid_.end(),[&](const auto& t){return t.instance==id;});
+        scene::RotationTrack track;
+        if(valid)valid=scene::initializeRotationTrack(track,id,it->second.transform,
+            {axis[0].toDouble(),axis[1].toDouble(),axis[2].toDouble()},
+            amp.toDouble()*scene::rotationPi/180.,period.toDouble(),
+            phase.toDouble(0.)*scene::rotationPi/180.);
+        if(!valid)return false;
+        track.control=group;rotationTracks_.push_back(std::move(track));return true;
+    };
+    if(explicitActors) {
+        for(const auto& value:actors) {
+            const auto actor=value.toObject();
+            const auto type=actor.value("type").toString();
+            const auto id=actor.value("instance").toString().toStdString();
+            bool ok=false;
+            if(type=="rotation")ok=registerRotation(actor);
+            else if(type=="prismatic")ok=registerJoint(id,actor.value("part").toString().toStdString(),actor);
+            else if(type=="rigid") {
+                const bool ownsTransform=std::any_of(rotationTracks_.begin(),rotationTracks_.end(),
+                    [&](const auto& t){return t.instance==id;});
+                ok=!ownsTransform && registerRigid(id,actor);
+            }
+            if(!ok)sceneWarnings_ << "Objet physique invalide · "+QString::fromStdString(id);
+        }
+    } else {
+        // Compatibility with V18.055 scenes without an explicit registry.
+        for(const auto& entry:runtime_->scene().instances) {
+            const auto asset=runtime_->scene().assets.find(entry.second.asset);
+            if(asset!=runtime_->scene().assets.end())for(const auto& ext:asset->second.extensions) {
+                if(ext.id!="warp.articulation" || ext.version!="1.0")continue;
+                const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object();
+                for(const auto& v:data.value("joints").toArray()) {
+                    const auto j=v.toObject();
+                    if(j.value("type").toString()=="prismatic")
+                        registerJoint(entry.first,j.value("partId").toString().toStdString(),j);
+                }
+            }
+            for(const auto& ext:entry.second.extensions) {
+                if(ext.id!="warp.rigid-body" || ext.version!="1.0")continue;
+                registerRigid(entry.first,QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object());
+            }
+        }
+        for(const auto& ext:runtime_->scene().extensions) {
+            if(ext.id!="warp.scene-script" || ext.version!="1.0")continue;
+            const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object();
+            const auto tracks=data.value("rotationTracks").toArray();
+            if(tracks.size()>4096)sceneWarnings_ << "Rotation script ignoré · plus de 4096 pistes";
+            else for(const auto& v:tracks)if(!registerRotation(v.toObject()))
+                sceneWarnings_ << "Piste de rotation invalide";
         }
     }
+    legacyToggle_=!explicitActors && !joints_.empty();
+    std::sort(joints_.begin(),joints_.end(),[](const auto& a,const auto& b){return a.body<b.body;});
+    std::sort(rigid_.begin(),rigid_.end(),[](const auto& a,const auto& b){return a.instance<b.instance;});
     const auto jointIndex=[this](const QString& instance,const QString& part)->size_t {
         for(size_t i=0;i<joints_.size();++i)
             if(joints_[i].instance==instance.toStdString() && joints_[i].part==part.toStdString())return i;
@@ -160,7 +237,7 @@ ScenePhysics::ScenePhysics(std::shared_ptr<scene::Runtime> runtime) : runtime_(s
             else sceneWarnings_ << "Règle de script invalide";
         }
     }
-    if(!rigid_.empty())movementStart_=std::chrono::steady_clock::now();
+    if(!rigid_.empty() || !rotationTracks_.empty())movementStart_=std::chrono::steady_clock::now();
     dispatchRules(Trigger::Start);
 }
 bool ScenePhysics::moving() const {
@@ -170,6 +247,7 @@ bool ScenePhysics::moving() const {
 bool ScenePhysics::movingUnlocked() const {
     if (!enabled_) return false;
     if(world_.hasActiveBodies())return true;
+    for(const auto& t:rotationTracks_)if(t.playing && t.amplitude!=0.)return true;
     const auto& sliders=world_.sliders();
     for (const auto& j:joints_) if (sliders[j.sliderIndex].motor==physics::MotorState::Enabled) return true;
     return false;
@@ -193,7 +271,7 @@ void ScenePhysics::wakeRunner() {
 }
 void ScenePhysics::toggle() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!enabled_) return;
+    if (!enabled_ || !legacyToggle_) return;
     open_=!open_;
     if (log) log(open_ ? "Script verrière · commande ouvrir" : "Script verrière · commande fermer");
     for (int i=0;i<int(joints_.size());++i) setTarget(i,open_ ? 1.f : 0.f);
@@ -226,7 +304,21 @@ bool ScenePhysics::triggerKey(const QString& key) {
 }
 bool ScenePhysics::triggerButton(const QString& name) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    return dispatchRules(Trigger::Button,name.toStdString());
+    if(!enabled_)return false;
+    const bool wasMoving=movingUnlocked();
+    const auto group=name.toStdString();
+    bool matched=dispatchRules(Trigger::Button,group);
+    // A named control pauses and resumes all tracks in the group together.
+    bool play=false;
+    for(const auto& t:rotationTracks_)if(!group.empty() && t.control==group) {
+        play=!t.playing;matched=true;break;
+    }
+    if(!group.empty())for(auto& t:rotationTracks_)if(t.control==group)t.playing=play;
+    if(!wasMoving && movingUnlocked()) {
+        movementStart_=std::chrono::steady_clock::now();
+        movementWake_.notify_all();
+    }
+    return matched;
 }
 QStringList ScenePhysics::scriptKeys() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -240,6 +332,10 @@ QStringList ScenePhysics::scriptButtons() const {
     QStringList buttons;
     for(const auto& r:rules_)if(r.trigger==Trigger::Button && !buttons.contains(QString::fromStdString(r.name)))
         buttons << QString::fromStdString(r.name);
+    for(const auto& t:rotationTracks_) {
+        const auto name=QString::fromStdString(t.control);
+        if(!name.isEmpty() && !buttons.contains(name))buttons << name;
+    }
     return buttons;
 }
 void ScenePhysics::setSceneHour(double hour) {
@@ -268,7 +364,7 @@ bool ScenePhysics::configure(int index, float speed, float force, float resistan
 void ScenePhysics::step(float seconds,bool queueToScene) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     cse::warp::profile::Activity timing(cse::warp::profile::ActivityId::Physics);
-    if (!enabled_) return;
+    if (!enabled_ || !std::isfinite(seconds) || seconds<=0.f) return;
     const auto start=profiling_ ? PipelineHandoffs::Clock::now() : PipelineHandoffs::Clock::time_point{};
     world_.step(seconds);
     bool changed=false;
@@ -282,7 +378,13 @@ void ScenePhysics::step(float seconds,bool queueToScene) {
         if(queueToScene)runtime_->queuePartOffset(j.instance,j.part,
             {j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last});
     }
+    for(auto& track:rotationTracks_) {
+        if(!scene::advanceRotationTrack(track,seconds))continue;
+        track.revision=sequence_+1;changed=true;
+        if(queueToScene)runtime_->queueTransform(track.instance,track.pose);
+    }
     for(auto& binding:rigid_) {
+        if(!binding.dynamic)continue;
         const auto* body=world_.body(binding.body);
         if(!body)continue;
         const auto& p=body->transform.position;const auto& q=body->orientation;
@@ -310,6 +412,7 @@ void ScenePhysics::setProfiling(bool enabled) {
 bool ScenePhysics::publishLatest(std::string& error,std::uint64_t& sequence,PipelineHandoffs* trace) {
     std::vector<Joint> poses;
     std::vector<RigidBinding> rigidPoses;
+    std::vector<scene::RotationTrack> rotationPoses;
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         sequence=sequence_;
@@ -324,6 +427,9 @@ bool ScenePhysics::publishLatest(std::string& error,std::uint64_t& sequence,Pipe
         if(sequence!=publishedSequence_)
             for(const auto& body:rigid_)
                 if(body.revision>publishedSequence_)rigidPoses.push_back(body);
+        if(sequence!=publishedSequence_)
+            for(const auto& track:rotationTracks_)
+                if(track.revision>publishedSequence_)rotationPoses.push_back(track);
     }
     // Scene updates may be expensive. The physics thread does not wait for them.
     if(!runtime_) { error="Scene physique absente";return false; }
@@ -335,6 +441,8 @@ bool ScenePhysics::publishLatest(std::string& error,std::uint64_t& sequence,Pipe
     }
     for(const auto& body:rigidPoses)
         if(!runtime_->queueTransform(body.instance,body.pose)){error="Transformation physique invalide";return false;}
+    for(const auto& track:rotationPoses)
+        if(!runtime_->queueTransform(track.instance,track.pose)){error="Rotation de script invalide";return false;}
     if(!runtime_->applyPendingTransforms(error))return false;
     publishedSequence_=sequence;
     return true;
@@ -345,48 +453,70 @@ QJsonArray ScenePhysics::state() const {
     for (const auto& j:joints_) {
         const auto* slider=world_.slider(j.slider);
         if (!slider) continue;
-        result.append(QJsonObject{{"id",QString::fromStdString(j.body)},
-            {"part",QString::fromStdString(j.part)},{"offset_m",slider->offset},
+        result.append(QJsonObject{{"type","prismatic"},{"instance",QString::fromStdString(j.instance)},
+            {"id",QString::fromStdString(j.body)},{"part",QString::fromStdString(j.part)},
+            {"axisLocal",QJsonArray{j.axis.x,j.axis.y,j.axis.z}},{"offset_m",slider->offset},
             {"target_m",slider->target},{"min_m",j.minimum},{"max_m",j.maximum},
             {"speed_m_s",slider->maxSpeed},{"force_n",slider->motorForce},{"resistance_n",slider->resistance}});
     }
+    for(const auto& t:rotationTracks_)
+        result.append(QJsonObject{{"type","rotation"},{"instance",QString::fromStdString(t.instance)},
+            {"id",QString::fromStdString(t.instance)},{"axisLocal",QJsonArray{t.axis.x,t.axis.y,t.axis.z}},
+            {"angle_deg",t.angle*180./scene::rotationPi},{"playing",t.playing},{"period_s",t.period},
+            {"control",QString::fromStdString(t.control)}});
+    for(const auto& b:rigid_)
+        result.append(QJsonObject{{"type","rigid"},{"instance",QString::fromStdString(b.instance)},
+            {"id",QString::fromStdString(b.instance)},
+            {"dynamic",b.dynamic},{"position_m",QJsonArray{b.pose.translation.x,b.pose.translation.y,b.pose.translation.z}}});
     return result;
+}
+QStringList ScenePhysics::jointNames() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QStringList names;
+    for(const auto& j:joints_)names << QString::fromStdString(j.body);
+    return names;
 }
 QStringList ScenePhysics::describe() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     QStringList rows;
+    const auto axisText=[](double x,double y,double z) {
+        return QString("(%1, %2, %3)").arg(x,0,'g',3).arg(y,0,'g',3).arg(z,0,'g',3);
+    };
     for (const auto& j:joints_) {
-        const auto* s=world_.slider(j.slider);
-        if (!s) continue;
-        rows << QString("%1 · %2 m · cible %3 m · course [%4, %5]")
-            .arg(QString::fromStdString(j.part)).arg(s->offset,0,'f',2).arg(s->target,0,'f',2)
+        const auto* slider=world_.slider(j.slider);
+        if (!slider) continue;
+        rows << QString("%1 · translation · axe %2 · %3 m · cible %4 m · course [%5, %6]")
+            .arg(QString::fromStdString(j.body),axisText(j.axis.x,j.axis.y,j.axis.z))
+            .arg(slider->offset,0,'f',2).arg(slider->target,0,'f',2)
             .arg(j.minimum,0,'f',2).arg(j.maximum,0,'f',2);
     }
+    for(const auto& t:rotationTracks_)
+        rows << QString("%1 · rotation · axe %2 · %3° · %4 s · %5")
+            .arg(QString::fromStdString(t.instance),axisText(t.axis.x,t.axis.y,t.axis.z))
+            .arg(t.angle*180./scene::rotationPi,0,'f',2).arg(t.period,0,'f',1)
+            .arg(t.playing && enabled_ ? "lecture" : "pause");
+    for(const auto& b:rigid_)
+        rows << QString("%1 · %2 · position (%3, %4, %5) m")
+            .arg(QString::fromStdString(b.instance)).arg(b.dynamic ? "corps dynamique" : "corps fixe")
+            .arg(b.pose.translation.x,0,'f',2).arg(b.pose.translation.y,0,'f',2)
+            .arg(b.pose.translation.z,0,'f',2);
     return rows;
 }
 QStringList ScenePhysics::scriptDescription() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     QStringList result;
-    if (!runtime_) return result;
-    for (const auto& entry:runtime_->scene().assets) for (const auto& ext:entry.second.extensions) {
-        if (ext.id!="warp.articulation" || ext.version!="1.0") continue;
-        const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object();
-        const auto policy=data.value("actuatorPolicy").toObject();
-        result << QString("Commande · %1").arg(policy.value("controlOwner").toString("scene-script"));
-        for (const auto& v:data.value("joints").toArray()) {
-            const auto joint=v.toObject();
-            if (joint.value("type").toString()!="prismatic") continue;
-            result << QString("Articulation · %1").arg(joint.value("partId").toString());
-            for (const auto& stop:joint.value("endStops").toArray()) {
-                const auto o=stop.toObject();
-                result << QString("Butée %1 m → %2").arg(o.value("positionMeters").toDouble(),0,'f',2)
-                    .arg(o.value("event").toString());
-            }
-        }
+    result << QString("Objets enregistrés · %1").arg(qulonglong(joints_.size()+rotationTracks_.size()+rigid_.size()));
+    for(const auto& j:joints_) {
+        result << "Articulation · "+QString::fromStdString(j.body);
+        result << QString("Course · %1 à %2 m").arg(j.minimum,0,'f',2).arg(j.maximum,0,'f',2);
     }
-    if(!rules_.empty())result << QString("Commande · Scripts de scène (%1 règles)").arg(qulonglong(rules_.size()));
-    if(!rigid_.empty())result << QString("Corps dynamiques · %1").arg(qulonglong(rigid_.size()));
+    for(const auto& t:rotationTracks_)
+        result << "Rotation · "+QString::fromStdString(t.instance);
+    for(const auto& b:rigid_)
+        result << "Corps · "+QString::fromStdString(b.instance);
+    if(!rules_.empty())result << QString("Règles de commande · %1").arg(qulonglong(rules_.size()));
+    for(const auto& name:scriptButtons())result << "Commande · "+name;
     result.append(sceneWarnings_);
     return result;
 }
 } // namespace cse::warp::viewer
-

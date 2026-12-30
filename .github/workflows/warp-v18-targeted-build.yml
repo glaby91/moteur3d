@@ -7,6 +7,7 @@ on:
       - '.gitattributes'
       - '.github/workflows/warp-v18-targeted-build.yml'
       - '.github/scripts/start_warp.ps1'
+      - 'v18/config/civic-main.scene-lock.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -148,9 +149,10 @@ jobs:
           # The scene is verified for CI and downloaded separately on first launch.
           Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
           Copy-Item .github/scripts/start_warp.ps1 "$root/Start-Warp.ps1"
+          Copy-Item v18/updater/update-scene.ps1 "$root/Update-WarpScene.ps1"
           foreach ($file in @('CSE_WARP.exe','backends/cpu_gi.dll','backends/dx11_raster.dll',
               'backends/dx11_compute.dll','backends/vulkan.dll','backends/lumatrace.dll',
-              'scene-lock.json','Start-Warp.ps1')) {
+              'scene-lock.json','Start-Warp.ps1','Update-WarpScene.ps1')) {
             if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file" }
           }
           Copy-Item v18/app/LISEZ-MOI.txt $root
@@ -180,6 +182,27 @@ jobs:
             ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
           "name=$name" >> $env:GITHUB_OUTPUT
           "root=$root" >> $env:GITHUB_OUTPUT
+      - name: Verify independent scene installation and upgrade
+        shell: powershell
+        run: |
+          $testRoot = Join-Path $env:RUNNER_TEMP 'scene-updater-test'
+          New-Item -ItemType Directory -Force $testRoot | Out-Null
+          Copy-Item v18/config/civic-main.scene-lock.json "$testRoot/scene-lock.json"
+          $archive = Join-Path $env:RUNNER_TEMP 'scene.zip'
+          & ./v18/updater/update-scene.ps1 -InstallDir $testRoot -ArchivePath $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Scene installation failed' }
+          $pack = Get-Content "$testRoot/scene/scene-resources.json" -Raw | ConvertFrom-Json
+          if ($pack.sceneVersion -ne 'SCENE-18.002') { throw 'Installed scene version mismatch' }
+          & ./v18/updater/update-scene.ps1 -InstallDir $testRoot -ArchivePath 'does-not-exist.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Scene idempotency failed' }
+          $old = Get-Content "$testRoot/scene/scene-resources.json" -Raw | ConvertFrom-Json
+          $old.sceneVersion = 'SCENE-18.001'
+          $old | ConvertTo-Json -Depth 20 -Compress | Set-Content "$testRoot/scene/scene-resources.json" -Encoding UTF8
+          & ./v18/updater/update-scene.ps1 -InstallDir $testRoot -ArchivePath $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Scene upgrade failed' }
+          if (@(Get-ChildItem $testRoot -Directory -Filter 'scene-backup-*').Count -ne 1) { throw 'Scene backup missing' }
+          $pack = Get-Content "$testRoot/scene/scene-resources.json" -Raw | ConvertFrom-Json
+          if ($pack.sceneVersion -ne 'SCENE-18.002') { throw 'Scene upgrade version mismatch' }
       - name: Verify automatic update when WARP closes
         env:
           QT_QPA_PLATFORM: windows

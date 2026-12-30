@@ -272,12 +272,13 @@
     },
     {
       "id": "raster_material_cache",
-      "revision": "001",
+      "revision": "002",
       "engines": ["v16", "v17", "v18"],
       "optional": false,
       "description": "Shared prepared raster material data for DX11 and Vulkan.",
       "sources": [
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
       ]
     },
     {
@@ -509,7 +510,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "023",
+      "revision": "024",
       "engines": [
         "v17"
       ],
@@ -914,7 +915,7 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "011",
+      "revision": "012",
       "engines": [
         "v18"
       ],
@@ -966,7 +967,7 @@
     },
     {
       "id": "object_scene_runtime",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v18"
       ],
@@ -978,6 +979,7 @@
       ],
       "sources": [
         "engine/scene/scene_script.h",
+        "engine/scene/scene_rotation_script.h",
         "engine/scene/object_scene_runtime.h",
         "engine/scene/object_scene_runtime.cpp",
         "engine/scene/object_visibility.h"
@@ -1059,7 +1061,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "023",
+      "revision": "024",
       "engines": [
         "v18"
       ],

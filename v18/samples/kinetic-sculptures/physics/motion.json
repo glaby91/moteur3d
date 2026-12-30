@@ -1,0 +1,16 @@
+{
+  "schema": "warp.kinetic-sculpture/1",
+  "units": "m-rad-s",
+  "coordinateSystem": "Y-up",
+  "heightTarget": 8.0,
+  "diameterLimit": 3.0,
+  "rootHeights": [0.62, 2.26, 3.90, 5.54],
+  "tierRestDegrees": [0.0, 22.5, 45.0, 67.5],
+  "tierAmplitudeDegrees": [8.0, 7.0, 9.0, 6.0],
+  "tierPeriods": [48.0, 57.0, 65.0, 73.0],
+  "leafAmplitudeDegrees": 4.0,
+  "leafPeriodBase": 12.0,
+  "leafPeriodStep": 1.6,
+  "leafPeriodTierStep": 0.7,
+  "maxPlaybackRate": 2.0
+}

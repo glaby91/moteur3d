@@ -167,8 +167,9 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     out.name = authored.value(QStringLiteral("resourceId")).toString(
         QStringLiteral("v18:%1").arg(index)).toStdString();
     out.metallic = std::clamp(src.metallic, 0.f, 1.f);
+    out.opticalMirror = (src.flags & CSE_WARP_MATERIAL_OPTICAL_MIRROR) != 0;
     const float roughness = std::clamp(src.roughness, .01f, 1.f);
-    out.roughnessScale = std::clamp(float(authored.value(QStringLiteral("roughnessScale")).toDouble(1.0)), .01f, 2.f);
+    out.roughnessScale = std::clamp(float(authored.value(QStringLiteral("roughnessScale")).toDouble(out.opticalMirror ? double(roughness) : 1.0)), .01f, 2.f);
     out.transmissionPercent = uint8_t(std::lround(std::clamp(src.transmission, 0.f, 1.f) * 100.f));
     out.refractiveIndex = std::clamp(src.refractive_index, 1.f, 4.f);
     const float reflectivity = std::clamp(float(authored.value(QStringLiteral("reflectivity")).toDouble(.04f + out.metallic * .8f)), 0.f, 1.f);

@@ -45,6 +45,11 @@
 #include <QMenu>
 #include <QAction>
 #include <QMessageBox>
+#include <QEventLoop>
+#include <QProcess>
+#include <QProgressDialog>
+#include <QRegularExpression>
+#include <QVersionNumber>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProgressBar>
@@ -849,7 +854,7 @@ public:
         new QShortcut(QKeySequence(Qt::Key_F12), this, [this] { saveImage(); });
         new QShortcut(QKeySequence(Qt::Key_R), this, select);
         new QShortcut(QKeySequence(Qt::Key_O),this,[this]{
-            if(!physics_.triggerKey("O"))togglePhysics();
+            if(!physics_.triggerKey("O") && physics_.legacyToggleAvailable())togglePhysics();
             else updatePhysicsPanel();
         });
         for(const auto& key:physics_.scriptKeys()) {
@@ -968,7 +973,7 @@ private:
     }
     void togglePhysics() {
         physics_.toggle();
-        if (!physics_.available()) appendLog("Aucune articulation dans cette scène");
+        if (!physics_.legacyToggleAvailable()) appendLog("Aucune articulation historique dans cette scène");
         physicsClock_.restart();
         updatePhysicsPanel();
     }
@@ -1035,7 +1040,7 @@ private:
         auto* physicsLayout=new QVBoxLayout(physics);
         auto* enabled=new QCheckBox("Simulation active",physics); enabled->setChecked(true);
         auto* toggle=new QPushButton("Ouvrir / fermer la verrière  ·  O",physics);
-        toggle->setEnabled(physics_.available());
+        toggle->setVisible(physics_.legacyToggleAvailable());
         auto* walking=new QCheckBox("Marche au sol et collisions",physics);
         walking->setToolTip("ZQSD pour marcher, Espace pour sauter, Ctrl pour s’accroupir, Maj pour courir.");
         physicsLayout->addWidget(enabled); physicsLayout->addWidget(walking); physicsLayout->addWidget(toggle);
@@ -1050,26 +1055,21 @@ private:
                 appendLog("Marche : "+error); QMessageBox::warning(this,"Marche",error);
             } else { appendLog(on?"Marche active":"Vol libre"); view_->setFocus(); }
         });
-        auto* flow=new QTreeWidget(physics); flow->setHeaderLabel("Script de la verrière");
-        QTreeWidgetItem *root=nullptr,*current=nullptr;
-        for (const auto& line:physics_.scriptDescription()) {
-            if (line.startsWith("Commande")) { root=new QTreeWidgetItem(flow,QStringList{line}); current=root; }
-            else if (line.startsWith("Articulation")) {
-                if (!root) root=new QTreeWidgetItem(flow,QStringList{"Articulations"});
-                current=new QTreeWidgetItem(root,QStringList{line});
-            } else if (current) new QTreeWidgetItem(current,QStringList{line});
-        }
-        flow->expandAll(); physicsLayout->addWidget(flow);
-        jointState_=new QTreeWidget(physics); jointState_->setHeaderLabel("État des articulations");
+        auto* flow=new QTreeWidget(physics); flow->setHeaderLabel("Script de physique");
+        for(const auto& line:physics_.scriptDescription())new QTreeWidgetItem(flow,QStringList{line});
+        physicsLayout->addWidget(flow);
+        jointState_=new QTreeWidget(physics); jointState_->setHeaderLabel("Objets physiques et état");
         physicsLayout->addWidget(jointState_); updatePhysicsPanel();
         auto* controls=new QHBoxLayout;
         auto* joint=new QComboBox(physics);
-        for (const auto& row:physics_.describe()) joint->addItem(row.section(" · ",0,0));
+        for (const auto& name:physics_.jointNames()) joint->addItem(name);
         auto* target=new QSlider(Qt::Horizontal,physics); target->setRange(0,100);
         target->setToolTip("Ouverture de l’articulation (%)");
         auto* applyTarget=new QPushButton("Appliquer",physics);
         controls->addWidget(joint); controls->addWidget(target); controls->addWidget(applyTarget);
         physicsLayout->addLayout(controls);
+        joint->setVisible(joint->count()>0);target->setVisible(joint->count()>0);
+        applyTarget->setVisible(joint->count()>0);
         connect(applyTarget,&QPushButton::clicked,this,[this,joint,target]{
             physics_.setTarget(joint->currentIndex(),target->value()/100.f);
             updatePhysicsPanel();
@@ -1238,6 +1238,70 @@ private:
 } // namespace
 } // namespace cse::warp::viewer
 
+
+// The engine updater deliberately preserves the scene directory. Install the
+// independently versioned scene before opening any scene resources.
+static bool updateInstalledScene(QStringList& history) {
+#ifdef Q_OS_WIN
+    const QDir root(QCoreApplication::applicationDirPath());
+    const auto jsonFile=[](const QString& path) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return QJsonObject{};
+        return QJsonDocument::fromJson(f.readAll()).object();
+    };
+    const auto lock=jsonFile(root.filePath("scene-lock.json"));
+    if (lock.isEmpty()) return true; // Development launches can supply their own scene.
+    const auto pack=jsonFile(root.filePath("scene/scene-resources.json"));
+    const auto version=[](const QString& text) {
+        static const QRegularExpression pattern("^SCENE-([0-9]+)\\.([0-9]+)$");
+        const auto m=pattern.match(text);
+        return m.hasMatch() ? QVersionNumber(m.captured(1).toInt(),m.captured(2).toInt()) : QVersionNumber{};
+    };
+    const auto target=version(lock.value("sceneVersion").toString());
+    const auto current=version(pack.value("sceneVersion").toString());
+    if (!target.isNull() && pack.value("sceneId").toString()==lock.value("sceneId").toString() &&
+        !current.isNull() && QVersionNumber::compare(current,target)>=0) return true;
+    const bool hadScene=QFile::exists(root.filePath("scene/scene-resources.json"));
+    const auto script=root.filePath("Update-WarpScene.ps1");
+    if (target.isNull() || !QFile::exists(script)) {
+        history << "Mise à jour de la scène indisponible.";
+        if (hadScene) return true;
+        QMessageBox::warning(nullptr,"Scène WARP","Le programme de mise à jour de la scène est absent ou invalide.");
+        return false;
+    }
+    QProgressDialog progress("Installation de la scène WARP…",QString{},0,0);
+    progress.setCancelButton(nullptr);
+    progress.setWindowTitle("CSE WARP");
+    progress.setWindowModality(Qt::ApplicationModal);
+    progress.setMinimumDuration(0);
+    progress.show();
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    const auto powershell=qEnvironmentVariable("SystemRoot")+"/System32/WindowsPowerShell/v1.0/powershell.exe";
+    process.start(powershell,{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+        "-WindowStyle","Hidden","-File",script,"-InstallDir",root.absolutePath()});
+    const bool started=process.waitForStarted(10000);
+    if (started) {
+        while (process.state()!=QProcess::NotRunning) {
+            process.waitForFinished(100);
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,50);
+        }
+    }
+    progress.close();
+    if (!started || process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0) {
+        history << "Échec de la mise à jour de la scène · voir scene-update.log";
+        QMessageBox::warning(nullptr,"Scène WARP",hadScene
+            ? "La mise à jour de la scène a échoué. La scène locale est conservée. Consultez scene-update.log."
+            : "La scène n’a pas pu être installée. Consultez scene-update.log et vérifiez la connexion.");
+        return hadScene;
+    }
+    history << "Scène WARP vérifiée · "+lock.value("sceneVersion").toString();
+#else
+    Q_UNUSED(history);
+#endif
+    return true;
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app.setApplicationName("CSE WARP");
@@ -1268,6 +1332,7 @@ int main(int argc, char** argv) {
     try {
         using namespace cse::warp::viewer;
         QStringList startupHistory;
+        if (!exporting && !args.contains("--scene") && !updateInstalledScene(startupHistory)) return 1;
         auto scene=exporting ? load(folder) : loadWithProgress(folder,startupHistory);
         Viewer window(std::move(scene), args.contains("--software"), exporting, parameter("--backend",{}),folder,updates);
         window.addStartupLog(startupHistory);
