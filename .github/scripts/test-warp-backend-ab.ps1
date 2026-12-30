@@ -32,9 +32,18 @@ public class WarpMockRenderer {
         var json=new JavaScriptSerializer();
         var spec=(Dictionary<string,object>)json.DeserializeObject(File.ReadAllText(args[s+1]));
         var rows=new List<object>();
+        double offset=0,target=0;
         foreach(Dictionary<string,object> step in (IEnumerable)spec["steps"]) {
-            if(Convert.ToString(step["backend"])==Environment.GetEnvironmentVariable("WARP_TEST_FAIL_BACKEND"))return 22;
-            rows.Add(new {name=step["name"],status="ok",p50_worker_ms=10.0,p95_worker_ms=12.0,samples=new object[0]});
+            object backend;
+            if(step.TryGetValue("backend",out backend) &&
+               Convert.ToString(backend)==Environment.GetEnvironmentVariable("WARP_TEST_FAIL_BACKEND"))return 22;
+            string op=Convert.ToString(step["op"]);
+            if(op=="physics.target")target=-2.0*Convert.ToDouble(step["fraction"]);
+            if(op=="physics.step")offset=target;
+            object[] state=op.StartsWith("physics.")?new object[]{new {id="roof/one",part="one",
+                min_m=-2.0,max_m=0.0,offset_m=offset,target_m=target}}:new object[0];
+            rows.Add(new {name=step["name"],op=op,status="ok",state=state,
+                p50_worker_ms=10.0,p95_worker_ms=12.0,samples=new object[0]});
         }
         foreach(string key in new string[]{"CSE_WARP_DX11_MATERIAL_CACHE","CSE_WARP_DX11_SHADER_045",
             "CSE_WARP_LT_DEPTH_EQUAL","CSE_WARP_VK_MATERIAL_CACHE","CSE_WARP_VK_PARITY_MEMO"}) {
@@ -95,11 +104,35 @@ public class WarpMockRenderer {
     [Environment]::SetEnvironmentVariable('WARP_TEST_FAIL_BACKEND',$null,'Process')
     $cancelled=Run-Case 'cancel' 2
     if($cancelled.stop_reason -ne 'cancelled' -or $cancelled.completed_blocks -ne 0) {throw 'Cancellation failed.'}
+    # The earlier targeted scenario uses the same budget and reports the
+    # a baseline and the physics cycle when supplied.
+    $short=Join-Path $root 'v18/tools/scenarios/warp-v18-044-targeted-ab.ps1'
+    $baseline=Join-Path $temp 'baseline renderer.exe'
+    Copy-Item -LiteralPath $exe -Destination $baseline
+    $shortOut=Join-Path $temp 'targeted'
+    & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $short -Executable $exe -BaselineExecutable $baseline -Scene $scene -Output $shortOut -CancelFile "$shortOut/cancel.request" -Rounds 1
+    if($LASTEXITCODE -ne 0){throw 'Targeted comparison failed.'}
+    $shortSummary=Get-Content (Join-Path $shortOut 'campaign-summary.json') -Raw | ConvertFrom-Json
+    if($shortSummary.stop_reason -ne 'completed' -or $shortSummary.blocks -ne 8 -or !$shortSummary.baseline_provided -or
+       $shortSummary.limit_minutes -ne 10 -or $shortSummary.paired_samples -le 0) {
+        throw 'Targeted comparison contract failed.'
+    }
+    $physics=@(Import-Csv (Join-Path $shortOut 'physics-validation.csv'))
+    if($physics.Count -ne 2 -or @($physics | Where-Object status -ne 'ok').Count) {
+        throw 'Targeted physics validation failed.'
+    }
     [Environment]::SetEnvironmentVariable('WARP_TEST_HANG','1','Process')
     $timeout=Run-Case 'timeout' 6 @('-MaxMinutes','1','-OverrunPercent','25')
     if($timeout.stop_reason -ne 'time_limit' -or $timeout.limit_minutes -ne 1.25 -or
        $timeout.completed_blocks -ne 0 -or $timeout.elapsed_seconds -lt 74 -or $timeout.elapsed_seconds -gt 110) {
         throw 'Time allowance failed.'
+    }
+    $shortTimeout=Join-Path $temp 'targeted-timeout'
+    & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $short -Executable $exe -Scene $scene -Output $shortTimeout -CancelFile "$shortTimeout/cancel.request" -MaxMinutes 1 -OverrunPercent 0
+    if($LASTEXITCODE -ne 6){throw 'Targeted timeout exit code failed.'}
+    $shortLimit=Get-Content (Join-Path $shortTimeout 'campaign-summary.json') -Raw | ConvertFrom-Json
+    if($shortLimit.stop_reason -ne 'time_limit' -or $shortLimit.limit_minutes -ne 1 -or $shortLimit.elapsed_seconds -lt 59) {
+        throw 'Targeted time limit failed.'
     }
     $ok=$true
     Write-Host 'Backend benchmark, failure, cancellation and time allowance checks passed.'
@@ -109,3 +142,6 @@ public class WarpMockRenderer {
     if($ok){Remove-Item -LiteralPath $temp -Recurse -Force}
     else {Write-Host "Test diagnostics retained at $temp"}
 }
+
+# Expected nonzero child exits have been verified above.
+exit 0

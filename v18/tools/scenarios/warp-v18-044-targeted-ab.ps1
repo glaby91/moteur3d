@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Output,
     [Parameter(Mandatory=$true)][string]$CancelFile,
     [string]$BaselineExecutable = $env:CSE_WARP_BASELINE_EXE,
-    [ValidateRange(1,120)][int]$MaxMinutes = 12,
+    [ValidateRange(1,120)][int]$MaxMinutes = 8,
+    [ValidateRange(0,25)][int]$OverrunPercent = 25,
     [ValidateRange(1,5)][int]$Rounds = 2,
     [switch]$SaveImages
 )
@@ -12,6 +13,7 @@ param(
 # Windows PowerShell 5.1. Each backend runs in its own process.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$hardMinutes = $MaxMinutes * (1 + $OverrunPercent / 100.0)
 $utf8 = [Text.UTF8Encoding]::new($false)
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $rows = New-Object 'System.Collections.Generic.List[object]'
@@ -26,9 +28,17 @@ function Write-Json([string]$Path, $Value) {
     [IO.File]::WriteAllText($temp, (ConvertTo-Json -InputObject $Value -Depth 40), $utf8)
     if ([IO.File]::Exists($Path)) {
         $backup = $Path + '.bak'
-        if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
-        [IO.File]::Replace($temp, $Path, $backup)
-        try { [IO.File]::Delete($backup) } catch {}
+        for ($attempt=0; $attempt -lt 10; $attempt++) {
+            try {
+                if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
+                [IO.File]::Replace($temp, $Path, $backup)
+                try { [IO.File]::Delete($backup) } catch {}
+                return
+            } catch [IO.IOException] {
+                if ($attempt -eq 9) { throw }
+                Start-Sleep -Milliseconds 50
+            }
+        }
     } else { [IO.File]::Move($temp, $Path) }
 }
 function Read-Json([string]$Path) {
@@ -60,7 +70,7 @@ function Write-ProgressFile([string]$Message, [bool]$Finished = $false) {
 }
 function Test-Stop {
     if (Test-Path -LiteralPath $CancelFile) { $script:stopReason='cancelled'; return $true }
-    if ($clock.Elapsed.TotalMinutes -ge $MaxMinutes) { $script:stopReason='time_limit'; return $true }
+    if ($clock.Elapsed.TotalMinutes -ge $hardMinutes) { $script:stopReason='time_limit'; return $true }
     return $false
 }
 function New-RenderCase([string]$Backend, [string]$Camera, [int]$Width, [int]$Height,
@@ -194,6 +204,7 @@ function Run-PhysicsCheck([string]$Side, [string]$Exe) {
     $probe = Invoke-Scenario (Join-Path $root 'probe') $Exe @(
         @{op='physics.state'; name='initial'}
     ) ("Physics probe | $Side")
+    if ($script:stopReason) { return }
     $initial = @($probe.report.results | Where-Object { $_.op -eq 'physics.state' -and $_.status -eq 'ok' })
     $joints = @()
     if ($probe.status -eq 'completed' -and $initial.Count -eq 1) { $joints = @($initial[0].state) }
@@ -221,6 +232,7 @@ function Run-PhysicsCheck([string]$Side, [string]$Exe) {
     foreach ($i in $indices) { $steps.Add(@{op='physics.target'; name="close-$i"; joint=$i; fraction=0.0}) }
     $steps.Add(@{op='physics.step'; name='closed'; steps=30; dt=(1.0/30)})
     $run = Invoke-Scenario (Join-Path $root 'cycle') $Exe ($steps.ToArray()) ("Physics cycle | $Side")
+    if ($script:stopReason) { return }
     $states = @{}
     if ($run.report) {
         foreach ($result in @($run.report.results)) {
@@ -299,6 +311,8 @@ function Save-Results {
         scenario='targeted-ab-044'; blocks=$runs.Count; planned_blocks=$script:total
         samples=$rows.Count; paired_samples=$pairs.Count
         physics_checks=$physicsRows.Count; stop_reason=$script:stopReason
+        baseline_provided=[bool]$BaselineExecutable; nominal_minutes=$MaxMinutes
+        overrun_percent=$OverrunPercent; limit_minutes=$hardMinutes
         elapsed_seconds=[math]::Round($clock.Elapsed.TotalSeconds,1)
     }
 }
@@ -356,6 +370,7 @@ try {
         scenario='targeted-ab-044'; scene_id=$manifest.sceneId; scene_version=$manifest.sceneVersion
         scene_manifest_sha256=(Get-Sha $manifestPath); cameras=$cameras; backends=$backends
         baseline=$BaselineExecutable; candidate=$Executable; rounds=$Rounds
+        nominal_minutes=$MaxMinutes; overrun_percent=$OverrunPercent; limit_minutes=$hardMinutes
         baseline_files=$(if ($BaselineExecutable) { @(Get-BuildInfo $BaselineExecutable) } else { @() })
         candidate_files=@(Get-BuildInfo $Executable); os=[Environment]::OSVersion.VersionString
         processor=$env:PROCESSOR_IDENTIFIER
@@ -366,6 +381,9 @@ try {
     }
     Write-ProgressFile 'Starting targeted campaign'
     for ($round=1; $round -le $Rounds; $round++) {
+        if ($round -gt 1 -and $clock.Elapsed.TotalMinutes -ge $MaxMinutes) {
+            $script:stopReason='optional_budget'; break
+        }
         $order=@($sides)
         if ($round % 2 -eq 0 -and $order.Count -eq 2) { [array]::Reverse($order) }
         foreach ($backend in $backends) {
@@ -374,20 +392,35 @@ try {
                 if (Test-Stop) { break }
                 $exe=if ($side -eq 'baseline') { $BaselineExecutable } else { $Executable }
                 Run-Block $round $side $exe $backend $cases
-                if ($round -eq 1 -and $backend -eq 'dx11_raster' -and !(Test-Stop)) {
-                    Run-PhysicsCheck $side $exe
-                }
             }
             if ($script:stopReason) { break }
         }
+        # Cover every backend before the physical cycle and further rounds.
+        if ($round -eq 1 -and !$script:stopReason) {
+            foreach ($side in $order) {
+                if (Test-Stop) { break }
+                $exe=if ($side -eq 'baseline') { $BaselineExecutable } else { $Executable }
+                Run-PhysicsCheck $side $exe
+            }
+        }
         if ($script:stopReason) { break }
     }
-    Save-Results
-    if ($script:stopReason -eq 'cancelled') { Write-ProgressFile 'Cancelled, partial results saved' $true; exit 2 }
-    if ($script:stopReason -or @($runs | Where-Object { $_.status -ne 'completed' }).Count -or
-        @($physicsRows | Where-Object { $_.status -ne 'ok' }).Count) {
-        Write-ProgressFile 'Incomplete, see runs.csv' $true; exit 4
+    $firstPass=@($runs | Where-Object { $_.round -eq 1 -and $_.status -eq 'completed' }).Count
+    if ($script:stopReason -eq 'time_limit' -and $firstPass -eq ($sides.Count * $backends.Count)) {
+        $script:stopReason='optional_budget'
     }
+    Save-Results
+    if ($script:stopReason -eq 'cancelled') { Write-ProgressFile 'Cancelled, partial results saved'; exit 2 }
+    if (@($runs | Where-Object { $_.status -notin @('completed','time_limit','cancelled') }).Count -or
+        @($physicsRows | Where-Object { $_.status -ne 'ok' }).Count) {
+        Write-ProgressFile 'Some trials failed, see runs.csv'; exit 4
+    }
+    if ($script:stopReason -eq 'time_limit') { Write-ProgressFile 'Time limit reached, partial results saved'; exit 6 }
+    if ($script:stopReason -eq 'optional_budget') {
+        Write-ProgressFile 'First render pass completed, optional trials limited by time'; exit 0
+    }
+    $script:stopReason='completed'
+    Save-Results
     Write-ProgressFile 'Targeted campaign completed' $true
     exit 0
 } catch {

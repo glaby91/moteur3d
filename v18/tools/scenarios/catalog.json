@@ -12,10 +12,10 @@
     },
     {
       "id": "targeted-ab-044",
-      "name": "Comparaison courte des backends · V18.044",
-      "description": "Mesure le premier rendu et le régime stabilisé de DX11, Vulkan, LumaTrace et Compute. Vérifie le mouvement de la verrière. Comparaison avec un exécutable de référence facultatif. Limite de 12 minutes.",
+      "name": "Comparaison courte des backends · V18.049",
+      "description": "Mesure le premier rendu et le régime stabilisé de DX11, Vulkan, LumaTrace et Compute. Vérifie le mouvement de la verrière. Comparaison avec un exécutable de référence facultatif. 8 minutes prévues et 25 % de marge, soit 10 minutes au maximum. Le premier passage couvre tous les backends avant la physique et les répétitions.",
       "file": "warp-v18-044-targeted-ab.ps1",
-      "sha256": "80a8b37c8cf657ad726d8dc2e2684b9d41b23d964d9796952b8680f2b18da390",
+      "sha256": "aa07f2d96fbb4e948143696a30f5e733128cfe97049402b45fed7cd8e3faa656",
       "minimumBuild": 42,
       "enabled": true
     },

@@ -8,6 +8,7 @@ on:
       - '.github/scripts/test-warp-long-benchmark.ps1'
       - '.github/scripts/test-warp-backend-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-045-backend-ab.ps1'
+      - 'v18/tools/scenarios/warp-v18-044-targeted-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
       - 'v18/tools/scenarios/catalog.json'
   pull_request:
@@ -17,6 +18,7 @@ on:
       - '.github/scripts/test-warp-long-benchmark.ps1'
       - '.github/scripts/test-warp-backend-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-045-backend-ab.ps1'
+      - 'v18/tools/scenarios/warp-v18-044-targeted-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
       - 'v18/tools/scenarios/catalog.json'
 
