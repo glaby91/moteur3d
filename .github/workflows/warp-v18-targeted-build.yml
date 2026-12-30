@@ -101,6 +101,11 @@ jobs:
           # The scene is verified for CI and downloaded separately on first launch.
           Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
           Copy-Item .github/scripts/start_warp.ps1 "$root/Start-Warp.ps1"
+          foreach ($file in @('CSE_WARP.exe','backends/cpu_gi.dll','backends/dx11_raster.dll',
+              'backends/dx11_compute.dll','backends/vulkan.dll','backends/lumatrace.dll',
+              'scene-lock.json','Start-Warp.ps1')) {
+            if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file" }
+          }
           Copy-Item v18/app/LISEZ-MOI.txt $root
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
           Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
