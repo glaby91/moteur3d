@@ -1,0 +1,49 @@
+name: WARP V18 targeted render and physics validation
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-v18-render-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: warp-render-validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Configure selected targets
+        shell: pwsh
+        run: |
+          cmake -S v18 -B build-v18 -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build affected backends and tests
+        shell: pwsh
+        run: |
+          cmake --build build-v18 --config Release --target warp_v18_viewer_stage_compile warp_v18_image_grade_test warp_v18_backend_lumatrace warp_v18_backend_dx11_raster warp_v18_backend_vulkan warp_v18_raster_light_pack_test warp_v18_raster_material_cache_test warp_v18_upload_memo_test warp_v18_dx11_raster_shader_test warp_v18_collision_refit_test warp_v18_character_test warp_v18_physics_index_test --parallel 3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run targeted tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build-v18 -C Release -R "warp_v18_(image_grade_test|raster_light_pack_test|raster_material_cache_test|upload_memo_test|dx11_raster_shader_test|collision_refit_test|character_test|physics_index_test)" --output-on-failure --timeout 180 --no-tests=error
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
