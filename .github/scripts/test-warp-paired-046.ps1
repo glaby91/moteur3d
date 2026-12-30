@@ -114,3 +114,6 @@ public class WarpMockRenderer {
     [Environment]::SetEnvironmentVariable('WARP_TEST_HANG',$oldHang,'Process')
     if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Recurse -Force}
 }
+Write-Host 'Balanced campaign, shader, failure and cancellation checks passed.'
+# The final child intentionally exits with code 2 for cancellation.
+exit 0
