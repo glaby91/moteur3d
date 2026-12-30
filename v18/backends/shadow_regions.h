@@ -152,6 +152,7 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
                     for(const auto span:row)pixels+=size_t(span.second-span.first+1);
                 }
                 if(!pixels)return true;
+                const V origin=next.base+light*next.dist,rayDirection=light*-1.f;
                 const auto work=[&](int first,int last) {
                     Stats local{};local.avx2=stats.avx2;
                     for(int row=first;row<last;++row) {
@@ -160,10 +161,8 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
                         for(int x=span.first;x<=span.second;++x) {
                             const float vx=cx+(x+.5f-w*.5f)*pitch;
                             const float vy=cy+(y+.5f-h*.5f)*pitch;
-                            Hit hit;
-                            closest(scene,Ray{next.base+light*next.dist+next.dualRight*vx+next.dualUp*vy,
-                                    light*-1.f},hit,&local,false,-1,true);
-                            data[size_t(y)*w+x]=hit.t;
+                            data[size_t(y)*w+x]=closestShadowDepth(scene,
+                                Ray{origin+next.dualRight*vx+next.dualUp*vy,rayDirection},&local);
                         }
                     }
                     return local;

@@ -1,5 +1,11 @@
 #pragma once
 #include "m3d_zshadow.h"
+#include "m3d_zshadow_depth.h"
+#include <atomic>
+#include <cstdlib>
+#include <future>
+#include <system_error>
+#include <thread>
 #include <new>
 #include <utility>
 namespace m3d::zshadow006 {
@@ -337,14 +343,60 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
         }
         {
             PhaseScope timing(events,BuildPhase::Rays);
-            for(const auto& cell:pending) {
-                const float vx=(cell.x+.5f-w*.5f)*pitch,vy=(cell.y+.5f-h*.5f)*pitch;
-                auto& samples=atlas[cell.offset];
-                for(int j=0;j<2;++j)for(int i=0;i<2;++i){
-                    const Ray ray{m.base+L*m.dist+m.dualRight*(vx+(i?.25f:-.25f)*pitch)+
-                        m.dualUp*(vy+(j?.25f:-.25f)*pitch),L*-1.f};
-                    Hit hit;closest(s,ray,hit,&st,false,-1,true);samples[j*2+i]=hit.t;
+            // Each pending cell owns a distinct atlas entry. Workers read the
+            // immutable scene and accumulate their counters independently.
+            const V origin=m.base+L*m.dist,rayDirection=L*-1.f;
+            const bool avx=st.avx2;
+            std::atomic<size_t> nextCell{0};
+            const auto trace=[&](size_t first,size_t last,Stats& local) {
+                for(size_t k=first;k<last;++k) {
+                    const auto& cell=pending[k];
+                    const float vx=(cell.x+.5f-w*.5f)*pitch,vy=(cell.y+.5f-h*.5f)*pitch;
+                    auto& samples=atlas[cell.offset];
+                    for(int j=0;j<2;++j)for(int i=0;i<2;++i) {
+                        const Ray ray{origin+m.dualRight*(vx+(i?.25f:-.25f)*pitch)+
+                            m.dualUp*(vy+(j?.25f:-.25f)*pitch),rayDirection};
+                        samples[j*2+i]=closestShadowDepth(s,ray,&local);
+                    }
                 }
+            };
+            const auto worker=[&] {
+                Stats local{};local.avx2=avx;
+                constexpr size_t batch=64;
+                for(;;) {
+                    const size_t first=nextCell.fetch_add(batch,std::memory_order_relaxed);
+                    if(first>=pending.size())break;
+                    trace(first,std::min(first+batch,pending.size()),local);
+                }
+                return local;
+            };
+            const auto merge=[&](const Stats& a) {
+                st.tests+=a.tests;st.aabb+=a.aabb;st.nodes+=a.nodes;
+                st.simdTrianglePackets+=a.simdTrianglePackets;
+            };
+            const unsigned hw=std::thread::hardware_concurrency();
+            unsigned workers=std::min(8u,std::max(1u,hw>2?hw-1:hw));
+            // Set to 1 for a serial reference run, or 2..8 to limit workers.
+            if(const char* limit=std::getenv("CSE_WARP_ZSHADOW_CONTOUR_WORKERS")) {
+                char* end=nullptr;const long n=std::strtol(limit,&end,10);
+                if(end!=limit&&*end=='\0'&&n>=1&&n<=8)workers=std::min(workers,unsigned(n));
+            }
+            if(workers==1||pending.size()<512) {
+                Stats local{};local.avx2=avx;trace(0,pending.size(),local);merge(local);
+            } else {
+                workers=std::min(workers,unsigned((pending.size()+63)/64));
+                std::vector<std::future<Stats>> futures;
+                futures.reserve(workers-1);
+                try {
+                    for(unsigned i=1;i<workers;++i)
+                        futures.emplace_back(std::async(std::launch::async,worker));
+                } catch(const std::system_error&) {
+                    // Already launched workers and this thread finish the
+                    // remaining batches when the system has fewer threads.
+                }
+                const Stats local=worker();
+                for(auto& f:futures)merge(f.get());
+                merge(local);
             }
         }
         m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=atlasRows;

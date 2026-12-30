@@ -41,6 +41,7 @@ cbuffer Frame : register(b0) {
     float4 zShadowDirection,zShadowDualRight,zShadowDualUp;
     float4 zLightCone[256];
     float4 zShadowGlobal;
+    float4 unitLight;
 };
 Texture2DArray<float4> albedo : register(t0);
 Texture2D<float> shadowDepth : register(t1);
@@ -743,7 +744,11 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
             shadowFactor=.16+.84*saturate(visible);
         } else {
         float visible = 0.0;
-        float weightSum = 0.0;
+        // The separable 3-tap tent sums to 2.5-|offset| on each axis.
+        const float2 centerDelta=float2(shadowPixel)-shadowCoord;
+        const float3 tentX=max(float3(0,0,0),1.5-abs(centerDelta.x+float3(-1,0,1)));
+        const float3 tentY=max(float3(0,0,0),1.5-abs(centerDelta.y+float3(-1,0,1)));
+        const float weightSum=(2.5-abs(centerDelta.x))*(2.5-abs(centerDelta.y));
         #if defined(CSE_LT25_PCF_013)
         // Issue three independent depth reads before consuming the row. Preserve
         // all nine taps, receiver-plane comparisons and original sum order.
@@ -756,23 +761,19 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
             [unroll] for(int sx=-1;sx<=1;++sx){
                 int2 tap=row+int2(sx,0);
                 float2 delta=float2(tap)-shadowCoord;
-                float2 tent=max(float2(0.0,0.0),1.5-abs(delta));
-                float weight=tent.x*tent.y;
+                float weight=tentX[sx+1]*tentY[sy+1];
                 float receiverDepth=shadowDistance+dot(receiverSlope,delta);
                 visible+=weight*(receiverDepth<=stored[sx+1]+receiverBias+quantBias?1.0:0.0);
-                weightSum+=weight;
             }
         }
         #else
         [unroll] for (int sy = -1; sy <= 1; ++sy) [unroll] for (int sx = -1; sx <= 1; ++sx) { 
             int2 tap = shadowPixel + int2(sx, sy);
             float2 delta = float2(tap) - shadowCoord;
-            float2 tent = max(float2(0.0, 0.0), 1.5 - abs(delta));
-            float weight = tent.x * tent.y;
+            float weight = tentX[sx+1] * tentY[sy+1];
             float storedDepth = zShadow005Depth(tap);
             float receiverDepth = shadowDistance + dot(receiverSlope, delta);
             visible += weight * (receiverDepth <= storedDepth + receiverBias + zShadow005Bias() ? 1.0 : 0.0);
-            weightSum += weight;
         }
         #endif
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
@@ -953,7 +954,7 @@ float lt2RasterSolarSpecular(float3 viewDir,float3 normal,float power,float stre
 #if defined(CSE_LT2_LIGHT_002)
     [branch] if(peripheralControls.w>.5 && (daylight==0.0 || strength==0.0))return 0.0;
 #endif
-    float3 reflectedLight=reflect(-normalize(lightDir),normal);
+    float3 reflectedLight=reflect(-unitLight.xyz,normal);
     return pow(saturate(dot(viewDir,reflectedLight)),power)*strength*shadow*daylight;
 }
 float4 PSMain(VSOut i):SV_TARGET {
@@ -965,7 +966,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     float3 normal = normalize(i.n);
     const bool poolWater=materialEmission[i.mat].a < -0.5;
     lt2RasterSurfaceNormal(i,poolWater,artworkDdx,artworkDdy,dpdx,dpdy,normal,base);
-    float diffuse = saturate(dot(normal, normalize(lightDir)));
+    float diffuse = saturate(dot(normal, unitLight.xyz));
     float shadowFactor=lt2RasterSolarShadow(i,dpdx,dpdy);
     float4 diffuseTerms = materialDiffuse[i.mat];
     // Cheap hemispherical sky fill: upward surfaces receive slightly more
@@ -1041,7 +1042,7 @@ float4 PSMain(VSOut i):SV_TARGET {
         const float3 ground=float3(.16,.15,.13)*lerp(.30,1.0,diffuseTerms.w);
         const float3 sky=max(skyColor,float3(.035,.045,.065));
         float3 environment=lerp(ground,sky,skyMix);
-        const float sunAlignment=saturate(dot(reflectedDir,normalize(lightDir)));
+        const float sunAlignment=saturate(dot(reflectedDir,unitLight.xyz));
         const float sunLobe=pow(sunAlignment,lerp(80.0,12.0,saturate(roughness)));
         environment+=float3(1.0,.91,.76)*sunLobe*shadowFactor*diffuseTerms.w;
         color=lerp(color,environment*lerp(float3(1,1,1),base,.85),.50*metallic);

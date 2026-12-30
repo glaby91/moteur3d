@@ -7,6 +7,9 @@ namespace m3d {
 void closest(const Scene&,const Ray& ray,Hit& hit,Stats*,bool,int,bool,float) {
     hit.t=3.f+std::abs(ray.o.x)*.125f+std::abs(ray.o.y)*.25f;
 }
+float closestShadowDepth(const Scene& scene,const Ray& ray,Stats* stats) {
+    Hit hit; closest(scene,ray,hit,stats,false,-1,true,INF); return hit.t;
+}
 }
 
 int main() {

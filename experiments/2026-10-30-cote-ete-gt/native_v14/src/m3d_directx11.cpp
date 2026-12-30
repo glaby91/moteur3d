@@ -291,6 +291,7 @@ struct FrameConstants {
     float zShadowDirection[4],zShadowDualRight[4],zShadowDualUp[4];
     float zLightCone[256][4];
     float zShadowGlobal[4];
+    float unitLight[4];
 };
 static_assert(sizeof(FrameConstants)%16==0 && sizeof(FrameConstants)<=65536,"DX11 frame constant buffer limits");
 
@@ -619,6 +620,8 @@ public:
         cb.right[0]=cam.r.x;cb.right[1]=cam.r.y;cb.right[2]=cam.r.z;cb.nearPlane=.08f;
         cb.up[0]=cam.u.x;cb.up[1]=cam.u.y;cb.up[2]=cam.u.z;cb.farPlane=10000.f;
         cb.light[0]=sun.x;cb.light[1]=sun.y;cb.light[2]=sun.z;cb.ambient=.66f;
+        const V unitSun=norm(sun);
+        cb.unitLight[0]=unitSun.x;cb.unitLight[1]=unitSun.y;cb.unitLight[2]=unitSun.z;
         V bg=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
         // Sky authoring is in sRGB, while the target expects linear light.
         auto decodeSrgb=[](float v)->float{
@@ -1065,6 +1068,19 @@ public:
             }
         }
         zr.mark(zrMirror?"mirror_depth":"main_depth");
+        // Scratch masks are valid only for this camera/pass. When a depth
+        // prepass is active, reuse the exact same visibility for color.
+        const bool reuseLtVisibility=ltDraw&&depthPrepass&&cullEnabled;
+        if(reuseLtVisibility) {
+            ltStaticVisibility_.resize(ltStaticChunks_.size());
+            ltSlotVisibility_.resize(ltSlots_.size());
+            for(size_t i=0;i<ltStaticChunks_.size();++i)
+                ltStaticVisibility_[i]=uint8_t(visibleForPass(ltStaticChunks_[i]));
+            for(size_t i=0;i<ltSlots_.size();++i) {
+                const auto& slot=ltSlots_[i];
+                ltSlotVisibility_[i]=uint8_t(visibleForPass(DrawChunk{0,0,slot.mn,slot.mx}));
+            }
+        }
         auto drawLtInstances=[&](bool depthPass) {
             UINT start=0,count=0;
             auto flush=[&] {
@@ -1074,8 +1090,9 @@ public:
                 else {++drawCalls;submittedVertices+=count;reflectColorTriangles+=count/3;}
                 count=0;
             };
-            for(const auto& chunk:ltStaticChunks_) {
-                if(cullEnabled && !visibleForPass(chunk)){flush();continue;}
+            for(size_t chunkIndex=0;chunkIndex<ltStaticChunks_.size();++chunkIndex) {
+                const auto& chunk=ltStaticChunks_[chunkIndex];
+                if(cullEnabled && !(reuseLtVisibility?ltStaticVisibility_[chunkIndex]!=0:visibleForPass(chunk))){flush();continue;}
                 if(count && start+count!=chunk.first)flush();
                 if(!count)start=chunk.first;
                 count+=chunk.count;
@@ -1098,7 +1115,8 @@ public:
                 };
                 for(UINT j=0;j<batch.instanceCount;++j) {
                     const UINT i=batch.firstInstance+j;const auto& slot=ltSlots_[i];
-                    if(cullEnabled && !visibleForPass(DrawChunk{0,0,slot.mn,slot.mx})){submit();continue;}
+                    if(cullEnabled && !(reuseLtVisibility?ltSlotVisibility_[i]!=0:
+                       visibleForPass(DrawChunk{0,0,slot.mn,slot.mx}))){submit();continue;}
                     if(!n)first=i;
                     ++n;
                 }
@@ -3872,6 +3890,7 @@ private:
     std::vector<LtSlot> ltSlots_;
     std::unordered_map<uint32_t,size_t> ltSlotByFirst_;
     std::vector<DrawChunk> ltStaticChunks_;
+    std::vector<uint8_t> ltStaticVisibility_,ltSlotVisibility_;
     std::vector<uint32_t> ltOpticalIndex_,ltTransparentIndex_;
     const uint32_t* ltReceiverData_=nullptr;
     size_t ltReceiverCount_=0;

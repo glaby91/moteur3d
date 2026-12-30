@@ -330,6 +330,7 @@ function New-MotionSteps([string]$Backend, [string]$Camera, [array]$JointIndices
         escargot=@{shadows=$true; escargot=$true; zReflect=$false; functionProfiling=$true}
     }
     Add-Step $steps 'bvh.build' 'initial-collision-bvh' @{}
+    Add-Step $steps 'physics.state' 'initial-joints' @{}
     $rays = @(
         @{name='down'; origin=@(0,20,0); direction=@(0,-1,0)},
         @{name='east'; origin=@(-20,10,0); direction=@(1,0,0)},
@@ -364,6 +365,70 @@ function New-MotionSteps([string]$Backend, [string]$Camera, [array]$JointIndices
         }
     }
     return $steps.ToArray()
+}
+
+function New-GroupMotionSteps([string]$Backend, [string]$Camera, [hashtable]$Group,
+                              [int]$JointCount, [int]$Hz) {
+    $indices = @($Group['joints'])
+    if (!$indices.Count) { throw 'Motion group has no joints.' }
+    $seen = @{}
+    foreach ($index in $indices) {
+        if ($null -eq $index -or [int]$index -ne $index -or $index -lt 0 -or
+            $index -ge $JointCount -or $seen.ContainsKey([int]$index)) {
+            throw 'Motion group contains an invalid or duplicate joint.'
+        }
+        $seen[[int]$index] = $true
+    }
+    return @(New-MotionSteps -Backend $Backend -Camera $Camera -JointIndices $indices -Hz $Hz)
+}
+
+function Test-MotionReport($Report, [int[]]$JointIndices) {
+    $issues = New-Object 'System.Collections.Generic.List[string]'
+    $checks = New-Object 'System.Collections.Generic.List[object]'
+    $results = @($Report.results)
+    $initial = @($results | Where-Object { $_.op -eq 'physics.state' -and $_.name -eq 'initial-joints' })
+    if ($Report.status -ne 'completed' -or $initial.Count -ne 1 -or $initial[0].status -ne 'ok') {
+        return @{valid=$false; issues=@('Initial physics state or completed report missing.'); checks=@()}
+    }
+    $before = @($initial[0].state)
+    foreach ($direction in @('opening','closing')) {
+        $targets = @($results | Where-Object { $_.op -eq 'physics.target' -and $_.name -like "$direction-target-*" })
+        $steps = @($results | Where-Object { $_.op -eq 'physics.step' -and $_.name -like "physics-$direction-tick-*" })
+        if ($targets.Count -ne $JointIndices.Count -or !$steps.Count -or $steps[-1].status -ne 'ok') {
+            $issues.Add("$direction targets or steps missing.")
+            continue
+        }
+        $after = @($steps[-1].state)
+        $moved = 0
+        foreach ($index in $JointIndices) {
+            $target = @($targets | Where-Object { $_.name -eq "$direction-target-$index" })
+            if ($index -ge $before.Count -or $index -ge $after.Count -or $target.Count -ne 1 -or
+                $target[0].status -ne 'ok' -or $index -ge @($target[0].state).Count) {
+                $issues.Add("$direction joint $index has no valid target or state.")
+                continue
+            }
+            $start = $before[$index]; $end = $after[$index]; $command = @($target[0].state)[$index]
+            if (!$start.id -or $start.id -ne $end.id -or $start.id -ne $command.id -or
+                $null -eq $start.offset_m -or $null -eq $end.offset_m -or $null -eq $command.target_m) {
+                $issues.Add("$direction joint $index state identity is invalid.")
+                continue
+            }
+            $expected = if ($direction -eq 'opening') { [double]$command.min_m } else { [double]$command.max_m }
+            $tolerance = [math]::Max(0.0001, [math]::Abs([double]$command.max_m - [double]$command.min_m) * 0.000001)
+            $delta = [math]::Abs([double]$end.offset_m - [double]$start.offset_m)
+            $required = [math]::Abs($expected - [double]$start.offset_m) -gt $tolerance
+            if ([math]::Abs([double]$command.target_m - $expected) -gt $tolerance) {
+                $issues.Add("$direction joint $index target was not applied.")
+            }
+            if ($required -and $delta -le $tolerance) { $issues.Add("$direction joint $index did not move.") }
+            if ($delta -gt $tolerance) { $moved++ }
+            $checks.Add(@{direction=$direction; joint=$index; id=$start.id; start_m=$start.offset_m
+                end_m=$end.offset_m; target_m=$command.target_m; moved_m=$delta})
+        }
+        if (!$moved) { $issues.Add("$direction has no measured movement.") }
+        $before = $after
+    }
+    return @{valid=($issues.Count -eq 0); issues=$issues.ToArray(); checks=$checks.ToArray()}
 }
 
 function New-StaticConfig([string]$Backend, [int]$Width, [int]$Height) {
@@ -432,11 +497,11 @@ function Run-StaticBlock([string]$Backend, [string]$Work, [double]$Budget) {
     return @{status=$status; results=@($run.report.results).Count; successful=@($run.report.results | Where-Object { $_.status -eq 'ok' }).Count}
 }
 function Run-MotionBlock([string]$Backend, [string]$Work, [string]$Camera,
-                         [array]$JointIndices, [double]$Budget) {
+                         [hashtable]$Group, [int]$JointCount, [double]$Budget) {
     $dir = Join-Path $Work ('r{0:D2}-{1}-{2}-motion' -f $script:round,$Backend,$script:group)
     [IO.Directory]::CreateDirectory($dir) | Out-Null
     $spec = Join-Path $dir 'scenario.json'
-    $steps = @(New-MotionSteps $Backend $Camera $JointIndices $script:hz)
+    $steps = @(New-GroupMotionSteps -Backend $Backend -Camera $Camera -Group $Group -JointCount $JointCount -Hz $script:hz)
     Write-JsonFile $spec @{schema=1; steps=$steps}
     $native = @('--scenario-run','--scene',$Scene,'--scenario-file',$spec,
         '--scenario-dir',$dir,'--scenario-cancel-file',$CancelFile,'--scenario-frame-timeout-seconds','180')
@@ -445,9 +510,14 @@ function Run-MotionBlock([string]$Backend, [string]$Work, [string]$Camera,
     Write-State $label
     $until = [math]::Min($script:deadline, $clock.Elapsed.TotalSeconds + $Budget)
     $run = Run-Worker $dir $native $until $label 'scenario.report.json'
-    Collect-Motion $Backend $Camera $run
     $status = $run.status
     if ($status -eq 'completed' -and $run.report.status -ne 'completed') { $status='failed' }
+    if ($status -eq 'completed') {
+        $validation = Test-MotionReport -Report $run.report -JointIndices @($Group['joints'])
+        Write-JsonFile (Join-Path $dir 'motion-validation.json') $validation
+        if (!$validation.valid) { $status='invalid_motion' }
+        else { Collect-Motion $Backend $Camera $run }
+    }
     if ($status -ne 'completed') { $script:incomplete=$true; Write-Event ($label + ' | ' + $status) }
     Add-Run $Backend 'motion' $status $dir
 }
@@ -564,7 +634,7 @@ try {
                         if (Test-Stop) { break }
                         $backend=$Backends[($offset+$script:round-1) % $Backends.Count]
                         if ($disabled.ContainsKey($backend)) { continue }
-                        Run-MotionBlock $backend $work $camera $group.joints 360
+                        Run-MotionBlock -Backend $backend -Work $work -Camera $camera -Group $group -JointCount $joints.Count -Budget 360
                         $any=$true
                     }
                 }

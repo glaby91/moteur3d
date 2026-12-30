@@ -342,9 +342,11 @@ float3 secondaryRadiance(Ray ray,uint maxBounces,uint seed) {
             float mip=estimateMip(tri,h.t);
             float3 base=srgbToLinear(PbrMaps.SampleLevel(RepeatTrilinear,
                                                         float3(uv,tri.material*3),mip).rgb);
-            float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
-                                             float3(uv,tri.material*3+1),mip).xyz*2.f-1.f;
-            if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
+            [branch] if((material.flags&2u)!=0u) {
+                float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
+                                                 float3(uv,tri.material*3+1),mip).xyz*2.f-1.f;
+                if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
+            }
             float roughness=clamp(PbrMaps.SampleLevel(RepeatTrilinear,
                                     float3(uv,tri.material*3+2),mip).r*material.roughnessScale,
                                     .04f,.98f);
@@ -493,9 +495,11 @@ void CSIndirect(uint3 tid:SV_DispatchThreadID) {
         float2 tex=textureCoordinates(tri,hit.bary);
         float mip=estimateMip(tri,hit.t);
         // GPC-R001: incoming radiance is material-independent; no albedo fetch.
-        float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
-                                    float3(tex,tri.material*3+1),mip).xyz*2.f-1.f;
-        if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
+        [branch] if((mat.flags&2u)!=0u) {
+            float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,
+                                        float3(tex,tri.material*3+1),mip).xyz*2.f-1.f;
+            if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
+        }
         float3 geom=normalize(cross(tri.p1-tri.p0,tri.p2-tri.p0));
         if(dot(geom,ray.direction)>0.f)geom=-geom;
         float depth=length(ray.origin+ray.direction*hit.t-eye);
@@ -539,8 +543,10 @@ float4 tracePrimary(Ray ray,uint2 pixelCoord) {
         float mip=estimateMip(tri,hit.t);
         float3 base=srgbToLinear(PbrMaps.SampleLevel(RepeatTrilinear,
                                                    float3(uv,tri.material*3),mip).rgb);
-        float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,float3(uv,tri.material*3+1),mip).xyz*2.f-1.f;
-        if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
+        [branch] if((material.flags&2u)!=0u) {
+            float3 mapped=PbrMaps.SampleLevel(RepeatTrilinear,float3(uv,tri.material*3+1),mip).xyz*2.f-1.f;
+            if(dot(mapped,mapped)>.25f)n=tangentSpaceNormal(tri,n,normalize(mapped));
+        }
         float roughness=clamp(PbrMaps.SampleLevel(RepeatTrilinear,
                                 float3(uv,tri.material*3+2),mip).r*material.roughnessScale,
                                 .04f,.98f);

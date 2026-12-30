@@ -2125,8 +2125,8 @@ class VulkanRaster final {
         }
         return true;
     }
-    void setupEscargotPipelines(){
-        if(escargotPipelinesReady_)return;
+    void setupEscargotPipelines(bool needRasterAlpha,bool needResident,bool needResidentAlpha){
+        if(!escargotPipelinesReady_){
         VkDescriptorSetLayoutBinding bindings[10]{};
         for(uint32_t i=0;i<10;i++){
             bindings[i].binding=i;bindings[i].descriptorCount=1;
@@ -2205,6 +2205,13 @@ class VulkanRaster final {
         si.maxLod=32.f;
         vkcheck(vkCreateSampler(device_,&si,nullptr,&escargotTextureSampler_),
                 "Z Escargot SPIR-V protected-texture sampler");
+        escargotPipelinesReady_=true;
+        }
+        const bool makeRaster=!escargotRasterPipeline_;
+        const bool makeRasterAlpha=needRasterAlpha&&!escargotRasterAlphaPipeline_;
+        const bool makeResident=needResident&&!escargotResidentPipeline_;
+        const bool makeResidentAlpha=needResidentAlpha&&!escargotResidentAlphaPipeline_;
+        if(!makeRaster&&!makeRasterAlpha&&!makeResident&&!makeResidentAlpha)return;
 
         const auto makeModule=[&](const char* filename,const char* label){
             const auto code=spirv(shaderFile(filename));
@@ -2217,10 +2224,16 @@ class VulkanRaster final {
         const char* profile=std::getenv("CSE_WARP_VK_FAST_FRAGMENT");
         const char* fragName=(!profile||std::strcmp(profile,"0")!=0)?
             "z_escargot_spirv.raster.fast.frag.spv":"z_escargot_spirv.raster.baseline.frag.spv";
-        VkShaderModule rasterVs=makeModule("z_escargot_spirv.raster.vert.spv","Escargot raster vertex SPIR-V");
-        VkShaderModule rasterFs=makeModule(fragName,"Escargot raster fragment SPIR-V");
-        VkShaderModule residentVs=makeModule("z_escargot_spirv.resident.vert.spv","Escargot resident vertex SPIR-V");
-        VkShaderModule residentFs=makeModule("z_escargot_spirv.resident.frag.spv","Escargot resident fragment SPIR-V");
+        VkShaderModule rasterVs=VK_NULL_HANDLE,rasterFs=VK_NULL_HANDLE;
+        VkShaderModule residentVs=VK_NULL_HANDLE,residentFs=VK_NULL_HANDLE;
+        if(makeRaster||makeRasterAlpha){
+            rasterVs=makeModule("z_escargot_spirv.raster.vert.spv","Escargot raster vertex SPIR-V");
+            rasterFs=makeModule(fragName,"Escargot raster fragment SPIR-V");
+        }
+        if(makeResident||makeResidentAlpha){
+            residentVs=makeModule("z_escargot_spirv.resident.vert.spv","Escargot resident vertex SPIR-V");
+            residentFs=makeModule("z_escargot_spirv.resident.frag.spv","Escargot resident fragment SPIR-V");
+        }
 
         VkPipelineShaderStageCreateInfo rasterStages[2]{};
         rasterStages[0]={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
@@ -2262,13 +2275,13 @@ class VulkanRaster final {
         pi.pViewportState=&vp;pi.pRasterizationState=&rs;pi.pMultisampleState=&ms;
         pi.pDepthStencilState=&ds;pi.pColorBlendState=&cb;pi.pDynamicState=&dy;
         pi.layout=escargotPipelineLayout_;pi.renderPass=renderPass_;pi.subpass=0;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&escargotRasterPipeline_),
+        if(makeRaster)vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&escargotRasterPipeline_),
                 "Z Escargot Vulkan raster pipeline");
         blend.blendEnable=VK_TRUE;blend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
         blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;blend.colorBlendOp=VK_BLEND_OP_ADD;
         blend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blend.alphaBlendOp=VK_BLEND_OP_ADD;ds.depthWriteEnable=VK_FALSE;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&escargotRasterAlphaPipeline_),
+        if(makeRasterAlpha)vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&pi,nullptr,&escargotRasterAlphaPipeline_),
                 "Z Escargot Vulkan transparent raster pipeline");
 
         VkPipelineShaderStageCreateInfo residentStages[2]{};
@@ -2288,18 +2301,21 @@ class VulkanRaster final {
         opticalPi.pMultisampleState=&singleSample;opticalPi.pColorBlendState=&opticalCb;
         opticalPi.pDepthStencilState=&opticalDepth;opticalPi.layout=escargotPipelineLayout_;
         opticalPi.renderPass=escargotRenderPass_;opticalPi.subpass=0;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&opticalPi,nullptr,&escargotResidentPipeline_),
+        if(makeResident)vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&opticalPi,nullptr,&escargotResidentPipeline_),
                 "Z Escargot Vulkan resident pipeline");
         opticalBlend.blendEnable=VK_TRUE;opticalBlend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA;
         opticalBlend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;opticalBlend.colorBlendOp=VK_BLEND_OP_ADD;
         opticalBlend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE;
         opticalBlend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         opticalBlend.alphaBlendOp=VK_BLEND_OP_ADD;opticalDepth.depthWriteEnable=VK_FALSE;
-        vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&opticalPi,nullptr,&escargotResidentAlphaPipeline_),
+        if(makeResidentAlpha)vkcheck(vkCreateGraphicsPipelines(device_,pipelineCache_,1,&opticalPi,nullptr,&escargotResidentAlphaPipeline_),
                 "Z Escargot Vulkan resident alpha pipeline");
-        vkDestroyShaderModule(device_,rasterVs,nullptr);vkDestroyShaderModule(device_,rasterFs,nullptr);
-        vkDestroyShaderModule(device_,residentVs,nullptr);vkDestroyShaderModule(device_,residentFs,nullptr);
-        escargotPipelinesReady_=true;
+        if(rasterVs)vkDestroyShaderModule(device_,rasterVs,nullptr);
+        if(rasterFs)vkDestroyShaderModule(device_,rasterFs,nullptr);
+        if(residentVs)vkDestroyShaderModule(device_,residentVs,nullptr);
+        if(residentFs)vkDestroyShaderModule(device_,residentFs,nullptr);
+        // Persist the newly created variants for subsequent runs.
+        writePipelineCache();
     }
     void ensureEscargotTargets(uint32_t w,uint32_t h){
         const uint32_t maxW=std::max(1u,uint32_t((uint64_t(w)*75u+99u)/100u));
@@ -3071,7 +3087,6 @@ public:
             if(w<1||h<1||w>4096||h>4096)throw std::runtime_error("Invalid render size");
             if(!started_)configure();
             const bool escargotActive=escargotPacket&&!escargotPacket->projectedRanges.empty();
-            if(escargotActive)setupEscargotPipelines();
             cullingEnabled_=rasterQualitySettings().frustumCulling;
             frameRetireWaitMs_=frameDrainWaitMs_=0.0;
             if(asyncFrames_){
@@ -3111,7 +3126,6 @@ public:
             }
             const auto swapchainEnd=Clock::now();
             if(width_!=uint32_t(w)||height_!=uint32_t(h))targets(uint32_t(w),uint32_t(h));
-            if(escargotActive)ensureEscargotTargets(uint32_t(w),uint32_t(h));
             const auto targetsEnd=Clock::now();
             const auto nextKey=sceneKey(scene);
             auto invalidation=vkdirty::classify(sceneKey_,nextKey);
@@ -3126,6 +3140,15 @@ public:
                     rebuild(scene,invalidation==vkdirty::Update::Full,escargotActive);
                 sceneKey_=nextKey;
                 indirectBoundsDirty_=true;
+            }
+            if(escargotActive){
+                bool resident=false,residentAlpha=false;
+                for(const auto& range:escargotPacket->projectedRanges){
+                    resident|=range.blockOpaque!=0;
+                    residentAlpha|=range.blockTransparent!=0;
+                }
+                setupEscargotPipelines(transparentCount_!=0,resident,residentAlpha);
+                ensureEscargotTargets(uint32_t(w),uint32_t(h));
             }
             const auto rebuiltEnd=Clock::now();
             updateShadow(shadows);

@@ -1,5 +1,6 @@
 #include "m3d_engine.h"
 #include "m3d_primary_quarter.h"
+#include "m3d_compute_pbr_policy.h"
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <mutex>
+#include <map>
 #include <system_error>
 #include <type_traits>
 #include <algorithm>
@@ -64,13 +66,23 @@ bool makePbrTextureArray(ID3D11Device* device,const std::vector<Material>& mater
  const UINT slices=UINT(materials.size())*3u;
  const size_t subresourceCount=size_t(levels)*slices;
  std::vector<std::vector<uint32_t>> pixels(subresourceCount);
+ // Several materials use identical 1x1 maps. Share their upload storage at
+ // each mip size while retaining the original GPU array layout.
+ std::map<uint64_t,std::vector<uint32_t>> constantPixels;
  std::vector<D3D11_SUBRESOURCE_DATA> subresources(subresourceCount);
  for(UINT materialIndex=0;materialIndex<materials.size();++materialIndex){
   const auto& material=materials[materialIndex];
   for(UINT kind=0;kind<3;++kind)for(UINT mip=0;mip<levels;++mip){
    const uint32_t size=gpuTextureBaseSize>>mip;
    const UINT index=D3D11CalcSubresource(mip,materialIndex*3u+kind,levels);
-   auto& colors=pixels[index];colors.resize(size_t(size)*size);
+   auto& colors=pixels[index];
+   const auto constantMip=[&](uint32_t color) {
+    const uint64_t key=(uint64_t(size)<<32)|color;
+    auto [entry,inserted]=constantPixels.try_emplace(key);
+    if(inserted)entry->second.assign(size_t(size)*size,color);
+    subresources[index].pSysMem=entry->second.data();
+    subresources[index].SysMemPitch=size*4;
+   };
    // Material texture resolutions are allowed to differ (64..2048).
    // The Compute atlas has a fixed 512px base to bound integrated-GPU memory.
    // Prefer an exact existing mip; otherwise use the nearest *higher*
@@ -78,29 +90,15 @@ bool makePbrTextureArray(ID3D11Device* device,const std::vector<Material>& mater
    // This preserves all authored texels for exact matches and never rejects
    // an otherwise valid low-resolution material. Raster retains its own
    // high-resolution PBR textures unchanged.
-   auto chooseLevel=[&](const auto& chain){
-    using Element=typename std::decay_t<decltype(chain)>::value_type;
-    const Element* selected=nullptr;
-    for(const auto& candidate:chain){
-     if(candidate.size==0||candidate.p.size()!=size_t(candidate.size)*candidate.size)
-      continue;
-     if(candidate.size==size){selected=&candidate;break;}
-     if(candidate.size>size){
-      if(!selected||selected->size<size||candidate.size<selected->size)
-       selected=&candidate;
-     }else if(!selected || (selected->size<size&&candidate.size>selected->size)){
-      selected=&candidate;
-     }
-    }
-    return selected;
-   };
    if(kind==0){
-    const auto* level=chooseLevel(material.colorMip);
+    const auto* level=compute_pbr::selectMip(material.colorMip,size);
     if(!level){
      error=L"Chaîne mip couleur vide ou invalide : matériau "
            +std::wstring(material.name.begin(),material.name.end());
      return false;
     }
+    if(level->size==1){constantMip(colorRgba(level->p[0]));continue;}
+    colors.resize(size_t(size)*size);
     const UINT sourceSize=level->size;
     for(UINT y=0;y<size;++y){
      const size_t srcY=size_t(y)*sourceSize/size;
@@ -111,22 +109,34 @@ bool makePbrTextureArray(ID3D11Device* device,const std::vector<Material>& mater
     }
    }else{
     const auto& chain=kind==1?material.normalMip:material.roughnessMip;
-    const auto* level=chooseLevel(chain);
-    if(!level){
+    const auto* level=compute_pbr::selectMip(chain,size);
+    // An absent normal map represents the unperturbed tangent-space normal.
+    // Keep malformed authored chains visible as errors.
+    if(!level && compute_pbr::useFlatNormal(kind,chain.empty())){
+     constantMip(compute_pbr::flatNormalRgba);
+     continue;
+    }else if(!level){
      error=L"Chaîne mip normale/rugosité vide ou invalide : matériau "
            +std::wstring(material.name.begin(),material.name.end());
      return false;
-    }
-    const UINT sourceSize=level->size;
-    for(UINT y=0;y<size;++y){
-     const size_t srcY=size_t(y)*sourceSize/size;
-     for(UINT x=0;x<size;++x){
-      const size_t srcX=size_t(x)*sourceSize/size;
-      const uint32_t rgb=packed565Rgba(level->p[srcY*sourceSize+srcX]);
-      if(kind==1)colors[size_t(y)*size+x]=rgb;
-      else{
-       const uint32_t rough=rgb&255u;
-       colors[size_t(y)*size+x]=rgba8(rough,rough,rough);
+    }else{
+     if(level->size==1){
+      const uint32_t rgb=packed565Rgba(level->p[0]),rough=rgb&255u;
+      constantMip(kind==1?rgb:rgba8(rough,rough,rough));
+      continue;
+     }
+     colors.resize(size_t(size)*size);
+     const UINT sourceSize=level->size;
+     for(UINT y=0;y<size;++y){
+      const size_t srcY=size_t(y)*sourceSize/size;
+      for(UINT x=0;x<size;++x){
+       const size_t srcX=size_t(x)*sourceSize/size;
+       const uint32_t rgb=packed565Rgba(level->p[srcY*sourceSize+srcX]);
+       if(kind==1)colors[size_t(y)*size+x]=rgb;
+       else{
+        const uint32_t rough=rgb&255u;
+        colors[size_t(y)*size+x]=rgba8(rough,rough,rough);
+       }
       }
      }
     }
@@ -376,7 +386,8 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
    g.metallic=std::clamp(m.metallic,0.f,1.f);
    g.transmission=float(m.transmissionPercent)/100.f;
    g.ior=m.refractiveIndex;
-   g.flags=m.name=="v653_zorb_mirror"?1u:0u;
+   g.flags=(m.name=="v653_zorb_mirror"?1u:0u) |
+       (m.normalMip.empty()?0u:compute_pbr::normalMapFlag);
    g.dielectricF0=m.reflectivityPercent?
        std::clamp(float(m.reflectivityPercent)*.01f,.02f,.95f):.04f;
    materials.push_back(g);

@@ -1,3 +1,4 @@
 # Online benchmark hashes require stable bytes on Windows and Linux.
 v18/tools/scenarios/warp-v18-042-handoffs.ps1 text eol=lf
 v18/tools/scenarios/warp-v18-043-long-5h.ps1 text eol=lf
+v18/tools/scenarios/warp-v18-044-targeted-ab.ps1 text eol=lf

@@ -1,5 +1,6 @@
 #pragma once
 #include "m3d_zshadow.h"
+#include "m3d_zshadow_depth.h"
 #include <cstdlib>
 #include <cstring>
 #include <future>
@@ -43,15 +44,16 @@ inline Upload packDepth(const ShadowMap& m,bool compact){
 }
 inline void traceRows(const Scene& s,const ShadowMap& m,std::vector<float>& data,
                       int w,int h,float pitch,float centerX,float centerY,Stats& st,bool legacyGrid=false,unsigned workerLimit=0){
-    const V L=zshadow::direction(m);const bool avx=st.avx2;
+    const V L=zshadow::direction(m),origin=m.base+L*m.dist,rayDirection=L*-1.f;
+    const bool avx=st.avx2;
     const auto work=[&](int first,int last){
         Stats local{};local.avx2=avx;
         for(int y=first;y<last;++y){
             const float vy=legacyGrid?((y+.5f)/h-.5f)*2*m.span:centerY+(y+.5f-h*.5f)*pitch;
             for(int x=0;x<w;++x){
                 const float vx=centerX+(x+.5f-w*.5f)*pitch;
-                Hit hit;closest(s,Ray{m.base+L*m.dist+m.dualRight*vx+m.dualUp*vy,L*-1.f},hit,&local,false,-1,true);
-                data[size_t(y)*w+x]=hit.t;
+                data[size_t(y)*w+x]=closestShadowDepth(s,
+                    Ray{origin+m.dualRight*vx+m.dualUp*vy,rayDirection},&local);
             }
         }
         return local;

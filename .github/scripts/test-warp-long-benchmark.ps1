@@ -21,6 +21,34 @@ if ($entries.Count -ne 1 -or !$entries[0].enabled) { throw 'Long campaign missin
 $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($entries[0].sha256 -ne $hash) { throw 'Catalog SHA-256 mismatch.' }
 
+$shortPath = Join-Path $root 'v18/tools/scenarios/warp-v18-044-targeted-ab.ps1'
+$shortEntry = @($catalog.scenarios | Where-Object { $_.id -eq 'targeted-ab-044' })
+if ($shortEntry.Count -ne 1 -or !$shortEntry[0].enabled -or
+    $shortEntry[0].sha256 -ne (Get-FileHash -LiteralPath $shortPath -Algorithm SHA256).Hash.ToLowerInvariant()) {
+    throw 'Short campaign catalog mismatch.'
+}
+$shortAst = [System.Management.Automation.Language.Parser]::ParseFile($shortPath, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+& {
+    foreach ($definition in $shortAst.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -in @('New-RenderCase','New-BackendCases')
+    }, $false)) {
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    foreach ($backend in @('dx11_raster','vulkan','lumatrace','dx11_compute')) {
+        $cases = @(New-BackendCases $backend @('overview','pool'))
+        $expected = if ($backend -eq 'dx11_compute') { 3 } else { 5 }
+        if ($cases.Count -ne $expected -or $cases[0].repeats -ne 1 -or $cases[0].warmup -ne 0) {
+            throw ('Invalid short campaign cases: ' + $backend)
+        }
+        foreach ($case in $cases) {
+            if ($case.backend -ne $backend -or $case.op -ne 'render') { throw 'Invalid render case.' }
+        }
+    }
+}
+
 $source = Get-Content -LiteralPath 'v18/app/benchmark_settings.cpp' -Raw
 $knownOptions = @{}
 foreach ($match in [regex]::Matches($source, '\{"([A-Za-z0-9]+)",&render::RenderOptions::')) {
@@ -49,7 +77,7 @@ $script:caseWidth = 960
 $script:caseHeight = 540
 $CycleSeconds = 30
 foreach ($hz in @(35,60,120,200)) {
-    $steps = @(New-MotionSteps 'vulkan' 'test-camera' @(0,1) $hz)
+    $steps = @(New-GroupMotionSteps -Backend 'vulkan' -Camera 'test-camera' -Group @{joints=@(0,1)} -JointCount 2 -Hz $hz)
     $physics = @($steps | Where-Object { $_.op -eq 'physics.step' })
     $renders = @($steps | Where-Object { $_.op -eq 'render' })
     $targets = @($steps | Where-Object { $_.op -eq 'physics.target' })
@@ -65,6 +93,26 @@ foreach ($hz in @(35,60,120,200)) {
         if ($step.width -ne 960 -or $step.height -ne 540 -or $step.repeats -lt 1) { throw 'Invalid render step.' }
     }
 }
+
+$joint0 = @{id='roof/one'; min_m=-2.0; max_m=0.0; offset_m=0.0; target_m=0.0}
+$opened = @{id='roof/one'; min_m=-2.0; max_m=0.0; offset_m=-1.5; target_m=-2.0}
+$closed = @{id='roof/one'; min_m=-2.0; max_m=0.0; offset_m=0.0; target_m=0.0}
+$motionReport = @{status='completed'; results=@(
+    @{op='physics.state'; name='initial-joints'; status='ok'; state=@($joint0)},
+    @{op='physics.target'; name='opening-target-0'; status='ok'; state=@(@{id='roof/one'; min_m=-2.0; max_m=0.0; offset_m=0.0; target_m=-2.0})},
+    @{op='physics.step'; name='physics-opening-tick-10'; status='ok'; state=@($opened)},
+    @{op='physics.target'; name='closing-target-0'; status='ok'; state=@($opened | ForEach-Object { @{id=$_.id; min_m=$_.min_m; max_m=$_.max_m; offset_m=$_.offset_m; target_m=0.0} })},
+    @{op='physics.step'; name='physics-closing-tick-10'; status='ok'; state=@($closed)}
+)}
+$validation = Test-MotionReport -Report $motionReport -JointIndices @(0)
+if (!$validation.valid) { throw 'Valid motion rejected.' }
+$motionReport.results[2].state = @($joint0)
+$validation = Test-MotionReport -Report $motionReport -JointIndices @(0)
+if ($validation.valid) { throw 'Stationary motion accepted.' }
+$badGroupRejected = $false
+try { $null = New-GroupMotionSteps -Backend 'vulkan' -Camera 'test-camera' -Group @{joints=@(0,0)} -JointCount 2 -Hz 60 }
+catch { $badGroupRejected = $true }
+if (!$badGroupRejected) { throw 'Duplicate joint accepted.' }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('warp-bench-test-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($temp) | Out-Null

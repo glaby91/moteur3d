@@ -2,11 +2,20 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "targeted-ab-044",
+      "name": "Comparaison courte des backends · V18.044",
+      "description": "Mesure le premier rendu et le régime stabilisé de DX11, Vulkan, LumaTrace et Compute. Vérifie le mouvement de la verrière. Comparaison avec un exécutable de référence facultatif. Limite de 12 minutes.",
+      "file": "warp-v18-044-targeted-ab.ps1",
+      "sha256": "80a8b37c8cf657ad726d8dc2e2684b9d41b23d964d9796952b8680f2b18da390",
+      "minimumBuild": 42,
+      "enabled": true
+    },
+    {
       "id": "long-5h-043",
       "name": "Campagne longue 5 h · V18.043",
       "description": "Compare DX11, Vulkan et LumaTrace sur quatre résolutions et plusieurs vues, avec variations de rendu, mouvements de la verrière, physique et BVH. Ajoute Compute et CPU/GI à basse résolution. Mesure les fonctions et échanges disponibles. Limite de 5 heures, résultats locaux.",
       "file": "warp-v18-043-long-5h.ps1",
-      "sha256": "2884a36f7274734f53762763f3317b0aed2371d3b3d5fa3843e254a4772115be",
+      "sha256": "0a3a825fa88575b7ab832323e51ea797c3a11e2f8cefeda2445e574a4a1bb622",
       "minimumBuild": 42,
       "enabled": true
     },
