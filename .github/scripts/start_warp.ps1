@@ -36,7 +36,7 @@ if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
         Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
         $pack = Get-Content -LiteralPath (Join-Path $unpacked 'scene-resources.json') -Raw | ConvertFrom-Json
         if ($pack.sceneId -ne $lock.sceneId -or $pack.sceneVersion -ne $lock.sceneVersion) {
-            throw 'L’identité de la scène téléchargée ne correspond pas au manifeste.'
+            throw 'Identité de la scène téléchargée différente du manifeste.'
         }
         Move-Item -LiteralPath $unpacked -Destination $scene
     } finally {

@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/warp-v18-targeted-build.yml'
+      - '.github/scripts/start_warp.ps1'
   workflow_dispatch:
 permissions:
   contents: read
