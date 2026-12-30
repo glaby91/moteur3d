@@ -1,4 +1,4 @@
-# Build the full V18.051 Windows package with the current benchmark scenarios.
+# Build the Windows package with all enabled laboratory scenarios.
 name: WARP V18 complete Windows build
 run-name: WARP V18 complete build - ${{ github.ref_name }} · ${{ github.run_number }}
 on:
@@ -54,31 +54,21 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $sceneDir -Force
           $pack = Get-Content "$sceneDir/scene-resources.json" -Raw | ConvertFrom-Json
           if ($pack.sceneId -ne $lock.sceneId -or $pack.sceneVersion -ne $lock.sceneVersion) { throw 'Scene identity mismatch' }
-      - name: Validate online benchmark script
-        run: |
-          $path = 'v18/tools/scenarios/warp-v18-042-handoffs.ps1'
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count) { $errors | Format-List | Out-String | Write-Error; exit 1 }
-          $catalog = Get-Content v18/tools/scenarios/catalog.json -Raw | ConvertFrom-Json
-          $entry = @($catalog.scenarios | Where-Object id -eq 'module-handoffs-042')
-          if ($entry.Count -ne 1) { throw 'Benchmark catalog entry missing or duplicated' }
-          $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-          Write-Host "Benchmark SHA-256: $actual; expected: $($entry[0].sha256)"
-          if ($actual -ne $entry[0].sha256) { throw 'Benchmark catalog checksum mismatch' }
-      - name: Validate backend comparison scenario
+      - name: Validate laboratory scenario scripts
         shell: powershell
         run: |
-          $path = 'v18/tools/scenarios/warp-v18-045-backend-ab.ps1'
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count) { throw ($errors | Out-String) }
-          $catalog = Get-Content v18/tools/scenarios/catalog.json -Raw | ConvertFrom-Json
-          $entry = @($catalog.scenarios | Where-Object id -eq 'backend-ab-045')
-          if ($entry.Count -ne 1 -or (Get-FileHash $path -Algorithm SHA256).Hash -ne $entry[0].sha256) {
-            throw 'Backend comparison checksum mismatch'
+          $catalog = Get-Content v18/tools/scenarios/catalog.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $ids = @{}
+          foreach ($entry in $catalog.scenarios) {
+            if (!$entry.enabled) { continue }
+            if ($ids.ContainsKey($entry.id)) { throw "Duplicate scenario $($entry.id)" }
+            $ids[$entry.id] = $true
+            $path = Join-Path 'v18/tools/scenarios' $entry.file
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing scenario $path" }
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count) { throw "Invalid scenario ${path}: $($errors | Out-String)" }
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.sha256) { throw "Scenario checksum mismatch: $path" }
           }
       - name: Configure complete build
         run: |
@@ -125,7 +115,13 @@ jobs:
           }
           Copy-Item v18/app/LISEZ-MOI.txt $root
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
-          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/warp-v18-046-backend-paired.ps1,v18/tools/scenarios/warp-v18-051-geodes.ps1,v18/tools/scenarios/warp-v18-051-genesis.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
+          $catalogPath = 'v18/tools/scenarios/catalog.json'
+          $catalog = Get-Content $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          Copy-Item -LiteralPath $catalogPath -Destination "$root/tools/scenarios"
+          foreach ($entry in $catalog.scenarios) {
+            if (!$entry.enabled) { continue }
+            Copy-Item -LiteralPath (Join-Path 'v18/tools/scenarios' $entry.file) -Destination "$root/tools/scenarios"
+          }
           @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Warp.ps1"','if errorlevel 1 pause') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
           $tokens = $null; $errors = $null
