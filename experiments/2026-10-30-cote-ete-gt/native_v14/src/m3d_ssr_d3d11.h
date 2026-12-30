@@ -5,6 +5,8 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include "m3d_dx11_shader_cache.h"
@@ -20,11 +22,20 @@ struct alignas(16) Constants {
  float previousEye[4],previousForward[4],previousRight[4],previousUp[4],previousProjection[4];
 };
 static_assert(sizeof(Constants)==272,"SSR constant layout");
+struct PixelCounts {
+ bool valid=false;
+ uint64_t eligible=0,screenHits=0,probePixels=0,historyAccepted=0;
+};
 
 class Pass {
  ComPtr<ID3D11Device> device_;
  ComPtr<ID3D11VertexShader> vs_;
  ComPtr<ID3D11PixelShader> ps_,psMs_,temporalPs_,temporalMs_;
+ ComPtr<ID3D11PixelShader> diagnosticPs_,diagnosticMs_;
+ ComPtr<ID3D11Texture2D> diagnosticTexture_,diagnosticReadback_;
+ ComPtr<ID3D11RenderTargetView> diagnosticRtv_;
+ UINT diagnosticW_=0,diagnosticH_=0;
+ PixelCounts pixels_{};
  ComPtr<ID3D11Texture2D> history_[2];
  ComPtr<ID3D11RenderTargetView> historyRtv_[2];
  ComPtr<ID3D11ShaderResourceView> historySrv_[2];
@@ -52,7 +63,7 @@ class Pass {
    auto compile=[&](const char* entry,const char* target,bool ms,ComPtr<ID3DBlob>& code){
     D3D_SHADER_MACRO macros[]={{"SSR_MSAA","1"},{nullptr,nullptr}};
     ComPtr<ID3DBlob> diagnostics;
-    HRESULT hr=dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_003",
+    HRESULT hr=dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_004",
      ms?macros:nullptr,nullptr,entry,target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
     if(FAILED(hr))error=L"SSR : compilation du shader impossible.";
     return SUCCEEDED(hr);
@@ -91,7 +102,7 @@ class Pass {
    auto make=[&](bool ms,ComPtr<ID3D11PixelShader>& out) {
     D3D_SHADER_MACRO macros[]={{"SSR_MSAA","1"},{nullptr,nullptr}};
     ComPtr<ID3DBlob> code,diagnostics;
-    return SUCCEEDED(dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_TEMPORAL_002",
+    return SUCCEEDED(dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_TEMPORAL_003",
      ms?macros:nullptr,nullptr,"PSTemporal","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics)) &&
      SUCCEEDED(d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&out));
    };
@@ -124,8 +135,48 @@ class Pass {
   }
   historyW_=w;historyH_=h;historyRead_=0;historyValid_=false;return true;
  }
+ bool ensureDiagnostics(ID3D11Device* d,UINT w,UINT h) {
+  if(!diagnosticPs_||!diagnosticMs_) {
+   auto make=[&](bool ms,ComPtr<ID3D11PixelShader>& out) {
+    D3D_SHADER_MACRO macros[]={{"SSR_MSAA","1"},{nullptr,nullptr}};
+    ComPtr<ID3DBlob> code,diagnostics;
+    return SUCCEEDED(dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_DIAGNOSTICS_001",
+     ms?macros:nullptr,nullptr,"PSOpticalDiagnostics","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics)) &&
+     SUCCEEDED(d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&out));
+   };
+   ComPtr<ID3D11PixelShader> a,b;
+   if(!make(false,a)||!make(true,b))return false;
+   diagnosticPs_=a;diagnosticMs_=b;
+  }
+  if(diagnosticW_==w&&diagnosticH_==h&&diagnosticRtv_&&diagnosticReadback_)return true;
+  D3D11_TEXTURE2D_DESC t{};t.Width=w;t.Height=h;t.MipLevels=1;t.ArraySize=1;
+  t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.SampleDesc.Count=1;t.Usage=D3D11_USAGE_DEFAULT;
+  t.BindFlags=D3D11_BIND_RENDER_TARGET;
+  ComPtr<ID3D11Texture2D> target,readback;ComPtr<ID3D11RenderTargetView> view;
+  if(FAILED(d->CreateTexture2D(&t,nullptr,&target))||
+     FAILED(d->CreateRenderTargetView(target.Get(),nullptr,&view)))return false;
+  t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+  if(FAILED(d->CreateTexture2D(&t,nullptr,&readback)))return false;
+  diagnosticTexture_=target;diagnosticRtv_=view;diagnosticReadback_=readback;
+  diagnosticW_=w;diagnosticH_=h;return true;
+ }
+ void readDiagnostics(ID3D11DeviceContext* c,UINT w,UINT h) {
+  c->CopyResource(diagnosticReadback_.Get(),diagnosticTexture_.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if(FAILED(c->Map(diagnosticReadback_.Get(),0,D3D11_MAP_READ,0,&mapped)))return;
+  for(UINT y=0;y<h;++y) {
+   const auto* row=static_cast<const unsigned char*>(mapped.pData)+size_t(y)*mapped.RowPitch;
+   for(UINT x=0;x<w;++x) {
+    const auto* p=row+size_t(x)*4;
+    pixels_.eligible+=p[0]>127;pixels_.screenHits+=p[1]>127;
+    pixels_.probePixels+=p[2]>127;pixels_.historyAccepted+=p[3]>127;
+   }
+  }
+  c->Unmap(diagnosticReadback_.Get(),0);pixels_.valid=true;
+ }
 public:
  void invalidateHistory(){historyValid_=false;}
+ const PixelCounts& pixelCounts()const{return pixels_;}
  bool prepareSurface(ID3D11Device* d,UINT w,UINT h,UINT samples,UINT quality,std::wstring& error){
   if(!d||!w||!h||!samples){error=L"SSR : dimensions du matériau invalides.";return false;}
   if(device_.Get()!=d){*this=Pass{};device_=d;}
@@ -157,6 +208,13 @@ public:
    error=L"SSR : paramètres invalides.";return false;
   }
   if(!ensure(d,w,h,error))return false;
+  pixels_={};
+  // Explicit lab-only readback. This synchronizes the GPU and must never be
+  // used for performance measurements or enabled during normal viewing.
+  const char* diagnosticEnv=std::getenv("CSE_WARP_OPTICS_PIXEL_DIAGNOSTICS");
+  std::wstring diagnosticError;
+  const bool diagnostic=diagnosticEnv&&std::strcmp(diagnosticEnv,"1")==0&&
+   ensureHistory(d,w,h,diagnosticError)&&ensureDiagnostics(d,w,h);
   // Source must be single-sample, resolved before this pass. Copy before
   // binding the output even when source and output refer to the same texture.
   c->CopyResource(copy_.Get(),source);
@@ -189,7 +247,11 @@ public:
   D3D11_VIEWPORT vp{};vp.Width=float(w);vp.Height=float(h);vp.MaxDepth=1;
   c->RSSetViewports(1,&vp);c->RSSetState(raster);
   const UINT historyWrite=1-historyRead_;
-  if(temporal){
+  if(diagnostic){
+   ID3D11RenderTargetView* targets[]={output,historyRtv_[historyWrite].Get(),
+     historySurfaceRtv_[historyWrite].Get(),diagnosticRtv_.Get()};
+   c->OMSetRenderTargets(4,targets,nullptr);
+  }else if(temporal){
    ID3D11RenderTargetView* targets[]={output,historyRtv_[historyWrite].Get(),historySurfaceRtv_[historyWrite].Get()};
    c->OMSetRenderTargets(3,targets,nullptr);
   }else c->OMSetRenderTargets(1,&output,nullptr);
@@ -197,7 +259,8 @@ public:
   c->OMSetBlendState(nullptr,nullptr,0xffffffffu);
   c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   c->VSSetShader(vs_.Get(),nullptr,0);
-  c->PSSetShader(temporal?(samples>1?temporalMs_.Get():temporalPs_.Get()):(samples>1?psMs_.Get():ps_.Get()),nullptr,0);
+  c->PSSetShader(diagnostic?(samples>1?diagnosticMs_.Get():diagnosticPs_.Get()):
+   (temporal?(samples>1?temporalMs_.Get():temporalPs_.Get()):(samples>1?psMs_.Get():ps_.Get())),nullptr,0);
   ID3D11Buffer* cb=constants_.Get();c->PSSetConstantBuffers(0,1,&cb);
   ID3D11SamplerState* sampler=sampler_.Get();c->PSSetSamplers(0,1,&sampler);
   ID3D11ShaderResourceView* views[]={copySrv_.Get(),depth,surfaceSrv_.Get(),probesView,
@@ -207,6 +270,7 @@ public:
   c->Draw(3,0);
   ID3D11ShaderResourceView* none[6]{};c->PSSetShaderResources(0,6,none);
   c->OMSetRenderTargets(0,nullptr,nullptr);
+  if(diagnostic)readDiagnostics(c,w,h);
   if(temporal){
    historyRead_=historyWrite;historyValid_=true;historyKey_=historyKey;
    previousBindings_=bindings;previousProbes_=probesView;previousSsrEnabled_=ssrEnabled;

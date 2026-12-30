@@ -61,5 +61,21 @@ int main(){
         if(slot!=0)std::abort();
         ++uniqueUploads;
     })||uniqueUploads!=1)return 6;
+    // Optical instances carry a receiver per instance, and reject a batch
+    // whose triangles cannot share one receiver without changing the image.
+    scene.escargotReceiverIds={12,12,24,24};
+    GenericInstances optical;
+    std::vector<uint8_t> opticalSkip;
+    if(!optical.prepare(scene,opticalSkip,true)||!optical.optical||
+       optical.receiverIds!=std::vector<uint32_t>{12,24}||
+       opticalSkip!=std::vector<uint8_t>{1,1,1,1})return 7;
+    if(optical.update(scene,[&](uint32_t,const InstanceTransform&){std::abort();}))return 8;
+    scene.escargotReceiverIds[1]=13;
+    std::vector<uint8_t> fallback;
+    if(optical.prepare(scene,fallback,true)||!fallback.empty())return 9;
+    scene.escargotReceiverIds={12,12,24,24};
+    scene.sourceMeshBatches[0].instances[1].firstTriangle=1;
+    scene.escargotReceiverIds={12,12,12,24};
+    if(optical.prepare(scene,fallback,true)||!fallback.empty())return 10;
     return 0;
 }

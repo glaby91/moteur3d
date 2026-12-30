@@ -47,6 +47,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   scene-runtime-smoke:
+    # The complete Windows workflow runs the same build and tests for this marker.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[warp-targeted]')
     name: Windows x64 / V18 runtime and V17.653 scene
     outputs:
       package_name: ${{ steps.package.outputs.name }}

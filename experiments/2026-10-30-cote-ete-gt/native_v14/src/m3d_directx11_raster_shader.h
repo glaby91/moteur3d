@@ -138,7 +138,7 @@ float zShadow005GlobalVisibility(float3 q,float receiver,float2 slope,float bias
         visible+=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y)*(r<=depth+bias+zShadow005Bias()?1.0:0.0);
     }
     visible=saturate(visible);
-    if(sharpGlobal)visible=smoothstep(.4,.6,visible);
+    if(sharpGlobal)visible=smoothstep(.22,.78,visible);
     return .16+.84*visible;
 }
 )";
@@ -675,8 +675,10 @@ float3 lt2RasterAlbedo(VSOut i,float2 artworkDdx,float2 artworkDdy) {
     if(detailLayer>=0.0) {
         // Scene-authored preservation keeps paintings at their source tier,
         // independent of the shared array budget used by ordinary materials.
+        // A half-mip of extra detail keeps protected artwork legible at
+        // oblique angles while retaining anisotropic, distance-based filtering.
         base=preservedAlbedo.SampleGrad(wrapSampler,float3(i.uv,detailLayer),
-                                       artworkDdx,artworkDdy).rgb;
+                                       artworkDdx*.70710678,artworkDdy*.70710678).rgb;
     } else {
         base=albedo.SampleGrad(wrapSampler,float3(i.uv,i.mat),artworkDdx,artworkDdy).rgb;
     }
@@ -803,6 +805,12 @@ inline constexpr char kShaderAfterEscargotB[] = R"(                      / (rece
         }
         #endif
         shadowFactor = 0.16 + 0.84 * visible / max(weightSum, 0.0001);
+        }
+        // Preserve the filtered coverage at the edge while reducing the
+        // broad grey band produced by the tent filter on projected shadows.
+        if((uint(zShadowGlobal.w)&1024u)!=0u){
+            float coverage=saturate((shadowFactor-.16)/.84);
+            shadowFactor=.16+.84*smoothstep(.22,.78,coverage);
         }
     }
     [branch] if(fineWeight<1.0){

@@ -194,7 +194,10 @@ struct Stats { bool ssrActive=false;
     bool spvSoftwareDevice=false,spvAdaptiveGI=false,spvVisibilityEnabled=false;
     double spvVisibilityMs=0,spvGiMs=0,spvMainMs=0,spvReadbackMs=0;
     bool dxR001Enabled=false;
-    uint32_t dxLightReferenceCount=0,dxLightSubmittedCount=0; };
+    uint32_t dxLightReferenceCount=0,dxLightSubmittedCount=0;
+    // Optional, synchronously read back only by the optics laboratory.
+    bool opticalPixelCountsValid=false;
+    uint64_t opticalEligiblePixels=0,opticalScreenHits=0,opticalProbePixels=0,opticalHistoryAccepted=0; };
 struct Light { V p; float radius,intensity; V color; bool exterior=false; V emissionDirection{}; float coneCos=-1.f; };
 struct Material { std::string name; uint8_t reflectivityPercent=0,transmissionPercent=0; float refractiveIndex=1.5f; float metallic=0.f, roughnessScale=1.f; std::vector<Level> mip,normalMip,roughnessMip;
     // Image albedo has no authored tangent normal or roughness map. CPU PBR

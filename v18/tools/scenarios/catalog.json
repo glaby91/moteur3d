@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "optics-check-058",
+      "name": "Contrôle des reflets et de leur stabilité · V18.058",
+      "description": "Compare les images de référence, mesure les pixels SSR et sondes réellement utilisés et vérifie les vues de la piscine. Les lectures GPU de diagnostic sont séparées des mesures de temps.",
+      "file": "warp-v18-058-optics-check.ps1",
+      "sha256": "ae5db7afc8cd56bf883de0454ea721562a2ec3a8b426fe9225b30180c9391008",
+      "minimumBuild": 58,
+      "enabled": true
+    },
+    {
       "id": "mixed-effects-055",
       "name": "Rendu mixte et piscine · V18.055",
       "description": "Compare Z-Escargot, SSR, sondes, SSAO et bloom sur les miroirs et la piscine. Inclut des déplacements et les compteurs d’eau.",

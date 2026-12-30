@@ -125,7 +125,8 @@ bool reflectionFrame(Vertex v,out float3 p,out float3 n,out float3 surface,out f
  if(dot(n,p)>0.)n=-n;
  return true;
 }
-float3 traceReflection(Vertex v,out float4 metadata,out float z) {
+float3 traceReflection(Vertex v,out float4 metadata,out float z,out float4 diagnostic) {
+ diagnostic=0;
  float3 base=sceneColor.SampleLevel(linearClamp,v.uv,0).rgb;
  metadata=float4(0,0,0,-1);
  float3 p,n,surface;
@@ -136,6 +137,7 @@ float3 traceReflection(Vertex v,out float4 metadata,out float z) {
  float fresnel=pow(saturate(1.-dot(-incident,n)),5.);
  float weight=saturate(dimensions.w*smoothness*lerp(surface.y,1.,fresnel));
  if(weight<.001)return base;
+ diagnostic.x=1.;
  float3 ray=reflect(incident,n);
  float4 probe=0;
  // The probe fills only the fraction not covered by a reliable screen hit.
@@ -178,24 +180,27 @@ float3 traceReflection(Vertex v,out float4 metadata,out float z) {
   }
  }
  if(confidence<.999&&probeEye.w>.5)probe=probeReflection(p,ray);
+ // Count only accepted screen hits and probes that contribute to this pixel.
+ diagnostic.y=confidence*weight>.001?1.:0.;
+ diagnostic.z=probe.a*(1.-confidence)*weight>.001?1.:0.;
  return base+(probe.rgb-base)*((1.-confidence)*weight*probe.a)+
              (hitColor-base)*(confidence*weight);
 }
 float4 PS(Vertex v):SV_TARGET {
- float4 metadata;float z;
- return float4(traceReflection(v,metadata,z),1);
+ float4 metadata,diagnostic;float z;
+ return float4(traceReflection(v,metadata,z,diagnostic),1);
 }
 struct TemporalOutput {
  float4 color:SV_Target0;
  float4 history:SV_Target1;
  float4 surface:SV_Target2;
 };
-TemporalOutput PSTemporal(Vertex v) {
+TemporalOutput temporalReflection(Vertex v,out float4 diagnostic) {
  TemporalOutput o;
  float3 base=sceneColor.SampleLevel(linearClamp,v.uv,0).rgb;
  float4 metadata;float z;
- float3 contribution=traceReflection(v,metadata,z)-base;
- if(probeRight.w>.5&&z>0.&&metadata.w>=0.) {
+ float3 contribution=traceReflection(v,metadata,z,diagnostic)-base;
+ if(probeRight.w>.5&&diagnostic.x>.5&&z>0.&&metadata.w>=0.) {
   float3 p=positionAt(v.uv,z);
   float3 world=probeEye.xyz+worldVector(p);
   float3 relative=world-previousEye.xyz;
@@ -212,6 +217,7 @@ TemporalOutput PSTemporal(Vertex v) {
        dot(oldSurface.xyz,metadata.xyz)>.95&&abs(oldSurface.w-metadata.w)<.05) {
      float3 bounded=clamp(old.rgb,contribution-.10,contribution+.10);
      contribution=lerp(contribution,bounded,.60);
+     diagnostic.w=1.;
     }
    }
   }
@@ -219,6 +225,21 @@ TemporalOutput PSTemporal(Vertex v) {
  o.color=float4(max(base+contribution,0),1);
  o.history=float4(contribution,z);
  o.surface=metadata;
+ return o;
+}
+TemporalOutput PSTemporal(Vertex v) {
+ float4 diagnostic;return temporalReflection(v,diagnostic);
+}
+struct DiagnosticOutput {
+ float4 color:SV_Target0;
+ float4 history:SV_Target1;
+ float4 surface:SV_Target2;
+ float4 diagnostic:SV_Target3;
+};
+DiagnosticOutput PSOpticalDiagnostics(Vertex v) {
+ DiagnosticOutput o;float4 diagnostic;
+ TemporalOutput t=temporalReflection(v,diagnostic);
+ o.color=t.color;o.history=t.history;o.surface=t.surface;o.diagnostic=diagnostic;
  return o;
 }
 )SSR";

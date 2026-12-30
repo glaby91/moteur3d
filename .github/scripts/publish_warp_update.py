@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 ASSET = "CSE-WARP-Windows-x64.zip"
+MODULE_ASSET = "CSE-WARP-Modules-x64.zip"
 
 
 def portable_asset(version: str) -> str:
@@ -109,6 +110,45 @@ def prepare_package(input_dir: Path, output_dir: Path, branch: str, commit: str)
     return tag, archive_path, manifest_path, manifest
 
 
+def add_module_manifest(archive: Path, modules: Path, base_commit: str, manifest: dict):
+    """Only publish a delta whose files exactly match the full package."""
+    if not re.fullmatch(r"[0-9a-f]{40}", base_commit) or base_commit == manifest["commit"]:
+        raise ValueError("Invalid module base commit")
+    if modules.name != MODULE_ASSET:
+        raise ValueError("Invalid module archive name")
+    with zipfile.ZipFile(archive) as full, zipfile.ZipFile(modules) as delta:
+        names = set()
+        total = 0
+        for entry in delta.infolist():
+            name = entry.filename
+            parts = name.split("/")
+            if (entry.is_dir() or not name or "\\" in name or ":" in name or
+                any(part in ("", ".", "..") for part in parts) or
+                parts[0].casefold() == "scene" or name.casefold() in names or
+                (entry.external_attr >> 16) & 0xF000 == 0xA000):
+                raise ValueError(f"Unsafe module entry: {name}")
+            names.add(name.casefold())
+            total += entry.file_size
+            if len(names) > 100000 or total > 4 * 1024**3:
+                raise ValueError("Module archive exceeds updater limits")
+            try:
+                original = full.getinfo(name)
+            except KeyError as error:
+                raise ValueError(f"Module missing from full package: {name}") from error
+            if entry.file_size != original.file_size:
+                raise ValueError(f"Module differs from full package: {name}")
+            with delta.open(entry) as left, full.open(original) as right:
+                while True:
+                    a, b = left.read(1024 * 1024), right.read(1024 * 1024)
+                    if a != b:
+                        raise ValueError(f"Module differs from full package: {name}")
+                    if not a:
+                        break
+        if not {"build_info.json", "cse_warp.exe"}.issubset(names):
+            raise ValueError("Module archive lacks the executable or build identity")
+    manifest["modules"] = {"schema": 1, "base_commit": base_commit,
+                           "asset": MODULE_ASSET, "sha256": file_hash(modules)}
+
 def gh(*arguments, check=True):
     result = subprocess.run(
         ["gh", *arguments], capture_output=True, text=True, encoding="utf-8", check=False
@@ -118,7 +158,7 @@ def gh(*arguments, check=True):
     return result
 
 
-def verify_release(release: dict, manifest: dict, size: int, portable: Path = None):
+def verify_release(release: dict, manifest: dict, size: int, portable: Path = None, modules: Path = None):
     try:
         body = json.loads(release["body"])
         assets = release["assets"]
@@ -128,13 +168,16 @@ def verify_release(release: dict, manifest: dict, size: int, portable: Path = No
         if portable is not None:
             manual = [asset for asset in assets if asset.get("name") == portable.name]
             valid = valid and len(manual) == 1 and manual[0].get("size") == portable.stat().st_size
+        if modules is not None:
+            delta = [asset for asset in assets if asset.get("name") == MODULE_ASSET]
+            valid = valid and len(delta) == 1 and delta[0].get("size") == modules.stat().st_size
     except (KeyError, TypeError, json.JSONDecodeError):
         valid = False
     if not valid:
         raise ValueError("Existing release differs from the verified package; refusing to overwrite")
 
 
-def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: str, portable: Path = None):
+def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: str, portable: Path = None, modules: Path = None):
     commit = manifest["commit"]
     # A tag with this name must never point to a different commit.
     tag_result = gh("api", f"repos/{repository}/commits/{tag}", "--jq", ".sha", check=False)
@@ -143,7 +186,7 @@ def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: st
     view_args = ("release", "view", tag, "--repo", repository, "--json", "body,assets,isDraft")
     existing = gh(*view_args, check=False)
     if existing.returncode == 0:
-        verify_release(json.loads(existing.stdout), manifest, archive.stat().st_size, portable)
+        verify_release(json.loads(existing.stdout), manifest, archive.stat().st_size, portable, modules)
     else:
         args = [
             "release", "create", tag, str(archive), "--repo", repository,
@@ -154,8 +197,10 @@ def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: st
             args.append("--prerelease")
         if portable is not None:
             args.append(str(portable))
+        if modules is not None:
+            args.append(str(modules))
         gh(*args)
-        verify_release(json.loads(gh(*view_args).stdout), manifest, archive.stat().st_size, portable)
+        verify_release(json.loads(gh(*view_args).stdout), manifest, archive.stat().st_size, portable, modules)
     resolved = gh("api", f"repos/{repository}/commits/{tag}", "--jq", ".sha").stdout.strip()
     if resolved.lower() != commit:
         raise ValueError("Published tag does not resolve to the expected commit")
@@ -169,11 +214,18 @@ def main():
     parser.add_argument("--branch", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--repository", required=True)
+    parser.add_argument("--module-archive", type=Path)
+    parser.add_argument("--base-commit")
     args = parser.parse_args()
+    if bool(args.module_archive) != bool(args.base_commit):
+        parser.error("--module-archive and --base-commit must be supplied together")
     tag, archive, notes, manifest = prepare_package(args.input, args.output, args.branch, args.commit)
+    if args.module_archive:
+        add_module_manifest(archive, args.module_archive, args.base_commit, manifest)
+        notes.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     portable = args.output / portable_asset(manifest["version"])
     versioned_portable_archive(archive, portable, manifest["version"])
-    publish(tag, archive, notes, manifest, args.repository, portable)
+    publish(tag, archive, notes, manifest, args.repository, portable, args.module_archive)
 
 
 if __name__ == "__main__":

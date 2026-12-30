@@ -1,3 +1,4 @@
+option(WARP_SELECTIVE_BUILD "Keep unchanged runtime modules from a verified base package" OFF)
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network Multimedia)
 set(WARP_GIT_SHA "local" CACHE STRING "Git commit used for the viewer")
 set(WARP_GIT_BRANCH "local" CACHE STRING "Exact Git branch used for the viewer")
@@ -47,7 +48,7 @@ qt_add_resources(warp_viewer viewer_updater PREFIX "/updater"
 foreach(backend IN ITEMS warp_v18_backend_cpu_gi warp_v18_backend_vulkan
     warp_v18_backend_dx11_raster warp_v18_backend_dx11_compute warp_v18_backend_lumatrace
     warp_v18_backend_nru)
-    if(TARGET ${backend})
+    if(TARGET ${backend} AND NOT WARP_SELECTIVE_BUILD)
         add_dependencies(warp_viewer ${backend})
         add_custom_command(TARGET warp_viewer POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:warp_viewer>/backends"
@@ -108,11 +109,13 @@ if(Vulkan_FOUND)
     warp_glsl(z_escargot_spirv.raster.baseline.frag shaders/raster.frag -DCSE_Z_ESCARGOT_SPIRV=1)
     warp_glsl(z_escargot_spirv.raster.fast.frag shaders/raster.frag -DCSE_Z_ESCARGOT_SPIRV=1 -DCSE_WARP_VK_FAST_FRAGMENT=1)
     add_custom_target(warp_v18_spirv DEPENDS ${spv_outputs})
-    add_dependencies(warp_viewer warp_v18_spirv)
-    add_custom_command(TARGET warp_viewer POST_BUILD
+    if(NOT WARP_SELECTIVE_BUILD)
+        add_dependencies(warp_viewer warp_v18_spirv)
+        add_custom_command(TARGET warp_viewer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:warp_viewer>/vulkan"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${spv_outputs}
             "$<TARGET_FILE_DIR:warp_viewer>/vulkan/" VERBATIM)
+    endif()
 endif()
 if(MSVC)
     target_compile_options(warp_viewer PRIVATE /utf-8 /MP)

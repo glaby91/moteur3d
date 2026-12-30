@@ -48,3 +48,28 @@ Les versions antérieures contiennent leur propre installateur. Si leur
 installation automatique échoue, décompresser une fois le paquet portable
 de la version corrigée dans un nouveau dossier et lancer son
 `CSE_WARP.exe`. Le dossier `scene` existant peut être conservé.
+
+## Compilation et mise à jour par modules
+
+Dans le workflow Windows, laisser `selective_base` vide pour une compilation
+complète. Pour une compilation ciblée, renseigner le SHA complet du commit
+de la publication installée sur la même branche. L’option `publish_selective`
+publie le résultat dans les mises à jour WARP lorsqu’elle est activée.
+
+Le plan sélectionne les backends concernés et leurs dépendances. Le
+visualiseur et la bibliothèque commune sont construits pour identifier la
+nouvelle version et conserver la compatibilité des liens. Sur un nouveau
+serveur, ces dépendances peuvent représenter une part importante du temps.
+
+La compilation ciblée vérifie la provenance du paquet de base, la version du
+compilateur et les exports de la bibliothèque commune. Une modification de
+contrat, un fichier sans cible connue ou un environnement différent exige une
+compilation complète. La première publication contenant les métadonnées de
+compatibilité doit donc être complète.
+
+La publication comprend toujours une archive complète. Une archive de
+modules est proposée en plus lorsque le plan a été validé. Le logiciel la
+télécharge si le commit installé correspond exactement à sa base et si elle
+est plus petite. En cas d’échec de vérification ou de téléchargement, il
+essaie le paquet complet. Les deux formats utilisent le même installateur,
+avec vérification SHA-256 et retour arrière en cas d’erreur.

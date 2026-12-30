@@ -13,14 +13,14 @@ inline constexpr int globalSide=512;
 inline constexpr unsigned globalSharpFlag=1024u;
 inline bool sharpGlobalEnabled(){
  static const bool enabled=[](){const char* v=std::getenv("CSE_WARP_SHADOW_SHARP_GLOBAL_052");
-  return v&&std::strcmp(v,"1")==0;}();
+  return !(v&&std::strcmp(v,"0")==0);}();
  return enabled;
 }
 inline float shaderGlobalSide(){return float(unsigned(globalSide)|(sharpGlobalEnabled()?globalSharpFlag:0u));}
 inline float filterGlobalVisibility(float v,bool sharp){
  v=clampf(v,0.f,1.f);
  if(!sharp)return v;
- const float t=clampf((v-.4f)/.2f,0.f,1.f);
+ const float t=clampf((v-.22f)/.56f,0.f,1.f);
  return t*t*(3.f-2.f*t);
 }
 inline bool globalReady(const ShadowMap& m){

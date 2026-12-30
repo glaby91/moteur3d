@@ -9,6 +9,17 @@ on:
       - '.github/scripts/start_warp.ps1'
       - 'v18/config/civic-main.scene-lock.json'
   workflow_dispatch:
+    inputs:
+      selective_base:
+        description: 'Optional full SHA of the installed base release for a selective build'
+        required: false
+        default: ''
+        type: string
+      publish_selective:
+        description: 'Publish the verified selective update to this branch'
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -16,6 +27,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.selective_base == ''
     outputs:
       package_name: ${{ steps.package.outputs.name }}
     runs-on: windows-2022
@@ -167,6 +179,18 @@ jobs:
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC runtime not found' }
           Copy-Item "$($crt.FullName)/*.dll" $root
+          # Record the compiler actually selected by CMake for safe selective updates.
+          $compiler = Get-ChildItem build-v18/CMakeFiles -Recurse -Filter CMakeCXXCompiler.cmake |
+            Select-Object -First 1
+          if ($compiler) {
+            $compilerText = (Get-Content -LiteralPath $compiler.FullName -Raw).Replace('\','/')
+            $toolset = [regex]::Match($compilerText, '/MSVC/([0-9.]+)/bin/').Groups[1].Value
+            if ($toolset) {
+              @{schema=1; architecture='x64'; generator='Visual Studio 17 2022'; toolset=$toolset;
+                qt='6.8.3'; vulkan='1.4.309.0'} | ConvertTo-Json |
+                Set-Content "$root/BUILD_COMPATIBILITY.json" -Encoding utf8
+            }
+          }
           # The scene is verified for CI and downloaded separately on first launch.
           Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
           Copy-Item .github/scripts/start_warp.ps1 "$root/Start-Warp.ps1"
@@ -296,3 +320,84 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python .github/scripts/publish_warp_update.py --input "$RUNNER_TEMP/warp-update-input" --output "$RUNNER_TEMP/warp-update-release" --branch "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
+
+  selective-build:
+    name: Selective Windows modules
+    if: github.event_name == 'workflow_dispatch' && inputs.selective_base != '' && github.ref_type == 'branch'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: '1.4.309.0'
+          install_runtime: false
+          cache: true
+          stripdown: true
+          install_swiftshader: false
+      - name: Verify the base release and select targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_COMMIT: ${{ inputs.selective_base }}
+        run: |
+          python .github/scripts/warp_selective_build.py prepare --base "$env:BASE_COMMIT" --head "$env:GITHUB_SHA" --branch "$env:GITHUB_REF_NAME" --repository "$env:GITHUB_REPOSITORY" --directory "$env:RUNNER_TEMP/warp-selective"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Configure selective targets
+        run: |
+          cmake -S v18 -B build-select -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=OFF -DWARP_SELECTIVE_BUILD=ON -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python .github/scripts/warp_selective_build.py check-toolchain --directory "$env:RUNNER_TEMP/warp-selective" --build build-select
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build viewer and affected backends
+        run: |
+          $plan = Get-Content "$env:RUNNER_TEMP/warp-selective/plan.json" -Raw | ConvertFrom-Json
+          $targets = @($plan.targets)
+          cmake --build build-select --config Release --target @targets --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Assemble verified runtime and module archive
+        run: |
+          python .github/scripts/warp_selective_build.py assemble --directory "$env:RUNNER_TEMP/warp-selective" --build build-select --run-number "$env:GITHUB_RUN_NUMBER"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s v18/tests -p test_update_publication.py -v
+          python -m unittest discover -s v18/tests -p test_selective_build.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s v18/tests -p test_selective_build.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publish update
+        if: inputs.publish_selective
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_COMMIT: ${{ inputs.selective_base }}
+        run: |
+          python .github/scripts/publish_warp_update.py --input "$env:RUNNER_TEMP/warp-selective/runtime" --output "$env:RUNNER_TEMP/warp-selective/release" --branch "$env:GITHUB_REF_NAME" --commit "$env:GITHUB_SHA" --repository "$env:GITHUB_REPOSITORY" --module-archive "$env:RUNNER_TEMP/warp-selective/CSE-WARP-Modules-x64.zip" --base-commit "$env:BASE_COMMIT"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: warp-selective-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/warp-selective/runtime/
+            ${{ runner.temp }}/warp-selective/CSE-WARP-Modules-x64.zip
+            ${{ runner.temp }}/warp-selective/plan.json
+          retention-days: 14

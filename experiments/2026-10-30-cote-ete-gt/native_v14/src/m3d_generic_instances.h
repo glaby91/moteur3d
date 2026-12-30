@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace m3d {
@@ -15,42 +16,76 @@ struct GenericInstances {
     std::vector<Batch> batches;
     std::vector<InstanceTransform> transforms;
     std::vector<Bounds> bounds;
+    std::vector<size_t> sourceBatches;
+    std::vector<uint32_t> receiverIds;
+    bool optical=false;
     uint64_t revision=0;
-    void clear(){batches.clear();transforms.clear();bounds.clear();revision=0;}
-    bool prepare(const Scene& scene,std::vector<uint8_t>& skip){
+    void clear(){batches.clear();transforms.clear();bounds.clear();sourceBatches.clear();receiverIds.clear();optical=false;revision=0;}
+    bool prepare(const Scene& scene,std::vector<uint8_t>& skip,bool withOptics=false){
         clear();
         const char* opt=std::getenv("CSE_WARP_GENERIC_INSTANCING");
         if((opt&&std::strcmp(opt,"0")==0)||scene.sourceMeshBatches.empty())return false;
+        if(withOptics && !scene.escargotReceiverIds.empty() &&
+           scene.escargotReceiverIds.size()!=scene.obj.size())return false;
         uint64_t vertices=0,instances=0;
-        for(const auto& batch:scene.sourceMeshBatches){
-            if(batch.prototype.empty()||batch.instances.empty())return false;
-            vertices+=uint64_t(batch.prototype.size())*3;instances+=batch.instances.size();
-            if(vertices>12000000u||instances>std::numeric_limits<uint32_t>::max()/sizeof(InstanceTransform))return false;
+        std::vector<uint8_t> occupied=skip;
+        if(occupied.empty())occupied.assign(scene.obj.size(),0);
+        // Optical draws may share a prototype only when each instance has
+        // one receiver ID. Ineligible batches retain their exact world mesh.
+        for(size_t bi=0;bi<scene.sourceMeshBatches.size();++bi){
+            const auto& batch=scene.sourceMeshBatches[bi];
+            bool valid=!batch.prototype.empty()&&!batch.instances.empty()&&
+                batch.prototype.size()<=(12000000u-vertices)/3u &&
+                batch.instances.size()<=std::numeric_limits<uint32_t>::max()/sizeof(InstanceTransform)-instances;
+            std::vector<std::pair<size_t,size_t>> ranges;
             for(const auto& inst:batch.instances){
-                if(!inst.triangleCount||uint64_t(inst.firstTriangle)+inst.triangleCount>scene.obj.size()||
-                   inst.triangleCount!=batch.prototype.size())return false;
+                if(!valid)break;
+                valid=inst.triangleCount && uint64_t(inst.firstTriangle)+inst.triangleCount<=scene.obj.size() &&
+                    inst.triangleCount==batch.prototype.size();
+                if(!valid)break;
+                ranges.emplace_back(inst.firstTriangle,size_t(inst.firstTriangle)+inst.triangleCount);
+                const uint32_t receiver=withOptics&&!scene.escargotReceiverIds.empty()
+                    ?scene.escargotReceiverIds[inst.firstTriangle]:0u;
+                for(uint32_t j=0;j<inst.triangleCount;++j){
+                    const size_t k=size_t(inst.firstTriangle)+j;
+                    if(occupied[k] || (withOptics&&!scene.escargotReceiverIds.empty() &&
+                                       scene.escargotReceiverIds[k]!=receiver)){valid=false;break;}
+                }
             }
-        }
-        if(skip.empty())skip.assign(scene.obj.size(),0);
-        for(const auto& batch:scene.sourceMeshBatches)
+            if(valid){
+                std::sort(ranges.begin(),ranges.end());
+                for(size_t i=1;i<ranges.size();++i)
+                    if(ranges[i-1].second>ranges[i].first){valid=false;break;}
+            }
+            if(!valid){if(withOptics)continue;clear();return false;}
             for(const auto& inst:batch.instances)
-                for(uint32_t j=0;j<inst.triangleCount;++j)
-                    if(skip[inst.firstTriangle+j])return false;
+                std::fill_n(occupied.begin()+inst.firstTriangle,inst.triangleCount,uint8_t(1));
+            sourceBatches.push_back(bi);
+            vertices+=uint64_t(batch.prototype.size())*3;instances+=batch.instances.size();
+        }
+        if(sourceBatches.empty())return false;
+        if(skip.empty())skip.assign(scene.obj.size(),0);
         uint32_t firstVertex=0;
-        for(const auto& source:scene.sourceMeshBatches){
+        for(const auto bi:sourceBatches){
+            const auto& source=scene.sourceMeshBatches[bi];
             Batch b{firstVertex,uint32_t(source.prototype.size()*3),uint32_t(transforms.size()),uint32_t(source.instances.size())};
             batches.push_back(b);firstVertex+=b.vertexCount;
             for(const auto& inst:source.instances){
                 transforms.push_back(inst.transform);bounds.push_back({inst.mn,inst.mx});
+                receiverIds.push_back(withOptics&&!scene.escargotReceiverIds.empty()
+                    ?scene.escargotReceiverIds[inst.firstTriangle]:0u);
                 std::fill_n(skip.begin()+inst.firstTriangle,inst.triangleCount,uint8_t(1));
             }
         }
+        optical=withOptics;
         revision=scene.gpuGeometryRevision;
         return true;
     }
     // Validate the entire change set before modifying GPU or CPU storage.
     template<class Upload>
     bool update(const Scene& scene,Upload upload){
+        // Receiver assignments may change with the optical catalogue.
+        if(optical)return false;
         if(batches.empty()||batches.size()!=scene.sourceMeshBatches.size()||
            scene.gpuGeometryRevision<=revision)return false;
         std::unordered_set<uint32_t> changed;

@@ -1,0 +1,71 @@
+import contextlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import warp_selective_build as selective
+
+
+class SelectiveBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(self.leave)
+        self.previous = Path.cwd()
+        import os
+        os.chdir(self.temp.name)
+        self.git("init", "-q")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.write("v18/cmake/Dx11Viewer.cmake", 'v18/app/scenario_runner.cpp\n')
+        self.write("v18/app/scenario_runner.cpp", "initial")
+        self.write("v17/moteur3d_v17_render_compute.cpp", "initial")
+        self.write("v18/version.json", json.dumps({"engine": {"major": 18, "build": 1}, "renderModules": "manifest"}))
+        self.base = self.commit()
+
+    def leave(self):
+        import os
+        os.chdir(self.previous)
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    def write(self, name, data):
+        path = Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data, encoding="utf-8")
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "test")
+        return self.git("rev-parse", "HEAD")
+
+    def test_selects_only_changed_backend_and_viewer(self):
+        self.write("v17/moteur3d_v17_render_compute.cpp", "changed")
+        self.write("v18/app/scenario_runner.cpp", "changed")
+        head = self.commit()
+        plan = selective.plan_build(self.base, head, "test-branch")
+        self.assertEqual(plan["targets"], ["warp_viewer", "warp_v18_backend_dx11_compute"])
+
+    def test_rejects_shared_header_and_removal(self):
+        self.write("experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h", "changed ABI")
+        head = self.commit()
+        with self.assertRaises(ValueError):
+            selective.plan_build(self.base, head, "test-branch")
+
+    def test_rejects_unsafe_archive(self):
+        archive = Path("bad.zip")
+        with zipfile.ZipFile(archive, "w") as out:
+            out.writestr("../escape", b"bad")
+        with self.assertRaises(ValueError):
+            selective.extract_verified(archive, "unpacked")
+
+
+if __name__ == "__main__":
+    unittest.main()

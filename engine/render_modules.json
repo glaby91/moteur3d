@@ -59,7 +59,7 @@
     },
     {
       "id": "cpu_shading",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v16",
         "v17"
@@ -207,7 +207,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "021",
+      "revision": "022",
       "engines": [
         "v16",
         "v17"
@@ -217,7 +217,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zflow_r027_specialize.h"
       ],
-      "description": "R019 adds an opt-in zero-intensity light and specular rejection variant. GPU parity and timing remain to be measured."
+      "description": "R019 adds an opt-in zero-intensity light and specular rejection variant. GPU parity and timing remain to be measured. R022 preserves artwork detail and sharpens filtered shadow edges."
     },
     {
       "id": "d3d11_sky_shader",
@@ -245,7 +245,7 @@
     },
     {
       "id": "d3d11_mesh",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
@@ -283,7 +283,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "044",
+      "revision": "045",
       "engines": [
         "v16",
         "v17",
@@ -308,7 +308,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h"
       ],
-      "description": "R042 adds the optional standalone screen-space reflection pass. Native GPU timestamps remain associated with the optical plan."
+      "description": "R042 adds the optional standalone screen-space reflection pass. Native GPU timestamps remain associated with the optical plan. Optical instancing and memory-aware vertex limits."
     },
     {
       "id": "lumatrace_cpu",
@@ -398,7 +398,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "024",
+      "revision": "025",
       "engines": [
         "v16",
         "v17"
@@ -419,7 +419,7 @@
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "R024 reuses unchanged CPU parity arrays. GPU uploads and synchronization retain their per-flight ownership."
+      "description": "R024 reuses unchanged CPU parity arrays. GPU uploads and synchronization retain their per-flight ownership. R025 matches projected-shadow edge filtering with DX11."
     },
     {
       "id": "lumatrace_adaptive",
@@ -510,7 +510,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "024",
+      "revision": "025",
       "engines": [
         "v17"
       ],
@@ -855,10 +855,10 @@
     },
     {
       "id": "ssr_d3d11",
-      "revision": "004",
+      "revision": "005",
       "engines": ["v18"],
       "optional": true,
-      "description": "Optional DX11 and LumaTrace screen-space reflections using primary color, depth and an opaque material buffer. Rough surfaces suppress sharp reflections. Visual quality and GPU cost remain unverified.",
+      "description": "Optional DX11 and LumaTrace screen-space reflections using primary color, depth and an opaque material buffer. Rough surfaces suppress sharp reflections. Visual quality and GPU cost remain unverified. R005 adds lab-only pixel contribution and history diagnostics.",
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_d3d11.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_shader.h"
@@ -915,12 +915,12 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads. R010 skips identical poses, uses a translation path with exact triangle caches and avoids revisiting consecutive BVH leaves.",
+      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads. R010 skips identical poses, uses a translation path with exact triangle caches and avoids revisiting consecutive BVH leaves. R013 preserves optical receiver IDs for generic instances.",
       "dependencies": [
         "object_scene_runtime",
         "render_request",
@@ -1049,7 +1049,7 @@
     },
     {
       "id": "backend_frame_v18",
-      "revision": "006",
+      "revision": "007",
       "engines": ["v18"],
       "optional": true,
       "description": "R004 tracks light changes independently from geometry for shared raster light packing.",
@@ -1061,7 +1061,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "024",
+      "revision": "025",
       "engines": [
         "v18"
       ],
@@ -1116,16 +1116,17 @@
     },
     {
       "id": "benchmark_catalog_v18",
-      "revision": "005",
+      "revision": "006",
       "engines": ["v18"],
       "optional": true,
-      "description": "R003 adds the 046 paired ABBA backend campaign with bounded duration and activation diagnostics.",
+      "description": "R003 adds the 046 paired ABBA backend campaign with bounded duration and activation diagnostics. R006 checks actual optical contributions and compares local images.",
       "sources": [
         "v18/tools/scenarios/warp-v18-045-backend-ab.ps1",
         "v18/tools/scenarios/warp-v18-046-backend-paired.ps1",
         "v18/app/benchmark_catalog.h",
         "v18/app/benchmark_catalog.cpp",
         "v18/tools/scenarios/warp-v18-055-mixed-effects.ps1",
+        "v18/tools/scenarios/warp-v18-058-optics-check.ps1",
         "v18/tools/scenarios/catalog.json"
       ]
     },

@@ -1,0 +1,296 @@
+"""Plan conservative V18 target builds and assemble a verified update from a base release."""
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import stat
+import subprocess
+import zipfile
+from pathlib import Path, PurePosixPath
+
+from publish_warp_update import ASSET, MODULE_ASSET, release_tag
+
+NATIVE = "experiments/2026-10-30-cote-ete-gt/native_v14/src/"
+BACKENDS = ("cpu_gi", "vulkan", "dx11_raster", "dx11_compute", "lumatrace")
+CORE_FILES = {
+    NATIVE + name for name in (
+        "m3d_directx11.cpp", "m3d_directx11_mesh.h", "m3d_generic_instances.h",
+        "m3d_ssr_d3d11.h", "m3d_ssr_shader.h",
+    )
+}
+RENDERERS = {
+    "v17/moteur3d_v17_render_cpu.cpp": ("cpu_gi",),
+    "v17/moteur3d_v17_render_vulkan.cpp": ("vulkan",),
+    "v17/moteur3d_v17_render_d3d11.cpp": ("dx11_raster",),
+    "v17/moteur3d_v17_render_compute.cpp": ("dx11_compute",),
+    "v17/moteur3d_v17_render_lumatrace.cpp": ("dx11_raster", "lumatrace"),
+}
+COMMON_BACKEND = {"v18/backends/backend_module.cpp", "v18/backends/v18_scene_adapter.cpp"}
+MODULE_TARGETS = {
+    "v18_viewer": (), "benchmark_catalog_v18": (),
+    "d3d11_raster": ("dx11_raster", "lumatrace"),
+    "d3d11_mesh": ("dx11_raster", "lumatrace"),
+    "ssr_d3d11": ("dx11_raster", "lumatrace"),
+    "cpu_renderer": ("cpu_gi",), "vulkan_raster": ("vulkan",),
+    "d3d11_compute": ("dx11_compute",), "lumatrace2": ("dx11_raster", "lumatrace"),
+}
+
+
+def run(*args, binary=False):
+    return subprocess.check_output(args, text=not binary, encoding=None if binary else "utf-8")
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def write_json(path, data):
+    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def git_json(revision, path):
+    return json.loads(run("git", "show", f"{revision}:{path}"))
+
+
+def require_sha(value):
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("A full lowercase commit SHA is required")
+
+
+def plan_build(base, head, branch):
+    require_sha(base)
+    require_sha(head)
+    release_tag(branch, base)
+    if base == head:
+        raise ValueError("The base and target commits are identical")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", base, head]).returncode:
+        raise ValueError("The base must be an ancestor of the target")
+    raw = run("git", "diff", "--name-status", "-z", "--no-renames", base, head, binary=True)
+    fields = raw.decode("utf-8").split("\0")
+    changes = list(zip(fields[0:-1:2], fields[1:-1:2]))
+    if not changes:
+        raise ValueError("No changes to build")
+    viewer_cmake = Path("v18/cmake/Dx11Viewer.cmake").read_text(encoding="utf-8")
+    viewer_files = {"v18/app/" + n for n in re.findall(r"v18/app/([A-Za-z0-9_]+\.cpp)", viewer_cmake)}
+    targets = set()
+    overlays = {}
+    for status, path in changes:
+        if status not in ("A", "M"):
+            raise ValueError(f"{path}: removal or rename requires a full build")
+        if path == "v18/version.json":
+            old, new = git_json(base, path), git_json(head, path)
+            a, b = old["engine"].pop("build"), new["engine"].pop("build")
+            if old != new or not isinstance(a, int) or not isinstance(b, int) or b < a:
+                raise ValueError("Engine version or contract changed; use a full build")
+        elif path == "engine/render_modules.json":
+            old, new = git_json(base, path), git_json(head, path)
+            om, nm = old.pop("modules"), new.pop("modules")
+            if old != new or len(om) != len(nm):
+                raise ValueError("Module structure changed; use a full build")
+            for before, after in zip(om, nm):
+                if before == after:
+                    continue
+                a, b = dict(before), dict(after)
+                a.pop("revision", None); b.pop("revision", None)
+                a.pop("description", None); b.pop("description", None)
+                if a != b:
+                    # A new packaged scenario may be appended to its catalog module.
+                    old_sources, new_sources = a.get("sources", []), b.get("sources", [])
+                    extra = new_sources[len(old_sources):]
+                    if (before["id"] != "benchmark_catalog_v18" or
+                        new_sources[:len(old_sources)] != old_sources or not extra or
+                        not all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra)):
+                        raise ValueError("Module sources or dependencies changed; use a full build")
+                    a["sources"] = new_sources
+                    if a != b:
+                        raise ValueError("Module contract changed; use a full build")
+                module = before["id"]
+                if module not in MODULE_TARGETS:
+                    raise ValueError(f"Unknown module revision {module}; use a full build")
+                targets.update(MODULE_TARGETS[module])
+        elif path in CORE_FILES and status == "M":
+            targets.update(("dx11_raster", "lumatrace"))
+        elif path in viewer_files and status == "M":
+            pass
+        elif path in RENDERERS and status == "M":
+            targets.update(RENDERERS[path])
+        elif path in COMMON_BACKEND and status == "M":
+            targets.update(BACKENDS)
+        elif re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.(ps1|json)", path):
+            overlays[path] = "tools/scenarios/" + PurePosixPath(path).name
+        elif path.startswith("v18/docs/") and path.endswith(".md"):
+            pass
+        else:
+            raise ValueError(f"{path}: no safe target mapping; use a full build")
+    ordered = ["warp_viewer"] + ["warp_v18_backend_" + name for name in BACKENDS if name in targets]
+    return {"schema": 1, "base": base, "head": head, "branch": branch,
+            "targets": ordered, "overlays": overlays, "changes": changes}
+
+
+def extract_verified(archive, destination):
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    seen, size = set(), 0
+    with zipfile.ZipFile(archive) as source:
+        for entry in source.infolist():
+            name = entry.filename.rstrip("/")
+            parts = name.split("/")
+            if (not name or "\\" in name or ":" in name or
+                any(p in ("", ".", "..") for p in parts) or
+                name.casefold() in seen or stat.S_ISLNK(entry.external_attr >> 16)):
+                raise ValueError(f"Unsafe base archive entry: {name}")
+            seen.add(name.casefold())
+            size += entry.file_size
+            if len(seen) > 100000 or size > 4 * 1024**3:
+                raise ValueError("Base archive exceeds updater limits")
+            target = destination.joinpath(*parts)
+            if entry.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with source.open(entry) as src, target.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+
+
+def prepare(args):
+    plan = plan_build(args.base, args.head, args.branch)
+    root = Path(args.directory)
+    root.mkdir(parents=True, exist_ok=False)
+    tag = release_tag(args.branch, args.base)
+    release = json.loads(run("gh", "release", "view", tag, "--repo", args.repository,
+                             "--json", "body,assets,isDraft"))
+    manifest = json.loads(release["body"])
+    if (release["isDraft"] or manifest.get("schema") != 1 or manifest.get("branch") != args.branch or
+        manifest.get("commit") != args.base or manifest.get("asset") != ASSET or
+        not re.fullmatch(r"[0-9a-f]{64}", manifest.get("sha256", ""))):
+        raise ValueError("Base release identity is invalid")
+    if len([a for a in release["assets"] if a["name"] == ASSET]) != 1:
+        raise ValueError("Base release has no unique full archive")
+    subprocess.run(["gh", "release", "download", tag, "--repo", args.repository,
+                    "--pattern", ASSET, "--dir", str(root)], check=True)
+    archive = root / ASSET
+    h = hashlib.sha256()
+    with archive.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    if h.hexdigest() != manifest["sha256"]:
+        raise ValueError("Base archive checksum mismatch")
+    runtime = root / "runtime"
+    extract_verified(archive, runtime)
+    archive.unlink()
+    info = read_json(runtime / "BUILD_INFO.json")
+    if info.get("branch") != args.branch or info.get("commit") != args.base:
+        raise ValueError("Base package identity mismatch")
+    if not (runtime / "CSE_WARP.exe").is_file() or not (runtime / "moteur3d_v16_core.dll").is_file():
+        raise ValueError("Base runtime is incomplete")
+    compat = read_json(runtime / "BUILD_COMPATIBILITY.json")
+    if (compat.get("schema") != 1 or compat.get("architecture") != "x64" or
+        compat.get("generator") != "Visual Studio 17 2022" or
+        compat.get("qt") != "6.8.3" or compat.get("vulkan") != "1.4.309.0" or
+        not re.fullmatch(r"14\.[0-9.]+", compat.get("toolset", ""))):
+        raise ValueError("Base toolchain is incompatible; use a full build")
+    write_json(root / "plan.json", plan)
+    print("Targets:", " ".join(plan["targets"]))
+
+
+def check_toolchain(args):
+    root, build = Path(args.directory), Path(args.build)
+    compat = read_json(root / "runtime/BUILD_COMPATIBILITY.json")
+    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8-sig")
+    if "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022" not in cache:
+        raise ValueError("Unexpected CMake generator")
+    compilers = list((build / "CMakeFiles").rglob("CMakeCXXCompiler.cmake"))
+    if len(compilers) != 1:
+        raise ValueError("Cannot identify the selected compiler")
+    text = compilers[0].read_text(encoding="utf-8-sig").replace("\\", "/")
+    match = re.search(r"/MSVC/([0-9.]+)/bin/", text)
+    if not match or match[1] != compat["toolset"]:
+        raise ValueError("Compiler toolset differs from the base; use a full build")
+
+
+def find_binary(build, filename):
+    hits = [p for p in Path(build).rglob(filename) if p.is_file()]
+    if len(hits) != 1:
+        raise ValueError(f"Expected one built {filename}, found {len(hits)}")
+    return hits[0]
+
+
+def exported_names(path):
+    output = run("dumpbin", "/nologo", "/exports", str(path))
+    names = set(re.findall(r"^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)", output, re.MULTILINE))
+    if not names:
+        raise ValueError(f"Cannot read exports from {path}")
+    return names
+
+
+def verify_core_abi(previous, current):
+    # Existing backend DLLs may import any of the previous core's named exports.
+    removed = exported_names(previous) - exported_names(current)
+    if removed:
+        raise ValueError("Core exports changed; use a full build. Missing: " + ", ".join(sorted(removed)[:5]))
+
+
+def assemble(args):
+    root = Path(args.directory)
+    plan = read_json(root / "plan.json")
+    runtime = root / "runtime"
+    check_toolchain(args)
+    files = {"CSE_WARP.exe", "moteur3d_v16_core.dll", "BUILD_INFO.json"}
+    verify_core_abi(runtime / "moteur3d_v16_core.dll", find_binary(args.build, "moteur3d_v16_core.dll"))
+    for filename in ("CSE_WARP.exe", "moteur3d_v16_core.dll"):
+        shutil.copy2(find_binary(args.build, filename), runtime / filename)
+    for target in plan["targets"]:
+        if target == "warp_viewer":
+            continue
+        name = target.removeprefix("warp_v18_backend_") + ".dll"
+        dest = runtime / "backends" / name
+        if not dest.is_file():
+            raise ValueError(f"Base backend missing: {name}")
+        shutil.copy2(find_binary(args.build, name), dest)
+        files.add("backends/" + name)
+    for source, relative in plan["overlays"].items():
+        dest = runtime / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dest)
+        files.add(relative)
+    catalog = read_json(runtime / "tools/scenarios/catalog.json")
+    for item in catalog["scenarios"]:
+        if not item["enabled"]:
+            continue
+        name = item["file"]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+\.ps1", name):
+            raise ValueError("Invalid scenario filename")
+        data = (runtime / "tools/scenarios" / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != item["sha256"].lower():
+            raise ValueError(f"Scenario checksum mismatch: {name}")
+    version = read_json("v18/version.json")["engine"]
+    info = read_json(runtime / "BUILD_INFO.json")
+    info.update(branch=plan["branch"], commit=plan["head"],
+                product=f"CSE-WARP-V{version['major']}.{version['build']:03d}-Windows-x64-{args.run_number}")
+    write_json(runtime / "BUILD_INFO.json", info)
+    with zipfile.ZipFile(root / MODULE_ASSET, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        for name in sorted(files):
+            archive.write(runtime / name, name)
+    print("Prepared", len(files), "updated files")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    subs = parser.add_subparsers(dest="command", required=True)
+    p = subs.add_parser("prepare")
+    for name in ("base", "head", "branch", "repository", "directory"):
+        p.add_argument("--" + name, required=True)
+    for command in ("check-toolchain", "assemble"):
+        p = subs.add_parser(command)
+        p.add_argument("--directory", required=True)
+        p.add_argument("--build", required=True)
+        if command == "assemble":
+            p.add_argument("--run-number", required=True)
+    args = parser.parse_args()
+    {"prepare": prepare, "check-toolchain": check_toolchain, "assemble": assemble}[args.command](args)
+
+
+if __name__ == "__main__":
+    main()

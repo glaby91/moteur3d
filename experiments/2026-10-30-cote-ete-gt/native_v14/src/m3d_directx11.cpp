@@ -140,7 +140,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include <d3d11_1.h>
 #include "m3d_lt25_constant_ranges.h"
 #include "m3d_lt25_depth_order.h"
-#include <dxgi1_3.h>
+#include <dxgi1_4.h>
 #include <d3dcompiler.h>
 #include "m3d_dx11_shader_cache.h"
 #include "m3d_ssr_d3d11.h"
@@ -1245,10 +1245,10 @@ public:
             if(leanDepth)depthOnlyIndices+=reflectDepthTriangles*3u;
             if(genericTransforms_){
                 ID3D11Buffer* buffers[]={genericVertices_.Get(),genericTransforms_.Get()};
-                UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(InstanceTransform))},offsets[]={0,0};
-                context_->IASetInputLayout(genericLayout_.Get());
+                UINT strides[]={UINT(sizeof(GpuVertex)),UINT(generic_.optical?sizeof(LtInstance):sizeof(InstanceTransform))},offsets[]={0,0};
+                context_->IASetInputLayout(generic_.optical?ltInstanceLayout_.Get():genericLayout_.Get());
                 context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
-                context_->VSSetShader(genericVs_.Get(),nullptr,0);
+                context_->VSSetShader(generic_.optical?ltInstanceVs_.Get():genericVs_.Get(),nullptr,0);
                 generic_.draw([&](V mn,V mx){return !cullEnabled||visibleForPass(DrawChunk{0,0,mn,mx});},
                     [&](uint32_t first,uint32_t vertices,uint32_t instance,uint32_t count){
                         context_->DrawInstanced(vertices,count,first,instance);
@@ -1326,10 +1326,10 @@ public:
         
         if(genericTransforms_){
             ID3D11Buffer* buffers[]={genericVertices_.Get(),genericTransforms_.Get()};
-            UINT strides[]={UINT(sizeof(GpuVertex)),UINT(sizeof(InstanceTransform))},offsets[]={0,0};
-            context_->IASetInputLayout(genericLayout_.Get());
+            UINT strides[]={UINT(sizeof(GpuVertex)),UINT(generic_.optical?sizeof(LtInstance):sizeof(InstanceTransform))},offsets[]={0,0};
+            context_->IASetInputLayout(generic_.optical?ltInstanceLayout_.Get():genericLayout_.Get());
             context_->IASetVertexBuffers(0,2,buffers,strides,offsets);
-            context_->VSSetShader(genericVs_.Get(),nullptr,0);
+            context_->VSSetShader(generic_.optical?ltInstanceVs_.Get():genericVs_.Get(),nullptr,0);
             generic_.draw([&](V mn,V mx){return !cullEnabled||visibleForPass(DrawChunk{0,0,mn,mx});},
                 [&](uint32_t first,uint32_t vertices,uint32_t instance,uint32_t count){
                     context_->DrawInstanced(vertices,count,first,instance);++drawCalls;
@@ -1732,6 +1732,14 @@ public:
         effectFrame.finish();
         const auto effectSample=effectTimer_.sample();
         auto setEffectTiming=[&](Stats& stats){
+            if(reflectionPost){
+                const auto& pixels=ssrPass_.pixelCounts();
+                stats.opticalPixelCountsValid=pixels.valid;
+                stats.opticalEligiblePixels=pixels.eligible;
+                stats.opticalScreenHits=pixels.screenHits;
+                stats.opticalProbePixels=pixels.probePixels;
+                stats.opticalHistoryAccepted=pixels.historyAccepted;
+            }
             if(!opticalOptions.effectTiming||!(reflectionPost||surfacePost)||!effectSample.valid)return;
             stats.surfaceGpuTimingValid=true;stats.surfaceGpuTimingFrame=effectSample.frame;
             stats.surfaceGpuTimingMask=effectSample.mask|((effectSample.mask&16u)?8u:0u);
@@ -2981,6 +2989,25 @@ private:
         return true;
     }
 
+    size_t rasterVertexLimit() const {
+        constexpr size_t base=MeshBuilder::defaultVertexLimit;
+        constexpr size_t ceiling=24000000u;
+        // Raise the limit only when both the OS and DXGI report headroom.
+        // Leave room for vector growth, staging and other GPU resources.
+        MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
+        ComPtr<IDXGIDevice> gpu;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIAdapter3> budget;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if(!GlobalMemoryStatusEx(&memory)||!device_||FAILED(device_.As(&gpu))||
+           FAILED(gpu->GetAdapter(&adapter))||FAILED(adapter.As(&budget))||
+           FAILED(budget->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info))||
+           info.Budget<=info.CurrentUsage)return base;
+        constexpr uint64_t bytesPerVertex=(sizeof(TransparentTriangle)+2u)/3u;
+        const uint64_t cpuAvailable=std::min(memory.ullAvailPhys,memory.ullAvailPageFile);
+        const uint64_t gpuAvailable=info.Budget-info.CurrentUsage;
+        const uint64_t byCpu=cpuAvailable/(4u*bytesPerVertex);
+        const uint64_t byGpu=gpuAvailable/(2u*bytesPerVertex);
+        return size_t(std::max<uint64_t>(base,std::min<uint64_t>(ceiling,std::min(byCpu,byGpu))));
+    }
     bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr,bool rasterOptics=false) {
         cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxScene);
         const bool lumaTrace=lumaBvh!=nullptr;
@@ -3116,6 +3143,7 @@ private:
         }
         rasterUpdates_.reset(scene,!lumaTrace && !requestedStatic && !requestNru && scene.gpuCacheIdentity!=0);
         MeshBuilder mesh;
+        if(!lumaTrace)mesh.vertexLimit=rasterVertexLimit();
         std::vector<GpuBoxInstance> boxData;
         // V16 JSON geometry is triangulated for CPU/Compute, but the source
         // builder now retains the exact 12-triangle ranges of unrotated
@@ -3125,18 +3153,35 @@ private:
         if((useBoxInstancing && !scene.sourceBoxes.empty()) ||
            (useFoliageInstancing && !scene.sourceFoliage.empty()))
             skipSource.assign(scene.obj.size(),0);
-        const bool genericReady=!lumaTrace&&!rasterOptics&&genericVs_&&genericLayout_&&generic_.prepare(scene,skipSource);
+        // The optical instance layout also carries the per-instance receiver
+        // ID. Only batches with a uniform ID per instance may be shared.
+        const bool genericReady=!lumaTrace&&
+            (rasterOptics?(ltInstanceVs_&&ltInstanceLayout_):(genericVs_&&genericLayout_))&&
+            generic_.prepare(scene,skipSource,rasterOptics);
         if(genericReady){
             MeshBuilder prototype;
-            for(const auto& batch:scene.sourceMeshBatches)for(const auto& t:batch.prototype)
+            for(const auto bi:generic_.sourceBatches)for(const auto& t:scene.sourceMeshBatches[bi].prototype)
                 prototype.tri(t.a,t.b,t.c,t.n0,t.n1,t.n2,t.uv0.x,t.uv0.y,t.uv1.x,t.uv1.y,t.uv2.x,t.uv2.y,t.mat);
             if(prototype.limitExceeded || prototype.vertices.empty()){error=L"Maillage instancié DX11 trop grand.";return false;}
             D3D11_BUFFER_DESC desc{};desc.Usage=D3D11_USAGE_IMMUTABLE;desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
             D3D11_SUBRESOURCE_DATA init{};desc.ByteWidth=UINT(prototype.vertices.size()*sizeof(GpuVertex));
             init.pSysMem=prototype.vertices.data();
             if(FAILED(device_->CreateBuffer(&desc,&init,&genericVertices_))){error=L"Allocation des maillages instanciés impossible.";return false;}
-            desc.Usage=D3D11_USAGE_DEFAULT;desc.ByteWidth=UINT(generic_.transforms.size()*sizeof(InstanceTransform));
-            init.pSysMem=generic_.transforms.data();
+            std::vector<LtInstance> opticalInstances;
+            if(rasterOptics){
+                if(generic_.transforms.size()>UINT_MAX/sizeof(LtInstance)){
+                    error=L"Nombre d’instances optiques DX11 trop grand.";return false;
+                }
+                opticalInstances.resize(generic_.transforms.size());
+                for(size_t i=0;i<opticalInstances.size();++i){
+                    opticalInstances[i].transform=generic_.transforms[i];
+                    opticalInstances[i].receiverId=generic_.receiverIds[i];
+                }
+            }
+            desc.Usage=D3D11_USAGE_DEFAULT;
+            desc.ByteWidth=UINT(generic_.transforms.size()*(rasterOptics?sizeof(LtInstance):sizeof(InstanceTransform)));
+            init.pSysMem=rasterOptics?static_cast<const void*>(opticalInstances.data()):
+                                     static_cast<const void*>(generic_.transforms.data());
             if(FAILED(device_->CreateBuffer(&desc,&init,&genericTransforms_))){error=L"Allocation des transformations instanciées impossible.";return false;}
         }
 
@@ -3247,7 +3292,8 @@ private:
             mesh.transparentMaterial=false;
             rasterUpdates_.record(objectIndex,rasterOpaqueBefore,rasterGlassBefore,
                                   mesh.vertices.size(),mesh.transparent.size());
-            if(mesh.limitExceeded){error=L"Scène trop grande pour l’aperçu DirectX 11 (limite de sécurité mémoire).";return false;}
+            if(mesh.limitExceeded){error=L"Scène trop grande pour DirectX 11 après instanciation (limite de "+
+                std::to_wstring(mesh.vertexLimit)+L" sommets développés, selon la mémoire disponible). Essayez Vulkan ou LumaTrace.";return false;}
         }
         if(lumaTrace&&lumaTriangleCount!=mesh.vertices.size()/3){
             error=L"LumaTrace BVH4 : le flux de triangles opaque diverge du tampon GPU.";
@@ -3258,7 +3304,8 @@ private:
         // LumaTrace's per-triangle radiance lookup while keeping raster output.
         mesh.currentPrimitiveId=lumaTrace?0xffffffffu:0u;mesh.currentReceiverId=0;
         mesh.ground(scene);
-        if(mesh.limitExceeded){error=L"Scène trop grande pour l’aperçu DirectX 11 (limite de sécurité mémoire).";return false;}
+        if(mesh.limitExceeded){error=L"Scène trop grande pour DirectX 11 après instanciation (limite de "+
+                std::to_wstring(mesh.vertexLimit)+L" sommets développés, selon la mémoire disponible). Essayez Vulkan ou LumaTrace.";return false;}
         if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&ellipses_.empty()&&foliage_.empty()&&!genericTransforms_){
             error=L"La scène ne contient aucune géométrie affichable par DirectX 11.";return false;
         }
@@ -3518,6 +3565,14 @@ private:
                 texSize>>=1;
         }
         UINT mipLevels=1;for(UINT size=texSize;size>1;size>>=1)++mipLevels;
+        // Array layers can have different source sizes. Match each mip by
+        // texel dimensions instead of applying the array's level index to
+        // every source, which blurred smaller protected paintings one level early.
+        const auto sourceMipFor=[](const auto& chain,UINT target){
+            size_t index=0;
+            while(index+1<chain.size()&&chain[index+1].size>=target)++index;
+            return index;
+        };
         // Compact the normal/roughness arrays without changing any texel,
         // mip dimension, albedo layer or existing scene resolution budget.
         // Signed roughness layer+1 retains the original authored-map flag.
@@ -3567,14 +3622,14 @@ private:
             const Material& material=scene.mat[m];
             if(!reuseColor){
             if(!material.colorMip.empty()){
-                const ColorLevel& l=material.colorMip[std::min<size_t>(level,material.colorMip.size()-1)];
+                const ColorLevel& l=material.colorMip[sourceMipFor(material.colorMip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint32_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=(c>>16)&255,g=(c>>8)&255,b=c&255;
                     color[size_t(y)*targetSize+x]=0xff000000u|(b<<16)|(g<<8)|r;
                 }
             }else if(!material.mip.empty()){
-                const Level& l=material.mip[std::min<size_t>(level,material.mip.size()-1)];
+                const Level& l=material.mip[sourceMipFor(material.mip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint16_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=((c>>11)&31)*255/31,g=((c>>5)&63)*255/63,b=(c&31)*255/31;
@@ -3583,7 +3638,7 @@ private:
             }else std::fill(color.begin(),color.end(),0xff808080u);
             }
             if(normal&&!material.normalMip.empty()){
-                const Level& l=material.normalMip[std::min<size_t>(level,material.normalMip.size()-1)];
+                const Level& l=material.normalMip[sourceMipFor(material.normalMip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     const uint16_t c=l.p[size_t(sy)*l.size+sx];const uint32_t r=((c>>11)&31)*255/31,g=((c>>5)&63)*255/63,b=(c&31)*255/31;
@@ -3591,7 +3646,7 @@ private:
                 }
             }
             if(rough&&!material.roughnessMip.empty()){
-                const Level& l=material.roughnessMip[std::min<size_t>(level,material.roughnessMip.size()-1)];
+                const Level& l=material.roughnessMip[sourceMipFor(material.roughnessMip,targetSize)];
                 if(l.size&&l.p.size()>=size_t(l.size)*l.size)for(UINT y=0;y<targetSize;y++)for(UINT x=0;x<targetSize;x++){
                     const UINT sx=std::min(l.size-1,UINT(uint64_t(x)*l.size/targetSize)),sy=std::min(l.size-1,UINT(uint64_t(y)*l.size/targetSize));
                     (*rough)[size_t(y)*targetSize+x]=uint8_t(((l.p[size_t(sy)*l.size+sx]>>11)&31)*255/31);
@@ -3677,8 +3732,7 @@ private:
                 const Material& material=scene.mat[preservedIds[layer]];
                 for(UINT level=0;level<preservedMips;level++){
                     const UINT targetSize=std::max(1u,preservedSize>>level);
-                    const ColorLevel& source=material.colorMip[
-                        std::min<size_t>(level,material.colorMip.size()-1)];
+                    const ColorLevel& source=material.colorMip[sourceMipFor(material.colorMip,targetSize)];
                     if(!source.size||source.p.size()<size_t(source.size)*source.size){
                         error=L"Invalid protected texture color mip.";return false;
                     }

@@ -118,7 +118,7 @@ float zShadow005GlobalVisibility(vec3 q,float receiver,vec2 slope,float bias,flo
    visible+=(k!=0?fracCoord.x:1.0-fracCoord.x)*(j!=0?fracCoord.y:1.0-fracCoord.y)*(r<=depth+bias+zShadow005Bias()?1.0:0.0);
  }
  visible=clamp(visible,0.0,1.0);
- if(sharpGlobal)visible=smoothstep(.4,.6,visible);
+ if(sharpGlobal)visible=smoothstep(.22,.78,visible);
  return .16+.84*visible;
 }
 float visibility(vec3 p, vec3 receiverN) {
@@ -164,6 +164,10 @@ float visibility(vec3 p, vec3 receiverN) {
    weightSum+=weight;
  }
  fineResult=0.16+0.84*factor/max(weightSum,0.0001);
+ }
+ if((uint(f.shadowGlobal.w)&1024u)!=0u){
+   float coverage=clamp((fineResult-.16)/.84,0.0,1.0);
+   fineResult=.16+.84*smoothstep(.22,.78,coverage);
  }
  return fineWeight>=1.0?fineResult:mix(zShadow005GlobalVisibility(d,dscene,slope,bias,scale),fineResult,fineWeight);
 }

@@ -200,8 +200,8 @@ int runUpdateCheck(const QStringList& args) {
         const auto response=get(net,"/compare/"+base+"..."+target);
         return response.code==200 ? QJsonDocument::fromJson(response.body).object().value("status").toString() : QString();
     };
-    QString bestCommit,bestDigest;
-    qint64 bestAsset=0,bestSize=0;
+    QString bestCommit,bestDigest,bestDeltaDigest;
+    qint64 bestAsset=0,bestSize=0,bestDeltaAsset=0,bestDeltaSize=0;
     for(int page=1;page<=10;++page) {
         const auto response=get(net,"/releases?per_page=100&page="+QString::number(page));
         if(response.code!=200) {finish("error",QString("GitHub inaccessible (%1).").arg(response.code));return 1;}
@@ -228,24 +228,54 @@ int runUpdateCheck(const QStringList& args) {
             }
             if(asset<=0)continue;
             bestCommit=commit;bestDigest=digest;bestAsset=asset;bestSize=size;
+            bestDeltaAsset=0;bestDeltaSize=0;bestDeltaDigest.clear();
+            const auto modules=manifest.value("modules").toObject();
+            const auto deltaDigest=modules.value("sha256").toString().toLower();
+            if(modules.value("schema").toInt()==1 &&
+               modules.value("base_commit").toString().toLower()==installed &&
+               modules.value("asset").toString()=="CSE-WARP-Modules-x64.zip" && hashValid(deltaDigest)) {
+                for(const auto& a:release.value("assets").toArray()) {
+                    const auto o=a.toObject();
+                    if(o.value("name").toString()!="CSE-WARP-Modules-x64.zip")continue;
+                    const auto id=o.value("id").toVariant().toLongLong();
+                    const auto bytes=o.value("size").toVariant().toLongLong();
+                    if(id>0 && bytes>0 && bytes<size) {
+                        bestDeltaAsset=id;bestDeltaSize=bytes;bestDeltaDigest=deltaDigest;
+                    }
+                }
+            }
             if(bestCommit==head)break;
         }
         if(bestCommit==head || releases.size()<100)break;
     }
     if(!bestCommit.isEmpty()) {
+        QString digest=bestDigest,kind="full";
+        qint64 downloadSize=bestSize;
         auto progress=[&](qint64 received) {
             finish("downloading","Téléchargement de la mise à jour…",
-                {{"received",double(received)},{"total",double(bestSize)}});
+                {{"received",double(received)},{"total",double(downloadSize)}});
         };
-        if(fileHash(package)!=bestDigest && !download(net,bestAsset,package,bestDigest,progress)) {
+        bool ready=false;
+        if(bestDeltaAsset>0) {
+            downloadSize=bestDeltaSize;
+            ready=fileHash(package)==bestDeltaDigest || download(net,bestDeltaAsset,package,bestDeltaDigest,progress);
+            if(ready){digest=bestDeltaDigest;kind="modules";}
+        }
+        // A missing or invalid delta never prevents a verified full update.
+        if(!ready) {
+            downloadSize=bestSize;
+            ready=fileHash(package)==bestDigest || download(net,bestAsset,package,bestDigest,progress);
+        }
+        if(!ready) {
             finish("error","Téléchargement ou vérification SHA-256 impossible.");return 1;
         }
         if(!writeJson(stagedPath,{{"state","ready"},{"branch",branch},{"installed",installed},
-                {"commit",bestCommit},{"sha256",bestDigest}})) {
+                {"commit",bestCommit},{"sha256",digest},{"package_kind",kind}})) {
             finish("error","Impossible de mémoriser la mise à jour.");return 1;
         }
-        finish("ready","Mise à jour vérifiée, prête pour la fermeture de WARP.",
-            {{"commit",bestCommit},{"sha256",bestDigest}});return 0;
+        finish("ready",kind=="modules" ? "Modules vérifiés, prêts pour la fermeture de WARP."
+                                       : "Mise à jour vérifiée, prête pour la fermeture de WARP.",
+            {{"commit",bestCommit},{"sha256",digest},{"package_kind",kind}});return 0;
     }
     QFile::remove(stagedPath);
     finish("current","Aucune version plus récente publiée pour cette branche.");return 0;

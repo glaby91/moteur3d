@@ -78,6 +78,25 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             publisher.verify_release(release, manifest, archive.stat().st_size)
 
+    def test_module_archive_must_match_full_package(self):
+        _, archive, _, manifest = self.prepare()
+        modules = self.base / publisher.MODULE_ASSET
+        with zipfile.ZipFile(modules, "w") as delta:
+            for name in ("BUILD_INFO.json", "CSE_WARP.exe"):
+                delta.write(self.root / name, name)
+        publisher.add_module_manifest(archive, modules, "b" * 40, manifest)
+        self.assertEqual(manifest["modules"]["base_commit"], "b" * 40)
+        self.assertEqual(manifest["modules"]["sha256"], publisher.file_hash(modules))
+        with zipfile.ZipFile(modules, "w") as delta:
+            delta.writestr("BUILD_INFO.json", b"wrong")
+            delta.write(self.root / "CSE_WARP.exe", "CSE_WARP.exe")
+        with self.assertRaises(ValueError):
+            publisher.add_module_manifest(archive, modules, "b" * 40, manifest)
+        with zipfile.ZipFile(modules, "w") as delta:
+            delta.writestr("../CSE_WARP.exe", b"bad")
+        with self.assertRaises(ValueError):
+            publisher.add_module_manifest(archive, modules, "b" * 40, manifest)
+
     def test_never_overwrites_a_mismatched_tag(self):
         tag, archive, notes, manifest = self.prepare()
         with patch.object(publisher, "gh", return_value=SimpleNamespace(
