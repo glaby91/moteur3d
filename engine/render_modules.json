@@ -854,10 +854,10 @@
     },
     {
       "id": "ssr_d3d11",
-      "revision": "001",
+      "revision": "002",
       "engines": ["v18"],
       "optional": true,
-      "description": "Optional DX11 screen-space reflection pass using primary color and depth. No off-screen geometry; experimental visual and GPU cost validation pending.",
+      "description": "Optional DX11 and LumaTrace screen-space reflections using primary color, depth and an opaque material buffer. Rough surfaces suppress sharp reflections. Visual quality and GPU cost remain unverified.",
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_d3d11.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_shader.h"
@@ -865,13 +865,14 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "018",
+      "revision": "019",
       "engines": [
-        "v17"
+        "v17",
+        "v18"
       ],
       "optional": true,
       "status": "experimental compute visibility; no production backend replacement",
-      "description": "GENESIS018 retains GENESIS017 TileHybrid mode 28 and adds opt-in mode 29 with sparse tile edge preparation. Compare against GENESIS010 compact and GENESIS017 on hardware.",
+      "description": "GENESIS019 retains GENESIS017 TileHybrid mode 28 as the reference. Opt-in mode 30 skips cleared tiles and prepares a single face per lane; mode 29 remains experimental. Hardware measurements are pending.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
@@ -879,7 +880,8 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis010_d3d11.h",
         "v17/tools/genesis010_bench.cpp",
         "v17/research/genesis011/check.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis017_tile_prepared.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis017_tile_prepared.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis019_tile_pruned.h"
       ]
     },
     {
@@ -1183,18 +1185,22 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled. R010 adds opt-in diagnostics for fine and global shadow maps and an experimental sharper global filter shared by DX11 and Vulkan. Normal filtering is unchanged.",
       "dependencies": [
         "function_profile"
       ],
       "sources": [
         "v18/backends/shadow_regions.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h",
+        "v17/vulkan/shaders/raster.frag",
+        "v17/vulkan/m3d_vulkan.cpp",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
       ]
     },
     {

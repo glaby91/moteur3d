@@ -118,10 +118,12 @@ float zShadow027Quad(int2 cell,float2 f,float2 shadowCoord,float shadowDistance,
 #endif
 float zShadow005GlobalVisibility(float3 q,float receiver,float2 slope,float bias,float fineScale){
     if(zShadowGlobal.w<2.0)return 1.0;
-    float2 sc=(float2(dot(q,shadowRight),dot(q,shadowUp))-zShadowGlobal.xy)/zShadowGlobal.z+zShadowGlobal.w*.5-.5;
-    if(any(sc<0.0)||any(sc>=zShadowGlobal.w-1.0))return 1.0;
+    uint packedSide=uint(zShadowGlobal.w);uint side=packedSide&1023u;
+    bool sharpGlobal=(packedSide&1024u)!=0u;
+    float2 sc=(float2(dot(q,shadowRight),dot(q,shadowUp))-zShadowGlobal.xy)/zShadowGlobal.z+float(side)*.5-.5;
+    if(any(sc<0.0)||any(sc>=float(side)-1.0))return 1.0;
     int2 cell=int2(floor(sc));float2 f=sc-float2(cell);
-    float visible=0.0;uint width=uint(zShadowDirection.w),side=uint(zShadowGlobal.w);
+    float visible=0.0;uint width=uint(zShadowDirection.w);
     // The usual 1024/2048 map widths use exact integer shifts rather than
     // dynamic division/modulo for every global-shadow sample.
     bool powerOfTwo=(width&(width-1u))==0u;
@@ -135,7 +137,9 @@ float zShadow005GlobalVisibility(float3 q,float receiver,float2 slope,float bias
         float r=receiver+dot(slope,float2(t)-sc)*(zShadowGlobal.z*fineScale);
         visible+=(k!=0?f.x:1.0-f.x)*(j!=0?f.y:1.0-f.y)*(r<=depth+bias+zShadow005Bias()?1.0:0.0);
     }
-    return .16+.84*saturate(visible);
+    visible=saturate(visible);
+    if(sharpGlobal)visible=smoothstep(.4,.6,visible);
+    return .16+.84*visible;
 }
 )";
 inline constexpr char kShadow005Continuation[] = R"(
@@ -1140,6 +1144,22 @@ float4 PSMain(VSOut i):SV_TARGET {
         color=lerp(color,reflected,saturate(escWeight*escCoverage));
     }
     return float4(color, materialOpacity[i.mat].x);
+}
+// Optional second target for SSR. Only the opaque primary pass binds it.
+// Store authored roughness and normal-incidence reflectance alongside depth.
+struct SsrMaterialOutput { float4 color:SV_Target0; float4 surface:SV_Target1; };
+SsrMaterialOutput PSSsrMaterial(VSOut i){
+    float2 dx=ddx(i.uv),dy=ddy(i.uv);
+    uint authoredRaster=uint(materialOpacity[i.mat].w);
+    float roughness=lt2RasterRoughness(i,dx,dy,authoredRaster);
+    if(materialTextureDetail[i.mat].y>0.0)
+        roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
+    float metallic=saturate(materialSpecular[i.mat].w);
+    float f0=lerp(saturate(materialOpacity[i.mat].z),.85,metallic);
+    SsrMaterialOutput o;
+    o.color=PSMain(i);
+    o.surface=float4(saturate(roughness),f0,1.0,1.0);
+    return o;
 }
 )";
 

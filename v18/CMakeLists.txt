@@ -139,6 +139,11 @@ if(BUILD_TESTING)
         "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14/src")
     add_test(NAME warp_v18_dx11_readback_test COMMAND warp_v18_dx11_readback_test)
     set_tests_properties(warp_v18_dx11_readback_test PROPERTIES LABELS "quick;v18;dx11")
+    add_executable(warp_v18_shadow_projection_test tests/shadow_projection_test.cpp)
+    target_include_directories(warp_v18_shadow_projection_test PRIVATE
+        "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")
+    add_test(NAME warp_v18_shadow_projection_test COMMAND warp_v18_shadow_projection_test)
+    set_tests_properties(warp_v18_shadow_projection_test PROPERTIES LABELS "quick;v18;shadows")
     add_executable(warp_v18_shadow_depth_ranks_test tests/shadow_depth_ranks_test.cpp)
     target_include_directories(warp_v18_shadow_depth_ranks_test PRIVATE
         "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")

@@ -5,8 +5,10 @@ inline constexpr char shader[] = R"SSR(
 Texture2D<float4> sceneColor : register(t0);
 #ifdef SSR_MSAA
 Texture2DMS<float> sceneDepth : register(t1);
+Texture2DMS<float4> sceneSurface : register(t2);
 #else
 Texture2D<float> sceneDepth : register(t1);
+Texture2D<float4> sceneSurface : register(t2);
 #endif
 SamplerState linearClamp : register(s0);
 cbuffer SsrConstants : register(b0) {
@@ -29,6 +31,19 @@ float depthAt(int2 p) {
  return sceneDepth.Load(int3(p,0));
 #endif
 }
+float3 surfaceAt(int2 p) {
+ p=clamp(p,int2(0,0),int2(dimensions.xy)-1);
+#ifdef SSR_MSAA
+ // Match the material to the same nearest depth sample used by depthAt.
+ float nearest=1.;uint index=0u;
+ [loop]for(uint s=0u;s<uint(dimensions.z);++s){
+  float d=sceneDepth.Load(p,s);if(d<nearest){nearest=d;index=s;}
+ }
+ return sceneSurface.Load(p,index).rgb;
+#else
+ return sceneSurface.Load(int3(p,0)).rgb;
+#endif
+}
 float viewZ(float d) {
  return projection.z*projection.w/(projection.w-d*(projection.w-projection.z));
 }
@@ -44,6 +59,11 @@ float4 PS(Vertex v):SV_TARGET {
  int2 xy=int2(v.p.xy);
  float d=depthAt(xy);
  if(d>=.999999)return float4(base,1);
+ float3 surface=surfaceAt(xy);
+ // Rough surfaces have no sharp screen-space reflection. Keep the scene
+ // material response independent of the screen-space ray intersection.
+ float smoothness=1.-smoothstep(.18,.60,surface.x);
+ if(surface.z<.5||smoothness<=0.)return float4(base,1);
  float z=viewZ(d);
  float3 p=positionAt(v.uv,z);
  // Pick the neighbour with the smaller depth discontinuity on each axis.
@@ -59,7 +79,7 @@ float4 PS(Vertex v):SV_TARGET {
  float3 n=crossN*rsqrt(norm2),incident=normalize(p);
  if(dot(n,incident)>0)n=-n;
  float fresnel=pow(saturate(1.-dot(-incident,n)),5.);
- float weight=dimensions.w*(.025+.65*fresnel);
+ float weight=dimensions.w*smoothness*lerp(surface.y,1.,fresnel);
  float3 ray=reflect(incident,n);
  float bias=max(.035,z*.0015);
  float3 start=p+n*bias+ray*bias;

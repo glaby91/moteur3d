@@ -2,6 +2,24 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "genesis-052",
+      "name": "Genesys GEN17 et GEN19 · V18.052",
+      "description": "Compare GEN17 TileHybrid à la variante GEN19 sur les mêmes vues LumaTrace en ordre ABBA. Vérifie les modes et les empreintes des images. 12 minutes et 25 % de marge.",
+      "file": "warp-v18-052-genesis.ps1",
+      "sha256": "dc8579d4a9fcd726c82868d3e7f6d4ab5236c5ca3bcda921c07ead6b031b08e3",
+      "minimumBuild": 52,
+      "enabled": true
+    },
+    {
+      "id": "surface-check-052",
+      "name": "Ombres et SSR · V18.052",
+      "description": "Compare les ombres et le SSR sur DX11, Vulkan et LumaTrace. Ajoute des essais en profondeur 32 bits et sans carte globale. Images locales par défaut. 18 minutes et 25 % de marge.",
+      "file": "warp-v18-052-surface-check.ps1",
+      "sha256": "8aa27978a19e5d0bf797c71bef3f16520e73f29fb5e142ae3204fe0ce7870141",
+      "minimumBuild": 52,
+      "enabled": true
+    },
+    {
       "id": "geodes-051",
       "name": "Géodes et Z-Escargot · V18.051",
       "description": "Compare la sélection des géodes désactivée puis activée de jour et de nuit. Budget fixe par défaut. Le paramètre Comparison=ssr compare le SSR à Z-Escargot sur DX11 et LumaTrace. Images locales facultatives.",

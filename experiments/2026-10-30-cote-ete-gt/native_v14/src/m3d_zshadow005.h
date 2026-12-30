@@ -3,10 +3,26 @@
 #include "m3d_zshadow_depth.h"
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <future>
 #include <thread>
 namespace m3d::zshadow005 {
 inline constexpr int globalSide=512;
+// The upper bit in the GPU side field selects the optional global filter.
+// The texture size stays unchanged. All readers mask off the flag.
+inline constexpr unsigned globalSharpFlag=1024u;
+inline bool sharpGlobalEnabled(){
+ static const bool enabled=[](){const char* v=std::getenv("CSE_WARP_SHADOW_SHARP_GLOBAL_052");
+  return v&&std::strcmp(v,"1")==0;}();
+ return enabled;
+}
+inline float shaderGlobalSide(){return float(unsigned(globalSide)|(sharpGlobalEnabled()?globalSharpFlag:0u));}
+inline float filterGlobalVisibility(float v,bool sharp){
+ v=clampf(v,0.f,1.f);
+ if(!sharp)return v;
+ const float t=clampf((v-.4f)/.2f,0.f,1.f);
+ return t*t*(3.f-2.f*t);
+}
 inline bool globalReady(const ShadowMap& m){
     return m.globalPitch>0.f && std::isfinite(m.globalPitch) && m.globalDepth.size()==size_t(globalSide)*globalSide;
 }
@@ -74,6 +90,16 @@ inline void traceRows(const Scene& s,const ShadowMap& m,std::vector<float>& data
     for(const auto& a:done)merge(a);
 }
 inline void buildGlobal(ShadowMap& m,const Scene& s,Stats& st,unsigned workerLimit=0){
+    // Diagnostic only. With no global map, shadows end at the fine-map border.
+    // This isolates the coarse map's contribution in DX11 and Vulkan alike.
+    const char* fineOnly=std::getenv("CSE_WARP_SHADOW_FINE_ONLY_052");
+    const char* diagnostics=std::getenv("CSE_WARP_SHADOW_DIAGNOSTICS_052");
+    const bool report=diagnostics&&std::strcmp(diagnostics,"1")==0;
+    if(fineOnly&&std::strcmp(fineOnly,"1")==0){
+        m.globalDepth.clear();m.globalPitch=0.f;m.depthRange=0.f;
+        if(report)std::fprintf(stderr,"WARP_052_SHADOW_MAP fine_pitch=%.6f global=disabled\n",2.f*m.span/m.size);
+        return;
+    }
     if(s.root<0||size_t(s.root)>=s.node.size())return;
     const Node& n=s.node[s.root];const V L=zshadow::direction(m);
     float minX=INF,minY=INF,maxX=-INF,maxY=-INF,maxZ=0.f;
@@ -87,6 +113,8 @@ inline void buildGlobal(ShadowMap& m,const Scene& s,Stats& st,unsigned workerLim
     if(!std::isfinite(pitch)||!(pitch>0.f))return;
     m.globalCenterX=minX*.5f+maxX*.5f;m.globalCenterY=minY*.5f+maxY*.5f;
     m.globalPitch=pitch;m.depthRange=maxZ+2.f;
+    if(report)std::fprintf(stderr,"WARP_052_SHADOW_MAP fine_pitch=%.6f global_pitch=%.6f ratio=%.3f depth_range=%.3f\n",
+        2.f*m.span/m.size,pitch,pitch/(2.f*m.span/m.size),m.depthRange);
     m.globalDepth.resize(size_t(globalSide)*globalSide);
     traceRows(s,m,m.globalDepth,globalSide,globalSide,pitch,m.globalCenterX,m.globalCenterY,st,false,workerLimit);
 }
@@ -106,6 +134,6 @@ inline float globalVisibility(const ShadowMap& m,V q,float receiver,float rx,flo
         if(st)++st->depthReads;
         visible+=w*(receiver+ratio*(rx*(i-fx)+ry*(j-fy))<=m.globalDepth[size_t(iy+j)*globalSide+ix+i]+bias?1.f:0.f);
     }
-    return .16f+.84f*clampf(visible,0.f,1.f);
+    return .16f+.84f*filterGlobalVisibility(visible,sharpGlobalEnabled());
 }
 } // namespace m3d::zshadow005

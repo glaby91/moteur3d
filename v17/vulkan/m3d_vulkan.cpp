@@ -2934,7 +2934,7 @@ class VulkanRaster final {
         const V dr=shadowDualRight(shadows),du=shadowDualUp(shadows);
         f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;f.shadowDualRight[3]=shadowEdge_.width==shadowEdgeAtlasWidth?1.f:0.f;
         f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;f.shadowDualUp[3]=shadowDepthScale_;
-        if(zshadow005::globalReady(shadows)){f.shadowGlobal[0]=shadows.globalCenterX;f.shadowGlobal[1]=shadows.globalCenterY;f.shadowGlobal[2]=shadows.globalPitch;f.shadowGlobal[3]=float(zshadow005::globalSide);}
+        if(zshadow005::globalReady(shadows)){f.shadowGlobal[0]=shadows.globalCenterX;f.shadowGlobal[1]=shadows.globalCenterY;f.shadowGlobal[2]=shadows.globalPitch;f.shadowGlobal[3]=zshadow005::shaderGlobalSide();}
         // CPU packing is independent of each in-flight GPU buffer. Existing
         // per-slot upload, flush and synchronization paths remain unchanged.
         RasterParityData& parity=packedParity050_;

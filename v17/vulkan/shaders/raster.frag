@@ -100,10 +100,12 @@ float zShadow004Cell(ivec2 tap,float receiver,vec2 slope,float bias){
 }
 float zShadow005GlobalVisibility(vec3 q,float receiver,vec2 slope,float bias,float fineScale){
  if(f.shadowGlobal.w<2.0)return 1.0;
- vec2 sc=(vec2(dot(q,f.shadowRight.xyz),dot(q,f.shadowUp.xyz))-f.shadowGlobal.xy)/f.shadowGlobal.z+f.shadowGlobal.w*.5-.5;
- if(any(lessThan(sc,vec2(0)))||any(greaterThanEqual(sc,vec2(f.shadowGlobal.w-1.0))))return 1.0;
+ uint packedSide=uint(f.shadowGlobal.w);uint side=packedSide&1023u;
+ bool sharpGlobal=(packedSide&1024u)!=0u;
+ vec2 sc=(vec2(dot(q,f.shadowRight.xyz),dot(q,f.shadowUp.xyz))-f.shadowGlobal.xy)/f.shadowGlobal.z+float(side)*.5-.5;
+ if(any(lessThan(sc,vec2(0)))||any(greaterThanEqual(sc,vec2(float(side)-1.0))))return 1.0;
  ivec2 cell=ivec2(floor(sc));vec2 fracCoord=sc-vec2(cell);
- float visible=0.0;uint width=uint(f.shadowDirection.w),side=uint(f.shadowGlobal.w);
+ float visible=0.0;uint width=uint(f.shadowDirection.w);
  bool powerOfTwo=(width&(width-1u))==0u;
  uint shift=uint(findMSB(width));
  for(int j=0;j<2;++j)for(int k=0;k<2;++k){
@@ -115,7 +117,9 @@ float zShadow005GlobalVisibility(vec3 q,float receiver,vec2 slope,float bias,flo
    float r=receiver+dot(slope,vec2(t)-sc)*(f.shadowGlobal.z*fineScale);
    visible+=(k!=0?fracCoord.x:1.0-fracCoord.x)*(j!=0?fracCoord.y:1.0-fracCoord.y)*(r<=depth+bias+zShadow005Bias()?1.0:0.0);
  }
- return .16+.84*clamp(visible,0.0,1.0);
+ visible=clamp(visible,0.0,1.0);
+ if(sharpGlobal)visible=smoothstep(.4,.6,visible);
+ return .16+.84*visible;
 }
 float visibility(vec3 p, vec3 receiverN) {
  if(f.shadowUp.w<2.0) return 1.0;

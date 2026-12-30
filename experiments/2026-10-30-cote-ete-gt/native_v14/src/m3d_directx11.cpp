@@ -606,6 +606,8 @@ public:
            !ensureAnisotropy(quality.anisotropy,error)||
            (nativeHwnd?!ensureSwapchain(nativeHwnd,w,h,error):
                         !ensureReadback(depth,w,h,error)))return false;
+        if(ssrRequested&&(!ensureSsrMaterialShader(error)||
+           !ssrPass_.prepareSurface(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,error)))return false;
         // Optional DXGI pacing. A bounded wait keeps an occluded window responsive.
         if(nativeHwnd && frameLatencyHandle_)WaitForSingleObject(frameLatencyHandle_,100);
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
@@ -650,7 +652,7 @@ public:
         cb.zShadowDualRight[0]=dr.x;cb.zShadowDualRight[1]=dr.y;cb.zShadowDualRight[2]=dr.z;
         cb.zShadowDualRight[3]=shadowEdgeSrv_?1.f:0.f;
         cb.zShadowDualUp[0]=du.x;cb.zShadowDualUp[1]=du.y;cb.zShadowDualUp[2]=du.z;cb.zShadowDualUp[3]=shadowDepthScale_;
-        if(zshadow005::globalReady(shadows)){cb.zShadowGlobal[0]=shadows.globalCenterX;cb.zShadowGlobal[1]=shadows.globalCenterY;cb.zShadowGlobal[2]=shadows.globalPitch;cb.zShadowGlobal[3]=float(zshadow005::globalSide);}
+        if(zshadow005::globalReady(shadows)){cb.zShadowGlobal[0]=shadows.globalCenterX;cb.zShadowGlobal[1]=shadows.globalCenterY;cb.zShadowGlobal[2]=shadows.globalPitch;cb.zShadowGlobal[3]=zshadow005::shaderGlobalSide();}
         if(hybrid){
             const HourlyIrradiance ir=irradianceAt(solarHour);
             cb.indirectSky[0]=ir.sky.x;cb.indirectSky[1]=ir.sky.y;cb.indirectSky[2]=ir.sky.z;
@@ -856,6 +858,14 @@ public:
         auto drawScene=[&](ID3D11RenderTargetView* rt,ID3D11DepthStencilView* ds,
                            int pw,int ph,bool scissor,bool skipCore)->bool{
             const bool zrMirror=cb.zPlaneIds[3]>.5f;
+            // SSR stores material data only for the primary opaque view.
+            const bool captureSsrSurface=ssrRequested&&!zrMirror&&!scissor&&!skipCore;
+            auto bindSceneTargets=[&](){
+                if(captureSsrSurface){
+                    ID3D11RenderTargetView* targets[]={rt,ssrPass_.surfaceTarget()};
+                    context_->OMSetRenderTargets(2,targets,ds);
+                }else context_->OMSetRenderTargets(1,&rt,ds);
+            };
             zr.mark(zrMirror?"mirror_sky_setup":"main_sky_setup");
             if(multires){
                 cb.peripheralControls[0]=skipCore?1.f:(scissor?2.f:0.f);
@@ -897,6 +907,11 @@ public:
             ID3D11Buffer* skyCb=skyConstants_.Get();
             context_->PSSetConstantBuffers(1,1,&skyCb);
             if(!genesis010Bench)context_->Draw(3,0);
+            if(captureSsrSurface){
+                const float emptySurface[4]={0,0,0,0};
+                context_->ClearRenderTargetView(ssrPass_.surfaceTarget(),emptySurface);
+                bindSceneTargets();
+            }
             if(scissor){
                 const D3D11_RECT rect={LONG(std::floor(pw*.03f)),LONG(std::floor(ph*.02f)),
                     LONG(std::ceil(pw*.97f)),LONG(std::ceil(ph*.98f))};
@@ -921,8 +936,8 @@ public:
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
             // The specialization is selected only on the exact uploaded constants.
-            ID3D11PixelShader* mainPixel=escDirect?objectPs_.Get():ps_.Get();
-            if(r027SpecialPs_&&dx11::r027::eligible(cb.peripheralControls,cb.hybridControls,cb.zPlaneIds,escDirect)){
+            ID3D11PixelShader* mainPixel=captureSsrSurface?ssrMaterialPs_.Get():(escDirect?objectPs_.Get():ps_.Get());
+            if(!captureSsrSurface&&r027SpecialPs_&&dx11::r027::eligible(cb.peripheralControls,cb.hybridControls,cb.zPlaneIds,escDirect)){
                 mainPixel=r027SpecialPs_.Get();
                 static std::atomic<bool> reported{false};
                 if(!reported.exchange(true,std::memory_order_relaxed)){
@@ -1252,7 +1267,7 @@ public:
             }
             if(!secondary)nativeTiming.depthEnd();
             // Restore the selected color shader, including Object004, after Z-prepass.
-            context_->OMSetRenderTargets(1,&rt,ds);
+            bindSceneTargets();
             context_->PSSetShader(mainPixel,nullptr,0);
             // Without lean depth or box draws, the original IA/VS bindings
             // have not changed during the depth pass.
@@ -1471,6 +1486,11 @@ public:
             context_->IASetInputLayout(layout_.Get());
             context_->VSSetShader(vs_.Get(),nullptr,0);
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
+            // Transparent draws must not overwrite the opaque surface buffer.
+            if(captureSsrSurface){
+                context_->OMSetRenderTargets(1,&rt,ds);
+                context_->PSSetShader(ps_.Get(),nullptr,0);
+            }
             context_->OMSetDepthStencilState(transparentDepth_.Get(),0);context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffffu);context_->Draw(UINT(transparent_.size()*3),0);++drawCalls;
             context_->OMSetBlendState(nullptr,nullptr,0xffffffffu);context_->OMSetDepthStencilState(depth_.Get(),0);
             bindMainGeometry();
@@ -2171,6 +2191,24 @@ private:
         deviceReady_=true;deviceInitializationFailed_=false;
         return true;
     }
+    bool ensureSsrMaterialShader(std::wstring& error){
+        if(ssrMaterialPs_)return true;
+        if(rasterSsrSource_.empty()){error=L"SSR : source du shader de matériaux absente.";return false;}
+        const D3D_SHADER_MACRO optimized[]={
+            {"M3D_V17_OPTIMIZE_PIXELS","1"},
+            {rasterSsrLightCull_?"M3D_V17_LIGHT_AABB_CULL":nullptr,rasterSsrLightCull_?"1":nullptr},
+            {nullptr,nullptr}};
+        const D3D_SHADER_MACRO lightOnly[]={{"M3D_V17_LIGHT_AABB_CULL","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO* macros=rasterSsrOptimize_?optimized:(rasterSsrLightCull_?lightOnly:nullptr);
+        ComPtr<ID3DBlob> code,diagnostics;
+        HRESULT hr=dx11::compileCached(rasterSsrSource_.c_str(),rasterSsrSource_.size(),
+            "CSE_WARP_SSR_MATERIAL_002",macros,nullptr,"PSSsrMaterial","ps_4_0",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
+        if(FAILED(hr)||FAILED(device_->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ssrMaterialPs_))){
+            error=L"SSR : shader de matériaux indisponible.";return false;
+        }
+        return true;
+    }
     bool initializeDevice(std::wstring& error) {
         D3D_FEATURE_LEVEL feature{};
         // Hardware rendering remains the default. CI can explicitly use the
@@ -2286,6 +2324,8 @@ private:
         // conservative local-light rejection are independent A/B paths.
         const D3D_SHADER_MACRO* activeMacros=
             optimizePixels?pixelMacros:(lightAabbCull?lightCullOnlyMacros:nullptr);
+        // Keep the exact raster source and macro choices for lazy SSR setup.
+        rasterSsrSource_=shaderSource;rasterSsrOptimize_=optimizePixels;rasterSsrLightCull_=lightAabbCull;
         hr=m3d::dx11::compileCached(shaderSource.c_str(),shaderSource.size(),"m3d_directx11_preview",
             activeMacros,nullptr,"PSMain","ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&psCode,&errors);
@@ -3859,6 +3899,9 @@ private:
     float giHourMix_=0.f;
     V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_,shadowEdgeTexture_;ComPtr<ID3D11ShaderResourceView> shadowEdgeSrv_;std::vector<std::array<float,4>> shadowEdgeUploadCache_;int shadowSize_=0,shadowWidth_=0,shadowPackedHeight_=0,shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
     ssr::Pass ssrPass_;
+    ComPtr<ID3D11PixelShader> ssrMaterialPs_;
+    std::string rasterSsrSource_;
+    bool rasterSsrOptimize_=false,rasterSsrLightCull_=false;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
     std::vector<zreflect::ActivePlane> zActive_;

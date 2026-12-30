@@ -24,18 +24,21 @@ bool makeScene(ID3D11Device* d,unsigned fixture,Scene& scene){
     std::vector<Point> points;
     std::mt19937 rng(170051);
     auto random=[&](){return float(rng()&0xffffu)/65535.f;};
-    const unsigned count=fixture==0?24u:180u;
+    const unsigned count=fixture==0?24u:fixture==1?180u:fixture==2?1u:2u;
     for(unsigned i=0;i<count;++i){
         float x,y,z,r;
         if(fixture==0){
             x=(random()*1.8f-.9f)*3.f;y=(random()*1.8f-.9f)*3.f;
             z=.4f+random()*5.f;r=.12f+random()*.45f;
-        }else{
+        }else if(fixture==1){
             x=(random()-.5f)*1.8f;y=(random()-.5f)*1.8f;
             z=.5f+random()*4.f;r=.5f+random()*1.8f;
+        }else{
+            // A single small face, then two exactly overlapping faces.
+            x=0.f;y=0.f;z=2.f;r=fixture==2?.12f:.8f;
         }
         // Include triangles crossing the near and far planes.
-        const float za=i%13==0?.04f:z,zb=i%17==0?12.f:z+.04f;
+        const float za=fixture>=2?z:(i%13==0?.04f:z),zb=fixture>=2?z:(i%17==0?12.f:z+.04f);
         points.push_back({x-r,y-r,za});
         points.push_back({x+r,y-r*.61f,zb});
         points.push_back({x+r*.17f,y+r,z});
@@ -51,7 +54,7 @@ bool makeScene(ID3D11Device* d,unsigned fixture,Scene& scene){
     return SUCCEEDED(d->CreateShaderResourceView(scene.vertices.Get(),&s,&scene.view));
 }
 bool run(m3d::genesis010::Visibility& visibility,ID3D11Device* d,ID3D11DeviceContext* c,
-         const Scene& scene,unsigned samples,unsigned mode,bool overflow,
+         const Scene& scene,unsigned samples,unsigned mode,unsigned overflow,
          std::vector<uint32_t>& depth,std::vector<uint32_t>& owner){
     m3d::genesis010::Params p{};
     p.forward[2]=1;p.right[0]=1;p.up[1]=1;
@@ -59,7 +62,7 @@ bool run(m3d::genesis010::Visibility& visibility,ID3D11Device* d,ID3D11DeviceCon
     p.config[1]=mode;p.config[3]=8;
     p.projection[0]=1;p.projection[1]=65.f/49.f;p.projection[2]=.08f;p.projection[3]=10.f;
     p.options[0]=samples;
-    if(overflow){p.options[2]=1;p.options[3]=2;}
+    if(overflow){p.options[2]=1;if(overflow==1)p.options[3]=2;}
     std::wstring error;
     if(!visibility.run(d,c,scene.view.Get(),nullptr,p,error,false,&scene.blocks) ||
        !visibility.read(c,depth,owner)){
@@ -75,16 +78,18 @@ int main(){
     if(FAILED(hr)||level<D3D_FEATURE_LEVEL_11_0){std::fprintf(stderr,"D3D11 WARP unavailable: %08lx\n",static_cast<unsigned long>(hr));return 1;}
     m3d::genesis010::Visibility visibility;
     unsigned cases=0;
-    for(unsigned fixture=0;fixture<2;++fixture){
+    for(unsigned fixture=0;fixture<4;++fixture){
         Scene scene;if(!makeScene(d.Get(),fixture,scene))return 1;
         for(unsigned samples:{1u,2u,4u,8u}){
             std::vector<uint32_t> refDepth,refOwner;
             if(!run(visibility,d.Get(),c.Get(),scene,samples,4,false,refDepth,refOwner))return 1;
             size_t visible=0;for(auto id:refOwner)visible+=id!=0;
             if(!visible){std::fprintf(stderr,"Empty reference image\n");return 1;}
-            for(unsigned mode:{28u,29u})for(bool overflow:{false,true}){
+            for(unsigned mode:{28u,29u,30u})for(unsigned overflow:{0u,1u,2u}){
+                if(overflow==2u&&mode!=30u)continue;
                 std::vector<uint32_t> depth,owner;
                 if(!run(visibility,d.Get(),c.Get(),scene,samples,mode,overflow,depth,owner))return 1;
+                if(depth.size()!=refDepth.size()||owner.size()!=refOwner.size())return 1;
                 size_t different=0,invalid=0;
                 for(size_t i=0;i<depth.size();++i){
                     different+=(depth[i]!=refDepth[i]||owner[i]!=refOwner[i]);
@@ -97,6 +102,6 @@ int main(){
             }
         }
     }
-    std::printf("GEN10/GEN17 WARP parity: %u comparisons passed\n",cases);
+    std::printf("GEN10/GEN17/GEN19 WARP parity: %u comparisons passed\n",cases);
     return 0;
 }
