@@ -7,6 +7,7 @@ La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
 V17.653. Sa version évolue séparément de celle du moteur.
 
 - [Dernière publication indiquée, WARP V18.049 complet avec la scène](https://github.com/glaby91/moteur3d/releases/download/warp-v18-98e043f2c06f-271be1e1a67ba88c2b1372e8cc3ed5ff40ccbbe2/CSE-WARP-Windows-x64.zip)
+- [Paquet Windows V18.051, scène téléchargée au premier lancement](https://github.com/glaby91/moteur3d/actions/runs/52794563515/artifacts/18259508328) · artefact GitHub Actions, conservation limitée
 - [Artefact Windows léger V18.049, scène téléchargée au premier lancement](https://github.com/glaby91/moteur3d/actions/runs/52731785860/artifacts/18234025261) · accès et durée de conservation des artefacts GitHub applicables
 - [Guide du moteur V18](v18/README.md) · [Feuille de route et limites](v18/docs/roadmap.md)
 
@@ -53,11 +54,7 @@ l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
   `CSE-WARP-V18.050/`. Le ZIP manuel contient ce dossier. Le ZIP du
   gestionnaire conserve sa structure interne.
 
-Les sources V18.051 ne constituent pas une publication Windows validée.
-Les liens ci-dessus restent ceux de V18.049 jusqu’à publication vérifiée.
-Les [tests Windows ciblés du rendu et de la physique](https://github.com/glaby91/moteur3d/actions/runs/52762021182)
-et la [validation PowerShell](https://github.com/glaby91/moteur3d/actions/runs/52762661408)
-ont réussi. La compilation complète du paquet Windows reste à effectuer.
+Le [build Windows complet V18.051](https://github.com/glaby91/moteur3d/actions/runs/52794563515) a réussi, avec les tests configurés et les essais de lancement du Laboratoire. Le paquet est un artefact Actions, soumis à expiration. La dernière publication de version reste V18.049. Les performances et la qualité sur la HD620 restent à vérifier sur la machine cible.
 
 ### Fonctions et contrôles
 
@@ -80,12 +77,14 @@ même commit, puis le SHA-256 du script est vérifié avant lancement.
 
 | Scénario | Usage |
 | --- | --- |
+| [Genesys GEN10 et GEN17](v18/docs/optics-genesis-051.md) | Compare GEN10, GEN17 et la variante à faces préparées sur les mêmes vues LumaTrace. |
+| [Géodes et Z-Escargot](v18/docs/z-escargot-geodes-051.md) | Compare les géodes avec et sans sélection sur DX11, LumaTrace et Vulkan. Le script propose aussi la comparaison SSR sur DX11 et LumaTrace depuis PowerShell. |
 | [Comparaison équilibrée 046](v18/docs/benchmark-paired-046.md) | Paires ABBA des options de rendu, avec marqueurs d’activation |
 | [Comparaison rapide 045](v18/docs/optimisations-backends-045.md) | Options de rendu sur le même exécutable, surtout LumaTrace et Vulkan |
 | [Comparaison ciblée 044](v18/docs/benchmark-targeted-ab-044.md) | DX11, Vulkan, LumaTrace, Compute et cycle de verrière ; comparaison entre deux exécutables si une référence est fournie |
 | [Campagne longue 043](v18/docs/benchmark-long-5h-043.md) | Mesures prolongées du rendu, de la physique, du BVH et des échanges |
 
-Les scénarios 044 et 045 prévoient **12 minutes et 25 % de marge**, soit
+Les scénarios 051, 044 et 045 prévoient **12 minutes et 25 % de marge**, soit
 **15 minutes au maximum**. Les essais principaux passent avant les essais
 complémentaires. Une limite de temps conserve les résultats partiels et se
 distingue d’un échec réel. Les CSV, JSON et journaux restent dans le dossier
