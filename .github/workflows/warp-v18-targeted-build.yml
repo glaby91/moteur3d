@@ -162,6 +162,16 @@ jobs:
             ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
           "name=$name" >> $env:GITHUB_OUTPUT
           "root=$root" >> $env:GITHUB_OUTPUT
+      - name: Verify update package identity
+        run: |
+          $root = '${{ steps.package.outputs.root }}'
+          $info = Get-Content -LiteralPath (Join-Path $root 'BUILD_INFO.json') -Raw | ConvertFrom-Json
+          if ($info.commit -cne $env:GITHUB_SHA -or $info.branch -cne $env:GITHUB_REF_NAME) {
+            throw 'Update package identity does not match this workflow'
+          }
+          if (!(Test-Path -LiteralPath (Join-Path $root 'CSE_WARP.exe') -PathType Leaf)) {
+            throw 'Update executable is missing'
+          }
       - name: Smoke test programmable scenario
         env:
           QT_QPA_PLATFORM: windows
