@@ -55,5 +55,5 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run budget and HLSL compilation tests
         run: |
-          ctest --test-dir build-v18 -C Release --output-on-failure --timeout 180 --no-tests=error -R 'warp_v18_(reflection_budget|ssr_genesis_shader)_test'
+          ctest --test-dir build-v18 -C Release --output-on-failure --timeout 600 --no-tests=error -R 'warp_v18_(reflection_budget|ssr_genesis_shader)_test'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

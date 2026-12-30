@@ -27,7 +27,7 @@ class GeodeReservation {
     uint32_t limit_,used_=0;
     std::vector<uint32_t> slots_;
 public:
-    GeodeReservation(uint32_t budget,size_t slots):limit_(std::min(budget/3,48000u)),slots_(slots,0){}
+    GeodeReservation(uint32_t budget,size_t slots):limit_((std::min)(budget/3,48000u)),slots_(slots,0){}
     bool claim(size_t slot,uint64_t cost){
         if(slot>=slots_.size()||!cost)return false;
         const uint32_t slotLimit=slot<4?8192u:512u;
