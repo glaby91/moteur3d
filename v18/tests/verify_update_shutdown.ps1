@@ -66,7 +66,13 @@ try {
         if (![WarpTestWindows]::PostMessage($dialog,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Cannot close update dialog' }
         if (!$proc.WaitForExit(120000)) { throw 'WARP did not exit after closing its update dialog' }
     }
-    $deadline = (Get-Date).AddSeconds(180)
+    Write-Host "WARP exited with code $($proc.ExitCode)."
+    if (Test-Path -LiteralPath $stage) {
+        Get-ChildItem -LiteralPath $stage | Select-Object Name,Length | Format-Table | Out-String | Write-Host
+        $statusPath = Join-Path $stage 'status.json'
+        if (Test-Path -LiteralPath $statusPath) { Get-Content -LiteralPath $statusPath | Write-Host }
+    }
+    $deadline = (Get-Date).AddSeconds(30)
     $installed = $false
     while ((Get-Date) -lt $deadline) {
         try {
@@ -77,7 +83,11 @@ try {
     }
     $log = Join-Path $stage 'install.log'
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Host }
-    if (!$installed) { throw 'Automatic installation did not complete after closing WARP' }
+    if (!$installed) {
+        Write-Host 'Final update stage contents:'
+        Get-ChildItem -LiteralPath $stage | Select-Object Name,Length | Format-Table | Out-String | Write-Host
+        throw 'Automatic installation did not complete after closing WARP'
+    }
     Write-Host 'Actual WARP shutdown and automatic update verified.'
 } finally {
     $proc.Refresh()
