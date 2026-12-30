@@ -3534,6 +3534,14 @@ private:
         if(!mesh.transparent.empty()){D3D11_BUFFER_DESC bd{};bd.ByteWidth=UINT(mesh.transparent.size()*3*sizeof(GpuVertex));bd.Usage=D3D11_USAGE_DYNAMIC;bd.BindFlags=D3D11_BIND_VERTEX_BUFFER;bd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;if(FAILED(device_->CreateBuffer(&bd,nullptr,&transparentVertices_))){error=L"Allocation du tampon des surfaces transparentes impossible.";return false;}}
         transparent_=std::move(mesh.transparent);
         transparentSort_.build(transparent_);
+        // Array layers can have different source sizes. Match each mip by
+        // texel dimensions instead of applying the array's level index to
+        // every source, which blurred smaller protected paintings one level early.
+        const auto sourceMipFor=[](const auto& chain,UINT target){
+            size_t index=0;
+            while(index+1<chain.size()&&chain[index+1].size>=target)++index;
+            return index;
+        };
         // Material textures arrive at different sizes (256..2048), but D3D11
         if(!reuseAllTextures){
         m3d::dx11::StartupTimer textureTiming("pbr_texture_prepare_upload");
@@ -3565,14 +3573,6 @@ private:
                 texSize>>=1;
         }
         UINT mipLevels=1;for(UINT size=texSize;size>1;size>>=1)++mipLevels;
-        // Array layers can have different source sizes. Match each mip by
-        // texel dimensions instead of applying the array's level index to
-        // every source, which blurred smaller protected paintings one level early.
-        const auto sourceMipFor=[](const auto& chain,UINT target){
-            size_t index=0;
-            while(index+1<chain.size()&&chain[index+1].size>=target)++index;
-            return index;
-        };
         // Compact the normal/roughness arrays without changing any texel,
         // mip dimension, albedo layer or existing scene resolution budget.
         // Signed roughness layer+1 retains the original authored-map flag.
