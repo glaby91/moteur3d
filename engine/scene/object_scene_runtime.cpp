@@ -7,11 +7,13 @@
 
 namespace cse::warp::scene {
 namespace {
-ZEscargotPolicy effectiveZEscargotPolicy(const Instance& instance) {
+ZEscargotPolicy effectiveZEscargotPolicy(const Instance& instance,const Part& part) {
     if(instance.zEscargotPolicy!=ZEscargotPolicy::Default)return instance.zEscargotPolicy;
-    // The geode has hundreds of small curved facets. Keep its local surface
-    // shading unless the scene author explicitly allows projected reflections.
-    if(instance.asset=="v17.653.asset.mirrored-geode")return ZEscargotPolicy::Disabled;
+    if(instance.asset=="v17.653.asset.mirrored-geode") {
+        // Only the authored exterior facets receive projected reflections.
+        const bool exterior=std::find(part.semantic.begin(),part.semantic.end(),"reflector")!=part.semantic.end();
+        return exterior?ZEscargotPolicy::Allowed:ZEscargotPolicy::Disabled;
+    }
     return ZEscargotPolicy::Default;
 }
 }
@@ -110,7 +112,7 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
             }
             DrawItem item;
             item.instanceId = id;
-            item.zEscargotPolicy=effectiveZEscargotPolicy(instance);
+            item.zEscargotPolicy=effectiveZEscargotPolicy(instance,part);
             item.assetId = asset.id;
             item.partId = part.id;
             item.meshId = part.mesh;
@@ -136,12 +138,15 @@ bool Runtime::setZEscargotPolicy(const std::string& instanceId,ZEscargotPolicy p
     if(instance==scene_.instances.end())return false;
     if(instance->second.zEscargotPolicy==policy)return true;
     instance->second.zEscargotPolicy=policy;
-    const auto effective=effectiveZEscargotPolicy(instance->second);
+    const auto& parts=scene_.assets.at(instance->second.asset).parts;
     const auto draws=drawItemsByInstance_.find(instanceId);
     ++revision_;
     if(draws!=drawItemsByInstance_.end())
         for(const auto index:draws->second) {
-            drawItems_[index].zEscargotPolicy=effective;
+            const auto part=std::find_if(parts.begin(),parts.end(),[&](const Part& p){
+                return p.id==drawItems_[index].partId;
+            });
+            drawItems_[index].zEscargotPolicy=part==parts.end()?policy:effectiveZEscargotPolicy(instance->second,*part);
             drawItems_[index].transformRevision=revision_;
             markDrawItemChanged(index);
         }

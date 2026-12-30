@@ -152,3 +152,24 @@ conservent leurs ressources jusqu’à leur libération. Enregistrer les
 transformations et états des scripts des objets modifiés avant le déchargement,
 puis les restaurer au chargement. Valider le débit disque, la mémoire résidente,
 les temps de publication et les collisions lors des franchissements de cellule.
+
+## Reflets et effets de surface · suivi V18.054
+
+- Z-Escargot ciblé sur les faces des géodes et les miroirs polis. Corrections
+  préparées pour les identités V18, le suivi des sources et la résolution des
+  miroirs principaux. Validation visuelle et coût GPU à mesurer.
+- SSR sélectif et sondes locales en complément de Z-Escargot. Coordination
+  disponible dans V18.053. Vérifier les transitions et les objets hors écran.
+- Filtrage temporel du SSR disponible à l’arrêt. Étudier une reprojection
+  pendant le déplacement et mesurer les erreurs aux disocclusions.
+- Bloom HDR et occlusion ambiante disponibles en option. Valider leur coût et
+  leur composition sur la HD620.
+- Textures des fresques protégées à la résolution de la source sur DX11.
+  Vérifier les mipmaps, l’anisotropie et le rendu dans les reflets.
+- Réduire les recherches sur les surfaces rugueuses et les objets invisibles.
+  Mesurer chaque fonction avec les parcours de référence.
+- Conserver la physique spécialisée de la verrière. Étudier les contacts
+  complexes et les objets rapides si un besoin concret apparaît.
+- Comparer chaque évolution à la référence WARP sur la HD620, en qualité,
+  temps CPU et GPU et mémoire. Le scénario `mirrors-054` prépare la comparaison
+  des reflets. Aucun gain chiffré n’a encore été validé.

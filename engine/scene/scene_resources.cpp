@@ -260,7 +260,7 @@ bool loadMaterialResource(const QString& path, MaterialResource& out, QString& e
     // Preserve the same optional authored material fields used by the
     // retained raster backend when they are stored at the material root.
     for(const char* key:{"rasterLighting","reflectivity","roughnessScale",
-                         "thinWalled","absorption","thickness","planarReflection",
+                         "thinWalled","absorption","thickness","planarReflection","textureDetail",
                          "waterSurface","surfaceModel"}){
         const auto value=root.value(QLatin1String(key));
         if(!value.isUndefined())sourceObject.insert(QLatin1String(key),value);

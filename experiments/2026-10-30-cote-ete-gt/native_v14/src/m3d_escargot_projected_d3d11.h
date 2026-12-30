@@ -244,7 +244,8 @@ class ProjectedOptics {
         size_t rangeIndex=0;std::vector<std::array<float,4>> usedTiles;
         for(const auto& r:plan.projectedRanges){
             if(!r.receiver||r.receiver>objects||r.blockFirst!=next||uint64_t(r.blockFirst)+r.blockOpaque+r.blockTransparent>blocks.size()||
-               (r.resolutionPercent!=25&&r.resolutionPercent!=35&&r.resolutionPercent!=50&&r.resolutionPercent!=75)||r.x<0||r.y<0||r.w<=0||r.h<=0||int64_t(r.x)+r.w>w||int64_t(r.y)+r.h>h){error=L"Object007 invalid draw range";return false;}
+               (r.resolutionPercent!=25&&r.resolutionPercent!=35&&r.resolutionPercent!=50&&r.resolutionPercent!=75&&
+                 !(r.resolutionPercent==100&&rangeIndex<4&&plan.data[3]>.5f))||r.x<0||r.y<0||r.w<=0||r.h<=0||int64_t(r.x)+r.w>w||int64_t(r.y)+r.h>h){error=L"Object007 invalid draw range";return false;}
             uint64_t solid=0,alpha=0;uint32_t priorWidth=0;
             for(uint32_t k=0;k<r.blockOpaque+r.blockTransparent;++k){
                 const auto& b=blocks[r.blockFirst+k];const bool isAlpha=k>=r.blockOpaque;
@@ -269,7 +270,10 @@ class ProjectedOptics {
         if(next!=blocks.size()||total>triangleCap*3||work>triangleCap*3){error=L"Object007 geometry budget exceeded";return false;}
         ID3D11ShaderResourceView* none=nullptr;c->PSSetShaderResources(8,1,&none);
         if(plan.projectedRanges.empty())return true;
-        const int tw=std::max(1,w*3/4),th=std::max(1,h*3/4);
+        // Full-size primary mirrors share the same target array. Atlas tiles
+        // retain their bounded 75% packing region.
+        const bool fullResolution=plan.data[3]>.5f;
+        const int tw=std::max(1,fullResolution?w:w*3/4),th=std::max(1,fullResolution?h:h*3/4);
         if(!ensureOpticalSampler(d,error)||!shaders(d,error)||!residentShaders(d,error)||!targets(d,tw,th,uint32_t(std::min<size_t>(5,plan.projectedRanges.size())),error))return false;
         float day=0;V sun{};escargotLightingSnapshot(day,sun);
         const std::array<float,12> shadowKey={sh.base.x,sh.base.y,sh.base.z,sh.right.x,sh.right.y,sh.right.z,sh.up.x,sh.up.y,sh.up.z,sh.span,sh.dist,float(sh.size)};

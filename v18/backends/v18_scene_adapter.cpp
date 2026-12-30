@@ -238,6 +238,23 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
         out.absorptionCoefficient={channels[0],channels[1],channels[2]};
     }
 
+    const auto detailValue=authored.value(QStringLiteral("textureDetail"));
+    if(!detailValue.isUndefined() && !detailValue.isObject()){
+        error="Invalid textureDetail: "+out.name;return false;
+    }
+    const auto detail=detailValue.toObject();
+    const auto mode=detail.value(QStringLiteral("mode")).toString(QStringLiteral("auto"));
+    if(mode!=QStringLiteral("auto") && mode!=QStringLiteral("preserve")){
+        error="Invalid textureDetail.mode: "+out.name;return false;
+    }
+    const auto minimum=detail.value(QStringLiteral("minResolution"));
+    if(!minimum.isUndefined() && (!minimum.isDouble() || minimum.toDouble()!=minimum.toInt() ||
+       minimum.toInt()<64 || minimum.toInt()>2048 || (minimum.toInt()&(minimum.toInt()-1)))){
+        error="Invalid textureDetail.minResolution: "+out.name;return false;
+    }
+    const bool artwork=out.name=="cse_energetik_fresco" || out.name=="cse_personnage_facade" ||
+                       out.name=="v653_zorb_mural";
+    const bool preserve=detailValue.isUndefined()?artwork:mode==QStringLiteral("preserve");
     const QImage albedo = textureImage(scene, src.base_color_texture, error);
     if (!error.empty()) return false;
     if (!albedo.isNull()) {
@@ -248,6 +265,14 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
             const auto* row = reinterpret_cast<const QRgb*>(albedo.constScanLine(int(y)));
             for (uint32_t x = 0; x < level.size; ++x)
                 level.p[size_t(y) * level.size + x] = packRgb(row[x]);
+        }
+        if(preserve && level.size>=64){
+            const int floor=minimum.isUndefined()?int(level.size):minimum.toInt();
+            if(floor>int(level.size)){error="Protected artwork exceeds source resolution: "+out.name;return false;}
+            out.preserveTextureDetail=true;
+            out.minimumTextureResolution=uint32_t(floor);
+        }else if(preserve && !detailValue.isUndefined()){
+            error="Protected artwork source is too small: "+out.name;return false;
         }
         out.colorMip.push_back(std::move(level));
         out.imageAlbedo = true;

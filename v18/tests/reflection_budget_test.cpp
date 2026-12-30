@@ -1,4 +1,5 @@
 #include "../../v17/escargot/reflection_budget.h"
+#include "../../v17/escargot/ze2_temporal.h"
 #include <iostream>
 #include <limits>
 
@@ -13,6 +14,13 @@ int main(){
     CHECK(!geodeExterior("v653_zorb_facet_007_0_in"));
     CHECK(!geodeExterior("v653_zorb_frame_left"));
     CHECK(!geodeExterior("other_v653_zorb_facet_007_0_out"));
+    CHECK(geodeExterior("v18_0123456789abcdef",true,true));
+    CHECK(!geodeExterior("v18_0123456789abcdef",true,false));
+    CHECK(!geodeExterior("v18_0123456789abcdef",false,true));
+    CHECK(geodeExterior("v653_zorb_facet_007_0_out",false,false));
+    CHECK(m3d::escargot::ze2::holdSources(.01f,4.f,.001f,1.f,2,960,3));
+    CHECK(!m3d::escargot::ze2::holdSources(1.f,4.f,.001f,1.f,2,960,3));
+    CHECK(!m3d::escargot::ze2::holdSources(.01f,4.f,.001f,1.f,20,960,3));
 
     GeodeReservation reservation(120000,6);
     CHECK(!reservation.claim(6,32));

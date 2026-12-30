@@ -509,7 +509,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "021",
+      "revision": "022",
       "engines": [
         "v17"
       ],
@@ -582,7 +582,7 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "026",
+      "revision": "027",
       "engines": [
         "v16",
         "v17",
@@ -865,7 +865,7 @@
     },
     {
       "id": "genesis_coverage_lab",
-      "revision": "019",
+      "revision": "020",
       "engines": [
         "v17",
         "v18"
@@ -914,7 +914,7 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v18"
       ],
@@ -952,7 +952,7 @@
     },
     {
       "id": "scene_resources",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
@@ -966,7 +966,7 @@
     },
     {
       "id": "object_scene_runtime",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v18"
       ],

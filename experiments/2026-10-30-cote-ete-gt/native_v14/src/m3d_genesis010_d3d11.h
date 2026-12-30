@@ -966,11 +966,21 @@ inline std::string shadeSource(){
  s+=std::string(kShader)+kShadow005Continuation+kEscargotGpuShader+kShaderAfterEscargot+kShaderPart2;
  // Same material, shadow, local-light, LT radiance and display functions.
  // Compute has no implicit derivatives and no pixel-stage discard.
- const auto start=s.find("float4 PSMain(VSOut i):SV_TARGET {");
- const auto body=s.find("    float3 base=lt2RasterAlbedo",start);
- const auto end=s.find("    color=lt2RasterDisplay(color);",body);
- if(start==std::string::npos||body==std::string::npos||end==std::string::npos)return {};
- s=s.substr(0,start)+"float4 GenesisShade(VSOut i,float2 artworkDdx,float2 artworkDdy,float3 dpdx,float3 dpdy){\n"+s.substr(body,end-body)+"    return float4(lt2RasterDisplay(color),1.0);\n}\n";
+ // Raster shading now lives in shadeMain. Preserve its complete material
+ // evaluation while supplying explicit derivatives to the compute entry.
+ const std::string signature="float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed) {";
+ const auto start=s.find(signature);
+ const auto end=s.find("\nfloat4 PSMain(VSOut i):SV_TARGET",start);
+ const std::string derivatives="    float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);\n    float3 dpdx=ddx(i.world),dpdy=ddy(i.world);";
+ if(start==std::string::npos||end==std::string::npos||end<=start)return {};
+ std::string shade=s.substr(start,end-start);
+ const auto deriv=shade.find(derivatives);
+ if(deriv==std::string::npos)return {};
+ shade.replace(deriv,derivatives.size(),"");
+ shade.replace(0,signature.size(),
+     "float4 GenesisShade(VSOut i,float2 artworkDdx,float2 artworkDdy,float3 dpdx,float3 dpdy){\n"
+     "    bool hybridRoute=false;float3 hdr=0;float opticalUsed=0;");
+ s=s.substr(0,start)+shade;
  for(size_t p=0;(p=s.find("discard;",p))!=std::string::npos;)s.replace(p,8,"return;");
  return s+R"GENESIS(
 Buffer<uint> genesisOwner : register(t41);

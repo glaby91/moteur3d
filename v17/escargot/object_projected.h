@@ -140,16 +140,32 @@ class Session {
     // Backend capacity may be lower than the ZE2 atlas capacity.
     uint32_t receiverCapacity_=128u;
 
-    // Simple low-transmission panels can use exact projected vertex extrema. A panel
-    // crossing the near plane falls back to the clipped box, also on the worker.
+    // A polished receiver is already associated with a verified optical plane.
+    bool polishedMirror(const ReceiverPatch& patch)const{
+        const auto& a=patch.candidate;
+        const auto& mat=rt_.renderScene.mat[a.material];
+        return patch.plane.valid&&!waterMaterial(mat)&&transmission(mat)<.10f&&
+            mat.metallic>=.8f&&a.opticalRoughness<=.15f;
+    }
+    // Project the vertices of small panels and planar multi-triangle mirrors.
+    // Near-plane crossings retain the conservative clipped bounds.
     bool panel(const ReceiverPatch& patch,const Camera& c,int w,int h,Rect& box,
                ze2::Visibility* mask=nullptr,size_t id=0)const{
         const auto& a=patch.candidate;
         const auto& o=rt_.objects[int(a.object)-1];
         const auto& mat=rt_.renderScene.mat[a.material];
-        if(o.triangleCount<1||o.triangleCount>2||waterMaterial(mat)||transmission(mat)>=.10f)return false;
+        constexpr int maxPanelTriangles=64;
+        if(o.triangleCount<1||o.triangleCount>maxPanelTriangles||waterMaterial(mat)||transmission(mat)>=.10f)return false;
+        if(o.triangleCount>2){
+            if(!polishedMirror(patch))return false;
+            for(int i=0;i<o.triangleCount;++i){
+                const auto& t=rt_.renderScene.obj[o.firstTriangle+i];
+                for(V point:{t.a,t.b,t.c})
+                    if(std::abs(dot(point-patch.plane.p,patch.plane.n))>.003f)return false;
+            }
+        }
         int left=w,top=h,right=0,bottom=0;
-        ze2::Point vertices[6];
+        ze2::Point vertices[3*maxPanelTriangles];
         int n=0;bool crossing=false;
         for(int i=0;i<o.triangleCount;++i){
             const auto& t=rt_.renderScene.obj[o.firstTriangle+i];
@@ -188,6 +204,7 @@ class Session {
     uint32_t ze2MaxBudget_=400000;
     bool ze2AutoBudget_=true;
     bool compactAtlas_=false;
+    bool fullMirrorResolution_=false,allowFullMirrorResolution_=false;
     // A small spatial history per active panel, independent of atlas slot.
     // Store identifiers only. No colour, depth or camera-dependent shading.
     struct Anchor {
@@ -676,13 +693,13 @@ class Session {
         std::vector<std::map<uint32_t,uint32_t>> discovered(admitted.size());
         std::vector<unsigned char> held(admitted.size());
         std::vector<const Anchor*> selectedAnchors(admitted.size());
-        if(!panelField)anchors_.clear();
-        else if(temporal_){
+        if(!temporal_)anchors_.clear();
+        else{
             for(auto it=anchors_.begin();it!=anchors_.end();){
                 if(!locked_.count(it->first))it=anchors_.erase(it);
                 else ++it;
             }
-            for(size_t k=0;k<admitted.size();++k)if(mirrorPanel(admitted[k])){
+            for(size_t k=0;k<admitted.size();++k)if(mirrorPanel(admitted[k])||polishedMirror(admitted[k])){
                 if(atomicSlot(k))continue;
                 selectedAnchors[k]=stableAnchor(admitted[k],c,w);
                 held[k]=selectedAnchors[k]!=nullptr;
@@ -1056,6 +1073,16 @@ class Session {
             std::sort(rw.alpha.begin(),rw.alpha.end(),[](const AlphaBlock& x,const AlphaBlock& y){return x.depth==y.depth?x.block.first<y.block.first:x.depth>y.depth;});
         }
         m.sortMs+=ms(stage);stage=Clock::now();
+        // Allocate full-size targets only after a large polished mirror is visible.
+        // Keep the choice for the session to avoid reallocating while moving.
+        if(ze2_&&allowFullMirrorResolution_&&!fullMirrorResolution_)
+            for(size_t k=0;k<std::min<size_t>(maxReceivers,admitted.size());++k){
+                const auto& b=admitted[k].candidate.bounds;
+                if(polishedMirror(admitted[k])&&uint64_t(b.w)*b.h>=4096u)
+                    fullMirrorResolution_=true;
+            }
+        plan.data[3]=fullMirrorResolution_?1.f:0.f;
+        const uint32_t targetPercent=fullMirrorResolution_?100u:75u;
         for(size_t k=0;k<admitted.size();++k){
             const auto& a=admitted[k].candidate;const auto p=admitted[k].plane;auto& rw=work[k];
             LockedSources next;
@@ -1063,7 +1090,8 @@ class Session {
                 std::sort(source.second.begin(),source.second.end());
                 next.emplace(source.first,std::move(source.second));
             }
-            if(temporal_&&panelField&&!atomicSlot(k)&&!held[k]&&!next.empty()&&mirrorPanel(admitted[k])){
+            if(temporal_&&!atomicSlot(k)&&!held[k]&&!next.empty()&&
+               (mirrorPanel(admitted[k])||polishedMirror(admitted[k]))){
                 auto& history=anchors_[admitted[k].index];
                 if(history.size()>=8)history.pop_front();
                 history.push_back({c.eye,c.f,c.u,a.bounds,{}});
@@ -1090,6 +1118,7 @@ class Session {
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
             r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?(compactAtlas_?35u:50u):opticalPercent(a.opticalRoughness);
             if(atomicSources_&&panelField&&mirrorPanel(admitted[k])&&k<maxReceivers)r.resolutionPercent=75u;
+            if(fullMirrorResolution_&&k<maxReceivers&&polishedMirror(admitted[k]))r.resolutionPercent=100u;
             if(atomicSources_&&extra&&k>=maxReceivers)r.resolutionPercent=atlasTiles_[k-maxReceivers].percent;
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
@@ -1103,8 +1132,8 @@ class Session {
             plan.data[at+1]=p.n.x;plan.data[at+2]=p.n.y;plan.data[at+3]=p.n.z;
             const size_t meta=4*(size_t(rt_.objects.size())+1+size_t(a.object));
             plan.data[meta]=dot(p.p,p.n);
-            plan.data[meta+1]=float(opticalDimension(w,r.resolutionPercent))/opticalDimension(w,75);
-            plan.data[meta+2]=float(opticalDimension(h,r.resolutionPercent))/opticalDimension(h,75);
+            plan.data[meta+1]=float(opticalDimension(w,r.resolutionPercent))/opticalDimension(w,targetPercent);
+            plan.data[meta+2]=float(opticalDimension(h,r.resolutionPercent))/opticalDimension(h,targetPercent);
             if(extra&&k>=maxReceivers){
                 const auto& t=atlasTiles_[k-maxReceivers];
                 plan.data[at]=float(atlas010::atlasSlice);
@@ -1121,7 +1150,8 @@ class Session {
         m.emitMs+=ms(stage);
     }
 public:
-    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false,uint32_t receiverCapacity=128u,bool measuredBudget=false):rt_(rt),budget_(measuredBudget),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2),receiverCapacity_(std::clamp(receiverCapacity,1u,128u)){
+    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false,uint32_t receiverCapacity=128u,bool measuredBudget=false,bool fullMirrorResolution=false):rt_(rt),budget_(measuredBudget),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2),receiverCapacity_(std::clamp(receiverCapacity,1u,128u)){
+        allowFullMirrorResolution_=fullMirrorResolution;
         if(!objectMap(rt,owners_))return;
         const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
         const auto& options=cse::warp::optical::currentOptions();
@@ -1187,9 +1217,14 @@ public:
         {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){patches_[i].index=i;objects.insert(patches_[i].candidate.object);}curvedCount_=uint32_t(catalogue_.size()-objects.size());}
         if(adaptive_&&!sources_.empty()){
             sourceOrder_.resize(sources_.size());geodeSource_.assign(size_t(rt.objects.size())+1,0);
+            const auto authoredInstances=zreflect::authored(db,"instances");
             for(size_t i=0;i<sources_.size();++i){
                 sourceOrder_[i]=i;const uint32_t id=sources_[i].id;
-                if(ze2_&&geodeExterior(rt.objects[int(id)-1].id.toStdString())){
+                const auto& object=rt.objects[int(id)-1];
+                const auto semantics=authoredInstances.value(object.id).value(QStringLiteral("semantic")).toArray();
+                const bool geode=semantics.contains(QJsonValue(QStringLiteral("geode")));
+                const bool reflector=semantics.contains(QJsonValue(QStringLiteral("reflector")));
+                if(ze2_&&geodeExterior(object.id.toStdString(),geode,reflector)){
                     geodeSource_[id]=1;geodeOrder_.push_back(i);
                 }
             }
@@ -1308,7 +1343,9 @@ public:
         std::vector<unsigned char> frontMirror;
         unsigned mirrorPixels=0;
         if(dense){
-            if(spiral)frontMirror.resize(patches_.size());
+            // Visibility is already available here even when optional ray probes
+            // are disabled. Keep visible polished mirrors in the primary set.
+            frontMirror.resize(patches_.size());
             const int scale=spiral?3:1;
             ze2::Visibility mask(160*scale,90*scale);
             std::vector<bool> simple(candidates.size());
@@ -1319,7 +1356,7 @@ public:
             const auto hits=mask.counts(candidates.size());
             for(size_t i=0;i<candidates.size();++i){
                 auto& p=candidates[i];
-                if(spiral&&simple[i]&&hits[i]){
+                if(simple[i]&&hits[i]){
                     const auto& mat=rt_.renderScene.mat[p.candidate.material];
                     if(mat.metallic>=.8f){
                         frontMirror[p.index]=1;
@@ -1341,7 +1378,8 @@ public:
                 if(aLocked!=bLocked)return aLocked;
             }
             if(a.candidate.priority!=b.candidate.priority)return a.candidate.priority>b.candidate.priority;
-            return a.area>b.area;});
+            if(a.area!=b.area)return a.area>b.area;
+            return a.index<b.index;});
         // Large glass bounds must not evict an entire group of visible
         // small mirrors. Protect water and the four primary objects first.
         // Grow the reservation by aggregate coverage, not by panel size.

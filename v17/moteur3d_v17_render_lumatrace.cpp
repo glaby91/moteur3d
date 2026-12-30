@@ -74,7 +74,7 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     }
     QString objectFailure;
     if(!config.objectGpu&&!config.legacy){
-        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2,128u,true);
+        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2,128u,true,true);
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;
         const bool async=!rasterBackend&&request.lt2PrepEnabled&&request.directPresent&&adaptive&&request.lt2VisibilityExchange;

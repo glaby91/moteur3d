@@ -21,6 +21,12 @@ inline bool geodeExterior(std::string_view id) {
            (id.size()>=left.size()&&id.substr(id.size()-left.size())==left);
 }
 
+// V18 replaces legacy names with stable IDs. Its draw semantics retain the
+// authored geode and reflector markers, including on the shared left assembly.
+inline bool geodeExterior(std::string_view id,bool geode,bool reflector) {
+    return (geode&&reflector)||geodeExterior(id);
+}
+
 // A bounded reservation prevents many small facets from consuming the whole
 // optical plan. Slots beyond the four primary receivers get a smaller share.
 class GeodeReservation {
