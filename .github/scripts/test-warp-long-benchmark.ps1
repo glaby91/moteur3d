@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+$SaveImages = $false
 $utf8 = [Text.UTF8Encoding]::new($false)
 $MaxMinutes = 300
 $root = (Get-Location).Path
