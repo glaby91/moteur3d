@@ -1,13 +1,13 @@
 # CSE WARP — moteur 3D
 
-## État actuel · WARP V18.049
+## État des sources · WARP V18.050
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
 V17.653. Sa version évolue séparément de celle du moteur.
 
-- [Télécharger WARP V18.049 complet avec la scène](https://github.com/glaby91/moteur3d/releases/download/warp-v18-98e043f2c06f-271be1e1a67ba88c2b1372e8cc3ed5ff40ccbbe2/CSE-WARP-Windows-x64.zip)
-- [Artefact Windows léger, scène téléchargée au premier lancement](https://github.com/glaby91/moteur3d/actions/runs/52731785860/artifacts/18234025261) · accès et durée de conservation des artefacts GitHub applicables
+- [Dernière publication indiquée, WARP V18.049 complet avec la scène](https://github.com/glaby91/moteur3d/releases/download/warp-v18-98e043f2c06f-271be1e1a67ba88c2b1372e8cc3ed5ff40ccbbe2/CSE-WARP-Windows-x64.zip)
+- [Artefact Windows léger V18.049, scène téléchargée au premier lancement](https://github.com/glaby91/moteur3d/actions/runs/52731785860/artifacts/18234025261) · accès et durée de conservation des artefacts GitHub applicables
 - [Guide du moteur V18](v18/README.md) · [Feuille de route et limites](v18/docs/roadmap.md)
 
 Extraire toute l’archive dans un dossier accessible en écriture. Lancer
@@ -15,6 +15,28 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.050
+
+- Préparation partagée des lumières raster, avec invalidation par révision de
+  lumière. Vulkan réutilise aussi les tableaux CPU de parité inchangés.
+- Refit clairsemé du BVH physique. Les changements de topologie reconstruisent
+  l’arbre. Les déplacements denses gardent un refit complet.
+- **Étalonnage de l’image** commun aux backends, désactivé par défaut. Saturation,
+  contraste et vignettage s’appliquent après rendu. En présentation native,
+  cette option impose une lecture CPU et un nouvel envoi GPU.
+- Variante DX11 expérimentale de rejet des lumières nulles, désactivée par
+  défaut. Les gains GPU et la parité visuelle restent à mesurer sur le matériel cible.
+- [Références techniques et décisions](v18/docs/README-techniques.md) réunissent
+  Khronos, Rastertek, PCSX2, GDC, Richard’s Software, Microsoft, Jolt et O3DE.
+  Aucun code tiers n’est intégré.
+- [Consigne générale de continuité](v17/docs/PROMPT_CONTINUITE_CSE_WARP.md)
+  exige un dossier de livraison portant la version exacte, par exemple
+  `CSE-WARP-V18.050/`. Le ZIP manuel contient ce dossier. Le ZIP du
+  gestionnaire conserve sa structure interne.
+
+Les sources V18.050 ne constituent pas une publication Windows validée.
+Les liens ci-dessus restent ceux de V18.049 jusqu’à publication vérifiée.
 
 ### Fonctions et contrôles
 
@@ -37,6 +59,7 @@ même commit, puis le SHA-256 du script est vérifié avant lancement.
 
 | Scénario | Usage |
 | --- | --- |
+| [Comparaison équilibrée 046](v18/docs/benchmark-paired-046.md) | Paires ABBA des options de rendu, avec marqueurs d’activation |
 | [Comparaison rapide 045](v18/docs/optimisations-backends-045.md) | Options de rendu sur le même exécutable, surtout LumaTrace et Vulkan |
 | [Comparaison ciblée 044](v18/docs/benchmark-targeted-ab-044.md) | DX11, Vulkan, LumaTrace, Compute et cycle de verrière ; comparaison entre deux exécutables si une référence est fournie |
 | [Campagne longue 043](v18/docs/benchmark-long-5h-043.md) | Mesures prolongées du rendu, de la physique, du BVH et des échanges |
@@ -56,11 +79,27 @@ de sortie. Les temps de worker incluent la lecture des pixels vers l’hôte.
 | 18.047 | Réutilisation des entrées de caméra et d’éclairage inchangées. Suppression des ombres inutilisées par Compute. |
 | 18.048 | Correction de la liaison de la direction solaire dans les modules de rendu. |
 | 18.049 | Budget des campagnes corrigé, brume expérimentale, scripts de scène et physique des corps rigides. |
+| 18.050 | Préparation raster partagée, refit physique localisé, étalonnage commun et comparaison 046. |
 
-Révisions de modules en 18.049 parmi les plus concernées
-`d3d11_raster` 039, `vulkan_raster` 023, `render_request` 008,
-`physics_runtime_v18` 003, `z_atmosphere_v18` 003 et `v18_viewer` 020.
+Révisions des modules modifiés en 18.050
+
+| Module | Révision |
+| --- | --- |
+| `d3d11_raster_shader` | 019 |
+| `raster_light_pack` | 001 |
+| `d3d11_raster` | 040 |
+| `vulkan_raster` | 024 |
+| `z_escargot` | 019 |
+| `image_grade_v18` | 001 |
+| `render_request` | 009 |
+| `physics_runtime_v18` | 004 |
+| `backend_frame_v18` | 004 |
+| `v18_viewer` | 021 |
+| `benchmark_catalog_v18` | 003 |
+
 Le [registre complet](engine/render_modules.json) reste la référence.
+L’algorithme optique LumaTrace conserve sa révision. Les changements de préparation
+communs sont décrits dans les modules concernés.
 
 ## Mises à jour
 

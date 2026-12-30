@@ -127,7 +127,8 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
         return false;
     }
 
-    if (!std::isfinite(request.options.exposure) || request.options.exposure < 0.0 ||
+    if (!validImageGrade(request.options.imageGrade) ||
+        !std::isfinite(request.options.exposure) || request.options.exposure < 0.0 ||
         request.options.exposure > 10000.0 ||
         !std::isfinite(request.options.rainIntensity) || request.options.rainIntensity < 0 ||
         request.options.rainIntensity > 1 || request.options.rainMode > 2 ||

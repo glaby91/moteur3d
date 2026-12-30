@@ -93,6 +93,7 @@ BackendHost::~BackendHost() { close(); }
 void BackendHost::close() {
     presenter_.reset();
     forceReadback_=false;
+    nativePresented_=false;
     if (api_ && scene_) api_->destroy_scene(instance_, scene_);
     scene_ = nullptr;
     if (api_ && instance_) api_->destroy(instance_);
@@ -312,7 +313,15 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     const bool displayNative=request.output.kind==render::OutputKind::NativeTarget && request.output.native.window;
     const auto route=presentationRoute(displayNative,
         (api_->get_info()->capabilities & CSE_WARP_CAP_NATIVE_PRESENT)!=0,
-        forceReadback_ || request.options.snailVision);
+        forceReadback_ || request.options.snailVision ||
+        render::imageGradeActive(request.options.imageGrade));
+    // Release a native swapchain before presenting through the upload path.
+    if(displayNative && route!=PresentationRoute::NativeBackend && nativePresented_){
+        const QString selected=id_;
+        close();
+        if(!select(selected,error))return false;
+        return render(request,image,error,diagnostics,trace);
+    }
     const bool backendNative=route==PresentationRoute::NativeBackend;
     if (backendNative) presenter_.reset();
     image={};
@@ -497,6 +506,16 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
         }
     }
+    if(backendNative)nativePresented_=true;
+    const bool gradeActive=render::imageGradeActive(request.options.imageGrade);
+    if(gradeActive){
+        if(image.isNull() || image.format()!=QImage::Format_ARGB32 ||
+           !render::applyImageGradeArgb32(image.bits(),extent.width,extent.height,
+               std::size_t(image.bytesPerLine()),request.options.imageGrade)){
+            error=QStringLiteral("Étalonnage de l’image impossible");
+            return false;
+        }
+    }
     const bool gpuRain=backendDiag.value("weather").toObject().value("rain_applied").toBool();
     const bool rainDrawn=gpuRain || drawRain(image,request);
     resolve.finish();
@@ -512,6 +531,8 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         if(request.options.functionProfiling && passes>1) data.insert("function_profile",combinedProfile);
         if(passes>1 && !combinedUpdate.isEmpty())data.insert("scene_update",combinedUpdate);
         data.insert("presentation",backendNative ? "native_gpu" : displayNative ? "gpu_upload" : "offscreen");
+        data.insert("image_grade",QJsonObject{{"applied",gradeActive},{"stage","host_argb32"},
+            {"readback_required",gradeActive && displayNative}});
         data.insert("rain",QJsonObject{{"requested",request.options.rainMode!=0},
             {"drawn",rainDrawn},{"strength",requestedRain(request)},
             {"implementation",gpuRain ? "gpu_depth" : rainDrawn ? "cpu_preview" : "off"}});

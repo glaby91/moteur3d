@@ -41,6 +41,8 @@ struct RenderSettingsPanel::Impl {
     QComboBox *preset{}, *aniso{}, *lod{}, *lt{}, *gi{};
     QSpinBox *samples{}, *bounces{};
     QDoubleSpinBox *atmosphereGain{}, *fogDensity{}, *fogHeight{}, *fogFalloff{};
+    QDoubleSpinBox *gradeSaturation{}, *gradeContrast{}, *gradeVignette{};
+    QCheckBox *gradeEnabled{};
     QCheckBox *atmosphere{}, *fogEnabled{};
     QCheckBox *ltPrepare{}, *directDenoise{};
     QCheckBox *memSplit{}, *memTextures{}, *memGrid{}, *memShared{}, *memDepth{}, *memTiming{};
@@ -70,6 +72,16 @@ struct RenderSettingsPanel::Impl {
         balance=toggle(light,"Équilibre lumineux et couleurs",true);
         filmic=toggle(light,"Compression tonale filmique",false);
         clouds=toggle(light,"Nuages animés",false);
+        auto* grade=section(layout,"Étalonnage de l’image");
+        gradeEnabled=toggle(grade,"Activer après rendu · lecture CPU",false);
+        gradeEnabled->setToolTip("Force la lecture de l’image et peut ralentir la présentation native.");
+        auto gradeValue=[grade](const QString& label,double lo,double hi,double initial){
+            auto* value=new QDoubleSpinBox;value->setRange(lo,hi);value->setDecimals(2);
+            value->setSingleStep(.05);value->setValue(initial);grade->addRow(label,value);return value;
+        };
+        gradeSaturation=gradeValue("Saturation",0,2,1);
+        gradeContrast=gradeValue("Contraste",.5,2,1);
+        gradeVignette=gradeValue("Vignettage",0,1,.12);
         auto* optical=section(layout,"Optique et LumaTrace");
         lt=choices(optical,"LumaTrace",{{"LT1",1},{"LT2",2},{"LT2.5",25}},25);
         ltPrepare=toggle(optical,"Préparation LT2 en arrière-plan",true);
@@ -146,12 +158,12 @@ struct RenderSettingsPanel::Impl {
         QObject::connect(zr,&QCheckBox::toggled,owner,[this](bool on) {
             if (on) { QSignalBlocker block(esc); esc->setChecked(false); } publish();
         });
-        for (auto* box:{memSplit,memTextures,memGrid,memShared,memDepth,memTiming,ltPrepare,directDenoise,atmosphere,fogEnabled,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
+        for (auto* box:{gradeEnabled,memSplit,memTextures,memGrid,memShared,memDepth,memTiming,ltPrepare,directDenoise,atmosphere,fogEnabled,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
                         ze2,temporal,shared,atomic,width,progressive,denoise,edge,fast})
             QObject::connect(box,&QCheckBox::toggled,owner,[this](bool){publish();});
         for (auto* box:{lt,gi})
             QObject::connect(box,&QComboBox::currentIndexChanged,owner,[this](int){publish();});
-        for(auto* value:{atmosphereGain,fogDensity,fogHeight,fogFalloff})
+        for(auto* value:{atmosphereGain,fogDensity,fogHeight,fogFalloff,gradeSaturation,gradeContrast,gradeVignette})
             QObject::connect(value,&QDoubleSpinBox::valueChanged,owner,[this](double){publish();});
         for (auto* box:{samples,bounces})
             QObject::connect(box,&QSpinBox::valueChanged,owner,[this](int){publish();});
@@ -180,6 +192,10 @@ struct RenderSettingsPanel::Impl {
         const std::pair<const char*,QCheckBox*> memoryChecks[]={{"memorySplit",memSplit},{"memoryTextures",memTextures},
             {"memoryGrid",memGrid},{"memoryShared",memShared},{"memoryDepth",memDepth},{"memoryTiming",memTiming}};
         for(const auto& entry:memoryChecks) entry.second->setChecked(settings.value(QString("Render/")+entry.first,true).toBool());
+        gradeEnabled->setChecked(settings.value("Render/imageGrade",false).toBool());
+        gradeSaturation->setValue(settings.value("Render/gradeSaturation",1.).toDouble());
+        gradeContrast->setValue(settings.value("Render/gradeContrast",1.).toDouble());
+        gradeVignette->setValue(settings.value("Render/gradeVignette",.12).toDouble());
         ltPrepare->setChecked(settings.value("Render/lt2Prepare",true).toBool());
         directDenoise->setChecked(settings.value("Render/denoiseDirect",false).toBool());
         atmosphere->setChecked(settings.value("Render/zAtmosphere",false).toBool());
@@ -210,6 +226,10 @@ struct RenderSettingsPanel::Impl {
         settings.setValue("Render/memoryShared",memShared->isChecked());
         settings.setValue("Render/memoryDepth",memDepth->isChecked());
         settings.setValue("Render/memoryTiming",memTiming->isChecked());
+        settings.setValue("Render/imageGrade",gradeEnabled->isChecked());
+        settings.setValue("Render/gradeSaturation",gradeSaturation->value());
+        settings.setValue("Render/gradeContrast",gradeContrast->value());
+        settings.setValue("Render/gradeVignette",gradeVignette->value());
         settings.setValue("Render/lt2Prepare",ltPrepare->isChecked());
         settings.setValue("Render/denoiseDirect",directDenoise->isChecked());
         settings.setValue("Render/zAtmosphere",atmosphere->isChecked());
@@ -239,9 +259,12 @@ struct RenderSettingsPanel::Impl {
         ze2->setEnabled(ze); temporal->setEnabled(ze && ze2->isChecked());
         shared->setEnabled(ze && ze2->isChecked() && backend!="vulkan"); atomic->setEnabled(shared->isEnabled());
         width->setEnabled(ze);
+        for(auto* value:{gradeSaturation,gradeContrast,gradeVignette})value->setEnabled(gradeEnabled->isChecked());
         const bool memoryAvailable=luma && lt->currentData().toInt()>1;
         for(auto* box:{memSplit,memTextures,memGrid,memShared,memDepth,memTiming}) box->setEnabled(memoryAvailable);
         render::RenderOptions o;
+        o.imageGrade={gradeEnabled->isChecked(),float(gradeSaturation->value()),
+            float(gradeContrast->value()),float(gradeVignette->value())};
         o.memorySplit=memSplit->isChecked(); o.memoryTextures=memTextures->isChecked();
         o.memoryGrid=memGrid->isChecked(); o.memoryShared=memShared->isChecked();
         o.memoryDepth=memDepth->isChecked(); o.memoryTiming=memTiming->isChecked();

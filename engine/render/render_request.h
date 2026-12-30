@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../scene/object_scene_runtime.h"
+#include "image_grade.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -130,6 +131,7 @@ struct LightingState {
 };
 
 struct RenderOptions {
+    ImageGrade imageGrade{}; // Host-side, after rendering and before overlays.
     double exposure = 1.0;
     bool zAtmosphere = false;
     double zAtmosphereGain = .002;

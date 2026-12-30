@@ -1,4 +1,4 @@
-CSE WARP V18.049 / Windows x64
+CSE WARP V18.050 / Windows x64
 
 Extraire le dossier entier, puis lancer LANCER_WARP.bat.
 Le paquet complet contient scene/. Le paquet léger télécharge et vérifie la
@@ -36,7 +36,8 @@ branche, actualiser le catalogue et sélectionner le scénario. Le script est
 vérifié par SHA-256. Les scénarios 044 et 045 prévoient 12 minutes avec 25 %
 de marge, soit 15 minutes au maximum. Les résultats partiels sont conservés.
 Le 044 compare deux exécutables si CSE_WARP_BASELINE_EXE est renseigné avant
-le démarrage. Le 045 compare les options du même exécutable. Les images
+le démarrage. Le 045 compare les options du même exécutable. Le 046 compare les variantes
+par paires équilibrées en ordre ABBA, avec le même budget par défaut. Les images
 facultatives restent locales. L’envoi facultatif des rapports depuis le
 laboratoire local nécessite CSE_WARP_BENCH_GITHUB_TOKEN en écriture sur le dépôt.
 

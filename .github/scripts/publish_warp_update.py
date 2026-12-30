@@ -1,6 +1,7 @@
 """Publish a verified WARP package using the existing updater release contract."""
 
 import argparse
+import copy
 import hashlib
 import json
 import re
@@ -11,6 +12,28 @@ from pathlib import Path
 
 
 ASSET = "CSE-WARP-Windows-x64.zip"
+
+
+def portable_asset(version: str) -> str:
+    if not re.fullmatch(r"V[0-9]+\.[0-9]+", version):
+        raise ValueError("Invalid WARP version")
+    return f"CSE-WARP-{version}-Windows-x64-portable.zip"
+
+
+def versioned_portable_archive(source: Path, destination: Path, version: str):
+    """Keep the updater archive flat and wrap the manual download in a version folder."""
+    portable_asset(version)
+    if source.resolve() == destination.resolve():
+        raise ValueError("Portable archive must have a separate destination")
+    with zipfile.ZipFile(source) as incoming, zipfile.ZipFile(
+        destination, "w", zipfile.ZIP_DEFLATED, compresslevel=1
+    ) as outgoing:
+        for original in incoming.infolist():
+            entry = copy.copy(original)
+            entry.filename = entry.orig_filename = f"CSE-WARP-{version}/{original.filename}"
+            entry._compresslevel = 1
+            with incoming.open(original) as src, outgoing.open(entry, "w", force_zip64=True) as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
 
 
 def release_tag(branch: str, commit: str) -> str:
@@ -95,20 +118,23 @@ def gh(*arguments, check=True):
     return result
 
 
-def verify_release(release: dict, manifest: dict, size: int):
+def verify_release(release: dict, manifest: dict, size: int, portable: Path = None):
     try:
         body = json.loads(release["body"])
         assets = release["assets"]
         matches = [asset for asset in assets if asset.get("name") == ASSET]
         valid = not release["isDraft"] and body == manifest and len(matches) == 1
         valid = valid and matches[0].get("size") == size
+        if portable is not None:
+            manual = [asset for asset in assets if asset.get("name") == portable.name]
+            valid = valid and len(manual) == 1 and manual[0].get("size") == portable.stat().st_size
     except (KeyError, TypeError, json.JSONDecodeError):
         valid = False
     if not valid:
         raise ValueError("Existing release differs from the verified package; refusing to overwrite")
 
 
-def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: str):
+def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: str, portable: Path = None):
     commit = manifest["commit"]
     # A tag with this name must never point to a different commit.
     tag_result = gh("api", f"repos/{repository}/commits/{tag}", "--jq", ".sha", check=False)
@@ -117,7 +143,7 @@ def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: st
     view_args = ("release", "view", tag, "--repo", repository, "--json", "body,assets,isDraft")
     existing = gh(*view_args, check=False)
     if existing.returncode == 0:
-        verify_release(json.loads(existing.stdout), manifest, archive.stat().st_size)
+        verify_release(json.loads(existing.stdout), manifest, archive.stat().st_size, portable)
     else:
         args = [
             "release", "create", tag, str(archive), "--repo", repository,
@@ -126,8 +152,10 @@ def publish(tag: str, archive: Path, notes: Path, manifest: dict, repository: st
         ]
         if manifest["branch"] != "main":
             args.append("--prerelease")
+        if portable is not None:
+            args.append(str(portable))
         gh(*args)
-        verify_release(json.loads(gh(*view_args).stdout), manifest, archive.stat().st_size)
+        verify_release(json.loads(gh(*view_args).stdout), manifest, archive.stat().st_size, portable)
     resolved = gh("api", f"repos/{repository}/commits/{tag}", "--jq", ".sha").stdout.strip()
     if resolved.lower() != commit:
         raise ValueError("Published tag does not resolve to the expected commit")
@@ -143,7 +171,9 @@ def main():
     parser.add_argument("--repository", required=True)
     args = parser.parse_args()
     tag, archive, notes, manifest = prepare_package(args.input, args.output, args.branch, args.commit)
-    publish(tag, archive, notes, manifest, args.repository)
+    portable = args.output / portable_asset(manifest["version"])
+    versioned_portable_archive(archive, portable, manifest["version"])
+    publish(tag, archive, notes, manifest, args.repository, portable)
 
 
 if __name__ == "__main__":

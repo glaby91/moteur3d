@@ -13,7 +13,9 @@ int main() {
         "", "#define CSE_RASTER_ARITHMETIC_045 1\n",
         "#define CSE_LT25_PCF_013 1\n",
         "#define CSE_LT2_LIGHT_002 1\n#define CSE_LT2_TEXTURE_002 1\n",
-        "#define CSE_ZFLOW_RASTER_027 1\n"
+        "#define CSE_ZFLOW_RASTER_027 1\n",
+        "#define CSE_RASTER_ZERO_LIGHT_050 1\n",
+        "#define CSE_RASTER_ZERO_LIGHT_050 1\n#define CSE_RASTER_ARITHMETIC_045 1\n"
     };
     for (const char* prefix : prefixes) {
         const std::string shader = prefix + source;

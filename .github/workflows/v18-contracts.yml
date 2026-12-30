@@ -115,7 +115,7 @@ jobs:
           $version = (Get-Content v18/version.json -Raw | ConvertFrom-Json).engine
           $product = 'V{0}.{1:D3}' -f $version.major, $version.build
           $name = "CSE-WARP-$product-Windows-x64-$env:GITHUB_RUN_NUMBER"
-          $root = Join-Path $PWD "package/$name"
+          $root = Join-Path $PWD "package/CSE-WARP-$product"
           New-Item -ItemType Directory -Force $root | Out-Null
           Copy-Item build-v18/Release/CSE_WARP.exe $root
           Copy-Item build-v18/Release/moteur3d_v16_core.dll $root
@@ -124,7 +124,7 @@ jobs:
           }
           Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
-          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-044-targeted-ab.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
+          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-044-targeted-ab.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/warp-v18-046-backend-paired.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
           windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --dir $root "$root/CSE_WARP.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "$env:QT_ROOT_DIR/bin/Qt6Network.dll" $root

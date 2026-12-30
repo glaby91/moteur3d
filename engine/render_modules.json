@@ -207,7 +207,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v16",
         "v17"
@@ -217,7 +217,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11_raster_shader.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zflow_r027_specialize.h"
       ],
-      "description": "DX11 shader with opt-in R027 guarded LumaTrace atlas specialization and independent experimental shadow header reuse. R018 adds fixed-power arithmetic and zero-solar-specular rejection, with a reference shader option."
+      "description": "R019 adds an opt-in zero-intensity light and specular rejection variant. GPU parity and timing remain to be measured."
     },
     {
       "id": "d3d11_sky_shader",
@@ -261,6 +261,16 @@
       ]
     },
     {
+      "id": "raster_light_pack",
+      "revision": "001",
+      "engines": ["v16", "v17", "v18"],
+      "optional": false,
+      "description": "R001 packs raster light inputs on the CPU and reuses them only while tracked scene and light revisions remain unchanged.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_light_pack.h"
+      ]
+    },
+    {
       "id": "raster_material_cache",
       "revision": "001",
       "engines": ["v16", "v17", "v18"],
@@ -272,7 +282,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "039",
+      "revision": "040",
       "engines": [
         "v16",
         "v17",
@@ -291,13 +301,13 @@
         "z_material",
         "z_memory",
         "dx11_shader_cache"
-      ,"raster_object_updates_v18", "raster_material_cache"],
+      ,"raster_object_updates_v18", "raster_material_cache", "raster_light_pack"],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback. R035 converts opaque GPU readback in four-pixel blocks on SSE2 systems, with scalar and alpha-preserving fallbacks. R037 caches prepared materials using scene revisions and adds an opt-in equal-depth, read-only color pass for identical LT instance geometry. R038 assigns the shared material cache to its own module."
+      "description": "R040 uses the shared CPU light packing cache outside camera-dependent raster selection."
     },
     {
       "id": "lumatrace_cpu",
@@ -387,7 +397,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "023",
+      "revision": "024",
       "engines": [
         "v16",
         "v17"
@@ -402,13 +412,13 @@
         "vulkan_resources",
         "z_atmosphere",
         "z_material"
-      ,"raster_object_updates_v18", "raster_material_cache"],
+      ,"raster_object_updates_v18", "raster_material_cache", "raster_light_pack"],
       "sources": [
         "v17/vulkan/m3d_vulkan.cpp",
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes. R019 batches shadow image uploads and updates changed authored raster triangles through a single staging submission. Full rebuild remains the fallback. R021 reuses prepared materials and offers byte-exact, per-frame-slot parity upload suppression for A/B testing. R022 records the shared material-cache dependency."
+      "description": "R024 reuses unchanged CPU parity arrays. GPU uploads and synchronization retain their per-flight ownership."
     },
     {
       "id": "lumatrace_adaptive",
@@ -499,12 +509,12 @@
     },
     {
       "id": "z_escargot",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "ZE2 module 016 is the default: spiral source discovery, temporal source stability and shared GPU lighting. Legacy 008C stays available by explicit opt-in.",
+      "description": "R019 adds a separate light revision to the shared scene contract. The Z-Escargot optical algorithm is unchanged.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
@@ -950,16 +960,25 @@
       ]
     },
     {
+      "id": "image_grade_v18",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "R001 applies optional saturation, contrast and vignette to host ARGB32 display pixels, preserving alpha.",
+      "sources": ["engine/render/image_grade.h"]
+    },
+    {
       "id": "render_request",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Backend-neutral immutable frame request, target, camera, environment-lighting, options and telemetry contract.",
+      "description": "R009 adds validated, backend-neutral image grading options, disabled by default.",
       "dependencies": [
         "object_scene_runtime",
-        "scene_resources"
+        "scene_resources",
+        "image_grade_v18"
       ],
       "sources": [
         "engine/render/render_request.h",
@@ -987,12 +1006,12 @@
     },
     {
       "id": "physics_runtime_v18",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Finite physics inputs, bounded character movement and collision transform validation. R002 indexes bodies and sliders and prebinds slider bodies. The step visits only dynamic bodies and enabled sliders.",
+      "description": "R004 refits only affected BVH ancestors for sparse collision transforms and uses full refit for dense changes.",
       "sources": [
         "engine/physics/physics_core.h",
         "engine/physics/physics_core.cpp",
@@ -1004,10 +1023,10 @@
     },
     {
       "id": "backend_frame_v18",
-      "revision": "003",
+      "revision": "004",
       "engines": ["v18"],
       "optional": true,
-      "description": "Reuses derived camera and local-light inputs when unchanged and omits the unused shadow map for Compute. R002 obtains the solar direction without linking to a private renderer variable.",
+      "description": "R004 tracks light changes independently from geometry for shared raster light packing.",
       "dependencies": ["render_request", "shadow_regions_v18"],
       "sources": [
         "v18/backends/backend_module.cpp",
@@ -1016,12 +1035,12 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "020",
+      "revision": "021",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Qt viewer and laboratory. R017 exports handoff timings and copy counters for scripted motion frames as well as static benchmarks. R018 displays all tool actions directly in the settings dock. R019 reuses parsed backend diagnostics and prepares camera offsets only for multiple AA passes.",
+      "description": "R021 exposes optional image grading in the viewer. Native presentation requires readback and upload when grading is active.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
@@ -1071,12 +1090,13 @@
     },
     {
       "id": "benchmark_catalog_v18",
-      "revision": "002",
+      "revision": "003",
       "engines": ["v18"],
       "optional": true,
-      "description": "Branch-specific GitHub benchmark catalog, validation and script integrity.",
+      "description": "R003 adds the 046 paired ABBA backend campaign with bounded duration and activation diagnostics.",
       "sources": [
         "v18/tools/scenarios/warp-v18-045-backend-ab.ps1",
+        "v18/tools/scenarios/warp-v18-046-backend-paired.ps1",
         "v18/app/benchmark_catalog.h",
         "v18/app/benchmark_catalog.cpp",
         "v18/tools/scenarios/catalog.json"

@@ -833,6 +833,11 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
             l=(packedIds>>((id&3u)*8u))&255u;
             if(l>=lightCount)continue;
         }
+#if defined(CSE_RASTER_ZERO_LIGHT_050)
+        // A zero-intensity light contributes neither diffuse nor specular.
+        // Test before fetching positions, computing a distance or evaluating pow.
+        [branch] if(lightColorIntensity[l].a==0.0)continue;
+#endif
         float3 delta = lightPositionRadius[l].xyz - i.world;
         float radius = lightPositionRadius[l].w;
 #if defined(M3D_V17_LIGHT_AABB_CULL)
@@ -864,10 +869,19 @@ float3 lt2RasterLocalLights(VSOut i,bool poolWater,float roughness,float3 normal
                     float3 localIrradiance=lightColorIntensity[l].rgb*(edge*edge*lightColorIntensity[l].a*lambert*.27*beam);
                     color += (colorControls.x>0.5 ? base*localIrradiance : localIrradiance)*zmDiffuse;
                 }
+#if defined(CSE_RASTER_ZERO_LIGHT_050)
+                const float pointStrength=(authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035);
+                [branch] if(localSpecEligible && pointStrength!=0.0 && beam!=0.0){
+#else
                 if(localSpecEligible){
+#endif
                     float3 reflectedPoint=reflect(-toLight,normal);
                     float pointSpec=pow(saturate(dot(viewDir,reflectedPoint)),pointPower)
+#if defined(CSE_RASTER_ZERO_LIGHT_050)
+                        *pointStrength
+#else
                         *((authoredRaster&8u)!=0u?materialSpecular[i.mat].x:max(materialSpecular[i.mat].x,.035))
+#endif
                         *edge*edge*lightColorIntensity[l].a*.27*beam;
 )";
 inline constexpr char kShaderPart2[] = R"(                    color += specTint*lightColorIntensity[l].rgb*pointSpec

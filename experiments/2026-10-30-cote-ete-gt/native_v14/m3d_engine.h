@@ -252,7 +252,7 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
  uint64_t gpuCacheIdentity=0, gpuCacheRevision=0;
  // Independent GPU invalidation epochs for Vulkan incremental updates.
  // The legacy invalidator remains conservative (geometry AND material data).
- uint64_t gpuGeometryRevision=0, gpuMaterialRevision=0, gpuParametersRevision=0;
+ uint64_t gpuGeometryRevision=0, gpuMaterialRevision=0, gpuParametersRevision=0, gpuLightsRevision=0;
  // Indices of objects transformed since scene creation. Retained across
  // skipped render frames, with per-object revisions selecting newer changes.
  std::vector<uint32_t> gpuMovedObjectIndices;
@@ -268,6 +268,8 @@ struct Scene { bool underwaterEnvironment=false; bool finiteGround=false; std::v
  // Vulkan uniforms; keep texture arrays and meshes unchanged. Other backends
  // still see the general gpuCacheRevision invalidation.
  void markGpuParametersChanged(){gpuObjectTransformsOnly=false;++gpuParametersRevision;++gpuCacheRevision;}
+ // Local lights are uploaded independently of geometry. Do not advance the geometry/content epoch.
+ void markGpuLightsChanged(){++gpuLightsRevision;}
 };
 struct ShadowMap { int size=1024; float span=30,dist=42; V base={0,1.5f,0},right,up;std::vector<float>d,min,max; V projectionDirection{},dualRight{},dualUp{}; uint64_t immutableSerial=0; int width=0;
     std::vector<std::array<float,4>> edgeAtlas; uint32_t edgeAtlasHeight=0,edgeRequested=0,edgeRefined=0;

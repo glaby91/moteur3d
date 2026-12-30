@@ -95,8 +95,9 @@ jobs:
         id: package
         run: |
           $version = (Get-Content v18/version.json -Raw | ConvertFrom-Json).engine
-          $name = 'CSE-WARP-V{0}.{1:D3}-Windows-x64-{2}' -f $version.major,$version.build,$env:GITHUB_RUN_NUMBER
-          $root = Join-Path $PWD "package/$name"
+          $folder = 'CSE-WARP-V{0}.{1:D3}' -f $version.major,$version.build
+          $name = "$folder-Windows-x64-$env:GITHUB_RUN_NUMBER"
+          $root = Join-Path $PWD "package/$folder"
           New-Item -ItemType Directory -Force $root | Out-Null
           Copy-Item build-v18/Release/CSE_WARP.exe,build-v18/Release/moteur3d_v16_core.dll $root
           foreach ($dir in @('backends','vulkan','shaders','materials','audio')) {
@@ -123,7 +124,7 @@ jobs:
           }
           Copy-Item v18/app/LISEZ-MOI.txt $root
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
-          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
+          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/warp-v18-046-backend-paired.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
           @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Warp.ps1"','if errorlevel 1 pause') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
           $tokens = $null; $errors = $null

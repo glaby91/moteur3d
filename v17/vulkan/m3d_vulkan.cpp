@@ -43,6 +43,7 @@
 #include "../../engine/atmosphere/runtime_weather.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_light_pack.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lt25_upload_memo.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_lights.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_gi_bake.h"
@@ -279,6 +280,9 @@ class VulkanRaster final {
     VkFramebuffer framebuffer_=VK_NULL_HANDLE;
     Buffer vertices_,indices_,transparent_,boxTemplate_,boxInstances_,foliageTemplate_,foliageInstances_,uniform_,parity_,readback_;
     raster_material::PreparedCache materialCache_;
+    raster_lights::PackedCache lightPack050_;
+    RasterParityData packedParity050_{};
+    bool parityMaterialsValid050_=false,parityLightsValid050_=false;
     // Upload history belongs to the physical buffer in each in-flight slot.
     using ParityMemo=lt25::UploadMemo<RasterParityData>;
     std::unique_ptr<ParityMemo> parityMemo_;
@@ -2931,7 +2935,11 @@ class VulkanRaster final {
         f.shadowDualRight[0]=dr.x;f.shadowDualRight[1]=dr.y;f.shadowDualRight[2]=dr.z;f.shadowDualRight[3]=shadowEdge_.width==shadowEdgeAtlasWidth?1.f:0.f;
         f.shadowDualUp[0]=du.x;f.shadowDualUp[1]=du.y;f.shadowDualUp[2]=du.z;f.shadowDualUp[3]=shadowDepthScale_;
         if(zshadow005::globalReady(shadows)){f.shadowGlobal[0]=shadows.globalCenterX;f.shadowGlobal[1]=shadows.globalCenterY;f.shadowGlobal[2]=shadows.globalPitch;f.shadowGlobal[3]=float(zshadow005::globalSide);}
-        RasterParityData parity{};
+        // CPU packing is independent of each in-flight GPU buffer. Existing
+        // per-slot upload, flush and synchronization paths remain unchanged.
+        RasterParityData& parity=packedParity050_;
+        const char* parityPackOpt=std::getenv("CSE_WARP_VK_PARITY_PACK_050");
+        const bool packParity=!(parityPackOpt&&std::strcmp(parityPackOpt,"0")==0);
         const bool zMaterialOn=zmaterial::enabled();
         parity.controls[0]=rasterColorEnergyBalanceEnabled()?1.f:0.f;
         parity.controls[1]=rasterColorExposure();
@@ -2946,6 +2954,13 @@ class VulkanRaster final {
                 std::fprintf(stderr,"WARP_045_VK_MATERIAL_CACHE_HIT=1\n");std::fflush(stderr);
             }
         }
+        const bool packMaterials=!packParity || !cacheHit || !parityMaterialsValid050_;
+        if(packMaterials){
+            parityMaterialsValid050_=false;
+            std::memset(parity.diffuse,0,sizeof(parity.diffuse));
+            std::memset(parity.specular,0,sizeof(parity.specular));
+            std::memset(parity.glow,0,sizeof(parity.glow));
+        }
         for(size_t i=0;i<scene.mat.size()&&i<kMaxMaterials;i++){
             const Material& m=scene.mat[i];
             const auto& p=materialCache_.material(i);
@@ -2957,22 +2972,36 @@ class VulkanRaster final {
             f.material[i][2]=1.f-float(m.transmissionPercent)/100.f;
             f.material[i][3]=m.normalMip.empty()?0.f:1.f;
             f.emission[i][0]=p.emissionR;f.emission[i][1]=p.emissionG;f.emission[i][2]=p.emissionB;f.emission[i][3]=p.emissionStrength;
-            parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;parity.diffuse[i][3]=float(materialCache_.mask(i));
-            parity.specular[i][0]=p.spec;parity.specular[i][1]=p.power;
-            parity.specular[i][2]=(!m.roughnessMip.empty()&&m.rasterSpecularPower<0.f)?1.f:0.f;
-            parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;
-        }
-        uint32_t lights=0;
-        raster_lights::forEachReference(scene,[&](const Light& l,float scale){
-            const uint32_t j=lights++;
-            raster_lights::pack(l,scale,parity.lightPos[j],parity.lightRgb[j],parity.lightCone[j]);
-            if(j<kLights){
-                std::memcpy(f.lightPos[j],parity.lightPos[j],sizeof(parity.lightPos[j]));
-                std::memcpy(f.lightRgb[j],parity.lightRgb[j],sizeof(parity.lightRgb[j]));
-                std::memcpy(f.lightCone[j],parity.lightCone[j],sizeof(parity.lightCone[j]));
+            if(packMaterials){
+                parity.diffuse[i][0]=p.diffuseBase;parity.diffuse[i][1]=p.diffuseDay;parity.diffuse[i][2]=p.diffuseDirect;parity.diffuse[i][3]=float(materialCache_.mask(i));
+                parity.specular[i][0]=p.spec;parity.specular[i][1]=p.power;
+                parity.specular[i][2]=(!m.roughnessMip.empty()&&m.rasterSpecularPower<0.f)?1.f:0.f;
+                parity.glow[i][0]=p.glowR;parity.glow[i][1]=p.glowG;parity.glow[i][2]=p.glowB;parity.glow[i][3]=p.glowStrength;
             }
-        });
+        }
+        parityMaterialsValid050_=true;
+        const bool lightHit=lightPack050_.update(scene,raster_lights::packingEnabled());
+        raster_lights::reportHit(lightHit);
+        const auto& packedLights=lightPack050_.data();
+        const uint32_t lights=packedLights.count;
+        if(!packParity || !lightHit || !parityLightsValid050_){
+            std::memcpy(parity.lightPos,packedLights.position,sizeof(parity.lightPos));
+            std::memcpy(parity.lightRgb,packedLights.color,sizeof(parity.lightRgb));
+            std::memcpy(parity.lightCone,packedLights.cone,sizeof(parity.lightCone));
+            parityLightsValid050_=true;
+        }
+        const size_t uniformLightBytes=size_t(std::min(lights,kLights))*sizeof(f.lightPos[0]);
+        std::memcpy(f.lightPos,packedLights.position,uniformLightBytes);
+        std::memcpy(f.lightRgb,packedLights.color,uniformLightBytes);
+        std::memcpy(f.lightCone,packedLights.cone,uniformLightBytes);
         parity.controls[3]=float(lights);
+        if(packParity && !packMaterials && lightHit){
+            const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+            static std::atomic<bool> reported{false};
+            if(diagnostic&&std::strcmp(diagnostic,"1")==0&&!reported.exchange(true)){
+                std::fprintf(stderr,"WARP_050_VK_PARITY_PACK_HIT=1\n");std::fflush(stderr);
+            }
+        }
         auto uploadParity=[&](const RasterParityData& value){
             std::memcpy(parity_.mapped,&value,sizeof(value));flush(parity_);return true;
         };

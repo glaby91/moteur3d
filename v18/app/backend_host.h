@@ -33,7 +33,7 @@ private:
     void* scene_ = nullptr;
     std::unique_ptr<Snapshot> snapshot_;
     std::unique_ptr<GpuPresenter> presenter_;
-    bool forceReadback_ = false;
+    bool forceReadback_ = false, nativePresented_ = false;
 };
 
 } // namespace cse::warp::viewer

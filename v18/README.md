@@ -1,6 +1,6 @@
 # CSE WARP 18
 
-**Version documentée V18.049** · Windows x64 · Scène de référence
+**Sources V18.050** · Windows x64 · Scène de référence
 **SCENE-18.001** (`civic-main`, source V17.653).
 
 Le moteur utilise des contrats neutres pour les objets, ressources et requêtes
@@ -65,6 +65,10 @@ actualiser le catalogue et choisir une entrée. Le catalogue et le script sont
 résolus sur un même commit. Le lanceur vérifie le SHA-256 avant exécution.
 Les résultats sont conservés dans le dossier choisi.
 
+- [Références et choix techniques](docs/README-techniques.md) réunissent les
+  sources étudiées pour le rendu et la physique.
+- [Comparaison 046](docs/benchmark-paired-046.md) mesure les variantes en
+  ordre ABBA avec une limite de 15 minutes par défaut.
 - [Comparaison 045](docs/optimisations-backends-045.md) compare les options
   sur le même exécutable. L’ordre favorise les références et les variantes
   combinées de LumaTrace et Vulkan avant les essais individuels.
@@ -113,9 +117,9 @@ boîtes orientées, les maillages de collision et les collisions continues
 restent à développer. Le chargement progressif des grandes scènes reste à
 intégrer. Voir [la feuille de route](docs/roadmap.md) pour les formats et exemples.
 
-La compilation Windows V18.049 et les 27 tests configurés ont réussi. Les
-performances et la stabilité visuelle doivent encore être vérifiées sur les
-GPU cibles.
+La dernière compilation Windows publiée documentée est la V18.049. Les
+sources V18.050 ajoutent la validation ciblée du rendu et du BVH. Les gains
+GPU et la stabilité visuelle restent à mesurer sur les machines cibles.
 
 ## Mises à jour
 

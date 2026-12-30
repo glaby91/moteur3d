@@ -25,11 +25,16 @@ private:
     struct Node { Bounds bounds; int left=-1,right=-1; std::size_t first=0,count=0; };
     struct Mesh { std::vector<Vec3> vertices; std::vector<std::uint32_t> indices,order;
         std::vector<Bounds> bounds; std::vector<Node> nodes; };
-    struct Instance { MeshId mesh; Affine transform,inverse; Bounds bounds; bool valid=true; };
+    struct Instance { MeshId mesh; Affine transform,inverse; Bounds bounds; bool valid=false,dirty=false; };
     std::vector<Mesh> meshes_;
     std::vector<Instance> instances_;
     std::vector<std::uint32_t> order_;
     std::vector<Node> nodes_;
+    // Top-level BVH links for refitting only the paths touched by moved instances.
+    std::vector<int> nodeParents_,instanceLeaves_,dirtyNodes_;
+    std::vector<std::uint8_t> nodeDirty_;
+    std::vector<std::size_t> dirtyInstances_;
+    bool topologyDirty_=true;
     static int build(std::vector<Node>&,std::vector<std::uint32_t>&,
                      const std::vector<Bounds>&,std::size_t,std::size_t);
 };

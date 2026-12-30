@@ -29,6 +29,7 @@
 #include "m3d_zmaterial.h"
 #include "m3d_raster_material.h"
 #include "m3d_raster_material_cache.h"
+#include "m3d_raster_light_pack.h"
 #include "m3d_raster_quality.h"
 #include "m3d_raster_lights.h"
 #include "m3d_scene_resource_policy.h"
@@ -692,11 +693,24 @@ public:
             cb.materialDiffuse[m][0]=prepared.diffuseBase;cb.materialDiffuse[m][1]=prepared.diffuseDay;cb.materialDiffuse[m][2]=prepared.diffuseDirect;cb.materialDiffuse[m][3]=daylight;
             cb.materialEmission[m][0]=prepared.emissionR;cb.materialEmission[m][1]=prepared.emissionG;cb.materialEmission[m][2]=prepared.emissionB;cb.materialEmission[m][3]=prepared.emissionStrength;
         }
-        const uint32_t dxLightReferenceCount=raster_lights::forEachReference(scene,[&](const Light& l,float scale){
-            if(dxR001&&!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
-            const uint32_t i=cb.lightCount++;
-            raster_lights::pack(l,scale,cb.lightPositionRadius[i],cb.lightColorIntensity[i],cb.zLightCone[i]);
-        });
+        uint32_t dxLightReferenceCount=0;
+        if(!dxR001){
+            const bool hit=lightPack050_.update(scene,raster_lights::packingEnabled());
+            raster_lights::reportHit(hit);
+            const auto& lights=lightPack050_.data();
+            cb.lightCount=lights.count;dxLightReferenceCount=lights.count;
+            const size_t bytes=size_t(lights.count)*sizeof(lights.position[0]);
+            std::memcpy(cb.lightPositionRadius,lights.position,bytes);
+            std::memcpy(cb.lightColorIntensity,lights.color,bytes);
+            std::memcpy(cb.zLightCone,lights.cone,bytes);
+        }else{
+            // Native raster light selection is camera dependent.
+            dxLightReferenceCount=raster_lights::forEachReference(scene,[&](const Light& l,float scale){
+                if(!dx11::r001::lightMayContribute(dxFrustum,l.p,l.radius,l.intensity*scale,l.color))return;
+                const uint32_t i=cb.lightCount++;
+                raster_lights::pack(l,scale,cb.lightPositionRadius[i],cb.lightColorIntensity[i],cb.zLightCone[i]);
+            });
+        }
         const char* gridOpt=std::getenv("M3D_V17_ZMEMORY_GRID");
         const int gridOptOverride=cse::warp::optical::currentOptions().memoryGrid;
         if(lumaBvh&&(gridOptOverride>=0 ? gridOptOverride!=0 : (!gridOpt||std::strcmp(gridOpt,"0")!=0))&&zMemoryGrid_.prepare(device_.Get(),cb.lightPositionRadius,cb.lightCount)){
@@ -980,9 +994,17 @@ public:
         // Explicit A/B candidate only: retain color pass depth writes and all optical passes.
         const char* depth013=std::getenv("CSE_WARP_LT25_NO_DEPTH_013");
         const bool skipPrimaryDepth013=lumaBvh&&!secondary&&depth013&&std::strcmp(depth013,"1")==0;
-        const bool depthPrepass=!skipPrimaryDepth013&&lt2::experimental004::depthEnabled(secondary?0u:expFlags,
+        const bool requestedDepth=lt2::experimental004::depthEnabled(secondary?0u:expFlags,
             (!secondary||reflectionDepth) && !(disableZPrepass&&std::strcmp(disableZPrepass,"1")==0)
             &&!(zPrepassEnv&&std::strcmp(zPrepassEnv,"0")==0));
+        if(skipPrimaryDepth013 && requestedDepth){
+            const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+            static std::atomic<bool> reported{false};
+            if(diagnostic&&std::strcmp(diagnostic,"1")==0&&!reported.exchange(true)){
+                std::fprintf(stderr,"WARP_050_LT_DEPTH_SKIPPED=1\n");std::fflush(stderr);
+            }
+        }
+        const bool depthPrepass=!skipPrimaryDepth013&&requestedDepth;
         const bool ltDraw=lumaBvh && ltInstanceVertices_ && ltInstanceTransforms_;
         const bool reuseVisibility=(dxR001||(lumaBvh&&!secondary&&lt2::geometry001::mode()!=0u&&!preparedVisibility))&&cullEnabled&&depthPrepass;
         if(reuseVisibility){
@@ -2176,6 +2198,10 @@ private:
         const char* lt2ShaderMode=std::getenv("CSE_WARP_LT2_SHADER_002");
         const int lt2Mode=!lt2ShaderMode?0:(std::strcmp(lt2ShaderMode,"1")==0?1:std::strcmp(lt2ShaderMode,"2")==0?2:std::strcmp(lt2ShaderMode,"3")==0?3:0);
         std::string lt2ShaderPrefix;
+        const char* zeroLight050=std::getenv("CSE_WARP_DX11_ZERO_LIGHT_050");
+        if(zeroLight050&&std::strcmp(zeroLight050,"1")==0){
+            lt2ShaderPrefix+="#define CSE_RASTER_ZERO_LIGHT_050 1\n";
+        }
         const char* arithmetic045=std::getenv("CSE_WARP_DX11_SHADER_045");
         if(!(arithmetic045&&std::strcmp(arithmetic045,"0")==0)){
             lt2ShaderPrefix+="#define CSE_RASTER_ARITHMETIC_045 1\n";
@@ -2244,6 +2270,12 @@ private:
             activeMacros,nullptr,"PSMain","ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&psCode,&errors);
         if(FAILED(hr)){error=shaderError(L"Compilation du pixel shader DirectX 11 impossible");return false;}
+        if(zeroLight050&&std::strcmp(zeroLight050,"1")==0){
+            const char* diagnostic=std::getenv("CSE_WARP_OPT_DIAGNOSTICS");
+            if(diagnostic&&std::strcmp(diagnostic,"1")==0){
+                std::fprintf(stderr,"WARP_050_ZERO_LIGHT_SHADER_COMPILED=1\n");std::fflush(stderr);
+            }
+        }
         const char* special027=std::getenv("CSE_WARP_ZFLOW_SPECIALIZE_027");
         if(special027&&std::strcmp(special027,"1")==0){
             try{
@@ -3776,6 +3808,7 @@ private:
     ComPtr<ID3D11PixelShader> ps_,mergePs_,skyPs_,reflectionDepthPs_,r027SpecialPs_;
     ComPtr<ID3D11InputLayout> layout_,lumaLayout_,boxLayout_,ellipseLayout_,splitLayout_,depthLayout_;
     raster_material::PreparedCache materialCache_;
+    raster_lights::PackedCache lightPack050_;
     m3d::lt25::UploadMemo<FrameConstants> frameConstantsMemo_;
     m3d::lt25::ConstantRanges<sizeof(FrameConstants)> frameRanges_;
     m3d::lt25::DepthRuns depthRunsStatic_,depthRunsBoxes_;

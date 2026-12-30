@@ -75,6 +75,14 @@ if(BUILD_TESTING)
     target_include_directories(warp_v18_upload_memo_test PRIVATE "${V18_NATIVE_SRC}")
     add_test(NAME warp_v18_upload_memo_test COMMAND warp_v18_upload_memo_test)
     set_tests_properties(warp_v18_upload_memo_test PROPERTIES LABELS "quick;v18;vulkan")
+    add_executable(warp_v18_image_grade_test tests/image_grade_test.cpp)
+    add_test(NAME warp_v18_image_grade_test COMMAND warp_v18_image_grade_test)
+    set_tests_properties(warp_v18_image_grade_test PROPERTIES LABELS "quick;v18;image")
+    add_executable(warp_v18_raster_light_pack_test tests/raster_light_pack_test.cpp)
+    target_include_directories(warp_v18_raster_light_pack_test PRIVATE
+        "${V18_NATIVE_SRC}" "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")
+    add_test(NAME warp_v18_raster_light_pack_test COMMAND warp_v18_raster_light_pack_test)
+    set_tests_properties(warp_v18_raster_light_pack_test PROPERTIES LABELS "quick;v18;raster")
     add_executable(warp_v18_raster_material_cache_test tests/raster_material_cache_test.cpp)
     target_include_directories(warp_v18_raster_material_cache_test PRIVATE
         "${V18_NATIVE_SRC}" "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")
@@ -172,6 +180,10 @@ if(BUILD_TESTING)
     add_test(NAME warp_v18_physics_smoke COMMAND warp_v18_physics_smoke
         "${V18_TEST_SCENE_DIR}/scene.json" "${V18_TEST_SCENE_DIR}/scene-resources.json")
     set_tests_properties(warp_v18_physics_smoke PROPERTIES LABELS "quick;v18;physics" TIMEOUT 180)
+    add_executable(warp_v18_collision_refit_test tests/collision_refit_test.cpp
+        "${V18_REPOSITORY_ROOT}/engine/physics/collision_world.cpp")
+    add_test(NAME warp_v18_collision_refit_test COMMAND warp_v18_collision_refit_test)
+    set_tests_properties(warp_v18_collision_refit_test PROPERTIES LABELS "quick;v18;physics")
     add_executable(warp_v18_character_test tests/character_test.cpp
         "${V18_REPOSITORY_ROOT}/engine/physics/collision_world.cpp"
         "${V18_REPOSITORY_ROOT}/engine/physics/character_controller.cpp"
@@ -194,6 +206,15 @@ if(WARP_BUILD_DX11_VIEWER)
         message(FATAL_ERROR "The DX11 viewer needs Windows and the Windows SDK")
     endif()
     include(cmake/Dx11Viewer.cmake)
+    if(BUILD_TESTING)
+        add_library(warp_v18_viewer_stage_compile OBJECT EXCLUDE_FROM_ALL
+            app/backend_host.cpp app/render_settings_panel.cpp)
+        target_link_libraries(warp_v18_viewer_stage_compile PRIVATE
+            Qt6::Widgets Qt6::Network Qt6::Multimedia warp_v18_scene_runtime)
+        if(MSVC)
+            target_compile_options(warp_v18_viewer_stage_compile PRIVATE /utf-8 /EHsc)
+        endif()
+    endif()
 elseif(WARP_BUILD_PORTABLE_VIEWER)
     include(cmake/Dx11Viewer.cmake)
 endif()

@@ -57,6 +57,18 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             publisher.release_tag("../bad branch", self.commit)
 
+    def test_manual_archive_contains_version_folder(self):
+        _, archive, _, manifest = self.prepare()
+        portable = self.base / "output" / publisher.portable_asset(manifest["version"])
+        publisher.versioned_portable_archive(archive, portable, manifest["version"])
+        with zipfile.ZipFile(archive) as updater, zipfile.ZipFile(portable) as manual:
+            prefix = "CSE-WARP-V18.043/"
+            self.assertEqual(set(manual.namelist()), {prefix + name for name in updater.namelist()})
+            for name in updater.namelist():
+                self.assertEqual(updater.read(name), manual.read(prefix + name))
+        with self.assertRaises(ValueError):
+            publisher.portable_asset("../bad")
+
     def test_rejects_changed_existing_release(self):
         _, archive, _, manifest = self.prepare()
         release = {"body": json.dumps(manifest), "isDraft": False,

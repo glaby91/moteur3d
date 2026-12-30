@@ -325,6 +325,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                     }
                     scene->lightInputs.remember(lighting);
                 }
+                runtime.renderScene.markGpuLightsChanged();
             }
         }
         runtime.daylightHour = frame->render_hour;

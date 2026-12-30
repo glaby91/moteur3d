@@ -15,3 +15,8 @@ Les publications de branche sont marquées préversions. Une publication
 existante différente n'est jamais remplacée. Pour un lancement manuel, activer
 la construction du visualiseur et l'option de publication. Les permissions
 d'écriture des publications sont limitées au job de publication.
+
+Le téléchargement manuel porte le nom `CSE-WARP-V18.050-Windows-x64-portable.zip`
+pour la version 18.050 et contient le dossier `CSE-WARP-V18.050/`.
+L’artefact Windows utilise également ce dossier. Le ZIP destiné au gestionnaire
+conserve sa structure interne actuelle pour les installations existantes.

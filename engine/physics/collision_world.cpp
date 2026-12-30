@@ -93,15 +93,17 @@ CollisionWorld::MeshId CollisionWorld::addMesh(const std::vector<Vec3>& vertices
 }
 CollisionWorld::InstanceId CollisionWorld::addInstance(MeshId mesh,const Affine& transform) {
     if(mesh>=meshes_.size())return invalid;
-    Instance item{mesh,transform,{}, {},true};
+    Instance item{mesh,transform,{}, {},false,false};
     instances_.push_back(item);
     const auto id=instances_.size()-1;
     if(!setTransform(id,transform)){instances_.pop_back();return invalid;}
+    topologyDirty_=true;
     return id;
 }
 bool CollisionWorld::setTransform(InstanceId id,const Affine& m) {
     if(id>=instances_.size())return false;
     auto& inst=instances_[id];Affine inv{};
+    if(inst.valid && inst.transform==m)return true;
     if(!inverse(m,inv))return false;
     const auto b=meshes_[inst.mesh].nodes.front().bounds;
     auto finitePoint=[](Vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
@@ -115,33 +117,60 @@ bool CollisionWorld::setTransform(InstanceId id,const Affine& m) {
         a.lo={std::min(a.lo.x,p.x),std::min(a.lo.y,p.y),std::min(a.lo.z,p.z)};
         a.hi={std::max(a.hi.x,p.x),std::max(a.hi.y,p.y),std::max(a.hi.z,p.z)};
     }
+    if(!inst.dirty){dirtyInstances_.push_back(id);inst.dirty=true;}
     inst.transform=m;inst.inverse=inv;inst.bounds=bounds;inst.valid=true;
     return true;
 }
 void CollisionWorld::updateBounds() {
-    // Refit the top-level tree when its membership is unchanged.
-    std::vector<Bounds> boxes;boxes.reserve(instances_.size());
-    bool allValid=true;
-    for(const auto& item:instances_){boxes.push_back(item.bounds);allValid=allValid&&item.valid;}
-    if(!allValid || order_.size()!=instances_.size()) {
-        nodes_.clear();order_.clear();
-        for(std::size_t i=0;i<instances_.size();++i)if(instances_[i].valid)order_.push_back(std::uint32_t(i));
-        build(nodes_,order_,boxes,0,order_.size());return;
-    }
-    for(auto it=nodes_.rbegin();it!=nodes_.rend();++it) {
-        if(it->left>=0) {
-            const auto& a=nodes_[it->left].bounds;const auto& b=nodes_[it->right].bounds;
-            it->bounds={{std::min(a.lo.x,b.lo.x),std::min(a.lo.y,b.lo.y),std::min(a.lo.z,b.lo.z)},
-                        {std::max(a.hi.x,b.hi.x),std::max(a.hi.y,b.hi.y),std::max(a.hi.z,b.hi.z)}};
-        } else if(it->count) {
-            it->bounds=boxes[order_[it->first]];
-            for(std::size_t j=1;j<it->count;++j) {
-                const auto& b=boxes[order_[it->first+j]];auto& a=it->bounds;
-                a.lo={std::min(a.lo.x,b.lo.x),std::min(a.lo.y,b.lo.y),std::min(a.lo.z,b.lo.z)};
-                a.hi={std::max(a.hi.x,b.hi.x),std::max(a.hi.y,b.hi.y),std::max(a.hi.z,b.hi.z)};
+    const auto merge=[](const Bounds& a,const Bounds& b) {
+        return Bounds{{std::min(a.lo.x,b.lo.x),std::min(a.lo.y,b.lo.y),std::min(a.lo.z,b.lo.z)},
+                      {std::max(a.hi.x,b.hi.x),std::max(a.hi.y,b.hi.y),std::max(a.hi.z,b.hi.z)}};
+    };
+    if(topologyDirty_) {
+        std::vector<Bounds> boxes;boxes.reserve(instances_.size());
+        std::vector<std::uint32_t> order;
+        for(std::size_t i=0;i<instances_.size();++i) {
+            boxes.push_back(instances_[i].bounds);
+            if(instances_[i].valid)order.push_back(std::uint32_t(i));
+        }
+        std::vector<Node> nodes;
+        build(nodes,order,boxes,0,order.size());
+        std::vector<int> parents(nodes.size(),-1),leaves(instances_.size(),-1);
+        for(std::size_t i=0;i<nodes.size();++i) {
+            const auto& n=nodes[i];
+            if(n.left>=0){parents[n.left]=int(i);parents[n.right]=int(i);}
+            else for(std::size_t j=0;j<n.count;++j)leaves[order[n.first+j]]=int(i);
+        }
+        nodes_.swap(nodes);order_.swap(order);nodeParents_.swap(parents);instanceLeaves_.swap(leaves);
+        nodeDirty_.assign(nodes_.size(),0);dirtyNodes_.clear();dirtyNodes_.reserve(nodes_.size());
+        topologyDirty_=false;
+    } else if(!dirtyInstances_.empty()) {
+        const auto refit=[&](int index) {
+            auto& n=nodes_[index];
+            if(n.left>=0)n.bounds=merge(nodes_[n.left].bounds,nodes_[n.right].bounds);
+            else if(n.count) {
+                n.bounds=instances_[order_[n.first]].bounds;
+                for(std::size_t j=1;j<n.count;++j)n.bounds=merge(n.bounds,instances_[order_[n.first+j]].bounds);
             }
+        };
+        if(dirtyInstances_.size()>instances_.size()/4) {
+            // Dense motion is cheaper as a single bottom-up pass.
+            for(std::size_t i=nodes_.size();i>0;--i)refit(int(i-1));
+        } else {
+            dirtyNodes_.clear();
+            for(const auto id:dirtyInstances_) {
+                int n=instanceLeaves_[id];
+                while(n>=0 && !nodeDirty_[n]) {
+                    dirtyNodes_.push_back(n);nodeDirty_[n]=1;n=nodeParents_[n];
+                }
+            }
+            // build() stores children after their parents.
+            std::sort(dirtyNodes_.begin(),dirtyNodes_.end(),std::greater<int>());
+            for(const int n:dirtyNodes_){refit(n);nodeDirty_[n]=0;}
         }
     }
+    for(const auto id:dirtyInstances_)instances_[id].dirty=false;
+    dirtyInstances_.clear();
 }
 RayHit CollisionWorld::raycast(Vec3 origin,Vec3 direction,float limit) const {
     RayHit result{limit,{},false};

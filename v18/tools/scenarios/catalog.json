@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "backend-paired-046",
+      "name": "Comparaison équilibrée des backends · V18.050",
+      "description": "Compare les variantes en ordre ABBA sur deux vues, avec et sans Z-Escargot. Choix de l’expérience en ligne de commande. 12 minutes prévues et 25 % de marge, soit 15 minutes au maximum. Images locales facultatives.",
+      "file": "warp-v18-046-backend-paired.ps1",
+      "sha256": "c05d622a79eb10bf3f0b70f92088bb8713254c7b603e8a40862d4bcc6569c917",
+      "minimumBuild": 50,
+      "enabled": true
+    },
+    {
       "id": "backend-ab-045",
       "name": "Comparaison rapide des backends · V18.049",
       "description": "Compare LumaTrace et Vulkan sur deux vues, avec et sans Z-Escargot. Commence par une référence et une passe avec toutes les optimisations par backend, puis teste chaque optimisation si le temps le permet. 12 minutes prévues, 25 % de marge, soit 15 minutes au maximum. Le profil détaillé reste disponible en ligne de commande.",
