@@ -999,8 +999,8 @@ float lt2RasterSolarSpecular(float3 viewDir,float3 normal,float power,float stre
     float3 reflectedLight=reflect(-unitLight.xyz,normal);
     return pow(saturate(dot(viewDir,reflectedLight)),power)*strength*shadow*daylight;
 }
-float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed) {
-    hdr=0;opticalUsed=0;
+float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed,out float ambientShare) {
+    hdr=0;opticalUsed=0;ambientShare=0;
     float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
     float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
     clipReflection(i);
@@ -1092,6 +1092,11 @@ float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed) 
     }
     // Keep scene-linear radiance for the optional HDR bloom capture.
     hdr=max(color,0.0);
+    // Only the diffuse ambient part receives screen-space contact occlusion.
+    // Direct light, emission and optical reflections retain their intensity.
+    const float3 luminance=float3(.2126,.7152,.0722);
+    ambientShare=saturate(dot(max(diffuseBase*ambientEnergy,0),luminance)/
+                          max(dot(hdr,luminance),1e-4));
     color=lt2RasterDisplay(color);
     if(poolWater){
         // Grazing-angle Fresnel, soft cool highlights and bottom visibility
@@ -1107,9 +1112,10 @@ float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed) 
         float3 reflectedScene;
         float coverage=1.0,escWeight=0.0;
         bool optical=sampleOptical(i,clamp(normal.xz*.35,-.04,.04),reflectedScene);
-        if(!optical && (!hybridRoute || (i.receiverId!=0u && roughness<=.35)))
-            optical=sampleEscargot(i,reflectedScene,coverage,escWeight);
+        // Water always tries its assigned Z-Escargot plane in hybrid mode.
+        if(!optical)optical=sampleEscargot(i,reflectedScene,coverage,escWeight);
         if(optical){
+            opticalUsed=1;
             const float reflectionWeight=saturate(.22+.62*fresnelWater)*coverage;
             color=lerp(color,reflectedScene,reflectionWeight);
             opacity=lerp(opacity,.62,saturate(fresnelWater*1.45)*coverage);
@@ -1153,7 +1159,7 @@ float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed) 
     return float4(color, materialOpacity[i.mat].x);
 }
 float4 PSMain(VSOut i):SV_TARGET {
-    float3 hdr;float opticalUsed;return shadeMain(i,false,hdr,opticalUsed);
+    float3 hdr;float opticalUsed,ambientShare;return shadeMain(i,false,hdr,opticalUsed,ambientShare);
 }
 // The optional opaque capture also provides scene-linear HDR for bloom.
 struct SsrMaterialOutput {
@@ -1168,10 +1174,14 @@ SsrMaterialOutput materialOutput(VSOut i,bool hybridRoute){
     float metallic=saturate(materialSpecular[i.mat].w);
     float f0=lerp(saturate(materialOpacity[i.mat].z),.85,metallic);
     SsrMaterialOutput o;
-    float3 hdr;float opticalUsed;
-    o.color=shadeMain(i,hybridRoute,hdr,opticalUsed);
-    // A receiver already served by Z-Escargot must not be reflected twice.
-    o.surface=float4(saturate(roughness),f0,1.0-saturate(opticalUsed),1.0);
+    float3 hdr;float opticalUsed,ambientShare;
+    o.color=shadeMain(i,hybridRoute,hdr,opticalUsed,ambientShare);
+    // The depth buffer describes opaque geometry. Transparent layers must
+    // mask post effects at their own pixels, including water served by Z.
+    bool isTransparentLayer=materialEmission[i.mat].a<-.5 || materialOpacity[i.mat].x<.999;
+    if(isTransparentLayer && o.color.a<.001)discard;
+    float postMask=isTransparentLayer?0.:1.0-saturate(opticalUsed);
+    o.surface=float4(saturate(roughness),f0,postMask,ambientShare*postMask);
     o.hdr=float4(hdr,1);
     return o;
 }

@@ -10,6 +10,7 @@
 #include <QSpinBox>
 #include <QDoubleSpinBox>
 #include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <utility>
@@ -46,6 +47,7 @@ struct RenderSettingsPanel::Impl {
     QCheckBox *atmosphere{}, *fogEnabled{};
     QCheckBox *ltPrepare{}, *directDenoise{};
     QCheckBox *memSplit{}, *memTextures{}, *memGrid{}, *memShared{}, *memDepth{}, *memTiming{};
+    QPushButton* mixedEffects{};
     QCheckBox *cull{}, *dynamic{}, *hybrid{}, *balance{}, *filmic{}, *clouds{}, *reflections{},
         *esc{}, *snail{}, *zr{}, *ssr{}, *localProbes{}, *hybridOptics{}, *ssao{}, *hdrBloom{}, *ssrTemporal{},
         *reflectionCull{}, *prepass{}, *ze2{}, *temporal{},
@@ -88,6 +90,9 @@ struct RenderSettingsPanel::Impl {
         ltPrepare=toggle(optical,"Préparation LT2 en arrière-plan",true);
         directDenoise=toggle(optical,"Débruitage direct · réservé",false);
         directDenoise->setToolTip("Option transmise au contrat, filtre GPU encore à raccorder.");
+        mixedEffects=new QPushButton("Appliquer le rendu mixte");
+        mixedEffects->setToolTip("Z-Escargot pour les surfaces prioritaires, SSR et sondes en complément, SSAO et bloom.");
+        optical->addRow(mixedEffects);
         esc=toggle(optical,"Z-Escargot",true);
         snail=toggle(optical,"Snail Vision",false);
         zr=toggle(optical,"Z-Reflect",false);
@@ -99,7 +104,7 @@ struct RenderSettingsPanel::Impl {
         ssao=toggle(optical,"SSAO · occlusion de contact",false);
         hdrBloom=toggle(optical,"Bloom HDR",false);
         localProbes->setToolTip("Captures locales approximatives, actualisées après modification de la scène.");
-        ssrTemporal->setToolTip("Historique réinitialisé dès que la caméra ou la scène change.");
+        ssrTemporal->setToolTip("Reprojection avec contrôle de profondeur et de normale. Les changements importants réinitialisent l’historique.");
         hdrBloom->setToolTip("Halo issu des radiances de la scène opaque sur DX11 et LumaTrace.");
         reflectionCull=toggle(optical,"Z-Reflect · filtrage CPU",true);
         prepass=toggle(optical,"Z-Reflect · pré-passe profondeur",false);
@@ -163,6 +168,14 @@ struct RenderSettingsPanel::Impl {
         QObject::connect(lod,&QComboBox::currentIndexChanged,owner,[custom](int){custom();});
         QObject::connect(cull,&QCheckBox::toggled,owner,[custom](bool){custom();});
         QObject::connect(dynamic,&QCheckBox::toggled,owner,[custom](bool){custom();});
+        QObject::connect(mixedEffects,&QPushButton::clicked,owner,[this] {
+            updating=true;
+            hybridOptics->setChecked(true);zr->setChecked(false);reflections->setChecked(true);
+            esc->setChecked(true);ze2->setChecked(true);temporal->setChecked(true);
+            ssr->setChecked(true);localProbes->setChecked(true);ssrTemporal->setChecked(true);
+            ssao->setChecked(true);hdrBloom->setChecked(true);
+            updating=false;publish();
+        });
         QObject::connect(esc,&QCheckBox::toggled,owner,[this](bool on) {
             if(on){
                 QSignalBlocker a(zr),b(ssr),c(localProbes);zr->setChecked(false);
@@ -284,6 +297,7 @@ struct RenderSettingsPanel::Impl {
         const bool ssrSupported=backend=="dx11_raster" || luma;
         ssr->setEnabled(optical && ssrSupported);
         const bool effects=ssrSupported && (!luma || lt->currentData().toInt()!=1);
+        mixedEffects->setEnabled(effects);
         const bool useSsr=optical && effects && ssr->isChecked();
         const bool useProbes=optical && effects && localProbes->isChecked();
         localProbes->setEnabled(optical && effects);

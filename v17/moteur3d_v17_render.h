@@ -43,7 +43,7 @@ struct EscargotTelemetry {
     uint32_t catalogue{};
     uint32_t patches{};
     uint32_t visible{};
-    uint32_t water{};
+    uint32_t water{},waterVisible{};
     uint32_t rays{};
     uint32_t receivers{};
     uint32_t curved{};

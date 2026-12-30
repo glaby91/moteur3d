@@ -30,7 +30,7 @@ inline bool eligible(bool water,bool mirror,float transmissionValue,float metal,
     if(perm==zreflect::Permission::Disabled||perm==zreflect::Permission::Invalid)return false;
     if(mode==Mode::Refraction)return water||transmissionValue>=.10f;
     if(water||mirror||perm==zreflect::Permission::Enabled)return true;
-    return (transmissionValue>=.10f&&rough<=.25f)||(metal>=.80f&&rough<=.25f);
+    return (transmissionValue>=.10f&&rough<=.25f)||(metal>=.50f&&rough<=.35f);
 }
 inline std::vector<Candidate> staticCandidates(const v16::Runtime& rt,const v16::SceneDatabase& db,Mode mode){
     const auto instances=zreflect::authored(db,"instances"),materials=zreflect::authored(db,"materials");
@@ -55,6 +55,8 @@ inline std::vector<Candidate> staticCandidates(const v16::Runtime& rt,const v16:
             hi={std::max(hi.x,t.mx.x),std::max(hi.y,t.mx.y),std::max(hi.z,t.mx.z)};
         }
         out.push_back({uint32_t(i)+1,mid,{},lo,hi,.25+.75*(1-rough),0,authored.contains("roughness")?rough:0.f});
+        out.back().polished=authored.value("opticalMirror").toBool() ||
+            (mat.metallic>=.50f&&rough<=.35f);
     }return out;
 }
 inline std::vector<Candidate> projectCandidates(const std::vector<Candidate>& catalogue,const Camera& cam,int w,int h){

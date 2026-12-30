@@ -47,6 +47,7 @@ struct Candidate {
     double priority=0;
     uint32_t budget=0;
     float opticalRoughness=0.f; // absent metadata: conservative full quality
+    bool polished=false; // authored mirror or a smooth metallic receiver
 };
 struct Layer { LayerKey key; Rect bounds; std::map<size_t,Value> measured; std::vector<size_t> partial; };
 struct Pixel { V rgb{}; float alpha=0,weight=0,receiverDepth=0; uint32_t receiverMaterial=0,receiverObject=0; };

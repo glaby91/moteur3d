@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "mixed-effects-055",
+      "name": "Rendu mixte et piscine · V18.055",
+      "description": "Compare Z-Escargot, SSR, sondes, SSAO et bloom sur les miroirs et la piscine. Inclut des déplacements et les compteurs d’eau.",
+      "file": "warp-v18-055-mixed-effects.ps1",
+      "sha256": "47da6c4e09b09b0666a8f306f770b83e7e3d48cd5f3048e50f7992c72a969590",
+      "minimumBuild": 55,
+      "enabled": true
+    },
+    {
       "id": "mirrors-054",
       "name": "Miroirs et géodes · V18.054",
       "description": "Compare Z-Escargot, SSR et rendu hybride sur DX11 et LumaTrace. Parcourt les poses dans les deux sens et relève les compteurs des géodes, les temps disponibles et les empreintes des images.",

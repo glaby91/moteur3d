@@ -7,7 +7,7 @@
 #include <cstdint>
 
 namespace m3d::effect_timing {
-enum class Stage : unsigned { Reflections, Ao, Bloom, Composite, Count };
+enum class Stage : unsigned { Reflections, Ao, Bloom, Composite, AoComposite, Count };
 constexpr unsigned stageCount=unsigned(Stage::Count);
 struct Sample {
  bool valid=false;

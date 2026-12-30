@@ -142,6 +142,8 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
                 {"hybrid_optics_active",diag.value("hybrid_optics_active")},
                 {"ssao_active",diag.value("ssao_active")},{"hdr_bloom_active",diag.value("hdr_bloom_active")},
                 {"ssr_temporal_active",diag.value("ssr_temporal_active")},
+                {"water_projected_candidates",diag.value("water_projected_candidates")},
+                {"water_receivers",diag.value("water_receivers")},
                 {"surface_gpu_timing_valid",diag.value("surface_gpu_timing_valid")},
                 {"surface_gpu_timing_frame",diag.value("surface_gpu_timing_frame")},
                 {"surface_gpu_timing_mask",diag.value("surface_gpu_timing_mask")},

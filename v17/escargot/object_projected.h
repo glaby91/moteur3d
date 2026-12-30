@@ -19,7 +19,7 @@
 #include <algorithm>
 namespace m3d::escargot::projected {
 constexpr uint32_t maxReceivers=4,rayBudget=768,triangleBudget=120000,maxSources=160;
-struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;uint64_t residentPlanSignature=0;uint32_t asyncRankHits=0,triangleLimit=120000,geodeCandidates=0,geodeSelected=0,geodeNotSelected=0,geodeReceivers=0,geodeSceneFacets=0;uint64_t planKey=0;bool geodeProtection=false;};
+struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,waterVisible=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;uint64_t residentPlanSignature=0;uint32_t asyncRankHits=0,triangleLimit=120000,geodeCandidates=0,geodeSelected=0,geodeNotSelected=0,geodeReceivers=0,geodeSceneFacets=0;uint64_t planKey=0;bool geodeProtection=false;};
 struct Plane {V p,n;bool valid=false;int side=0;};
 struct ReceiverPatch {Candidate candidate;Plane plane;double area=0;size_t index=0;};
 inline V mirror(V p,Plane plane){return p-plane.n*(2.f*dot(p-plane.p,plane.n));}
@@ -145,7 +145,7 @@ class Session {
         const auto& a=patch.candidate;
         const auto& mat=rt_.renderScene.mat[a.material];
         return patch.plane.valid&&!waterMaterial(mat)&&transmission(mat)<.10f&&
-            mat.metallic>=.8f&&a.opticalRoughness<=.15f;
+            a.polished&&a.opticalRoughness<=.15f;
     }
     // Project the vertices of small panels and planar multi-triangle mirrors.
     // Near-plane crossings retain the conservative clipped bounds.
@@ -635,7 +635,7 @@ class Session {
             const auto& a=patch.candidate;
             const auto& mat=s.mat[a.material];
             const auto n=rt_.objects[int(a.object)-1].triangleCount;
-            return n>=1&&n<=2&&!waterMaterial(mat)&&transmission(mat)<.10f&&mat.metallic>=.8f;
+            return n>=1&&n<=2&&!waterMaterial(mat)&&transmission(mat)<.10f&&a.polished;
         };
         const bool panelField=ze2_&&trace_&&admitted.size()>maxReceivers&&
             std::count_if(admitted.begin(),admitted.end(),mirrorPanel)>=8;
@@ -1078,7 +1078,8 @@ class Session {
         if(ze2_&&allowFullMirrorResolution_&&!fullMirrorResolution_)
             for(size_t k=0;k<std::min<size_t>(maxReceivers,admitted.size());++k){
                 const auto& b=admitted[k].candidate.bounds;
-                if(polishedMirror(admitted[k])&&uint64_t(b.w)*b.h>=4096u)
+                if((polishedMirror(admitted[k])||waterMaterial(rt_.renderScene.mat[admitted[k].candidate.material]))&&
+                   uint64_t(b.w)*b.h>=4096u)
                     fullMirrorResolution_=true;
             }
         plan.data[3]=fullMirrorResolution_?1.f:0.f;
@@ -1118,7 +1119,8 @@ class Session {
             r.opaque=rw.opaqueCount*3;r.transparent=rw.alphaCount*3;
             r.resolutionPercent=((panelField&&mirrorPanel(admitted[k]))||(extra&&k>=maxReceivers))?(compactAtlas_?35u:50u):opticalPercent(a.opticalRoughness);
             if(atomicSources_&&panelField&&mirrorPanel(admitted[k])&&k<maxReceivers)r.resolutionPercent=75u;
-            if(fullMirrorResolution_&&k<maxReceivers&&polishedMirror(admitted[k]))r.resolutionPercent=100u;
+            if(fullMirrorResolution_&&k<maxReceivers&&
+               (polishedMirror(admitted[k])||waterMaterial(s.mat[a.material])))r.resolutionPercent=100u;
             if(atomicSources_&&extra&&k>=maxReceivers)r.resolutionPercent=atlasTiles_[k-maxReceivers].percent;
             r.blockFirst=uint32_t(plan.resident.blocks.size());
             r.blockOpaque=uint32_t(rw.solid.size());r.blockTransparent=uint32_t(rw.alpha.size());
@@ -1336,6 +1338,7 @@ public:
             if(ze2_)panel(r,c,w,h,r.candidate.bounds);
             if(!r.candidate.bounds.valid()||uint64_t(r.candidate.bounds.w)*r.candidate.bounds.h<(spiral?4u:16u))continue;
             r.candidate.priority*=std::sqrt(double(r.candidate.bounds.w)*r.candidate.bounds.h);
+            if(waterMaterial(rt_.renderScene.mat[r.candidate.material]))++m.waterVisible;
             candidates.push_back(r);
         }
         m.visible=uint32_t(candidates.size());m.curved=curvedCount_;
@@ -1357,8 +1360,7 @@ public:
             for(size_t i=0;i<candidates.size();++i){
                 auto& p=candidates[i];
                 if(simple[i]&&hits[i]){
-                    const auto& mat=rt_.renderScene.mat[p.candidate.material];
-                    if(mat.metallic>=.8f){
+                    if(p.candidate.polished){
                         frontMirror[p.index]=1;
                         mirrorPixels+=hits[i];
                     }
@@ -1373,6 +1375,8 @@ public:
             const bool aw=waterMaterial(rt_.renderScene.mat[a.candidate.material]),bw=waterMaterial(rt_.renderScene.mat[b.candidate.material]);
             // Keep water ahead of optional mirrors in every backend mode.
             if(aw!=bw)return aw;
+            // Prefer polished mirrors and smooth metals before generic glass.
+            if(a.candidate.polished!=b.candidate.polished)return a.candidate.polished;
             if(adaptive_&&!dense){
                 const bool aLocked=locked_.count(a.index)!=0,bLocked=locked_.count(b.index)!=0;
                 if(aLocked!=bLocked)return aLocked;

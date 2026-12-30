@@ -173,3 +173,26 @@ les temps de publication et les collisions lors des franchissements de cellule.
 - Comparer chaque évolution à la référence WARP sur la HD620, en qualité,
   temps CPU et GPU et mémoire. Le scénario `mirrors-054` prépare la comparaison
   des reflets. Aucun gain chiffré n’a encore été validé.
+
+## Reflets et effets de surface · V18.055
+
+- Le rendu mixte est disponible dans les réglages DX11 et LumaTrace avec
+  « Appliquer le rendu mixte ». Chaque option reste réglable séparément.
+- Z-Escargot privilégie l’eau, les miroirs et les métaux lisses autorisés.
+  Les surfaces planes principales utilisent la résolution élevée lorsque leur
+  empreinte le justifie. Les géodes restent soumises aux limites de sélection.
+- SSR complète les pixels sans résultat Z-Escargot. Les sondes locales
+  remplissent les zones que SSR ne couvre pas. Les poids sont appliqués une
+  seule fois à la couleur d’origine.
+- L’historique SSR est reprojeté lors des petits déplacements de caméra. La
+  profondeur, la normale et la rugosité rejettent les disocclusions. Les
+  changements de scène, d’éclairage, de projection ou de sondes invalident
+  l’historique. La pluie et les nuages animés le désactivent.
+- SSAO agit sur la part ambiante estimée avant les réflexions. Le bloom
+  utilise la radiance HDR opaque et se compose en dernier.
+- Le scénario `mixed-effects-055` compare les effets séparés, combinés et
+  en mouvement sur les miroirs et la piscine. Les compteurs de l’eau
+  indiquent la présence de candidats et de récepteurs sélectionnés.
+
+La qualité, les temps GPU et la mémoire restent à vérifier sur la HD620.
+Le contrôle des sources ne remplace pas un essai du rendu.

@@ -9,6 +9,7 @@ inline cse::v17render::EscargotTelemetry projectedMetrics(const Metrics& m){
         out.patches=m.patches;
         out.visible=m.visible;
         out.water=m.water;
+        out.waterVisible=m.waterVisible;
         out.rays=m.rays;
         out.receivers=m.receivers;
         out.curved=m.curved;

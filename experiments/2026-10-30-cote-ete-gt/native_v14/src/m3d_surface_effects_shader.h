@@ -10,6 +10,11 @@ Texture2D<float> depthImage:register(t1);
 Texture2D<float4> hdrImage:register(t2);
 Texture2D<float4> bloomImage:register(t3);
 Texture2D<float4> aoImage:register(t4);
+#ifdef FX_MSAA
+Texture2DMS<float4> surfaceImage:register(t5);
+#else
+Texture2D<float4> surfaceImage:register(t5);
+#endif
 SamplerState linearClamp:register(s0);
 cbuffer FxConstants:register(b0) {
  float4 projection; // tan half horizontal FOV, aspect, near, far
@@ -29,6 +34,18 @@ float depthAt(int2 p) {
  return d;
 #else
  return depthImage.Load(int3(p,0));
+#endif
+}
+float ambientAt(int2 p) {
+ p=clamp(p,int2(0,0),int2(dimensions.xy)-1);
+#ifdef FX_MSAA
+ float nearest=1.;uint index=0u;
+ [loop]for(uint s=0u;s<uint(dimensions.z);++s){
+  float d=depthImage.Load(p,s);if(d<nearest){nearest=d;index=s;}
+ }
+ return surfaceImage.Load(p,index).a;
+#else
+ return surfaceImage.Load(int3(p,0)).a;
 #endif
 }
 float viewZ(float d){return projection.z*projection.w/(projection.w-d*(projection.w-projection.z));}
@@ -100,7 +117,8 @@ float4 PSComposite(Vertex v):SV_Target {
     float w=bilinear.x*bilinear.y*(a.y>0.?1.-smoothstep(.02+z*.01,.06+z*.03,abs(a.y-z)):0.);
     sum+=a.x*w;total+=w;
    }
-   c*=total>1e-4?sum/total:1.;
+   float ao=total>1e-4?sum/total:1.;
+   c*=lerp(1.,ao,saturate(ambientAt(int2(v.p.xy))));
   }
  }
  if(controls.x>.5)c+=bloomImage.SampleLevel(linearClamp,v.uv,0).rgb*.18;

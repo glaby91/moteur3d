@@ -34,7 +34,7 @@ class Pass {
   auto compile=[&](const char* entry,const char* profile,bool ms,ComPtr<ID3DBlob>& code) {
    D3D_SHADER_MACRO macros[]={{"FX_MSAA","1"},{nullptr,nullptr}};
    ComPtr<ID3DBlob> diagnostics;
-   return SUCCEEDED(dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SURFACE_FX_001",
+   return SUCCEEDED(dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SURFACE_FX_002",
      ms?macros:nullptr,nullptr,entry,profile,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics));
   };
   ComPtr<ID3DBlob> v,a,am,b,bl,c,cm;
@@ -122,10 +122,10 @@ public:
  }
  ID3D11RenderTargetView* hdrTarget()const{return hdrTarget_.Get();}
  bool draw(ID3D11DeviceContext* c,ID3D11Texture2D* source,ID3D11ShaderResourceView* depth,
-           ID3D11RenderTargetView* output,ID3D11RasterizerState* raster,
+           ID3D11ShaderResourceView* surface,ID3D11RenderTargetView* output,ID3D11RasterizerState* raster,
            float tanHalf,float aspect,float nearPlane,float farPlane,bool ao,bool bloom,
            effect_timing::Timer* timing,std::wstring& error) {
-  if(!c||!source||!depth||!output||!colorView_||(bloom&&!hdrView_)) {
+  if(!c||!source||!depth||!output||!colorView_||(ao&&!surface)||(bloom&&!hdrView_)) {
    error=L"SSAO et bloom : entrées invalides.";return false;
   }
   // All previous outputs are unbound before copying or resolving.
@@ -147,8 +147,8 @@ public:
    c->VSSetShader(vs_.Get(),nullptr,0);c->PSSetShader(ps,nullptr,0);
    ID3D11Buffer* b=constants_.Get();c->PSSetConstantBuffers(0,1,&b);
    ID3D11SamplerState* s=sampler_.Get();c->PSSetSamplers(0,1,&s);
-   ID3D11ShaderResourceView* views[]={color,depth,hdr,glow,av};c->PSSetShaderResources(0,5,views);
-   c->Draw(3,0);ID3D11ShaderResourceView* none[5]{};c->PSSetShaderResources(0,5,none);
+   ID3D11ShaderResourceView* views[]={color,depth,hdr,glow,av,surface};c->PSSetShaderResources(0,6,views);
+   c->Draw(3,0);ID3D11ShaderResourceView* none[6]{};c->PSSetShaderResources(0,6,none);
    c->OMSetRenderTargets(0,nullptr,nullptr);
   };
   const UINT hw=(width_+1)/2,hh=(height_+1)/2;
@@ -166,7 +166,7 @@ public:
    cb.controls[2]=0;
   }
   {
-   effect_timing::Scope scope(timing,effect_timing::Stage::Composite);
+   effect_timing::Scope scope(timing,ao?effect_timing::Stage::AoComposite:effect_timing::Stage::Composite);
    pass(samples_>1?compositeMs_.Get():composite_.Get(),output,width_,height_,colorView_.Get(),nullptr,
         bloom?brightImage_.view.Get():nullptr,ao?aoImage_.view.Get():nullptr);
   }

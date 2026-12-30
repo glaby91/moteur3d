@@ -67,10 +67,13 @@ inline QJsonObject catalogue(const v16::Runtime& rt,const v16::SceneDatabase& db
         // Nominal source roughness is not roughnessScale or sampled texture roughness.
         double rough=matSrc.value("roughness").toDouble(.72);
         const bool mirror=matSrc.value("opticalMirror").toBool(false);
-        // Runtime includes authorized water and glazing in the same plane catalogue.
-        if(runtimePlanes&&(!water&&mat.transmissionPercent==0||
-            !(water||perm==Permission::Auto||perm==Permission::Enabled)))continue;
-        if(!opticalEligible(water,mirror,double(mat.transmissionPercent)/100.,mat.metallic,rough,perm,policy))continue;
+        // Include authored mirrors and smooth metals in the same runtime
+        // catalogue. Explicitly disabled or invalid permissions were rejected above.
+        const bool smoothMetal=std::isfinite(rough)&&rough>=0&&rough<=.35&&mat.metallic>=.50f;
+        if(runtimePlanes&&(!water&&!mirror&&!smoothMetal&&mat.transmissionPercent==0 ||
+            !(water||mirror||smoothMetal||perm==Permission::Auto||perm==Permission::Enabled)))continue;
+        if(!opticalEligible(water,mirror,double(mat.transmissionPercent)/100.,mat.metallic,rough,perm,policy) &&
+           !(runtimePlanes&&(water||smoothMetal)))continue;
         ++optical;
         auto patches=extractSlab(scene,first,count,water,perm==Permission::Enabled,policy);
         if(patches.empty()){

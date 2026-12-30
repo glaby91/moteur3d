@@ -207,7 +207,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "020",
+      "revision": "021",
       "engines": [
         "v16",
         "v17"
@@ -282,7 +282,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "043",
+      "revision": "044",
       "engines": [
         "v16",
         "v17",
@@ -438,7 +438,7 @@
     },
     {
       "id": "zreflect_optical",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v16",
         "v17"
@@ -509,7 +509,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "022",
+      "revision": "023",
       "engines": [
         "v17"
       ],
@@ -568,7 +568,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v17"
       ],
@@ -656,7 +656,7 @@
     },
     {
       "id": "v17_ui",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v17"
       ],
@@ -854,7 +854,7 @@
     },
     {
       "id": "ssr_d3d11",
-      "revision": "003",
+      "revision": "004",
       "engines": ["v18"],
       "optional": true,
       "description": "Optional DX11 and LumaTrace screen-space reflections using primary color, depth and an opaque material buffer. Rough surfaces suppress sharp reflections. Visual quality and GPU cost remain unverified.",
@@ -1047,7 +1047,7 @@
     },
     {
       "id": "backend_frame_v18",
-      "revision": "005",
+      "revision": "006",
       "engines": ["v18"],
       "optional": true,
       "description": "R004 tracks light changes independently from geometry for shared raster light packing.",
@@ -1059,7 +1059,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "022",
+      "revision": "023",
       "engines": [
         "v18"
       ],
@@ -1114,7 +1114,7 @@
     },
     {
       "id": "benchmark_catalog_v18",
-      "revision": "004",
+      "revision": "005",
       "engines": ["v18"],
       "optional": true,
       "description": "R003 adds the 046 paired ABBA backend campaign with bounded duration and activation diagnostics.",
@@ -1123,6 +1123,7 @@
         "v18/tools/scenarios/warp-v18-046-backend-paired.ps1",
         "v18/app/benchmark_catalog.h",
         "v18/app/benchmark_catalog.cpp",
+        "v18/tools/scenarios/warp-v18-055-mixed-effects.ps1",
         "v18/tools/scenarios/catalog.json"
       ]
     },
@@ -1243,7 +1244,7 @@
     },
     {
       "id": "surface_effects_d3d11",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],
@@ -1259,7 +1260,7 @@
     },
     {
       "id": "surface_effect_timing_d3d11",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],

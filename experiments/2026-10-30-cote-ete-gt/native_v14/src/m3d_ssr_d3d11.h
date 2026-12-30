@@ -15,8 +15,11 @@ namespace m3d::ssr {
 using Microsoft::WRL::ComPtr;
 
 
-struct alignas(16) Constants {float projection[4],dimensions[4];probes::Bindings probes;};
-static_assert(sizeof(Constants)==192,"SSR constant layout");
+struct alignas(16) Constants {
+ float projection[4],dimensions[4];probes::Bindings probes;
+ float previousEye[4],previousForward[4],previousRight[4],previousUp[4],previousProjection[4];
+};
+static_assert(sizeof(Constants)==272,"SSR constant layout");
 
 class Pass {
  ComPtr<ID3D11Device> device_;
@@ -25,6 +28,11 @@ class Pass {
  ComPtr<ID3D11Texture2D> history_[2];
  ComPtr<ID3D11RenderTargetView> historyRtv_[2];
  ComPtr<ID3D11ShaderResourceView> historySrv_[2];
+ ComPtr<ID3D11Texture2D> historySurface_[2];
+ ComPtr<ID3D11RenderTargetView> historySurfaceRtv_[2];
+ ComPtr<ID3D11ShaderResourceView> historySurfaceSrv_[2];
+ ComPtr<ID3D11ShaderResourceView> previousProbes_;
+ bool previousSsrEnabled_=false;
  UINT historyW_=0,historyH_=0,historyRead_=0;
  bool historyValid_=false;
  uint64_t historyKey_=0;
@@ -44,7 +52,7 @@ class Pass {
    auto compile=[&](const char* entry,const char* target,bool ms,ComPtr<ID3DBlob>& code){
     D3D_SHADER_MACRO macros[]={{"SSR_MSAA","1"},{nullptr,nullptr}};
     ComPtr<ID3DBlob> diagnostics;
-    HRESULT hr=dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_002",
+    HRESULT hr=dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_003",
      ms?macros:nullptr,nullptr,entry,target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
     if(FAILED(hr))error=L"SSR : compilation du shader impossible.";
     return SUCCEEDED(hr);
@@ -83,7 +91,7 @@ class Pass {
    auto make=[&](bool ms,ComPtr<ID3D11PixelShader>& out) {
     D3D_SHADER_MACRO macros[]={{"SSR_MSAA","1"},{nullptr,nullptr}};
     ComPtr<ID3DBlob> code,diagnostics;
-    return SUCCEEDED(dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_TEMPORAL_001",
+    return SUCCEEDED(dx11::compileCached(shader,sizeof(shader)-1,"CSE_WARP_SSR_TEMPORAL_002",
      ms?macros:nullptr,nullptr,"PSTemporal","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics)) &&
      SUCCEEDED(d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&out));
    };
@@ -97,14 +105,23 @@ class Pass {
   t.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
   ComPtr<ID3D11Texture2D> textures[2];ComPtr<ID3D11RenderTargetView> rt[2];
   ComPtr<ID3D11ShaderResourceView> sv[2];
+  ComPtr<ID3D11Texture2D> surfaces[2];
+  ComPtr<ID3D11RenderTargetView> surfaceRt[2];
+  ComPtr<ID3D11ShaderResourceView> surfaceSv[2];
   for(unsigned i=0;i<2;++i) {
    if(FAILED(d->CreateTexture2D(&t,nullptr,&textures[i]))||
       FAILED(d->CreateRenderTargetView(textures[i].Get(),nullptr,&rt[i]))||
-      FAILED(d->CreateShaderResourceView(textures[i].Get(),nullptr,&sv[i]))) {
+      FAILED(d->CreateShaderResourceView(textures[i].Get(),nullptr,&sv[i]))||
+      FAILED(d->CreateTexture2D(&t,nullptr,&surfaces[i]))||
+      FAILED(d->CreateRenderTargetView(surfaces[i].Get(),nullptr,&surfaceRt[i]))||
+      FAILED(d->CreateShaderResourceView(surfaces[i].Get(),nullptr,&surfaceSv[i]))) {
     error=L"SSR : historique temporel indisponible.";return false;
    }
   }
-  for(unsigned i=0;i<2;++i){history_[i]=textures[i];historyRtv_[i]=rt[i];historySrv_[i]=sv[i];}
+  for(unsigned i=0;i<2;++i){
+   history_[i]=textures[i];historyRtv_[i]=rt[i];historySrv_[i]=sv[i];
+   historySurface_[i]=surfaces[i];historySurfaceRtv_[i]=surfaceRt[i];historySurfaceSrv_[i]=surfaceSv[i];
+  }
   historyW_=w;historyH_=h;historyRead_=0;historyValid_=false;return true;
  }
 public:
@@ -129,6 +146,7 @@ public:
   return true;
  }
  ID3D11RenderTargetView* surfaceTarget() const{return surfaceRtv_.Get();}
+ ID3D11ShaderResourceView* surfaceView() const{return surfaceSrv_.Get();}
  bool draw(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11Texture2D* source,
   ID3D11ShaderResourceView* depth,ID3D11RenderTargetView* output,ID3D11RasterizerState* raster,
   UINT w,UINT h,UINT samples,float tanHalf,float aspect,float nearPlane,float farPlane,
@@ -144,18 +162,36 @@ public:
   c->CopyResource(copy_.Get(),source);
   if(temporal&&!ensureHistory(d,w,h,error))return false;
   const float projection[]={tanHalf,aspect,nearPlane,farPlane};
+  // Reproject small camera movements. Cuts, projection changes, changed
+  // lighting/scene/probes or a changed SSR mode start a fresh history.
+  float distance2=0.f,forwardDot=0.f;
+  for(unsigned i=0;i<3;++i){
+   const float delta=bindings.eye[i]-previousBindings_.eye[i];
+   distance2+=delta*delta;forwardDot+=bindings.forward[i]*previousBindings_.forward[i];
+  }
   const bool valid=temporal&&historyValid_&&historyKey_==historyKey&&
-   std::memcmp(&previousBindings_,&bindings,sizeof(bindings))==0&&
+   distance2<=4.f&&forwardDot>=.90f&&previousSsrEnabled_==ssrEnabled&&
+   previousProbes_.Get()==probesView&&previousBindings_.eye[3]==bindings.eye[3]&&
+   std::memcmp(previousBindings_.center,bindings.center,sizeof(bindings.center))==0&&
+   std::memcmp(previousBindings_.extent,bindings.extent,sizeof(bindings.extent))==0&&
    std::memcmp(previousProjection_,projection,sizeof(projection))==0;
-  Constants p{{tanHalf,aspect,nearPlane,farPlane},{float(w),float(h),float(samples),.7f},bindings};
+  Constants p{};
+  std::memcpy(p.projection,projection,sizeof(projection));
+  p.dimensions[0]=float(w);p.dimensions[1]=float(h);p.dimensions[2]=float(samples);p.dimensions[3]=.7f;
+  p.probes=bindings;
+  std::memcpy(p.previousEye,previousBindings_.eye,sizeof(p.previousEye));
+  std::memcpy(p.previousForward,previousBindings_.forward,sizeof(p.previousForward));
+  std::memcpy(p.previousRight,previousBindings_.right,sizeof(p.previousRight));
+  std::memcpy(p.previousUp,previousBindings_.up,sizeof(p.previousUp));
+  std::memcpy(p.previousProjection,previousProjection_,sizeof(p.previousProjection));
   p.probes.forward[3]=ssrEnabled?1.f:0.f;p.probes.right[3]=valid?1.f:0.f;
   c->UpdateSubresource(constants_.Get(),0,nullptr,&p,0,0);
   D3D11_VIEWPORT vp{};vp.Width=float(w);vp.Height=float(h);vp.MaxDepth=1;
   c->RSSetViewports(1,&vp);c->RSSetState(raster);
   const UINT historyWrite=1-historyRead_;
   if(temporal){
-   ID3D11RenderTargetView* targets[]={output,historyRtv_[historyWrite].Get()};
-   c->OMSetRenderTargets(2,targets,nullptr);
+   ID3D11RenderTargetView* targets[]={output,historyRtv_[historyWrite].Get(),historySurfaceRtv_[historyWrite].Get()};
+   c->OMSetRenderTargets(3,targets,nullptr);
   }else c->OMSetRenderTargets(1,&output,nullptr);
   c->OMSetDepthStencilState(nullptr,0);
   c->OMSetBlendState(nullptr,nullptr,0xffffffffu);
@@ -165,15 +201,17 @@ public:
   ID3D11Buffer* cb=constants_.Get();c->PSSetConstantBuffers(0,1,&cb);
   ID3D11SamplerState* sampler=sampler_.Get();c->PSSetSamplers(0,1,&sampler);
   ID3D11ShaderResourceView* views[]={copySrv_.Get(),depth,surfaceSrv_.Get(),probesView,
-   temporal&&valid?historySrv_[historyRead_].Get():nullptr};
-  c->PSSetShaderResources(0,5,views);
+   temporal&&valid?historySrv_[historyRead_].Get():nullptr,
+   temporal&&valid?historySurfaceSrv_[historyRead_].Get():nullptr};
+  c->PSSetShaderResources(0,6,views);
   c->Draw(3,0);
-  ID3D11ShaderResourceView* none[5]{};c->PSSetShaderResources(0,5,none);
+  ID3D11ShaderResourceView* none[6]{};c->PSSetShaderResources(0,6,none);
   c->OMSetRenderTargets(0,nullptr,nullptr);
   if(temporal){
    historyRead_=historyWrite;historyValid_=true;historyKey_=historyKey;
-   previousBindings_=bindings;std::memcpy(previousProjection_,projection,sizeof(projection));
-  }else historyValid_=false;
+   previousBindings_=bindings;previousProbes_=probesView;previousSsrEnabled_=ssrEnabled;
+   std::memcpy(previousProjection_,projection,sizeof(projection));
+  }else {historyValid_=false;previousProbes_.Reset();}
   return true;
  }
 };

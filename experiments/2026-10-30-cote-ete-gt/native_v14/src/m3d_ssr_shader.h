@@ -12,6 +12,7 @@ Texture2D<float4> sceneSurface : register(t2);
 #endif
 Texture2DArray<float4> localProbes : register(t3);
 Texture2D<float4> previousReflection : register(t4);
+Texture2D<float4> previousSurface : register(t5);
 SamplerState linearClamp : register(s0);
 cbuffer SsrConstants : register(b0) {
  float4 projection; // tan half horizontal FOV, aspect, near, far
@@ -22,6 +23,11 @@ cbuffer SsrConstants : register(b0) {
  float4 probeUp;
  float4 probeCenter[3];
  float4 probeExtent[3];
+ float4 previousEye;
+ float4 previousForward;
+ float4 previousRight;
+ float4 previousUp;
+ float4 previousProjection;
 };
 struct Vertex { float4 p:SV_POSITION; float2 uv:TEXCOORD0; };
 Vertex VS(uint id:SV_VertexID) {
@@ -99,89 +105,120 @@ float4 probeReflection(float3 p,float3 ray) {
  }
  return float4(sum/max(total,1e-5),saturate(total));
 }
-float4 traceReflection(Vertex v) {
- float3 base=sceneColor.SampleLevel(linearClamp,v.uv,0).rgb;
+// Reconstruct the same geometric frame for tracing and temporal validation.
+bool reflectionFrame(Vertex v,out float3 p,out float3 n,out float3 surface,out float z) {
+ p=0;n=0;surface=0;z=0.;
  int2 xy=int2(v.p.xy);
  float d=depthAt(xy);
- if(d>=.999999)return float4(base,1);
- float3 surface=surfaceAt(xy);
- // Rough surfaces have no sharp screen-space reflection. Keep the scene
- // material response independent of the screen-space ray intersection.
- float smoothness=1.-smoothstep(.18,.60,surface.x);
- if(surface.z<.5||smoothness<=0.)return float4(base,1);
- float z=viewZ(d);
- float3 p=positionAt(v.uv,z);
- // Pick the neighbour with the smaller depth discontinuity on each axis.
+ if(d>=.999999)return false;
+ surface=surfaceAt(xy);
+ if(surface.z<.5||surface.x>=.60)return false;
+ z=viewZ(d);p=positionAt(v.uv,z);
  float zl=viewZ(depthAt(xy-int2(1,0))),zr=viewZ(depthAt(xy+int2(1,0)));
  float zu=viewZ(depthAt(xy-int2(0,1))),zd=viewZ(depthAt(xy+int2(0,1)));
+ if(max(min(abs(zr-z),abs(zl-z)),min(abs(zd-z),abs(zu-z)))>max(.04,z*.015))return false;
  float3 dx=abs(zr-z)<abs(zl-z)?pointAt(xy+int2(1,0),zr)-p:p-pointAt(xy-int2(1,0),zl);
  float3 dy=abs(zd-z)<abs(zu-z)?pointAt(xy+int2(0,1),zd)-p:p-pointAt(xy-int2(0,1),zu);
- if(max(min(abs(zr-z),abs(zl-z)),min(abs(zd-z),abs(zu-z)))>max(.04,z*.015))
-  return float4(base,1);
- float3 crossN=cross(dx,dy);
- float norm2=dot(crossN,crossN);
- if(norm2<1e-12)return float4(base,1);
- float3 n=crossN*rsqrt(norm2),incident=normalize(p);
- if(dot(n,incident)>0)n=-n;
- float fresnel=pow(saturate(1.-dot(-incident,n)),5.);
- float weight=dimensions.w*smoothness*lerp(surface.y,1.,fresnel);
- float3 ray=reflect(incident,n);
- float4 probe=probeReflection(p,ray);
- float3 fallback=lerp(base,probe.rgb,saturate(weight*probe.a));
- if(probeForward.w<.5)return float4(fallback,1);
- float bias=max(.035,z*.0015);
- float3 start=p+n*bias+ray*bias;
- float maxDist=min(80.,max(4.,z*1.5));
- float previousT=0.,previousDelta=-bias;
- [loop]for(int i=1;i<=20;++i){
-  float u=float(i)/20.;float t=maxDist*u*u;
-  float3 q=start+ray*t;
-  if(q.z<=projection.z)break;
-  float2 uv=project(q);
-  if(any(uv<=0.)||any(uv>=1.))break;
-  float sd=depthAt(int2(uv*dimensions.xy));
-  if(sd>=.999999){previousT=t;previousDelta=-bias;continue;}
-  float sz=viewZ(sd),delta=q.z-sz;
-  if(delta>=0.&&previousDelta<0.&&i>1){
-   float lo=previousT,hi=t;
-   [unroll]for(int j=0;j<3;++j){
-    float mid=(lo+hi)*.5;float3 m=start+ray*mid;float2 mUV=project(m);
-    float md=depthAt(int2(mUV*dimensions.xy));
-    if(md<.999999&&m.z>=viewZ(md))hi=mid;else lo=mid;
-   }
-   float3 hit=start+ray*hi;float2 hitUV=project(hit);
-   float hz=viewZ(depthAt(int2(hitUV*dimensions.xy)));
-   float thickness=max(.06,hz*.012);
-   float error=abs(hit.z-hz);
-   float edge=min(min(hitUV.x,hitUV.y),min(1.-hitUV.x,1.-hitUV.y));
-   float confidence=(1.-smoothstep(thickness*.5,thickness,error))*
-     smoothstep(0.,.07,edge)*(1.-smoothstep(maxDist*.65,maxDist,hi));
-   if(confidence>0.){
-    float3 reflected=sceneColor.SampleLevel(linearClamp,hitUV,0).rgb;
-    return float4(lerp(fallback,reflected,saturate(weight*confidence)),1);
-   }
-  }
-  previousT=t;previousDelta=delta;
- }
- return float4(fallback,1);
+ float3 crossN=cross(dx,dy);float norm2=dot(crossN,crossN);
+ if(norm2<1e-12)return false;
+ n=crossN*rsqrt(norm2);
+ if(dot(n,p)>0.)n=-n;
+ return true;
 }
-float4 PS(Vertex v):SV_TARGET {return traceReflection(v);}
-struct TemporalOutput {float4 color:SV_Target0;float4 history:SV_Target1;};
+float3 traceReflection(Vertex v,out float4 metadata,out float z) {
+ float3 base=sceneColor.SampleLevel(linearClamp,v.uv,0).rgb;
+ metadata=float4(0,0,0,-1);
+ float3 p,n,surface;
+ if(!reflectionFrame(v,p,n,surface,z))return base;
+ metadata=float4(normalize(worldVector(n)),surface.x);
+ float smoothness=1.-smoothstep(.18,.60,surface.x);
+ float3 incident=normalize(p);
+ float fresnel=pow(saturate(1.-dot(-incident,n)),5.);
+ float weight=saturate(dimensions.w*smoothness*lerp(surface.y,1.,fresnel));
+ if(weight<.001)return base;
+ float3 ray=reflect(incident,n);
+ float4 probe=0;
+ // The probe fills only the fraction not covered by a reliable screen hit.
+ // Both contributions are weighted against the original surface once.
+ float3 hitColor=base;float confidence=0.;
+ if(probeForward.w>=.5) {
+  float bias=max(.035,z*.0015);
+  float3 start=p+n*bias+ray*bias;
+  float maxDist=min(80.,max(4.,z*1.5));
+  float previousT=0.,previousDelta=-bias;
+  [loop]for(int i=1;i<=20;++i){
+   float u=float(i)/20.;float t=maxDist*u*u;
+   float3 q=start+ray*t;
+   if(q.z<=projection.z)break;
+   float2 uv=project(q);
+   if(any(uv<=0.)||any(uv>=1.))break;
+   float sd=depthAt(int2(uv*dimensions.xy));
+   if(sd>=.999999){previousT=t;previousDelta=-bias;continue;}
+   float sz=viewZ(sd),delta=q.z-sz;
+   if(delta>=0.&&previousDelta<0.&&i>1){
+    float lo=previousT,hi=t;
+    [unroll]for(int j=0;j<3;++j){
+     float mid=(lo+hi)*.5;float3 m=start+ray*mid;float2 mUV=project(m);
+     float md=depthAt(int2(mUV*dimensions.xy));
+     if(md<.999999&&m.z>=viewZ(md))hi=mid;else lo=mid;
+    }
+    float3 hit=start+ray*hi;float2 hitUV=project(hit);
+    float hz=viewZ(depthAt(int2(hitUV*dimensions.xy)));
+    float thickness=max(.06,hz*.012);
+    float error=abs(hit.z-hz);
+    float edge=min(min(hitUV.x,hitUV.y),min(1.-hitUV.x,1.-hitUV.y));
+    confidence=(1.-smoothstep(thickness*.5,thickness,error))*
+      smoothstep(0.,.07,edge)*(1.-smoothstep(maxDist*.65,maxDist,hi));
+    if(confidence>0.){
+     hitColor=sceneColor.SampleLevel(linearClamp,hitUV,0).rgb;
+     break;
+    }
+   }
+   previousT=t;previousDelta=delta;
+  }
+ }
+ if(confidence<.999&&probeEye.w>.5)probe=probeReflection(p,ray);
+ return base+(probe.rgb-base)*((1.-confidence)*weight*probe.a)+
+             (hitColor-base)*(confidence*weight);
+}
+float4 PS(Vertex v):SV_TARGET {
+ float4 metadata;float z;
+ return float4(traceReflection(v,metadata,z),1);
+}
+struct TemporalOutput {
+ float4 color:SV_Target0;
+ float4 history:SV_Target1;
+ float4 surface:SV_Target2;
+};
 TemporalOutput PSTemporal(Vertex v) {
  TemporalOutput o;
- int2 xy=int2(v.p.xy);
  float3 base=sceneColor.SampleLevel(linearClamp,v.uv,0).rgb;
- float3 contribution=traceReflection(v).rgb-base;
- float d=depthAt(xy),z=d>=.999999?0.:viewZ(d);
- if(probeRight.w>.5&&z>0.) {
-  float4 old=previousReflection.Load(int3(xy,0));
-  if(abs(old.a-z)<max(.03,z*.015)) {
-   float3 bounded=clamp(old.rgb,contribution-.10,contribution+.10);
-   contribution=lerp(contribution,bounded,.65);
+ float4 metadata;float z;
+ float3 contribution=traceReflection(v,metadata,z)-base;
+ if(probeRight.w>.5&&z>0.&&metadata.w>=0.) {
+  float3 p=positionAt(v.uv,z);
+  float3 world=probeEye.xyz+worldVector(p);
+  float3 relative=world-previousEye.xyz;
+  float3 oldView=float3(dot(relative,previousRight.xyz),dot(relative,previousUp.xyz),
+                        dot(relative,previousForward.xyz));
+  if(oldView.z>previousProjection.z) {
+   float2 uv=float2(.5+.5*oldView.x/(oldView.z*previousProjection.x),
+                    .5-.5*oldView.y*previousProjection.y/(oldView.z*previousProjection.x));
+   if(all(uv>0.)&&all(uv<1.)) {
+    int2 oldXY=clamp(int2(uv*dimensions.xy),int2(0,0),int2(dimensions.xy)-1);
+    float4 old=previousReflection.Load(int3(oldXY,0));
+    float4 oldSurface=previousSurface.Load(int3(oldXY,0));
+    if(oldSurface.w>=0.&&abs(old.a-oldView.z)<max(.03,oldView.z*.015)&&
+       dot(oldSurface.xyz,metadata.xyz)>.95&&abs(oldSurface.w-metadata.w)<.05) {
+     float3 bounded=clamp(old.rgb,contribution-.10,contribution+.10);
+     contribution=lerp(contribution,bounded,.60);
+    }
+   }
   }
  }
  o.color=float4(max(base+contribution,0),1);
  o.history=float4(contribution,z);
+ o.surface=metadata;
  return o;
 }
 )SSR";

@@ -612,9 +612,9 @@ public:
            !ensureAnisotropy(quality.anisotropy,error)||
            (nativeHwnd?!ensureSwapchain(nativeHwnd,w,h,error):
                         !ensureReadback(depth,w,h,error)))return false;
-        const bool captureMaterial=reflectionPost||bloomRequested;
+        const bool captureMaterial=reflectionPost||aoRequested||bloomRequested;
         if(captureMaterial&&!ensureSsrMaterialShader(error,hybridOptics,escDirect))return false;
-        if(reflectionPost&&!ssrPass_.prepareSurface(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,error))return false;
+        if((reflectionPost||aoRequested)&&!ssrPass_.prepareSurface(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,error))return false;
         if(surfacePost&&!surfaceFx_.prepare(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,
             aoRequested,bloomRequested,error))return false;
         // Optional DXGI pacing. A bounded wait keeps an occluded window responsive.
@@ -876,7 +876,7 @@ public:
             const bool captureSsrSurface=captureMaterial&&!zrMirror&&!scissor&&!skipCore;
             auto bindSceneTargets=[&](){
                 if(captureSsrSurface){
-                    ID3D11RenderTargetView* targets[]={rt,reflectionPost?ssrPass_.surfaceTarget():nullptr,
+                    ID3D11RenderTargetView* targets[]={rt,(reflectionPost||aoRequested)?ssrPass_.surfaceTarget():nullptr,
                         bloomRequested?surfaceFx_.hdrTarget():nullptr};
                     context_->OMSetRenderTargets(bloomRequested?3:2,targets,ds);
                 }else context_->OMSetRenderTargets(1,&rt,ds);
@@ -924,7 +924,7 @@ public:
             if(!genesis010Bench)context_->Draw(3,0);
             if(captureSsrSurface){
                 const float emptySurface[4]={0,0,0,0};
-                if(reflectionPost)context_->ClearRenderTargetView(ssrPass_.surfaceTarget(),emptySurface);
+                if(reflectionPost||aoRequested)context_->ClearRenderTargetView(ssrPass_.surfaceTarget(),emptySurface);
                 if(bloomRequested)context_->ClearRenderTargetView(surfaceFx_.hdrTarget(),emptySurface);
                 bindSceneTargets();
             }
@@ -1503,12 +1503,20 @@ public:
             context_->IASetInputLayout(layout_.Get());
             context_->VSSetShader(vs_.Get(),nullptr,0);
             UINT transparentStride=sizeof(GpuVertex);ID3D11Buffer* transparentBuffer=transparentVertices_.Get();context_->IASetVertexBuffers(0,1,&transparentBuffer,&transparentStride,&offset);
-            // Transparent draws must not overwrite the opaque surface buffer.
-            if(captureSsrSurface){
+            // Transparent layers have no matching depth in the opaque buffer.
+            // Write a zero post-effect mask while preserving normal color blending.
+            const bool transparentSurface=captureSsrSurface&&(reflectionPost||aoRequested);
+            if(transparentSurface){
+                ID3D11RenderTargetView* targets[]={rt,ssrPass_.surfaceTarget()};
+                context_->OMSetRenderTargets(2,targets,ds);
+                context_->PSSetShader(materialCaptureShader(hybridOptics,escDirect),nullptr,0);
+            }else if(captureSsrSurface){
                 context_->OMSetRenderTargets(1,&rt,ds);
                 context_->PSSetShader(ps_.Get(),nullptr,0);
             }
-            context_->OMSetDepthStencilState(transparentDepth_.Get(),0);context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffffu);context_->Draw(UINT(transparent_.size()*3),0);++drawCalls;
+            context_->OMSetDepthStencilState(transparentDepth_.Get(),0);
+            context_->OMSetBlendState(transparentSurface?surfaceMaskBlend_.Get():blend_.Get(),nullptr,0xffffffffu);
+            context_->Draw(UINT(transparent_.size()*3),0);++drawCalls;
             context_->OMSetBlendState(nullptr,nullptr,0xffffffffu);context_->OMSetDepthStencilState(depth_.Get(),0);
             bindMainGeometry();
         }
@@ -1689,11 +1697,20 @@ public:
             if(sampleCount_>1&&!atmosphereOn)
                 context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
         }
+        // Apply contact occlusion to the ambient share before adding screen
+        // reflections. Bloom is composed last from the opaque HDR capture.
+        auto* initialSource=sampleCount_>1?resolve_.Get():target_.Get();
+        if(aoRequested){
+            if(!surfaceFx_.draw(context_.Get(),initialSource,atmosphereDepthSrv_.Get(),ssrPass_.surfaceView(),
+                atmosphereResolveRtv_.Get(),raster_.Get(),cam.tanHalf,cam.aspect,cb.nearPlane,cb.farPlane,
+                true,false,effectFrame.get(),error))return false;
+            surfaceApplied=true;++drawCalls;
+        }
         if(reflectionPost){
             effect_timing::Scope timing(effectFrame.get(),effect_timing::Stage::Reflections);
-            ID3D11Texture2D* source=sampleCount_>1?resolve_.Get():target_.Get();
-            // The temporal filter is restricted to an unchanged camera and
-            // scene. Lighting changes invalidate history as well.
+            ID3D11Texture2D* source=aoRequested?resolve_.Get():initialSource;
+            // Lighting and scene changes invalidate history. Small camera
+            // movements are reprojected and checked against depth and normal.
             uint64_t key=scene.gpuCacheIdentity^(scene.gpuCacheRevision*0x9e3779b97f4a7c15ull)^
                 (scene.gpuLightsRevision*0x94d049bb133111ebull);
             const float lightState[]={unitSun.x,unitSun.y,unitSun.z,daylight,lampFactor,exposure,
@@ -1705,23 +1722,24 @@ public:
                 probesRequested?localProbes_.view():nullptr,ssrRequested,temporal,key,error))return false;
             ssrApplied=ssrRequested;++drawCalls;
         }else ssrPass_.invalidateHistory();
-        if(surfacePost){
-            ID3D11Texture2D* source=reflectionPost?resolve_.Get():(sampleCount_>1?resolve_.Get():target_.Get());
-            if(!surfaceFx_.draw(context_.Get(),source,atmosphereDepthSrv_.Get(),atmosphereResolveRtv_.Get(),
-                raster_.Get(),cam.tanHalf,cam.aspect,cb.nearPlane,cb.farPlane,aoRequested,bloomRequested,
-                effectFrame.get(),error))return false;
+        if(bloomRequested){
+            ID3D11Texture2D* source=(reflectionPost||aoRequested)?resolve_.Get():initialSource;
+            if(!surfaceFx_.draw(context_.Get(),source,atmosphereDepthSrv_.Get(),nullptr,
+                atmosphereResolveRtv_.Get(),raster_.Get(),cam.tanHalf,cam.aspect,cb.nearPlane,cb.farPlane,
+                false,true,effectFrame.get(),error))return false;
             surfaceApplied=true;++drawCalls;
         }
         effectFrame.finish();
         const auto effectSample=effectTimer_.sample();
         auto setEffectTiming=[&](Stats& stats){
             if(!opticalOptions.effectTiming||!(reflectionPost||surfacePost)||!effectSample.valid)return;
-            stats.surfaceGpuTimingValid=true;stats.surfaceGpuTimingFrame=effectSample.frame;stats.surfaceGpuTimingMask=effectSample.mask;
+            stats.surfaceGpuTimingValid=true;stats.surfaceGpuTimingFrame=effectSample.frame;
+            stats.surfaceGpuTimingMask=effectSample.mask|((effectSample.mask&16u)?8u:0u);
             const auto& m=effectSample.ms;
             stats.reflectionsGpuMs=(effectSample.mask&1u)?m[0]:0;
             stats.ssaoGpuMs=(effectSample.mask&2u)?m[1]:0;
             stats.bloomGpuMs=(effectSample.mask&4u)?m[2]:0;
-            stats.compositeGpuMs=(effectSample.mask&8u)?m[3]:0;
+            stats.compositeGpuMs=((effectSample.mask&8u)?m[3]:0)+((effectSample.mask&16u)?m[4]:0);
         };
         const bool postOutput=reflectionPost||surfaceApplied;
         nativeTiming.mark(3);frameProfile.mark(3);zr.mark("resolve_copy");
@@ -2272,7 +2290,7 @@ private:
         const D3D_SHADER_MACRO lightOnly[]={{"M3D_V17_LIGHT_AABB_CULL","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO* macros=rasterSsrOptimize_?optimized:(rasterSsrLightCull_?lightOnly:nullptr);
         ComPtr<ID3DBlob> code,diagnostics;
-        HRESULT hr=dx11::compileCached(source.c_str(),source.size(),"CSE_WARP_SURFACE_MATERIAL_003",macros,nullptr,
+        HRESULT hr=dx11::compileCached(source.c_str(),source.size(),"CSE_WARP_SURFACE_MATERIAL_004",macros,nullptr,
             hybrid?"PSSsrHybridMaterial":"PSSsrMaterial",direct?"ps_5_0":"ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
         if(FAILED(hr)||FAILED(device_->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader))){
@@ -2574,6 +2592,17 @@ private:
         if(FAILED(device_->CreateDepthStencilState(&dd,&skyDepth_))){error=L"Création du ciel sans profondeur impossible.";return false;}
         D3D11_BLEND_DESC blendDesc{};blendDesc.RenderTarget[0].BlendEnable=TRUE;blendDesc.RenderTarget[0].SrcBlend=D3D11_BLEND_SRC_ALPHA;blendDesc.RenderTarget[0].DestBlend=D3D11_BLEND_INV_SRC_ALPHA;blendDesc.RenderTarget[0].BlendOp=D3D11_BLEND_OP_ADD;blendDesc.RenderTarget[0].SrcBlendAlpha=D3D11_BLEND_ONE;blendDesc.RenderTarget[0].DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;blendDesc.RenderTarget[0].BlendOpAlpha=D3D11_BLEND_OP_ADD;blendDesc.RenderTarget[0].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         if(FAILED(device_->CreateBlendState(&blendDesc,&blend_))){error=L"Création de l’état de transparence DirectX 11 impossible.";return false;}
+        // Preserve the transparent color blend while replacing the post mask.
+        D3D11_BLEND_DESC maskDesc=blendDesc;maskDesc.IndependentBlendEnable=TRUE;
+        for(unsigned i=1;i<8;++i){
+            maskDesc.RenderTarget[i]=blendDesc.RenderTarget[0];
+            maskDesc.RenderTarget[i].BlendEnable=FALSE;
+            maskDesc.RenderTarget[i].RenderTargetWriteMask=0;
+        }
+        maskDesc.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        if(FAILED(device_->CreateBlendState(&maskDesc,&surfaceMaskBlend_))){
+            error=L"Création de l’état du masque optique impossible.";return false;
+        }
         D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_ANISOTROPIC;sd.MaxAnisotropy=16;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;sd.MaxLOD=D3D11_FLOAT32_MAX;
         if(FAILED(device_->CreateSamplerState(&sd,&sampler_))){error=L"Création du sampler DirectX 11 impossible.";return false;}
         sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sd.MaxAnisotropy=1;
@@ -3961,7 +3990,7 @@ private:
     std::array<UINT,3> foliageVertexCounts_{{0,0,0}};
     std::vector<GpuEllipseInstance> foliage_;
     UINT foliageInstanceCount_=0;
-    ComPtr<ID3D11RasterizerState> raster_,scissorRaster_;ComPtr<ID3D11DepthStencilState> depth_,transparentDepth_,skyDepth_,ltEqualDepth_;ComPtr<ID3D11BlendState> blend_;ComPtr<ID3D11SamplerState> sampler_,probeSampler_;ComPtr<ID3D11ShaderResourceView> albedo_,roughness_,normal_,shadowSrv_,probeSrv_,preservedAlbedo_;ComPtr<ID3D11Texture3D> probeTexture_,probeNextTexture_;
+    ComPtr<ID3D11RasterizerState> raster_,scissorRaster_;ComPtr<ID3D11DepthStencilState> depth_,transparentDepth_,skyDepth_,ltEqualDepth_;ComPtr<ID3D11BlendState> blend_,surfaceMaskBlend_;ComPtr<ID3D11SamplerState> sampler_,probeSampler_;ComPtr<ID3D11ShaderResourceView> albedo_,roughness_,normal_,shadowSrv_,probeSrv_,preservedAlbedo_;ComPtr<ID3D11Texture3D> probeTexture_,probeNextTexture_;
     std::array<int32_t,256> preservedTextureLayers_=[](){
         std::array<int32_t,256> layers{};layers.fill(-1);return layers;
     }();
