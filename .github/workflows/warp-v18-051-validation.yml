@@ -1,3 +1,4 @@
+# Retry after removing the Qt slots macro collision.
 name: WARP V18.051 targeted validation
 on:
   push:
