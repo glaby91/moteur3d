@@ -91,8 +91,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run all configured tests
         run: |
-          ctest --test-dir build-v18 -C Release --output-on-failure --timeout 180 --no-tests=error
+          ctest --test-dir build-v18 -C Release --output-on-failure --timeout 180 --no-tests=error --output-junit build-v18/warp-tests.xml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Upload Windows test report
+        if: always() && hashFiles('build-v18/warp-tests.xml') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: warp-test-report-${{ github.run_number }}
+          path: build-v18/warp-tests.xml
+          retention-days: 14
       - name: Assemble portable runtime
         id: package
         run: |

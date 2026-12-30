@@ -102,7 +102,7 @@ jobs:
           "-DWARP_BUILD_DX11_VIEWER=$env:BUILD_VIEWER" "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
           "-DM3D_REQUIRE_VULKAN=$env:BUILD_VIEWER" -DWARP_BUILD_BACKEND_MODULES=ON
       - name: Build the V18 quick test targets
-        run: cmake --build build-v18 --config Release --target warp_v18_frame_input_cache_test warp_v18_shadow_depth_query_test warp_v18_compute_pbr_policy_test warp_v18_upload_memo_test warp_v18_raster_material_cache_test warp_v18_raster_shadow_weights_test warp_v18_dx11_raster_shader_test warp_v18_roadmap_runtime_test warp_v18_atmosphere_shader_test warp_v18_pipeline_handoffs_test warp_v18_shadow_build_test warp_v18_dx11_readback_test warp_v18_benchmark_catalog_test warp_v18_physics_index_test warp_v18_raster_updates_test warp_v18_shadow_depth_ranks_test warp_v18_benchmark_diagnostics_test warp_v18_generic_instances_test warp_v18_object_visibility_test warp_v18_object_draw_spans_test warp_v18_scene_refit_test warp_v18_scene_pack_smoke warp_v18_physics_smoke warp_v18_presentation_policy_test warp_v18_character_test warp_v18_weather_test warp_v18_nru_reference_test --parallel 4
+        run: cmake --build build-v18 --config Release --target warp_v18_frame_input_cache_test warp_v18_shadow_depth_query_test warp_v18_compute_pbr_policy_test warp_v18_upload_memo_test warp_v18_raster_material_cache_test warp_v18_raster_shadow_weights_test warp_v18_dx11_raster_shader_test warp_v18_roadmap_runtime_test warp_v18_atmosphere_shader_test warp_v18_pipeline_handoffs_test warp_v18_shadow_build_test warp_v18_dx11_readback_test warp_v18_benchmark_catalog_test warp_v18_physics_index_test warp_v18_raster_updates_test warp_v18_shadow_depth_ranks_test warp_v18_benchmark_diagnostics_test warp_v18_generic_instances_test warp_v18_object_visibility_test warp_v18_object_draw_spans_test warp_v18_scene_refit_test warp_v18_scene_pack_smoke warp_v18_physics_smoke warp_v18_presentation_policy_test warp_v18_character_test warp_v18_weather_test warp_v18_nru_reference_test warp_v18_reflection_budget_test warp_v18_image_grade_test warp_v18_raster_light_pack_test warp_v18_ssr_genesis_shader_test warp_v18_shadow_projection_test warp_v18_collision_refit_test --parallel 4
       - name: Verify the V18 quick tests and neutral scene package
         run: ctest --test-dir build-v18 -C Release --verbose --no-tests=error -L '^v18$' -L '^quick$'
       - name: Build viewer, backend DLLs and shaders
@@ -124,7 +124,12 @@ jobs:
           }
           Copy-Item "$env:RUNNER_TEMP/scene-v18" "$root/scene" -Recurse
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
-          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-044-targeted-ab.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/warp-v18-046-backend-paired.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
+          $catalog = Get-Content v18/tools/scenarios/catalog.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          Copy-Item v18/tools/scenarios/catalog.json "$root/tools/scenarios"
+          foreach ($entry in $catalog.scenarios) {
+            if (!$entry.enabled) { continue }
+            Copy-Item -LiteralPath (Join-Path 'v18/tools/scenarios' $entry.file) "$root/tools/scenarios"
+          }
           windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --dir $root "$root/CSE_WARP.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "$env:QT_ROOT_DIR/bin/Qt6Network.dll" $root
