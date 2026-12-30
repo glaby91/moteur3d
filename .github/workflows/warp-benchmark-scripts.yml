@@ -5,12 +5,16 @@ on:
     paths:
       - '.github/workflows/warp-benchmark-scripts.yml'
       - '.github/scripts/test-warp-long-benchmark.ps1'
+      - '.github/scripts/test-warp-backend-ab.ps1'
+      - 'v18/tools/scenarios/warp-v18-045-backend-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
       - 'v18/tools/scenarios/catalog.json'
   pull_request:
     paths:
       - '.github/workflows/warp-benchmark-scripts.yml'
       - '.github/scripts/test-warp-long-benchmark.ps1'
+      - '.github/scripts/test-warp-backend-ab.ps1'
+      - 'v18/tools/scenarios/warp-v18-045-backend-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
       - 'v18/tools/scenarios/catalog.json'
 
@@ -28,3 +32,6 @@ jobs:
       - name: Validate Windows PowerShell 5.1 scenario
         shell: powershell
         run: ./.github/scripts/test-warp-long-benchmark.ps1
+      - name: Validate backend campaign and time allowance
+        shell: powershell
+        run: ./.github/scripts/test-warp-backend-ab.ps1
