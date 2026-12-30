@@ -8,6 +8,7 @@ on:
       - '.github/workflows/warp-v18-targeted-build.yml'
       - '.github/scripts/start_warp.ps1'
       - 'v18/config/civic-main.scene-lock.json'
+      - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp'
   workflow_dispatch:
     inputs:
       selective_base:
@@ -311,6 +312,8 @@ jobs:
           python-version: '3.12'
       - name: Test update publication contract
         run: python -m unittest discover -s v18/tests -p test_update_publication.py -v
+      - name: Test selective build planning
+        run: python -m unittest discover -s v18/tests -p test_selective_build.py -v
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.build.outputs.package_name }}
@@ -381,7 +384,6 @@ jobs:
           python .github/scripts/warp_selective_build.py assemble --directory "$env:RUNNER_TEMP/warp-selective" --build build-select --run-number "$env:GITHUB_RUN_NUMBER"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s v18/tests -p test_update_publication.py -v
-          python -m unittest discover -s v18/tests -p test_selective_build.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s v18/tests -p test_selective_build.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
