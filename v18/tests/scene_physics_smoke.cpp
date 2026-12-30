@@ -3,6 +3,8 @@
 #include "scene_resources.h"
 #include <QCoreApplication>
 #include <QJsonObject>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <cmath>
 #include <iostream>
 
@@ -12,6 +14,58 @@ int main(int argc,char** argv) {
     auto scene=cse::warp::scene::loadJsonScene(QString::fromLocal8Bit(argv[1]));
     auto resources=cse::warp::scene::loadResourcePack(QString::fromLocal8Bit(argv[2]));
     if (!scene || !resources) return 2;
+    {
+    auto scripted=scene.scene;
+    QString instance,part;
+    for(const auto& entry:scripted.instances) {
+        const auto asset=scripted.assets.find(entry.second.asset);
+        if(asset==scripted.assets.end())continue;
+        for(const auto& ext:asset->second.extensions) {
+            if(ext.id!="warp.articulation" || ext.version!="1.0")continue;
+            const auto joints=QJsonDocument::fromJson(QByteArray::fromStdString(ext.dataJson)).object().value("joints").toArray();
+            for(const auto& value:joints) {
+                const auto joint=value.toObject();
+                const auto limits=joint.value("limitsMeters").toArray();
+                if(joint.value("type").toString()=="prismatic" && limits.size()==2 && limits.at(0).toDouble()<-.0001) {
+                    instance=QString::fromStdString(entry.first);part=joint.value("partId").toString();break;
+                }
+            }
+            if(!part.isEmpty())break;
+        }
+        if(!part.isEmpty())break;
+    }
+    if(instance.isEmpty() || part.isEmpty())return 11;
+    const auto rule=[&](const QString& on,double target) {
+        return QJsonObject{{"on",on},{"action","set"},{"instance",instance},{"part",part},{"value",target}};
+    };
+    auto key=rule("key",1);key.insert("key","O");
+    auto hour=rule("hour",0);hour.insert("hour",18);
+    auto button=rule("button",1);button.insert("button","Ouvrir");
+    auto limit=rule("limit",0);limit.insert("sourceInstance",instance);limit.insert("sourcePart",part);limit.insert("limit","minimum");
+    const auto scriptJson=QJsonDocument(QJsonObject{{"rules",QJsonArray{key,hour,button,limit}}}).toJson(QJsonDocument::Compact);
+    scripted.extensions.push_back({"warp.scene-script","1.0",{},scriptJson.toStdString()});
+    auto scriptedRuntime=std::make_shared<cse::warp::scene::Runtime>();
+    std::string scriptError;
+    if(!scriptedRuntime->initialize(std::move(scripted),resources.catalog,scriptError))return 12;
+    cse::warp::viewer::ScenePhysics scripts(scriptedRuntime);
+    const auto target=[&]() {
+        for(const auto& value:scripts.state()) {
+            const auto row=value.toObject();
+            if(row.value("id").toString()==instance+"/"+part)return row;
+        }
+        return QJsonObject{};
+    };
+    if(!scripts.triggerKey("O"))return 13;
+    auto joint=target();
+    if(joint.isEmpty() || std::abs(joint.value("target_m").toDouble()-joint.value("min_m").toDouble())>1.e-5)return 14;
+    scripts.setSceneHour(17);scripts.setSceneHour(18);
+    joint=target();
+    if(std::abs(joint.value("target_m").toDouble()-joint.value("max_m").toDouble())>1.e-5)return 15;
+    if(!scripts.triggerButton("Ouvrir"))return 16;
+    for(int i=0;i<2000 && scripts.moving();++i)scripts.step(.04f);
+    joint=target();
+    if(scripts.moving() || std::abs(joint.value("offset_m").toDouble()-joint.value("max_m").toDouble())>1.e-4)return 17;
+    }
     auto runtime=std::make_shared<cse::warp::scene::Runtime>();
     std::string error;
     if (!runtime->initialize(std::move(scene.scene),resources.catalog,error)) return 3;

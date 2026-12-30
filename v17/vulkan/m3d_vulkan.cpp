@@ -103,6 +103,7 @@ struct alignas(16) Uniforms {
     float atmosphereInfo[4]{};
     atmosphere::Lights atmosphereLights{};
     float shadowGlobal[4]{};
+    float fogSettings[4]{};
 };
 static_assert(sizeof(Uniforms)%16==0,"std140 uniform size must be aligned");
 // Keep existing Frame ABI (including atmosphere and vertex shaders).
@@ -1664,7 +1665,7 @@ class VulkanRaster final {
         VkPipelineShaderStageCreateInfo fogStages[2]={skyStages[0],skyStages[1]};fogStages[1].module=fogModule;
         VkPipelineDepthStencilStateCreateInfo fogDs=skyDepth;fogDs.depthTestEnable=VK_FALSE;fogDs.depthWriteEnable=VK_FALSE;
         VkPipelineColorBlendAttachmentState fogBlend{};fogBlend.blendEnable=VK_TRUE;
-        fogBlend.srcColorBlendFactor=VK_BLEND_FACTOR_ONE;fogBlend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE;
+        fogBlend.srcColorBlendFactor=VK_BLEND_FACTOR_ONE;fogBlend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         fogBlend.colorBlendOp=VK_BLEND_OP_ADD;fogBlend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ZERO;fogBlend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE;fogBlend.alphaBlendOp=VK_BLEND_OP_ADD;
         fogBlend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
         VkPipelineColorBlendStateCreateInfo fogCb=cb;fogCb.pAttachments=&fogBlend;
@@ -3007,7 +3008,12 @@ class VulkanRaster final {
         f.atmosphereInfo[1]=atmosphere::maxDistance;
         f.atmosphereInfo[2]=scene.underwaterEnvironment?0.f:cse::warp::atmosphere::rain();
         f.atmosphereInfo[3]=cse::warp::optical::currentOptions().weatherSeconds;
-        if(f.atmosphereInfo[0]>0.f)f.atmosphereLights=atmosphere::selectLights(scene,cam,daylight,lampFactor);
+        const auto fog=scene.underwaterEnvironment?cse::warp::atmosphere::FogSettings{}:cse::warp::atmosphere::fog();
+        f.fogSettings[0]=fog.density;f.fogSettings[1]=fog.baseHeight;
+        f.fogSettings[2]=fog.heightFalloff;f.fogSettings[3]=daylight;
+        if(f.atmosphereInfo[0]>0.f || fog.density>0.f)
+            f.atmosphereLights=atmosphere::selectLights(scene,cam,daylight,lampFactor,
+                fog.density>0.f?cse::warp::atmosphere::fogMaxDistance:0.f);
         memcpy(uniform_.mapped,&f,sizeof(f));flush(uniform_);
     }
 public:
@@ -3402,10 +3408,12 @@ public:
                 vkCmdDraw(cmd_,transparentCount_,1,0,0);drawCalls++;
             }
             vkCmdNextSubpass(cmd_,VK_SUBPASS_CONTENTS_INLINE);
-            if(!scene.underwaterEnvironment&&(cse::warp::atmosphere::density()>0.f||cse::warp::atmosphere::rain()>0.f)){
+            if(!scene.underwaterEnvironment&&(cse::warp::atmosphere::density()>0.f||
+                cse::warp::atmosphere::rain()>0.f||cse::warp::atmosphere::fog().density>0.f)){
                 auto& weather=cse::warp::optical::currentOptions();
                 weather.atmosphereApplied=cse::warp::atmosphere::density()>0.f;
                 weather.rainApplied=cse::warp::atmosphere::rain()>0.f;
+                weather.fogApplied=cse::warp::atmosphere::fog().density>0.f;
                 vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_GRAPHICS,atmospherePipeline_);
                 vkCmdDraw(cmd_,3,1,0,0);++drawCalls;
             }

@@ -40,8 +40,8 @@ struct RenderSettingsPanel::Impl {
     QString backend;
     QComboBox *preset{}, *aniso{}, *lod{}, *lt{}, *gi{};
     QSpinBox *samples{}, *bounces{};
-    QDoubleSpinBox* atmosphereGain{};
-    QCheckBox* atmosphere{};
+    QDoubleSpinBox *atmosphereGain{}, *fogDensity{}, *fogHeight{}, *fogFalloff{};
+    QCheckBox *atmosphere{}, *fogEnabled{};
     QCheckBox *ltPrepare{}, *directDenoise{};
     QCheckBox *memSplit{}, *memTextures{}, *memGrid{}, *memShared{}, *memDepth{}, *memTiming{};
     QCheckBox *cull{}, *dynamic{}, *hybrid{}, *balance{}, *filmic{}, *clouds{}, *reflections{},
@@ -98,7 +98,17 @@ struct RenderSettingsPanel::Impl {
         atmosphereGain=new QDoubleSpinBox; atmosphereGain->setDecimals(5);
         atmosphereGain->setRange(0,.0066); atmosphereGain->setSingleStep(.0001); atmosphereGain->setValue(.002);
         atmosphereForm->addRow("Gain du grain",atmosphereGain);
-        atmosphereForm->addRow("Passe GPU",new QLabel("DX11 / Vulkan selon le chemin de rendu"));
+        fogEnabled=toggle(atmosphereForm,"Brume volumétrique",false);
+        fogEnabled->setToolTip("Diffusion et extinction selon la profondeur sur DX11, Vulkan et LumaTrace.");
+        fogDensity=new QDoubleSpinBox; fogDensity->setDecimals(4); fogDensity->setRange(0,.08);
+        fogDensity->setSingleStep(.001); fogDensity->setValue(.003);
+        fogHeight=new QDoubleSpinBox; fogHeight->setDecimals(1); fogHeight->setRange(-1000,1000); fogHeight->setSuffix(" m");
+        fogFalloff=new QDoubleSpinBox; fogFalloff->setDecimals(3); fogFalloff->setRange(0,.2);
+        fogFalloff->setSingleStep(.005); fogFalloff->setValue(.04);
+        atmosphereForm->addRow("Extinction (m⁻¹)",fogDensity);
+        atmosphereForm->addRow("Hauteur de référence",fogHeight);
+        atmosphereForm->addRow("Décroissance (m⁻¹)",fogFalloff);
+        atmosphereForm->addRow("Passe GPU",new QLabel("DX11 / Vulkan / LumaTrace selon le chemin de rendu"));
         auto* global=section(layout,"Éclairage global");
         gi=choices(global,"GI Compute",{{"Low · 1 rebond / 1 échantillon",0},
             {"Premium · 2 rebonds / 2 échantillons",1},{"HighEnd · 3 rebonds / 4 échantillons",2}},1);
@@ -136,12 +146,13 @@ struct RenderSettingsPanel::Impl {
         QObject::connect(zr,&QCheckBox::toggled,owner,[this](bool on) {
             if (on) { QSignalBlocker block(esc); esc->setChecked(false); } publish();
         });
-        for (auto* box:{memSplit,memTextures,memGrid,memShared,memDepth,memTiming,ltPrepare,directDenoise,atmosphere,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
+        for (auto* box:{memSplit,memTextures,memGrid,memShared,memDepth,memTiming,ltPrepare,directDenoise,atmosphere,fogEnabled,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
                         ze2,temporal,shared,atomic,width,progressive,denoise,edge,fast})
             QObject::connect(box,&QCheckBox::toggled,owner,[this](bool){publish();});
         for (auto* box:{lt,gi})
             QObject::connect(box,&QComboBox::currentIndexChanged,owner,[this](int){publish();});
-        QObject::connect(atmosphereGain,&QDoubleSpinBox::valueChanged,owner,[this](double){publish();});
+        for(auto* value:{atmosphereGain,fogDensity,fogHeight,fogFalloff})
+            QObject::connect(value,&QDoubleSpinBox::valueChanged,owner,[this](double){publish();});
         for (auto* box:{samples,bounces})
             QObject::connect(box,&QSpinBox::valueChanged,owner,[this](int){publish();});
     }
@@ -173,6 +184,10 @@ struct RenderSettingsPanel::Impl {
         directDenoise->setChecked(settings.value("Render/denoiseDirect",false).toBool());
         atmosphere->setChecked(settings.value("Render/zAtmosphere",false).toBool());
         atmosphereGain->setValue(settings.value("Render/zAtmosphereGain",.002).toDouble());
+        fogEnabled->setChecked(settings.value("Render/volumetricFog",false).toBool());
+        fogDensity->setValue(settings.value("Render/fogDensity",.003).toDouble());
+        fogHeight->setValue(settings.value("Render/fogBaseHeight",0.).toDouble());
+        fogFalloff->setValue(settings.value("Render/fogHeightFalloff",.04).toDouble());
         samples->setValue(settings.value("Render/samples",samples->value()).toInt());
         bounces->setValue(settings.value("Render/bounces",bounces->value()).toInt());
         if (esc->isChecked() && zr->isChecked()) zr->setChecked(false);
@@ -199,6 +214,10 @@ struct RenderSettingsPanel::Impl {
         settings.setValue("Render/denoiseDirect",directDenoise->isChecked());
         settings.setValue("Render/zAtmosphere",atmosphere->isChecked());
         settings.setValue("Render/zAtmosphereGain",atmosphereGain->value());
+        settings.setValue("Render/volumetricFog",fogEnabled->isChecked());
+        settings.setValue("Render/fogDensity",fogDensity->value());
+        settings.setValue("Render/fogBaseHeight",fogHeight->value());
+        settings.setValue("Render/fogHeightFalloff",fogFalloff->value());
         settings.setValue("Render/samples",samples->value());
         settings.setValue("Render/bounces",bounces->value());
     }
@@ -227,6 +246,8 @@ struct RenderSettingsPanel::Impl {
         o.memoryGrid=memGrid->isChecked(); o.memoryShared=memShared->isChecked();
         o.memoryDepth=memDepth->isChecked(); o.memoryTiming=memTiming->isChecked();
         o.zAtmosphere=atmosphere->isChecked(); o.zAtmosphereGain=atmosphereGain->value();
+        o.volumetricFog=fogEnabled->isChecked(); o.fogDensity=fogDensity->value();
+        o.fogBaseHeight=fogHeight->value(); o.fogHeightFalloff=fogFalloff->value();
         o.lt2Prepare=ltPrepare->isChecked(); o.denoiseDirect=directDenoise->isChecked();
         o.rasterAnisotropy=unsigned(aniso->currentData().toInt()); o.rasterLodPercent=unsigned(lod->currentData().toInt());
         o.rasterCull=cull->isChecked(); o.rasterDynamicLod=dynamic->isChecked();

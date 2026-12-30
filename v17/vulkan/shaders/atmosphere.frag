@@ -5,7 +5,7 @@ layout(set=0,binding=0,std140) uniform Frame {
  vec4 shadowBase,shadowRight,shadowUp,shadowDirection,shadowDualRight,shadowDualUp;
  vec4 materialProps[256],emission[256],lightPos[64],lightRgb[64],lightCone[64],misc,textureDetail[256];
  vec4 skyZenith,skyHorizon,skyWind,skyViewport,giOrigin,giInvSpan,giInfo;
- vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4];
+ vec4 atmosphereInfo,fogPos[4],fogRgb[4],fogCone[4],shadowGlobal,fogSettings;
 } f;
 layout(set=0,binding=3) uniform sampler2D shadowMap;
 #ifdef ZATM_MSAA
@@ -96,6 +96,33 @@ vec3 rainLight(vec3 ray){
  }
  return clamp(light,vec3(0.0,0.0,0.0),vec3(1.4,1.4,1.4));
 }
+// Four front-to-back samples of an exponential height medium. RGB is
+// premultiplied in-scattering, alpha is the extinction of the scene behind it.
+vec4 heightFog(vec3 ray,float visibleDistance){
+ if(f.fogSettings.x<=0.0||visibleDistance<=0.0)return vec4(0);
+ float distance=min(visibleDistance,240.0),ds=distance*.25;
+ float transmission=1.0;vec3 scatter=vec3(0);
+ float day=clamp(f.fogSettings.w,0.0,1.0);
+ float phase=.18+.32*pow(clamp(dot(ray,f.sun.xyz),0.0,1.0),8.0);
+ for(int i=0;i<4;++i){
+   vec3 p=f.eye.xyz+ray*((float(i)+.5)*ds);
+   float sigma=f.fogSettings.x*exp(clamp(-(p.y-f.fogSettings.y)*f.fogSettings.z,-8.0,2.0))*(1.15-.35*day);
+   float alpha=1.0-exp(-sigma*ds);
+   vec3 light=mix(vec3(.025,.035,.065),vec3(.38,.48,.62),day);
+   float visibleSun=f.shadowUp.w<2.0?1.0:sunVisible(p);
+   light+=vec3(1,.9,.75)*(day*phase*visibleSun);
+   for(int k=0;k<4;++k){
+     vec3 delta=f.fogPos[k].xyz-p;float radius=f.fogPos[k].w,d2=dot(delta,delta);
+     if(f.fogRgb[k].w>0.0&&radius>0.0&&d2<radius*radius){
+       float d=sqrt(max(d2,.000001)),fade=clamp(1.0-d/radius,0.0,1.0);
+       float cone=f.fogCone[k].w<0.0?1.0:clamp((dot(f.fogCone[k].xyz,-delta/d)-f.fogCone[k].w)*4.0,0.0,1.0);
+       light+=f.fogRgb[k].rgb*(f.fogRgb[k].w*fade*fade*cone*.35);
+     }
+   }
+   scatter+=transmission*alpha*light;transmission*=1.0-alpha;
+ }
+ return vec4(scatter,1.0-transmission);
+}
 void main(){
 #ifdef ZATM_MSAA
  float depth=subpassLoad(depthInput,0).r;
@@ -117,5 +144,6 @@ void main(){
    rain=rainLayer(gl_FragCoord.xy,visibleDistance,22.0,320.0,2.2)*.075+
         rainLayer(gl_FragCoord.xy,visibleDistance,38.0,205.0,6.0)*.045;
  }
- result=vec4(dust+(rain>0.0?rainLight(ray)*rain:vec3(0)),0);
+ vec4 fog=heightFog(ray,visibleDistance);
+ result=vec4(fog.rgb+dust+(rain>0.0?rainLight(ray)*rain:vec3(0)),fog.a);
 }

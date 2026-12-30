@@ -4,8 +4,10 @@ param(
     [Parameter(Mandatory=$true)][string]$Output,
     [Parameter(Mandatory=$true)][string]$CancelFile,
     [ValidateSet('all','lumatrace','dx11_raster','vulkan')][string]$Backend = 'all',
-    [ValidateRange(1,5)][int]$Rounds = 2,
+    [ValidateSet('quick','detailed')][string]$CampaignProfile = 'quick',
+    [ValidateRange(1,5)][int]$Rounds = 1,
     [ValidateRange(1,30)][int]$MaxMinutes = 8,
+    [ValidateRange(0,25)][int]$OverrunPercent = 25,
     [switch]$SaveImages
 )
 
@@ -13,6 +15,15 @@ param(
 # options. Reference and candidates use the same executable and scene.
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+if($CampaignProfile -eq 'detailed'){
+    if(!$PSBoundParameters.ContainsKey('Rounds')){$Rounds=2}
+    if(!$PSBoundParameters.ContainsKey('MaxMinutes')){$MaxMinutes=30}
+}
+$hardMinutes=$MaxMinutes*(1+$OverrunPercent/100.0)
+function Get-Modes([string]$Name) {
+    if($Name -eq 'vulkan'){return @('reference','all','materials','uploads')}
+    return @('reference','all','materials','shader','depth')
+}
 $utf8=[Text.UTF8Encoding]::new($false)
 $clock=[Diagnostics.Stopwatch]::StartNew()
 $rows=New-Object 'System.Collections.Generic.List[object]'
@@ -23,23 +34,32 @@ $requestedBackend=$Backend
 $backends=if($Backend -eq 'all'){@('lumatrace','vulkan')}else{@($Backend)}
 $plannedBlocks=0
 foreach($item in $backends){
-    $plannedBlocks+=$Rounds*$(if($item -eq 'vulkan'){4}else{5})
+    $plannedBlocks+=$Rounds*@(Get-Modes $item).Count
 }
-$modes=@()
 $keys=@('CSE_WARP_DX11_MATERIAL_CACHE','CSE_WARP_DX11_SHADER_045',
         'CSE_WARP_LT_DEPTH_EQUAL','CSE_WARP_OPT_DIAGNOSTICS',
         'CSE_WARP_VK_MATERIAL_CACHE','CSE_WARP_VK_PARITY_MEMO')
 $old=@{}
 foreach($key in $keys){$old[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
 $stop=''
+$stopTrigger=''
 function Write-JsonFile([string]$Path,$Value) {
     $tmp=$Path+'.tmp'
     [IO.File]::WriteAllText($tmp,(ConvertTo-Json -InputObject $Value -Depth 30),$utf8)
     if([IO.File]::Exists($Path)){
         $backup=$Path+'.bak'
-        if([IO.File]::Exists($backup)){[IO.File]::Delete($backup)}
-        [IO.File]::Replace($tmp,$Path,$backup)
-        try{[IO.File]::Delete($backup)}catch{}
+        # A viewer can briefly hold the state file while polling it.
+        for($attempt=0;$attempt -lt 10;$attempt++){
+            try{
+                if([IO.File]::Exists($backup)){[IO.File]::Delete($backup)}
+                [IO.File]::Replace($tmp,$Path,$backup)
+                try{[IO.File]::Delete($backup)}catch{}
+                return
+            } catch [IO.IOException] {
+                if($attempt -eq 9){throw}
+                Start-Sleep -Milliseconds 50
+            }
+        }
     }else{[IO.File]::Move($tmp,$Path)}
 }
 function Read-JsonFile([string]$Path) {
@@ -59,15 +79,14 @@ function Quote-Path([string]$Value) {
 }
 function Should-Stop {
     if(Test-Path -LiteralPath $CancelFile){$script:stop='cancelled';return $true}
-    if($clock.Elapsed.TotalMinutes -ge $MaxMinutes){$script:stop='time_limit';return $true}
+    if($clock.Elapsed.TotalMinutes -ge $hardMinutes){$script:stop='time_limit';return $true}
     return $false
 }
-function Write-State([string]$Message,[bool]$Done=$false) {
-    $total=$plannedBlocks
-    $completed=if($Done){1000}else{[int][math]::Min(999,1000*$runs.Count/$total)}
+function Write-State([string]$Message,[bool]$Final=$false) {
+    $completed=@($runs | Where-Object {$_.status -eq 'completed'}).Count
     Write-JsonFile (Join-Path $Output 'benchmark.state.json') @{
-        completed=$completed;total=1000;fraction=0;message=$Message
-        elapsed_seconds=[math]::Round($clock.Elapsed.TotalSeconds,1)
+        completed=$completed;total=$plannedBlocks;fraction=0;message=$Message;finished=$Final
+        stop_reason=$stop;elapsed_seconds=[math]::Round($clock.Elapsed.TotalSeconds,1)
     }
 }
 function Save-Results {
@@ -103,8 +122,12 @@ function Save-Results {
     if($profiles.Count){$profiles | Export-Csv (Join-Path $Output 'functions.csv') -NoTypeInformation -Encoding UTF8}
     if($runs.Count){$runs | Export-Csv (Join-Path $Output 'runs.csv') -NoTypeInformation -Encoding UTF8}
     Write-JsonFile (Join-Path $Output 'campaign-summary.json') @{
-        scenario='backend-ab-045';backends=$backends;rounds=$Rounds;blocks=$runs.Count;planned_blocks=$plannedBlocks
-        paired_samples=$pairs.Count;stop_reason=$stop
+        scenario='backend-ab-045';profile=$CampaignProfile;backends=$backends;rounds=$Rounds
+        blocks=$runs.Count;planned_blocks=$plannedBlocks
+        completed_blocks=@($runs | Where-Object {$_.status -eq 'completed'}).Count
+        failed_blocks=@($runs | Where-Object {$_.status -notin @('completed','time_limit','cancelled')}).Count
+        paired_samples=$pairs.Count;stop_reason=$stop;stop_trigger=$stopTrigger
+        nominal_minutes=$MaxMinutes;overrun_percent=$OverrunPercent;limit_minutes=$hardMinutes
         elapsed_seconds=[math]::Round($clock.Elapsed.TotalSeconds,1)
     }
 }
@@ -129,7 +152,7 @@ function Run-Variant([int]$Round,[string]$Mode,[array]$Steps) {
         '--scenario-dir',$dir,'--scenario-cancel-file',$CancelFile,
         '--scenario-frame-timeout-seconds','300')
     $line=(@($nativeArgs | ForEach-Object {Quote-Path $_}) -join ' ')
-    $status='failed';$proc=$null
+    $status='failed';$proc=$null;$exitCode=$null
     Write-State ("$Backend | round $Round | $Mode")
     try {
         $proc=Start-Process -FilePath $Executable -ArgumentList $line -PassThru `
@@ -139,7 +162,8 @@ function Run-Variant([int]$Round,[string]$Mode,[array]$Steps) {
         while(!$proc.WaitForExit(500)){
             if(Should-Stop){$status=$stop;try{$proc.Kill();$proc.WaitForExit()}catch{};break}
         }
-        if($status -eq 'failed' -and $proc.HasExited -and $proc.ExitCode -eq 0){$status='completed'}
+        if($proc.HasExited){$exitCode=$proc.ExitCode}
+        if($status -eq 'failed' -and $exitCode -eq 0){$status='completed'}
     } catch {
         [IO.File]::WriteAllText((Join-Path $dir 'launcher-error.txt'),($_ | Out-String),$utf8)
     } finally {
@@ -195,7 +219,7 @@ function Run-Variant([int]$Round,[string]$Mode,[array]$Steps) {
             cache_used=$cacheUsed;shader_used=$shaderUsed;depth_used=$depthUsed;upload_used=$uploadUsed;image_sha256=$hash})
     }
     if($status -eq 'completed' -and $ok -ne $Steps.Count){$status='partial'}
-    $runs.Add([pscustomobject]@{round=$Round;mode=$Mode;backend=$Backend;status=$status;successful=$ok
+    $runs.Add([pscustomobject]@{round=$Round;mode=$Mode;backend=$Backend;status=$status;exit_code=$exitCode;successful=$ok
         planned=$Steps.Count;cache_used=$cacheUsed;shader_used=$shaderUsed;depth_used=$depthUsed;upload_used=$uploadUsed;directory=$dir})
     Save-Results
 }
@@ -229,42 +253,88 @@ try {
         scenario='backend-ab-045';backends=$backends;scene_id=$manifest.sceneId
         scene_version=$manifest.sceneVersion;manifest_sha256=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
         executable_sha256=(Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash
-        cameras=$cameras;rounds=$Rounds
+        cameras=$cameras;rounds=$Rounds;profile=$CampaignProfile
+        nominal_minutes=$MaxMinutes;overrun_percent=$OverrunPercent;limit_minutes=$hardMinutes
         notes=@('Worker times include host readback.','Depth equality is limited to LT instances. Vulkan upload reuse requires identical bytes.',
             'Shader arithmetic can change floating-point rounding. Use SaveImages to inspect output.')
     }
+    $stepsByBackend=@{}
+    $modesByBackend=@{}
     foreach($currentBackend in $backends){
-        $Backend=$currentBackend
-        $modes=if($Backend -eq 'vulkan'){@('reference','materials','uploads','all')}else{@('reference','materials','shader','depth','all')}
+        $modesByBackend[$currentBackend]=@(Get-Modes $currentBackend)
         $steps=@()
         foreach($camera in $cameras){
             foreach($variant in @('base','escargot')){
-                $steps+=@{name=("$camera--$variant");op='render';backend=$Backend;camera=$camera
+                $steps+=@{name=("$camera--$variant");op='render';backend=$currentBackend;camera=$camera
                     width=1280;height=720;repeats=5;warmup=1;save_image=[bool]$SaveImages
                     options=@{shadows=$true;reflections=$true;escargot=($variant -eq 'escargot')
                         zReflect=$false;functionProfiling=$true}}
             }
         }
-        for($round=1;$round -le $Rounds;$round++){
-            $order=@($modes)
-            if($round % 2 -eq 0){[array]::Reverse($order)}
-            foreach($mode in $order){
+        $stepsByBackend[$currentBackend]=$steps
+    }
+    # Measure both backends first, then individual optimizations.
+    $modeOrder=@('reference','all','materials','shader','depth','uploads')
+    for($round=1;$round -le $Rounds;$round++){
+        $backendOrder=@($backends)
+        if($round % 2 -eq 0){[array]::Reverse($backendOrder)}
+        foreach($mode in $modeOrder){
+            foreach($currentBackend in $backendOrder){
+                if($mode -notin $modesByBackend[$currentBackend]){continue}
                 if(Should-Stop){break}
-                Run-Variant $round $mode $steps
+                # Optional individual tests may start until the nominal limit.
+                # A running test may use the 25 percent time allowance.
+                if($CampaignProfile -eq 'quick' -and $mode -notin @('reference','all') -and
+                    $clock.Elapsed.TotalMinutes -ge $MaxMinutes) {
+                    $stop='optional_budget';break
+                }
+                $Backend=$currentBackend
+                Run-Variant $round $mode $stepsByBackend[$currentBackend]
             }
             if($stop){break}
         }
         if($stop){break}
     }
     $Backend=$requestedBackend
-    Save-Results
-    if($stop -eq 'cancelled'){Write-State 'Cancelled, partial results saved' $true;exit 2}
-    if($stop -or @($runs | Where-Object {$_.status -ne 'completed'}).Count){
-        Write-State 'Incomplete, see runs.csv' $true;exit 4
+    $stopTrigger=$stop
+    if($stop -eq 'optional_budget'){$stopTrigger='nominal_budget'}
+    $requiredDone=@($runs | Where-Object {$_.status -eq 'completed' -and $_.mode -in @('reference','all')}).Count
+    if($CampaignProfile -eq 'quick' -and $stop -eq 'time_limit' -and $requiredDone -eq (2*$backends.Count*$Rounds)){
+        $stop='optional_budget'
     }
-    Write-State 'Completed' $true
+    $failed=@($runs | Where-Object {$_.status -notin @('completed','time_limit','cancelled')}).Count
+    if($stop -eq 'cancelled'){
+        Save-Results
+        Write-State 'Annulation demandee, resultats partiels conserves' $true
+        Write-Output 'Campagne annulee, resultats partiels conserves.'
+        exit 2
+    }
+    if($failed){
+        $stop='run_failure'
+        Save-Results
+        Write-State 'Echec de certains essais, voir runs.csv' $true
+        Write-Output 'Certains essais ont echoue, voir runs.csv et les journaux.'
+        exit 4
+    }
+    if($stop -eq 'optional_budget'){
+        Save-Results
+        Write-State 'Paires principales terminees, essais complementaires limites par le temps' $true
+        Write-Output 'Paires principales terminees, essais complementaires limites par le temps.'
+        exit 0
+    }
+    if($stop -eq 'time_limit'){
+        Save-Results
+        Write-State 'Limite de temps atteinte, resultats partiels conserves' $true
+        Write-Output 'Limite de temps atteinte, resultats partiels conserves.'
+        exit 6
+    }
+    $stop='completed'
+    Save-Results
+    Write-State 'Campagne terminee' $true
+    Write-Output 'Campagne terminee.'
     exit 0
 } catch {
+    $stop='error'
     if(Test-Path -LiteralPath $Output -PathType Container){
         [IO.File]::WriteAllText((Join-Path $Output 'launcher-error.txt'),($_ | Out-String),$utf8)
         Save-Results

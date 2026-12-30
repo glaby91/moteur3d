@@ -133,7 +133,11 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
         request.options.rainIntensity > 1 || request.options.rainMode > 2 ||
         !std::isfinite(request.options.weatherSeconds) || request.options.weatherSeconds < 0 ||
         !std::isfinite(request.options.zAtmosphereGain) || request.options.zAtmosphereGain < 0 ||
-        request.options.zAtmosphereGain > .0066 || request.options.sampleCount == 0 ||
+        request.options.zAtmosphereGain > .0066 ||
+        !std::isfinite(request.options.fogDensity) || request.options.fogDensity < 0 || request.options.fogDensity > .08 ||
+        !std::isfinite(request.options.fogBaseHeight) || std::abs(request.options.fogBaseHeight) > 1000 ||
+        !std::isfinite(request.options.fogHeightFalloff) || request.options.fogHeightFalloff < 0 ||
+        request.options.fogHeightFalloff > .2 || request.options.sampleCount == 0 ||
         request.options.sampleCount > 65536 || request.options.maximumRayBounces > 64 ||
         (request.options.msaaSamples != 1 && request.options.msaaSamples != 2 &&
          request.options.msaaSamples != 4 && request.options.msaaSamples != 8)) {

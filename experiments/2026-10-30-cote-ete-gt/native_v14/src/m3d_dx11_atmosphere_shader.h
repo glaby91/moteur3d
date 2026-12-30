@@ -5,7 +5,7 @@ cbuffer Fog : register(b2) {
  float4 eye,forward,right,up,sun,shadowBase,shadowRight,shadowUp;
  float4 dimensions,settings;
  float4 lightPos[4],lightRgb[4],lightCone[4];
- float4 rainSettings;
+ float4 rainSettings,fogSettings;
 };
 #ifdef ZATM_MSAA
 Texture2DMS<float> depthTex : register(t0);
@@ -106,6 +106,35 @@ float3 rainLight(float3 ray){
  }
  return clamp(light,float3(0.0,0.0,0.0),float3(1.4,1.4,1.4));
 }
+// Four front-to-back samples of an exponential height medium. RGB is
+// premultiplied in-scattering, alpha is the extinction of the scene behind it.
+float4 heightFog(float3 ray,float visibleDistance){
+ if(fogSettings.x<=0 || visibleDistance<=0)return 0;
+ float distance=min(visibleDistance,240.0), ds=distance*.25;
+ float transmission=1;float3 scatter=0;
+ float day=saturate(fogSettings.w);
+ float phase=.18+.32*pow(saturate(dot(ray,sun.xyz)),8);
+ [unroll]for(int i=0;i<4;++i){
+   float3 p=eye.xyz+ray*((i+.5)*ds);
+   float sigma=fogSettings.x*exp(clamp(-(p.y-fogSettings.y)*fogSettings.z,-8.0,2.0))*(1.15-.35*day);
+   float alpha=1-exp(-sigma*ds);
+   float3 light=lerp(float3(.025,.035,.065),float3(.38,.48,.62),day);
+   float visibleSun=settings.w<2?1:sunVisible(p);
+   light+=float3(1,.9,.75)*(day*phase*visibleSun);
+   [unroll]for(int k=0;k<4;++k){
+     float3 delta=lightPos[k].xyz-p;float radius=lightPos[k].w;
+     float d2=dot(delta,delta);
+     if(lightRgb[k].w>0 && radius>0 && d2<radius*radius){
+       float d=sqrt(max(d2,.000001)), fade=saturate(1-d/radius);
+       float cone=lightCone[k].w<0?1:saturate((dot(lightCone[k].xyz,-delta/d)-lightCone[k].w)*4);
+       light+=lightRgb[k].rgb*(lightRgb[k].w*fade*fade*cone*.35);
+     }
+   }
+   scatter+=transmission*alpha*light;
+   transmission*=1-alpha;
+ }
+ return float4(scatter,1-transmission);
+}
 float4 CompositePS(float4 position:SV_Position):SV_Target{
  float2 uv=position.xy/dimensions.xy;
  float2 ndc=float2(2*uv.x-1,1-2*uv.y);
@@ -119,7 +148,8 @@ float4 CompositePS(float4 position:SV_Position):SV_Target{
    rain=rainLayer(position.xy,visibleDistance,22,320,2.2)*.075+
         rainLayer(position.xy,visibleDistance,38,205,6.0)*.045;
  }
- return float4(dust+(rain>0.0?rainLight(ray)*rain:float3(0,0,0)),0);
+ float4 fog=heightFog(ray,visibleDistance);
+ return float4(fog.rgb+dust+(rain>0.0?rainLight(ray)*rain:float3(0,0,0)),fog.a);
 }
 )";
 }

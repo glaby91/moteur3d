@@ -153,15 +153,25 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
         timer_->stop();drain(true);poll();start_->setEnabled(true);cancel_->setEnabled(false);
         updateStartAvailability();
         if (progress_->maximum()==0) progress_->setRange(0,1000);
-        if (code==0 && exit==QProcess::NormalExit) progress_->setValue(1000);
+        QFile campaignFile(QDir(runDir_).filePath("campaign-summary.json"));
+        QJsonObject campaign;
+        if(campaignFile.open(QIODevice::ReadOnly)) campaign=QJsonDocument::fromJson(campaignFile.readAll()).object();
+        const bool budgeted=code==0 && exit==QProcess::NormalExit &&
+            campaign.value("stop_reason").toString()=="optional_budget";
+        if (code==0 && exit==QProcess::NormalExit && !budgeted) progress_->setValue(1000);
+        const bool timeLimit=exit==QProcess::NormalExit && (code==4 || code==6) &&
+            campaign.value("stop_reason").toString()=="time_limit";
         record(QString("Processus terminé · code %1 · %2").arg(code).arg(exit==QProcess::NormalExit?"normal":"interrompu"));
-        status_->setText(code==0 && exit==QProcess::NormalExit ? "Campagne terminée · "+runDir_
+        status_->setText(budgeted ? "Comparaisons principales terminées · essais complémentaires limités par le temps · "+runDir_
+            : timeLimit ? "Limite de temps atteinte · résultats partiels conservés · "+runDir_
+            : code==0 && exit==QProcess::NormalExit ? "Campagne terminée · "+runDir_
             : code==2 ? "Campagne annulée · résultats partiels conservés"
             : code==3 ? "Résultats locaux conservés, envoi GitHub en échec · "+runDir_
-            : code==4 ? "Campagne terminée avec des backends en erreur · "+runDir_
+            : code==4 ? "Certains essais ont échoué · "+runDir_
             : code==5 ? "Délai de rendu dépassé · "+runDir_
             : "Campagne interrompue · "+runDir_);
-        if (code!=0 || exit!=QProcess::NormalExit) {
+        if(timeLimit) record("Limite de temps atteinte · résultats partiels conservés");
+        if ((code!=0 || exit!=QProcess::NormalExit) && !timeLimit) {
             QString detail;
             QFile timeoutFile(QDir(runDir_).filePath("benchmark.timeout.json"));
             if(timeoutFile.open(QIODevice::ReadOnly)) {
@@ -192,6 +202,8 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
             if (!detail.isEmpty()) {
                 record(detail);
                 status_->setText("Erreur · "+detail.left(350)+" · voir Débogage et "+runDir_);
+            } else if (code==4 && exit==QProcess::NormalExit) {
+                status_->setText("Certains essais ont échoué · consulter runs.csv et les journaux · "+runDir_);
             } else if (code!=2) {
                 status_->setText("Campagne interrompue · code "+QString::number(code)+" · voir Débogage et laboratory.log · "+runDir_);
             }

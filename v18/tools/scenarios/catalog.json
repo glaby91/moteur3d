@@ -3,10 +3,10 @@
   "scenarios": [
     {
       "id": "backend-ab-045",
-      "name": "Comparaison ciblée des backends · V18.045",
-      "description": "Compare les matériaux, le shader et la profondeur LT sous DX11, ou les matériaux et transferts sous Vulkan. Vérifie leur activation. Limite de 8 minutes par défaut.",
+      "name": "Comparaison rapide des backends · V18.049",
+      "description": "Compare LumaTrace et Vulkan sur deux vues, avec et sans Z-Escargot. Commence par une référence et une passe avec toutes les optimisations par backend, puis teste chaque optimisation si le temps le permet. 8 minutes prévues, 25 % de marge, soit 10 minutes au maximum. Le profil détaillé reste disponible en ligne de commande.",
       "file": "warp-v18-045-backend-ab.ps1",
-      "sha256": "40cdf6f9294a7c2b62f5457549f6de2db0ee03b65e463b1e57a5c17fb0cac761",
+      "sha256": "dc0036dc6729dc72f565c181d22f52d43249fa33fcd1646aba747928915c9219",
       "minimumBuild": 45,
       "enabled": true
     },

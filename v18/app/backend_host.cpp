@@ -379,7 +379,8 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         flag(opt.rasterFilmic,CSE_WARP_RASTER_FILMIC) | flag(opt.rasterClouds,CSE_WARP_RASTER_CLOUDS);
     CseWarpRasterQualityV1 quality{sizeof(quality),opt.rasterAnisotropy,opt.rasterLodPercent,qualityFlags};
     CseWarpFunctionProfileV1 profiling{sizeof(profiling),request.options.functionProfiling ? 1u : 0u};
-    CseWarpZAtmosphereOptionsV1 atmosphere{sizeof(atmosphere),opt.zAtmosphere ? 1u : 0u,float(opt.zAtmosphereGain),0};
+    CseWarpZAtmosphereOptionsV2 atmosphere{sizeof(atmosphere),opt.zAtmosphere ? 1u : 0u,float(opt.zAtmosphereGain),0,
+        opt.volumetricFog ? 1u : 0u,float(opt.fogDensity),float(opt.fogBaseHeight),float(opt.fogHeightFalloff)};
     CseWarpMemoryOptionsV1 memory{sizeof(memory),
         flag(opt.memorySplit,CSE_WARP_MEMORY_SPLIT) | flag(opt.memoryTextures,CSE_WARP_MEMORY_TEXTURES) |
         flag(opt.memoryGrid,CSE_WARP_MEMORY_GRID) | flag(opt.memoryShared,CSE_WARP_MEMORY_SHARED) |
@@ -394,7 +395,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_OPTICAL_OPTIONS, &optical, sizeof(optical), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_FUNCTION_PROFILE, &profiling, sizeof(profiling), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_RASTER_QUALITY, &quality, sizeof(quality), 0},
-        {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_Z_ATMOSPHERE, &atmosphere, sizeof(atmosphere), 0},
+        {sizeof(CseWarpExtensionV1), 2, CSE_WARP_EXT_Z_ATMOSPHERE, &atmosphere, sizeof(atmosphere), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_Z_MEMORY, &memory, sizeof(memory), 0},
         {sizeof(CseWarpExtensionV1), 1, CSE_WARP_EXT_WEATHER, &weather, sizeof(weather), 0}};
     frame.extensions=extensions; frame.extension_count=uint32_t(sizeof(extensions)/sizeof(extensions[0]));

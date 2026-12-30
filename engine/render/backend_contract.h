@@ -218,6 +218,19 @@ typedef struct CseWarpZAtmosphereOptionsV1 {
     uint32_t reserved;
 } CseWarpZAtmosphereOptionsV1;
 
+/* V2 extends the V1 prefix. Fog density is measured in inverse metres.
+   Backends that only understand V1 safely ignore the appended fields. */
+typedef struct CseWarpZAtmosphereOptionsV2 {
+    uint32_t struct_size;
+    uint32_t enabled;
+    float grain_gain;
+    uint32_t reserved;
+    uint32_t fog_enabled;
+    float fog_density;
+    float fog_base_height;
+    float fog_height_falloff;
+} CseWarpZAtmosphereOptionsV2;
+
 typedef struct CseWarpOpticalOptionsV1 {
     uint32_t struct_size;
     uint32_t flags; /* explicit ON/OFF for each option when extension is present */

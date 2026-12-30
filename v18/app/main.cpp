@@ -607,6 +607,7 @@ public:
     Viewer(Scene data, bool software, bool captureMode, const QString& initialBackend,const QString& sceneFolder, UpdateService& updates) : scene_(std::move(data)), physics_(scene_.runtime),
         authoredLighting_(scene_.lighting) {
         sceneFolder_=sceneFolder;
+        physics_.setSceneHour(authoredLighting_.hourOfDay);
         const auto sourceRevision = QString::fromStdString(scene_.runtime->scene().revision);
         QFile manifest(QDir(sceneFolder).filePath("scene-resources.json"));
         QString revision=sourceRevision;
@@ -845,7 +846,17 @@ public:
         new QShortcut(QKeySequence(Qt::Key_Escape), this, [this, toggle] { if (isFullScreen()) toggle(); });
         new QShortcut(QKeySequence(Qt::Key_F12), this, [this] { saveImage(); });
         new QShortcut(QKeySequence(Qt::Key_R), this, select);
-        new QShortcut(QKeySequence(Qt::Key_O),this,[this]{ togglePhysics(); });
+        new QShortcut(QKeySequence(Qt::Key_O),this,[this]{
+            if(!physics_.triggerKey("O"))togglePhysics();
+            else updatePhysicsPanel();
+        });
+        for(const auto& key:physics_.scriptKeys()) {
+            if(key=="O")continue;
+            auto* shortcut=new QShortcut(QKeySequence(key),this,[this,key]{
+                physics_.triggerKey(key);updatePhysicsPanel();
+            });
+            shortcut->setAutoRepeat(false);
+        }
         if (captureMode) {
             toolbar->hide();
             settingsDock_->hide();
@@ -962,6 +973,7 @@ private:
     }
     bool exteriorNight_=false;
     void applyEnvironment(double hour, double sun, bool local, double exposure, bool exteriorAuto) {
+        physics_.setSceneHour(hour);
         auto lighting=authoredLighting_;
         lighting.hourOfDay=hour; lighting.shadowHour=hour; lighting.shadowPrefetchHour=hour;
         if (hour!=authoredLighting_.hourOfDay) {
@@ -1018,6 +1030,10 @@ private:
         auto* walking=new QCheckBox("Marche au sol et collisions",physics);
         walking->setToolTip("ZQSD pour marcher, Espace pour sauter, Ctrl pour s’accroupir, Maj pour courir.");
         physicsLayout->addWidget(enabled); physicsLayout->addWidget(walking); physicsLayout->addWidget(toggle);
+        for(const auto& name:physics_.scriptButtons()) {
+            auto* button=new QPushButton(name,physics);physicsLayout->addWidget(button);
+            connect(button,&QPushButton::clicked,this,[this,name]{physics_.triggerButton(name);updatePhysicsPanel();});
+        }
         connect(walking,&QCheckBox::toggled,this,[this,walking](bool on) {
             QString error;
             if (!view_->setWalking(on,error)) {
@@ -1101,6 +1117,7 @@ private:
             { QSignalBlocker a(hour),b(sun),c(local),d(exposure),e(exterior);
               hour->setValue(authoredLighting_.hourOfDay); sun->setValue(authoredLighting_.sun.intensity);
               local->setChecked(true); exterior->setChecked(true); exposure->setValue(.95); }
+            physics_.setSceneHour(authoredLighting_.hourOfDay);
             view_->setLighting(authoredLighting_); view_->setExposure(.95); appendLog("Environnement restauré");
         });
         environmentDock_=dock("Environnement de la scène",environment);

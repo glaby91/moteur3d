@@ -22,14 +22,14 @@ struct alignas(16) Lights {float pos[lightLimit][4]{},rgb[lightLimit][4]{},cone[
 // Classement independant de l'orientation; la cinquieme source assure une
 // transition continue quand deux candidats permutent au seuil de selection.
 template<class Scene,class Camera>
-inline Lights selectLights(const Scene& scene,const Camera& cam,float day,float exteriorFactor) {
+inline Lights selectLights(const Scene& scene,const Camera& cam,float day,float exteriorFactor,float reach=0.f) {
     Lights out;std::array<float,lightLimit+1> score{};
     for(const auto& l:scene.lights){
         float energy=l.intensity*(l.exterior?exteriorFactor:(.42f+.58f*(1.f-day)));
         if(!(energy>0.f&&l.radius>0.f))continue;
         auto q=l.p-cam.eye;
         float dist=std::sqrt(q.x*q.x+q.y*q.y+q.z*q.z);
-        float importance=energy*std::max(0.f,1.f-std::max(0.f,dist-6.5f)/l.radius)/(1.f+.08f*dist);
+        float importance=energy*std::max(0.f,1.f-std::max(0.f,dist-6.5f-reach)/l.radius)/(1.f+.08f*dist);
         if(!(importance>0))continue;
         unsigned at=0;while(at<=lightLimit&&score[at]>=importance)++at;
         if(at>lightLimit)continue;

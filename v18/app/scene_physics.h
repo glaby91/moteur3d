@@ -26,6 +26,11 @@ public:
     bool enabled() const { std::lock_guard<std::recursive_mutex> lock(mutex_); return enabled_; }
     void setEnabled(bool value);
     void toggle();
+    bool triggerKey(const QString& key);
+    bool triggerButton(const QString& name);
+    QStringList scriptKeys() const;
+    QStringList scriptButtons() const;
+    void setSceneHour(double hour);
     void setTarget(int joint, float fraction);
     bool configure(int joint, float speed, float force, float resistance);
     void step(float seconds,bool queueToScene=true);
@@ -40,6 +45,21 @@ public:
     std::function<void(const QString&)> log;
 private:
     bool movingUnlocked() const;
+    enum class Trigger { Start, Key, Button, Hour, Limit };
+    struct Rule {
+        Trigger trigger=Trigger::Start;
+        std::string name;
+        double hour=0;
+        size_t target=0,source=0;
+        bool toggle=false,maximum=false;
+        float fraction=0;
+    };
+    bool dispatchRules(Trigger trigger,const std::string& name={},double value=0);
+    struct RigidBinding {
+        std::string body,instance;
+        scene::Transform pose;
+        std::uint64_t revision=0;
+    };
     struct Joint {
         std::string instance, part, body, slider;
         physics::Vec3 axis;
@@ -53,6 +73,11 @@ private:
     std::shared_ptr<scene::Runtime> runtime_;
     physics::World world_;
     std::vector<Joint> joints_;
+    std::vector<RigidBinding> rigid_;
+    std::vector<Rule> rules_;
+    std::vector<std::pair<std::string,float>> pendingLimits_;
+    QStringList sceneWarnings_;
+    double lastHour_=-1;
     bool enabled_=true, open_=false;
     std::uint64_t sequence_=0;
     // Accessed by the presentation thread only.

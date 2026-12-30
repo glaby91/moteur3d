@@ -495,16 +495,17 @@ public:
             ?std::getenv("M3D_V17_PERIPHERAL_MULTIREZ"):nullptr;
         const float atmosphereDensity=scene.underwaterEnvironment?0.f:cse::warp::atmosphere::density();
         const float rainStrength=scene.underwaterEnvironment?0.f:cse::warp::atmosphere::rain();
+        auto heightFog=scene.underwaterEnvironment?cse::warp::atmosphere::FogSettings{}:cse::warp::atmosphere::fog();
         const bool escEnabled=escargotInput&&(queryBvh||rasterEscargot);
         const unsigned genesis010Mode=genesis010::envMode();
         const bool genesis010Reference=m3d::zm006::enabled("CSE_WARP_GENESIS010_REFERENCE");
         const bool genesis010Bench=genesis010Mode||genesis010Reference;
-        if(genesis010Bench&&(!lumaBvh||escEnabled||atmosphereDensity>0.f)){
+        if(genesis010Bench&&(!lumaBvh||escEnabled||atmosphereDensity>0.f||heightFog.density>0.f)){
             error=L"GENESIS010 opaque benchmark requires LT2.5 with optics/atmosphere disabled";return false;
         }
         if(genesis010Mode&&genesis010Reference){error=L"GENESIS010 cannot use reference and compute together";return false;}
         // F16's stencil is defined in full-resolution pixel coordinates.
-        const bool multires=!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&rainStrength<=0.f&&(peripheralSetting==1 ||
+        const bool multires=!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&rainStrength<=0.f&&heightFog.density<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
             &&w>=320&&h>=240;
         if(!pending_.empty() &&
@@ -1599,16 +1600,17 @@ public:
         }else if(!drawScene(rtv_.Get(),dsv_.Get(),w,h,false,false))return false;
         zr.mark("atmosphere");
         // Apply atmosphere to primary camera only.
-        const bool atmosphereOn=atmosphereDensity>0.f || rainStrength>0.f;
+        const bool atmosphereOn=atmosphereDensity>0.f || rainStrength>0.f || heightFog.density>0.f;
         if(atmosphereOn){
             context_->OMSetRenderTargets(0,nullptr,nullptr);
             if(sampleCount_>1)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             if(!atmospherePass_.draw(device_.Get(),context_.Get(),atmosphereDepthSrv_.Get(),shadowSrv_.Get(),
                 sampleCount_>1?atmosphereResolveRtv_.Get():rtv_.Get(),raster_.Get(),scene,cam,shadows,
-                sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,shadowDepthScale_,rainStrength,
+                sampleCount_,unsigned(w),unsigned(h),atmosphereDensity,heightFog,shadowDepthScale_,rainStrength,
                 cse::warp::optical::currentOptions().weatherSeconds,daylight,lampFactor,error))return false;
             auto& weather=cse::warp::optical::currentOptions();
             weather.atmosphereApplied=atmosphereDensity>0.f; weather.rainApplied=rainStrength>0.f;
+            weather.fogApplied=heightFog.density>0.f;
             ++drawCalls;
         }
         nativeTiming.mark(3);frameProfile.mark(3);zr.mark("resolve_copy");

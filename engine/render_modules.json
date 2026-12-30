@@ -272,7 +272,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "038",
+      "revision": "039",
       "engines": [
         "v16",
         "v17",
@@ -387,7 +387,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "022",
+      "revision": "023",
       "engines": [
         "v16",
         "v17"
@@ -450,7 +450,7 @@
     },
     {
       "id": "z_atmosphere",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
@@ -932,7 +932,7 @@
     },
     {
       "id": "object_scene_runtime",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v18"
       ],
@@ -943,6 +943,7 @@
         "scene_resources"
       ],
       "sources": [
+        "engine/scene/scene_script.h",
         "engine/scene/object_scene_runtime.h",
         "engine/scene/object_scene_runtime.cpp",
         "engine/scene/object_visibility.h"
@@ -950,7 +951,7 @@
     },
     {
       "id": "render_request",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v18"
       ],
@@ -986,7 +987,7 @@
     },
     {
       "id": "physics_runtime_v18",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
@@ -1003,7 +1004,7 @@
     },
     {
       "id": "backend_frame_v18",
-      "revision": "002",
+      "revision": "003",
       "engines": ["v18"],
       "optional": true,
       "description": "Reuses derived camera and local-light inputs when unchanged and omits the unused shadow map for Compute. R002 obtains the solar direction without linking to a private renderer variable.",
@@ -1015,7 +1016,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "019",
+      "revision": "020",
       "engines": [
         "v18"
       ],
@@ -1030,6 +1031,8 @@
         "backend_frame_v18"
       ],
       "sources": [
+        "v18/app/render_settings_panel.cpp",
+        "v18/app/benchmark_settings.cpp",
         "v18/app/viewer_scene.h",
         "v18/app/viewer_scene.cpp",
         "v18/app/main.cpp",
@@ -1068,11 +1071,12 @@
     },
     {
       "id": "benchmark_catalog_v18",
-      "revision": "001",
+      "revision": "002",
       "engines": ["v18"],
       "optional": true,
       "description": "Branch-specific GitHub benchmark catalog, validation and script integrity.",
       "sources": [
+        "v18/tools/scenarios/warp-v18-045-backend-ab.ps1",
         "v18/app/benchmark_catalog.h",
         "v18/app/benchmark_catalog.cpp",
         "v18/tools/scenarios/catalog.json"
@@ -1080,7 +1084,7 @@
     },
     {
       "id": "z_atmosphere_v18",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
@@ -1090,6 +1094,7 @@
         "render_request"
       ],
       "sources": [
+        "engine/render/optical_runtime_options.h",
         "engine/atmosphere/z_atmosphere.h",
         "engine/atmosphere/runtime_weather.h"
       ]
@@ -1152,7 +1157,7 @@
     },
     {
       "id": "backend_progress_v18",
-      "revision": "001",
+      "revision": "002",
       "engines": [
         "v18"
       ],

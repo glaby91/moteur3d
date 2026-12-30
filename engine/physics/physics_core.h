@@ -17,6 +17,9 @@ struct Vec3 {
 struct Transform { Vec3 position{}; Vec3 rotation{}; };
 
 enum class BodyMode { Static, Dynamic, Kinematic };
+// Optional collision shapes. A plane is infinite, one-sided and static.
+enum class Shape { None, Sphere, Plane };
+struct Quaternion { float x=0,y=0,z=0,w=1; };
 enum class MotorState { Disabled, Enabled, Blocked, AtLimit };
 
 struct Body {
@@ -26,6 +29,12 @@ struct Body {
     Vec3 accumulatedForce{};
     float mass = 1.0f;
     BodyMode mode = BodyMode::Dynamic;
+    Shape shape = Shape::None;
+    float radius=0, restitution=.1f, friction=.5f;
+    Vec3 planeNormal{0,1,0}, angularVelocity{};
+    Quaternion orientation{};
+    bool sleeping=false;
+    float quietSeconds=0;
 };
 
 struct SliderConstraint {
@@ -67,11 +76,13 @@ public:
 
     const Body* body(const std::string& id) const;
     const SliderConstraint* slider(const std::string& id) const;
+    bool hasActiveBodies() const noexcept;
     const std::vector<Body>& bodies() const { return bodies_; }
     const std::vector<SliderConstraint>& sliders() const { return sliders_; }
 
 private:
     void dispatch(Event event) const;
+    void solveContacts();
     Body* findBody(const std::string& id);
     SliderConstraint* findSlider(const std::string& id);
 
@@ -81,7 +92,7 @@ private:
     std::vector<SliderConstraint> sliders_;
     // Bodies and sliders are append-only. Indices survive vector reallocations.
     std::unordered_map<std::string,std::size_t> bodyById_,sliderById_;
-    std::vector<std::size_t> dynamicBodies_,sliderBodies_;
+    std::vector<std::size_t> dynamicBodies_,sliderBodies_,spheres_,planes_,sweep_;
 };
 
 } // namespace cse::warp::physics

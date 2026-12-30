@@ -236,16 +236,28 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         cse::warp::profile::Frame profileFrame(profiling,progress?progress->report:nullptr,
                                                progress?progress->user_data:nullptr);
         cse::warp::atmosphere::Settings atmosphere;
+        cse::warp::atmosphere::FogSettings fog;
+        bool fogRequested=false;
         const void* atmospherePayload=nullptr; uint32_t atmosphereBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_Z_ATMOSPHERE,
                          &atmospherePayload,&atmosphereBytes) && atmospherePayload &&
             atmosphereBytes>=sizeof(CseWarpZAtmosphereOptionsV1)) {
-            const auto& a=*static_cast<const CseWarpZAtmosphereOptionsV1*>(atmospherePayload);
+            CseWarpZAtmosphereOptionsV1 a{};
+            std::memcpy(&a,atmospherePayload,sizeof(a));
             if(a.struct_size>=sizeof(CseWarpZAtmosphereOptionsV1))
-                atmosphere=cse::warp::atmosphere::validated({a.enabled!=0,a.grain_gain});
+                atmosphere=cse::warp::atmosphere::validated(cse::warp::atmosphere::Settings{a.enabled!=0,a.grain_gain});
+            if(a.struct_size>=sizeof(CseWarpZAtmosphereOptionsV2) && atmosphereBytes>=sizeof(CseWarpZAtmosphereOptionsV2)) {
+                CseWarpZAtmosphereOptionsV2 v2{};
+                std::memcpy(&v2,atmospherePayload,sizeof(v2));
+                fogRequested=v2.fog_enabled!=0;
+                fog=cse::warp::atmosphere::validatedFog(cse::warp::atmosphere::FogSettings{
+                    fogRequested?v2.fog_density:0.f,v2.fog_base_height,v2.fog_height_falloff});
+            }
         }
         cse::warp::optical::Options optical;
         optical.atmosphereDensity=atmosphere.enabled ? atmosphere.grainGain : 0.f;
+        optical.fogDensity=fog.density; optical.fogBaseHeight=fog.baseHeight;
+        optical.fogHeightFalloff=fog.heightFalloff;
         const void* weatherPayload=nullptr; uint32_t weatherBytes=0;
         if(hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_WEATHER,
                         &weatherPayload,&weatherBytes) && weatherPayload && weatherBytes>=sizeof(CseWarpWeatherOptionsV1)) {
@@ -667,7 +679,10 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"rain_applied",weather.rainApplied}});
             metrics.insert("z_atmosphere",QJsonObject{{"requested",atmosphere.enabled},
                 {"applied",weather.atmosphereApplied},{"gpu_pass_available",cse::warp::atmosphere::gpuPassAvailable},
-                {"grain_gain",double(atmosphere.grainGain)},{"revision",cse::warp::atmosphere::revision}});
+                {"grain_gain",double(atmosphere.grainGain)},{"revision",cse::warp::atmosphere::revision},
+                {"fog_requested",fogRequested},{"fog_applied",weather.fogApplied},
+                {"fog_density",double(fog.density)},{"fog_base_height",double(fog.baseHeight)},
+                {"fog_height_falloff",double(fog.heightFalloff)}});
             if (profiling) {
                 using namespace cse::warp::profile;
                 metrics.insert("frame_inputs",QJsonObject{

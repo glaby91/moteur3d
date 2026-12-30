@@ -1,6 +1,7 @@
 #pragma once
 #include "m3d_dx11_atmosphere_shader.h"
 #include "../../../../v17/atmosphere/atmosphere.h"
+#include "../../../../engine/atmosphere/z_atmosphere.h"
 #include <wrl/client.h>
 namespace m3d::dx11 {
 class AtmospherePass {
@@ -9,7 +10,7 @@ class AtmospherePass {
         float eye[4]{},forward[4]{},right[4]{},up[4]{},sun[4]{},shadowBase[4]{},shadowRight[4]{},shadowUp[4]{};
         float dimensions[4]{},settings[4]{};
         atmosphere::Lights lights{};
-        float rain[4]{};
+        float rain[4]{},fog[4]{};
     };
     Ptr<ID3D11VertexShader> vs_;
     Ptr<ID3D11PixelShader> composite_;
@@ -41,7 +42,7 @@ class AtmospherePass {
             if(FAILED(d->CreateBuffer(&b,nullptr,&constants_))){error=L"Z Atmosphere: constantes indisponibles.";return false;}
         }
         if(!blend_){
-            D3D11_BLEND_DESC b{};auto& a=b.RenderTarget[0];a.BlendEnable=TRUE;a.SrcBlend=D3D11_BLEND_ONE;a.DestBlend=D3D11_BLEND_ONE;
+            D3D11_BLEND_DESC b{};auto& a=b.RenderTarget[0];a.BlendEnable=TRUE;a.SrcBlend=D3D11_BLEND_ONE;a.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
             a.BlendOp=D3D11_BLEND_OP_ADD;a.SrcBlendAlpha=D3D11_BLEND_ZERO;a.DestBlendAlpha=D3D11_BLEND_ONE;a.BlendOpAlpha=D3D11_BLEND_OP_ADD;
             a.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
             if(FAILED(d->CreateBlendState(&b,&blend_))){error=L"Z Atmosphere: blend indisponible.";return false;}
@@ -51,7 +52,8 @@ class AtmospherePass {
 public:
     bool draw(ID3D11Device* d,ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,ID3D11ShaderResourceView* shadow,
               ID3D11RenderTargetView* output,ID3D11RasterizerState* raster,const Scene& scene,const Camera& cam,
-              const ShadowMap& sm,unsigned samples,unsigned w,unsigned h,float density,float shadowDepthScale,float rainStrength,float seconds,float daylight,float lampFactor,std::wstring& error){
+              const ShadowMap& sm,unsigned samples,unsigned w,unsigned h,float density,const cse::warp::atmosphere::FogSettings& fog,
+              float shadowDepthScale,float rainStrength,float seconds,float daylight,float lampFactor,std::wstring& error){
         if(!prepare(d,samples,error))return false;
         Constants cb{};
         auto put=[](float* a,V v,float q){a[0]=v.x;a[1]=v.y;a[2]=v.z;a[3]=q;};
@@ -59,8 +61,11 @@ public:
         put(cb.sun,norm(cross(sm.up,sm.right)),float(shadowWidth(sm)));put(cb.shadowBase,sm.base,sm.span);put(cb.shadowRight,sm.right,sm.dist);put(cb.shadowUp,sm.up,shadowDepthScale);
         cb.dimensions[0]=float(w);cb.dimensions[1]=float(h);cb.dimensions[2]=0;cb.dimensions[3]=0;
         cb.settings[0]=density;cb.settings[1]=daylight;cb.settings[2]=atmosphere::maxDistance;cb.settings[3]=float(sm.size);
-        if(density>0)cb.lights=atmosphere::selectLights(scene,cam,daylight,lampFactor);
+        if(density>0 || fog.density>0)
+            cb.lights=atmosphere::selectLights(scene,cam,daylight,lampFactor,
+                fog.density>0?cse::warp::atmosphere::fogMaxDistance:0.f);
         cb.rain[0]=rainStrength; cb.rain[1]=seconds; cb.rain[2]=daylight;
+        cb.fog[0]=fog.density;cb.fog[1]=fog.baseHeight;cb.fog[2]=fog.heightFalloff;cb.fog[3]=daylight;
         D3D11_MAPPED_SUBRESOURCE mp{};
         if(FAILED(ctx->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mp))){error=L"Z Atmosphere: upload impossible.";return false;}
         std::memcpy(mp.pData,&cb,sizeof(cb));ctx->Unmap(constants_.Get(),0);

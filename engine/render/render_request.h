@@ -133,6 +133,8 @@ struct RenderOptions {
     double exposure = 1.0;
     bool zAtmosphere = false;
     double zAtmosphereGain = .002;
+    bool volumetricFog = false;
+    double fogDensity = .003, fogBaseHeight = 0., fogHeightFalloff = .04;
     std::uint32_t rainMode = 0; // 0 off, 1 manual, 2 clouds/night
     double rainIntensity = .35, weatherSeconds = 0;
     std::uint32_t msaaSamples = 1;

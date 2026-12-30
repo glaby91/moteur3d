@@ -17,6 +17,7 @@ const Flag flags[]={
     {"lt2Prepare",&render::RenderOptions::lt2Prepare},
     {"denoiseDirect",&render::RenderOptions::denoiseDirect},
     {"zAtmosphere",&render::RenderOptions::zAtmosphere},
+    {"volumetricFog",&render::RenderOptions::volumetricFog},
     {"shadows",&render::RenderOptions::shadows},
     {"reflections",&render::RenderOptions::reflections},
     {"edgeAntialiasing",&render::RenderOptions::edgeAntialiasing},
@@ -94,6 +95,17 @@ bool applyOptions(const QJsonObject& obj,render::RenderOptions& o,QString& error
             }
             o.zAtmosphereGain=v;continue;
         }
+        if(it.key()=="fogDensity" || it.key()=="fogBaseHeight" || it.key()=="fogHeightFalloff") {
+            const double v=it.value().toDouble();
+            const bool valid=it.value().isDouble() && std::isfinite(v) &&
+                (it.key()=="fogDensity" ? v>=0 && v<=.08 :
+                 it.key()=="fogBaseHeight" ? std::abs(v)<=1000 : v>=0 && v<=.2);
+            if(!valid){error="Paramètre de brume invalide : "+it.key();return false;}
+            if(it.key()=="fogDensity")o.fogDensity=v;
+            else if(it.key()=="fogBaseHeight")o.fogBaseHeight=v;
+            else o.fogHeightFalloff=v;
+            continue;
+        }
         if(it.key()=="exposure") {
             const double v=it.value().toDouble(-1);
             if(!it.value().isDouble() || !std::isfinite(v) || v<0.01 || v>32) {
@@ -120,7 +132,9 @@ QJsonObject benchmarkOptionsJson(const render::RenderOptions& o) {
     for(const auto& f:flags)result.insert(QLatin1String(f.name),o.*(f.member));
     for(const auto& n:numbers)result.insert(QLatin1String(n.name),int(o.*(n.member)));
     result.insert("rainIntensity",o.rainIntensity);
-    result.insert("exposure",o.exposure);result.insert("zAtmosphereGain",o.zAtmosphereGain);return result;
+    result.insert("exposure",o.exposure);result.insert("zAtmosphereGain",o.zAtmosphereGain);
+    result.insert("fogDensity",o.fogDensity);result.insert("fogBaseHeight",o.fogBaseHeight);
+    result.insert("fogHeightFalloff",o.fogHeightFalloff);return result;
 }
 bool loadBenchmarkSettings(const QString& path,BenchmarkSettings& settings,QString& error) {
     error.clear();QFile file(path);

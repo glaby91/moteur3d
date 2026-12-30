@@ -41,3 +41,93 @@ Prévoir le chargement et le déchargement progressifs des parties de scène et 
 ## Validation
 
 Prévoir des contrôles ciblés des contrats et des réglages, puis des comparaisons visuelles sur la scène de référence. Les essais GPU et les mesures sur le matériel cible restent à réaliser lors de la mise en œuvre de chaque chantier.
+
+## État de la mise en œuvre en V18.049
+
+### Atmosphère
+
+Une brume de hauteur optionnelle est reliée aux réglages du visualiseur et aux
+backends DX11, Vulkan et LumaTrace lorsque leur composition GPU est disponible.
+Elle utilise quatre échantillons le long du rayon, la profondeur de scène et une
+distance maximale de 240 m. La densité, la hauteur de référence et la décroissance
+sont réglables. Le soleil tient compte de la carte d’ombres disponible et jusqu’à
+quatre lumières locales contribuent à la diffusion. Les ombres des lumières
+locales et la diffusion multiple restent à développer. La brume est désactivée
+sous l’eau et par défaut. Le grain historique et la pluie gardent leurs réglages.
+
+Comparer les vues de jour, de nuit et sous la verrière. Vérifier la stabilité en
+déplacement et les diagnostics `z_atmosphere.fog_applied`. Le rendu sur GPU
+physique reste à valider.
+
+### Reflets
+
+Z-Escargot conserve ses politiques par objet. Le visualiseur laisse Z-Reflect
+désactivé par défaut. Le scénario de comparaison mesure les deux vues avec et sans
+Z-Escargot. Utiliser l’enregistrement PNG local pour contrôler visuellement les
+miroirs, la piscine et les géodes. Les vérifications de continuité temporelle et
+des reflets lointains restent à effectuer sur les GPU cibles.
+
+### Scripts de scène
+
+Une extension de scène `warp.scene-script` version `1.0` permet de piloter les
+articulations prismatiques par démarrage, touche, bouton, heure ou butée. Les
+actions `set` et `toggle` ciblent une instance et une partie. Les heures
+suivent le chemin le plus court autour de minuit. Les touches Z, Q, S, D et R
+restent réservées à la navigation et à la sélection. Les règles invalides sont
+signalées dans le panneau physique. Les actions sont limitées à 256 règles par
+extension.
+
+Exemple à adapter aux identifiants de la scène
+
+```json
+{
+  "id": "warp.scene-script",
+  "version": "1.0",
+  "data": {
+    "rules": [
+      {"on":"key","key":"O","action":"toggle","instance":"verriere","part":"panneau"},
+      {"on":"hour","hour":18,"action":"set","value":0,"instance":"verriere","part":"panneau"},
+      {"on":"button","button":"Ouvrir","action":"set","value":1,"instance":"verriere","part":"panneau"},
+      {"on":"limit","sourceInstance":"verriere","sourcePart":"panneau","limit":"minimum",
+       "action":"set","value":0,"instance":"verriere","part":"panneau"}
+    ]
+  }
+}
+```
+
+La valeur 0 vise la limite maximale du rail et 1 sa limite minimale, comme les
+commandes existantes de la verrière. Le script est déclaratif et n’exécute pas de
+code fourni par la scène.
+
+### Physique
+
+L’extension d’instance `warp.rigid-body` version `1.0` prend en charge les
+sphères dynamiques ou statiques et les plans statiques. Les corps doivent être
+des instances racines. Les dimensions, la normale du plan et les vitesses sont
+exprimées en coordonnées du monde. La masse, la gravité, la restitution, le
+frottement et la rotation sont pris en compte. Les corps au repos sont mis en
+sommeil. Les articulations de la verrière gardent leur fonctionnement.
+
+Exemple de données pour une instance dynamique
+
+```json
+{"shape":"sphere","mode":"dynamic","radiusMeters":0.5,"massKg":2,
+ "restitution":0.1,"friction":0.5,"velocity":[0,0,0],"angularVelocity":[0,0,0]}
+```
+
+Pour un sol, utiliser `{"shape":"plane","mode":"static","normal":[0,1,0]}`.
+Le plan passe par la translation de l’instance. Les collisions sont discrètes.
+Les boîtes orientées, les maillages de collision et les collisions continues
+restent à développer.
+
+### Grandes scènes
+
+Le chargement progressif de cellules et leur déchargement restent à intégrer au
+visualiseur. Le contrat à préserver est la durée de vie des ressources de chaque
+image déjà soumise. Prévoir des cellules indépendantes avec identifiants stables,
+une zone de chargement et une zone de déchargement plus large. Publier les
+ressources validées sur le fil propriétaire de la scène. Les images en vol
+conservent leurs ressources jusqu’à leur libération. Enregistrer les
+transformations et états des scripts des objets modifiés avant le déchargement,
+puis les restaurer au chargement. Valider le débit disque, la mémoire résidente,
+les temps de publication et les collisions lors des franchissements de cellule.

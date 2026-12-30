@@ -10,5 +10,9 @@ inline float density() noexcept {
     if(overrideValue<0)return m3d::atmosphere::density();
     return std::isfinite(overrideValue)?std::clamp(overrideValue,0.f,m3d::atmosphere::maxDensity):0.f;
 }
+inline FogSettings fog() noexcept {
+    const auto& o=optical::currentOptions();
+    return validatedFog(FogSettings{o.fogDensity,o.fogBaseHeight,o.fogHeightFalloff});
+}
 inline float rain() noexcept { return std::clamp(optical::currentOptions().rainStrength,0.f,1.f); }
 }
