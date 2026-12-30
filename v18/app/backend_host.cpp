@@ -338,6 +338,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     copyColor(frame.lighting.ambient_color, lighting.ambientColor); frame.lighting.ambient_intensity=float(lighting.ambientIntensity);
     frame.lighting.color_encoding=lighting.colorEncoding == render::ColorEncoding::SrgbEncoded ? 1 : 0;
     std::vector<CseWarpLightV1> lights;
+    lights.reserve(lighting.localLights.size() + (lighting.hasSun ? 1u : 0u));
     if (lighting.hasSun) {
         CseWarpLightV1 l{}; copyVector(l.position_or_direction, lighting.sun.direction); copyColor(l.color, lighting.sun.color);
         l.intensity=float(lighting.sun.intensity); l.enabled=lighting.sun.enabled; l.kind=0; lights.push_back(l);
@@ -409,34 +410,40 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     }
     char message[2048]{}; CseWarpFrameResultV1 result{}; result.struct_size=sizeof(result);
     result.message=message; result.message_capacity=sizeof(message);
-    char metrics[65536]{};
+    char metrics[65536];
+    metrics[0]='\0';
     result.backend_metrics_json=metrics; result.backend_metrics_capacity=sizeof(metrics);
     const bool rasterMsaa = (api_->get_info()->capabilities & CSE_WARP_CAP_RASTER_MSAA) != 0;
     const unsigned passes = rasterMsaa ? 1u : std::clamp(request.options.msaaSamples, 1u, 8u);
     std::vector<uint32_t> sum;
-    QJsonObject combinedProfile,combinedUpdate;
+    QJsonObject combinedProfile,combinedUpdate,backendDiag;
     if (passes > 1) sum.resize(size_t(extent.width)*extent.height*3);
-    const auto& camera=request.camera;
-    const QVector3D eye{float(camera.position.x),float(camera.position.y),float(camera.position.z)};
-    const QVector3D target{float(camera.target.x),float(camera.target.y),float(camera.target.z)};
-    const QVector3D up{float(camera.up.x),float(camera.up.y),float(camera.up.z)};
-    const auto front=(target-eye).normalized();
-    const auto right=QVector3D::crossProduct(front,up).normalized();
-    const auto vertical=QVector3D::crossProduct(right,front).normalized();
-    const double aspect=double(extent.width)/extent.height;
-    const double tangent=std::tan(camera.fieldOfViewDegrees*0.008726646259971648) *
-        (camera.fieldOfViewAxis == render::FieldOfViewAxis::Vertical ? aspect : 1.0);
+    QVector3D target,right,vertical;
+    float sampleScale=0.f;
+    if (passes > 1) {
+        const auto& camera=request.camera;
+        const QVector3D eye{float(camera.position.x),float(camera.position.y),float(camera.position.z)};
+        target={float(camera.target.x),float(camera.target.y),float(camera.target.z)};
+        const QVector3D up{float(camera.up.x),float(camera.up.y),float(camera.up.z)};
+        const auto front=(target-eye).normalized();
+        right=QVector3D::crossProduct(front,up).normalized();
+        vertical=QVector3D::crossProduct(right,front).normalized();
+        const double aspect=double(extent.width)/extent.height;
+        const double tangent=std::tan(camera.fieldOfViewDegrees*0.008726646259971648) *
+            (camera.fieldOfViewAxis == render::FieldOfViewAxis::Vertical ? aspect : 1.0);
+        sampleScale=float((target-eye).length()*2*tangent/extent.width);
+    }
     encode.finish();
     for (unsigned pass=0; pass<passes; ++pass) {
         if (passes > 1) {
             const unsigned columns=passes==8 ? 4 : 2, rows=passes/columns;
             const float dx=(float(pass%columns)+.5f)/columns-.5f;
             const float dy=(float(pass/columns)+.5f)/rows-.5f;
-            const float scale=float((target-eye).length()*2*tangent/extent.width);
-            const auto shifted=target+(right*dx+vertical*dy)*scale;
+            const auto shifted=target+(right*dx+vertical*dy)*sampleScale;
             frame.camera.target[0]=shifted.x(); frame.camera.target[1]=shifted.y(); frame.camera.target[2]=shifted.z();
         }
         CseWarpBackendStatus status;
+        result.backend_metrics_bytes_written=0;
         {
             HandoffScope timing(trace,Handoff::BackendCall);
             status=api_->render(instance_, scene_, &frame, &output, &result);
@@ -462,17 +469,15 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             return false;
         }
         HandoffScope resolve(trace,Handoff::HostResolve);
+        backendDiag=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
+            result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))))).object();
         if(passes>1) {
-            const auto update=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
-                result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1)))))
-                .object().value("scene_update").toObject();
+            const auto update=backendDiag.value("scene_update").toObject();
             for(auto it=update.begin();it!=update.end();++it)
                 combinedUpdate.insert(it.key(),combinedUpdate.value(it.key()).toDouble()+it.value().toDouble());
         }
         if(request.options.functionProfiling && passes>1) {
-            const auto part=QJsonDocument::fromJson(QByteArray(metrics,int(std::min<uint32_t>(
-                result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1)))))
-                .object().value("function_profile").toObject();
+            const auto part=backendDiag.value("function_profile").toObject();
             mergeFunctionProfile(combinedProfile,part);
         }
         if (passes>1) for (uint32_t y=0;y<extent.height;++y) {
@@ -491,8 +496,6 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
             row[x]=qRgb(sum[p]/passes,sum[p+1]/passes,sum[p+2]/passes);
         }
     }
-    const auto backendDiag=QJsonDocument::fromJson(QByteArray(metrics,
-        int(std::min<uint32_t>(result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))))).object();
     const bool gpuRain=backendDiag.value("weather").toObject().value("rain_applied").toBool();
     const bool rainDrawn=gpuRain || drawRain(image,request);
     resolve.finish();
@@ -504,14 +507,8 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     }
     if (diagnostics) {
         HandoffScope timing(trace,Handoff::Diagnostics);
-        const auto bytes=QByteArray(metrics,int(std::min<uint32_t>(
-            result.backend_metrics_bytes_written,uint32_t(sizeof(metrics)-1))));
-        if(request.options.functionProfiling && passes>1) {
-            auto obj=QJsonDocument::fromJson(bytes).object();
-            obj.insert("function_profile",combinedProfile);
-            *diagnostics=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-        } else *diagnostics=QString::fromUtf8(bytes);
-        auto data=QJsonDocument::fromJson(diagnostics->toUtf8()).object();
+        auto data=backendDiag;
+        if(request.options.functionProfiling && passes>1) data.insert("function_profile",combinedProfile);
         if(passes>1 && !combinedUpdate.isEmpty())data.insert("scene_update",combinedUpdate);
         data.insert("presentation",backendNative ? "native_gpu" : displayNative ? "gpu_upload" : "offscreen");
         data.insert("rain",QJsonObject{{"requested",request.options.rainMode!=0},

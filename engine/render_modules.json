@@ -261,8 +261,18 @@
       ]
     },
     {
+      "id": "raster_material_cache",
+      "revision": "001",
+      "engines": ["v16", "v17", "v18"],
+      "optional": false,
+      "description": "Shared prepared raster material data for DX11 and Vulkan.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h"
+      ]
+    },
+    {
       "id": "d3d11_raster",
-      "revision": "037",
+      "revision": "038",
       "engines": [
         "v16",
         "v17",
@@ -281,14 +291,13 @@
         "z_material",
         "z_memory",
         "dx11_shader_cache"
-      ,"raster_object_updates_v18"],
+      ,"raster_object_updates_v18", "raster_material_cache"],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h"
       ],
-      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback. R035 converts opaque GPU readback in four-pixel blocks on SSE2 systems, with scalar and alpha-preserving fallbacks. R037 caches prepared materials using scene revisions and adds an opt-in equal-depth, read-only color pass for identical LT instance geometry."
+      "description": "Integrated DX11 raster orchestration, experimental LT2.5 paths and R027 guarded shader selection. R028 guarded direct native MSAA resolve. R033 enables LT ray instancing for the V18 fast path. R034 updates changed authored raster triangles in place, preserving optical receiver IDs and conservative visibility bounds. Full rebuild remains the fallback. R035 converts opaque GPU readback in four-pixel blocks on SSE2 systems, with scalar and alpha-preserving fallbacks. R037 caches prepared materials using scene revisions and adds an opt-in equal-depth, read-only color pass for identical LT instance geometry. R038 assigns the shared material cache to its own module."
     },
     {
       "id": "lumatrace_cpu",
@@ -378,7 +387,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "021",
+      "revision": "022",
       "engines": [
         "v16",
         "v17"
@@ -393,14 +402,13 @@
         "vulkan_resources",
         "z_atmosphere",
         "z_material"
-      ,"raster_object_updates_v18"],
+      ,"raster_object_updates_v18", "raster_material_cache"],
       "sources": [
         "v17/vulkan/m3d_vulkan.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h",
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes. R019 batches shadow image uploads and updates changed authored raster triangles through a single staging submission. Full rebuild remains the fallback. R021 reuses prepared materials and offers byte-exact, per-frame-slot parity upload suppression for A/B testing."
+      "description": "VLK-R001–R008: bind/range/upload/fence candidates, optional packed boxes and depth reuse; validation pending. R017 reuses exact optical source blocks across camera changes. R019 batches shadow image uploads and updates changed authored raster triangles through a single staging submission. Full rebuild remains the fallback. R021 reuses prepared materials and offers byte-exact, per-frame-slot parity upload suppression for A/B testing. R022 records the shared material-cache dependency."
     },
     {
       "id": "lumatrace_adaptive",
@@ -994,19 +1002,32 @@
       ]
     },
     {
+      "id": "backend_frame_v18",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Reuses derived camera and local-light inputs when unchanged and omits the unused shadow map for Compute.",
+      "dependencies": ["render_request", "shadow_regions_v18"],
+      "sources": [
+        "v18/backends/backend_module.cpp",
+        "v18/backends/frame_input_cache.h"
+      ]
+    },
+    {
       "id": "v18_viewer",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Qt viewer and laboratory. R017 exports handoff timings and copy counters for scripted motion frames as well as static benchmarks. R018 displays all tool actions directly in the settings dock.",
+      "description": "Qt viewer and laboratory. R017 exports handoff timings and copy counters for scripted motion frames as well as static benchmarks. R018 displays all tool actions directly in the settings dock. R019 reuses parsed backend diagnostics and prepares camera offsets only for multiple AA passes.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
         "physics_runtime_v18",
         "benchmark_catalog_v18",
-        "pipeline_handoffs_v18"
+        "pipeline_handoffs_v18",
+        "backend_frame_v18"
       ],
       "sources": [
         "v18/app/viewer_scene.h",

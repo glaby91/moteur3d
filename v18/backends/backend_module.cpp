@@ -1,5 +1,6 @@
 #include "v18_scene_adapter.h"
 #include "shadow_regions.h"
+#include "frame_input_cache.h"
 #include "legacy_lighting_bridge.h"
 #include "../../engine/render/optical_runtime_options.h"
 #include "../../engine/render/function_profile.h"
@@ -39,6 +40,10 @@ struct V18BackendInstance { std::thread::id owner = std::this_thread::get_id(); 
 struct V18BackendScene {
     V18BackendInstance* owner = nullptr;
     AdaptedScene adapted;
+    LightInputCache lightInputs;
+    CameraInputCache cameraInputs;
+    m3d::Camera preparedCamera{};
+    m3d::v16::CameraPreset preparedPreset;
     uint64_t resourceRevision = 0, transformRevision = 0;
     std::shared_ptr<m3d::ShadowMap> shadow;
     m3d::zshadow006::DepthRankCache shadowDepthRanks;
@@ -280,30 +285,35 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         cse::warp::optical::Scope opticalScope(optical);
         auto& runtime = *scene->adapted.runtime;
         const auto& lighting = frame->lighting;
+        bool lightInputsReused=false;
         {
-        cse::warp::profile::Scope timing(cse::warp::profile::Stage::Lighting);
-        runtime.renderScene.lights.clear();
-        if (lighting.struct_size >= sizeof(CseWarpLightingV1) &&
-            (!lighting.light_count || lighting.lights)) {
-            for (uint32_t i = 0; i < lighting.light_count; ++i) {
-                const auto& src = lighting.lights[i];
-                if (!src.enabled || src.kind == 0 || src.kind > 2) continue;
-                m3d::Light light;
-                light.p = {src.position_or_direction[0], src.position_or_direction[1], src.position_or_direction[2]};
-                // The retained renderer stores authored light colors as sRGB bytes.
-                const auto srgb=[](float x) {
-                    x=std::clamp(x,0.f,1.f);
-                    return 255.f*(x<=.0031308f ? 12.92f*x : 1.055f*std::pow(x,1.f/2.4f)-.055f);
-                };
-                light.color = {srgb(src.color[0]),srgb(src.color[1]),srgb(src.color[2])};
-                light.intensity = std::max(0.f, src.intensity);
-                light.radius = std::max(.01f, src.radius);
-                light.exterior = (src.flags & CSE_WARP_LIGHT_EXTERIOR) != 0;
-                light.emissionDirection = m3d::norm({src.emission_direction[0], src.emission_direction[1], src.emission_direction[2]});
-                light.coneCos = src.kind == 2 ? std::clamp(src.cone_cos, -1.f, 1.f) : -1.f;
-                runtime.renderScene.lights.push_back(light);
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::Lighting);
+            lightInputsReused=scene->lightInputs.matches(lighting);
+            if (!lightInputsReused) {
+                scene->lightInputs.invalidate();
+                runtime.renderScene.lights.clear();
+                if (LightInputCache::accepts(lighting)) {
+                    for (uint32_t i = 0; i < lighting.light_count; ++i) {
+                        const auto& src = lighting.lights[i];
+                        if (!src.enabled || src.kind == 0 || src.kind > 2) continue;
+                        m3d::Light light;
+                        light.p = {src.position_or_direction[0], src.position_or_direction[1], src.position_or_direction[2]};
+                        // The retained renderer stores authored light colors as sRGB bytes.
+                        const auto srgb=[](float x) {
+                            x=std::clamp(x,0.f,1.f);
+                            return 255.f*(x<=.0031308f ? 12.92f*x : 1.055f*std::pow(x,1.f/2.4f)-.055f);
+                        };
+                        light.color = {srgb(src.color[0]),srgb(src.color[1]),srgb(src.color[2])};
+                        light.intensity = std::max(0.f, src.intensity);
+                        light.radius = std::max(.01f, src.radius);
+                        light.exterior = (src.flags & CSE_WARP_LIGHT_EXTERIOR) != 0;
+                        light.emissionDirection = m3d::norm({src.emission_direction[0], src.emission_direction[1], src.emission_direction[2]});
+                        light.coneCos = src.kind == 2 ? std::clamp(src.cone_cos, -1.f, 1.f) : -1.f;
+                        runtime.renderScene.lights.push_back(light);
+                    }
+                    scene->lightInputs.remember(lighting);
+                }
             }
-        }
         }
         runtime.daylightHour = frame->render_hour;
         auto& generation = *scene->generation;
@@ -363,22 +373,33 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         request.nativeHandle = quintptr(output->native.window);
         m3d::Camera camera;
         m3d::v16::CameraPreset preset;
+        bool cameraInputsReused=false;
         {
-        cse::warp::profile::Scope timing(cse::warp::profile::Stage::Camera);
-        preset.eye = {frame->camera.position[0], frame->camera.position[1], frame->camera.position[2]};
-        preset.target = {frame->camera.target[0], frame->camera.target[1], frame->camera.target[2]};
-        camera = m3d::v16::makeCamera(preset, request.width, request.height);
-        const auto& up = frame->camera.up;
-        const m3d::V requestedUp{up[0],up[1],up[2]};
-        const auto right=m3d::cross(camera.f,requestedUp);
-        if (m3d::dot(right,right) > 1.e-12f) {
-            camera.r=m3d::norm(right); camera.u=m3d::norm(m3d::cross(camera.r,camera.f));
-        }
-        camera.tanHalf=std::tan(frame->camera.field_of_view_radians*.5f) *
-            (frame->camera.field_of_view_axis == CSE_WARP_FOV_VERTICAL ? camera.aspect : 1.f);
-        camera.pixelAngle=2.f*camera.tanHalf/request.width;
-        preset.fov=float(2.*std::atan(double(camera.tanHalf))*180./3.14159265358979323846);
-        request.cameraPose=preset;
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::Camera);
+            cameraInputsReused=scene->cameraInputs.matches(frame->camera,output->width,output->height);
+            if (cameraInputsReused) {
+                camera=scene->preparedCamera;
+                preset=scene->preparedPreset;
+            } else {
+                scene->cameraInputs.invalidate();
+                preset.eye = {frame->camera.position[0], frame->camera.position[1], frame->camera.position[2]};
+                preset.target = {frame->camera.target[0], frame->camera.target[1], frame->camera.target[2]};
+                camera = m3d::v16::makeCamera(preset, request.width, request.height);
+                const auto& up = frame->camera.up;
+                const m3d::V requestedUp{up[0],up[1],up[2]};
+                const auto right=m3d::cross(camera.f,requestedUp);
+                if (m3d::dot(right,right) > 1.e-12f) {
+                    camera.r=m3d::norm(right); camera.u=m3d::norm(m3d::cross(camera.r,camera.f));
+                }
+                camera.tanHalf=std::tan(frame->camera.field_of_view_radians*.5f) *
+                    (frame->camera.field_of_view_axis == CSE_WARP_FOV_VERTICAL ? camera.aspect : 1.f);
+                camera.pixelAngle=2.f*camera.tanHalf/request.width;
+                preset.fov=float(2.*std::atan(double(camera.tanHalf))*180./3.14159265358979323846);
+                scene->preparedCamera=camera;
+                scene->preparedPreset=preset;
+                scene->cameraInputs.remember(frame->camera,output->width,output->height);
+            }
+            request.cameraPose=preset;
         }
 #if defined(CSE_WARP_V18_LUMATRACE) && defined(_WIN32)
         request.lt2PrepEnabled=request.lt2PrepEnabled && request.directPresent && request.lumaProfile>1;
@@ -441,10 +462,19 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
 #if defined(CSE_WARP_V18_DX11) || defined(CSE_WARP_V18_VULKAN) || defined(CSE_WARP_V18_LUMATRACE) || defined(CSE_WARP_V18_COMPUTE)
         m3d::setRasterColorExposure(frame->exposure);
 #endif
-        const auto solar=cse::weather::solarMotion(request.shadowHour,runtime.solarPolicy);
-        std::array<float,3> shadowDirection{solar.east,solar.up,solar.north};
-        if (sunDirection && request.shadowHour==request.renderHour)
-            std::copy_n(sunDirection,3,shadowDirection.begin());
+#if defined(CSE_WARP_V18_COMPUTE)
+        // Compute renders from its own scene data and never consumes this map.
+        const char* shadowUpdateMode="backend_unused";
+        scene->adapted.shadowDirtyBounds.clear();
+#else
+        std::array<float,3> shadowDirection{};
+        if (request.shadowHour==request.renderHour) {
+            if (sunDirection) std::copy_n(sunDirection,3,shadowDirection.begin());
+            else shadowDirection={m3d::sun.x,m3d::sun.y,m3d::sun.z};
+        } else {
+            const auto solar=cse::weather::solarMotion(request.shadowHour,runtime.solarPolicy);
+            shadowDirection={solar.east,solar.up,solar.north};
+        }
         const bool shadowsEnabled=(frame->flags & CSE_WARP_FRAME_SHADOWS)!=0;
         const bool shadowReused = scene->shadow && scene->shadowsEnabled==shadowsEnabled &&
             (!shadowsEnabled || (scene->shadowHour==request.shadowHour &&
@@ -495,6 +525,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         }
         if(!shadowsEnabled)scene->adapted.shadowDirtyBounds.clear();
         const auto& shadow=*scene->shadow;
+#endif
 
         const auto start = std::chrono::steady_clock::now();
         BackendResult rendered;
@@ -640,6 +671,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"grain_gain",double(atmosphere.grainGain)},{"revision",cse::warp::atmosphere::revision}});
             if (profiling) {
                 using namespace cse::warp::profile;
+                metrics.insert("frame_inputs",QJsonObject{
+                    {"camera_reused",cameraInputsReused},{"local_lights_reused",lightInputsReused}});
                 QJsonArray rows;
                 double accounted=0;
                 for(size_t i=0;i<count;++i) {
