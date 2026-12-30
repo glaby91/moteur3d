@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "m3d_ssr_shader.h"
+#include "m3d_surface_effects_shader.h"
 #include "m3d_directx11_raster_shader.h"
 #include "m3d_genesis010_d3d11.h"
 #include <d3dcompiler.h>
@@ -28,7 +29,16 @@ int main(){
     const D3D_SHADER_MACRO msaa[]={{"SSR_MSAA","1"},{nullptr,nullptr}};
     const char* ssr=m3d::ssr::shader;const size_t size=sizeof(m3d::ssr::shader)-1;
     if(!compile(ssr,size,"VS","vs_4_0") || !compile(ssr,size,"PS","ps_5_0") ||
-       !compile(ssr,size,"PS","ps_5_0",msaa))return 1;
+       !compile(ssr,size,"PS","ps_5_0",msaa) ||
+       !compile(ssr,size,"PSTemporal","ps_5_0") ||
+       !compile(ssr,size,"PSTemporal","ps_5_0",msaa))return 1;
+    const auto* fx=m3d::surfacefx::shader;const size_t fxSize=sizeof(m3d::surfacefx::shader)-1;
+    const D3D_SHADER_MACRO fxMsaa[]={{"FX_MSAA","1"},{nullptr,nullptr}};
+    if(!compile(fx,fxSize,"VS","vs_4_0"))return 1;
+    for(const char* entry:{"PSAo","PSBright","PSBlur","PSComposite"})
+        if(!compile(fx,fxSize,entry,"ps_5_0"))return 1;
+    for(const char* entry:{"PSAo","PSComposite"})
+        if(!compile(fx,fxSize,entry,"ps_5_0",fxMsaa))return 1;
     using namespace m3d::genesis010;
     for(const char* prefix:{"","#define GENESIS013_COST_PROFILE 1\n"}){
         const std::string h=std::string(prefix)+visibilityHlsl+optimizedHlslPart1+
@@ -42,6 +52,8 @@ int main(){
     const D3D_SHADER_MACRO optimized[]={{"M3D_V17_OPTIMIZE_PIXELS","1"},
         {"M3D_V17_LIGHT_AABB_CULL","1"},{nullptr,nullptr}};
     if(!compile(raster.data(),raster.size(),"PSSsrMaterial","ps_4_0") ||
-       !compile(raster.data(),raster.size(),"PSSsrMaterial","ps_4_0",optimized))return 1;
+       !compile(raster.data(),raster.size(),"PSSsrMaterial","ps_4_0",optimized) ||
+       !compile(raster.data(),raster.size(),"PSSsrHybridMaterial","ps_4_0") ||
+       !compile(raster.data(),raster.size(),"PSSsrHybridMaterial","ps_4_0",optimized))return 1;
     return 0;
 }

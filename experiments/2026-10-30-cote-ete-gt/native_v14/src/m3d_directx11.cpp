@@ -144,6 +144,7 @@ bool setRasterQualitySettings(const RasterQualitySettings& q,std::wstring& error
 #include <d3dcompiler.h>
 #include "m3d_dx11_shader_cache.h"
 #include "m3d_ssr_d3d11.h"
+#include "m3d_surface_effects_d3d11.h"
 #include <wrl/client.h>
 #include "m3d_lumatrace_gpu_d3d11.h"
 #include "m3d_escargot_trace_d3d11.h"
@@ -504,15 +505,20 @@ public:
         const bool genesis010Bench=genesis010Mode||genesis010Reference;
         const auto& opticalOptions=cse::warp::optical::currentOptions();
         const bool ssrRequested=opticalOptions.ssr!=0;
-        if(ssrRequested&&(escEnabled||genesis010Bench)){
-            error=L"SSR incompatible avec Z-Escargot ou GENESIS actif.";return false;
+        const bool probesRequested=opticalOptions.localProbes!=0;
+        const bool reflectionPost=ssrRequested||probesRequested;
+        const bool aoRequested=opticalOptions.ssao!=0,bloomRequested=opticalOptions.hdrBloom!=0;
+        const bool surfacePost=aoRequested||bloomRequested;
+        const bool hybridOptics=reflectionPost&&escEnabled&&opticalOptions.hybrid!=0;
+        if((reflectionPost&&escEnabled&&!hybridOptics)||((reflectionPost||surfacePost)&&genesis010Bench)){
+            error=L"Les reflets combinés nécessitent leur coordination. GENESIS reste indépendant.";return false;
         }
         if(genesis010Bench&&(!lumaBvh||escEnabled||atmosphereDensity>0.f||heightFog.density>0.f)){
             error=L"GENESIS010 opaque benchmark requires LT2.5 with optics/atmosphere disabled";return false;
         }
         if(genesis010Mode&&genesis010Reference){error=L"GENESIS010 cannot use reference and compute together";return false;}
         // F16's stencil is defined in full-resolution pixel coordinates.
-        const bool multires=!ssrRequested&&!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&rainStrength<=0.f&&heightFog.density<=0.f&&(peripheralSetting==1 ||
+        const bool multires=!reflectionPost&&!surfacePost&&!genesis010Bench&&!escEnabled&&atmosphereDensity<=0.f&&rainStrength<=0.f&&heightFog.density<=0.f&&(peripheralSetting==1 ||
             (peripheralSetting<0&&multiresEnv&&std::strcmp(multiresEnv,"1")==0))
             &&w>=320&&h>=240;
         if(!pending_.empty() &&
@@ -564,7 +570,7 @@ public:
         // stays on the authored Escargot path or the ordinary raster path.
         if(escEnabled&&(escargotInput->w!=w||escargotInput->h!=h||multires)){error=L"Escargot incompatible dimensions/multires";return false;}
         const bool zRequested=opticalOptions.zReflect>=0 ? opticalOptions.zReflect!=0 : (zOpt&&std::strcmp(zOpt,"1")==0);
-        const bool zEnabled=lumaBvh&&!escEnabled&&!ssrRequested&&zRequested;
+        const bool zEnabled=lumaBvh&&!escEnabled&&!reflectionPost&&zRequested;
         zActive_.clear();zreflect::QueryStats zStats{};
         const auto zStart=Clock::now();
         // Production "Z Reflect off" intentionally retains water. The profiler
@@ -572,7 +578,7 @@ public:
         char profileBaseOff[4]{};
         const DWORD profileBaseLength=GetEnvironmentVariableA("CSE_WARP_ESCARGOT_PROFILE_BASE_OFF",profileBaseOff,DWORD(sizeof(profileBaseOff)));
         const bool allOpticsOff=profileBaseLength==1&&profileBaseOff[0]=='1';
-        if(lumaBvh&&!escEnabled&&!ssrRequested&&!allOpticsOff&&!genesis010Bench)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
+        if(lumaBvh&&!escEnabled&&!reflectionPost&&!allOpticsOff&&!genesis010Bench)zStats=zRuntime_.select(scene,cam,zActive_,zEnabled);
         const bool escDirect=escEnabled&&escargotInput->build&&escargotInput->build->rasterDirect;
         const bool escProjected=escEnabled&&escargotInput->build&&escargotInput->build->rasterProjected;
         const bool escBuilt=escEnabled&&escargotInput->build&&!escDirect&&!escProjected;
@@ -601,13 +607,16 @@ public:
         if(!ensureShadow(shadows,error)||
            (hybrid&&!lumaBvh&&!ensureProbeVolume(scene,error))||
            (hybrid&&!lumaBvh&&!ensureGiHours(error))||
-           !ensureTargets(w,h,quality.msaaSamples,error)||
+           !ensureTargets(w,h,quality.msaaSamples,error,bloomRequested)||
            (multires&&!ensureMultires(w,h,error))||
            !ensureAnisotropy(quality.anisotropy,error)||
            (nativeHwnd?!ensureSwapchain(nativeHwnd,w,h,error):
                         !ensureReadback(depth,w,h,error)))return false;
-        if(ssrRequested&&(!ensureSsrMaterialShader(error)||
-           !ssrPass_.prepareSurface(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,error)))return false;
+        const bool captureMaterial=reflectionPost||bloomRequested;
+        if(captureMaterial&&!ensureSsrMaterialShader(error,hybridOptics,escDirect))return false;
+        if(reflectionPost&&!ssrPass_.prepareSurface(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,error))return false;
+        if(surfacePost&&!surfaceFx_.prepare(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,
+            aoRequested,bloomRequested,error))return false;
         // Optional DXGI pacing. A bounded wait keeps an occluded window responsive.
         if(nativeHwnd && frameLatencyHandle_)WaitForSingleObject(frameLatencyHandle_,100);
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
@@ -632,6 +641,11 @@ public:
         cb.light[0]=sun.x;cb.light[1]=sun.y;cb.light[2]=sun.z;cb.ambient=.66f;
         const V unitSun=norm(sun);
         cb.unitLight[0]=unitSun.x;cb.unitLight[1]=unitSun.y;cb.unitLight[2]=unitSun.z;
+        probes::Bindings probeBindings=localProbes_.bindings(cam,false);
+        if(probesRequested){
+            if(!localProbes_.update(device_.Get(),scene,unitSun,daylight,error))return false;
+            probeBindings=localProbes_.bindings(cam);
+        }
         V bg=scene.underwaterEnvironment?V{7,27,39}:skyHorizon*.65f+skyZenith*.35f;
         // Sky authoring is in sRGB, while the target expects linear light.
         auto decodeSrgb=[](float v)->float{
@@ -859,11 +873,12 @@ public:
                            int pw,int ph,bool scissor,bool skipCore)->bool{
             const bool zrMirror=cb.zPlaneIds[3]>.5f;
             // SSR stores material data only for the primary opaque view.
-            const bool captureSsrSurface=ssrRequested&&!zrMirror&&!scissor&&!skipCore;
+            const bool captureSsrSurface=captureMaterial&&!zrMirror&&!scissor&&!skipCore;
             auto bindSceneTargets=[&](){
                 if(captureSsrSurface){
-                    ID3D11RenderTargetView* targets[]={rt,ssrPass_.surfaceTarget()};
-                    context_->OMSetRenderTargets(2,targets,ds);
+                    ID3D11RenderTargetView* targets[]={rt,reflectionPost?ssrPass_.surfaceTarget():nullptr,
+                        bloomRequested?surfaceFx_.hdrTarget():nullptr};
+                    context_->OMSetRenderTargets(bloomRequested?3:2,targets,ds);
                 }else context_->OMSetRenderTargets(1,&rt,ds);
             };
             zr.mark(zrMirror?"mirror_sky_setup":"main_sky_setup");
@@ -909,7 +924,8 @@ public:
             if(!genesis010Bench)context_->Draw(3,0);
             if(captureSsrSurface){
                 const float emptySurface[4]={0,0,0,0};
-                context_->ClearRenderTargetView(ssrPass_.surfaceTarget(),emptySurface);
+                if(reflectionPost)context_->ClearRenderTargetView(ssrPass_.surfaceTarget(),emptySurface);
+                if(bloomRequested)context_->ClearRenderTargetView(surfaceFx_.hdrTarget(),emptySurface);
                 bindSceneTargets();
             }
             if(scissor){
@@ -936,7 +952,8 @@ public:
             context_->RSSetState(scissor?scissorRaster_.Get():raster_.Get());
             context_->OMSetDepthStencilState(depth_.Get(),0);
             // The specialization is selected only on the exact uploaded constants.
-            ID3D11PixelShader* mainPixel=captureSsrSurface?ssrMaterialPs_.Get():(escDirect?objectPs_.Get():ps_.Get());
+            ID3D11PixelShader* mainPixel=captureSsrSurface?materialCaptureShader(hybridOptics,escDirect):
+                (escDirect?objectPs_.Get():ps_.Get());
             if(!captureSsrSurface&&r027SpecialPs_&&dx11::r027::eligible(cb.peripheralControls,cb.hybridControls,cb.zPlaneIds,escDirect)){
                 mainPixel=r027SpecialPs_.Get();
                 static std::atomic<bool> reported{false};
@@ -1660,19 +1677,53 @@ public:
             weather.fogApplied=heightFog.density>0.f;
             ++drawCalls;
         }
-        // SSR is a standalone post pass. Resolve color first, then sample a
-        // private copy while writing the single-sample output.
-        bool ssrApplied=false;
-        if(ssrRequested){
+        // Resolve once for the optional reflection and surface passes. Each
+        // pass copies its input before writing to the shared resolve target.
+        effect_timing::Frame effectFrame(effectTimer_,device_.Get(),context_.Get(),
+            opticalOptions.effectTiming&&(reflectionPost||surfacePost));
+        bool ssrApplied=false, surfaceApplied=false;
+        const bool temporal=ssrRequested&&opticalOptions.ssrTemporal&&scene.gpuCacheIdentity&&
+            rainStrength<=0.f&&!rasterCloudsEnabled.load(std::memory_order_acquire);
+        if(reflectionPost||surfacePost){
             context_->OMSetRenderTargets(0,nullptr,nullptr);
             if(sampleCount_>1&&!atmosphereOn)
                 context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+        }
+        if(reflectionPost){
+            effect_timing::Scope timing(effectFrame.get(),effect_timing::Stage::Reflections);
             ID3D11Texture2D* source=sampleCount_>1?resolve_.Get():target_.Get();
+            // The temporal filter is restricted to an unchanged camera and
+            // scene. Lighting changes invalidate history as well.
+            uint64_t key=scene.gpuCacheIdentity^(scene.gpuCacheRevision*0x9e3779b97f4a7c15ull)^
+                (scene.gpuLightsRevision*0x94d049bb133111ebull);
+            const float lightState[]={unitSun.x,unitSun.y,unitSun.z,daylight,lampFactor,exposure,
+                atmosphereDensity,heightFog.density,heightFog.baseHeight,heightFog.heightFalloff};
+            for(float f:lightState){uint32_t bits=0;std::memcpy(&bits,&f,sizeof(bits));key=(key^bits)*1099511628211ull;}
             if(!ssrPass_.draw(device_.Get(),context_.Get(),source,atmosphereDepthSrv_.Get(),
                 atmosphereResolveRtv_.Get(),raster_.Get(),UINT(w),UINT(h),sampleCount_,
-                cam.tanHalf,cam.aspect,cb.nearPlane,cb.farPlane,error))return false;
-            ssrApplied=true;++drawCalls;
+                cam.tanHalf,cam.aspect,cb.nearPlane,cb.farPlane,probeBindings,
+                probesRequested?localProbes_.view():nullptr,ssrRequested,temporal,key,error))return false;
+            ssrApplied=ssrRequested;++drawCalls;
+        }else ssrPass_.invalidateHistory();
+        if(surfacePost){
+            ID3D11Texture2D* source=reflectionPost?resolve_.Get():(sampleCount_>1?resolve_.Get():target_.Get());
+            if(!surfaceFx_.draw(context_.Get(),source,atmosphereDepthSrv_.Get(),atmosphereResolveRtv_.Get(),
+                raster_.Get(),cam.tanHalf,cam.aspect,cb.nearPlane,cb.farPlane,aoRequested,bloomRequested,
+                effectFrame.get(),error))return false;
+            surfaceApplied=true;++drawCalls;
         }
+        effectFrame.finish();
+        const auto effectSample=effectTimer_.sample();
+        auto setEffectTiming=[&](Stats& stats){
+            if(!opticalOptions.effectTiming||!(reflectionPost||surfacePost)||!effectSample.valid)return;
+            stats.surfaceGpuTimingValid=true;stats.surfaceGpuTimingFrame=effectSample.frame;stats.surfaceGpuTimingMask=effectSample.mask;
+            const auto& m=effectSample.ms;
+            stats.reflectionsGpuMs=(effectSample.mask&1u)?m[0]:0;
+            stats.ssaoGpuMs=(effectSample.mask&2u)?m[1]:0;
+            stats.bloomGpuMs=(effectSample.mask&4u)?m[2]:0;
+            stats.compositeGpuMs=(effectSample.mask&8u)?m[3]:0;
+        };
+        const bool postOutput=reflectionPost||surfaceApplied;
         nativeTiming.mark(3);frameProfile.mark(3);zr.mark("resolve_copy");
         // Native DXGI presentation: all transfers remain on the GPU. The
         // offscreen raster and MSAA targets are reused; no CPU staging,
@@ -1685,8 +1736,8 @@ public:
                 if(slot.queryReady){context_->End(slot.afterDraw.Get());context_->End(slot.afterCopy.Get());context_->End(slot.disjoint.Get());}
                 return false;
             }
-            const bool needsResolve=!genesis010Mode&&sampleCount_>1&&!multires&&!atmosphereOn&&!ssrApplied;
-            ID3D11Texture2D* gpuSource=ssrApplied?resolve_.Get():multires?mergeTex_.Get():
+            const bool needsResolve=!genesis010Mode&&sampleCount_>1&&!multires&&!atmosphereOn&&!postOutput;
+            ID3D11Texture2D* gpuSource=postOutput?resolve_.Get():multires?mergeTex_.Get():
                 (sampleCount_>1?resolve_.Get():target_.Get());
             ComPtr<ID3D11Texture2D> backBuffer;
             HRESULT hr=swapchain_->GetBuffer(0,IID_PPV_ARGS(&backBuffer));
@@ -1739,6 +1790,13 @@ public:
             }
             if(nativeStats){
                 *nativeStats={};nativeStats->escProfile=escProfile;nativeStats->ssrActive=ssrApplied;nativeStats->genesisMode=genesis010Mode;
+                nativeStats->probesActive=probesRequested&&probeBindings.eye[3]>0;
+                nativeStats->probeCount=probesRequested?unsigned(probeBindings.eye[3]):0;
+                nativeStats->probeBakeMs=probesRequested?localProbes_.bakeMs():0;
+                nativeStats->probeBaked=probesRequested&&localProbes_.baked();
+                nativeStats->hybridOpticsActive=hybridOptics;nativeStats->ssaoActive=aoRequested;
+                nativeStats->bloomActive=bloomRequested;nativeStats->ssrTemporalActive=temporal;
+                setEffectTiming(*nativeStats);
                 nativeStats->zMemoryGpuTiming=nativeTiming.sample();
                 (*nativeStats).zMemoryTextureBytes=zMemoryTextureBytes_;(*nativeStats).zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
                 (*nativeStats).zMemoryNormalLayers=zMemoryNormalLayers_;(*nativeStats).zMemoryRoughnessLayers=zMemoryRoughnessLayers_;(*nativeStats).zMemoryTexturesCompact=zMemoryTexturesCompact_;
@@ -1822,9 +1880,9 @@ public:
         // Keep the old two-copy path selectable for strict SHA-256 A/B.
         const char* legacyReadback=std::getenv("M3D_V17_LEGACY_DOUBLE_COPY");
         if(sampleCount_>1){
-            if(!genesis010Mode&&!atmosphereOn&&!ssrApplied)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
+            if(!genesis010Mode&&!atmosphereOn&&!postOutput)context_->ResolveSubresource(resolve_.Get(),0,target_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
             context_->CopyResource(slot.staging.Get(),resolve_.Get());
-        }else if(ssrApplied){
+        }else if(postOutput){
             context_->CopyResource(slot.staging.Get(),resolve_.Get());
         }else if(legacyReadback&&std::strcmp(legacyReadback,"1")==0){
             context_->CopyResource(resolve_.Get(),target_.Get());
@@ -1839,6 +1897,13 @@ public:
         }
         zr.finish();frameProfile.finish(escProfile);
         slot.submitted={};slot.submitted.escProfile=escProfile;slot.submitted.ssrActive=ssrApplied;slot.submitted.genesisMode=genesis010Mode;
+        slot.submitted.probesActive=probesRequested&&probeBindings.eye[3]>0;
+        slot.submitted.probeCount=probesRequested?unsigned(probeBindings.eye[3]):0;
+        slot.submitted.probeBakeMs=probesRequested?localProbes_.bakeMs():0;
+        slot.submitted.probeBaked=probesRequested&&localProbes_.baked();
+        slot.submitted.hybridOpticsActive=hybridOptics;slot.submitted.ssaoActive=aoRequested;
+        slot.submitted.bloomActive=bloomRequested;slot.submitted.ssrTemporalActive=temporal;
+        setEffectTiming(slot.submitted);
         slot.submitted.zMemoryTextureBytes=zMemoryTextureBytes_;slot.submitted.zMemoryTextureBaselineBytes=zMemoryTextureBaselineBytes_;
                 slot.submitted.zMemoryNormalLayers=zMemoryNormalLayers_;slot.submitted.zMemoryRoughnessLayers=zMemoryRoughnessLayers_;slot.submitted.zMemoryTexturesCompact=zMemoryTexturesCompact_;
                 slot.submitted.zMemoryGridBytes=uint64_t(zMemoryGrid_.words())*4u;slot.submitted.zMemoryGridEnabled=cb.lt2IndexBounds[2]!=0u;
@@ -2191,9 +2256,15 @@ private:
         deviceReady_=true;deviceInitializationFailed_=false;
         return true;
     }
-    bool ensureSsrMaterialShader(std::wstring& error){
-        if(ssrMaterialPs_)return true;
-        if(rasterSsrSource_.empty()){error=L"SSR : source du shader de matériaux absente.";return false;}
+    ID3D11PixelShader* materialCaptureShader(bool hybrid,bool direct)const {
+        return direct?(hybrid?ssrDirectHybridPs_.Get():ssrDirectPs_.Get()):
+                      (hybrid?ssrHybridPs_.Get():ssrMaterialPs_.Get());
+    }
+    bool ensureSsrMaterialShader(std::wstring& error,bool hybrid,bool direct){
+        auto& shader=direct?(hybrid?ssrDirectHybridPs_:ssrDirectPs_):(hybrid?ssrHybridPs_:ssrMaterialPs_);
+        if(shader)return true;
+        const auto& source=direct?rasterSsrObjectSource_:rasterSsrSource_;
+        if(source.empty()){error=L"Source du shader de matériaux indisponible.";return false;}
         const D3D_SHADER_MACRO optimized[]={
             {"M3D_V17_OPTIMIZE_PIXELS","1"},
             {rasterSsrLightCull_?"M3D_V17_LIGHT_AABB_CULL":nullptr,rasterSsrLightCull_?"1":nullptr},
@@ -2201,11 +2272,11 @@ private:
         const D3D_SHADER_MACRO lightOnly[]={{"M3D_V17_LIGHT_AABB_CULL","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO* macros=rasterSsrOptimize_?optimized:(rasterSsrLightCull_?lightOnly:nullptr);
         ComPtr<ID3DBlob> code,diagnostics;
-        HRESULT hr=dx11::compileCached(rasterSsrSource_.c_str(),rasterSsrSource_.size(),
-            "CSE_WARP_SSR_MATERIAL_002",macros,nullptr,"PSSsrMaterial","ps_4_0",
+        HRESULT hr=dx11::compileCached(source.c_str(),source.size(),"CSE_WARP_SURFACE_MATERIAL_003",macros,nullptr,
+            hybrid?"PSSsrHybridMaterial":"PSSsrMaterial",direct?"ps_5_0":"ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&diagnostics);
-        if(FAILED(hr)||FAILED(device_->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ssrMaterialPs_))){
-            error=L"SSR : shader de matériaux indisponible.";return false;
+        if(FAILED(hr)||FAILED(device_->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader))){
+            error=L"Shader de capture des matériaux indisponible.";return false;
         }
         return true;
     }
@@ -2350,6 +2421,7 @@ private:
         if(objectEnv&&std::strcmp(objectEnv,"1")==0){
             try{
                 const std::string objectSource=lt2ShaderPrefix+"#define CSE_ESCARGOT_RASTER_DIRECT 1\n"+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
+                rasterSsrObjectSource_=objectSource;
                 ComPtr<ID3DBlob> objectCode;errors.Reset();
                 HRESULT objectHr=m3d::dx11::compileCached(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);
                 if(FAILED(objectHr))objectShaderError_=shaderError(L"Object GPU pixel shader compilation");
@@ -3654,16 +3726,16 @@ private:
         escargotReceiverGeometryEnabled_=rasterOptics;
         return true;
     }
-    bool ensureTargets(int w,int h,unsigned msaa,std::wstring& error) {
+    bool ensureTargets(int w,int h,unsigned msaa,std::wstring& error,bool hdr) {
         cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxTargets);
-        if(w==width_&&h==height_&&target_&&msaaPreference_==msaa)return true;
+        if(w==width_&&h==height_&&target_&&msaaPreference_==msaa&&hdrPreference_==hdr)return true;
         if(!pending_.empty()){
             error=L"Vider les images GPU différées avant de changer de résolution.";
             return false;
         }
         for(auto& slot:readbackSlots_)slot=ReadbackSlot{};
         readbackDepth_=0;nextReadbackSlot_=0;
-        width_=w;height_=h;msaaPreference_=msaa;
+        width_=w;height_=h;msaaPreference_=msaa;hdrPreference_=hdr;
         target_.Reset();resolve_.Reset();rtv_.Reset();depthTexture_.Reset();dsv_.Reset();
         atmosphereDepthSrv_.Reset();atmosphereResolveRtv_.Reset();
         targetSrv_.Reset();resolveSrv_.Reset();lowTex_.Reset();lowRtv_.Reset();
@@ -3672,10 +3744,11 @@ private:
         sampleCount_=1;sampleQuality_=0;
         for(UINT candidate:{8u,4u,2u}){
             if(candidate>msaa)continue;
-            UINT levels=0,depthLevels=0;
+            UINT levels=0,depthLevels=0,hdrLevels=std::numeric_limits<UINT>::max();
+            if(hdr && FAILED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_R16G16B16A16_FLOAT,candidate,&hdrLevels)))hdrLevels=0;
             if(SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM,candidate,&levels))&&levels>0&&
-               SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_D24_UNORM_S8_UINT,candidate,&depthLevels))&&depthLevels>0){
-                sampleCount_=candidate;sampleQuality_=std::min(levels,depthLevels)-1;break;
+               SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_D24_UNORM_S8_UINT,candidate,&depthLevels))&&depthLevels>0&&hdrLevels>0){
+                sampleCount_=candidate;sampleQuality_=std::min(std::min(levels,depthLevels),hdrLevels)-1;break;
             }
         }
         D3D11_TEXTURE2D_DESC td{};td.Width=UINT(w);td.Height=UINT(h);td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R8G8B8A8_TYPELESS;td.SampleDesc.Count=sampleCount_;td.SampleDesc.Quality=sampleQuality_;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
@@ -3899,8 +3972,11 @@ private:
     float giHourMix_=0.f;
     V probeOrigin_{},probeInvSpan_{};ComPtr<ID3D11Texture2D> shadowTexture_,shadowEdgeTexture_;ComPtr<ID3D11ShaderResourceView> shadowEdgeSrv_;std::vector<std::array<float,4>> shadowEdgeUploadCache_;int shadowSize_=0,shadowWidth_=0,shadowPackedHeight_=0,shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;uint64_t shadowRevision_=0,shadowImmutableSerial_=0;std::vector<float> shadowUploadCache_;std::vector<TransparentTriangle> transparent_;surface_continuity::TransparentSort transparentSort_;
     ssr::Pass ssrPass_;
-    ComPtr<ID3D11PixelShader> ssrMaterialPs_;
-    std::string rasterSsrSource_;
+    probes::Capture localProbes_;
+    surfacefx::Pass surfaceFx_;
+    effect_timing::Timer effectTimer_;
+    ComPtr<ID3D11PixelShader> ssrMaterialPs_,ssrHybridPs_,ssrDirectPs_,ssrDirectHybridPs_;
+    std::string rasterSsrSource_,rasterSsrObjectSource_;
     bool rasterSsrOptimize_=false,rasterSsrLightCull_=false;
     ComPtr<ID3D11Texture2D> target_,resolve_,depthTexture_,lowTex_,lowDepth_,mergeTex_;
     zreflect::RuntimeOptics zRuntime_;
@@ -4019,6 +4095,7 @@ private:
     size_t sourceVertexCount_=0,uniqueVertexCount_=0;
     uint64_t geometryVertexBytes_=0,geometryIndexBytes_=0;
     unsigned msaaPreference_=0,samplerAnisotropy_=16;
+    bool hdrPreference_=false;
     bool boxInstancingEnabled_=false,ellipseInstancingEnabled_=false,foliageInstancingEnabled_=false,lumaTraceGeometryEnabled_=false,escargotReceiverGeometryEnabled_=false;
     ComPtr<ID3D11VertexShader> ltInstanceVs_;
     ComPtr<ID3D11InputLayout> ltInstanceLayout_;

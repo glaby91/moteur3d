@@ -5,6 +5,7 @@
 namespace cse::warp::optical {
 struct Options {
     int zReflect=-1, reflectionCull=-1, reflectionPrepass=-1, ssr=0;
+    int localProbes=0, hybrid=0, ssao=0, hdrBloom=0, ssrTemporal=0, effectTiming=0;
     int ze2=-1, ze2Temporal=-1, ze2SharedLight=-1, ze2AtomicSources=-1, widthBucket=-1;
     float atmosphereDensity=-1.f, rainStrength=0.f, weatherSeconds=0.f;
     float fogDensity=0.f, fogBaseHeight=0.f, fogHeightFalloff=.04f;

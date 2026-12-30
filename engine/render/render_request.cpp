@@ -127,6 +127,14 @@ bool validateRenderRequest(const RenderRequest& request, std::string& error) {
         return false;
     }
 
+    const auto& optics=request.options;
+    if (optics.reflections &&
+        (((optics.ssr || optics.localProbes) && optics.zReflect) ||
+         ((optics.ssr || optics.localProbes) && optics.escargot && !optics.hybridOptics) ||
+         (optics.ssrTemporal && !optics.ssr))) {
+        error = "incompatible reflection options";
+        return false;
+    }
     if (!validImageGrade(request.options.imageGrade) ||
         !std::isfinite(request.options.exposure) || request.options.exposure < 0.0 ||
         request.options.exposure > 10000.0 ||

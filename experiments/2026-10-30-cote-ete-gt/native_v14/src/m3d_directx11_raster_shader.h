@@ -999,7 +999,8 @@ float lt2RasterSolarSpecular(float3 viewDir,float3 normal,float power,float stre
     float3 reflectedLight=reflect(-unitLight.xyz,normal);
     return pow(saturate(dot(viewDir,reflectedLight)),power)*strength*shadow*daylight;
 }
-float4 PSMain(VSOut i):SV_TARGET {
+float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed) {
+    hdr=0;opticalUsed=0;
     float2 artworkDdx=ddx(i.uv),artworkDdy=ddy(i.uv);
     float3 dpdx=ddx(i.world),dpdy=ddy(i.world);
     clipReflection(i);
@@ -1089,6 +1090,8 @@ float4 PSMain(VSOut i):SV_TARGET {
         environment+=float3(1.0,.91,.76)*sunLobe*shadowFactor*diffuseTerms.w;
         color=lerp(color,environment*lerp(float3(1,1,1),base,.85),.50*metallic);
     }
+    // Keep scene-linear radiance for the optional HDR bloom capture.
+    hdr=max(color,0.0);
     color=lt2RasterDisplay(color);
     if(poolWater){
         // Grazing-angle Fresnel, soft cool highlights and bottom visibility
@@ -1104,7 +1107,8 @@ float4 PSMain(VSOut i):SV_TARGET {
         float3 reflectedScene;
         float coverage=1.0,escWeight=0.0;
         bool optical=sampleOptical(i,clamp(normal.xz*.35,-.04,.04),reflectedScene);
-        if(!optical)optical=sampleEscargot(i,reflectedScene,coverage,escWeight);
+        if(!optical && (!hybridRoute || (i.receiverId!=0u && roughness<=.35)))
+            optical=sampleEscargot(i,reflectedScene,coverage,escWeight);
         if(optical){
             const float reflectionWeight=saturate(.22+.62*fresnelWater)*coverage;
             color=lerp(color,reflectedScene,reflectionWeight);
@@ -1120,6 +1124,7 @@ float4 PSMain(VSOut i):SV_TARGET {
     // The ordinary alpha blend still supplies transmission; this is NOT refraction.
     float3 reflected;
     if(sampleOptical(i,float2(0,0),reflected)){
+        opticalUsed=1;
         float f0=saturate(materialOpacity[i.mat].z);
         float f=f0+(1.0-f0)*rasterFifthPower(1.0-saturate(abs(dot(normal,viewDir))));
         float alpha=saturate(materialOpacity[i.mat].x);
@@ -1127,7 +1132,9 @@ float4 PSMain(VSOut i):SV_TARGET {
         return float4((reflected*f+color*alpha*(1.0-f))/max(combined,.00001),combined);
     }
     float escCoverage,escWeight;
-    if(sampleEscargot(i,reflected,escCoverage,escWeight)){
+    if((!hybridRoute || (i.receiverId!=0u && roughness<=.35)) &&
+       sampleEscargot(i,reflected,escCoverage,escWeight)){
+        opticalUsed=1;
         const float alpha=saturate(materialOpacity[i.mat].x);
         // A polished, almost opaque metal must not be composed as ordinary
         // dielectric glass merely because its authored transmission is 2%.
@@ -1145,10 +1152,14 @@ float4 PSMain(VSOut i):SV_TARGET {
     }
     return float4(color, materialOpacity[i.mat].x);
 }
-// Optional second target for SSR. Only the opaque primary pass binds it.
-// Store authored roughness and normal-incidence reflectance alongside depth.
-struct SsrMaterialOutput { float4 color:SV_Target0; float4 surface:SV_Target1; };
-SsrMaterialOutput PSSsrMaterial(VSOut i){
+float4 PSMain(VSOut i):SV_TARGET {
+    float3 hdr;float opticalUsed;return shadeMain(i,false,hdr,opticalUsed);
+}
+// The optional opaque capture also provides scene-linear HDR for bloom.
+struct SsrMaterialOutput {
+    float4 color:SV_Target0;float4 surface:SV_Target1;float4 hdr:SV_Target2;
+};
+SsrMaterialOutput materialOutput(VSOut i,bool hybridRoute){
     float2 dx=ddx(i.uv),dy=ddy(i.uv);
     uint authoredRaster=uint(materialOpacity[i.mat].w);
     float roughness=lt2RasterRoughness(i,dx,dy,authoredRaster);
@@ -1157,10 +1168,15 @@ SsrMaterialOutput PSSsrMaterial(VSOut i){
     float metallic=saturate(materialSpecular[i.mat].w);
     float f0=lerp(saturate(materialOpacity[i.mat].z),.85,metallic);
     SsrMaterialOutput o;
-    o.color=PSMain(i);
-    o.surface=float4(saturate(roughness),f0,1.0,1.0);
+    float3 hdr;float opticalUsed;
+    o.color=shadeMain(i,hybridRoute,hdr,opticalUsed);
+    // A receiver already served by Z-Escargot must not be reflected twice.
+    o.surface=float4(saturate(roughness),f0,1.0-saturate(opticalUsed),1.0);
+    o.hdr=float4(hdr,1);
     return o;
 }
+SsrMaterialOutput PSSsrMaterial(VSOut i){return materialOutput(i,false);}
+SsrMaterialOutput PSSsrHybridMaterial(VSOut i){return materialOutput(i,true);}
 )";
 
 } // namespace m3d::dx11::shaders::raster

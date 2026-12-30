@@ -207,7 +207,7 @@
     },
     {
       "id": "d3d11_raster_shader",
-      "revision": "019",
+      "revision": "020",
       "engines": [
         "v16",
         "v17"
@@ -282,7 +282,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "042",
+      "revision": "043",
       "engines": [
         "v16",
         "v17",
@@ -301,7 +301,7 @@
         "z_material",
         "z_memory",
         "dx11_shader_cache"
-      ,"raster_object_updates_v18", "raster_material_cache", "raster_light_pack"],
+      ,"raster_object_updates_v18", "raster_material_cache", "raster_light_pack", "ssr_d3d11", "local_reflection_probes_d3d11", "surface_effects_d3d11", "surface_effect_timing_d3d11"],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
@@ -509,7 +509,7 @@
     },
     {
       "id": "z_escargot",
-      "revision": "020",
+      "revision": "021",
       "engines": [
         "v17"
       ],
@@ -854,7 +854,7 @@
     },
     {
       "id": "ssr_d3d11",
-      "revision": "002",
+      "revision": "003",
       "engines": ["v18"],
       "optional": true,
       "description": "Optional DX11 and LumaTrace screen-space reflections using primary color, depth and an opaque material buffer. Rough surfaces suppress sharp reflections. Visual quality and GPU cost remain unverified.",
@@ -993,7 +993,7 @@
     },
     {
       "id": "render_request",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v18"
       ],
@@ -1047,7 +1047,7 @@
     },
     {
       "id": "backend_frame_v18",
-      "revision": "004",
+      "revision": "005",
       "engines": ["v18"],
       "optional": true,
       "description": "R004 tracks light changes independently from geometry for shared raster light packing.",
@@ -1059,7 +1059,7 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "021",
+      "revision": "022",
       "engines": [
         "v18"
       ],
@@ -1114,7 +1114,7 @@
     },
     {
       "id": "benchmark_catalog_v18",
-      "revision": "003",
+      "revision": "004",
       "engines": ["v18"],
       "optional": true,
       "description": "R003 adds the 046 paired ABBA backend campaign with bounded duration and activation diagnostics.",
@@ -1128,7 +1128,7 @@
     },
     {
       "id": "z_atmosphere_v18",
-      "revision": "003",
+      "revision": "004",
       "engines": [
         "v18"
       ],
@@ -1205,7 +1205,7 @@
     },
     {
       "id": "backend_progress_v18",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v18"
       ],
@@ -1228,6 +1228,52 @@
       "description": "Opt-in wall-time measurements at V18 scene, worker, host and backend boundaries, with snapshot revision selection and independent physics counters.",
       "sources": [
         "v18/app/pipeline_handoffs.h"
+      ]
+    },
+    {
+      "id": "local_reflection_probes_d3d11",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": true,
+      "description": "Bounded local opaque-scene captures with box projection, selected from scene optical planes and focus points. Approximate CPU lighting and a throttled rebuild.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_local_reflection_probes.h"
+      ],
+      "dependencies": [
+        "ssr_d3d11"
+      ]
+    },
+    {
+      "id": "surface_effects_d3d11",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": true,
+      "description": "Half-resolution SSAO and scene-linear HDR bloom, independently enabled on DX11 and LumaTrace.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_effects_d3d11.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_surface_effects_shader.h"
+      ],
+      "dependencies": [
+        "d3d11_raster_shader"
+      ]
+    },
+    {
+      "id": "surface_effect_timing_d3d11",
+      "revision": "001",
+      "engines": [
+        "v18"
+      ],
+      "optional": true,
+      "description": "Nonblocking GPU timestamps for reflection, SSAO, bloom and composition passes when profiling is enabled.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_effect_timing_d3d11.h"
+      ],
+      "dependencies": [
+        "surface_effects_d3d11"
       ]
     }
   ]

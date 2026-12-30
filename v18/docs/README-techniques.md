@@ -77,3 +77,10 @@ La [campagne 046](benchmark-paired-046.md) compare les options de rendu. Les
 tests du BVH comparent les rayons après refit à une reconstruction indépendante.
 Le workflow de validation cible les backends modifiés, les shaders et les tests
 physiques. Les résultats GPU sur HD 620 et Iris restent à recueillir.
+
+## Reflets et effets de surface V18.053
+
+Les sondes locales, la coordination des reflets, le SSAO, le bloom HDR et la
+stabilité SSR sont décrits dans [la fiche V18.053](surface-optics-053.md).
+Les options sont expérimentales et désactivées par défaut. Le scénario dédié
+prépare leur comparaison sur DX11 et LumaTrace.

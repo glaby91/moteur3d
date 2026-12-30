@@ -10,10 +10,18 @@ Texture2DMS<float4> sceneSurface : register(t2);
 Texture2D<float> sceneDepth : register(t1);
 Texture2D<float4> sceneSurface : register(t2);
 #endif
+Texture2DArray<float4> localProbes : register(t3);
+Texture2D<float4> previousReflection : register(t4);
 SamplerState linearClamp : register(s0);
 cbuffer SsrConstants : register(b0) {
  float4 projection; // tan half horizontal FOV, aspect, near, far
  float4 dimensions; // width, height, samples, strength
+ float4 probeEye;     // world position, probe count
+ float4 probeForward; // camera basis, SSR enabled
+ float4 probeRight;   // camera basis, history valid
+ float4 probeUp;
+ float4 probeCenter[3];
+ float4 probeExtent[3];
 };
 struct Vertex { float4 p:SV_POSITION; float2 uv:TEXCOORD0; };
 Vertex VS(uint id:SV_VertexID) {
@@ -54,7 +62,44 @@ float3 pointAt(int2 p,float z) {return positionAt((float2(p)+.5)/dimensions.xy,z
 float2 project(float3 p) {
  return float2(.5+.5*p.x/(p.z*projection.x),.5-.5*p.y*projection.y/(p.z*projection.x));
 }
-float4 PS(Vertex v):SV_TARGET {
+// Match the six face orientations used by probes::faceDirection.
+float3 sampleCube(float3 d,uint probe) {
+ float3 a=abs(d);float2 uv;uint face;
+ if(a.x>=a.y&&a.x>=a.z) {
+  if(d.x>=0){face=0;uv=float2(-d.z,-d.y)/max(a.x,1e-6);}
+  else {face=1;uv=float2(d.z,-d.y)/max(a.x,1e-6);}
+ } else if(a.y>=a.z) {
+  if(d.y>=0){face=2;uv=float2(d.x,d.z)/max(a.y,1e-6);}
+  else {face=3;uv=float2(d.x,-d.z)/max(a.y,1e-6);}
+ } else {
+  if(d.z>=0){face=4;uv=float2(d.x,-d.y)/max(a.z,1e-6);}
+  else {face=5;uv=float2(-d.x,-d.y)/max(a.z,1e-6);}
+ }
+ // Keep bilinear filtering within the face.
+ return localProbes.SampleLevel(linearClamp,float3(saturate(uv*.5+.5),probe*6+face),0).rgb;
+}
+float3 worldVector(float3 p) {
+ return probeRight.xyz*p.x+probeUp.xyz*p.y+probeForward.xyz*p.z;
+}
+float4 probeReflection(float3 p,float3 ray) {
+ float3 wp=probeEye.xyz+worldVector(p),wr=normalize(worldVector(ray));
+ float3 sum=0;float total=0;
+ [unroll]for(uint k=0;k<3;++k) {
+  if(k>=uint(probeEye.w))break;
+  float3 ext=max(probeExtent[k].xyz,.01),local=wp-probeCenter[k].xyz;
+  float3 q=abs(local)/ext;
+  float influence=1.-smoothstep(.75,1.,max(q.x,max(q.y,q.z)));
+  if(influence<=0.)continue;
+  float3 safe=float3(abs(wr.x)<1e-5?1e-5:wr.x,abs(wr.y)<1e-5?1e-5:wr.y,abs(wr.z)<1e-5?1e-5:wr.z);
+  float3 boundary=float3(safe.x>0?ext.x:-ext.x,safe.y>0?ext.y:-ext.y,safe.z>0?ext.z:-ext.z);
+  float3 distances=(boundary-local)/safe;
+  float t=max(0.,min(distances.x,min(distances.y,distances.z)));
+  float3 projected=local+wr*t;
+  sum+=sampleCube(projected,k)*influence;total+=influence;
+ }
+ return float4(sum/max(total,1e-5),saturate(total));
+}
+float4 traceReflection(Vertex v) {
  float3 base=sceneColor.SampleLevel(linearClamp,v.uv,0).rgb;
  int2 xy=int2(v.p.xy);
  float d=depthAt(xy);
@@ -81,6 +126,9 @@ float4 PS(Vertex v):SV_TARGET {
  float fresnel=pow(saturate(1.-dot(-incident,n)),5.);
  float weight=dimensions.w*smoothness*lerp(surface.y,1.,fresnel);
  float3 ray=reflect(incident,n);
+ float4 probe=probeReflection(p,ray);
+ float3 fallback=lerp(base,probe.rgb,saturate(weight*probe.a));
+ if(probeForward.w<.5)return float4(fallback,1);
  float bias=max(.035,z*.0015);
  float3 start=p+n*bias+ray*bias;
  float maxDist=min(80.,max(4.,z*1.5));
@@ -110,12 +158,31 @@ float4 PS(Vertex v):SV_TARGET {
      smoothstep(0.,.07,edge)*(1.-smoothstep(maxDist*.65,maxDist,hi));
    if(confidence>0.){
     float3 reflected=sceneColor.SampleLevel(linearClamp,hitUV,0).rgb;
-    return float4(lerp(base,reflected,saturate(weight*confidence)),1);
+    return float4(lerp(fallback,reflected,saturate(weight*confidence)),1);
    }
   }
   previousT=t;previousDelta=delta;
  }
- return float4(base,1);
+ return float4(fallback,1);
+}
+float4 PS(Vertex v):SV_TARGET {return traceReflection(v);}
+struct TemporalOutput {float4 color:SV_Target0;float4 history:SV_Target1;};
+TemporalOutput PSTemporal(Vertex v) {
+ TemporalOutput o;
+ int2 xy=int2(v.p.xy);
+ float3 base=sceneColor.SampleLevel(linearClamp,v.uv,0).rgb;
+ float3 contribution=traceReflection(v).rgb-base;
+ float d=depthAt(xy),z=d>=.999999?0.:viewZ(d);
+ if(probeRight.w>.5&&z>0.) {
+  float4 old=previousReflection.Load(int3(xy,0));
+  if(abs(old.a-z)<max(.03,z*.015)) {
+   float3 bounded=clamp(old.rgb,contribution-.10,contribution+.10);
+   contribution=lerp(contribution,bounded,.65);
+  }
+ }
+ o.color=float4(max(base+contribution,0),1);
+ o.history=float4(contribution,z);
+ return o;
 }
 )SSR";
 }

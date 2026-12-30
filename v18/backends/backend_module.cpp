@@ -272,8 +272,16 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                          &opticalPayload,&opticalBytes) && opticalPayload &&
             opticalBytes>=sizeof(CseWarpOpticalOptionsV1)) {
             const auto flags=static_cast<const CseWarpOpticalOptionsV1*>(opticalPayload)->flags;
-            if((flags&CSE_WARP_OPT_SSR) && std::strcmp(CSE_WARP_V18_BACKEND_ID,"dx11_raster")!=0 &&
+            constexpr uint32_t dxEffects=CSE_WARP_OPT_SSR|CSE_WARP_OPT_LOCAL_PROBES|CSE_WARP_OPT_HYBRID|
+                CSE_WARP_OPT_SSAO|CSE_WARP_OPT_HDR_BLOOM|CSE_WARP_OPT_SSR_TEMPORAL;
+            if((flags&dxEffects) && std::strcmp(CSE_WARP_V18_BACKEND_ID,"dx11_raster")!=0 &&
                std::strcmp(CSE_WARP_V18_BACKEND_ID,"lumatrace")!=0) return CSE_WARP_BACKEND_UNSUPPORTED;
+            optical.localProbes=bool(flags&CSE_WARP_OPT_LOCAL_PROBES);
+            optical.hybrid=bool(flags&CSE_WARP_OPT_HYBRID);
+            optical.ssao=bool(flags&CSE_WARP_OPT_SSAO);
+            optical.hdrBloom=bool(flags&CSE_WARP_OPT_HDR_BLOOM);
+            optical.ssrTemporal=bool(flags&CSE_WARP_OPT_SSR_TEMPORAL);
+            optical.effectTiming=bool(flags&CSE_WARP_OPT_EFFECT_TIMING);
             optical.ssr=bool(flags&CSE_WARP_OPT_SSR);
             optical.zReflect=bool(flags&CSE_WARP_OPT_ZREFLECT);
             optical.reflectionCull=bool(flags&CSE_WARP_OPT_REFLECTION_CULL);
@@ -358,6 +366,9 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             request.lt2PrepEnabled=(profile.flags & CSE_WARP_LUMATRACE_LT2_PREPARE)!=0;
             request.denoiseDirect=(profile.flags & CSE_WARP_LUMATRACE_DENOISE_DIRECT)!=0;
         }
+        if(std::strcmp(CSE_WARP_V18_BACKEND_ID,"lumatrace")==0 && request.lumaProfile==1 &&
+           (optical.ssr||optical.localProbes||optical.ssao||optical.hdrBloom))
+            return CSE_WARP_BACKEND_UNSUPPORTED;
         profilePayload=nullptr; profileBytes=0;
         if (hasExtension(frame->extensions,frame->extension_count,CSE_WARP_EXT_COMPUTE_GI_PROFILE,
                          &profilePayload,&profileBytes) && profilePayload && profileBytes>=sizeof(CseWarpGiProfileOptionsV1)) {
@@ -646,6 +657,19 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"escargot_requested",request.escargot},
                 {"escargot_reported",rendered.escargotTelemetry.available},
                 {"ssr_active",rendered.stats.ssrActive},
+                {"local_probes_active",rendered.stats.probesActive},
+                {"local_probe_count",int(rendered.stats.probeCount)},
+                {"probe_bake_cpu_ms",rendered.stats.probeBakeMs},{"probe_baked_this_frame",rendered.stats.probeBaked},
+                {"hybrid_optics_active",rendered.stats.hybridOpticsActive},
+                {"ssao_active",rendered.stats.ssaoActive},{"hdr_bloom_active",rendered.stats.bloomActive},
+                {"ssr_temporal_active",rendered.stats.ssrTemporalActive},
+                {"surface_gpu_timing_valid",rendered.stats.surfaceGpuTimingValid},
+                {"surface_gpu_timing_frame",double(rendered.stats.surfaceGpuTimingFrame)},
+                {"surface_gpu_timing_mask",int(rendered.stats.surfaceGpuTimingMask)},
+                {"reflections_gpu_ms",(rendered.stats.surfaceGpuTimingValid&&(rendered.stats.surfaceGpuTimingMask&1u))?QJsonValue(rendered.stats.reflectionsGpuMs):QJsonValue()},
+                {"ssao_gpu_ms",(rendered.stats.surfaceGpuTimingValid&&(rendered.stats.surfaceGpuTimingMask&2u))?QJsonValue(rendered.stats.ssaoGpuMs):QJsonValue()},
+                {"bloom_gpu_ms",(rendered.stats.surfaceGpuTimingValid&&(rendered.stats.surfaceGpuTimingMask&4u))?QJsonValue(rendered.stats.bloomGpuMs):QJsonValue()},
+                {"composite_gpu_ms",(rendered.stats.surfaceGpuTimingValid&&(rendered.stats.surfaceGpuTimingMask&8u))?QJsonValue(rendered.stats.compositeGpuMs):QJsonValue()},
                 {"genesis_mode",int(rendered.stats.genesisMode)},
                 {"genesis_stage_valid",rendered.stats.genesis010StageTimingValid},
                 {"genesis_visibility_ms",rendered.stats.genesis010StageTimingValid?QJsonValue(rendered.stats.genesis010VisibilityMs):QJsonValue()},

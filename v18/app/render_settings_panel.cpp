@@ -47,7 +47,8 @@ struct RenderSettingsPanel::Impl {
     QCheckBox *ltPrepare{}, *directDenoise{};
     QCheckBox *memSplit{}, *memTextures{}, *memGrid{}, *memShared{}, *memDepth{}, *memTiming{};
     QCheckBox *cull{}, *dynamic{}, *hybrid{}, *balance{}, *filmic{}, *clouds{}, *reflections{},
-        *esc{}, *snail{}, *zr{}, *ssr{}, *reflectionCull{}, *prepass{}, *ze2{}, *temporal{},
+        *esc{}, *snail{}, *zr{}, *ssr{}, *localProbes{}, *hybridOptics{}, *ssao{}, *hdrBloom{}, *ssrTemporal{},
+        *reflectionCull{}, *prepass{}, *ze2{}, *temporal{},
         *shared{}, *atomic{}, *width{}, *progressive{}, *denoise{}, *edge{}, *fast{};
     bool updating=false;
 
@@ -91,7 +92,15 @@ struct RenderSettingsPanel::Impl {
         snail=toggle(optical,"Snail Vision",false);
         zr=toggle(optical,"Z-Reflect",false);
         ssr=toggle(optical,"SSR · reflets dans l’image",false);
-        ssr->setToolTip("Expérimental sur DX11 et LumaTrace. Les objets hors écran ne sont pas disponibles.");
+        ssr->setToolTip("Expérimental sur DX11 et LumaTrace. Les sondes locales peuvent compléter les zones hors écran.");
+        localProbes=toggle(optical,"Sondes locales · hors écran",false);
+        hybridOptics=toggle(optical,"Coordination des reflets",false);
+        ssrTemporal=toggle(optical,"SSR · stabilité temporelle",false);
+        ssao=toggle(optical,"SSAO · occlusion de contact",false);
+        hdrBloom=toggle(optical,"Bloom HDR",false);
+        localProbes->setToolTip("Captures locales approximatives, actualisées après modification de la scène.");
+        ssrTemporal->setToolTip("Historique réinitialisé dès que la caméra ou la scène change.");
+        hdrBloom->setToolTip("Halo issu des radiances de la scène opaque sur DX11 et LumaTrace.");
         reflectionCull=toggle(optical,"Z-Reflect · filtrage CPU",true);
         prepass=toggle(optical,"Z-Reflect · pré-passe profondeur",false);
         ze2=toggle(optical,"ZE2",true);
@@ -155,16 +164,26 @@ struct RenderSettingsPanel::Impl {
         QObject::connect(cull,&QCheckBox::toggled,owner,[custom](bool){custom();});
         QObject::connect(dynamic,&QCheckBox::toggled,owner,[custom](bool){custom();});
         QObject::connect(esc,&QCheckBox::toggled,owner,[this](bool on) {
-            if (on) { QSignalBlocker a(zr),b(ssr); zr->setChecked(false);ssr->setChecked(false); } publish();
+            if(on){
+                QSignalBlocker a(zr),b(ssr),c(localProbes);zr->setChecked(false);
+                if(!hybridOptics->isChecked()){ssr->setChecked(false);localProbes->setChecked(false);}
+            } publish();
         });
         QObject::connect(zr,&QCheckBox::toggled,owner,[this](bool on) {
-            if (on) { QSignalBlocker a(esc),b(ssr); esc->setChecked(false);ssr->setChecked(false); } publish();
+            if(on){QSignalBlocker a(esc),b(ssr),c(localProbes);esc->setChecked(false);
+                ssr->setChecked(false);localProbes->setChecked(false);} publish();
         });
-        QObject::connect(ssr,&QCheckBox::toggled,owner,[this](bool on) {
-            if(on){QSignalBlocker a(esc),b(zr);esc->setChecked(false);zr->setChecked(false);} publish();
+        for(auto* box:{ssr,localProbes})QObject::connect(box,&QCheckBox::toggled,owner,[this](bool on){
+            if(on){QSignalBlocker a(esc),b(zr);zr->setChecked(false);
+                if(!hybridOptics->isChecked())esc->setChecked(false);} publish();
+        });
+        QObject::connect(hybridOptics,&QCheckBox::toggled,owner,[this](bool on){
+            if(!on&&(ssr->isChecked()||localProbes->isChecked())){
+                QSignalBlocker a(esc);esc->setChecked(false);
+            } publish();
         });
         for (auto* box:{gradeEnabled,memSplit,memTextures,memGrid,memShared,memDepth,memTiming,ltPrepare,directDenoise,atmosphere,fogEnabled,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
-                        ze2,temporal,shared,atomic,width,progressive,denoise,edge,fast})
+                        ssao,hdrBloom,ssrTemporal,ze2,temporal,shared,atomic,width,progressive,denoise,edge,fast})
             QObject::connect(box,&QCheckBox::toggled,owner,[this](bool){publish();});
         for (auto* box:{lt,gi})
             QObject::connect(box,&QComboBox::currentIndexChanged,owner,[this](int){publish();});
@@ -187,7 +206,9 @@ struct RenderSettingsPanel::Impl {
         }
         const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"motionResolutionReduction",fast},
             {"reflections",reflections},{"hybrid",hybrid},{"balance",balance},{"filmic",filmic},{"clouds",clouds},
-            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"ssr",ssr},{"reflectionCull",reflectionCull},{"prepass",prepass},
+            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"ssr",ssr},{"localProbes",localProbes},
+            {"hybridOptics",hybridOptics},{"ssao",ssao},{"hdrBloom",hdrBloom},{"ssrTemporal",ssrTemporal},
+            {"reflectionCull",reflectionCull},{"prepass",prepass},
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
             {"progressive",progressive},{"denoise",denoise},{"edge",edge}};
         for (const auto& entry:checks) {
@@ -221,7 +242,9 @@ struct RenderSettingsPanel::Impl {
         for (const auto& entry:combos) settings.setValue(QString("Render/")+entry.first,entry.second->currentData());
         const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"motionResolutionReduction",fast},
             {"reflections",reflections},{"hybrid",hybrid},{"balance",balance},{"filmic",filmic},{"clouds",clouds},
-            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"ssr",ssr},{"reflectionCull",reflectionCull},{"prepass",prepass},
+            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"ssr",ssr},{"localProbes",localProbes},
+            {"hybridOptics",hybridOptics},{"ssao",ssao},{"hdrBloom",hdrBloom},{"ssrTemporal",ssrTemporal},
+            {"reflectionCull",reflectionCull},{"prepass",prepass},
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
             {"progressive",progressive},{"denoise",denoise},{"edge",edge}};
         for (const auto& entry:checks) settings.setValue(QString("Render/")+entry.first,entry.second->isChecked());
@@ -260,8 +283,16 @@ struct RenderSettingsPanel::Impl {
                       static_cast<QWidget*>(denoise),static_cast<QWidget*>(edge)}) w->setEnabled(cpu);
         const bool ssrSupported=backend=="dx11_raster" || luma;
         ssr->setEnabled(optical && ssrSupported);
-        const bool useSsr=optical && ssrSupported && ssr->isChecked();
-        esc->setEnabled(optical && !useSsr); snail->setEnabled(optical && esc->isChecked() && !useSsr); zr->setEnabled(luma && !esc->isChecked() && !useSsr);
+        const bool effects=ssrSupported && (!luma || lt->currentData().toInt()!=1);
+        const bool useSsr=optical && effects && ssr->isChecked();
+        const bool useProbes=optical && effects && localProbes->isChecked();
+        localProbes->setEnabled(optical && effects);
+        hybridOptics->setEnabled(optical && effects);
+        ssrTemporal->setEnabled(useSsr);ssao->setEnabled(effects);hdrBloom->setEnabled(effects);
+        const bool combined=hybridOptics->isChecked() && effects;
+        esc->setEnabled(optical && (!(useSsr||useProbes)||combined));
+        snail->setEnabled(optical && esc->isChecked() && esc->isEnabled());
+        zr->setEnabled(luma && !esc->isChecked() && !useSsr && !useProbes);
         reflectionCull->setEnabled(zr->isEnabled() && zr->isChecked()); prepass->setEnabled(reflectionCull->isEnabled());
         const bool ze=optical && esc->isChecked();
         ze2->setEnabled(ze); temporal->setEnabled(ze && ze2->isChecked());
@@ -288,8 +319,12 @@ struct RenderSettingsPanel::Impl {
         o.computeGiProfile=unsigned(gi->currentData().toInt()); o.sampleCount=unsigned(samples->value());
         o.maximumRayBounces=unsigned(bounces->value()==0 ? 4 : bounces->value());
         o.progressive=progressive->isChecked(); o.denoising=denoise->isChecked(); o.edgeAntialiasing=edge->isChecked();
-        o.ssr=useSsr; o.escargot=optical && !useSsr && esc->isChecked(); o.snailVision=o.escargot && snail->isChecked();
-        o.zReflect=luma && !o.escargot && !o.ssr && zr->isChecked();
+        o.ssr=useSsr; o.localProbes=useProbes; o.hybridOptics=combined;
+        o.ssao=effects && ssao->isChecked();o.hdrBloom=effects && hdrBloom->isChecked();
+        o.ssrTemporal=useSsr && ssrTemporal->isChecked();
+        o.escargot=optical && (!(useSsr||useProbes)||combined) && esc->isChecked();
+        o.snailVision=o.escargot && snail->isChecked();
+        o.zReflect=luma && !o.escargot && !o.ssr && !o.localProbes && zr->isChecked();
         o.reflectionCull=reflectionCull->isChecked(); o.reflectionPrepass=prepass->isChecked();
         o.ze2=ze2->isChecked(); o.ze2Temporal=temporal->isChecked();
         o.ze2SharedLight=shared->isEnabled() && shared->isChecked(); o.ze2AtomicSources=atomic->isEnabled() && atomic->isChecked();

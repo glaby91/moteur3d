@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "optics-053",
+      "name": "Reflets et effets de surface · V18.053",
+      "description": "Compare les reflets, sondes locales, coordination Z-Escargot, SSAO, bloom HDR et stabilité SSR sur DX11 et LumaTrace. Mesures GPU facultatives et images locales.",
+      "file": "warp-v18-053-optics.ps1",
+      "sha256": "24e213344e398b04584880ea1cbaf07f8a56c85c162f2adf74b06fe4728692c3",
+      "minimumBuild": 53,
+      "enabled": true
+    },
+    {
       "id": "genesis-052",
       "name": "Genesys GEN17 et GEN19 · V18.052",
       "description": "Compare GEN17 TileHybrid à la variante GEN19 sur les mêmes vues LumaTrace en ordre ABBA. Vérifie les modes et les empreintes des images. 12 minutes et 25 % de marge.",

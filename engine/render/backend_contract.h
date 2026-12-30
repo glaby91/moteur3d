@@ -203,7 +203,13 @@ enum {
     CSE_WARP_OPT_ZE2_ATOMIC_SOURCES = 1u << 5,
     CSE_WARP_OPT_WIDTH_BUCKET = 1u << 6,
     CSE_WARP_OPT_ZE2 = 1u << 7,
-    CSE_WARP_OPT_SSR = 1u << 8
+    CSE_WARP_OPT_SSR = 1u << 8,
+    CSE_WARP_OPT_LOCAL_PROBES = 1u << 9,
+    CSE_WARP_OPT_HYBRID = 1u << 10,
+    CSE_WARP_OPT_SSAO = 1u << 11,
+    CSE_WARP_OPT_HDR_BLOOM = 1u << 12,
+    CSE_WARP_OPT_SSR_TEMPORAL = 1u << 13,
+    CSE_WARP_OPT_EFFECT_TIMING = 1u << 14
 };
 typedef struct CseWarpWeatherOptionsV1 {
     uint32_t struct_size;

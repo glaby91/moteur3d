@@ -160,6 +160,8 @@ struct RenderOptions {
     bool snailVision = false;
     bool zReflect = false, reflectionCull = true, reflectionPrepass = false;
     bool ssr = false; // Optional screen-space reflections on D3D11/LumaTrace.
+    bool localProbes = false, hybridOptics = false;
+    bool ssao = false, hdrBloom = false, ssrTemporal = false;
     bool ze2 = true, ze2Temporal = true, ze2SharedLight = true, ze2AtomicSources = false, widthBucket = true;
 };
 
