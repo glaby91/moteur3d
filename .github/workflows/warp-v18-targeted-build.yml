@@ -24,6 +24,17 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Check render module source ownership
+        run: |
+          $manifest = Get-Content engine/render_modules.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $owners = @{}
+          foreach ($module in $manifest.modules) {
+            foreach ($source in $module.sources) {
+              if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing module source $source" }
+              if ($owners.ContainsKey($source)) { throw "Source $source owned by $($owners[$source]) and $($module.id)" }
+              $owners[$source] = $module.id
+            }
+          }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

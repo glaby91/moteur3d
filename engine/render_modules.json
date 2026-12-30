@@ -1185,7 +1185,7 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v18"
       ],
@@ -1196,11 +1196,7 @@
       ],
       "sources": [
         "v18/backends/shadow_regions.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h",
-        "v17/vulkan/shaders/raster.frag",
-        "v17/vulkan/m3d_vulkan.cpp",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
       ]
     },
     {
