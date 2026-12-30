@@ -3,6 +3,7 @@ run-name: WARP V18 complete build - ${{ github.ref_name }} · ${{ github.run_num
 on:
   push:
     paths:
+      - '.gitattributes'
       - '.github/workflows/warp-v18-targeted-build.yml'
       - '.github/scripts/start_warp.ps1'
   workflow_dispatch:

@@ -2,3 +2,4 @@
 v18/tools/scenarios/warp-v18-042-handoffs.ps1 text eol=lf
 v18/tools/scenarios/warp-v18-043-long-5h.ps1 text eol=lf
 v18/tools/scenarios/warp-v18-044-targeted-ab.ps1 text eol=lf
+v18/tools/scenarios/warp-v18-045-backend-ab.ps1 text eol=lf

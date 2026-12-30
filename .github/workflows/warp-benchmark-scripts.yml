@@ -3,6 +3,7 @@ name: WARP PowerShell benchmark validation
 on:
   push:
     paths:
+      - '.gitattributes'
       - '.github/workflows/warp-benchmark-scripts.yml'
       - '.github/scripts/test-warp-long-benchmark.ps1'
       - '.github/scripts/test-warp-backend-ab.ps1'
@@ -11,6 +12,7 @@ on:
       - 'v18/tools/scenarios/catalog.json'
   pull_request:
     paths:
+      - '.gitattributes'
       - '.github/workflows/warp-benchmark-scripts.yml'
       - '.github/scripts/test-warp-long-benchmark.ps1'
       - '.github/scripts/test-warp-backend-ab.ps1'
