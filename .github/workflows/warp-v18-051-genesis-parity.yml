@@ -1,0 +1,29 @@
+name: WARP V18.051 GEN10 GEN17 software parity
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-v18-051-genesis-parity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Compile synthetic visibility test
+        shell: cmd
+        run: >-
+          cl /nologo /std:c++17 /EHsc /O2 /utf-8
+          /I "experiments/2026-10-30-cote-ete-gt/native_v14/src"
+          v18/tests/genesis_visibility_parity_test.cpp
+          /Fe:genesis_visibility_parity_test.exe /link d3d11.lib d3dcompiler.lib
+      - name: Compare depth and owner buffers on D3D11 WARP
+        shell: cmd
+        run: genesis_visibility_parity_test.exe
