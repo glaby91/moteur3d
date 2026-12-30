@@ -33,8 +33,8 @@ enregistre le journal.
 Laboratoire ouvre les campagnes et exporte les résultats. Pour un scénario
 en ligne, cocher « Exécuter un scénario PowerShell en ligne », choisir la
 branche, actualiser le catalogue et sélectionner le scénario. Le script est
-vérifié par SHA-256. Les scénarios 044 et 045 prévoient 8 minutes avec 25 %
-de marge, soit 10 minutes au maximum. Les résultats partiels sont conservés.
+vérifié par SHA-256. Les scénarios 044 et 045 prévoient 12 minutes avec 25 %
+de marge, soit 15 minutes au maximum. Les résultats partiels sont conservés.
 Le 044 compare deux exécutables si CSE_WARP_BASELINE_EXE est renseigné avant
 le démarrage. Le 045 compare les options du même exécutable. Les images
 facultatives restent locales. L’envoi facultatif des rapports depuis le

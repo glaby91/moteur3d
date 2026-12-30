@@ -21,7 +21,7 @@ Les variables sont lues par le processus de rendu.
 
 Dans **Laboratoire**, activer le scénario PowerShell en ligne et sélectionner
 **Comparaison rapide des backends · V18.049**. Le profil rapide prévoit
-8 minutes et 25 % de marge, soit 10 minutes au maximum. Il mesure d’abord les
+12 minutes et 25 % de marge, soit 15 minutes au maximum. Il mesure d’abord les
 références et les combinaisons sur LumaTrace et Vulkan, puis les options
 individuelles si le temps le permet. Les deux vues sont rendues en
 1280 × 720 avec et sans Z-Escargot.

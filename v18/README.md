@@ -73,8 +73,8 @@ Les résultats sont conservés dans le dossier choisi.
 - [Campagne 043](docs/benchmark-long-5h-043.md) mesure les échanges, le rendu,
   la physique et le BVH sur une durée prolongée.
 
-Les scénarios 044 et 045 prévoient 8 minutes avec 25 % de marge, soit
-10 minutes au maximum. Les résultats partiels sont conservés. Une limite de
+Les scénarios 044 et 045 prévoient 12 minutes avec 25 % de marge, soit
+15 minutes au maximum. Les résultats partiels sont conservés. Une limite de
 temps, une annulation et un échec d’essai ont des statuts distincts.
 Les mesures incluent la lecture des pixels vers l’hôte. Vérifier les fichiers
 `runs.csv`, `campaign-summary.json`, `render-summary.csv` et les journaux

@@ -5,7 +5,7 @@ choisir `codex/v18-backend-adaptation`, actualiser le catalogue et sélectionner
 **Comparaison courte des backends · V18.049**. Le catalogue et le script sont
 résolus sur le même commit. Le lanceur vérifie l’empreinte SHA-256 du script.
 
-Le scénario prévoit 8 minutes et 25 % de marge, soit 10 minutes au maximum.
+Le scénario prévoit 12 minutes et 25 % de marge, soit 15 minutes au maximum.
 Le premier passage couvre DX11 Raster, Vulkan, LumaTrace et Compute avant
 la vérification physique et les tours supplémentaires. Le rendu GPU utilise
 1280 × 720 sur deux vues disponibles, avec et sans Z-Escargot. Compute utilise

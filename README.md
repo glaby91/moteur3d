@@ -41,8 +41,8 @@ même commit, puis le SHA-256 du script est vérifié avant lancement.
 | [Comparaison ciblée 044](v18/docs/benchmark-targeted-ab-044.md) | DX11, Vulkan, LumaTrace, Compute et cycle de verrière ; comparaison entre deux exécutables si une référence est fournie |
 | [Campagne longue 043](v18/docs/benchmark-long-5h-043.md) | Mesures prolongées du rendu, de la physique, du BVH et des échanges |
 
-Les scénarios 044 et 045 prévoient **8 minutes et 25 % de marge**, soit
-**10 minutes au maximum**. Les essais principaux passent avant les essais
+Les scénarios 044 et 045 prévoient **12 minutes et 25 % de marge**, soit
+**15 minutes au maximum**. Les essais principaux passent avant les essais
 complémentaires. Une limite de temps conserve les résultats partiels et se
 distingue d’un échec réel. Les CSV, JSON et journaux restent dans le dossier
 de sortie. Les temps de worker incluent la lecture des pixels vers l’hôte.
