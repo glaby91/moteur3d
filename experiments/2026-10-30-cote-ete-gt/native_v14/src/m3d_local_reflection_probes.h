@@ -91,9 +91,9 @@ public:
         std::array<V,maxCount> centers{},extents{};
         unsigned count=0;
         for(const auto& c:candidates) {
-            bool near=false;
-            for(unsigned i=0;i<count;++i)if(length(c.center-centers[i])<6.f){near=true;break;}
-            if(!near){centers[count]=c.center;extents[count]=c.extent;if(++count==maxCount)break;}
+            bool isNearby=false;
+            for(unsigned i=0;i<count;++i)if(length(c.center-centers[i])<6.f){isNearby=true;break;}
+            if(!isNearby){centers[count]=c.center;extents[count]=c.extent;if(++count==maxCount)break;}
         }
         if(!count){invalidate();return true;}
         std::vector<float> pixels(size_t(count)*6*faceSize*faceSize*4);

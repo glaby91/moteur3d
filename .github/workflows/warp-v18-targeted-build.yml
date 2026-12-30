@@ -133,6 +133,14 @@ jobs:
             if (!$entry.enabled) { continue }
             Copy-Item -LiteralPath (Join-Path 'v18/tools/scenarios' $entry.file) -Destination "$root/tools/scenarios"
           }
+          foreach ($entry in $catalog.scenarios) {
+            if (!$entry.enabled) { continue }
+            $packaged = Join-Path "$root/tools/scenarios" $entry.file
+            if (!(Test-Path -LiteralPath $packaged -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $packaged -Algorithm SHA256).Hash -ne $entry.sha256) {
+              throw "Packaged scenario checksum mismatch: $($entry.id)"
+            }
+          }
           @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Warp.ps1"','if errorlevel 1 pause') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
           $tokens = $null; $errors = $null
