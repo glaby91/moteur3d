@@ -20,3 +20,18 @@ Le téléchargement manuel porte le nom `CSE-WARP-V18.050-Windows-x64-portable.z
 pour la version 18.050 et contient le dossier `CSE-WARP-V18.050/`.
 L’artefact Windows utilise également ce dossier. Le ZIP destiné au gestionnaire
 conserve sa structure interne actuelle pour les installations existantes.
+
+## Publication après un build Windows autorisé
+
+Le workflow `warp-v18-targeted-build.yml` publie également une mise à jour
+après la réussite de la compilation, des tests et de l’empaquetage. Le job
+`publish-update` utilise l’artefact de ce même lancement et le contrat de
+publication existant. Si les deux workflows Windows sont déclenchés pour le
+même commit, le build ciblé fournit la publication et le workflow de contrats
+évite de publier un second paquet.
+
+Le nom de branche et le commit inscrits dans `BUILD_INFO.json` doivent correspondre
+au lancement. Pour une installation existante, la publication doit être sur la
+même branche et son commit doit descendre du commit installé. Une archive Actions
+seule ne suffit pas. Vérifier le manifeste, l’archive, son empreinte et la
+détection par le gestionnaire après publication.

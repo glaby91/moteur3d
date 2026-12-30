@@ -260,14 +260,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Select a single publication source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $useContract = $true
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $uri = "repos/$env:GITHUB_REPOSITORY/actions/runs?head_sha=$env:GITHUB_SHA&event=push&per_page=100"
+            $response = gh api $uri
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $runs = $response | ConvertFrom-Json
+            $targeted = @($runs.workflow_runs | Where-Object { $_.path -like '.github/workflows/warp-v18-targeted-build.yml*' })
+            $useContract = $targeted.Count -eq 0
+          }
+          "use-contract=$($useContract.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Test update publication contract
         run: python -m unittest discover -s v18/tests -p test_update_publication.py -v
       - name: Download verified Windows package
+        if: steps.source.outputs.use-contract == 'true'
         uses: actions/download-artifact@v4
         with:
           name: ${{ needs.scene-runtime-smoke.outputs.package_name }}
           path: ${{ runner.temp }}/warp-update-input
       - name: Publish branch release
+        if: steps.source.outputs.use-contract == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
