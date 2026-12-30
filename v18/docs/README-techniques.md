@@ -16,6 +16,23 @@ tiers n’est repris tel quel dans cette passe.
 | [Microsoft, multithreading DX11](https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-render-multi-thread-support) | Vérifier les capacités du pilote avant de multiplier les contextes différés. | Garder les contextes actuels tant qu’un essai sur la machine cible ne démontre pas de gain. |
 | [O3DE](https://o3de.org/download/), [Gems](https://docs.o3de.org/docs/user-guide/gems/), [Atom](https://docs.o3de.org/docs/atom-guide/what-is-atom/), [passes](https://www.docs.o3de.org/docs/atom-guide/dev-guide/render-pipelines/), [matériaux](https://docs.o3de.org/docs/atom-guide/look-dev/materials/material-system/) | Observer la séparation des passes, du matériel graphique et des données de matériaux. | Référence d’architecture uniquement. Aucun composant O3DE n’est ajouté. Conserver les contrats et backends propres à WARP. |
 
+| [Bevy 0.1, article de présentation (2020)](https://bevy.org/news/introducing-bevy/) | ECS, suivi des changements, dépendances entre systèmes et passes, chargement asynchrone des ressources, modules et compilation incrémentale. | Pistes pertinentes à évaluer dans les contrats C++ existants. Voir l’analyse Bevy ci-dessous. |
+
+## Analyse de Bevy
+
+L’article présente Bevy 0.1 en 2020. Les noms d’API et les temps de compilation cités décrivent cette version. Ils ne constituent pas une mesure de WARP.
+
+| Idée | État dans WARP | Suite proposée |
+| --- | --- | --- |
+| Suivi des changements | Le runtime partage les ressources et publie les révisions des transformations. Le worker accepte des images sautées. `changedDrawItemsSince` parcourt les indices déjà modifiés lorsque la révision avance. | Mesurer ce parcours après de nombreux déplacements. Si son coût devient notable, comparer un journal borné des changements avec le parcours actuel. Prévoir une capture complète si un consommateur est trop ancien ou si la scène change. |
+| Dépendances entre passes | Les backends disposent d’étapes séparées et le profilage mesure leurs échanges. Le SSR et l’étalonnage ne sont pas universels ni gratuits. | Décrire les entrées, sorties et durées de vie des ressources pour une passe ciblée. Vérifier les barrières Vulkan et les conflits de ressources DX11 avant d’envisager un ordonnanceur commun. |
+| Ressources asynchrones | Les ressources de scène sont partagées après publication. Le chargement progressif des cellules reste à intégrer. | Étudier le chargement en arrière-plan avec validation des versions, publication cohérente et respect des ressources encore utilisées par le GPU. Mesurer aussi la mémoire et le temps de première image. |
+| Modules et compilation | WARP possède ses contrats C++, ses bibliothèques et ses révisions de modules. | Garder les cibles CMake indépendantes. Comparer les temps d’une modification locale et de ses tests avant de modifier les dépendances de compilation. |
+
+La priorité proposée est de mesurer le coût CPU du suivi des changements sur des scènes statiques, peu mobiles et très mobiles. Comparer les temps médian et au 95e percentile, la mémoire et les indices transmis. Vérifier aussi les images sautées, le changement de génération de scène et l’égalité des transformations appliquées. Sur HD620, mesurer séparément le temps GPU et le temps total de l’image.
+
+Une migration générale vers ECS ou `wgpu` n’est pas prévue par cette analyse. Aucun code Rust ni dépendance Bevy n’est ajouté. Les dépendances de rendu et les transferts GPU restent propres à chaque backend.
+
 ## Physique
 
 | Source | Piste étudiée | Décision pour WARP |

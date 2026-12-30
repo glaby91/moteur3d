@@ -47,7 +47,7 @@ l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
 - Variante DX11 expérimentale de rejet des lumières nulles, désactivée par
   défaut. Les gains GPU et la parité visuelle restent à mesurer sur le matériel cible.
 - [Références techniques et décisions](v18/docs/README-techniques.md) réunissent
-  Khronos, Rastertek, PCSX2, GDC, Richard’s Software, Microsoft, Jolt et O3DE.
+  Khronos, Rastertek, PCSX2, GDC, Richard’s Software, Microsoft, Jolt, O3DE et Bevy.
   Aucun code tiers n’est intégré.
 - [Consigne générale de continuité](v17/docs/PROMPT_CONTINUITE_CSE_WARP.md)
   exige un dossier de livraison portant la version exacte, par exemple
