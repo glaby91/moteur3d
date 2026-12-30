@@ -23,6 +23,13 @@ L’[examen de la documentation et du code](bevy-review.md) compare les mécanis
 
 Les premières pistes concernent le suivi des transformations, le transfert des ressources et le SSR par matériau. Les effets et la visibilité GPU demandent des mesures sur la HD620. Aucun code Rust ni dépendance Bevy n’est ajouté.
 
+## Analyses approfondies d’O3DE et de Jolt
+
+- [O3DE et Atom](o3de-review.md) examine les passes, ressources, sondes, SSR, visibilité et streaming. La priorité proposée reste une comparaison ciblée sur la HD620.
+- [Jolt Physics](jolt-review.md) examine les collisions, contraintes, tâches et tests de simulation. Le BVH et les glissières WARP existants servent de référence.
+
+Les deux rapports indiquent les révisions, la couverture de l’indexation et les limites de lecture. Aucun code tiers n’est ajouté et aucune compilation n’est lancée pour ces études.
+
 ## Physique
 
 | Source | Piste étudiée | Décision pour WARP |
