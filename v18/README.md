@@ -1,5 +1,7 @@
 # CSE WARP 18
 
+[Feuille de route WARP 18](docs/roadmap.md) · Atmosphère, reflets, scripts, physique et grandes scènes.
+
 WARP 18 starts from version-neutral scene and resource contracts in the shared
 engine modules. The V18 target does not include V16/V17 runtime headers, scene
 builders, UI types, or backend dispatch code.
