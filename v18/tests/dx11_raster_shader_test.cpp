@@ -7,8 +7,8 @@
 
 int main() {
     using namespace m3d::dx11::shaders::raster;
-    const std::string source = std::string(kShader) + kShadow005Continuation +
-        kEscargotGpuShader + kShaderAfterEscargot + kShaderPart2;
+    const std::string source = std::string(kShader) + kShadow005Continuation+kShadow005ContinuationB +
+        kEscargotGpuShader + kShaderAfterEscargot+kShaderAfterEscargotB + kShaderPart2+kShaderPart2B;
     const char* prefixes[] = {
         "", "#define CSE_RASTER_ARITHMETIC_045 1\n",
         "#define CSE_LT25_PCF_013 1\n",

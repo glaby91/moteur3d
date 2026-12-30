@@ -47,8 +47,8 @@ int main(){
             if(!compile(h.data(),h.size(),entry,"cs_5_0",nullptr,D3DCOMPILE_IEEE_STRICTNESS))return 1;
     }
     using namespace m3d::dx11::shaders::raster;
-    const std::string raster=std::string(kShader)+kShadow005Continuation+
-        kEscargotGpuShader+kShaderAfterEscargot+kShaderPart2;
+    const std::string raster=std::string(kShader)+kShadow005Continuation+kShadow005ContinuationB+
+        kEscargotGpuShader+kShaderAfterEscargot+kShaderAfterEscargotB+kShaderPart2+kShaderPart2B;
     const D3D_SHADER_MACRO optimized[]={{"M3D_V17_OPTIMIZE_PIXELS","1"},
         {"M3D_V17_LIGHT_AABB_CULL","1"},{nullptr,nullptr}};
     if(!compile(raster.data(),raster.size(),"PSSsrMaterial","ps_4_0") ||

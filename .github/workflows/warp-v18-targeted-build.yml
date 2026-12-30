@@ -35,6 +35,15 @@ jobs:
             $bytes = [Text.Encoding]::UTF8.GetByteCount($literal.Groups[2].Value)
             if ($bytes -gt 15000) { throw "DX11 shader literal $($literal.Groups[1].Value) exceeds the MSVC safety limit ($bytes bytes)" }
           }
+          foreach ($test in @('v18/tests/ssr_genesis_shader_test.cpp', 'v18/tests/dx11_raster_shader_test.cpp')) {
+            $assembly = Get-Content $test -Raw -Encoding UTF8
+            foreach ($literal in $literals) {
+              $name = $literal.Groups[1].Value
+              if ($assembly -notmatch ('\b' + [regex]::Escape($name) + '\b')) {
+                throw "Shader test $test does not include $name"
+              }
+            }
+          }
       - name: Check render module source ownership
         run: |
           $manifest = Get-Content engine/render_modules.json -Raw -Encoding UTF8 | ConvertFrom-Json
