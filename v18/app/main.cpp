@@ -33,6 +33,7 @@
 #include <QFileDialog>
 #include <QFocusEvent>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
@@ -58,7 +59,6 @@
 #include <QInputDialog>
 #include <QTextDocument>
 #include <QPushButton>
-#include <QToolButton>
 #include <QScreen>
 #include <QSet>
 #include <QShortcut>
@@ -709,17 +709,21 @@ public:
         auto* editorButton=new QPushButton("Éditeur",settingsBar);
         auto* updateButton=new QPushButton("Mises à jour",settingsBar);
         settingsRow->addWidget(new QLabel("Outils",settingsBar));
-        settingsRow->addWidget(modulesButton); settingsRow->addWidget(physicsButton);
-        settingsRow->addWidget(environmentButton); settingsRow->addWidget(benchButton);
-        auto* more=new QToolButton(settingsBar);
-        more->setText("Autres outils"); more->setPopupMode(QToolButton::InstantPopup);
-        auto* toolsMenu=new QMenu(more);
-        for (auto* button:{debugButton,atmosphereButton,audioButton,profileButton,hardwareButton,editorButton,updateButton}) {
-            auto* action=toolsMenu->addAction(button->text());
-            connect(action,&QAction::triggered,button,&QPushButton::click);
-            button->hide();
+        // Keep every tool directly accessible in the dock. The surrounding
+        // scroll area handles shorter windows without hiding any actions.
+        auto* toolsGrid=new QGridLayout;
+        toolsGrid->setContentsMargins(0,0,0,0);
+        toolsGrid->setHorizontalSpacing(6); toolsGrid->setVerticalSpacing(5);
+        toolsGrid->setColumnStretch(0,1); toolsGrid->setColumnStretch(1,1);
+        int toolIndex=0;
+        for (auto* button:{modulesButton,physicsButton,environmentButton,benchButton,
+                           debugButton,atmosphereButton,audioButton,profileButton,
+                           hardwareButton,editorButton,updateButton}) {
+            button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+            toolsGrid->addWidget(button,toolIndex/2,toolIndex%2,1,button==updateButton?2:1);
+            ++toolIndex;
         }
-        more->setMenu(toolsMenu); settingsRow->addWidget(more); settingsRow->addStretch();
+        settingsRow->addLayout(toolsGrid); settingsRow->addStretch();
         connect(updateButton,&QPushButton::clicked,this,[this,&updates]{updates.showDialog(this);});
         auto* updateAction=menuBar()->addMenu("Outils")->addAction("Vérifier les mises à jour…");
         connect(updateAction,&QAction::triggered,this,[this,&updates]{updates.showDialog(this);});
@@ -742,7 +746,7 @@ public:
         auto* settingsScroll=new QScrollArea(settingsDock_);
         settingsScroll->setWidgetResizable(true);
         settingsScroll->setWidget(settingsBar);
-        settingsScroll->setMinimumWidth(235);
+        settingsScroll->setMinimumWidth(300); // Room for both columns of tool buttons.
         settingsDock_->setWidget(settingsScroll);
         addDockWidget(Qt::RightDockWidgetArea,settingsDock_);
         connect(sideButton,&QPushButton::clicked,this,[this]{

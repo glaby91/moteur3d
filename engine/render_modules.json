@@ -995,12 +995,12 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Qt viewer and laboratory. R017 exports handoff timings and copy counters for scripted motion frames as well as static benchmarks.",
+      "description": "Qt viewer and laboratory. R017 exports handoff timings and copy counters for scripted motion frames as well as static benchmarks. R018 displays all tool actions directly in the settings dock.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
