@@ -37,6 +37,9 @@ l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
 
 Les sources V18.050 ne constituent pas une publication Windows validée.
 Les liens ci-dessus restent ceux de V18.049 jusqu’à publication vérifiée.
+Les [tests Windows ciblés du rendu et de la physique](https://github.com/glaby91/moteur3d/actions/runs/52762021182)
+et la [validation PowerShell](https://github.com/glaby91/moteur3d/actions/runs/52762661408)
+ont réussi. La compilation complète du paquet Windows reste à effectuer.
 
 ### Fonctions et contrôles
 
