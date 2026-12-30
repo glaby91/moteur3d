@@ -14,7 +14,28 @@ Faire évoluer Z-Atmosphere vers une atmosphère volumétrique complète. La pas
 
 Valider sur les mêmes vues de la place, de la verrière et des géodes, de jour et de nuit. Vérifier les transitions et la stabilité pendant les déplacements de caméra.
 
+## SSR et Genesys · V18.051
+
+Le SSR est disponible en option sur DX11 et LumaTrace. Il utilise la profondeur
+et la couleur de l’image. Les objets hors écran restent absents. Le masque
+de rugosité par matériau et la stabilité temporelle restent à étudier.
+
+GEN10 et GEN17 sont comparables dans Laboratoire. La variante GEN17 à faces
+préparées est expérimentale. Vérifier la parité des images, les débordements
+et les temps de visibilité sur la HD620 avant une éventuelle promotion.
+Voir [le protocole](optics-genesis-051.md).
+
 ## Reflets avec Z-Escargot
+
+### V18.051
+
+La sélection privilégie une part des faces extérieures des géodes comme
+sources et réserve des emplacements pour leurs faces réfléchissantes autorisées.
+La visibilité, les limites de l’atlas et le budget restent appliqués. DX11
+adapte son plafond aux mesures CPU/GPU disponibles. Vulkan conserve 120 000.
+Le rendu des deux géodes, les vues lointaines obliques et le coût HD620 restent
+à vérifier. Voir [le protocole](z-escargot-geodes-051.md).
+
 
 Enrichir Z-Escargot et ZE2 pour les miroirs, les vitres, les métaux et l’eau. Les priorités visuelles sont la continuité des reflets, leur stabilité en mouvement et la restitution des objets éloignés.
 

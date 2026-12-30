@@ -35,6 +35,13 @@ inline cse::v17render::EscargotTelemetry projectedMetrics(const Metrics& m){
         out.distanceExcluded=m.distanceExcluded;
         out.budgetCutoffs=m.budgetCutoffs;
         out.residentPlanSignature=m.residentPlanSignature;
+        out.triangleLimit=m.triangleLimit;
+        out.geodeCandidates=m.geodeCandidates;
+        out.geodeSelected=m.geodeSelected;
+        out.geodeNotSelected=m.geodeNotSelected;
+        out.geodeReceivers=m.geodeReceivers;
+        out.geodeSceneFacets=m.geodeSceneFacets;
+        out.planKey=m.planKey;out.geodeProtection=m.geodeProtection;
     return out;
 }
 }

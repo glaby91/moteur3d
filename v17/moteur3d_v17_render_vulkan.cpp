@@ -44,6 +44,10 @@ void copyMetrics(const m3d::vulkan::escargotSpirv::PlanSession::Metrics& m,Escar
     t.testedObjects=m.testedObjects;t.testedTriangles=m.testedTriangles;t.lockedKept=m.lockedKept;
     t.lockedLost=m.lockedLost;t.indexVisits=m.indexVisits;t.distanceExcluded=m.distanceExcluded;t.budgetCutoffs=m.budgetCutoffs;
     t.residentPlanSignature=m.residentPlanSignature;
+    t.triangleLimit=m.triangleLimit;t.geodeCandidates=m.geodeCandidates;
+    t.geodeSelected=m.geodeSelected;t.geodeNotSelected=m.geodeNotSelected;
+    t.geodeReceivers=m.geodeReceivers;t.geodeSceneFacets=m.geodeSceneFacets;
+    t.planKey=m.planKey;t.geodeProtection=m.geodeProtection;
 }
 BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
     BackendResult optical;

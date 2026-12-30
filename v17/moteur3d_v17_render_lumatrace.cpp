@@ -74,7 +74,7 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     }
     QString objectFailure;
     if(!config.objectGpu&&!config.legacy){
-        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2);
+        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2,128u,true);
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;
         const bool async=!rasterBackend&&request.lt2PrepEnabled&&request.directPresent&&adaptive&&request.lt2VisibilityExchange;
@@ -100,6 +100,9 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
                 ?m3d::renderD3D11EscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason)
                 :m3d::renderLumaTraceEscargotGpuBuiltPreview(scene,rt.lumaTraceBvh4,shadow,camera,request.width,request.height,plan,result.pixels,result.stats,timing,result.reason);
         if(!result.ok)return result; // Never silently switch to per-pixel BVH4.
+        session.projected->recordPerformance(plan.projectedKey,m,result.stats.zMemoryGpuTiming);
+        if(!request.directPresent&&result.stats.gpuTimingValid)
+            session.projected->recordOffscreenGpu(plan.projectedKey,result.stats.gpuTotalMs);
         if(request.snailVision)result.snailMarkers=snail::collect(request,camera,plan,m.reused);
         result.escargotTelemetry=cse::telemetry::projectedMetrics(m);
         result.escargotTelemetry.asyncRankHits=m.asyncRankHits;

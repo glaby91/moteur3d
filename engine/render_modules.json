@@ -282,7 +282,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "040",
+      "revision": "042",
       "engines": [
         "v16",
         "v17",
@@ -307,7 +307,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h"
       ],
-      "description": "R040 uses the shared CPU light packing cache outside camera-dependent raster selection."
+      "description": "R042 adds the optional standalone screen-space reflection pass. Native GPU timestamps remain associated with the optical plan."
     },
     {
       "id": "lumatrace_cpu",
@@ -490,12 +490,12 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Vulkan/SPIR-V renderer adapter for shared ZE2 module 016 source selection, temporal stability, packing, shaders and composition. Legacy 008C remains an explicit comparison mode.",
+      "description": "Vulkan/SPIR-V adapter for shared ZE2 module 020. Geode source and receiver selection uses the shared planner; the Vulkan ceiling remains 120000 padded triangles.",
       "dependencies": [
         "vulkan_raster",
         "z_escargot"
@@ -509,18 +509,20 @@
     },
     {
       "id": "z_escargot",
-      "revision": "019",
+      "revision": "020",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "R019 adds a separate light revision to the shared scene contract. The Z-Escargot optical algorithm is unchanged.",
+      "description": "R020 reserves bounded visibility-tested source and receiver capacity for authored geode facets. DX11 adapts its optical ceiling from CPU and nonblocking GPU timings; Vulkan keeps the 120000 ceiling.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
-        "z_memory"
+        "z_memory",
+        "z_escargot_budget"
       ],
       "sources": [
+        "v17/escargot_mode.h",
         "v17/escargot/types.h",
         "v17/escargot/bvh4.h",
         "v17/escargot/footprint.h",
@@ -541,6 +543,14 @@
       ]
     },
     {
+      "id": "z_escargot_budget",
+      "revision": "001",
+      "engines": ["v17", "v18"],
+      "optional": true,
+      "description": "Bounded geode facet reservations and measured optical budget ceilings. GPU growth requires valid timestamps and demand.",
+      "sources": ["v17/escargot/reflection_budget.h"]
+    },
+    {
       "id": "z_escargot_debug",
       "revision": "003",
       "engines": [
@@ -558,7 +568,7 @@
     },
     {
       "id": "z_telemetry",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v17"
       ],
@@ -605,7 +615,7 @@
     },
     {
       "id": "z_memory",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v17"
       ],
@@ -843,21 +853,33 @@
       ]
     },
     {
+      "id": "ssr_d3d11",
+      "revision": "001",
+      "engines": ["v18"],
+      "optional": true,
+      "description": "Optional DX11 screen-space reflection pass using primary color and depth. No off-screen geometry; experimental visual and GPU cost validation pending.",
+      "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_d3d11.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_shader.h"
+      ]
+    },
+    {
       "id": "genesis_coverage_lab",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v17"
       ],
       "optional": true,
       "status": "experimental compute visibility; no production backend replacement",
-      "description": "GENESIS017: prepared replay hoists, group-local adaptive compaction, TileHybrid mode 28 and overflow-regression coverage; HD620 parity/timing pending.",
+      "description": "GENESIS018 retains GENESIS017 TileHybrid mode 28 and adds opt-in mode 29 with sparse tile edge preparation. Compare against GENESIS010 compact and GENESIS017 on hardware.",
       "sources": [
         "v17/research/genesis008/bench.cpp",
         "v17/research/genesis008/coverage.hlsl",
         "v17/research/genesis009/coverage.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis010_d3d11.h",
         "v17/tools/genesis010_bench.cpp",
-        "v17/research/genesis011/check.cpp"
+        "v17/research/genesis011/check.cpp",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis017_tile_prepared.h"
       ]
     },
     {
@@ -969,12 +991,12 @@
     },
     {
       "id": "render_request",
-      "revision": "009",
+      "revision": "010",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "R009 adds validated, backend-neutral image grading options, disabled by default.",
+      "description": "R010 adds the optional SSR selection. Image grading remains disabled by default.",
       "dependencies": [
         "object_scene_runtime",
         "scene_resources",

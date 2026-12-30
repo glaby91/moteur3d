@@ -27,10 +27,10 @@ struct EscargotConfig {
     QString label() const {
         if(objectGpu)return QStringLiteral("Z Escargot Object 004");
         if(legacy)return QStringLiteral("Z Escargot G F16");
-        if(hits)return sharedLight?QStringLiteral("Z Escargot 2 (ZE2) — Spirale + GPU partagé (module 016)"):
-                                   QStringLiteral("Z Escargot 2 (ZE2) — Spirale (module 016)");
-        if(ze2)return sharedLight?QStringLiteral("Z Escargot 2 (ZE2) — GPU partagé (module 016)"):
-                                  QStringLiteral("Z Escargot 2 (ZE2) — éclairage direct (module 016)");
+        if(hits)return sharedLight?QStringLiteral("Z Escargot 2 (ZE2) — Spirale + GPU partagé (module 020)"):
+                                   QStringLiteral("Z Escargot 2 (ZE2) — Spirale (module 020)");
+        if(ze2)return sharedLight?QStringLiteral("Z Escargot 2 (ZE2) — GPU partagé (module 020)"):
+                                  QStringLiteral("Z Escargot 2 (ZE2) — éclairage direct (module 020)");
         if(atlas)return QStringLiteral("Z Escargot 010 Atlas");
         if(adaptive)return QStringLiteral("Z Escargot 008C");
         if(gpuResident)return QStringLiteral("Z Escargot Object 007 GPU");

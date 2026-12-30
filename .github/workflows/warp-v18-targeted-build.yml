@@ -124,7 +124,7 @@ jobs:
           }
           Copy-Item v18/app/LISEZ-MOI.txt $root
           New-Item -ItemType Directory -Force "$root/tools/scenarios" | Out-Null
-          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/warp-v18-046-backend-paired.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
+          Copy-Item v18/tools/scenarios/physics-roof-profile.ps1,v18/tools/scenarios/physics-roof.ps1,v18/tools/scenarios/render-bvh.ps1,v18/tools/scenarios/warp-v18-038-render-physics.ps1,v18/tools/scenarios/warp-v18-042-handoffs.ps1,v18/tools/scenarios/warp-v18-045-backend-ab.ps1,v18/tools/scenarios/warp-v18-046-backend-paired.ps1,v18/tools/scenarios/warp-v18-051-geodes.ps1,v18/tools/scenarios/warp-v18-051-genesis.ps1,v18/tools/scenarios/catalog.json "$root/tools/scenarios"
           @('@echo off','cd /d "%~dp0"','powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Warp.ps1"','if errorlevel 1 pause') |
             Set-Content "$root/LANCER_WARP.bat" -Encoding ascii
           $tokens = $null; $errors = $null

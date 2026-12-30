@@ -202,7 +202,8 @@ enum {
     CSE_WARP_OPT_ZE2_SHARED_LIGHT = 1u << 4,
     CSE_WARP_OPT_ZE2_ATOMIC_SOURCES = 1u << 5,
     CSE_WARP_OPT_WIDTH_BUCKET = 1u << 6,
-    CSE_WARP_OPT_ZE2 = 1u << 7
+    CSE_WARP_OPT_ZE2 = 1u << 7,
+    CSE_WARP_OPT_SSR = 1u << 8
 };
 typedef struct CseWarpWeatherOptionsV1 {
     uint32_t struct_size;

@@ -159,6 +159,7 @@ struct RenderOptions {
     bool escargot = true;
     bool snailVision = false;
     bool zReflect = false, reflectionCull = true, reflectionPrepass = false;
+    bool ssr = false; // Optional screen-space reflections on D3D11/LumaTrace.
     bool ze2 = true, ze2Temporal = true, ze2SharedLight = true, ze2AtomicSources = false, widthBucket = true;
 };
 

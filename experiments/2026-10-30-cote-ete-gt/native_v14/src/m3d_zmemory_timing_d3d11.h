@@ -12,7 +12,7 @@ class NativeTiming {
     struct Slot {Query disjoint,pipeline;bool pipelineBegun=false,pipelineEnded=false;std::array<Query,5> tick;std::array<Query,2> depthTick;unsigned depthMarks=0;bool pending=false,complete=false;uint64_t epoch=0;ZMemoryGpuTiming meta{};};
     std::array<Slot,8> slots_{};
     ID3D11Device* device_=nullptr;uint64_t serial_=0,epoch_=1;
-    Slot* acquire(ID3D11Device* d,ID3D11DeviceContext* c,float hour,V eye,int w,int h,ZMemoryGpuTiming& sample){
+    Slot* acquire(ID3D11Device* d,ID3D11DeviceContext* c,float hour,V eye,int w,int h,uint64_t opticalPlan,ZMemoryGpuTiming& sample){
         if(!d||!c)return nullptr;
         if(device_!=d){slots_={};device_=d;++epoch_;serial_=0;}
         ++serial_;Slot* available=nullptr;
@@ -62,7 +62,7 @@ class NativeTiming {
         if(!q.disjoint&&FAILED(d->CreateQuery(&desc,q.disjoint.ReleaseAndGetAddressOf())))return nullptr;
         desc.Query=D3D11_QUERY_TIMESTAMP;
         for(auto& tick:q.tick)if(!tick&&FAILED(d->CreateQuery(&desc,tick.ReleaseAndGetAddressOf())))return nullptr;
-        q.epoch=epoch_;q.meta={};q.meta.frame=serial_;q.meta.hour=hour;q.meta.eye[0]=eye.x;q.meta.eye[1]=eye.y;q.meta.eye[2]=eye.z;q.meta.width=w;q.meta.height=h;
+        q.epoch=epoch_;q.meta={};q.meta.frame=serial_;q.meta.hour=hour;q.meta.eye[0]=eye.x;q.meta.eye[1]=eye.y;q.meta.eye[2]=eye.z;q.meta.width=w;q.meta.height=h;q.meta.opticalPlan=opticalPlan;
         q.pipelineBegun=false;q.pipelineEnded=false;q.depthMarks=0;
         if(std::getenv("CSE_WARP_LT2_PROFILE_MSAA")){
             desc.Query=D3D11_QUERY_TIMESTAMP;
@@ -81,8 +81,8 @@ public:
             context_->End(slot_->disjoint.Get());slot_->complete=complete&&mask_==31u;slot_->pending=true;slot_=nullptr;
         }
     public:
-        Scope(NativeTiming& owner,ID3D11Device* d,ID3D11DeviceContext* c,bool enabled,float hour,V eye,int w,int h):context_(c){
-            if(enabled){slot_=owner.acquire(d,c,hour,eye,w,h,sample_);if(slot_)mask_=1u;}
+        Scope(NativeTiming& owner,ID3D11Device* d,ID3D11DeviceContext* c,bool enabled,float hour,V eye,int w,int h,uint64_t opticalPlan=0):context_(c){
+            if(enabled){slot_=owner.acquire(d,c,hour,eye,w,h,opticalPlan,sample_);if(slot_)mask_=1u;}
         }
         Scope(const Scope&)=delete;Scope& operator=(const Scope&)=delete;
         ~Scope(){close(false);}

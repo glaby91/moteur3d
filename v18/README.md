@@ -1,6 +1,6 @@
 # CSE WARP 18
 
-**Sources V18.050** · Windows x64 · Scène de référence
+**Sources V18.051** · Windows x64 · Scène de référence
 **SCENE-18.001** (`civic-main`, source V17.653).
 
 Le moteur utilise des contrats neutres pour les objets, ressources et requêtes
@@ -9,7 +9,9 @@ partagent les maillages et matériaux. Les changements de transformation sont
 publiés aux limites d’image et mettent à jour les éléments concernés.
 
 [README du dépôt](../README.md) · [Feuille de route](docs/roadmap.md) ·
-[État de la parité V17/V18](docs/parity-v17-v18.md)
+[État de la parité V17/V18](docs/parity-v17-v18.md) ·
+[Z-Escargot et géodes](docs/z-escargot-geodes-051.md) ·
+[SSR et Genesys](docs/optics-genesis-051.md)
 
 ## Installer et lancer
 

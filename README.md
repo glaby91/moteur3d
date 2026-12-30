@@ -1,6 +1,6 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.050
+## État des sources · WARP V18.051
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
@@ -15,6 +15,24 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.051
+
+- Z-Escargot 020 réserve une partie du budget aux faces extérieures des géodes
+  présentes dans le champ réfléchi. Des places dans l’atlas sont également
+  réservées à des faces de géodes déjà autorisées comme récepteurs.
+- Sur DX11 en présentation native, le plafond commence à 120 000 triangles
+  rembourrés. Il peut monter à 250 000 puis 400 000 si la demande et les mesures
+  le permettent, ou descendre à 60 000 sous pression. Le plafond ne préalloue
+  pas ces triangles. Sans horodatage GPU valide, il ne monte pas.
+- Vulkan conserve son plafond de 120 000. Les diagnostics indiquent les faces
+  de géode retenues et celles écartées. La validation visuelle et les temps
+  sur Intel HD620 restent à mesurer.
+- SSR expérimental séparé sur DX11 et LumaTrace. Un banc compare GEN10,
+  GEN17 et la variante à faces préparées.
+- [SSR et Genesys](v18/docs/optics-genesis-051.md).
+- [Détails et protocole de test](v18/docs/z-escargot-geodes-051.md). Le dossier
+  de livraison Windows attendu est `CSE-WARP-V18.051/`.
 
 ### Changements des sources V18.050
 
@@ -35,7 +53,7 @@ l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
   `CSE-WARP-V18.050/`. Le ZIP manuel contient ce dossier. Le ZIP du
   gestionnaire conserve sa structure interne.
 
-Les sources V18.050 ne constituent pas une publication Windows validée.
+Les sources V18.051 ne constituent pas une publication Windows validée.
 Les liens ci-dessus restent ceux de V18.049 jusqu’à publication vérifiée.
 Les [tests Windows ciblés du rendu et de la physique](https://github.com/glaby91/moteur3d/actions/runs/52762021182)
 et la [validation PowerShell](https://github.com/glaby91/moteur3d/actions/runs/52762661408)

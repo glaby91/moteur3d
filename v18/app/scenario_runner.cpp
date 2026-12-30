@@ -6,7 +6,9 @@
 #include "scene_collision.h"
 #include "scene_physics.h"
 #include "viewer_scene.h"
+#include "../../v17/weather/solar_cycle.h"
 #include <QDir>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
@@ -75,12 +77,32 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
     render::RenderRequest request;
     request.backendId=backend.toStdString(); request.scene=render::makeSceneDrawView(c.scene.runtime);
     request.camera=it->camera; request.lighting=c.scene.lighting;
+    // Optional offsets keep benchmark views tied to the authored camera.
+    for(const auto& item: {std::pair<const char*,bool>{"eye_offset",true},{"target_offset",false}}){
+        const QString key=QString::fromLatin1(item.first);
+        if(!s.contains(key))continue;
+        physics::Vec3 offset;
+        if(!vector3(s.value(key),offset)){error="Décalage de caméra invalide";return false;}
+        auto& point=item.second?request.camera.position:request.camera.target;
+        point.x+=offset.x;point.y+=offset.y;point.z+=offset.z;
+    }
+    if(s.contains("hour")){
+        double hour=0;
+        if(!number(s,"hour",0,23.999,hour)){error="Heure invalide";return false;}
+        request.lighting.hourOfDay=hour;
+        request.lighting.shadowHour=request.lighting.shadowPrefetchHour=hour;
+        if(request.lighting.hasSun){
+            const auto motion=cse::weather::solarMotion(float(hour));
+            request.lighting.sun.direction={motion.east,motion.up,motion.north};
+        }
+    }
     request.output.extent={std::uint32_t(w),std::uint32_t(h)};
     request.options.escargot=(backend=="dx11_raster" || backend=="vulkan" || backend=="lumatrace");
     request.options.msaaSamples=1; request.options.sampleCount=1; request.options.maximumRayBounces=4;
     request.options.functionProfiling=true;
     if (s.contains("options") && !s.value("options").isObject()) { error="Options invalides"; return false; }
     if (s.contains("save_image") && !s.value("save_image").isBool()) { error="save_image invalide"; return false; }
+    if(s.contains("capture_hash") && !s.value("capture_hash").isBool()){error="capture_hash invalide";return false;}
     QString optionError;
     if (!applyBenchmarkOptions(s.value("options").toObject(),request.options,optionError)) {
         error=optionError; return false;
@@ -109,10 +131,36 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
         }
         if (i<0) continue;
         times.push_back(frame.milliseconds);
-        if (samples.size()<256)
+        if (samples.size()<256){
+            const QJsonObject optics{
+                {"reported",diag.value("escargot_reported")},
+                {"ssr_active",diag.value("ssr_active")},
+                {"genesis_mode",diag.value("genesis_mode")},
+                {"genesis_stage_valid",diag.value("genesis_stage_valid")},
+                {"genesis_visibility_ms",diag.value("genesis_visibility_ms")},
+                {"genesis_lighting_ms",diag.value("genesis_lighting_ms")},
+                {"genesis_status_valid",diag.value("genesis_status_valid")},
+                {"genesis_record_overflow",diag.value("genesis_record_overflow")},
+                {"genesis_tile_overflow",diag.value("genesis_tile_overflow")},
+                {"protection",diag.value("geode_protection")},
+                {"scene_facets",diag.value("geode_scene_facets")},
+                {"receivers",diag.value("geode_receivers")},
+                {"candidates",diag.value("geode_source_candidates")},
+                {"selected",diag.value("geode_source_selected")},
+                {"not_selected",diag.value("geode_source_not_selected")},
+                {"triangle_limit",diag.value("optical_triangle_limit")},
+                {"submitted",diag.value("optical_submitted_triangles")},
+                {"gpu_valid",diag.value("gpu_timing_valid")},
+                {"gpu_ms",diag.value("gpu_total_ms")}};
             samples.append(QJsonObject{{"worker_ms",frame.milliseconds},{"shadow_update",lastShadowUpdate},
                 {"profile",diag.value("function_profile")},{"scene_update",diag.value("scene_update")},
-                {"pipeline_handoffs",diag.value("pipeline_handoffs")}});
+                {"pipeline_handoffs",diag.value("pipeline_handoffs")},{"optics",optics}});
+        }
+        if(i==count-1 && s.value("capture_hash").toBool()){
+            const QImage image=frame.image.convertToFormat(QImage::Format_ARGB32);
+            const QByteArray bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(image.constBits()),image.sizeInBytes());
+            result.insert("image_sha256",QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()));
+        }
         if (i==count-1 && s.value("save_image").toBool()) {
             const QString name=QString("render-%1.png").arg(c.index,4,10,QChar('0'));
             if (!frame.image.save(QDir(c.directory).filePath(name))) { error="Écriture image impossible"; return false; }

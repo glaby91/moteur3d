@@ -227,16 +227,13 @@ class ProjectedOptics {
         ID3D11DepthStencilState* opaque,ID3D11DepthStencilState* transparent,ID3D11BlendState* blend,EscargotProfile& profile,std::wstring& error,const lt25::LightInputs* memoInputs){
         using Clock=std::chrono::steady_clock;auto start=Clock::now();
         const auto& blocks=plan.resident.blocks;
-        uint64_t triangleCap=120000;
+        const uint64_t triangleCap=plan.opticalTriangleLimit;
+        if(triangleCap!=60000&&triangleCap!=120000&&triangleCap!=250000&&triangleCap!=400000){
+            error=L"Object007 invalid optical budget";return false;
+        }
         const char* atomicMode=std::getenv("CSE_WARP_ZE2_ATOMIC_SOURCES");
-        const char* requestedCap=std::getenv("CSE_WARP_ZE2_MAX_TRIANGLES");
         const int atomicOverride=cse::warp::optical::currentOptions().ze2AtomicSources;
         const bool atomicEnabled=atomicOverride>=0 ? atomicOverride!=0 : (atomicMode&&std::strcmp(atomicMode,"1")==0);
-        if(atomicEnabled){
-            triangleCap=400000;
-            if(requestedCap&&std::strcmp(requestedCap,"120000")==0)triangleCap=120000;
-            else if(requestedCap&&std::strcmp(requestedCap,"250000")==0)triangleCap=250000;
-        }
         if(w<=0||h<=0||plan.projectedRanges.size()>(atomicEnabled?128u:64u)||!plan.projectedVertices.empty()||blocks.size()>triangleCap||plan.data.size()<8||plan.data.size()%4){error=L"Object007 invalid packet";return false;}
         const bool atlas=plan.data[1]>.5f;
         const float emptyOptical[4]={0,0,0,0};
@@ -294,7 +291,9 @@ class ProjectedOptics {
         const auto& options=cse::warp::optical::currentOptions();
         const bool ze2Enabled=options.ze2>=0 ? options.ze2!=0 : (ze2&&std::strcmp(ze2,"1")==0);
         const bool shareEnabled=options.ze2SharedLight>=0 ? options.ze2SharedLight!=0 : (!sharing||std::strcmp(sharing,"0")!=0);
-        bool sharedLight=atlas&&plan.projectedRanges.size()>4&&ze2Enabled&&shareEnabled&&
+        // The shared-light buffer is sized for the original 120k plan.
+        // Extended plans use the ordinary resident shader until it is resized.
+        bool sharedLight=work<=120000ull*3&&atlas&&plan.projectedRanges.size()>4&&ze2Enabled&&shareEnabled&&
             (memoEnabled?lightMemo_.prepare(lightPlan_,blocks,sameLightPlan):lightPlan_.build(blocks))&&prepareSharedLight(d);
         if(!sharedLight){lightMemo_.invalidateGpu();invalidateBlockLight();}
         if(!blocks.empty()&&!source(d,scene,profile,error)){invalidateBlockLight();return false;}

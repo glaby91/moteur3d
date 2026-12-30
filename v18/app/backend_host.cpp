@@ -362,7 +362,7 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     frame.render_hour=float(lighting.hourOfDay); frame.shadow_hour=float(lighting.shadowHour);
     frame.shadow_prefetch_hour=float(lighting.shadowPrefetchHour);
     const bool opticalBackend=request.backendId=="lumatrace" || request.backendId=="vulkan" || request.backendId=="dx11_raster";
-    const bool escActive=request.options.reflections && request.options.escargot && opticalBackend &&
+    const bool escActive=request.options.reflections && request.options.escargot && !request.options.ssr && opticalBackend &&
         !(request.backendId=="lumatrace" && request.options.lumaProfile==1);
     CseWarpEscargotOptionsV1 esc{sizeof(esc), (escActive ? CSE_WARP_ESCARGOT_ENABLED : 0u) |
         (escActive && request.options.snailVision ? CSE_WARP_ESCARGOT_SNAIL_VISION : 0u)};
@@ -375,13 +375,13 @@ bool BackendHost::render(const render::RenderRequest& request, QImage& image, QS
     const auto flag=[](bool on,uint32_t bit){ return on ? bit : 0u; };
     const auto& opt=request.options;
     CseWarpOpticalOptionsV1 optical{sizeof(optical),
-        flag(opt.zReflect && !escActive && request.backendId=="lumatrace",CSE_WARP_OPT_ZREFLECT) |
+        flag(opt.zReflect && !opt.ssr && !escActive && request.backendId=="lumatrace",CSE_WARP_OPT_ZREFLECT) |
         flag(opt.reflectionCull,CSE_WARP_OPT_REFLECTION_CULL) |
         flag(opt.reflectionPrepass,CSE_WARP_OPT_REFLECTION_PREPASS) |
         flag(opt.ze2,CSE_WARP_OPT_ZE2) | flag(opt.ze2Temporal,CSE_WARP_OPT_ZE2_TEMPORAL) |
         flag(opt.ze2SharedLight,CSE_WARP_OPT_ZE2_SHARED_LIGHT) |
         flag(opt.ze2AtomicSources,CSE_WARP_OPT_ZE2_ATOMIC_SOURCES) |
-        flag(opt.widthBucket,CSE_WARP_OPT_WIDTH_BUCKET)};
+        flag(opt.widthBucket,CSE_WARP_OPT_WIDTH_BUCKET) | flag(opt.ssr && opt.reflections,CSE_WARP_OPT_SSR)};
     const uint32_t qualityFlags=
         flag(opt.rasterCull,CSE_WARP_RASTER_CULL) | flag(opt.rasterDynamicLod,CSE_WARP_RASTER_DYNAMIC_LOD) |
         flag(opt.rasterHybridLight,CSE_WARP_RASTER_HYBRID_LIGHT) | flag(opt.rasterColorBalance,CSE_WARP_RASTER_COLOR_BALANCE) |

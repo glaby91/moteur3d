@@ -71,6 +71,8 @@ struct EscargotTelemetry {
     uint32_t budgetCutoffs{};
     uint64_t residentPlanSignature{};
     uint32_t asyncRankHits=0;
+    uint32_t triangleLimit=120000,geodeCandidates=0,geodeSelected=0,geodeNotSelected=0,geodeReceivers=0,geodeSceneFacets=0;
+    uint64_t planKey=0;bool geodeProtection=false;
 };
 struct SnailMarker {float x=0,y=0;uint32_t object=0,triangles=0;bool cached=false;};
 struct Result {

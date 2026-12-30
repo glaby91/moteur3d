@@ -5,6 +5,7 @@
 #include "atlas010.h"
 #include "ze2_visibility.h"
 #include "ze2_temporal.h"
+#include "reflection_budget.h"
 #include <cstdlib>
 #include <cstring>
 #include "src/m3d_lt2_visibility.h"
@@ -18,7 +19,7 @@
 #include <algorithm>
 namespace m3d::escargot::projected {
 constexpr uint32_t maxReceivers=4,rayBudget=768,triangleBudget=120000,maxSources=160;
-struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;uint64_t residentPlanSignature=0;uint32_t asyncRankHits=0;};
+struct Metrics {uint32_t catalogue=0,patches=0,visible=0,water=0,rays=0,receivers=0,curved=0,deferred=0,sources=0,triangles=0,submittedTriangles=0,omitted=0,mini=0,lightingSamples=0;bool reused=false;double totalMs=0,receiverMs=0,discoverMs=0,rankMs=0,cullMs=0,sortMs=0,emitMs=0;uint64_t testedObjects=0,testedTriangles=0;uint32_t lockedKept=0,lockedLost=0,indexVisits=0,distanceExcluded=0,budgetCutoffs=0;uint64_t residentPlanSignature=0;uint32_t asyncRankHits=0,triangleLimit=120000,geodeCandidates=0,geodeSelected=0,geodeNotSelected=0,geodeReceivers=0,geodeSceneFacets=0;uint64_t planKey=0;bool geodeProtection=false;};
 struct Plane {V p,n;bool valid=false;int side=0;};
 struct ReceiverPatch {Candidate candidate;Plane plane;double area=0;size_t index=0;};
 inline V mirror(V p,Plane plane){return p-plane.n*(2.f*dot(p-plane.p,plane.n));}
@@ -169,8 +170,12 @@ class Session {
         return true;
     }
     std::vector<atlas010::Tile> atlasTiles_;
-    std::vector<SourceNode> sourceIndex_;
-    std::vector<size_t> sourceOrder_;
+    std::vector<SourceNode> sourceIndex_,geodeIndex_;
+    std::vector<size_t> sourceOrder_,geodeOrder_;
+    std::vector<unsigned char> geodeSource_;
+    ReflectionBudget budget_;
+    bool geodeProtection_=true;
+    uint64_t offscreenGpuFrame_=0;
     using LockedBlocks=std::map<uint32_t,std::vector<uint32_t>>;
     using LockedSources=std::map<uint32_t,std::vector<uint32_t>>;
     using PoseKey=std::array<float,16>;
@@ -234,17 +239,23 @@ class Session {
         // Preserve the exact incoming lock state used to build this camera pose.
         if(found==poseLockCache_.end())poseLockCache_.emplace(key,locked_); // avoid copying existing snapshots
     }
-    size_t indexBuild(size_t begin,size_t end){
-        Box box{sources_[sourceOrder_[begin]].lo,sources_[sourceOrder_[begin]].hi};
-        for(size_t i=begin+1;i<end;++i){const auto& s=sources_[sourceOrder_[i]];extendBox(box,{s.lo,s.hi});}
-        const size_t id=sourceIndex_.size();sourceIndex_.push_back({box,begin,end,0,0,true});
+    size_t indexBuild(std::vector<SourceNode>& nodes,std::vector<size_t>& order,size_t begin,size_t end){
+        Box box{sources_[order[begin]].lo,sources_[order[begin]].hi};
+        for(size_t i=begin+1;i<end;++i){const auto& s=sources_[order[i]];extendBox(box,{s.lo,s.hi});}
+        const size_t id=nodes.size();nodes.push_back({box,begin,end,0,0,true});
         if(end-begin<=8)return id;
         V span=box.hi-box.lo;const int axis=span.x>=span.y&&span.x>=span.z?0:span.y>=span.z?1:2;
         auto center=[&](size_t i){const auto& s=sources_[i];return axis==0?s.lo.x*.5f+s.hi.x*.5f:axis==1?s.lo.y*.5f+s.hi.y*.5f:s.lo.z*.5f+s.hi.z*.5f;};
         const size_t mid=begin+(end-begin)/2;
-        std::nth_element(sourceOrder_.begin()+begin,sourceOrder_.begin()+mid,sourceOrder_.begin()+end,[&](size_t a,size_t b){float x=center(a),y=center(b);return x==y?a<b:x<y;});
-        const size_t left=indexBuild(begin,mid),right=indexBuild(mid,end);
-        sourceIndex_[id].leaf=false;sourceIndex_[id].left=left;sourceIndex_[id].right=right;return id;
+        std::nth_element(order.begin()+begin,order.begin()+mid,order.begin()+end,[&](size_t a,size_t b){float x=center(a),y=center(b);return x==y?a<b:x<y;});
+        const size_t left=indexBuild(nodes,order,begin,mid),right=indexBuild(nodes,order,mid,end);
+        nodes[id].leaf=false;nodes[id].left=left;nodes[id].right=right;return id;
+    }
+    void queryGeodes(size_t id,const PreparedFootprint<V>& footprint,std::vector<size_t>& out,Metrics& m)const{
+        const auto& node=geodeIndex_[id];++m.indexVisits;
+        if(footprint.outside(node.box))return;
+        if(node.leaf){for(size_t i=node.begin;i<node.end;++i)out.push_back(geodeOrder_[i]);return;}
+        queryGeodes(node.left,footprint,out,m);queryGeodes(node.right,footprint,out,m);
     }
     void queryPreparedIndex(size_t id,const PreparedFootprint<V>& footprint,std::vector<size_t>& out,Metrics& m)const{
         const auto& n=sourceIndex_[id];++m.indexVisits;
@@ -540,6 +551,31 @@ class Session {
             }
             if(!visibleBlocks.empty())result.sources.push_back({source.id,distance2,std::move(visibleBlocks)});
         }
+        // The small geode index is queried independently of distance cutoffs
+        // and tile queues. The same side and footprint tests still apply.
+        if(ze2_&&geodeProtection_&&!geodeIndex_.empty()){
+            std::vector<size_t> indices;queryGeodes(0,wide,indices,m);
+            std::set<uint32_t> present;
+            for(const auto& item:result.sources)if(geodeSource_[item.id])present.insert(item.id);
+            for(size_t index:indices){
+                const auto& source=sources_[index];
+                if(source.id==a.object||present.count(source.id))continue;
+                ++m.testedObjects;
+                const auto previous=locks.find(source.id);
+                const bool locked=previous!=locks.end();
+                const Box box{source.lo,source.hi};
+                if(!onSide(box)||outside(box,locked))continue;
+                const double distance2=opticalDistanceSquared(reflected.eye,box);
+                if(!std::isfinite(distance2))continue;
+                std::vector<size_t> blocks;
+                for(size_t i=0;i<sourceBlocks_[source.id].size();++i){
+                    const auto& block=sourceBlocks_[source.id][i];
+                    const bool wasLocked=locked&&std::binary_search(previous->second.begin(),previous->second.end(),block.draw.first);
+                    if(onSide(block.bounds)&&!outside(block.bounds,wasLocked))blocks.push_back(i);
+                }
+                if(!blocks.empty()){result.sources.push_back({source.id,distance2,std::move(blocks)});present.insert(source.id);}
+            }
+        }
         result.visits=m.indexVisits;result.objects=m.testedObjects;return result;
     }
     // 008C: keep already selected source blocks stable under the same hard budget.
@@ -605,8 +641,9 @@ class Session {
         }
         // Keep the legacy plan unchanged unless atomic ZE2 is explicitly enabled.
         // Redistribute the existing padded budget by projected receiver area.
-        uint32_t activeBudget=triangleBudget;
-        if(panelField&&atomicSources_){
+        const bool measuredBudget=ze2_&&budget_.enabledForPlanning();
+        uint32_t activeBudget=measuredBudget?std::min(budget_.limit(),ze2MaxBudget_):triangleBudget;
+        if(panelField&&atomicSources_&&!measuredBudget){
             // Start at the economical tier; allow escalation only when groups cannot fit.
             activeBudget=ze2AutoBudget_?std::min(triangleBudget,ze2MaxBudget_):ze2MaxBudget_;
         }
@@ -679,7 +716,7 @@ class Session {
                     if(item.patch==patch.index){ready=&item;break;}
             }
             RankedReceiver fallback;
-            if(!ready){const uint32_t quota=panelField?slotLimit(k):atlas_&&k>=maxReceivers?(triangleBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
+            if(!ready){const uint32_t quota=panelField?slotLimit(k):atlas_&&k>=maxReceivers?(activeBudget/4)/uint32_t(admitted.size()-maxReceivers):0;
                 TileQueue* tile=nullptr;
                 if(ze2_&&optimized&&!atomicSources_&&quota&&k>=maxReceivers){
                     const size_t lane=(k-maxReceivers)%tileBatch;
@@ -712,8 +749,8 @@ class Session {
         uint32_t globalCost=0,baseCost=0;
         const bool extra=atlas_&&admitted.size()>maxReceivers;
         // Reserve one quarter of the total padded work for the small receivers.
-        const uint32_t baseLimit=extra?triangleBudget*3/4:triangleBudget;
-        const uint32_t extraLimit=extra?(triangleBudget-baseLimit)/uint32_t(admitted.size()-maxReceivers):0;
+        const uint32_t baseLimit=extra?activeBudget*3/4:activeBudget;
+        const uint32_t extraLimit=extra?(activeBudget-baseLimit)/uint32_t(admitted.size()-maxReceivers):0;
         const auto fits=[&](size_t slot,uint32_t padded){
             const uint32_t cap=activeBudget;
             if(globalCost>cap||padded>cap-globalCost)return false;
@@ -867,6 +904,27 @@ class Session {
                                            b.distance2,admitted[b.slot].index,b.id);
             });
         }
+        // Protect a bounded share for the exterior facets of the two geodes.
+        // These are the authored low-detail planes, not a second sphere mesh.
+        // Only already visibility-tested blocks are admitted.
+        if(ze2_&&geodeProtection_&&!geodeIndex_.empty()){
+            std::vector<const Work*> protectedSources;
+            for(const auto& item:ranked)if(geodeSource_[item.id])protectedSources.push_back(&item);
+            std::stable_sort(protectedSources.begin(),protectedSources.end(),[&](const Work* a,const Work* b){
+                if((a->slot<maxReceivers)!=(b->slot<maxReceivers))return a->slot<maxReceivers;
+                if(a->prior!=b->prior)return a->prior;
+                return opticalDistanceLess(a->distance2,admitted[a->slot].index,a->id,
+                                           b->distance2,admitted[b->slot].index,b->id);
+            });
+            GeodeReservation reservation(activeBudget,work.size());
+            for(const auto* item:protectedSources){
+                auto& rw=work[item->slot];if(rw.next.count(item->id))continue;
+                const auto& blocks=sourceBlocks_[item->id];uint64_t cost=0;
+                for(size_t i:item->visibleBlocks)cost+=escargotResidentWidth(blocks[i].draw.count);
+                if(cost>activeBudget||!fits(item->slot,uint32_t(cost))||!reservation.claim(item->slot,cost))continue;
+                for(size_t i:item->visibleBlocks)appendBlock(rw,item->id,blocks[i]);
+            }
+        }
         // Reserve every still-visible block from the previous frame before
         // spending the remaining budget on newly visible geometry.
         for(auto& item:ranked){
@@ -910,6 +968,7 @@ class Session {
             auto& receiverWork=work[item.slot];
             const bool locked=wasSelectedLastFrame(item);
             if(atomicSlot(item.slot)){
+                if(receiverWork.next.count(item.id))continue;
                 const auto& blocks=sourceBlocks_[item.id];
                 uint64_t cost=0;
                 for(size_t i:item.visibleBlocks)cost+=escargotResidentWidth(blocks[i].draw.count);
@@ -925,7 +984,7 @@ class Session {
             bool overflow=false;
             const auto& blocks=sourceBlocks_[item.id];
             auto& selected=receiverWork.next[item.id];
-            if(ze2_&&trace_)std::sort(selected.begin(),selected.end());
+            std::sort(selected.begin(),selected.end());
             // Prior blocks are in sorted order; new visible block
             // indices are unique. Search only the immutable retained prefix.
             const size_t retained=selected.size();
@@ -965,7 +1024,7 @@ class Session {
         if(panelField&&atomicSources_){
             for(const auto& deferred:deferredAtomic){
                 const auto& item=*deferred.item;
-                if(ze2AutoBudget_&&globalCost<=activeBudget&&deferred.cost>activeBudget-globalCost){
+                if(!measuredBudget&&ze2AutoBudget_&&globalCost<=activeBudget&&deferred.cost>activeBudget-globalCost){
                     const uint64_t need=uint64_t(globalCost)+deferred.cost;
                     if(need<=ze2MaxBudget_)activeBudget=std::min(ze2MaxBudget_,need<=250000?250000u:400000u);
                 }
@@ -974,6 +1033,15 @@ class Session {
                 }
                 const auto& blocks=sourceBlocks_[item.id];
                 for(size_t i:item.visibleBlocks)appendBlock(work[item.slot],item.id,blocks[i]);
+            }
+        }
+        m.triangleLimit=activeBudget;plan.opticalTriangleLimit=activeBudget;
+        if(ze2_&&!geodeIndex_.empty()){
+            for(const auto& item:ranked)if(geodeSource_[item.id]){
+                ++m.geodeCandidates;
+                const auto found=work[item.slot].next.find(item.id);
+                if(found!=work[item.slot].next.end()&&!found->second.empty())++m.geodeSelected;
+                else ++m.geodeNotSelected;
             }
         }
         if(ze2_&&trace_){
@@ -1053,7 +1121,7 @@ class Session {
         m.emitMs+=ms(stage);
     }
 public:
-    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false,uint32_t receiverCapacity=128u):rt_(rt),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2),receiverCapacity_(std::clamp(receiverCapacity,1u,128u)){
+    Session(const v16::Runtime& rt,const v16::SceneDatabase& db,bool gpuResident=false,bool adaptive=false,bool atlas=false,bool enableZE2=false,uint32_t receiverCapacity=128u,bool measuredBudget=false):rt_(rt),budget_(measuredBudget),gpuResident_(gpuResident),adaptive_(gpuResident&&adaptive),atlas_(gpuResident&&adaptive&&atlas),ze2_(atlas_&&enableZE2),receiverCapacity_(std::clamp(receiverCapacity,1u,128u)){
         if(!objectMap(rt,owners_))return;
         const char* temporal=std::getenv("CSE_WARP_ZE2_TEMPORAL");
         const auto& options=cse::warp::optical::currentOptions();
@@ -1066,6 +1134,10 @@ public:
             else if(cap&&std::strcmp(cap,"250000")==0){ze2MaxBudget_=250000;ze2AutoBudget_=false;}
             else if(cap&&std::strcmp(cap,"120000")==0){ze2MaxBudget_=120000;ze2AutoBudget_=false;}
         }
+        const char* fixedBudget=std::getenv("CSE_WARP_ZE2_FIXED_BUDGET");
+        if(!ze2AutoBudget_||(fixedBudget&&std::strcmp(fixedBudget,"1")==0))budget_=ReflectionBudget(false);
+        const char* geodes=std::getenv("CSE_WARP_ZE2_GEODES");
+        geodeProtection_=!geodes||std::strcmp(geodes,"0")!=0;
         const char* hits=std::getenv("CSE_WARP_ZE2_HITS");
         if(!adaptive_||(ze2_&&hits&&std::strcmp(hits,"1")==0)){
             trace_=std::make_unique<Traversal>(rt.renderScene,rt.lumaTraceBvh4,owners_);
@@ -1113,7 +1185,17 @@ public:
                 hi={std::max(hi.x,t.mx.x),std::max(hi.y,t.mx.y),std::max(hi.z,t.mx.z)};}
             sources_.push_back({uint32_t(i)+1,lo,hi});}
         {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){patches_[i].index=i;objects.insert(patches_[i].candidate.object);}curvedCount_=uint32_t(catalogue_.size()-objects.size());}
-        if(adaptive_&&!sources_.empty()){sourceOrder_.resize(sources_.size());for(size_t i=0;i<sources_.size();++i)sourceOrder_[i]=i;indexBuild(0,sources_.size());}
+        if(adaptive_&&!sources_.empty()){
+            sourceOrder_.resize(sources_.size());geodeSource_.assign(size_t(rt.objects.size())+1,0);
+            for(size_t i=0;i<sources_.size();++i){
+                sourceOrder_[i]=i;const uint32_t id=sources_[i].id;
+                if(ze2_&&geodeExterior(rt.objects[int(id)-1].id.toStdString())){
+                    geodeSource_[id]=1;geodeOrder_.push_back(i);
+                }
+            }
+            indexBuild(sourceIndex_,sourceOrder_,0,sourceOrder_.size());
+            if(!geodeOrder_.empty())indexBuild(geodeIndex_,geodeOrder_,0,geodeOrder_.size());
+        }
         if(gpuResident_){
             sourceBlocks_.resize(size_t(rt.objects.size())+1);
             const auto& s=rt.renderScene;
@@ -1132,6 +1214,19 @@ public:
                 }
             }
         }else {light_.resize(rt.renderScene.obj.size());lightStamp_.resize(light_.size(),0);}
+    }
+    void recordPerformance(uint64_t key,const Metrics& m,const ZMemoryGpuTiming& gpu){
+        bool changed=false;
+        if(!m.reused){
+            const bool demand=m.submittedTriangles>=m.triangleLimit*9u/10u||
+                (m.budgetCutoffs&&m.submittedTriangles>=m.triangleLimit*3u/4u);
+            changed=budget_.remember(key,m.triangleLimit,m.submittedTriangles,m.totalMs,demand);
+        }
+        if(!changed&&gpu.valid)changed=budget_.gpu(gpu.opticalPlan,gpu.frame,gpu.totalMs);
+        if(changed)cacheValid_=false;
+    }
+    void recordOffscreenGpu(uint64_t key,double gpuMs){
+        if(budget_.gpu(key,++offscreenGpuFrame_,gpuMs))cacheValid_=false;
     }
     bool valid()const{return adaptive_?!sourceIndex_.empty():bool(trace_);}
     std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self,bool force=false){
@@ -1176,6 +1271,8 @@ public:
         if(!gpuResident_)plan.projectedVertices.reserve(size_t(triangleBudget)*30);
         else if(!adaptive_)seen_.clear(); // legacy 007 deterministic discovery
         static std::atomic<uint64_t> nextKey{1};plan.projectedKey=nextKey.fetch_add(1,std::memory_order_relaxed);
+        m.planKey=plan.projectedKey;m.geodeProtection=ze2_&&geodeProtection_;
+        m.geodeSceneFacets=uint32_t(geodeOrder_.size());
         plan.data.assign((2+2*size_t(rt_.objects.size()))*4,0);plan.data[0]=float(rt_.objects.size());
         m.catalogue=uint32_t(catalogue_.size());m.patches=uint32_t(patches_.size());
         const bool spiral=ze2_&&bool(trace_);
@@ -1266,6 +1363,34 @@ public:
             std::stable_partition(candidates.begin(),candidates.end(),
                 [&](const ReceiverPatch& p){return early[p.index]!=0;});
         }
+        // Preserve the main receivers and reserve a few atlas slots for
+        // visible authored geode facets. Permission was already checked when
+        // patches_ was built. The normal admission and packing limits remain.
+        if(ze2_&&geodeProtection_&&atlas_&&dense&&!geodeIndex_.empty()){
+            std::vector<unsigned char> chosen(candidates.size(),0);
+            std::set<uint32_t> primary;
+            for(size_t i=0;i<candidates.size();++i){
+                const auto& p=candidates[i];
+                if(waterMaterial(rt_.renderScene.mat[p.candidate.material])||
+                   (primary.size()<maxReceivers&&primary.insert(p.candidate.object).second)){
+                    chosen[i]=1;primary.insert(p.candidate.object);
+                }
+            }
+            unsigned reserved=0;
+            const unsigned cap=std::min(12u,receiverCapacity_/4);
+            for(size_t i=0;i<candidates.size()&&reserved<cap;++i){
+                const uint32_t object=candidates[i].candidate.object;
+                if(!chosen[i]&&geodeSource_[object]&&primary.insert(object).second){
+                    chosen[i]=2;++reserved;
+                }
+            }
+            if(reserved){
+                std::vector<ReceiverPatch> reordered;reordered.reserve(candidates.size());
+                for(unsigned group:{1u,2u,0u})for(size_t i=0;i<candidates.size();++i)
+                    if(chosen[i]==group)reordered.push_back(candidates[i]);
+                candidates.swap(reordered);
+            }
+        }
         std::vector<ReceiverPatch> admitted;std::vector<unsigned char> used(size_t(rt_.objects.size())+1,0);
         // Avoid losing whole facets when the close-up fills the atlas.
         // Hysteresis prevents zoom jitter at the density boundary.
@@ -1293,6 +1418,8 @@ public:
             }
             used[a.candidate.object]=1;admitted.push_back(a);
         }
+        if(ze2_&&!geodeIndex_.empty())
+            for(const auto& p:admitted)if(geodeSource_[p.candidate.object])++m.geodeReceivers;
         if(atlas_){
             plan.data[1]=1.f; // D3D11 experimental metadata and metal composite flag
             plan.data[2]=atomicSources_?1.f:0.f; // directional background, premultiplied optical atlas

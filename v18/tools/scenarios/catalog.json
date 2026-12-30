@@ -2,6 +2,24 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "geodes-051",
+      "name": "Géodes et Z-Escargot · V18.051",
+      "description": "Compare la sélection des géodes désactivée puis activée de jour et de nuit. Budget fixe par défaut. Le paramètre Comparison=ssr compare le SSR à Z-Escargot sur DX11 et LumaTrace. Images locales facultatives.",
+      "file": "warp-v18-051-geodes.ps1",
+      "sha256": "daea5f520bdeab2e1ca0c933b244f1c90f552ef1bcb4894da3f1e323c945528d",
+      "minimumBuild": 51,
+      "enabled": true
+    },
+    {
+      "id": "genesis-051",
+      "name": "Genesys GEN10 et GEN17 · V18.051",
+      "description": "Compare GEN10 compact, GEN17 TileHybrid et la préparation des faces par tuile. Contrôle les identifiants, les temps GPU et les empreintes des images sur les mêmes vues LumaTrace. 12 minutes et 25 % de marge.",
+      "file": "warp-v18-051-genesis.ps1",
+      "sha256": "d26b3655e9fa49ef9343be9eb8b8492c0bb7a28cf9f39c4e00c39d861b261034",
+      "minimumBuild": 51,
+      "enabled": true
+    },
+    {
       "id": "backend-paired-046",
       "name": "Comparaison équilibrée des backends · V18.050",
       "description": "Compare les variantes en ordre ABBA sur deux vues, avec et sans Z-Escargot. Choix de l’expérience en ligne de commande. 12 minutes prévues et 25 % de marge, soit 15 minutes au maximum. Images locales facultatives.",

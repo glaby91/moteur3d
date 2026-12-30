@@ -30,6 +30,7 @@ const Flag flags[]={
     {"rasterColorBalance",&render::RenderOptions::rasterColorBalance},
     {"rasterFilmic",&render::RenderOptions::rasterFilmic},
     {"rasterClouds",&render::RenderOptions::rasterClouds},
+    {"ssr",&render::RenderOptions::ssr},
     {"escargot",&render::RenderOptions::escargot},
     {"snailVision",&render::RenderOptions::snailVision},
     {"zReflect",&render::RenderOptions::zReflect},
@@ -115,6 +116,7 @@ bool applyOptions(const QJsonObject& obj,render::RenderOptions& o,QString& error
         }
         error="Option inconnue : "+it.key();return false;
     }
+    if(o.ssr && (o.escargot || o.zReflect)){error="SSR, Z-Escargot et Z-Reflect sont exclusifs";return false;}
     if(o.escargot && o.zReflect){error="escargot et zReflect sont exclusifs";return false;}
     if(o.snailVision && !o.escargot){error="snailVision nécessite escargot";return false;}
     return true;

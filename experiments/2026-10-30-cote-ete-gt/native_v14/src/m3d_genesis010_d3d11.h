@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include "m3d_directx11_raster_shader.h"
+#include "m3d_genesis017_tile_prepared.h"
 namespace m3d::genesis010 {
 using Microsoft::WRL::ComPtr;
 // Set before device/shader creation; 0 restores the previous GENESIS012 path.
@@ -172,7 +173,7 @@ inline unsigned envMode(){
  p&&std::strcmp(p,"compactprepared")==0?20u:p&&std::strcmp(p,"compactprepareddirect")==0?21u:
  p&&std::strcmp(p,"compactband")==0?22u:p&&std::strcmp(p,"compactbanddirect")==0?23u:
  p&&std::strcmp(p,"compactadapt2")==0?24u:p&&std::strcmp(p,"compactadapt2direct")==0?25u:
- p&&std::strcmp(p,"compactadapt4")==0?26u:p&&std::strcmp(p,"compactadapt4direct")==0?27u:p&&std::strcmp(p,"tilehybrid")==0?28u:0u;
+ p&&std::strcmp(p,"compactadapt4")==0?26u:p&&std::strcmp(p,"compactadapt4direct")==0?27u:p&&std::strcmp(p,"tilehybrid")==0?28u:p&&std::strcmp(p,"tilehybridprepared")==0?29u:0u;
 }
 inline unsigned envLanes(){
  const char* p=std::getenv("CSE_WARP_GENESIS010_LANES");
@@ -664,7 +665,7 @@ struct ProfileMarkers{
 };
 class Optimized {
  ComPtr<ID3D11Device> device_;
- ComPtr<ID3D11ComputeShader> build_,finish_,compact_,preparedBuild_,preparedReplay_,adaptiveBuild_,adaptiveFinish_,compactSmall_,compactLarge_,tile_,tileOwned_,tileHybrid_,fast_,culled_,group_,repair_;
+ ComPtr<ID3D11ComputeShader> build_,finish_,compact_,preparedBuild_,preparedReplay_,adaptiveBuild_,adaptiveFinish_,compactSmall_,compactLarge_,tile_,tileOwned_,tileHybrid_,tilePrepared_,fast_,culled_,group_,repair_;
  ComPtr<ID3D11Buffer> extra_,blocks_,records_,counts_,lists_,status_,args_;
  ComPtr<ID3D11ShaderResourceView> blockView_;
  ComPtr<ID3D11UnorderedAccessView> recordUav_,countUav_,listUav_,statusUav_,argsUav_;
@@ -678,9 +679,9 @@ class Optimized {
  }
  bool ensure(ID3D11Device* d,uint32_t blocks,uint32_t records,uint32_t stride,uint32_t tiles,uint32_t lists,std::wstring& error){
   if(device_.Get()!=d){*this=Optimized{};device_=d;}
-  if(!build_||!finish_||!compact_||!preparedBuild_||!preparedReplay_||!adaptiveBuild_||!adaptiveFinish_||!compactSmall_||!compactLarge_||!tile_||!tileOwned_||!tileHybrid_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
-   build_.Reset();finish_.Reset();compact_.Reset();preparedBuild_.Reset();preparedReplay_.Reset();adaptiveBuild_.Reset();adaptiveFinish_.Reset();compactSmall_.Reset();compactLarge_.Reset();tile_.Reset();tileOwned_.Reset();tileHybrid_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
-   std::string source=costProfilePrefix()+visibilityHlsl+optimizedHlslPart1+optimizedHlslPart2;
+  if(!build_||!finish_||!compact_||!preparedBuild_||!preparedReplay_||!adaptiveBuild_||!adaptiveFinish_||!compactSmall_||!compactLarge_||!tile_||!tileOwned_||!tileHybrid_||!tilePrepared_||!fast_||!culled_||!group_||!repair_||!extra_||!statusUav_||!argsUav_){
+   build_.Reset();finish_.Reset();compact_.Reset();preparedBuild_.Reset();preparedReplay_.Reset();adaptiveBuild_.Reset();adaptiveFinish_.Reset();compactSmall_.Reset();compactLarge_.Reset();tile_.Reset();tileOwned_.Reset();tileHybrid_.Reset();tilePrepared_.Reset();fast_.Reset();culled_.Reset();group_.Reset();repair_.Reset();extra_.Reset();status_.Reset();statusUav_.Reset();args_.Reset();argsUav_.Reset();
+   std::string source=costProfilePrefix()+visibilityHlsl+optimizedHlslPart1+optimizedHlslPart2+m3d::genesis017::tilePreparedHlsl;
    const std::string preparedSource=costProfilePrefix()+visibilityHlsl+preparedHlsl;
    std::string repairSource=source;
    const std::string decl="RWBuffer<uint> owners : register(u1);";
@@ -700,7 +701,7 @@ class Optimized {
     if(FAILED(hr)){if(diag)std::fprintf(stderr,"%s\n",(const char*)diag->GetBufferPointer());return false;}
     return SUCCEEDED(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader));
    };
-   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("BuildPrepared",preparedBuild_)||!compile("ReplayPrepared",preparedReplay_)||!compile("BuildAdaptive",adaptiveBuild_)||!compile("FinishAdaptive",adaptiveFinish_)||!compile("CompactSmall",compactSmall_)||!compile("CompactLarge",compactLarge_)||!compile("Tile",tile_)||!compile("TileOwned",tileOwned_)||!compile("TileHybrid",tileHybrid_)||!compile("Fast",fast_)||!compile("Culled",culled_)||!compile("BuildGroup",group_)||!compile("Compact",repair_,true)){error=L"GENESIS011 shader creation failed";return false;}
+   if(!compile("Build",build_)||!compile("Finish",finish_)||!compile("Compact",compact_)||!compile("BuildPrepared",preparedBuild_)||!compile("ReplayPrepared",preparedReplay_)||!compile("BuildAdaptive",adaptiveBuild_)||!compile("FinishAdaptive",adaptiveFinish_)||!compile("CompactSmall",compactSmall_)||!compile("CompactLarge",compactLarge_)||!compile("Tile",tile_)||!compile("TileOwned",tileOwned_)||!compile("TileHybrid",tileHybrid_)||!compile("TileHybridPrepared",tilePrepared_)||!compile("Fast",fast_)||!compile("Culled",culled_)||!compile("BuildGroup",group_)||!compile("Compact",repair_,true)){error=L"GENESIS011 shader creation failed";return false;}
    D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Extra);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
    if(FAILED(d->CreateBuffer(&cb,nullptr,&extra_))||!makeUav(d,4,4,false,status_,statusUav_)){error=L"GENESIS011 status allocation failed";return false;}
    D3D11_BUFFER_DESC ad{};ad.ByteWidth=36;ad.Usage=D3D11_USAGE_DEFAULT;ad.BindFlags=D3D11_BIND_UNORDERED_ACCESS;ad.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS|D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -726,7 +727,7 @@ public:
   const uint32_t mode=p.config[1];const uint32_t tx=(p.dims[0]+15)/16,ty=(p.dims[1]+15)/16,tiles=tx*ty;
   // Persistent bounded pools; never reserve a record for every scene triangle.
   uint32_t records=(mode==6u||mode==7u)?1u:(std::max)(1u,(std::min)(p.dims[2]*2u,1048576u));
-  const bool tiled=mode==5u||mode==9u||mode==11u||mode==28u,adaptive=adaptiveMode(mode),prepared=preparedMode(mode);
+  const bool tiled=mode==5u||mode==9u||mode==11u||mode==28u||mode==29u,adaptive=adaptiveMode(mode),prepared=preparedMode(mode);
   uint32_t cap=tiled?(std::max)(1u,(std::min)(4096u,8388608u/tiles)):1u;
   // Explicit tiny-pool regression injection; never used by the normal bench.
   if(p.options[2])cap=(std::min)(cap,p.options[2]);
@@ -736,7 +737,7 @@ public:
   const unsigned fallbackLanes=p.config[3];const unsigned per=64/fallbackLanes;
   Extra e{uint32_t(blocks.size()),tx,ty,(p.dims[2]+per-1)/per};
   const unsigned lanes=(mode>=7u)?fallbackLanes:1u;
-  p.options[1]=bandMode(mode)?5u:adaptive8Mode(mode)?4u:adaptiveSmallLanes(mode)==2u?6u:adaptiveSmallLanes(mode)==4u?7u:mode==28u?8u:(mode==9u||mode==11u)?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
+  p.options[1]=bandMode(mode)?5u:adaptive8Mode(mode)?4u:adaptiveSmallLanes(mode)==2u?6u:adaptiveSmallLanes(mode)==4u?7u:(mode==28u||mode==29u)?8u:(mode==9u||mode==11u)?3u:mode==5u?2u:1u;p.options[2]=cap;p.options[3]=records;p.config[1]=3u;p.config[3]=lanes;p.config[2]=0u;
   c->UpdateSubresource(extra_.Get(),0,nullptr,&e,0,0);c->UpdateSubresource(cb,0,nullptr,&p,0,0);
   UINT zero[4]{};c->ClearUnorderedAccessViewUint(statusUav_.Get(),zero);c->ClearUnorderedAccessViewUint(countUav_.Get(),zero);
   ID3D11Buffer* cbs[]={cb,extra_.Get()};ID3D11ShaderResourceView* srvs[]={vertices,indices,blockView_.Get()};
@@ -756,11 +757,11 @@ public:
    return true;
   }
   if(profile)profile->mark(c,0);
-  if(e.groups){bind(prepared?preparedBuild_.Get():adaptive?adaptiveBuild_.Get():(mode==10u||mode==28u)?group_.Get():build_.Get(),false);c->Dispatch((std::min)(e.groups,32768u),(e.groups+32767u)/32768u,1);unbind();}
+  if(e.groups){bind(prepared?preparedBuild_.Get():adaptive?adaptiveBuild_.Get():(mode==10u||mode==28u||mode==29u)?group_.Get():build_.Get(),false);c->Dispatch((std::min)(e.groups,32768u),(e.groups+32767u)/32768u,1);unbind();}
   if(profile)profile->mark(c,1);
   bind(adaptive?adaptiveFinish_.Get():finish_.Get(),true);c->Dispatch(1,1,1);unbind();
   if(profile)profile->mark(c,2);
-  if(tiled){bind(mode==28u?tileHybrid_.Get():mode==11u?tileOwned_.Get():tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
+  if(tiled){bind(mode==29u?tilePrepared_.Get():mode==28u?tileHybrid_.Get():mode==11u?tileOwned_.Get():tile_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();}
   for(UINT phase=0;phase<2;++phase){
    p.config[2]=phase;
    if(adaptive){
@@ -771,7 +772,7 @@ public:
     bind(compactLarge_.Get(),false);c->DispatchIndirect(args_.Get(),24);unbind();
    }else{
     p.config[3]=lanes;c->UpdateSubresource(cb,0,nullptr,&p,0,0);
-    bind(prepared?preparedReplay_.Get():(mode==9u||mode==11u||mode==28u)?repair_.Get():compact_.Get(),false);c->DispatchIndirect(args_.Get(),0);unbind();
+    bind(prepared?preparedReplay_.Get():(mode==9u||mode==11u||mode==28u||mode==29u)?repair_.Get():compact_.Get(),false);c->DispatchIndirect(args_.Get(),0);unbind();
    }
    if(profile)profile->mark(c,3u+phase);
   }
@@ -894,7 +895,7 @@ public:
  bool run(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11ShaderResourceView* vertices,ID3D11ShaderResourceView* indices,Params p,std::wstring& error,bool capture=false,const std::vector<WorkBlock>* blocks=nullptr,const ProfileMarkers* profile=nullptr){
   uint64_t pixels=uint64_t(p.dims[0])*p.dims[1]*p.options[0];
   if(!d||!c||!vertices||!p.dims[0]||!p.dims[1]||pixels>32ull*1024*1024||(p.options[0]!=1&&p.options[0]!=2&&p.options[0]!=4&&p.options[0]!=8)||!p.dims[2]||p.dims[2]>4000000||
-    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>28||(p.config[1]>=4&&!blocks)||
+    (p.dims[3]!=12&&p.dims[3]!=36)||p.config[0]!=(indices?1u:0u)||p.config[1]<1||p.config[1]>29||(p.config[1]>=4&&!blocks)||
     !p.config[3]||p.config[3]>64||(p.config[3]&(p.config[3]-1))){error=L"GENESIS010 invalid geometry/viewport";return false;}
   if(!ensure(d,uint32_t(pixels),error))return false;
   if(directMode(p.config[1])){

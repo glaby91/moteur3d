@@ -47,7 +47,7 @@ struct RenderSettingsPanel::Impl {
     QCheckBox *ltPrepare{}, *directDenoise{};
     QCheckBox *memSplit{}, *memTextures{}, *memGrid{}, *memShared{}, *memDepth{}, *memTiming{};
     QCheckBox *cull{}, *dynamic{}, *hybrid{}, *balance{}, *filmic{}, *clouds{}, *reflections{},
-        *esc{}, *snail{}, *zr{}, *reflectionCull{}, *prepass{}, *ze2{}, *temporal{},
+        *esc{}, *snail{}, *zr{}, *ssr{}, *reflectionCull{}, *prepass{}, *ze2{}, *temporal{},
         *shared{}, *atomic{}, *width{}, *progressive{}, *denoise{}, *edge{}, *fast{};
     bool updating=false;
 
@@ -90,6 +90,8 @@ struct RenderSettingsPanel::Impl {
         esc=toggle(optical,"Z-Escargot",true);
         snail=toggle(optical,"Snail Vision",false);
         zr=toggle(optical,"Z-Reflect",false);
+        ssr=toggle(optical,"SSR · reflets dans l’image",false);
+        ssr->setToolTip("Expérimental sur DX11 et LumaTrace. Les objets hors écran ne sont pas disponibles.");
         reflectionCull=toggle(optical,"Z-Reflect · filtrage CPU",true);
         prepass=toggle(optical,"Z-Reflect · pré-passe profondeur",false);
         ze2=toggle(optical,"ZE2",true);
@@ -153,10 +155,13 @@ struct RenderSettingsPanel::Impl {
         QObject::connect(cull,&QCheckBox::toggled,owner,[custom](bool){custom();});
         QObject::connect(dynamic,&QCheckBox::toggled,owner,[custom](bool){custom();});
         QObject::connect(esc,&QCheckBox::toggled,owner,[this](bool on) {
-            if (on) { QSignalBlocker block(zr); zr->setChecked(false); } publish();
+            if (on) { QSignalBlocker a(zr),b(ssr); zr->setChecked(false);ssr->setChecked(false); } publish();
         });
         QObject::connect(zr,&QCheckBox::toggled,owner,[this](bool on) {
-            if (on) { QSignalBlocker block(esc); esc->setChecked(false); } publish();
+            if (on) { QSignalBlocker a(esc),b(ssr); esc->setChecked(false);ssr->setChecked(false); } publish();
+        });
+        QObject::connect(ssr,&QCheckBox::toggled,owner,[this](bool on) {
+            if(on){QSignalBlocker a(esc),b(zr);esc->setChecked(false);zr->setChecked(false);} publish();
         });
         for (auto* box:{gradeEnabled,memSplit,memTextures,memGrid,memShared,memDepth,memTiming,ltPrepare,directDenoise,atmosphere,fogEnabled,reflections,hybrid,balance,filmic,clouds,snail,reflectionCull,prepass,
                         ze2,temporal,shared,atomic,width,progressive,denoise,edge,fast})
@@ -182,7 +187,7 @@ struct RenderSettingsPanel::Impl {
         }
         const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"motionResolutionReduction",fast},
             {"reflections",reflections},{"hybrid",hybrid},{"balance",balance},{"filmic",filmic},{"clouds",clouds},
-            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"reflectionCull",reflectionCull},{"prepass",prepass},
+            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"ssr",ssr},{"reflectionCull",reflectionCull},{"prepass",prepass},
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
             {"progressive",progressive},{"denoise",denoise},{"edge",edge}};
         for (const auto& entry:checks) {
@@ -216,7 +221,7 @@ struct RenderSettingsPanel::Impl {
         for (const auto& entry:combos) settings.setValue(QString("Render/")+entry.first,entry.second->currentData());
         const std::pair<const char*,QCheckBox*> checks[]={{"cull",cull},{"dynamic",dynamic},{"motionResolutionReduction",fast},
             {"reflections",reflections},{"hybrid",hybrid},{"balance",balance},{"filmic",filmic},{"clouds",clouds},
-            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"reflectionCull",reflectionCull},{"prepass",prepass},
+            {"escargot",esc},{"snail",snail},{"zreflect",zr},{"ssr",ssr},{"reflectionCull",reflectionCull},{"prepass",prepass},
             {"ze2",ze2},{"temporal",temporal},{"shared",shared},{"atomic",atomic},{"width",width},
             {"progressive",progressive},{"denoise",denoise},{"edge",edge}};
         for (const auto& entry:checks) settings.setValue(QString("Render/")+entry.first,entry.second->isChecked());
@@ -253,7 +258,10 @@ struct RenderSettingsPanel::Impl {
         directDenoise->setEnabled(false); gi->setEnabled(compute);
         for (auto* w:{static_cast<QWidget*>(samples),static_cast<QWidget*>(bounces),static_cast<QWidget*>(progressive),
                       static_cast<QWidget*>(denoise),static_cast<QWidget*>(edge)}) w->setEnabled(cpu);
-        esc->setEnabled(optical); snail->setEnabled(optical && esc->isChecked()); zr->setEnabled(luma && !esc->isChecked());
+        const bool ssrSupported=backend=="dx11_raster" || luma;
+        ssr->setEnabled(optical && ssrSupported);
+        const bool useSsr=optical && ssrSupported && ssr->isChecked();
+        esc->setEnabled(optical && !useSsr); snail->setEnabled(optical && esc->isChecked() && !useSsr); zr->setEnabled(luma && !esc->isChecked() && !useSsr);
         reflectionCull->setEnabled(zr->isEnabled() && zr->isChecked()); prepass->setEnabled(reflectionCull->isEnabled());
         const bool ze=optical && esc->isChecked();
         ze2->setEnabled(ze); temporal->setEnabled(ze && ze2->isChecked());
@@ -280,8 +288,8 @@ struct RenderSettingsPanel::Impl {
         o.computeGiProfile=unsigned(gi->currentData().toInt()); o.sampleCount=unsigned(samples->value());
         o.maximumRayBounces=unsigned(bounces->value()==0 ? 4 : bounces->value());
         o.progressive=progressive->isChecked(); o.denoising=denoise->isChecked(); o.edgeAntialiasing=edge->isChecked();
-        o.escargot=optical && esc->isChecked(); o.snailVision=o.escargot && snail->isChecked();
-        o.zReflect=luma && !o.escargot && zr->isChecked();
+        o.ssr=useSsr; o.escargot=optical && !useSsr && esc->isChecked(); o.snailVision=o.escargot && snail->isChecked();
+        o.zReflect=luma && !o.escargot && !o.ssr && zr->isChecked();
         o.reflectionCull=reflectionCull->isChecked(); o.reflectionPrepass=prepass->isChecked();
         o.ze2=ze2->isChecked(); o.ze2Temporal=temporal->isChecked();
         o.ze2SharedLight=shared->isEnabled() && shared->isChecked(); o.ze2AtomicSources=atomic->isEnabled() && atomic->isChecked();

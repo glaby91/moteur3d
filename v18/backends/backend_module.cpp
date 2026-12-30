@@ -272,6 +272,9 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                          &opticalPayload,&opticalBytes) && opticalPayload &&
             opticalBytes>=sizeof(CseWarpOpticalOptionsV1)) {
             const auto flags=static_cast<const CseWarpOpticalOptionsV1*>(opticalPayload)->flags;
+            if((flags&CSE_WARP_OPT_SSR) && std::strcmp(CSE_WARP_V18_BACKEND_ID,"dx11_raster")!=0 &&
+               std::strcmp(CSE_WARP_V18_BACKEND_ID,"lumatrace")!=0) return CSE_WARP_BACKEND_UNSUPPORTED;
+            optical.ssr=bool(flags&CSE_WARP_OPT_SSR);
             optical.zReflect=bool(flags&CSE_WARP_OPT_ZREFLECT);
             optical.reflectionCull=bool(flags&CSE_WARP_OPT_REFLECTION_CULL);
             optical.reflectionPrepass=bool(flags&CSE_WARP_OPT_REFLECTION_PREPASS);
@@ -642,6 +645,14 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"feature_failure",rendered.featureFailure},
                 {"escargot_requested",request.escargot},
                 {"escargot_reported",rendered.escargotTelemetry.available},
+                {"ssr_active",rendered.stats.ssrActive},
+                {"genesis_mode",int(rendered.stats.genesisMode)},
+                {"genesis_stage_valid",rendered.stats.genesis010StageTimingValid},
+                {"genesis_visibility_ms",rendered.stats.genesis010StageTimingValid?QJsonValue(rendered.stats.genesis010VisibilityMs):QJsonValue()},
+                {"genesis_lighting_ms",rendered.stats.genesis010StageTimingValid?QJsonValue(rendered.stats.genesis010LightingMs):QJsonValue()},
+                {"genesis_status_valid",rendered.stats.genesis011StatusValid},
+                {"genesis_record_overflow",int(rendered.stats.genesis011RecordOverflow)},
+                {"genesis_tile_overflow",int(rendered.stats.genesis011TileOverflow)},
                 {"zreflect_reported",rendered.stats.zReflectEnabled},
                 {"zreflect_active",int(rendered.stats.zReflectActive)},
                 {"zreflect_total",int(rendered.stats.zReflectTotal)},
@@ -650,7 +661,18 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"lt2_prepare_requested",request.lt2PrepEnabled},
                 {"lt2_candidate_ready",request.lt2Prepared.has_value()},
                 {"source_triangles",int(rendered.escargotTelemetry.triangles)},
-                {"sources",int(rendered.escargotTelemetry.sources)}
+                {"sources",int(rendered.escargotTelemetry.sources)},
+                {"optical_triangle_limit",int(rendered.escargotTelemetry.triangleLimit)},
+                {"optical_submitted_triangles",int(rendered.escargotTelemetry.submittedTriangles)},
+                {"geode_source_candidates",int(rendered.escargotTelemetry.geodeCandidates)},
+                {"geode_source_selected",int(rendered.escargotTelemetry.geodeSelected)},
+                {"geode_source_not_selected",int(rendered.escargotTelemetry.geodeNotSelected)},
+                {"geode_receivers",int(rendered.escargotTelemetry.geodeReceivers)},
+                {"geode_scene_facets",int(rendered.escargotTelemetry.geodeSceneFacets)},
+                {"geode_protection",rendered.escargotTelemetry.geodeProtection},
+                {"optical_plan",double(rendered.escargotTelemetry.planKey)},
+                {"gpu_timing_valid",rendered.stats.gpuTimingValid},
+                {"gpu_total_ms",rendered.stats.gpuTimingValid?QJsonValue(rendered.stats.gpuTotalMs):QJsonValue()}
             };
             const auto& tt=scene->adapted.transformTimings;
             metrics.insert("scene_update",QJsonObject{
@@ -671,7 +693,7 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                 {"depth_only_indices",int(stMemory.zMemoryDepthOnlyIndices)}});
             const auto& mt=stMemory.zMemoryGpuTiming;
             if(mt.valid) metrics.insert("z_memory_gpu",QJsonObject{
-                {"frame",double(mt.frame)},{"age_frames",double(mt.age)},
+                {"frame",double(mt.frame)},{"age_frames",double(mt.age)},{"optical_plan",double(mt.opticalPlan)},
                 {"compute_ms",mt.computeMs},{"optical_ms",mt.opticalMs},{"main_ms",mt.mainMs},
                 {"copy_ms",mt.copyMs},{"total_ms",mt.totalMs},
                 {"depth_prepass_ms",mt.depthPrepassValid ? QJsonValue(mt.depthPrepassMs) : QJsonValue()}});
