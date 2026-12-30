@@ -29,9 +29,11 @@ int main(int argc, char** argv) {
     auto sceneLoad =
         cse::warp::scene::loadJsonScene(QString::fromLocal8Bit(argv[1]));
     if (!sceneLoad) return fail(sceneLoad.error.toStdString());
-    if (sceneLoad.scene.revision != "V17.653" || sceneLoad.scene.assets.size() != 249 ||
-        sceneLoad.scene.instances.size() != 5114)
-        return fail("scene revision or object/placement counts do not match V17.653");
+    const bool kinetic = sceneLoad.scene.revision == "SCENE-18.002";
+    const bool legacy = sceneLoad.scene.revision == "V17.653";
+    if ((!legacy && !kinetic) || sceneLoad.scene.assets.size() != (kinetic ? 252u : 249u) ||
+        sceneLoad.scene.instances.size() != (kinetic ? 5177u : 5114u))
+        return fail("scene revision or object/placement counts do not match the civic scene");
 
     const auto& placements = sceneLoad.scene.instances;
     const auto water = placements.find("v17_000530");
@@ -59,9 +61,22 @@ int main(int argc, char** argv) {
     if (left == instances.end() || right == instances.end() ||
         left->second.asset != right->second.asset)
         return fail("left and right geodes are missing or do not share their asset");
+    if (kinetic) {
+        const double positions[3][3]={{-19,.1555,43},{1,.045,53},{19,.1555,43}};
+        for (int i=0;i<3;++i) {
+            const auto id=std::string("kinetic.0")+std::to_string(i+1)+".base";
+            const auto base=instances.find(id);
+            if (base==instances.end()) return fail("kinetic sculpture base is missing");
+            const auto& p=base->second.transform.translation;
+            if (std::abs(p.x-positions[i][0])>1e-6 || std::abs(p.y-positions[i][1])>1e-6 ||
+                std::abs(p.z-positions[i][2])>1e-6)
+                return fail("kinetic sculpture base placement differs from the verified scene");
+        }
+    }
     const auto view = cse::warp::render::makeSceneDrawView(runtime);
-    if (!view.items || view.itemCount != 7221 || view.resources != packLoad.catalog)
-        return fail("render view does not expose all 7221 parts with the loaded catalog");
+    const std::size_t expectedParts=kinetic ? 7302u : 7221u;
+    if (!view.items || view.itemCount != expectedParts || view.resources != packLoad.catalog)
+        return fail("render view does not expose all scene parts with the loaded catalog");
     bool leftMural = false;
     bool rightMural = false;
     std::size_t upright = 0;
@@ -98,7 +113,7 @@ int main(int argc, char** argv) {
     // 10 lane signs, 2 facade mosaics and the 2 sides of the truck.
     if (upright != 650) return fail("unexpected number of oriented surfaces");
 
-    std::cout << "V18 scene-pack smoke passed: 249 assets, 5114 placements, "
+    std::cout << "V18 scene-pack smoke passed: " << (kinetic ? "SCENE-18.002" : "V17.653") << ", "
               << view.itemCount << " resolved draw items, mural on both geodes, "
               << upright << " upright textured parts.\n";
     return 0;
