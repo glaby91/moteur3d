@@ -2365,9 +2365,9 @@ private:
         if(pcf013&&std::strcmp(pcf013,"1")==0)lt2ShaderPrefix+="#define CSE_LT25_PCF_013 1\n";
         const char* raster027=std::getenv("CSE_WARP_ZFLOW_RASTER_027");
         if(raster027&&std::strcmp(raster027,"1")==0)lt2ShaderPrefix+="#define CSE_ZFLOW_RASTER_027 1\n";
-        const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation +
+        const std::string shaderSource = lt2ShaderPrefix + dx11::shaders::raster::kShader + dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kShadow005ContinuationB +
             dx11::shaders::raster::kEscargotGpuShader +
-            dx11::shaders::raster::kShaderAfterEscargot + dx11::shaders::raster::kShaderPart2;
+            dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderAfterEscargotB + dx11::shaders::raster::kShaderPart2+dx11::shaders::raster::kShaderPart2B;
         ComPtr<ID3DBlob> vsCode,lumaVsCode,boxVsCode,ellipseVsCode,psCode,errors;
         auto shaderError=[&](const wchar_t* prefix){
             std::wstring result(prefix);
@@ -2438,7 +2438,7 @@ private:
         const char* objectEnv=std::getenv("CSE_WARP_ESCARGOT_OBJECT_GPU");
         if(objectEnv&&std::strcmp(objectEnv,"1")==0){
             try{
-                const std::string objectSource=lt2ShaderPrefix+"#define CSE_ESCARGOT_RASTER_DIRECT 1\n"+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderPart2;
+                const std::string objectSource=lt2ShaderPrefix+"#define CSE_ESCARGOT_RASTER_DIRECT 1\n"+dx11::shaders::raster::kShader+dx11::shaders::raster::kShadow005Continuation+dx11::shaders::raster::kShadow005ContinuationB+dx11::shaders::raster::kEscargotGpuShader+escargot_gpu::rasterTraceSource()+escargot_gpu::kRasterOptics+dx11::shaders::raster::kShaderAfterEscargot+dx11::shaders::raster::kShaderAfterEscargotB+dx11::shaders::raster::kShaderPart2+dx11::shaders::raster::kShaderPart2B;
                 rasterSsrObjectSource_=objectSource;
                 ComPtr<ID3DBlob> objectCode;errors.Reset();
                 HRESULT objectHr=m3d::dx11::compileCached(objectSource.data(),objectSource.size(),"EscargotObjectRaster004",activeMacros,nullptr,"PSMain","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&objectCode,&errors);

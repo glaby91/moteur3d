@@ -277,7 +277,8 @@ float3 surfaceDiffuse(uint id,float3 world){
 }
 struct VSIn { float3 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; uint mat:MATERIAL; uint primitiveId:TRIID; uint receiverId:RECEIVERID; };
 struct VSOut { float4 p:SV_POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; float3 world:TEXCOORD1; nointerpolation uint mat:MATERIAL; nointerpolation uint primitiveId:TEXCOORD2; nointerpolation uint opticalId:TEXCOORD3; nointerpolation uint receiverId:TEXCOORD4; };
-float4 projectWorld(float3 position){
+)";
+inline constexpr char kShadow005ContinuationB[] = R"(float4 projectWorld(float3 position){
     float3 q = position - eye;
     float z = dot(q, forward);
     float safeZ = max(z, nearPlane);
@@ -742,7 +743,8 @@ float lt2RasterSolarShadow(VSOut i,float3 dpdx,float3 dpdy) {
     // Preserve the legacy bias at grazing/degenerate triangles.
     if (abs(receiverDot) > 0.05 * length(receiverN)) {
         receiverSlope = float2(dot(receiverN, zShadowDualRight.xyz), dot(receiverN, zShadowDualUp.xyz))
-                      / (receiverDot * shadowScale);
+)";
+inline constexpr char kShaderAfterEscargotB[] = R"(                      / (receiverDot * shadowScale);
         receiverBias = 0.005 + 0.000002 * abs(shadowDistance);
     }
     float fineWeight=1.0;
@@ -1045,7 +1047,8 @@ float4 shadeMain(VSOut i,bool hybridRoute,out float3 hdr,out float opticalUsed,o
     // The old warm (28,13,4) constant tinted *every* night material brown.
     // Keep a tiny near-neutral floor instead; actual lamps add local warmth.
     color += float3(4.0, 5.0, 7.0) / 255.0 * (1.0 - diffuseTerms.w);
-    float3 viewDir = normalize(eye - i.world);
+)";
+inline constexpr char kShaderPart2B[] = R"(    float3 viewDir = normalize(eye - i.world);
     float roughness=lt2RasterRoughness(i,artworkDdx,artworkDdy,authoredRaster);
     if(zmMetal>0.0) roughness=clamp(roughness*materialTextureDetail[i.mat].w,.04,1.0);
     float specularPower = materialSpecular[i.mat].y;
