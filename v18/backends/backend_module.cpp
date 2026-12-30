@@ -468,9 +468,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
         scene->adapted.shadowDirtyBounds.clear();
 #else
         std::array<float,3> shadowDirection{};
-        if (request.shadowHour==request.renderHour) {
-            if (sunDirection) std::copy_n(sunDirection,3,shadowDirection.begin());
-            else shadowDirection={m3d::sun.x,m3d::sun.y,m3d::sun.z};
+        if (sunDirection && request.shadowHour==request.renderHour) {
+            std::copy_n(sunDirection,3,shadowDirection.begin());
         } else {
             const auto solar=cse::weather::solarMotion(request.shadowHour,runtime.solarPolicy);
             shadowDirection={solar.east,solar.up,solar.north};
