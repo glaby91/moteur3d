@@ -276,9 +276,18 @@ UpdateService::UpdateService(QObject* parent):QObject(parent) {
     connect(timer,&QTimer::timeout,this,[this]{if(process_->state()!=QProcess::NotRunning || sceneProcess_->state()!=QProcess::NotRunning)refresh();});
     timer->start();
 }
-void UpdateService::startAutomatic() {
+void UpdateService::startAutomatic(QWidget* parent) {
+    const auto resultPath=QDir(directory_).filePath("install-result.json");
+    const auto result=readJson(resultPath);
+    const auto state=result.value("state").toString();
+    if(state=="error" || state=="starting") {
+        const auto message=result.value("message").toString("Installation interrompue.");
+        QMessageBox::warning(parent,"CSE WARP — Mise à jour",
+            message+"\nJournal : "+QDir(directory_).filePath("install.log"));
+        QFile::remove(resultPath);
+    }
     if(QSettings().value("updates/automatic",true).toBool()) {
-        showDialog(nullptr);
+        showDialog(parent);
         startupDialog_=true;
         check();
     }
@@ -353,21 +362,42 @@ void UpdateService::showDialog(QWidget* parent) {
 }
 void UpdateService::install(bool restart) {
 #ifdef _WIN32
-    const auto state=readJson(QDir(directory_).filePath("staged.json"));
+    const auto stagedPath=QDir(directory_).filePath("staged.json");
+    if(!QFile::exists(stagedPath))return;
+    const auto resultPath=QDir(directory_).filePath("install-result.json");
+    auto fail=[&](const QString& message) {
+        writeJson(resultPath,{{"state","error"},{"message",message}});
+    };
+    const auto state=readJson(stagedPath);
     const auto digest=state.value("sha256").toString(), commit=state.value("commit").toString();
     const auto package=QDir(directory_).filePath("package.zip");
     if(state.value("state")!="ready" || state.value("branch")!=branch || state.value("installed")!=installed ||
-       !shaValid(commit) || !hashValid(digest) || fileHash(package)!=digest)return;
+       !shaValid(commit) || !hashValid(digest) || fileHash(package)!=digest) {
+        fail("Le paquet de mise à jour ou son identité est invalide.");
+        return;
+    }
     QFile resource(":/updater/install.ps1");
-    if(!resource.open(QIODevice::ReadOnly))return;
+    if(!resource.open(QIODevice::ReadOnly)) {fail("Le script d’installation est introuvable.");return;}
     const auto script=QDir(directory_).filePath("install.ps1");
     QSaveFile out(script);const auto bytes=resource.readAll();
-    if(!out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit())return;
-    QStringList args{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",script,
+    if(!out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit()) {
+        fail("Impossible de préparer le script d’installation.");
+        return;
+    }
+    const auto systemRoot=QString::fromLocal8Bit(qgetenv("SystemRoot"));
+    const auto powershell=QDir(systemRoot).filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
+    if(systemRoot.isEmpty() || !QFile::exists(powershell)) {
+        fail("Windows PowerShell est introuvable.");
+        return;
+    }
+    QStringList args{"-NoProfile","-NonInteractive","-WindowStyle","Hidden","-ExecutionPolicy","Bypass","-File",script,
         "-ProcessId",QString::number(QCoreApplication::applicationPid()),"-InstallDir",QCoreApplication::applicationDirPath(),
         "-StageDir",directory_,"-ExpectedHash",digest,"-Branch",branch,"-Commit",commit,"-Installed",installed};
     if(restart)args<<"-Restart";
-    QProcess::startDetached("powershell.exe",args);
+    if(!writeJson(resultPath,{{"state","starting"},{"message","L’installation de la mise à jour a été interrompue."}}))return;
+    if(!QProcess::startDetached(powershell,args,directory_)) {
+        fail("Impossible de démarrer l’installateur Windows.");
+    }
 #else
     Q_UNUSED(restart);
 #endif

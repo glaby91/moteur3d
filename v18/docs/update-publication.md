@@ -35,3 +35,16 @@ au lancement. Pour une installation existante, la publication doit être sur la
 même branche et son commit doit descendre du commit installé. Une archive Actions
 seule ne suffit pas. Vérifier le manifeste, l’archive, son empreinte et la
 détection par le gestionnaire après publication.
+
+## Installation à la fermeture
+
+Le visualiseur ferme son processus lorsque sa fenêtre principale est fermée,
+même si la fenêtre de mise à jour est encore ouverte. Le script Windows vérifie
+l'archive avec SHA-256 via .NET et conserve son journal dans le dossier
+`updates/<identifiant>/install.log` de `CSE WARP` sous `LOCALAPPDATA`.
+Une erreur d'installation est signalée au démarrage suivant.
+
+Les versions antérieures contiennent leur propre installateur. Si leur
+installation automatique échoue, décompresser une fois le paquet portable
+de la version corrigée dans un nouveau dossier et lancer son
+`CSE_WARP.exe`. Le dossier `scene` existant peut être conservé.

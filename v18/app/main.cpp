@@ -20,6 +20,8 @@
 #include "../../v17/weather/solar_cycle.h"
 
 #include <QApplication>
+#include <QCloseEvent>
+#include <QCoreApplication>
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QDateTime>
@@ -917,6 +919,13 @@ public:
         }
     }
 
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        QMainWindow::closeEvent(event);
+        // Auxiliary windows must not keep WARP alive after the viewer closes.
+        if(event->isAccepted())QCoreApplication::exit(0);
+    }
+
 private:
     void updateDiagnostics(const QString& json) {
         auto obj=QJsonDocument::fromJson(json.toUtf8()).object();
@@ -1275,7 +1284,7 @@ int main(int argc, char** argv) {
             window.exportViews(output, log, args.contains("--check-all-views"),parameter("--camera",{}));
             return 0;
         }
-        updates.startAutomatic();
+        updates.startAutomatic(&window);
         const int result=app.exec(); updates.onExit(); return result;
     } catch (const std::exception& e) {
         if (exporting) log.write(e.what());

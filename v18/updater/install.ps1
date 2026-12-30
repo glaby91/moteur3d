@@ -15,7 +15,19 @@ $work = Join-Path $StageDir ('install-' + [guid]::NewGuid().ToString('N'))
 $backup = Join-Path $work 'backup'
 $payload = Join-Path $work 'payload'
 function Write-InstallLog([string]$Text) {
-    Add-Content -LiteralPath $log -Value ("{0:o} {1}" -f [DateTime]::UtcNow,$Text) -Encoding UTF8
+    try { Add-Content -LiteralPath $log -Value ("{0:o} {1}" -f [DateTime]::UtcNow,$Text) -Encoding UTF8 } catch { }
+}
+function Write-InstallResult([string]$State, [string]$Message) {
+    try {
+        $json = @{ state=$State; message=$Message; commit=$Commit } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $StageDir 'install-result.json'),$json,[Text.UTF8Encoding]::new($false))
+    } catch { }
+}
+function Get-ArchiveSha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose(); $stream.Dispose() }
 }
 function Assert-NoReparse([string]$Path) {
     $p = [IO.Path]::GetFullPath($Path)
@@ -30,15 +42,22 @@ function Assert-NoReparse([string]$Path) {
     }
 }
 try {
+    Write-InstallLog 'Starting WARP update installation.'
     if ($ExpectedHash -notmatch '^[0-9a-f]{64}$' -or $Commit -notmatch '^[0-9a-f]{40}$' -or
         $Installed -notmatch '^[0-9a-f]{40}$' -or $Branch -notmatch '^[A-Za-z0-9._/-]+$') { throw 'Invalid update identity' }
     $running = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-    if ($running) { $running | Wait-Process -Timeout 120 }
+    if ($running) {
+        try {
+            if (!$running.WaitForExit(300000)) { throw 'WARP did not exit within five minutes' }
+        } catch {
+            if (!$running.HasExited) { throw }
+        }
+    }
     Assert-NoReparse $InstallDir
     $current = Get-Content -LiteralPath (Join-Path $InstallDir 'BUILD_INFO.json') -Raw | ConvertFrom-Json
     if ($current.branch -cne $Branch -or $current.commit -ne $Installed) { throw 'Installed branch or commit changed' }
     $zip = Join-Path $StageDir 'package.zip'
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $ExpectedHash) { throw 'Archive SHA-256 mismatch' }
+    if ((Get-ArchiveSha256 $zip) -ne $ExpectedHash) { throw 'Archive SHA-256 mismatch' }
     New-Item -ItemType Directory -Force $payload,$backup | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -86,6 +105,7 @@ try {
         Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
     }
     Write-InstallLog "Installed $Commit on $Branch. Previous files saved in $backup"
+    Write-InstallResult 'success' 'Update installed.'
     Remove-Item -LiteralPath (Join-Path $StageDir 'status.json'),(Join-Path $StageDir 'staged.json'),$zip -Force -ErrorAction SilentlyContinue
 } catch {
     $failure = $_
@@ -97,6 +117,7 @@ try {
         } catch { Write-InstallLog "Rollback failed for $($item.Dest): $_" }
     }
     Write-InstallLog "Installation failed: $failure"
+    Write-InstallResult 'error' ('Installation failed: ' + $failure.Exception.Message)
     exit 1
 }
 if ($Restart) {

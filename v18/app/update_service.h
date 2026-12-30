@@ -13,7 +13,7 @@ class UpdateService final : public QObject {
 public:
     explicit UpdateService(QObject* parent=nullptr);
     void showDialog(QWidget* parent);
-    void startAutomatic();
+    void startAutomatic(QWidget* parent);
     void setSceneDirectory(const QString& path) { sceneDirectory_=path; }
     void onExit();
 private:

@@ -180,6 +180,15 @@ jobs:
             ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
           "name=$name" >> $env:GITHUB_OUTPUT
           "root=$root" >> $env:GITHUB_OUTPUT
+      - name: Verify automatic update when WARP closes
+        env:
+          QT_QPA_PLATFORM: windows
+          CSE_WARP_UPDATE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./v18/tests/test_update_shutdown.ps1 `
+            -PackageRoot '${{ steps.package.outputs.root }}' `
+            -SceneDir "$env:RUNNER_TEMP/scene-v18" `
+            -WorkDir "$env:RUNNER_TEMP/warp-update-shutdown-test"
       - name: Smoke test programmable scenario
         env:
           QT_QPA_PLATFORM: windows
