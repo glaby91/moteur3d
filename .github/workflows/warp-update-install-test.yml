@@ -1,0 +1,23 @@
+name: WARP Windows update installer test
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-update-install-test.yml'
+      - 'v18/tests/verify_update_install.ps1'
+      - 'v18/tests/make_update_fixture.py'
+      - 'v18/updater/install.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install-test:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test the Windows PowerShell installer
+        shell: pwsh
+        run: ./v18/tests/verify_update_install.ps1
