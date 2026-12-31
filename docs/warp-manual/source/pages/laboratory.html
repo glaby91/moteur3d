@@ -1,0 +1,22 @@
+<p class="lead">Une optimisation doit préserver l’image et réduire le coût total sur le matériel de développement.</p>
+<h2 id="protocole">Comparer sur la même scène</h2>
+<ol>
+  <li>Fixer backend, résolution, vues, heure et paramètres d’effets.</li>
+  <li>Échauffer les chemins, puis alterner référence et variante dans l’ordre ABBA.</li>
+  <li>Enregistrer les temps CPU et GPU disponibles, la médiane, les valeurs élevées et la mémoire.</li>
+  <li>Examiner les images et les déplacements continus, surtout les reflets et les textures obliques.</li>
+  <li>Vérifier que la variante a réellement été activée et conserver les résultats incomplets comme tels.</li>
+</ol>
+<p>Le protocole de comparaison des backends décrit les sorties et les limites des empreintes d’images [[W15]]. Les mesures CPU et GPU peuvent se chevaucher.</p>
+<h2 id="profils">Profils de développement</h2>
+<table>
+  <thead><tr><th>Profil</th><th>Usage</th></tr></thead>
+  <tbody>
+    <tr><td>HD620</td><td>Contrainte actuelle de conception. Vérifier qualité, temps de trame, mémoire et transferts.</td></tr>
+    <tr><td>16 Go, SSD, classe GTX 1080 Ti</td><td>Hypothèse de minimum futur. Évaluer les capacités et budgets sur une machine réelle avant de modifier les exigences.</td></tr>
+  </tbody>
+</table>
+<h2 id="acceptation">Critères d’acceptation</h2>
+<p>Une variante est retenue si sa qualité reste au moins équivalente et si son coût total baisse de façon reproductible. Évaluer aussi le 95e percentile du temps de trame et les pics de mémoire. Un seuil numérique de gain doit être fixé pour chaque campagne.</p>
+<h2 id="essais-maths">Essais documentaires reproductibles</h2>
+<p>Le <a href="source/probe_shadow_study.py">script de géométrie</a> compare des projections de sondes et des répartitions de profondeur dans des scènes synthétiques. Les <a href="source/ogre-study-results.json">résultats enregistrés</a> décrivent les hypothèses. Ces essais ne mesurent aucun GPU.</p>

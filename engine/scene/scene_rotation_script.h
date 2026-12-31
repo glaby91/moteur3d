@@ -18,6 +18,12 @@ struct RotationTrack {
 
 inline constexpr double rotationPi=3.14159265358979323846;
 
+// Inspection speed changes elapsed time only. The authored pose, amplitude
+// and phase remain unchanged. Two times matches the sculpture scene limit.
+inline bool validRotationPlaybackRate(double rate) noexcept {
+    return std::isfinite(rate) && rate>=.25 && rate<=2.;
+}
+
 inline Quaternion multiplyQuaternions(const Quaternion& a,const Quaternion& b) {
     return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,
             a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,

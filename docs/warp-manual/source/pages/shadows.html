@@ -1,0 +1,8 @@
+<p class="lead">Les ombres doivent rester nettes à la bonne distance, stables en mouvement et cohérentes avec les objets animés.</p>
+<h2 id="cartes">Cartes et projections</h2>
+<p>OGRE rend des textures d’ombre depuis les lumières [[O3]]. OGRE-Next calcule des plans de découpage PSSM en combinant des répartitions linéaire et logarithmique [[N6]]. La projection et le filtrage déterminent la netteté effective.</p>
+<h2 id="regional">Mise à jour régionale de WARP</h2>
+<p>Le code WARP peut actualiser des régions affectées par les anciennes et nouvelles bornes lorsque la projection reste compatible [[W5]]. Le backend conserve une reconstruction complète en repli. La documentation signale aussi des transferts encore globaux selon le chemin [[W19]].</p>
+<h2 id="verification">Vérification de la netteté</h2>
+<p>Sur les vues proches et lointaines des géodes, comparer les contours, les fuites et la stabilité pendant le déplacement. Une carte globale grossière peut perdre des détails qu’un filtre plus net ne restitue pas [[W20]].</p>
+<p>Évaluer une répartition différente à budget de texels comparable. Mesurer la mémoire, le temps de génération et les transitions entre régions.</p>

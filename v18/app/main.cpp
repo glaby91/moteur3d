@@ -1048,6 +1048,22 @@ private:
             auto* button=new QPushButton(name,physics);physicsLayout->addWidget(button);
             connect(button,&QPushButton::clicked,this,[this,name]{physics_.triggerButton(name);updatePhysicsPanel();});
         }
+        if(physics_.hasRotationTracks()) {
+            auto* rateRow=new QHBoxLayout;
+            auto* rate=new QDoubleSpinBox(physics);
+            rate->setRange(.25,2.);
+            rate->setDecimals(2);
+            rate->setSingleStep(.25);
+            rate->setSuffix(" ×");
+            rate->setValue(1.);
+            rate->setToolTip("Vitesse des rotations de script. Les amplitudes restent inchangées.");
+            rateRow->addWidget(new QLabel("Vitesse des rotations",physics));
+            rateRow->addWidget(rate);
+            physicsLayout->addLayout(rateRow);
+            connect(rate,&QDoubleSpinBox::valueChanged,this,[this](double value) {
+                if(physics_.setRotationPlaybackRate(value))updatePhysicsPanel();
+            });
+        }
         connect(walking,&QCheckBox::toggled,this,[this,walking](bool on) {
             QString error;
             if (!view_->setWalking(on,error)) {

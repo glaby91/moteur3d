@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Accueil · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html" aria-current="page">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html" aria-current="page">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Accueil</div>
+  <h1>Accueil</h1>
+<div class="hero">
+  <p class="lead">WARP est un moteur 3D modulaire qui vise un rendu de qualité avec le minimum de travail utile.</p>
+  <p>Cette édition décrit les sources de la branche examinée, les limites connues et les essais à mener. La HD620 fait partie des contraintes de développement. Un profil matériel futur reste envisagé.</p>
+</div>
+<h2 id="commencer">Par où commencer</h2>
+<div class="cards">
+  <a class="card" href="architecture.html"><strong>Architecture</strong><span>Comprendre le contrat V18 et ses backends.</span></a>
+  <a class="card" href="scenes.html"><strong>Scènes et objets</strong><span>Suivre les instances, la visibilité et les mouvements.</span></a>
+  <a class="card" href="reflections.html"><strong>Reflets et eau</strong><span>Comprendre Z-Escargot, SSR, sondes et Z-Reflect.</span></a>
+  <a class="card" href="laboratory.html"><strong>Laboratoire</strong><span>Comparer une variante sur les mêmes vues.</span></a>
+  <a class="card" href="ogre-overview.html"><strong>Étude OGRE</strong><span>Explorer les techniques et leur portée réelle.</span></a>
+  <a class="card" href="decisions.html"><strong>Pistes pour WARP</strong><span>Priorités fondées sur le coût et la qualité.</span></a>
+</div>
+<h2 id="edition">Édition étudiée</h2>
+<p>La source WARP examinée indique 18.057 <a class="ref" href="sources.html#W21" title="Version examinée">[W21]</a>. Elle est figée au commit <code>65c8cafe25cb67b7471acc5e182afb1b11a5c852</code> sur la branche <code>codex/v18-053-hybrid-optics-effects</code>. Le nom de branche et le numéro du fichier de version diffèrent.</p>
+<p>Le manuel distingue les mécanismes visibles dans le code, les résultats rapportés par les documents du dépôt et les propositions à vérifier. Les mesures GPU de cette édition restent à réaliser sur les machines cibles.</p>
+<h2 id="principes">Principes de développement</h2>
+<ul>
+  <li>Éviter les calculs, copies et allocations dont le résultat ne change pas.</li>
+  <li>Préserver la qualité visuelle de référence, y compris pendant les mouvements.</li>
+  <li>Garder les modules lisibles et les options expérimentales isolées.</li>
+  <li>Mesurer les temps CPU et GPU, la mémoire et les défauts visuels sur la HD620.</li>
+  <li>Évaluer séparément un éventuel minimum futur de 16 Go de RAM, SSD système et carte de classe GTX 1080 Ti.</li>
+</ul>
+<p>Ces profils orientent les choix. Le second reste une hypothèse de développement, sans changement du matériel minimum annoncé.</p>
+
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#commencer">Par où commencer</a></li><li class="h2"><a href="#edition">Édition étudiée</a></li><li class="h2"><a href="#principes">Principes de développement</a></li></ul></nav></aside>
+</div>
+</body>
+</html>

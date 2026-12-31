@@ -1,0 +1,84 @@
+{
+  "seed": 20261231,
+  "samples_per_test": 2000,
+  "box_half_extents_m": [
+    5.0,
+    3.0,
+    7.0
+  ],
+  "probe_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "sloped_wall_equation": "x + 0.35*z = 5",
+  "probe_box": {
+    "uncorrected": {
+      "mean_degrees": 44.78633,
+      "p95_degrees": 89.398188,
+      "max_degrees": 134.422472
+    },
+    "box_projection": {
+      "mean_degrees": 0.0,
+      "p95_degrees": 0.0,
+      "max_degrees": 0.0
+    }
+  },
+  "probe_sloped_wall": {
+    "uncorrected": {
+      "mean_degrees": 44.906572,
+      "p95_degrees": 89.162087,
+      "max_degrees": 136.817964
+    },
+    "box_projection": {
+      "mean_degrees": 0.600105,
+      "p95_degrees": 4.629141,
+      "max_degrees": 43.787243
+    }
+  },
+  "planar_reflection_law": {
+    "max_degrees": 0.0
+  },
+  "pssm_three_cascades": {
+    "0.0": {
+      "planes_m": [
+        0.5,
+        67.0,
+        133.5,
+        200.0
+      ],
+      "depth_spans_m": [
+        66.5,
+        66.5,
+        66.5
+      ]
+    },
+    "0.5": {
+      "planes_m": [
+        0.5,
+        35.342016,
+        80.322088,
+        200.0
+      ],
+      "depth_spans_m": [
+        34.842016,
+        44.980072,
+        119.677912
+      ]
+    },
+    "1.0": {
+      "planes_m": [
+        0.5,
+        3.684031,
+        27.144176,
+        200.0
+      ],
+      "depth_spans_m": [
+        3.184031,
+        23.460145,
+        172.855824
+      ]
+    }
+  },
+  "limits": "Géométrie statique sans occultation interne, filtrage ni mesure GPU."
+}

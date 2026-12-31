@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Maintenir le manuel · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html" aria-current="page">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html" aria-current="page">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Maintenir le manuel</div>
+  <h1>Maintenir le manuel</h1>
+<p class="lead">Le manuel est généré à partir de chapitres HTML et d’un catalogue de références.</p>
+<h2 id="sources">Modifier les chapitres</h2>
+<p>Les fichiers se trouvent dans <code>source/pages/</code>. Le catalogue <code>source/catalog.json</code> décrit les chapitres. Les références de <code>source/references.json</code> se citent avec la notation <code>&#91;&#91;N1&#93;&#93;</code>.</p>
+<h2 id="generation">Générer et vérifier</h2>
+<pre><code>python3 docs/warp-manual/source/build.py
+python3 docs/warp-manual/source/build.py --check</code></pre>
+<p>Les pages générées fonctionnent hors ligne. Le contrôle vérifie les fichiers générés, les liens locaux et les ancres. Les liens externes renvoient à la documentation ou aux commits examinés.</p>
+<h2 id="actualisation">Actualiser une étude</h2>
+<p>Mettre à jour le commit de référence, relire les chemins concernés et vérifier chaque conclusion. Les résultats de laboratoire doivent conserver les paramètres et les limites de mesure.</p>
+<h2 id="publication">Hébergement</h2>
+<p>Le dossier <code>docs/warp-manual</code> est prêt pour un hébergement statique. Une publication GitHub Pages demande de vérifier les réglages existants et le workflow de déploiement. Aucun site public n’a été activé par ce manuel.</p>
+
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#sources">Modifier les chapitres</a></li><li class="h2"><a href="#generation">Générer et vérifier</a></li><li class="h2"><a href="#actualisation">Actualiser une étude</a></li><li class="h2"><a href="#publication">Hébergement</a></li></ul></nav></aside>
+</div>
+</body>
+</html>

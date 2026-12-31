@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Architecture · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html" aria-current="page">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html" aria-current="page">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Architecture</div>
+  <h1>Architecture</h1>
+<p class="lead">La V18 expose un contrat de rendu commun à l’application et aux modules de rendu.</p>
+<h2 id="contrat">Contrat et modules</h2>
+<p>Le contrat décrit notamment les capacités, les maillages, les matériaux et les paramètres de rendu <a class="ref" href="sources.html#W1" title="Contrat de backend V18">[W1]</a>. L’hôte transmet les données au backend sélectionné. L’adaptateur convertit les ressources et conserve des représentations utiles aux chemins historiques <a class="ref" href="sources.html#W3" title="Ajustement des BVH">[W3]</a> <a class="ref" href="sources.html#W18" title="Limites des fonctions de rendu">[W18]</a>.</p>
+<p>Les chemins DX11, Vulkan, Compute, CPU et LumaTrace n’exposent pas nécessairement les mêmes effets. Une option doit être reliée à une capacité réelle du backend et disposer d’un comportement explicite lorsqu’elle est indisponible.</p>
+<h2 id="donnees">Circulation des données</h2>
+<ol>
+  <li>La scène décrit les maillages, matériaux, instances et transformations.</li>
+  <li>Le runtime met à jour les éléments modifiés et prépare les bornes.</li>
+  <li>Le backend sélectionne les données utiles à ses passes.</li>
+  <li>Le résultat et les mesures disponibles remontent vers l’hôte.</li>
+</ol>
+<p>Le rejet des objets pour la couleur ne suffit pas pour les ombres et les rayons. Chaque passe conserve ses besoins de visibilité <a class="ref" href="sources.html#W2" title="Visibilité des objets">[W2]</a>.</p>
+<h2 id="limites">Limites de la séparation</h2>
+<p>La documentation de visibilité signale encore des mises à jour globales des transferts et du catalogue optique selon le chemin <a class="ref" href="sources.html#W19" title="Limites d’architecture">[W19]</a>. Les modules peuvent employer des composants historiques. Une évolution doit vérifier les dépendances effectives avant de promettre une compilation partielle.</p>
+<p>Les modifications proposées dans l’<a href="decisions.html">étude OGRE</a> restent séparées du contrat tant qu’un essai ne justifie pas leur intégration.</p>
+
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#contrat">Contrat et modules</a></li><li class="h2"><a href="#donnees">Circulation des données</a></li><li class="h2"><a href="#limites">Limites de la séparation</a></li></ul></nav></aside>
+</div>
+</body>
+</html>

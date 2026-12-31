@@ -1,0 +1,16 @@
+<p class="lead">OGRE est un moteur de rendu 3D modulaire en C++. OGRE et OGRE-Next partagent une origine et disposent d’interfaces distinctes [[G2]].</p>
+<h2 id="perimetre">Périmètre de l’étude</h2>
+<p>Le manuel officiel présente les objets principaux, les ressources, les shaders, les ombres et l’instanciation [[G1]]. Cette étude a également examiné des fichiers de code relatifs aux files de travail, à la mémoire, aux matériaux, aux lumières, aux ombres et aux reflets.</p>
+<p>Les sources OGRE et OGRE-Next ont été figées aux commits indiqués dans la <a href="sources.html">liste des sources</a>. La comparaison WARP porte sur la V18.057 [[W21]]. La lecture couvre les chemins sélectionnés, avec des exemples et des documents de conception.</p>
+<h2 id="deux-projets">Deux projets</h2>
+<table>
+  <thead><tr><th>Projet</th><th>Intérêt pour WARP</th></tr></thead>
+  <tbody>
+    <tr><td>OGRE</td><td>Boîte à outils de rendu, gestion des scènes et ressources, prise en charge de matériels anciens selon la configuration.</td></tr>
+    <tr><td>OGRE-Next</td><td>Matériaux PBS, composition des passes, éclairage par cellules, sondes et reflets planaires. Sa documentation recommande de lire le code pour les parties moins documentées.</td></tr>
+  </tbody>
+</table>
+<h2 id="conclusion">Conclusion</h2>
+<p>Les idées intéressantes concernent surtout l’organisation et les détails de fonctionnement. Plusieurs existent déjà dans WARP. Les meilleurs candidats sont des améliorations ciblées dont le gain doit être vérifié à qualité comparable.</p>
+<div class="note"><p>Les licences des deux dépôts sont MIT [[O7]] [[N14]]. Toute reprise de code doit conserver les mentions requises et vérifier séparément les licences des ressources utilisées.</p></div>
+<p>Lire ensuite la <a href="ogre-code.html">lecture du code</a>, les <a href="ogre-optics.html">techniques de rendu</a> et les <a href="decisions.html">pistes classées</a>.</p>

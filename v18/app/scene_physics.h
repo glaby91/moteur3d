@@ -24,6 +24,8 @@ public:
     explicit ScenePhysics(std::shared_ptr<scene::Runtime> runtime);
     bool available() const { return !joints_.empty() || !rigid_.empty() || !rotationTracks_.empty(); }
     bool legacyToggleAvailable() const { return legacyToggle_; }
+    bool hasRotationTracks() const;
+    bool setRotationPlaybackRate(double rate);
     bool moving() const;
     bool enabled() const { std::lock_guard<std::recursive_mutex> lock(mutex_); return enabled_; }
     void setEnabled(bool value);
@@ -83,6 +85,7 @@ private:
     std::vector<std::pair<std::string,float>> pendingLimits_;
     QStringList sceneWarnings_;
     double lastHour_=-1;
+    double rotationPlaybackRate_=1.;
     bool enabled_=true, open_=false, legacyToggle_=false;
     std::uint64_t sequence_=0;
     // Accessed by the presentation thread only.

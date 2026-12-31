@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Pistes pour WARP · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html" aria-current="page">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html" aria-current="page">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Pistes pour WARP</div>
+  <h1>Pistes pour WARP</h1>
+<p class="lead">Le développement vise un moteur aussi léger que possible, avec une qualité visuelle au moins équivalente à la référence.</p>
+<h2 id="classement">Priorités proposées</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Priorité</th><th>Piste</th><th>Décision et mesure</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>Textures et fresques</td><td>Tracer les niveaux et les transferts. Vérifier la netteté oblique et les pics mémoire avant de modifier le filtrage.</td></tr>
+    <tr><td>1</td><td>Reflets de l’eau et des miroirs</td><td>Comparer Z-Escargot, SSR, sondes et vue planaire. Mesurer temps, mémoire et stabilité en mouvement.</td></tr>
+    <tr><td>1</td><td>Scripts de sculpture</td><td>Vérifier les 60 transformations et le coût de publication. Conserver la phase lors des changements de vitesse.</td></tr>
+    <tr><td>2</td><td>Ombres à distance</td><td>Comparer la répartition des texels et les transitions à budget similaire. Garder la mise à jour régionale si elle est utile.</td></tr>
+    <tr><td>2</td><td>Éclairage par cellules</td><td>Mesurer les lumières évaluées et les cellules saturées, de jour et de nuit.</td></tr>
+    <tr><td>2</td><td>Préparation des matériaux</td><td>Mesurer les états et recherches répétés. Réutiliser les données stables avec une invalidation vérifiable.</td></tr>
+    <tr><td>3</td><td>Éclairage indirect volumétrique</td><td>Réserver à une expérience séparée sur le matériel futur. Vérifier la mémoire et le coût de construction.</td></tr>
+  </tbody>
+</table></div>
+<h2 id="validation">Conditions de validation</h2>
+<p>Comparer sur les mêmes vues et trajectoires, avec un échauffement identique. Relever temps CPU, GPU, mémoire résidente et défauts visuels. Une option désactivée ou une image de résolution inférieure ne prouve aucun gain à qualité constante.</p>
+<h2 id="etat">État des travaux</h2>
+<p>Les essais géométriques locaux vérifient des hypothèses limitées. Les gains sur la HD620 et la future configuration restent à mesurer. La branche de travail prépare un réglage de lecture des rotations et des tests de scène ciblés.</p>
+<p>La version Windows 18.057 est déjà publiée <a class="ref" href="sources.html#W22" title="WARP 18.057 Windows publié">[W22]</a> avec la scène SCENE-18.002 <a class="ref" href="sources.html#W23" title="Scène civique 18.002">[W23]</a>. Les modifications de lecture prévues en 18.058 demandent une validation Windows supplémentaire <a class="ref" href="sources.html#W24" title="Évolution des scripts 18.058">[W24]</a>.</p>
+
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#classement">Priorités proposées</a></li><li class="h2"><a href="#validation">Conditions de validation</a></li><li class="h2"><a href="#etat">État des travaux</a></li></ul></nav></aside>
+</div>
+</body>
+</html>

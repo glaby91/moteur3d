@@ -1,0 +1,128 @@
+{
+  "title": "Manuel WARP",
+  "version": "V18.057",
+  "date": "2026-12-31",
+  "warpSha": "65c8cafe25cb67b7471acc5e182afb1b11a5c852",
+  "groups": [
+    {
+      "title": "Découvrir",
+      "pages": [
+        [
+          "index",
+          "Accueil",
+          "Vue d’ensemble et état de référence"
+        ],
+        [
+          "architecture",
+          "Architecture",
+          "Contrat, hôte et backends"
+        ],
+        [
+          "modules",
+          "Modules",
+          "Révisions et orchestration"
+        ]
+      ]
+    },
+    {
+      "title": "Rendu et scène",
+      "pages": [
+        [
+          "scenes",
+          "Scènes et objets",
+          "Visibilité, instances et mouvements"
+        ],
+        [
+          "resources",
+          "Ressources et textures",
+          "Chargement, mémoire et mipmaps"
+        ],
+        [
+          "materials",
+          "Matériaux",
+          "Données de surface et shaders"
+        ],
+        [
+          "lighting",
+          "Éclairage",
+          "Sélection des lumières"
+        ],
+        [
+          "shadows",
+          "Ombres",
+          "Cartes et mises à jour"
+        ],
+        [
+          "reflections",
+          "Reflets et eau",
+          "Z-Escargot, SSR, sondes et Z-Reflect"
+        ],
+        [
+          "effects",
+          "Effets et composition",
+          "SSAO, bloom et ordre des passes"
+        ]
+      ]
+    },
+    {
+      "title": "Exécution",
+      "pages": [
+        [
+          "physics",
+          "Physique et scripts",
+          "Objets, règles et simulation"
+        ],
+        [
+          "laboratory",
+          "Laboratoire",
+          "Mesures et protocole"
+        ],
+        [
+          "glossary",
+          "Glossaire",
+          "Termes et repères"
+        ]
+      ]
+    },
+    {
+      "title": "Étude OGRE",
+      "pages": [
+        [
+          "ogre-overview",
+          "Présentation",
+          "OGRE et OGRE-Next"
+        ],
+        [
+          "ogre-code",
+          "Lecture des sources",
+          "Architecture, mémoire et ressources"
+        ],
+        [
+          "ogre-optics",
+          "Éclairage et reflets",
+          "Analyse des techniques"
+        ],
+        [
+          "decisions",
+          "Pistes pour WARP",
+          "Priorités et validation"
+        ]
+      ]
+    },
+    {
+      "title": "Référence",
+      "pages": [
+        [
+          "sources",
+          "Sources",
+          "Documentation et code examinés"
+        ],
+        [
+          "contribute",
+          "Maintenir le manuel",
+          "Génération et publication"
+        ]
+      ]
+    }
+  ]
+}

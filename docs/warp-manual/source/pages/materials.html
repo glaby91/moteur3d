@@ -1,0 +1,8 @@
+<p class="lead">Les matériaux réunissent les paramètres utiles aux surfaces et les ressources nécessaires aux shaders.</p>
+<h2 id="surface">Données de surface</h2>
+<p>Les paramètres comprennent notamment couleur, métallicité, rugosité et transmission selon les chemins. Les propriétés utilisées par le rendu doivent rester cohérentes avec celles des reflets. Une surface rugueuse diffuse davantage sa réflexion.</p>
+<h2 id="preparation">Préparation et invalidation</h2>
+<p>Le cache de préparation WARP tient compte de l’identité de scène, des révisions, du tableau de matériaux et de facteurs d’éclairage [[W8]]. Les scènes sans identité suivie sont préparées de nouveau. Une modification doit invalider les données qu’elle affecte.</p>
+<h2 id="hlms">Apport d’OGRE-Next</h2>
+<p>HLMS regroupe les paramètres et sélectionne des variantes de shaders [[N3]] [[N13]]. Le cache disque vérifie l’empreinte des modèles de shaders [[N4]]. WARP peut comparer la préparation et le regroupement existants avant d’ajouter une structure.</p>
+<div class="note"><p>Un cache supplémentaire n’est utile que si le temps économisé dépasse les coûts de recherche, de mémoire et d’invalidation. Mesurer aussi les changements de matériaux en cours de scène.</p></div>

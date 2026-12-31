@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Scènes et objets · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html" aria-current="page">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html" aria-current="page">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Scènes et objets</div>
+  <h1>Scènes et objets</h1>
+<p class="lead">Une même ressource de maillage peut être placée plusieurs fois. Les transformations et la visibilité se suivent par instance.</p>
+<h2 id="instances">Instances et géométrie</h2>
+<p>La préparation des lots regroupe des placements opaques compatibles. Le chemin DX11 soumet des lots visibles <a class="ref" href="sources.html#W4" title="Soumission DX11">[W4]</a>. Les chemins transparents, optiques ou particuliers peuvent conserver une représentation différente. Des triangles monde restent nécessaires à certains usages.</p>
+<h2 id="visibilite">Visibilité conservatrice</h2>
+<p>Les bornes locales sont transformées dans le monde. Le test du volume de vue conserve les bornes absentes ou incertaines afin d’éviter la disparition d’objets <a class="ref" href="sources.html#W2" title="Visibilité des objets">[W2]</a>. Un objet hors champ peut encore projeter une ombre ou apparaître dans un reflet.</p>
+<h2 id="mouvements">Mouvements et hiérarchies</h2>
+<p>Le refit ajuste les feuilles touchées et leurs ancêtres dans les hiérarchies binaire et BVH4 <a class="ref" href="sources.html#W3" title="Ajustement des BVH">[W3]</a>. Il conserve la topologie. Une modification de géométrie ou une hiérarchie devenue inefficace peut demander une reconstruction.</p>
+<div class="note"><p>Sur la verrière et les sculptures animées, mesurer séparément la mise à jour des transformations, le refit, les ombres et les transferts. Les documents signalent que certains transferts et catalogues restent globaux <a class="ref" href="sources.html#W19" title="Limites d’architecture">[W19]</a>.</p></div>
+<h2 id="controle">Contrôle visuel</h2>
+<p>Comparer une trajectoire avec et sans rejet. Vérifier les ombres hors champ, les reflets, les rotations de parents et les échelles non uniformes. Les objets inconnus doivent rester visibles.</p>
+
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#instances">Instances et géométrie</a></li><li class="h2"><a href="#visibilite">Visibilité conservatrice</a></li><li class="h2"><a href="#mouvements">Mouvements et hiérarchies</a></li><li class="h2"><a href="#controle">Contrôle visuel</a></li></ul></nav></aside>
+</div>
+</body>
+</html>

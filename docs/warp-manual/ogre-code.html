@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Lecture des sources · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html" aria-current="page">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html" aria-current="page">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Lecture des sources</div>
+  <h1>Lecture des sources</h1>
+<p class="lead">Les sources montrent comment OGRE organise les tâches, les données et les passes. Les mécanismes se comparent aux chemins existants de WARP.</p>
+<h2 id="scene">Scènes et soumission</h2>
+<p>OGRE organise les objets et les files de rendu <a class="ref" href="sources.html#O5" title="Files de rendu">[O5]</a> <a class="ref" href="sources.html#O6" title="Gestion de scène">[O6]</a>. OGRE-Next utilise des gestionnaires de tableaux associés aux files et niveaux de hiérarchie <a class="ref" href="sources.html#N1" title="Gestion mémoire des objets">[N1]</a>. Cette organisation facilite certains traitements par lots.</p>
+<p>WARP dispose déjà de lots d’instances DX11 <a class="ref" href="sources.html#W4" title="Soumission DX11">[W4]</a>, de bornes par objet <a class="ref" href="sources.html#W2" title="Visibilité des objets">[W2]</a> et d’un ajustement des BVH <a class="ref" href="sources.html#W3" title="Ajustement des BVH">[W3]</a>. Une nouvelle structure doit démontrer une réduction du travail total, avec les mouvements des parents et les usages des ombres préservés.</p>
+<h2 id="materiaux">Matériaux et shaders</h2>
+<p>Le système HLMS d’OGRE-Next rassemble des paramètres de rendu et produit des variantes de shaders <a class="ref" href="sources.html#N3" title="Système de matériaux HLMS">[N3]</a> <a class="ref" href="sources.html#N13" title="Matériaux PBS">[N13]</a>. Le cache vérifie que les modèles de shaders correspondent <a class="ref" href="sources.html#N4" title="Cache disque HLMS">[N4]</a>. WARP prépare déjà les matériaux avec une clé d’invalidation <a class="ref" href="sources.html#W8" title="Préparation des matériaux">[W8]</a>.</p>
+<p>Une piste consiste à repérer les changements d’état redondants et à mesurer la préparation CPU. Un cache de plus consomme de la mémoire et impose de suivre ses dépendances.</p>
+<h2 id="ressources">Chargement et mémoire</h2>
+<p>La file OGRE peut préparer une ressource en arrière-plan et renvoyer son chargement au thread principal <a class="ref" href="sources.html#O1" title="File de chargement des ressources">[O1]</a>. Le gestionnaire de textures d’OGRE-Next distingue les données en mémoire système, le transfert intermédiaire et la résidence GPU <a class="ref" href="sources.html#N9" title="Gestion des textures GPU">[N9]</a>. Les opérations de nettoyage des pools peuvent être coûteuses <a class="ref" href="sources.html#N10" title="Mémoire et ressources">[N10]</a>.</p>
+<p>Sur WARP, le suivi des octets transférés et de la résidence peut éclairer le cas des grandes fresques. La démarche commence par mesurer les copies et les changements de mipmaps existants <a class="ref" href="sources.html#W13" title="Miroirs et fresques">[W13]</a> <a class="ref" href="sources.html#W9" title="Niveaux de mipmaps Vulkan">[W9]</a>.</p>
+<h2 id="composition">Passes et dépendances</h2>
+<p>Le compositeur d’OGRE-Next crée des nœuds depuis des définitions <a class="ref" href="sources.html#N5" title="Composition des passes">[N5]</a>. Une liste explicite des ressources lues et écrites aide à repérer les passes inutiles. Le contrat de WARP et ses backends doivent conserver leur indépendance <a class="ref" href="sources.html#W1" title="Contrat de backend V18">[W1]</a>.</p>
+<p>Une migration générale du compositeur serait coûteuse. Commencer par une passe de reflets ou de bloom et vérifier les allocations quand elle est désactivée.</p>
+<h2 id="limites">Limites de la lecture</h2>
+<p>Le code étudié donne des mécanismes concrets. Il ne fournit pas de mesure comparable à la HD620 de WARP. Les chiffres de performances annoncés par un projet dépendent de sa scène, de son matériel et de sa configuration.</p>
+
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#scene">Scènes et soumission</a></li><li class="h2"><a href="#materiaux">Matériaux et shaders</a></li><li class="h2"><a href="#ressources">Chargement et mémoire</a></li><li class="h2"><a href="#composition">Passes et dépendances</a></li><li class="h2"><a href="#limites">Limites de la lecture</a></li></ul></nav></aside>
+</div>
+</body>
+</html>

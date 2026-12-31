@@ -1,0 +1,500 @@
+[
+  {
+    "id": "G1",
+    "title": "Manuel officiel OGRE",
+    "url": "https://ogrecave.github.io/ogre/api/latest/manual.html",
+    "note": "Sommaire du manuel généré. La version affichée peut différer du code figé ici."
+  },
+  {
+    "id": "G2",
+    "title": "Choisir OGRE ou OGRE-Next",
+    "url": "https://www.ogre3d.org/about/what-version-to-choose",
+    "note": "Différences d’API, de plateformes et de techniques selon le projet."
+  },
+  {
+    "id": "G3",
+    "title": "Fonctionnalités présentées par OGRE",
+    "url": "https://www.ogre3d.org/about/features",
+    "note": "Présentation générale du projet OGRE."
+  },
+  {
+    "id": "O1",
+    "title": "File de chargement des ressources",
+    "repo": "ogre",
+    "path": "OgreMain/src/OgreResourceBackgroundQueue.cpp",
+    "lines": [
+      50,
+      120
+    ],
+    "note": "Travail en arrière-plan et tâches renvoyées au thread principal."
+  },
+  {
+    "id": "O2",
+    "title": "Éclairage par groupes de cellules",
+    "repo": "ogre",
+    "path": "Components/RTShaderSystem/src/OgreShaderClusteredLightCulling.cpp",
+    "lines": [
+      30,
+      108
+    ],
+    "note": "Intégration de la sélection des lumières au générateur de shaders."
+  },
+  {
+    "id": "O3",
+    "title": "Rendu des textures d’ombre",
+    "repo": "ogre",
+    "path": "OgreMain/src/OgreTextureShadowRenderer.cpp",
+    "lines": [
+      460,
+      510
+    ],
+    "note": "Configuration des caméras et rendu des textures d’ombre."
+  },
+  {
+    "id": "O4",
+    "title": "Génération des niveaux de détail",
+    "repo": "ogre",
+    "path": "Components/MeshLodGenerator/src/OgreMeshLodGenerator.cpp",
+    "lines": [
+      92,
+      145
+    ],
+    "note": "Stratégie de sélection et coût de simplification."
+  },
+  {
+    "id": "O5",
+    "title": "Files de rendu",
+    "repo": "ogre",
+    "path": "OgreMain/src/OgreRenderQueue.cpp",
+    "lines": [
+      30,
+      110
+    ],
+    "note": "Organisation des groupes et soumission au rendu."
+  },
+  {
+    "id": "O6",
+    "title": "Gestion de scène",
+    "repo": "ogre",
+    "path": "OgreMain/src/OgreSceneManager.cpp",
+    "lines": [
+      1,
+      90
+    ],
+    "note": "Point d’entrée de la gestion de scène OGRE."
+  },
+  {
+    "id": "O7",
+    "title": "Licence OGRE",
+    "repo": "ogre",
+    "path": "LICENSE",
+    "lines": [
+      1,
+      20
+    ],
+    "note": "Licence MIT du dépôt étudié."
+  },
+  {
+    "id": "N1",
+    "title": "Gestion mémoire des objets",
+    "repo": "next",
+    "path": "OgreMain/include/Math/Array/OgreObjectMemoryManager.h",
+    "lines": [
+      48,
+      75
+    ],
+    "note": "Gestionnaires de tableaux associés aux files et niveaux de hiérarchie."
+  },
+  {
+    "id": "N2",
+    "title": "Forward Clustered",
+    "repo": "next",
+    "path": "OgreMain/src/OgreForwardClustered.cpp",
+    "lines": [
+      49,
+      84
+    ],
+    "note": "Grille, tranches de profondeur et limites par cellule."
+  },
+  {
+    "id": "N3",
+    "title": "Système de matériaux HLMS",
+    "repo": "next",
+    "path": "Docs/src/manual/Rendering/hlms.md",
+    "lines": [
+      5,
+      16
+    ],
+    "note": "Principes des matériaux et blocs de paramètres."
+  },
+  {
+    "id": "N4",
+    "title": "Cache disque HLMS",
+    "repo": "next",
+    "path": "OgreMain/src/OgreHlmsDiskCache.cpp",
+    "lines": [
+      339,
+      360
+    ],
+    "note": "Vérification de la somme des modèles de shaders."
+  },
+  {
+    "id": "N5",
+    "title": "Composition des passes",
+    "repo": "next",
+    "path": "OgreMain/src/Compositor/OgreCompositorWorkspace.cpp",
+    "lines": [
+      116,
+      146
+    ],
+    "note": "Création des nœuds du compositeur."
+  },
+  {
+    "id": "N6",
+    "title": "Découpage des ombres PSSM",
+    "repo": "next",
+    "path": "OgreMain/src/OgreShadowCameraSetupPSSM.cpp",
+    "lines": [
+      49,
+      85
+    ],
+    "note": "Répartition des plans selon une combinaison linéaire et logarithmique."
+  },
+  {
+    "id": "N7",
+    "title": "Shader de réflexion à l’écran",
+    "repo": "next",
+    "path": "Samples/Media/2.0/scripts/materials/ScreenSpaceReflections/HLSL/ScreenSpaceReflectionsVectors_ps.hlsl",
+    "lines": [
+      275,
+      351
+    ],
+    "note": "Reconstruction de position, rayon réfléchi et atténuation dans l’exemple SSR."
+  },
+  {
+    "id": "N8",
+    "title": "Reflets planaires",
+    "repo": "next",
+    "path": "Components/PlanarReflections/src/OgrePlanarReflections.cpp",
+    "lines": [
+      694,
+      751
+    ],
+    "note": "Sélection de surfaces et configuration des caméras réfléchies."
+  },
+  {
+    "id": "N9",
+    "title": "Gestion des textures GPU",
+    "repo": "next",
+    "path": "OgreMain/include/OgreTextureGpuManager.h",
+    "lines": [
+      150,
+      190
+    ],
+    "note": "Étapes de lecture, transfert et résidence."
+  },
+  {
+    "id": "N10",
+    "title": "Mémoire et ressources",
+    "repo": "next",
+    "path": "Docs/src/manual/Performance/MemoryResources.md",
+    "lines": [
+      6,
+      35
+    ],
+    "note": "Statistiques et coût de libération des pools."
+  },
+  {
+    "id": "N11",
+    "title": "Méthodes d’éclairage global",
+    "repo": "next",
+    "path": "Docs/src/manual/Rendering/GiMethods.md",
+    "lines": [
+      50,
+      105
+    ],
+    "note": "Sondes corrigées par parallaxe, avantages et limites."
+  },
+  {
+    "id": "N12",
+    "title": "Voxelisation et méthodes hybrides",
+    "repo": "next",
+    "path": "Docs/src/manual/Rendering/GiMethods.md",
+    "lines": [
+      184,
+      235
+    ],
+    "note": "Coûts, contraintes et combinaison de VCT et de sondes."
+  },
+  {
+    "id": "N13",
+    "title": "Matériaux PBS",
+    "repo": "next",
+    "path": "Components/Hlms/Pbs/src/OgreHlmsPbs.cpp",
+    "lines": [
+      580,
+      625
+    ],
+    "note": "Création des entrées de cache de shaders PBS."
+  },
+  {
+    "id": "N14",
+    "title": "Licence OGRE-Next",
+    "repo": "next",
+    "path": "COPYING",
+    "lines": [
+      1,
+      20
+    ],
+    "note": "Licence MIT du dépôt étudié."
+  },
+  {
+    "id": "W1",
+    "title": "Contrat de backend V18",
+    "repo": "warp",
+    "path": "engine/render/backend_contract.h",
+    "lines": [
+      61,
+      95
+    ],
+    "note": "Structures du contrat neutre et capacités."
+  },
+  {
+    "id": "W2",
+    "title": "Visibilité des objets",
+    "repo": "warp",
+    "path": "engine/scene/object_visibility.h",
+    "lines": [
+      23,
+      67
+    ],
+    "note": "Bornes transformées et rejet conservateur pour la couleur."
+  },
+  {
+    "id": "W3",
+    "title": "Ajustement des BVH",
+    "repo": "warp",
+    "path": "v18/backends/scene_refit.h",
+    "lines": [
+      87,
+      155
+    ],
+    "note": "Mise à jour des feuilles et ancêtres affectés."
+  },
+  {
+    "id": "W4",
+    "title": "Soumission DX11",
+    "repo": "warp",
+    "path": "engine/render/dx11/draw_list.cpp",
+    "lines": [
+      309,
+      342
+    ],
+    "note": "Regroupement des lots visibles."
+  },
+  {
+    "id": "W5",
+    "title": "Ombres régionales",
+    "repo": "warp",
+    "path": "v18/backends/shadow_regions.h",
+    "lines": [
+      65,
+      120
+    ],
+    "note": "Mise à jour sous conditions, avec contrôle du domaine projeté."
+  },
+  {
+    "id": "W6",
+    "title": "Shader des reflets",
+    "repo": "warp",
+    "path": "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_shader.h",
+    "lines": [
+      108,
+      180
+    ],
+    "note": "Reconstruction, sélection de surface et traitement SSR."
+  },
+  {
+    "id": "W7",
+    "title": "Sondes locales",
+    "repo": "warp",
+    "path": "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_local_reflection_probes.h",
+    "lines": [
+      42,
+      85
+    ],
+    "note": "État et paramètres des captures locales."
+  },
+  {
+    "id": "W8",
+    "title": "Préparation des matériaux",
+    "repo": "warp",
+    "path": "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h",
+    "lines": [
+      9,
+      43
+    ],
+    "note": "Clé de réutilisation et invalidation des paramètres."
+  },
+  {
+    "id": "W9",
+    "title": "Niveaux de mipmaps Vulkan",
+    "repo": "warp",
+    "path": "v17/vulkan/m3d_vulkan_mips.h",
+    "lines": [
+      1,
+      17
+    ],
+    "note": "Calcul du nombre de niveaux et de texels."
+  },
+  {
+    "id": "W10",
+    "title": "GENESIS019",
+    "repo": "warp",
+    "path": "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis019_tile_pruned.h",
+    "lines": [
+      3,
+      46
+    ],
+    "note": "Variante de tuiles vides ou à une face."
+  },
+  {
+    "id": "W11",
+    "title": "Registre des modules",
+    "repo": "warp",
+    "path": "engine/render_modules.json",
+    "lines": [
+      1,
+      28
+    ],
+    "note": "Politique de révision et sources des modules."
+  },
+  {
+    "id": "W12",
+    "title": "Rendu mixte V18.055",
+    "repo": "warp",
+    "path": "v18/docs/mixed-effects-055.md",
+    "lines": [
+      1,
+      53
+    ],
+    "note": "Ordre des effets, reprojection et limites décrites."
+  },
+  {
+    "id": "W13",
+    "title": "Miroirs et fresques",
+    "repo": "warp",
+    "path": "v18/docs/z-escargot-mirrors-054.md",
+    "lines": [
+      1,
+      44
+    ],
+    "note": "Corrections préparées et validations encore nécessaires."
+  },
+  {
+    "id": "W14",
+    "title": "Physique des scènes",
+    "repo": "warp",
+    "path": "v18/app/scene_physics.cpp",
+    "lines": [
+      33,
+      170
+    ],
+    "note": "Lecture du registre et création des acteurs."
+  },
+  {
+    "id": "W15",
+    "title": "Comparaison équilibrée",
+    "repo": "warp",
+    "path": "v18/docs/benchmark-paired-046.md",
+    "lines": [
+      1,
+      51
+    ],
+    "note": "Protocole ABBA et lecture des résultats."
+  },
+  {
+    "id": "W16",
+    "title": "Service de mise à jour",
+    "repo": "warp",
+    "path": "v18/app/update_service.cpp",
+    "lines": [
+      30,
+      55
+    ],
+    "note": "Identité de branche et préfixe de publication."
+  },
+  {
+    "id": "W17",
+    "title": "Cache de données d’entrée",
+    "repo": "warp",
+    "path": "v18/backends/frame_input_cache.h",
+    "lines": [
+      12,
+      90
+    ],
+    "note": "Préparation des entrées caméra et éclairage."
+  },
+  {
+    "id": "W18",
+    "title": "Limites des fonctions de rendu",
+    "repo": "warp",
+    "path": "v18/docs/parity-v17-v18.md",
+    "lines": [
+      1,
+      25
+    ],
+    "note": "Raccordement des options V17 et capacités V18."
+  },
+  {
+    "id": "W19",
+    "title": "Limites d’architecture",
+    "repo": "warp",
+    "path": "v18/docs/OBJECT_VISIBILITY.md",
+    "lines": [
+      1,
+      16
+    ],
+    "note": "Portée du rejet, refit et mises à jour restant à localiser."
+  },
+  {
+    "id": "W20",
+    "title": "Réglages et limites SSR",
+    "repo": "warp",
+    "path": "v18/docs/surface-optics-053.md",
+    "lines": [
+      1,
+      23
+    ],
+    "note": "Révision historique des effets et sondes."
+  },
+  {
+    "id": "W21",
+    "title": "Version examinée",
+    "repo": "warp",
+    "path": "v18/version.json",
+    "lines": [
+      1,
+      8
+    ],
+    "note": "La branche examinée indique le build 57."
+  },
+  {
+    "id": "W22",
+    "title": "WARP 18.057 Windows publié",
+    "url": "https://github.com/glaby91/moteur3d/releases/tag/warp-v18-9ee13d82b723-65c8cafe25cb67b7471acc5e182afb1b11a5c852",
+    "note": "Paquet Windows issu du run réussi 52857363643."
+  },
+  {
+    "id": "W23",
+    "title": "Scène civique 18.002",
+    "url": "https://github.com/glaby91/moteur3d-scene/releases/tag/scene-civic-main-SCENE-18.002",
+    "note": "Trois sculptures et 60 rotations déclarées."
+  },
+  {
+    "id": "W24",
+    "title": "Évolution des scripts 18.058",
+    "url": "https://github.com/glaby91/moteur3d/blob/feature/warp-v18-058-script-playback/v18/app/scene_physics.cpp",
+    "note": "Branche de travail du réglage de vitesse des rotations."
+  }
+]

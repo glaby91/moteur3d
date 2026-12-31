@@ -244,6 +244,16 @@ bool ScenePhysics::moving() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     return movingUnlocked();
 }
+bool ScenePhysics::hasRotationTracks() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return !rotationTracks_.empty();
+}
+bool ScenePhysics::setRotationPlaybackRate(double rate) {
+    if(!scene::validRotationPlaybackRate(rate))return false;
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    rotationPlaybackRate_=rate;
+    return true;
+}
 bool ScenePhysics::movingUnlocked() const {
     if (!enabled_) return false;
     if(world_.hasActiveBodies())return true;
@@ -378,8 +388,9 @@ void ScenePhysics::step(float seconds,bool queueToScene) {
         if(queueToScene)runtime_->queuePartOffset(j.instance,j.part,
             {j.axis.x*j.last,j.axis.y*j.last,j.axis.z*j.last});
     }
+    const double rotationSeconds=double(seconds)*rotationPlaybackRate_;
     for(auto& track:rotationTracks_) {
-        if(!scene::advanceRotationTrack(track,seconds))continue;
+        if(!scene::advanceRotationTrack(track,rotationSeconds))continue;
         track.revision=sequence_+1;changed=true;
         if(queueToScene)runtime_->queueTransform(track.instance,track.pose);
     }
@@ -463,6 +474,7 @@ QJsonArray ScenePhysics::state() const {
         result.append(QJsonObject{{"type","rotation"},{"instance",QString::fromStdString(t.instance)},
             {"id",QString::fromStdString(t.instance)},{"axisLocal",QJsonArray{t.axis.x,t.axis.y,t.axis.z}},
             {"angle_deg",t.angle*180./scene::rotationPi},{"playing",t.playing},{"period_s",t.period},
+            {"playback_rate",rotationPlaybackRate_},
             {"control",QString::fromStdString(t.control)}});
     for(const auto& b:rigid_)
         result.append(QJsonObject{{"type","rigid"},{"instance",QString::fromStdString(b.instance)},

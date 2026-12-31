@@ -1,0 +1,25 @@
+<div class="hero">
+  <p class="lead">WARP est un moteur 3D modulaire qui vise un rendu de qualité avec le minimum de travail utile.</p>
+  <p>Cette édition décrit les sources de la branche examinée, les limites connues et les essais à mener. La HD620 fait partie des contraintes de développement. Un profil matériel futur reste envisagé.</p>
+</div>
+<h2 id="commencer">Par où commencer</h2>
+<div class="cards">
+  <a class="card" href="architecture.html"><strong>Architecture</strong><span>Comprendre le contrat V18 et ses backends.</span></a>
+  <a class="card" href="scenes.html"><strong>Scènes et objets</strong><span>Suivre les instances, la visibilité et les mouvements.</span></a>
+  <a class="card" href="reflections.html"><strong>Reflets et eau</strong><span>Comprendre Z-Escargot, SSR, sondes et Z-Reflect.</span></a>
+  <a class="card" href="laboratory.html"><strong>Laboratoire</strong><span>Comparer une variante sur les mêmes vues.</span></a>
+  <a class="card" href="ogre-overview.html"><strong>Étude OGRE</strong><span>Explorer les techniques et leur portée réelle.</span></a>
+  <a class="card" href="decisions.html"><strong>Pistes pour WARP</strong><span>Priorités fondées sur le coût et la qualité.</span></a>
+</div>
+<h2 id="edition">Édition étudiée</h2>
+<p>La source WARP examinée indique 18.057 [[W21]]. Elle est figée au commit <code>65c8cafe25cb67b7471acc5e182afb1b11a5c852</code> sur la branche <code>codex/v18-053-hybrid-optics-effects</code>. Le nom de branche et le numéro du fichier de version diffèrent.</p>
+<p>Le manuel distingue les mécanismes visibles dans le code, les résultats rapportés par les documents du dépôt et les propositions à vérifier. Les mesures GPU de cette édition restent à réaliser sur les machines cibles.</p>
+<h2 id="principes">Principes de développement</h2>
+<ul>
+  <li>Éviter les calculs, copies et allocations dont le résultat ne change pas.</li>
+  <li>Préserver la qualité visuelle de référence, y compris pendant les mouvements.</li>
+  <li>Garder les modules lisibles et les options expérimentales isolées.</li>
+  <li>Mesurer les temps CPU et GPU, la mémoire et les défauts visuels sur la HD620.</li>
+  <li>Évaluer séparément un éventuel minimum futur de 16 Go de RAM, SSD système et carte de classe GTX 1080 Ti.</li>
+</ul>
+<p>Ces profils orientent les choix. Le second reste une hypothèse de développement, sans changement du matériel minimum annoncé.</p>

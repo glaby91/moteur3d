@@ -1,0 +1,8 @@
+<p class="lead">Le registre des modules aide à identifier les sources, dépendances et révisions à mettre à jour.</p>
+<h2 id="registre">Registre des modules</h2>
+<p>Le fichier <code>engine/render_modules.json</code> associe des identifiants, révisions et sources aux modules [[W11]]. Sa politique demande d’incrémenter la révision du module modifié. Certaines sources sont partagées entre plusieurs chemins.</p>
+<h2 id="dependances">Dépendances et compilation ciblée</h2>
+<p>Pour une modification, relever le module concerné, les utilisateurs de ses en-têtes et les cibles liées. Vérifier les dépendances de compilation et d’exécution avant de choisir les cibles à reconstruire. Le registre seul ne garantit pas qu’une DLL soit remplaçable isolément.</p>
+<h2 id="mise-a-jour">Mises à jour</h2>
+<p>Le service de mise à jour utilise l’identité de branche et le commit de la compilation [[W16]]. La publication de modules indépendants demanderait aussi une vérification d’interface, d’empreinte et de compatibilité du paquet.</p>
+<p>Une modification du manuel ne change aucune révision du moteur. Pour une évolution de rendu, conserver un essai ciblé et documenter les modules réellement touchés.</p>

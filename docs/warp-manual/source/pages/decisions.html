@@ -1,0 +1,19 @@
+<p class="lead">Le développement vise un moteur aussi léger que possible, avec une qualité visuelle au moins équivalente à la référence.</p>
+<h2 id="classement">Priorités proposées</h2>
+<table>
+  <thead><tr><th>Priorité</th><th>Piste</th><th>Décision et mesure</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>Textures et fresques</td><td>Tracer les niveaux et les transferts. Vérifier la netteté oblique et les pics mémoire avant de modifier le filtrage.</td></tr>
+    <tr><td>1</td><td>Reflets de l’eau et des miroirs</td><td>Comparer Z-Escargot, SSR, sondes et vue planaire. Mesurer temps, mémoire et stabilité en mouvement.</td></tr>
+    <tr><td>1</td><td>Scripts de sculpture</td><td>Vérifier les 60 transformations et le coût de publication. Conserver la phase lors des changements de vitesse.</td></tr>
+    <tr><td>2</td><td>Ombres à distance</td><td>Comparer la répartition des texels et les transitions à budget similaire. Garder la mise à jour régionale si elle est utile.</td></tr>
+    <tr><td>2</td><td>Éclairage par cellules</td><td>Mesurer les lumières évaluées et les cellules saturées, de jour et de nuit.</td></tr>
+    <tr><td>2</td><td>Préparation des matériaux</td><td>Mesurer les états et recherches répétés. Réutiliser les données stables avec une invalidation vérifiable.</td></tr>
+    <tr><td>3</td><td>Éclairage indirect volumétrique</td><td>Réserver à une expérience séparée sur le matériel futur. Vérifier la mémoire et le coût de construction.</td></tr>
+  </tbody>
+</table>
+<h2 id="validation">Conditions de validation</h2>
+<p>Comparer sur les mêmes vues et trajectoires, avec un échauffement identique. Relever temps CPU, GPU, mémoire résidente et défauts visuels. Une option désactivée ou une image de résolution inférieure ne prouve aucun gain à qualité constante.</p>
+<h2 id="etat">État des travaux</h2>
+<p>Les essais géométriques locaux vérifient des hypothèses limitées. Les gains sur la HD620 et la future configuration restent à mesurer. La branche de travail prépare un réglage de lecture des rotations et des tests de scène ciblés.</p>
+<p>La version Windows 18.057 est déjà publiée [[W22]] avec la scène SCENE-18.002 [[W23]]. Les modifications de lecture prévues en 18.058 demandent une validation Windows supplémentaire [[W24]].</p>

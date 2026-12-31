@@ -1,0 +1,11 @@
+<p class="lead">Le manuel est généré à partir de chapitres HTML et d’un catalogue de références.</p>
+<h2 id="sources">Modifier les chapitres</h2>
+<p>Les fichiers se trouvent dans <code>source/pages/</code>. Le catalogue <code>source/catalog.json</code> décrit les chapitres. Les références de <code>source/references.json</code> se citent avec la notation <code>&#91;&#91;N1&#93;&#93;</code>.</p>
+<h2 id="generation">Générer et vérifier</h2>
+<pre><code>python3 docs/warp-manual/source/build.py
+python3 docs/warp-manual/source/build.py --check</code></pre>
+<p>Les pages générées fonctionnent hors ligne. Le contrôle vérifie les fichiers générés, les liens locaux et les ancres. Les liens externes renvoient à la documentation ou aux commits examinés.</p>
+<h2 id="actualisation">Actualiser une étude</h2>
+<p>Mettre à jour le commit de référence, relire les chemins concernés et vérifier chaque conclusion. Les résultats de laboratoire doivent conserver les paramètres et les limites de mesure.</p>
+<h2 id="publication">Hébergement</h2>
+<p>Le dossier <code>docs/warp-manual</code> est prêt pour un hébergement statique. Une publication GitHub Pages demande de vérifier les réglages existants et le workflow de déploiement. Aucun site public n’a été activé par ce manuel.</p>

@@ -1,0 +1,15 @@
+<p class="lead">La V18 expose un contrat de rendu commun à l’application et aux modules de rendu.</p>
+<h2 id="contrat">Contrat et modules</h2>
+<p>Le contrat décrit notamment les capacités, les maillages, les matériaux et les paramètres de rendu [[W1]]. L’hôte transmet les données au backend sélectionné. L’adaptateur convertit les ressources et conserve des représentations utiles aux chemins historiques [[W3]] [[W18]].</p>
+<p>Les chemins DX11, Vulkan, Compute, CPU et LumaTrace n’exposent pas nécessairement les mêmes effets. Une option doit être reliée à une capacité réelle du backend et disposer d’un comportement explicite lorsqu’elle est indisponible.</p>
+<h2 id="donnees">Circulation des données</h2>
+<ol>
+  <li>La scène décrit les maillages, matériaux, instances et transformations.</li>
+  <li>Le runtime met à jour les éléments modifiés et prépare les bornes.</li>
+  <li>Le backend sélectionne les données utiles à ses passes.</li>
+  <li>Le résultat et les mesures disponibles remontent vers l’hôte.</li>
+</ol>
+<p>Le rejet des objets pour la couleur ne suffit pas pour les ombres et les rayons. Chaque passe conserve ses besoins de visibilité [[W2]].</p>
+<h2 id="limites">Limites de la séparation</h2>
+<p>La documentation de visibilité signale encore des mises à jour globales des transferts et du catalogue optique selon le chemin [[W19]]. Les modules peuvent employer des composants historiques. Une évolution doit vérifier les dépendances effectives avant de promettre une compilation partielle.</p>
+<p>Les modifications proposées dans l’<a href="decisions.html">étude OGRE</a> restent séparées du contrat tant qu’un essai ne justifie pas leur intégration.</p>

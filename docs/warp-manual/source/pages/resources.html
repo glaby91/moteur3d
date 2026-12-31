@@ -1,0 +1,10 @@
+<p class="lead">Les ressources doivent être disponibles au bon niveau de détail, avec un coût de mémoire et de transfert maîtrisé.</p>
+<h2 id="textures">Textures et mipmaps</h2>
+<p>Une chaîne de mipmaps contient des versions progressivement réduites d’une texture. Le niveau choisi dépend notamment de sa projection à l’écran. Une fresque vue de biais exige une attention particulière au filtrage et aux dérivées.</p>
+<p>WARP contient un calcul des niveaux Vulkan [[W9]]. Le document sur les fresques décrit la protection des textures reconnues et le paramètre <code>textureDetail</code> sur le chemin DX11 [[W13]]. Ces éléments ne prouvent pas la qualité de chaque vue.</p>
+<h2 id="residence">Résidence et transferts</h2>
+<p>OGRE-Next distingue lecture en mémoire, transfert intermédiaire et résidence GPU [[N9]]. OGRE possède aussi une file de chargement pouvant renvoyer du travail au thread principal [[O1]]. Le caractère asynchrone ne supprime pas le coût de transfert.</p>
+<p>Pour WARP, une piste consiste à suivre par ressource le niveau disponible et les octets transférés. Conserver un niveau utilisable pendant le chargement, puis affiner progressivement sans changement brusque de détail.</p>
+<h2 id="budget">Budget de développement</h2>
+<p>Relever les octets résidents, les transferts par image et le temps de préparation. Sur la HD620, CPU et GPU peuvent partager la mémoire système. Éviter les duplications inutiles et garder les budgets configurables.</p>
+<p>Tester la fresque de la piscine de près, de loin et en mouvement. Une texture source insuffisante ne gagne pas de détails réels avec un biais de mipmap.</p>

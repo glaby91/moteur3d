@@ -1,0 +1,7 @@
+<p class="lead">L’ordre des passes et les données partagées déterminent la cohérence des effets de surface.</p>
+<h2 id="composition">Composition</h2>
+<p>Le rendu mixte documenté applique une occlusion modulée avant le SSR, préserve les réflexions déjà calculées et ajoute le bloom à la fin [[W12]]. La source HDR utilisée pour le bloom ne couvre pas encore toutes les contributions tardives.</p>
+<h2 id="passes">Organisation des passes</h2>
+<p>Le compositeur d’OGRE-Next construit des nœuds de rendu à partir de définitions [[N5]]. Pour WARP, une description des entrées, sorties et dépendances peut aider à vérifier qu’une passe désactivée ne conserve pas de ressources inutiles.</p>
+<h2 id="qualite">Qualité et coût</h2>
+<p>Comparer les images avec les mêmes paramètres d’exposition. Vérifier les halos, les contours, les surfaces transparentes et la stabilité. La demi-résolution est un compromis à valider visuellement et ne constitue pas un gain à qualité constante par défaut.</p>

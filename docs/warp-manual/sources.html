@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Sources · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html" aria-current="page">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html" aria-current="page">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Sources</div>
+  <h1>Sources</h1>
+<p class="lead">Références consultées pour cette édition. Les liens de code pointent vers des commits précis.</p>
+<h2 id="sources-G">Documentation officielle</h2><dl class="source-list">
+<dt id="G1"><span class="source-id">G1</span> <a href="https://ogrecave.github.io/ogre/api/latest/manual.html">Manuel officiel OGRE</a></dt><dd>Sommaire du manuel généré. La version affichée peut différer du code figé ici.<br><span class="source-path">https://ogrecave.github.io/ogre/api/latest/manual.html</span></dd>
+<dt id="G2"><span class="source-id">G2</span> <a href="https://www.ogre3d.org/about/what-version-to-choose">Choisir OGRE ou OGRE-Next</a></dt><dd>Différences d’API, de plateformes et de techniques selon le projet.<br><span class="source-path">https://www.ogre3d.org/about/what-version-to-choose</span></dd>
+<dt id="G3"><span class="source-id">G3</span> <a href="https://www.ogre3d.org/about/features">Fonctionnalités présentées par OGRE</a></dt><dd>Présentation générale du projet OGRE.<br><span class="source-path">https://www.ogre3d.org/about/features</span></dd>
+</dl>
+<h2 id="sources-O">Sources OGRE</h2><dl class="source-list">
+<dt id="O1"><span class="source-id">O1</span> <a href="https://github.com/OGRECave/ogre/blob/e05f7cbbad4bf5a2d3a8cb28927bdc78ab286ab5/OgreMain/src/OgreResourceBackgroundQueue.cpp#L50-L120">File de chargement des ressources</a></dt><dd>Travail en arrière-plan et tâches renvoyées au thread principal.<br><span class="source-path">OgreMain/src/OgreResourceBackgroundQueue.cpp</span></dd>
+<dt id="O2"><span class="source-id">O2</span> <a href="https://github.com/OGRECave/ogre/blob/e05f7cbbad4bf5a2d3a8cb28927bdc78ab286ab5/Components/RTShaderSystem/src/OgreShaderClusteredLightCulling.cpp#L30-L108">Éclairage par groupes de cellules</a></dt><dd>Intégration de la sélection des lumières au générateur de shaders.<br><span class="source-path">Components/RTShaderSystem/src/OgreShaderClusteredLightCulling.cpp</span></dd>
+<dt id="O3"><span class="source-id">O3</span> <a href="https://github.com/OGRECave/ogre/blob/e05f7cbbad4bf5a2d3a8cb28927bdc78ab286ab5/OgreMain/src/OgreTextureShadowRenderer.cpp#L460-L510">Rendu des textures d’ombre</a></dt><dd>Configuration des caméras et rendu des textures d’ombre.<br><span class="source-path">OgreMain/src/OgreTextureShadowRenderer.cpp</span></dd>
+<dt id="O4"><span class="source-id">O4</span> <a href="https://github.com/OGRECave/ogre/blob/e05f7cbbad4bf5a2d3a8cb28927bdc78ab286ab5/Components/MeshLodGenerator/src/OgreMeshLodGenerator.cpp#L92-L145">Génération des niveaux de détail</a></dt><dd>Stratégie de sélection et coût de simplification.<br><span class="source-path">Components/MeshLodGenerator/src/OgreMeshLodGenerator.cpp</span></dd>
+<dt id="O5"><span class="source-id">O5</span> <a href="https://github.com/OGRECave/ogre/blob/e05f7cbbad4bf5a2d3a8cb28927bdc78ab286ab5/OgreMain/src/OgreRenderQueue.cpp#L30-L110">Files de rendu</a></dt><dd>Organisation des groupes et soumission au rendu.<br><span class="source-path">OgreMain/src/OgreRenderQueue.cpp</span></dd>
+<dt id="O6"><span class="source-id">O6</span> <a href="https://github.com/OGRECave/ogre/blob/e05f7cbbad4bf5a2d3a8cb28927bdc78ab286ab5/OgreMain/src/OgreSceneManager.cpp#L1-L90">Gestion de scène</a></dt><dd>Point d’entrée de la gestion de scène OGRE.<br><span class="source-path">OgreMain/src/OgreSceneManager.cpp</span></dd>
+<dt id="O7"><span class="source-id">O7</span> <a href="https://github.com/OGRECave/ogre/blob/e05f7cbbad4bf5a2d3a8cb28927bdc78ab286ab5/LICENSE#L1-L20">Licence OGRE</a></dt><dd>Licence MIT du dépôt étudié.<br><span class="source-path">LICENSE</span></dd>
+</dl>
+<h2 id="sources-N">Sources OGRE-Next</h2><dl class="source-list">
+<dt id="N1"><span class="source-id">N1</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/OgreMain/include/Math/Array/OgreObjectMemoryManager.h#L48-L75">Gestion mémoire des objets</a></dt><dd>Gestionnaires de tableaux associés aux files et niveaux de hiérarchie.<br><span class="source-path">OgreMain/include/Math/Array/OgreObjectMemoryManager.h</span></dd>
+<dt id="N2"><span class="source-id">N2</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/OgreMain/src/OgreForwardClustered.cpp#L49-L84">Forward Clustered</a></dt><dd>Grille, tranches de profondeur et limites par cellule.<br><span class="source-path">OgreMain/src/OgreForwardClustered.cpp</span></dd>
+<dt id="N3"><span class="source-id">N3</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/Docs/src/manual/Rendering/hlms.md#L5-L16">Système de matériaux HLMS</a></dt><dd>Principes des matériaux et blocs de paramètres.<br><span class="source-path">Docs/src/manual/Rendering/hlms.md</span></dd>
+<dt id="N4"><span class="source-id">N4</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/OgreMain/src/OgreHlmsDiskCache.cpp#L339-L360">Cache disque HLMS</a></dt><dd>Vérification de la somme des modèles de shaders.<br><span class="source-path">OgreMain/src/OgreHlmsDiskCache.cpp</span></dd>
+<dt id="N5"><span class="source-id">N5</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/OgreMain/src/Compositor/OgreCompositorWorkspace.cpp#L116-L146">Composition des passes</a></dt><dd>Création des nœuds du compositeur.<br><span class="source-path">OgreMain/src/Compositor/OgreCompositorWorkspace.cpp</span></dd>
+<dt id="N6"><span class="source-id">N6</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/OgreMain/src/OgreShadowCameraSetupPSSM.cpp#L49-L85">Découpage des ombres PSSM</a></dt><dd>Répartition des plans selon une combinaison linéaire et logarithmique.<br><span class="source-path">OgreMain/src/OgreShadowCameraSetupPSSM.cpp</span></dd>
+<dt id="N7"><span class="source-id">N7</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/Samples/Media/2.0/scripts/materials/ScreenSpaceReflections/HLSL/ScreenSpaceReflectionsVectors_ps.hlsl#L275-L351">Shader de réflexion à l’écran</a></dt><dd>Reconstruction de position, rayon réfléchi et atténuation dans l’exemple SSR.<br><span class="source-path">Samples/Media/2.0/scripts/materials/ScreenSpaceReflections/HLSL/ScreenSpaceReflectionsVectors_ps.hlsl</span></dd>
+<dt id="N8"><span class="source-id">N8</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/Components/PlanarReflections/src/OgrePlanarReflections.cpp#L694-L751">Reflets planaires</a></dt><dd>Sélection de surfaces et configuration des caméras réfléchies.<br><span class="source-path">Components/PlanarReflections/src/OgrePlanarReflections.cpp</span></dd>
+<dt id="N9"><span class="source-id">N9</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/OgreMain/include/OgreTextureGpuManager.h#L150-L190">Gestion des textures GPU</a></dt><dd>Étapes de lecture, transfert et résidence.<br><span class="source-path">OgreMain/include/OgreTextureGpuManager.h</span></dd>
+<dt id="N10"><span class="source-id">N10</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/Docs/src/manual/Performance/MemoryResources.md#L6-L35">Mémoire et ressources</a></dt><dd>Statistiques et coût de libération des pools.<br><span class="source-path">Docs/src/manual/Performance/MemoryResources.md</span></dd>
+<dt id="N11"><span class="source-id">N11</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/Docs/src/manual/Rendering/GiMethods.md#L50-L105">Méthodes d’éclairage global</a></dt><dd>Sondes corrigées par parallaxe, avantages et limites.<br><span class="source-path">Docs/src/manual/Rendering/GiMethods.md</span></dd>
+<dt id="N12"><span class="source-id">N12</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/Docs/src/manual/Rendering/GiMethods.md#L184-L235">Voxelisation et méthodes hybrides</a></dt><dd>Coûts, contraintes et combinaison de VCT et de sondes.<br><span class="source-path">Docs/src/manual/Rendering/GiMethods.md</span></dd>
+<dt id="N13"><span class="source-id">N13</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/Components/Hlms/Pbs/src/OgreHlmsPbs.cpp#L580-L625">Matériaux PBS</a></dt><dd>Création des entrées de cache de shaders PBS.<br><span class="source-path">Components/Hlms/Pbs/src/OgreHlmsPbs.cpp</span></dd>
+<dt id="N14"><span class="source-id">N14</span> <a href="https://github.com/OGRECave/ogre-next/blob/eabd215893a091d8e5ae5203aea1af4b8f9991a9/COPYING#L1-L20">Licence OGRE-Next</a></dt><dd>Licence MIT du dépôt étudié.<br><span class="source-path">COPYING</span></dd>
+</dl>
+<h2 id="sources-W">Sources WARP</h2><dl class="source-list">
+<dt id="W1"><span class="source-id">W1</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/engine/render/backend_contract.h#L61-L95">Contrat de backend V18</a></dt><dd>Structures du contrat neutre et capacités.<br><span class="source-path">engine/render/backend_contract.h</span></dd>
+<dt id="W2"><span class="source-id">W2</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/engine/scene/object_visibility.h#L23-L67">Visibilité des objets</a></dt><dd>Bornes transformées et rejet conservateur pour la couleur.<br><span class="source-path">engine/scene/object_visibility.h</span></dd>
+<dt id="W3"><span class="source-id">W3</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/backends/scene_refit.h#L87-L155">Ajustement des BVH</a></dt><dd>Mise à jour des feuilles et ancêtres affectés.<br><span class="source-path">v18/backends/scene_refit.h</span></dd>
+<dt id="W4"><span class="source-id">W4</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/engine/render/dx11/draw_list.cpp#L309-L342">Soumission DX11</a></dt><dd>Regroupement des lots visibles.<br><span class="source-path">engine/render/dx11/draw_list.cpp</span></dd>
+<dt id="W5"><span class="source-id">W5</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/backends/shadow_regions.h#L65-L120">Ombres régionales</a></dt><dd>Mise à jour sous conditions, avec contrôle du domaine projeté.<br><span class="source-path">v18/backends/shadow_regions.h</span></dd>
+<dt id="W6"><span class="source-id">W6</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_shader.h#L108-L180">Shader des reflets</a></dt><dd>Reconstruction, sélection de surface et traitement SSR.<br><span class="source-path">experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_shader.h</span></dd>
+<dt id="W7"><span class="source-id">W7</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_local_reflection_probes.h#L42-L85">Sondes locales</a></dt><dd>État et paramètres des captures locales.<br><span class="source-path">experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_local_reflection_probes.h</span></dd>
+<dt id="W8"><span class="source-id">W8</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h#L9-L43">Préparation des matériaux</a></dt><dd>Clé de réutilisation et invalidation des paramètres.<br><span class="source-path">experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_raster_material_cache.h</span></dd>
+<dt id="W9"><span class="source-id">W9</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v17/vulkan/m3d_vulkan_mips.h#L1-L17">Niveaux de mipmaps Vulkan</a></dt><dd>Calcul du nombre de niveaux et de texels.<br><span class="source-path">v17/vulkan/m3d_vulkan_mips.h</span></dd>
+<dt id="W10"><span class="source-id">W10</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis019_tile_pruned.h#L3-L46">GENESIS019</a></dt><dd>Variante de tuiles vides ou à une face.<br><span class="source-path">experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_genesis019_tile_pruned.h</span></dd>
+<dt id="W11"><span class="source-id">W11</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/engine/render_modules.json#L1-L28">Registre des modules</a></dt><dd>Politique de révision et sources des modules.<br><span class="source-path">engine/render_modules.json</span></dd>
+<dt id="W12"><span class="source-id">W12</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/docs/mixed-effects-055.md#L1-L53">Rendu mixte V18.055</a></dt><dd>Ordre des effets, reprojection et limites décrites.<br><span class="source-path">v18/docs/mixed-effects-055.md</span></dd>
+<dt id="W13"><span class="source-id">W13</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/docs/z-escargot-mirrors-054.md#L1-L44">Miroirs et fresques</a></dt><dd>Corrections préparées et validations encore nécessaires.<br><span class="source-path">v18/docs/z-escargot-mirrors-054.md</span></dd>
+<dt id="W14"><span class="source-id">W14</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/app/scene_physics.cpp#L33-L170">Physique des scènes</a></dt><dd>Lecture du registre et création des acteurs.<br><span class="source-path">v18/app/scene_physics.cpp</span></dd>
+<dt id="W15"><span class="source-id">W15</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/docs/benchmark-paired-046.md#L1-L51">Comparaison équilibrée</a></dt><dd>Protocole ABBA et lecture des résultats.<br><span class="source-path">v18/docs/benchmark-paired-046.md</span></dd>
+<dt id="W16"><span class="source-id">W16</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/app/update_service.cpp#L30-L55">Service de mise à jour</a></dt><dd>Identité de branche et préfixe de publication.<br><span class="source-path">v18/app/update_service.cpp</span></dd>
+<dt id="W17"><span class="source-id">W17</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/backends/frame_input_cache.h#L12-L90">Cache de données d’entrée</a></dt><dd>Préparation des entrées caméra et éclairage.<br><span class="source-path">v18/backends/frame_input_cache.h</span></dd>
+<dt id="W18"><span class="source-id">W18</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/docs/parity-v17-v18.md#L1-L25">Limites des fonctions de rendu</a></dt><dd>Raccordement des options V17 et capacités V18.<br><span class="source-path">v18/docs/parity-v17-v18.md</span></dd>
+<dt id="W19"><span class="source-id">W19</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/docs/OBJECT_VISIBILITY.md#L1-L16">Limites d’architecture</a></dt><dd>Portée du rejet, refit et mises à jour restant à localiser.<br><span class="source-path">v18/docs/OBJECT_VISIBILITY.md</span></dd>
+<dt id="W20"><span class="source-id">W20</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/docs/surface-optics-053.md#L1-L23">Réglages et limites SSR</a></dt><dd>Révision historique des effets et sondes.<br><span class="source-path">v18/docs/surface-optics-053.md</span></dd>
+<dt id="W21"><span class="source-id">W21</span> <a href="https://github.com/glaby91/moteur3d/blob/65c8cafe25cb67b7471acc5e182afb1b11a5c852/v18/version.json#L1-L8">Version examinée</a></dt><dd>La branche examinée indique le build 57.<br><span class="source-path">v18/version.json</span></dd>
+<dt id="W22"><span class="source-id">W22</span> <a href="https://github.com/glaby91/moteur3d/releases/tag/warp-v18-9ee13d82b723-65c8cafe25cb67b7471acc5e182afb1b11a5c852">WARP 18.057 Windows publié</a></dt><dd>Paquet Windows issu du run réussi 52857363643.<br><span class="source-path">https://github.com/glaby91/moteur3d/releases/tag/warp-v18-9ee13d82b723-65c8cafe25cb67b7471acc5e182afb1b11a5c852</span></dd>
+<dt id="W23"><span class="source-id">W23</span> <a href="https://github.com/glaby91/moteur3d-scene/releases/tag/scene-civic-main-SCENE-18.002">Scène civique 18.002</a></dt><dd>Trois sculptures et 60 rotations déclarées.<br><span class="source-path">https://github.com/glaby91/moteur3d-scene/releases/tag/scene-civic-main-SCENE-18.002</span></dd>
+<dt id="W24"><span class="source-id">W24</span> <a href="https://github.com/glaby91/moteur3d/blob/feature/warp-v18-058-script-playback/v18/app/scene_physics.cpp">Évolution des scripts 18.058</a></dt><dd>Branche de travail du réglage de vitesse des rotations.<br><span class="source-path">https://github.com/glaby91/moteur3d/blob/feature/warp-v18-058-script-playback/v18/app/scene_physics.cpp</span></dd>
+</dl>
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#sources-G">Documentation officielle</a></li><li class="h2"><a href="#sources-O">Sources OGRE</a></li><li class="h2"><a href="#sources-N">Sources OGRE-Next</a></li><li class="h2"><a href="#sources-W">Sources WARP</a></li></ul></nav></aside>
+</div>
+</body>
+</html>

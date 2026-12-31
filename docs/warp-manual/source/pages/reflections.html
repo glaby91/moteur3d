@@ -1,0 +1,18 @@
+<p class="lead">WARP combine plusieurs sources de réflexion selon la surface et les données disponibles.</p>
+<h2 id="methodes">Les méthodes</h2>
+<table>
+  <thead><tr><th>Méthode</th><th>Principe et limite</th></tr></thead>
+  <tbody>
+    <tr><td>Z-Escargot</td><td>Réflexions de géométrie sélectionnée. Le budget, les surfaces admises et la stabilité du suivi influencent la couverture.</td></tr>
+    <tr><td>SSR</td><td>Recherche dans les données visibles à l’écran. Un objet hors champ manque à cette méthode.</td></tr>
+    <tr><td>Sondes locales</td><td>Images d’environnement projetées dans une boîte. La forme de la zone influence la précision.</td></tr>
+    <tr><td>Z-Reflect</td><td>Chemin expérimental de vues secondaires pour les surfaces planes. Son coût dépend des vues supplémentaires.</td></tr>
+  </tbody>
+</table>
+<h2 id="coordination">Coordination des effets</h2>
+<p>Le document de rendu mixte décrit la priorité de Z-Escargot sur les récepteurs admis et la complémentarité du SSR et des sondes [[W12]]. Le code contient une projection des sondes et un contrôle de surface [[W6]]. Les capacités dépendent du backend.</p>
+<p>Le suivi temporel doit rejeter les données devenues incohérentes après changement de caméra, de lumière ou de géométrie. Le document historique des effets décrit aussi des limites de captures et de mémoire [[W20]].</p>
+<h2 id="scenes">Piscine, miroirs et géodes</h2>
+<p>Les corrections des miroirs et des fresques restent à vérifier visuellement sur la machine cible [[W13]]. Pour la piscine, contrôler la sélection du plan, le mouvement de surface, les reflets hors champ et les transitions d’activation.</p>
+<p>OGRE-Next possède un composant de reflets planaires avec caméra réfléchie [[N8]] et un exemple de SSR [[N7]]. Les comparer à Z-Reflect et Z-Escargot sur les mêmes trajectoires.</p>
+<div class="note"><p>Un reflet plan exige une vue supplémentaire. Le réserver aux surfaces où le gain visuel justifie le coût et conserver un comportement explicite quand le budget est dépassé.</p></div>

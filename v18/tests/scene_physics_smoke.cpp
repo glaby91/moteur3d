@@ -8,6 +8,8 @@
 #include <cmath>
 #include <algorithm>
 #include <iostream>
+#include <unordered_map>
+#include <limits>
 
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
@@ -102,12 +104,44 @@ int main(int argc,char** argv) {
     std::string error;
     if (!runtime->initialize(scene.scene,resources.catalog,error)) return 30;
     cse::warp::viewer::ScenePhysics physical(runtime);
-    int rotations=0;
-    for (const auto& value:physical.state())
-        if (value.toObject().value("type").toString()=="rotation") ++rotations;
-    if (rotations!=60 || physical.jointNames().size()!=2 ||
-        !physical.triggerButton("Sculptures · lecture/pause")) return 31;
-    if (!physical.triggerButton("Sculptures · lecture/pause")) return 32;
+    std::unordered_map<std::string,cse::warp::scene::Quaternion> initial;
+    for (const auto& value:physical.state()) {
+        const auto row=value.toObject();
+        if(row.value("type").toString()!="rotation")continue;
+        const auto id=row.value("instance").toString().toStdString();
+        const auto found=runtime->scene().instances.find(id);
+        if(found==runtime->scene().instances.end())return 31;
+        initial.emplace(id,found->second.transform.rotation);
+    }
+    if(initial.size()!=60 || !physical.hasRotationTracks() || physical.jointNames().size()!=2)
+        return 32;
+    const auto distance=[](const auto& a,const auto& b) {
+        return std::abs(a.x-b.x)+std::abs(a.y-b.y)+std::abs(a.z-b.z)+std::abs(a.w-b.w);
+    };
+    std::uint64_t sequence=0;
+    physical.step(1.f,false);
+    if(!physical.publishLatest(error,sequence) || sequence==0)return 33;
+    std::unordered_map<std::string,cse::warp::scene::Quaternion> moved;
+    for(const auto& entry:initial) {
+        const auto q=runtime->scene().instances.at(entry.first).transform.rotation;
+        if(distance(q,entry.second)<1.e-10)return 34;
+        moved.emplace(entry.first,q);
+    }
+    if(!physical.triggerButton("Sculptures · lecture/pause"))return 35;
+    physical.step(1.f,false);
+    if(!physical.publishLatest(error,sequence))return 36;
+    for(const auto& entry:moved)
+        if(distance(runtime->scene().instances.at(entry.first).transform.rotation,entry.second)>1.e-10)
+            return 37;
+    if(physical.setRotationPlaybackRate(std::numeric_limits<double>::quiet_NaN()) ||
+       physical.setRotationPlaybackRate(2.01) || !physical.setRotationPlaybackRate(2.) ||
+       !physical.triggerButton("Sculptures · lecture/pause"))return 38;
+    physical.step(1.f,false);
+    if(!physical.publishLatest(error,sequence))return 39;
+    for(const auto& entry:moved)
+        if(distance(runtime->scene().instances.at(entry.first).transform.rotation,entry.second)<1.e-10)
+            return 40;
+    if(!physical.setRotationPlaybackRate(1.))return 41;
     }
     // Test the legacy fallback separately from the explicit scene registry.
     scene.scene.extensions.erase(std::remove_if(scene.scene.extensions.begin(),scene.scene.extensions.end(),

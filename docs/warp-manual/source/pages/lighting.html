@@ -1,0 +1,8 @@
+<p class="lead">Une lumière coûte du temps lorsqu’elle est évaluée sur des pixels ou des objets qu’elle ne peut pas éclairer.</p>
+<h2 id="selection">Sélection des lumières</h2>
+<p>OGRE propose une sélection par cellules dans son système de shaders [[O2]]. OGRE-Next répartit les lumières dans une grille avec des tranches de profondeur et des capacités par cellule [[N2]]. Les cellules réduisent la liste évaluée par les fragments lorsque les lumières sont localisées.</p>
+<h2 id="warp">État de WARP</h2>
+<p>Les sources et la documentation WARP décrivent déjà une sélection spatiale sur le chemin DX11. Il faut relever son coût de construction et les cellules saturées avant de changer de méthode.</p>
+<h2 id="essai">Essai utile</h2>
+<p>Comparer la sélection actuelle à une variante par cellules de profondeur sur la place de nuit. Conserver les mêmes lumières et contrôler les objets proches des limites de cellules. Mesurer le temps de préparation, le temps de shader et le nombre moyen et maximal de lumières évaluées.</p>
+<div class="note"><p>Une scène avec peu de lumières peut coûter davantage avec une grille plus fine. Prévoir un chemin simple lorsque le nombre de lumières est faible.</p></div>

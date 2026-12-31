@@ -1,0 +1,10 @@
+<p class="lead">Une même ressource de maillage peut être placée plusieurs fois. Les transformations et la visibilité se suivent par instance.</p>
+<h2 id="instances">Instances et géométrie</h2>
+<p>La préparation des lots regroupe des placements opaques compatibles. Le chemin DX11 soumet des lots visibles [[W4]]. Les chemins transparents, optiques ou particuliers peuvent conserver une représentation différente. Des triangles monde restent nécessaires à certains usages.</p>
+<h2 id="visibilite">Visibilité conservatrice</h2>
+<p>Les bornes locales sont transformées dans le monde. Le test du volume de vue conserve les bornes absentes ou incertaines afin d’éviter la disparition d’objets [[W2]]. Un objet hors champ peut encore projeter une ombre ou apparaître dans un reflet.</p>
+<h2 id="mouvements">Mouvements et hiérarchies</h2>
+<p>Le refit ajuste les feuilles touchées et leurs ancêtres dans les hiérarchies binaire et BVH4 [[W3]]. Il conserve la topologie. Une modification de géométrie ou une hiérarchie devenue inefficace peut demander une reconstruction.</p>
+<div class="note"><p>Sur la verrière et les sculptures animées, mesurer séparément la mise à jour des transformations, le refit, les ombres et les transferts. Les documents signalent que certains transferts et catalogues restent globaux [[W19]].</p></div>
+<h2 id="controle">Contrôle visuel</h2>
+<p>Comparer une trajectoire avec et sans rejet. Vérifier les ombres hors champ, les reflets, les rotations de parents et les échelles non uniformes. Les objets inconnus doivent rester visibles.</p>

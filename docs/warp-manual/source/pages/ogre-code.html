@@ -1,0 +1,15 @@
+<p class="lead">Les sources montrent comment OGRE organise les tâches, les données et les passes. Les mécanismes se comparent aux chemins existants de WARP.</p>
+<h2 id="scene">Scènes et soumission</h2>
+<p>OGRE organise les objets et les files de rendu [[O5]] [[O6]]. OGRE-Next utilise des gestionnaires de tableaux associés aux files et niveaux de hiérarchie [[N1]]. Cette organisation facilite certains traitements par lots.</p>
+<p>WARP dispose déjà de lots d’instances DX11 [[W4]], de bornes par objet [[W2]] et d’un ajustement des BVH [[W3]]. Une nouvelle structure doit démontrer une réduction du travail total, avec les mouvements des parents et les usages des ombres préservés.</p>
+<h2 id="materiaux">Matériaux et shaders</h2>
+<p>Le système HLMS d’OGRE-Next rassemble des paramètres de rendu et produit des variantes de shaders [[N3]] [[N13]]. Le cache vérifie que les modèles de shaders correspondent [[N4]]. WARP prépare déjà les matériaux avec une clé d’invalidation [[W8]].</p>
+<p>Une piste consiste à repérer les changements d’état redondants et à mesurer la préparation CPU. Un cache de plus consomme de la mémoire et impose de suivre ses dépendances.</p>
+<h2 id="ressources">Chargement et mémoire</h2>
+<p>La file OGRE peut préparer une ressource en arrière-plan et renvoyer son chargement au thread principal [[O1]]. Le gestionnaire de textures d’OGRE-Next distingue les données en mémoire système, le transfert intermédiaire et la résidence GPU [[N9]]. Les opérations de nettoyage des pools peuvent être coûteuses [[N10]].</p>
+<p>Sur WARP, le suivi des octets transférés et de la résidence peut éclairer le cas des grandes fresques. La démarche commence par mesurer les copies et les changements de mipmaps existants [[W13]] [[W9]].</p>
+<h2 id="composition">Passes et dépendances</h2>
+<p>Le compositeur d’OGRE-Next crée des nœuds depuis des définitions [[N5]]. Une liste explicite des ressources lues et écrites aide à repérer les passes inutiles. Le contrat de WARP et ses backends doivent conserver leur indépendance [[W1]].</p>
+<p>Une migration générale du compositeur serait coûteuse. Commencer par une passe de reflets ou de bloom et vérifier les allocations quand elle est désactivée.</p>
+<h2 id="limites">Limites de la lecture</h2>
+<p>Le code étudié donne des mécanismes concrets. Il ne fournit pas de mesure comparable à la HD620 de WARP. Les chiffres de performances annoncés par un projet dépendent de sa scène, de son matériel et de sa configuration.</p>

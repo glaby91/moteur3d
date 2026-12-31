@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Éclairage et reflets · Manuel WARP</title>
+<link rel="icon" href="assets/warp.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/search-index.js"></script>
+<script defer src="assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/warp.svg" alt="" width="34" height="34"><span>WARP <small>Manuel</small></span></a>
+  <span class="version">V18.057</span>
+  <nav aria-label="Navigation principale" class="top-links">
+    <a href="index.html">Manuel</a><a href="ogre-overview.html">Étude OGRE</a><a href="sources.html">Sources</a>
+  </nav>
+  <div class="search-wrap">
+    <label class="sr-only" for="search">Rechercher dans le manuel</label>
+    <input id="search" type="search" placeholder="Rechercher…  Ctrl K" autocomplete="off" aria-controls="search-results">
+    <div id="search-results" class="search-results" hidden aria-live="polite"></div>
+  </div>
+  <button id="theme" type="button" class="theme-button" aria-label="Changer le thème">Thème</button>
+</header>
+<div class="layout">
+  <aside class="sidebar"><details class="mobile-nav"><summary>Chapitres</summary><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html" aria-current="page">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></details>
+  <div class="desktop-nav"><nav aria-label="Chapitres" class="chapter-nav">
+<div class="nav-group"><p class="nav-label">Découvrir</p><ul>
+<li><a href="index.html">Accueil</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="modules.html">Modules</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Rendu et scène</p><ul>
+<li><a href="scenes.html">Scènes et objets</a></li>
+<li><a href="resources.html">Ressources et textures</a></li>
+<li><a href="materials.html">Matériaux</a></li>
+<li><a href="lighting.html">Éclairage</a></li>
+<li><a href="shadows.html">Ombres</a></li>
+<li><a href="reflections.html">Reflets et eau</a></li>
+<li><a href="effects.html">Effets et composition</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Exécution</p><ul>
+<li><a href="physics.html">Physique et scripts</a></li>
+<li><a href="laboratory.html">Laboratoire</a></li>
+<li><a href="glossary.html">Glossaire</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Étude OGRE</p><ul>
+<li><a href="ogre-overview.html">Présentation</a></li>
+<li><a href="ogre-code.html">Lecture des sources</a></li>
+<li><a href="ogre-optics.html" aria-current="page">Éclairage et reflets</a></li>
+<li><a href="decisions.html">Pistes pour WARP</a></li>
+</ul></div>
+<div class="nav-group"><p class="nav-label">Référence</p><ul>
+<li><a href="sources.html">Sources</a></li>
+<li><a href="contribute.html">Maintenir le manuel</a></li>
+</ul></div></nav></div></aside>
+  <main id="main" class="article"><div class="eyebrow">Manuel WARP <span> / </span> Éclairage et reflets</div>
+  <h1>Éclairage et reflets</h1>
+<p class="lead">Les reflets, les ombres et l’éclairage constituent les pistes visuelles les plus directement observables sur la scène WARP.</p>
+<h2 id="reflets">Reflets planaires et sondes</h2>
+<p>OGRE-Next sélectionne des acteurs planaires et configure une caméra réfléchie <a class="ref" href="sources.html#N8" title="Reflets planaires">[N8]</a>. La méthode voit des objets hors de l’image principale, avec un coût de rendu supplémentaire. WARP possède déjà Z-Reflect et Z-Escargot <a class="ref" href="sources.html#W18" title="Limites des fonctions de rendu">[W18]</a>. Il faut comparer la couverture et le coût sur l’eau et les miroirs.</p>
+<p>Les sondes corrigées par parallaxe projettent la direction réfléchie dans un volume de référence. Une boîte représente mal une pièce courbe ou une scène avec des obstacles au milieu <a class="ref" href="sources.html#N11" title="Méthodes d’éclairage global">[N11]</a>. Le shader WARP emploie déjà une correction par boîte <a class="ref" href="sources.html#W6" title="Shader des reflets">[W6]</a>.</p>
+<h2 id="ssr">Réflexions à l’écran</h2>
+<p>L’exemple SSR d’OGRE-Next reconstruit un rayon depuis la profondeur et la normale, puis recherche une intersection dans l’image <a class="ref" href="sources.html#N7" title="Shader de réflexion à l’écran">[N7]</a>. Le code prévoit un nombre maximal d’étapes et des atténuations. La qualité dépend des données disponibles et des seuils.</p>
+<p>WARP documente la coordination du SSR, des sondes et de Z-Escargot <a class="ref" href="sources.html#W12" title="Rendu mixte V18.055">[W12]</a>. Tester les refus d’historique et les transitions pendant une rotation de caméra. Le rendu hors champ demande une autre source.</p>
+<h2 id="ombres">Ombres et lumières</h2>
+<p>Les plans PSSM d’OGRE-Next mélangent une répartition logarithmique et linéaire <a class="ref" href="sources.html#N6" title="Découpage des ombres PSSM">[N6]</a>. La résolution effective varie selon la profondeur. WARP met déjà à jour des régions d’ombre lorsque les conditions le permettent <a class="ref" href="sources.html#W5" title="Ombres régionales">[W5]</a>.</p>
+<p>Les cellules de lumière d’OGRE-Next disposent de limites explicites <a class="ref" href="sources.html#N2" title="Forward Clustered">[N2]</a>. Comparer leur coût de construction et leur utilité à la grille existante de WARP sur les scènes de nuit.</p>
+<h2 id="gi">Éclairage indirect</h2>
+<p>OGRE-Next documente les sondes, les champs d’irradiance et la voxelisation. Le VCT peut produire un éclairage indirect, avec un coût mémoire et une préparation importants <a class="ref" href="sources.html#N12" title="Voxelisation et méthodes hybrides">[N12]</a>.</p>
+<p>Pour la HD620, explorer d’abord les données déjà disponibles. Un volume 3D supplémentaire doit justifier ses octets et son coût de mise à jour par une amélioration visible.</p>
+<h2 id="essais">Essais reproductibles</h2>
+<p>Le <a href="source/probe_shadow_study.py">script local</a> mesure l’erreur angulaire d’une projection de sonde sur deux géométries simples et compare des répartitions de profondeur. Les <a href="source/ogre-study-results.json">résultats</a> restent des contrôles géométriques. Ils ne mesurent ni l’image finale ni le temps GPU.</p>
+<p>Sur 2 000 rayons par géométrie, la correction par boîte donne une erreur moyenne de 0° pour la boîte et de 0,60° avec un mur incliné. Sur ce dernier, le 95e centile atteint 4,63° et le maximum 43,79°. Le test de réflexion planaire respecte la loi géométrique à la précision retenue.</p>
+<p>Avec des plans à 0,5 m et 200 m, trois cascades et un mélange PSSM de 0,5, les frontières intermédiaires sont 35,34 m et 80,32 m. Leur utilité visuelle dépend de la projection et de la scène.</p>
+
+  <footer class="article-footer">Référence étudiée · V18.057 · <a href="sources.html">Sources</a> · <a href="etude-ogre.html">Étude imprimable</a></footer>
+  </main>
+  <aside class="rightbar"><nav aria-label="Sur cette page" class="toc"><p>Sur cette page</p><ul><li class="h2"><a href="#reflets">Reflets planaires et sondes</a></li><li class="h2"><a href="#ssr">Réflexions à l’écran</a></li><li class="h2"><a href="#ombres">Ombres et lumières</a></li><li class="h2"><a href="#gi">Éclairage indirect</a></li><li class="h2"><a href="#essais">Essais reproductibles</a></li></ul></nav></aside>
+</div>
+</body>
+</html>
