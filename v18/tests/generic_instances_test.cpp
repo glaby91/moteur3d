@@ -40,6 +40,15 @@ int main(){
     SourceObject other;other.firstTriangle=9;other.transformRevision=3;
     scene.sourceObjects.push_back(other);
     if(plan.update(scene,[&](uint32_t,const InstanceTransform&){std::abort();}))return 4;
+    // A regular raster object can move in the same frame as an instance.
+    scene.sourceObjects[0].transformRevision=3;
+    scene.sourceMeshBatches[0].instances[0].transformRevision=3;
+    unsigned mixedUploads=0;
+    if(!plan.covers(scene.sourceObjects[0])||plan.covers(other)||
+       !plan.update(scene,[&](uint32_t slot,const InstanceTransform&){
+           if(slot!=0)std::abort();
+           ++mixedUploads;
+       },true)||mixedUploads!=1)return 11;
     // A unique moving mesh uses the same transform-only submission path.
     Scene single;
     single.gpuGeometryRevision=1;
@@ -70,6 +79,26 @@ int main(){
        optical.receiverIds!=std::vector<uint32_t>{12,24}||
        opticalSkip!=std::vector<uint8_t>{1,1,1,1})return 7;
     if(optical.update(scene,[&](uint32_t,const InstanceTransform&){std::abort();}))return 8;
+    scene.gpuGeometryRevision=4;
+    scene.sourceMeshBatches[0].instances[0].transformRevision=4;
+    unsigned opticalUploads=0;
+    if(!optical.update(scene,[&](uint32_t slot,const InstanceTransform&){
+        if(slot!=0)std::abort();
+        ++opticalUploads;
+    },true)||opticalUploads!=1)return 12;
+    scene.gpuGeometryRevision=5;scene.gpuParametersRevision=1;
+    if(!optical.canUpdate(scene,true))return 13;
+    scene.escargotReceiverIds[3]=25;
+    if(optical.canUpdate(scene,true))return 15;
+    scene.escargotReceiverIds[3]=24;
+    scene.gpuParametersRevision=0;
+    scene.sourceMeshBatches[0].instances[0].transformRevision=5;
+    scene.escargotReceiverIds[1]=13;
+    if(optical.canUpdate(scene,true))return 14;
+    scene.escargotReceiverIds[1]=12;
+    scene.sourceMeshBatches[0].instances[0].firstTriangle=1;
+    if(optical.canUpdate(scene,true))return 16;
+    scene.sourceMeshBatches[0].instances[0].firstTriangle=0;
     scene.escargotReceiverIds[1]=13;
     std::vector<uint8_t> fallback;
     if(optical.prepare(scene,fallback,true)||!fallback.empty())return 9;

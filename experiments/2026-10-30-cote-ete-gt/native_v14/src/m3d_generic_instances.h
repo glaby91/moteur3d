@@ -18,9 +18,18 @@ struct GenericInstances {
     std::vector<Bounds> bounds;
     std::vector<size_t> sourceBatches;
     std::vector<uint32_t> receiverIds;
+    std::vector<uint32_t> instanceFirst;
+    std::vector<std::pair<uint32_t,uint32_t>> rangesByFirst;
     bool optical=false;
-    uint64_t revision=0;
-    void clear(){batches.clear();transforms.clear();bounds.clear();sourceBatches.clear();receiverIds.clear();optical=false;revision=0;}
+    uint64_t revision=0,parameterRevision=0;
+    const uint32_t* receiverData=nullptr;
+    size_t receiverCount=0;
+    void clear(){batches.clear();transforms.clear();bounds.clear();sourceBatches.clear();receiverIds.clear();instanceFirst.clear();rangesByFirst.clear();optical=false;revision=parameterRevision=0;receiverData=nullptr;receiverCount=0;}
+    bool covers(const SourceObject& object) const {
+        const auto it=std::lower_bound(rangesByFirst.begin(),rangesByFirst.end(),object.firstTriangle,
+            [](const auto& range,uint32_t first){return range.first<first;});
+        return it!=rangesByFirst.end()&&it->first==object.firstTriangle&&it->second==object.triangleCount;
+    }
     bool prepare(const Scene& scene,std::vector<uint8_t>& skip,bool withOptics=false){
         clear();
         const char* opt=std::getenv("CSE_WARP_GENERIC_INSTANCING");
@@ -72,47 +81,67 @@ struct GenericInstances {
             batches.push_back(b);firstVertex+=b.vertexCount;
             for(const auto& inst:source.instances){
                 transforms.push_back(inst.transform);bounds.push_back({inst.mn,inst.mx});
+                instanceFirst.push_back(inst.firstTriangle);
+                rangesByFirst.emplace_back(inst.firstTriangle,inst.triangleCount);
                 receiverIds.push_back(withOptics&&!scene.escargotReceiverIds.empty()
                     ?scene.escargotReceiverIds[inst.firstTriangle]:0u);
                 std::fill_n(skip.begin()+inst.firstTriangle,inst.triangleCount,uint8_t(1));
             }
         }
+        std::sort(rangesByFirst.begin(),rangesByFirst.end());
         optical=withOptics;
-        revision=scene.gpuGeometryRevision;
+        revision=scene.gpuGeometryRevision;parameterRevision=scene.gpuParametersRevision;
+        receiverData=scene.escargotReceiverIds.data();receiverCount=scene.escargotReceiverIds.size();
         return true;
     }
-    // Validate the entire change set before modifying GPU or CPU storage.
-    template<class Upload>
-    bool update(const Scene& scene,Upload upload){
-        // Receiver assignments may change with the optical catalogue.
-        if(optical)return false;
-        if(batches.empty()||batches.size()!=scene.sourceMeshBatches.size()||
+    // Partial updates are used only after the caller validates the other
+    // streams. Optical receiver IDs must remain unchanged.
+    bool canUpdate(const Scene& scene,bool partial=false) const {
+        if(optical&&!partial)return false;
+        if(batches.empty()||batches.size()!=sourceBatches.size()||
            scene.gpuGeometryRevision<=revision)return false;
-        std::unordered_set<uint32_t> changed;
-        size_t slot=0;
+        if(optical&&!scene.escargotReceiverIds.empty()&&scene.escargotReceiverIds.size()!=scene.obj.size())return false;
+        if(optical&&(receiverData!=scene.escargotReceiverIds.data()||receiverCount!=scene.escargotReceiverIds.size()))return false;
+        size_t slot=0;bool changed=false;
         for(size_t b=0;b<batches.size();++b){
-            const auto& src=scene.sourceMeshBatches[b];
+            if(sourceBatches[b]>=scene.sourceMeshBatches.size())return false;
+            const auto& src=scene.sourceMeshBatches[sourceBatches[b]];
             if(src.instances.size()!=batches[b].instanceCount||
                src.prototype.size()*3!=batches[b].vertexCount)return false;
             for(const auto& inst:src.instances){
-                if(slot>=transforms.size())return false;
-                if(inst.transformRevision>revision)changed.insert(inst.firstTriangle);
+                if(slot>=transforms.size()||slot>=instanceFirst.size()||instanceFirst[slot]!=inst.firstTriangle||
+                   uint64_t(inst.triangleCount)*3!=batches[b].vertexCount)return false;
+                if(optical&&(inst.transformRevision>revision||parameterRevision!=scene.gpuParametersRevision)){
+                    if(slot>=receiverIds.size()||uint64_t(inst.firstTriangle)+inst.triangleCount>scene.obj.size())return false;
+                    for(uint32_t j=0;j<inst.triangleCount;++j){
+                        const uint32_t id=scene.escargotReceiverIds.empty()?0u:scene.escargotReceiverIds[inst.firstTriangle+j];
+                        if(id!=receiverIds[slot])return false;
+                    }
+                }
+                changed|=inst.transformRevision>revision;
                 ++slot;
             }
         }
         if(slot!=transforms.size())return false;
-        for(const auto& obj:scene.sourceObjects)
-            if(obj.transformRevision>revision && !changed.count(obj.firstTriangle))return false;
-        if(changed.empty())return false;
-        slot=0;
-        for(const auto& batch:scene.sourceMeshBatches)for(const auto& inst:batch.instances){
+        if(!partial){
+            if(!changed)return false;
+            for(const auto& obj:scene.sourceObjects)
+                if(obj.transformRevision>revision&&!covers(obj))return false;
+        }
+        return true;
+    }
+    template<class Upload>
+    bool update(const Scene& scene,Upload upload,bool partial=false){
+        if(!canUpdate(scene,partial))return false;
+        size_t slot=0;
+        for(const auto bi:sourceBatches)for(const auto& inst:scene.sourceMeshBatches[bi].instances){
             if(inst.transformRevision>revision){
                 transforms[slot]=inst.transform;bounds[slot]={inst.mn,inst.mx};
                 upload(uint32_t(slot),inst.transform);
             }
             ++slot;
         }
-        revision=scene.gpuGeometryRevision;
+        revision=scene.gpuGeometryRevision;parameterRevision=scene.gpuParametersRevision;
         return true;
     }
     template<class Visible,class Draw>

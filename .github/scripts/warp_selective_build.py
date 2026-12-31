@@ -21,6 +21,7 @@ CORE_FILES = {
         "m3d_lumatrace_gpu_d3d11.cpp", "m3d_lumatrace_gpu_d3d11.h",
         "m3d_lumatrace15_gpu_d3d11.inl", "m3d_lumatrace15_plan.h",
         "m3d_lumatrace_adaptive.h",
+        "m3d_raster_updates.h",
     )
 }
 RENDERERS = {
@@ -42,6 +43,7 @@ MODULE_TARGETS = {
     "lumatrace_gpu_compute": ("dx11_raster", "lumatrace"),
     "lumatrace_adaptive": ("dx11_raster", "lumatrace"),
     "zreflect_optical": BACKENDS, "object_first_visibility": BACKENDS,
+    "raster_object_updates_v18": ("dx11_raster", "lumatrace"),
 }
 
 # Only these test registrations may change without rebuilding the whole package.
@@ -143,7 +145,8 @@ def plan_build(base, head, branch):
             if new.count(MOTION_TEST_CMAKE) != 1 or new.replace(MOTION_TEST_CMAKE, "", 1) != old:
                 raise ValueError("CMake runtime configuration changed; use a full build")
         elif path in {"v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
-                      "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py"}:
+                      "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py",
+                      "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp"}:
             pass
         elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml"}:
             pass

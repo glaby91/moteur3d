@@ -36,8 +36,9 @@ public:
 
     // Validate every changed range before either CPU or GPU buffers are
     // touched. The adapter keeps each moved object once in this index.
+    template<class Covered>
     bool canUpdate(const Scene& scene,uint64_t revision,size_t opaqueVertices,
-                   size_t transparentTriangles) const {
+                   size_t transparentTriangles,const Covered& covered) const {
         if(!active() || slots_.size()!=scene.obj.size() ||
            !scene.gpuObjectTransformsOnly || scene.gpuGeometryRevision<=revision)
             return false;
@@ -48,6 +49,7 @@ public:
             if(object.transformRevision<=revision)continue;
             if(!object.triangleCount ||
                uint64_t(object.firstTriangle)+object.triangleCount>slots_.size())return false;
+            if(covered(object)){changed=true;continue;}
             for(uint32_t j=0;j<object.triangleCount;++j) {
                 const size_t source=size_t(object.firstTriangle)+j;
                 const uint32_t entry=slots_[source];
@@ -59,6 +61,10 @@ public:
             changed=true;
         }
         return changed;
+    }
+    bool canUpdate(const Scene& scene,uint64_t revision,size_t opaqueVertices,
+                   size_t transparentTriangles) const {
+        return canUpdate(scene,revision,opaqueVertices,transparentTriangles,[](const SourceObject&){return false;});
     }
     template<class Visit>
     void visitChanged(const Scene& scene,uint64_t revision,const Visit& visit) const {

@@ -26,6 +26,12 @@ int main() {
        !RasterUpdates::transparent(map.slot(1)) || RasterUpdates::offset(map.slot(2))!=3)return 2;
     scene.gpuMovedObjectIndices.push_back(1);
     if(map.canUpdate(scene,1,6,1))return 3;
+    // The second object uses an independently validated instance stream.
+    const auto covered=[](const SourceObject& obj){return obj.firstTriangle==2&&obj.triangleCount==2;};
+    if(!map.canUpdate(scene,1,6,1,covered))return 7;
+    scene.sourceObjects[1].triangleCount=3;
+    if(map.canUpdate(scene,1,6,1,covered))return 8;
+    scene.sourceObjects[1].triangleCount=2;
     scene.gpuMovedObjectIndices.pop_back();
     scene.obj[0].kind=Kind::Box;
     if(map.canUpdate(scene,1,6,1))return 4;

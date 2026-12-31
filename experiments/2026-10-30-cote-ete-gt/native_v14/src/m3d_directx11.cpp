@@ -2638,7 +2638,16 @@ private:
         return {std::floor(b.mn.x-4.f),std::ceil(b.mx.x+4.f),
                 std::floor(b.mn.z-4.f),std::ceil(b.mx.z+4.f)};
     }
-    bool updateV18Boxes(const Scene& scene){
+    size_t v18BoxIndex(const SourceObject& object) const {
+        if(!v18BoxCache_||!boxInstances_)return size_t(-1);
+        const auto it=std::lower_bound(v18BoxFirst_.begin(),v18BoxFirst_.end(),object.firstTriangle);
+        if(it==v18BoxFirst_.end()||*it!=object.firstTriangle)return size_t(-1);
+        const size_t i=size_t(it-v18BoxFirst_.begin());
+        if(i>=boxChunks_.size()||i>=v18Boxes_.size()||boxChunks_[i].first!=i||boxChunks_[i].count!=1)
+            return size_t(-1);
+        return i;
+    }
+    bool updateV18Boxes(const Scene& scene,bool partial=false){
         if(!v18BoxCache_ || !boxInstances_ || !scene.gpuObjectTransformsOnly || sceneIdentity_!=scene.gpuCacheIdentity ||
            sceneKey_!=scene.obj.data() || scene.sourceBoxes.size()!=v18Boxes_.size() ||
            objectGroundBounds(scene)!=v18GroundBounds_ ||
@@ -2649,11 +2658,10 @@ private:
             if(scene.sourceBoxes[i].firstTriangle!=v18BoxFirst_[i])return false;
         for(const auto& item:scene.sourceObjects){
             if(item.transformRevision<=v18BoxRevision_)continue;
-            const auto it=std::lower_bound(v18BoxFirst_.begin(),v18BoxFirst_.end(),item.firstTriangle);
-            if(it==v18BoxFirst_.end()||*it!=item.firstTriangle)return false;
-            const auto i=UINT(it-v18BoxFirst_.begin());
-            if(i>=boxChunks_.size() || boxChunks_[i].first!=i || boxChunks_[i].count!=1)return false;
-            changed.push_back(i);
+            const size_t i=v18BoxIndex(item);
+            if(i==size_t(-1)) {if(partial)continue;return false;}
+            if(i>=scene.sourceBoxes.size()||scene.sourceBoxes[i].triangleCount!=item.triangleCount)return false;
+            changed.push_back(UINT(i));
         }
         for(const auto i:changed){
             const auto& b=scene.sourceBoxes[i];auto& inst=v18Boxes_[i];
@@ -2924,12 +2932,31 @@ private:
            objectGroundBounds(scene)!=rasterGroundBounds_ ||
            (rasterOptics && (scene.escargotReceiverIds.size()!=scene.obj.size() ||
                              scene.escargotReceiverIds.data()!=rasterReceiverData_ ||
-                             scene.escargotReceiverIds.size()!=rasterReceiverCount_)) ||
-           !rasterUpdates_.canUpdate(scene,rasterRevision_,vertexCount_,transparent_.size()))
+                             scene.escargotReceiverIds.size()!=rasterReceiverCount_)))
             return false;
         // A vertex stream can be absent when every authored triangle is glass.
         if(vertexCount_ && !vertices_)return false;
+        // A frame may move ordinary vertices, shared meshes and boxes at once.
+        // Validate every stream before submitting any of their updates.
+        const bool updateGeneric=bool(genericTransforms_);
+        const bool updateBoxes=v18BoxCache_&&bool(boxInstances_);
+        if(updateGeneric&&!generic_.canUpdate(scene,true))return false;
+        const auto covered=[&](const SourceObject& object){
+            return (updateGeneric&&generic_.covers(object))||
+                   (updateBoxes&&v18BoxIndex(object)!=size_t(-1));
+        };
+        if(!rasterUpdates_.canUpdate(scene,rasterRevision_,vertexCount_,transparent_.size(),covered))return false;
         unbindSceneResources();
+        if(updateBoxes&&!updateV18Boxes(scene,true))return false;
+        if(updateGeneric&&!generic_.update(scene,[&](uint32_t slot,const InstanceTransform& transform){
+            const UINT stride=generic_.optical?UINT(sizeof(LtInstance)):UINT(sizeof(InstanceTransform));
+            const UINT first=slot*stride;
+            const D3D11_BOX region{first,0,0,first+UINT(sizeof(InstanceTransform)),1,1};
+            context_->UpdateSubresource(genericTransforms_.Get(),0,&region,&transform,0,0);
+        },true)){
+            // A failed validation after a partial upload must force a rebuild.
+            sceneIdentity_=0;return false;
+        }
         bool glassMoved=false;
         std::vector<GpuVertex> upload;
         uint32_t first=0xffffffffu;
@@ -2942,6 +2969,7 @@ private:
             upload.clear();first=0xffffffffu;
         };
         rasterUpdates_.visitChanged(scene,rasterRevision_,[&](const SourceObject& object) {
+            if(covered(object))return;
             uint32_t lo=0xffffffffu,hi=0;
             for(uint32_t j=0;j<object.triangleCount;++j) {
                 const uint32_t source=object.firstTriangle+j;
@@ -3015,7 +3043,9 @@ private:
     // transparent triangles. Retag only the old and new optical members.
     void refreshOpticalMetadata(const Scene& scene) {
         if(opticalRevision_==scene.gpuParametersRevision)return;
-        zRuntime_.build(scene);
+        // The planar runtime is consumed by LumaTrace only. Raster motion
+        // must not rebuild its index when an optical plane moves.
+        if(lumaTraceGeometryEnabled_)zRuntime_.build(scene);
         if(lumaTraceGeometryEnabled_ && ltObjectUpdates_ &&
            ltOpticalIndex_.size()==scene.obj.size()) {
             for(const auto index:ltOpticalTriangles_)ltOpticalIndex_[index]=0xffffffffu;
@@ -3087,9 +3117,9 @@ private:
            splitRequested_==wantSplit && zMemoryTexturesCompact_==compactTextures &&
            zMemory006Dedup_==dedupTextures && !lumaTraceGeometryEnabled_ &&
            updateRasterObjects(scene,rasterOptics))return true;
-        if(sameSettings && objectCount_==scene.obj.size() && pending_.empty() &&
+        if(!rasterUpdates_.active() && sameSettings && objectCount_==scene.obj.size() && pending_.empty() &&
            updateV18Boxes(scene))return true;
-        if(sameSettings && genericTransforms_ && sceneIdentity_==scene.gpuCacheIdentity &&
+        if(!rasterUpdates_.active() && sameSettings && genericTransforms_ && sceneIdentity_==scene.gpuCacheIdentity &&
            sceneKey_==scene.obj.data() && objectCount_==scene.obj.size() && pending_.empty() &&
            scene.gpuCacheRevision-sceneRevision_==scene.gpuGeometryRevision-generic_.revision){
             if(generic_.update(scene,[&](uint32_t slot,const InstanceTransform& transform){
@@ -3168,7 +3198,7 @@ private:
             lumaCpuScene_.instanceTraversal=lumaTrace && ltFastRequested;
         }
         const uint32_t lumaTriangleCount=lumaTrace?lumaCpuScene_.triangleCount:0;
-        zRuntime_.build(scene);
+        if(lumaTrace)zRuntime_.build(scene);
         std::vector<uint32_t> zTag;
         if(lumaTrace&&!scene.opticalPlanes.empty()){
             zTag.assign(scene.obj.size(),zreflect::noOptical);
