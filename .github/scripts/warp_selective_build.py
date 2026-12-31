@@ -143,7 +143,7 @@ def plan_build(base, head, branch):
             if new.count(MOTION_TEST_CMAKE) != 1 or new.replace(MOTION_TEST_CMAKE, "", 1) != old:
                 raise ValueError("CMake runtime configuration changed; use a full build")
         elif path in {"v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
-                      "v18/tests/verify_published_update.ps1"}:
+                      "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py"}:
             pass
         elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml"}:
             pass
@@ -254,11 +254,22 @@ def exported_names(path):
     return names
 
 
-def verify_core_abi(previous, current):
-    # Existing backend DLLs may import any of the previous core's named exports.
+def verify_core_abi(previous, current, retained=()):
+    # The core exports compiler-generated inline symbols as well. Check the
+    # actual imports of every retained PE file when those exports change.
     removed = exported_names(previous) - exported_names(current)
-    if removed:
-        raise ValueError("Core exports changed; use a full build. Missing: " + ", ".join(sorted(removed)[:5]))
+    if not removed:
+        return
+    for binary in retained:
+        dependencies = run("dumpbin", "/nologo", "/dependents", str(binary))
+        if not re.search(r"^\s*moteur3d_v16_core\.dll\s*$", dependencies, re.MULTILINE | re.IGNORECASE):
+            continue
+        imports = run("dumpbin", "/nologo", "/imports:moteur3d_v16_core.dll", str(binary))
+        if "moteur3d_v16_core.dll" not in imports.lower() or re.search(r"\bordinal\b|^\s*[0-9a-f]+\s+#\d+", imports, re.MULTILINE | re.IGNORECASE):
+            raise ValueError(f"Cannot verify core imports for {binary}; rebuild it")
+        missing = [name for name in removed if name in imports]
+        if missing:
+            raise ValueError(f"{binary} imports removed core exports; rebuild it: " + ", ".join(sorted(missing)[:5]))
 
 
 def assemble(args):
@@ -267,7 +278,12 @@ def assemble(args):
     runtime = root / "runtime"
     check_toolchain(args)
     files = {"CSE_WARP.exe", "moteur3d_v16_core.dll", "BUILD_INFO.json"}
-    verify_core_abi(runtime / "moteur3d_v16_core.dll", find_binary(args.build, "moteur3d_v16_core.dll"))
+    replaced = {"cse_warp.exe", "moteur3d_v16_core.dll"}
+    replaced.update("backends/" + target.removeprefix("warp_v18_backend_") + ".dll"
+                    for target in plan["targets"] if target != "warp_viewer")
+    retained = [p for p in runtime.rglob("*") if p.is_file() and p.suffix.lower() in (".exe", ".dll")
+                and p.relative_to(runtime).as_posix().casefold() not in replaced]
+    verify_core_abi(runtime / "moteur3d_v16_core.dll", find_binary(args.build, "moteur3d_v16_core.dll"), retained)
     for filename in ("CSE_WARP.exe", "moteur3d_v16_core.dll"):
         shutil.copy2(find_binary(args.build, filename), runtime / filename)
     for target in plan["targets"]:

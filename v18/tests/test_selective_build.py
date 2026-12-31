@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -65,6 +66,19 @@ class SelectiveBuildTests(unittest.TestCase):
             out.writestr("../escape", b"bad")
         with self.assertRaises(ValueError):
             selective.extract_verified(archive, "unpacked")
+
+    def test_core_abi_checks_only_retained_imports(self):
+        with patch.object(selective, "exported_names", side_effect=[{"removed", "kept"}, {"kept"}]), \
+             patch.object(selective, "run", side_effect=["moteur3d_v16_core.dll\n", "moteur3d_v16_core.dll\n kept\n"]):
+            selective.verify_core_abi("old", "new", ["retained.dll"])
+        with patch.object(selective, "exported_names", side_effect=[{"removed"}, set()]), \
+             patch.object(selective, "run", side_effect=["moteur3d_v16_core.dll\n", "moteur3d_v16_core.dll\n removed\n"]):
+            with self.assertRaises(ValueError):
+                selective.verify_core_abi("old", "new", ["retained.dll"])
+        with patch.object(selective, "exported_names", side_effect=[{"removed"}, set()]), \
+             patch.object(selective, "run", side_effect=["moteur3d_v16_core.dll\n", "moteur3d_v16_core.dll\n ordinal 5\n"]):
+            with self.assertRaises(ValueError):
+                selective.verify_core_abi("old", "new", ["retained.dll"])
 
 
 if __name__ == "__main__":
