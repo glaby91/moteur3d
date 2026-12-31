@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "quick-hardware-072",
+      "name": "Test matériel court · V18.072",
+      "description": "DX11, Vulkan et LumaTrace en qualité moyenne, avec puis sans physique. Budget de 4 min et marge de 25 %. Journaux et comparaisons locaux, sans PNG.",
+      "file": "warp-v18-072-quick-hardware.ps1",
+      "sha256": "d842ed65d4db10ad6b50996da21459bf8e8876ec965198790ca195f1b324889d",
+      "minimumBuild": 72,
+      "enabled": true
+    },
+    {
       "id": "motion-quality-066",
       "name": "Déplacements et physique · V18.067",
       "description": "Mesure trois trajets en trois qualités, avec puis sans physique. Corrige le suivi de progression et le nettoyage des processus. 60 s par cas, journaux et captures locaux.",

@@ -12,6 +12,8 @@ on:
       - '.github/scripts/test-warp-paired-046.ps1'
       - 'v18/tools/scenarios/warp-v18-044-targeted-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
+      - '.github/scripts/test-warp-lab-quick.ps1'
+      - 'v18/tools/scenarios/warp-v18-072-quick-hardware.ps1'
       - 'v18/tools/scenarios/catalog.json'
   pull_request:
     paths:
@@ -24,6 +26,8 @@ on:
       - '.github/scripts/test-warp-paired-046.ps1'
       - 'v18/tools/scenarios/warp-v18-044-targeted-ab.ps1'
       - 'v18/tools/scenarios/warp-v18-043-long-5h.ps1'
+      - '.github/scripts/test-warp-lab-quick.ps1'
+      - 'v18/tools/scenarios/warp-v18-072-quick-hardware.ps1'
       - 'v18/tools/scenarios/catalog.json'
 
 permissions:
@@ -46,3 +50,16 @@ jobs:
       - name: Validate balanced backend campaign
         shell: powershell
         run: ./.github/scripts/test-warp-paired-046.ps1
+      - name: Validate short hardware campaign and catalog
+        shell: powershell
+        run: |
+          $catalog = Get-Content v18/tools/scenarios/catalog.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $entries = @($catalog.scenarios | Where-Object id -eq 'quick-hardware-072')
+          if($entries.Count -ne 1) { throw 'Missing or duplicate short campaign.' }
+          $path = Join-Path 'v18/tools/scenarios' $entries[0].file
+          if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entries[0].sha256) { throw 'Catalog hash mismatch.' }
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path,[ref]$tokens,[ref]$errors) | Out-Null
+          if($errors.Count) { throw ($errors | Out-String) }
+          & ./.github/scripts/test-warp-lab-quick.ps1
+          if($LASTEXITCODE) { exit $LASTEXITCODE }
