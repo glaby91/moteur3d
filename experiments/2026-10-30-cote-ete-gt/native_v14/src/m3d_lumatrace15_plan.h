@@ -68,6 +68,9 @@ struct Plan {
     const LumaTraceBvh4* proofBvh=nullptr;
     uint64_t proofIdentity=0,proofRevision=0,proofGeometry=0,proofMaterial=0;
     uint32_t proofReuseCount=0;
+    struct ObjectBounds {V lo{},hi{};};
+    std::vector<ObjectBounds> proofBounds,dirtyBounds;
+    bool visibilityGeometryChanged=true;
     // Chart origins and planes are world-space. Keep the catalogue only when
     // every moved opaque triangle is outside all mapped charts. Occluder
     // proofs are still invalidated by prepareProofs on the new revision.
@@ -97,22 +100,54 @@ struct Plan {
             const char* global=std::getenv("CSE_WARP_LT25_GLOBAL");
             return !global||std::strcmp(global,"0")!=0;
         }();
+        dirtyBounds.clear();
+        visibilityGeometryChanged=false;
         if(!enabled||!scene.gpuCacheIdentity||!scene.gpuCacheRevision||
            cpu.sceneIdentity!=scene.gpuCacheIdentity||cpu.sceneRevision!=scene.gpuCacheRevision||
-           charts.size()>maxCharts)return false;
+           charts.size()>maxCharts){visibilityGeometryChanged=true;return false;}
         const size_t count=charts.size()*proofStride;
-        if(proofScene!=&scene||proofCpu!=&cpu||proofBvh!=&bvh||
-           proofIdentity!=scene.gpuCacheIdentity||proofRevision!=scene.gpuCacheRevision||
-           proofGeometry!=scene.gpuGeometryRevision||proofMaterial!=scene.gpuMaterialRevision||
-           geometryProofs.size()!=count){
-            try{geometryProofs.assign(count,proofMissing);}
+        const bool same=proofScene==&scene&&proofCpu==&cpu&&proofBvh==&bvh&&
+            proofIdentity==scene.gpuCacheIdentity&&proofMaterial==scene.gpuMaterialRevision&&
+            geometryProofs.size()==count&&proofBounds.size()==scene.sourceObjects.size();
+        bool retain=same;
+        if(retain && proofGeometry!=scene.gpuGeometryRevision) {
+            retain=cpu.refitOnly&&scene.gpuObjectTransformsOnly&&
+                scene.gpuGeometryRevision>proofGeometry;
+            bool found=false;
+            const auto valid=[](const ObjectBounds& b){
+                return std::isfinite(b.lo.x)&&std::isfinite(b.lo.y)&&std::isfinite(b.lo.z)&&
+                    std::isfinite(b.hi.x)&&std::isfinite(b.hi.y)&&std::isfinite(b.hi.z)&&
+                    b.lo.x<=b.hi.x&&b.lo.y<=b.hi.y&&b.lo.z<=b.hi.z;
+            };
+            if(retain)for(const auto index:scene.gpuMovedObjectIndices) {
+                if(index>=scene.sourceObjects.size()){retain=false;break;}
+                const auto& object=scene.sourceObjects[index];
+                if(object.transformRevision<=proofGeometry)continue;
+                found=true;
+                const ObjectBounds old=proofBounds[index],now{object.mn,object.mx};
+                if(!valid(old)||!valid(now)){retain=false;break;}
+                dirtyBounds.push_back({lo(old.lo,now.lo),hi(old.hi,now.hi)});
+                proofBounds[index]=now;
+            }
+            retain=retain&&found;
+        }else if(retain && proofRevision!=scene.gpuCacheRevision) {
+            // Changes without a tracked geometry refit are conservative.
+            retain=false;
+        }
+        if(!retain){
+            try{
+                geometryProofs.assign(count,proofMissing);
+                proofBounds.clear();proofBounds.reserve(scene.sourceObjects.size());
+                for(const auto& object:scene.sourceObjects)proofBounds.push_back({object.mn,object.mx});
+            }
             catch(const std::bad_alloc&){geometryProofs.clear();return false;}
             catch(const std::length_error&){geometryProofs.clear();return false;}
+            dirtyBounds.clear();visibilityGeometryChanged=true;
             proofLightValid.fill(0);
-            proofScene=&scene;proofCpu=&cpu;proofBvh=&bvh;
-            proofIdentity=scene.gpuCacheIdentity;proofRevision=scene.gpuCacheRevision;
-            proofGeometry=scene.gpuGeometryRevision;proofMaterial=scene.gpuMaterialRevision;
         }
+        proofScene=&scene;proofCpu=&cpu;proofBvh=&bvh;
+        proofIdentity=scene.gpuCacheIdentity;proofRevision=scene.gpuCacheRevision;
+        proofGeometry=scene.gpuGeometryRevision;proofMaterial=scene.gpuMaterialRevision;
         for(uint32_t l=0;l<p.counts[3];++l){
             if(proofLightValid[l]&&std::memcmp(proofLights[l].data(),p.lights[l],sizeof(p.lights[l]))==0)continue;
             std::memcpy(proofLights[l].data(),p.lights[l],sizeof(p.lights[l]));
@@ -131,6 +166,15 @@ struct Plan {
         // Bound topology scratch separately from GPU allocations.
         if(uint64_t(scene.obj.size())*80ull>lumatrace2::cpuPlanLimit)return false;
         map.assign(cpu.triangleCount,0);
+        // A moved item must use the per-triangle path. Its world-space chart
+        // cannot be retained across arbitrary rigid transforms. The first
+        // movement can rebuild the catalogue once; later ones retain it.
+        std::vector<uint8_t> moving(scene.obj.size(),0);
+        for(const auto& object:scene.sourceObjects)if(object.transformRevision) {
+            const size_t first=object.firstTriangle,count=object.triangleCount;
+            if(first>moving.size()||count>moving.size()-first)return false;
+            std::fill(moving.begin()+first,moving.begin()+first+count,uint8_t(1));
+        }
         std::vector<uint32_t> parents(cpu.triangleCount);
         std::iota(parents.begin(),parents.end(),0u);
         std::vector<lumatrace2::GlobalEdge> edges;
@@ -146,7 +190,7 @@ struct Plan {
         }
         std::sort(edges.begin(),edges.end(),[](auto a,auto b){return a.hash<b.hash;});
         auto objectId=[&](size_t i){return i<scene.escargotReceiverIds.size()?scene.escargotReceiverIds[i]:0u;};
-        auto allowed=[&](size_t i){return !(i<scene.lumaTraceSamples.size()&&scene.lumaTraceSamples[i]==1)&&flat(scene.obj[i]);};
+        auto allowed=[&](size_t i){return !moving[i]&&!(i<scene.lumaTraceSamples.size()&&scene.lumaTraceSamples[i]==1)&&flat(scene.obj[i]);};
         for(size_t i=0;i<edges.size();){size_t j=i+1;while(j<edges.size()&&edges[j].hash==edges[i].hash)++j;
             if(j-i==2){const auto& a=edges[i];const auto& b=edges[i+1];
                 if(a.objectIndex!=b.objectIndex&&objectId(a.objectIndex)==objectId(b.objectIndex)&&allowed(a.objectIndex)&&allowed(b.objectIndex)&&
@@ -241,9 +285,14 @@ struct Plan {
                 for(float a:{j.crop[0],j.crop[2]})for(float b:{j.crop[1],j.crop[3]}){V z=point(g,a,b);low=lo(low,z);high=hi(high,z);}
                 // Include ray origin offset, endpoint error and geometry epsilon.
                 const V pad{.05f,.05f,.05f};low=low-pad;high=high+pad;
+                bool changed=false;
+                for(const auto& bounds:dirtyBounds)
+                    if(overlap(low,high,bounds.lo,bounds.hi)){changed=true;break;}
+                if(changed)visibilityGeometryChanged=true;
                 uint32_t n=0;
                 const size_t proofIndex=size_t(ci)*proofStride+l;
                 uint64_t proof=cacheProofs?geometryProofs[proofIndex]:proofMissing;
+                if(changed)proof=proofMissing;
                 if(proof==proofMissing){
                     proof=proofClear;
                     if(possibleBlocker(scene,cpu,bvh,ci,low,high)){

@@ -177,6 +177,7 @@ private:
     lumatrace15::Plan surfacePlan_;
     CacheKey surfaceKey_{};
     bool surfaceConfigured_=false,surfaceCacheValid_=false,surfaceUpdated_=false,surfaceVisibilityUpdated_=false;
+    bool surfaceRefitPending_=false;
     std::vector<lumatrace15::ChartGPU> surfacePreviousCharts_;
     std::vector<lumatrace15::JobGPU> surfacePreviousJobs_;
     ID3D11ShaderResourceView* surfaceVertexKey_=nullptr;

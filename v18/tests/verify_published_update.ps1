@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$ExpectedCommit,
     [Parameter(Mandatory=$true)][string]$ExpectedBranch,
-    [Parameter(Mandatory=$true)][string]$WorkDir
+    [Parameter(Mandatory=$true)][string]$WorkDir,
+    [string]$BaseCommit = ''
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $WorkDir | Out-Null
@@ -12,14 +13,38 @@ function Download-Verified([string]$Url,[string]$Path,[string]$Hash) {
     if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Hash) { throw "Checksum mismatch: $Path" }
 }
-Download-Verified 'https://github.com/glaby91/moteur3d/releases/download/warp-v18-9ee13d82b723-2f28e0c038c5ae94c268edd65ca6a3d1abec3239/CSE-WARP-V18.059-Windows-x64-portable.zip' $portable '0a76e396fa7e8aa813d913580b869e1ebf23047f27c44f381baab736f2d249be'
+if ($BaseCommit) {
+    if ($BaseCommit -notmatch '^[0-9a-f]{40}$') { throw 'Invalid base commit' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $prefix = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($ExpectedBranch))).Replace('-','').ToLowerInvariant().Substring(0,12) }
+    finally { $sha.Dispose() }
+    $tag = "warp-v18-$prefix-$BaseCommit"
+    $release = & gh release view $tag --repo glaby91/moteur3d --json body,assets,isDraft | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $release.isDraft) { throw 'Cannot read base release' }
+    $manifest = $release.body | ConvertFrom-Json
+    if ($manifest.branch -cne $ExpectedBranch -or $manifest.commit -cne $BaseCommit -or
+        $manifest.asset -cne 'CSE-WARP-Windows-x64.zip' -or $manifest.sha256 -notmatch '^[0-9a-f]{64}$') {
+        throw 'Invalid base release manifest'
+    }
+    Download-Verified "https://github.com/glaby91/moteur3d/releases/download/$tag/$($manifest.asset)" $portable $manifest.sha256
+} else {
+    Download-Verified 'https://github.com/glaby91/moteur3d/releases/download/warp-v18-9ee13d82b723-2f28e0c038c5ae94c268edd65ca6a3d1abec3239/CSE-WARP-V18.059-Windows-x64-portable.zip' $portable '0a76e396fa7e8aa813d913580b869e1ebf23047f27c44f381baab736f2d249be'
+}
 Download-Verified 'https://github.com/glaby91/moteur3d-scene/releases/download/scene-civic-main-SCENE-18.002/SCENE-18.002-civic-main.zip' $sceneZip 'dae02911ca38c508bba6c8861a51c9f040b96d646e8e4ec13478512ebd0819fc'
-Expand-Archive -LiteralPath $portable -DestinationPath $WorkDir
-$install = Join-Path $WorkDir 'CSE-WARP-V18.059'
+if ($BaseCommit) {
+    $install = Join-Path $WorkDir 'base'
+    Expand-Archive -LiteralPath $portable -DestinationPath $install
+} else {
+    Expand-Archive -LiteralPath $portable -DestinationPath $WorkDir
+    $install = Join-Path $WorkDir 'CSE-WARP-V18.059'
+}
 $scene = Join-Path $WorkDir 'scene'
 Expand-Archive -LiteralPath $sceneZip -DestinationPath $scene
 $old = Get-Content -LiteralPath (Join-Path $install 'BUILD_INFO.json') -Raw | ConvertFrom-Json
 if ($old.branch -cne $ExpectedBranch) { throw 'Unexpected previous branch' }
+if ($BaseCommit -and $old.commit -cne $BaseCommit) { throw 'Unexpected previous commit' }
+$oldVersion = [regex]::Match($old.product, 'V[0-9]+\.[0-9]+').Value
+if (!$oldVersion) { throw 'Missing previous version' }
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($old.branch):$($old.commit)"))).Replace('-','').ToLowerInvariant().Substring(0,24) }
 finally { $sha.Dispose() }
@@ -58,7 +83,7 @@ try {
     while ((Get-Date) -lt $deadline) {
         $proc.Refresh()
         if ($proc.HasExited) { throw "Previous WARP exited: $($proc.ExitCode)" }
-        $window = [WarpTestWindows]::Find($proc.Id, 'CSE WARP V18.059')
+        $window = [WarpTestWindows]::Find($proc.Id, "CSE WARP $oldVersion")
         $statusPath = Join-Path $stage 'status.json'
         if (Test-Path -LiteralPath $statusPath) {
             $status = Get-Content -LiteralPath $statusPath -Raw | ConvertFrom-Json
@@ -68,7 +93,7 @@ try {
         if ($window -ne [IntPtr]::Zero -and $ready) { break }
         Start-Sleep -Seconds 2
     }
-    if ($window -eq [IntPtr]::Zero -or !$ready) { throw 'Published update was not staged by WARP 18.059' }
+    if ($window -eq [IntPtr]::Zero -or !$ready) { throw "Published update was not staged by WARP $oldVersion" }
     if (![WarpTestWindows]::PostMessage($window,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Cannot close WARP' }
     if (!$proc.WaitForExit(360000)) {
         $dialog = [WarpTestWindows]::Find($proc.Id, 'CSE WARP — Mises à jour')
@@ -91,7 +116,7 @@ try {
     $log = Join-Path $stage 'install.log'
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Host }
     if (!$installed) { throw 'Published update was not installed after closing WARP' }
-    Write-Host 'Real automatic update from WARP 18.059 to the published release verified.'
+    Write-Host "Real automatic update from WARP $oldVersion to the published release verified."
 } finally {
     $proc.Refresh()
     if (!$proc.HasExited) { & taskkill.exe /PID $proc.Id /T /F | Out-Null }

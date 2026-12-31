@@ -53,6 +53,31 @@ inline std::vector<Bounds> prepare(const Scene& scene,const LumaTraceCpuScene& c
     }
     return bounds;
 }
+// Expand only groups touched by rigid motion. Keeping old bounds is
+// conservative and avoids scanning stationary triangles on every frame.
+inline bool expandMoved(std::vector<Bounds>& bounds,const Scene& scene,
+                        const LumaTraceCpuScene& cpu,uint64_t since){
+    if(!since||!scene.gpuObjectTransformsOnly||!cpu.refitOnly||
+       cpu.objectToTriangle.size()!=scene.obj.size()||
+       bounds.size()!=(cpu.triangleCount+groupSize-1)/groupSize)return false;
+    bool found=false;
+    for(const auto index:scene.gpuMovedObjectIndices){
+        if(index>=scene.sourceObjects.size())return false;
+        const auto& object=scene.sourceObjects[index];
+        if(object.transformRevision<=since)continue;
+        const size_t first=object.firstTriangle,count=object.triangleCount;
+        if(first>scene.obj.size()||count>scene.obj.size()-first)return false;
+        found=true;
+        for(size_t i=first;i<first+count;++i){
+            const auto id=cpu.objectToTriangle[i];
+            if(id==0xffffffffu)continue;
+            if(id>=cpu.triangleCount)return false;
+            auto& b=bounds[id/groupSize];const auto& o=scene.obj[i];
+            b.add(o.a);b.add(o.b);b.add(o.c);
+        }
+    }
+    return found;
+}
 // LT1/LT2.5: factor invariants of each light out of the group x light loop.
 // Conservative fallback and comparisons match mayContribute exactly.
 struct PreparedLight {

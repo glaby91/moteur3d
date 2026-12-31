@@ -541,6 +541,7 @@ public:
                 sceneIdentity_!=scene.gpuCacheIdentity||sceneRevision_!=scene.gpuCacheRevision||
                 lumaTraceGeometryEnabled_!=(lumaBvh!=nullptr));
             if(!ensureDevice(error)||!ensureScene(scene,error,lumaBvh,rasterEscargot?queryBvh:nullptr,rasterEscargot))return false;
+            refreshOpticalMetadata(scene);
         }
         frameConstantsMemo_.beginFrame();lumaTraceCompute_.beginUploadFrame();
         lt25RangeCalls_=lt25RangeBytes_=lt25RangeFullBytes_=0;
@@ -2629,6 +2630,9 @@ private:
     }
 
     static std::array<float,4> objectGroundBounds(const Scene& scene){
+        // Authored V18 ground does not depend on the scene root. Moving an
+        // outer object must not invalidate an otherwise reusable GPU stream.
+        if(scene.finiteGround)return {};
         if(scene.root<0 || size_t(scene.root)>=scene.node.size())return {};
         const auto& b=scene.node[size_t(scene.root)];
         return {std::floor(b.mn.x-4.f),std::ceil(b.mx.x+4.f),
@@ -2779,9 +2783,7 @@ private:
            scene.gpuGeometryRevision<=ltGeometryRevision_ ||
            scene.gpuCacheRevision-sceneRevision_!=scene.gpuGeometryRevision-ltGeometryRevision_)
             return false;
-        // Optical moves invalidate the layout epoch in the adapter. The
-        // receiver catalogue is immutable between such invalidations.
-        if(scene.opticalPlanes.size()!=ltOpticalPlaneCount_)return false;
+        // Optical plane metadata is refreshed independently of the vertex stream.
         struct Range { uint32_t first,count; };
         std::vector<Range> ranges;
         for(const auto objectIndex:scene.gpuMovedObjectIndices) {
@@ -2797,7 +2799,7 @@ private:
                 if(opaque==0xffffffffu) {
                     if(ltTransparentIndex_[index]>=transparent_.size())return false;
                 } else if(uint64_t(opaque)*3u+3u>vertexCount_)return false;
-                if(index>=ltOpticalIndex_.size() || ltOpticalIndex_[index]!=0xffffffffu)return false;
+                if(index>=ltOpticalIndex_.size())return false;
             }
             ranges.push_back({object.firstTriangle,object.triangleCount});
         }
@@ -3008,6 +3010,39 @@ private:
         const uint64_t byGpu=gpuAvailable/(2u*bytesPerVertex);
         return size_t(std::max<uint64_t>(base,std::min<uint64_t>(ceiling,std::min(byCpu,byGpu))));
     }
+    // Rigid optical objects keep their geometry buffers. Plane IDs can still
+    // change when coplanar groups split or merge, including on stationary
+    // transparent triangles. Retag only the old and new optical members.
+    void refreshOpticalMetadata(const Scene& scene) {
+        if(opticalRevision_==scene.gpuParametersRevision)return;
+        zRuntime_.build(scene);
+        if(lumaTraceGeometryEnabled_ && ltObjectUpdates_ &&
+           ltOpticalIndex_.size()==scene.obj.size()) {
+            for(const auto index:ltOpticalTriangles_)ltOpticalIndex_[index]=0xffffffffu;
+            ltNextOpticalTriangles_.clear();
+            for(size_t p=0;p<scene.opticalPlanes.size();++p)
+                for(const auto index:scene.opticalPlanes[p].triangles)
+                    if(index<ltOpticalIndex_.size()) {
+                        ltOpticalIndex_[index]=uint32_t(p);
+                        ltNextOpticalTriangles_.push_back(index);
+                    }
+            const auto retag=[&](uint32_t index) {
+                const uint32_t slot=ltTransparentIndex_[index];
+                if(slot==0xffffffffu || slot>=transparent_.size())return;
+                const uint32_t plane=ltOpticalIndex_[index];
+                const uint32_t tag=plane==0xffffffffu?zreflect::noOptical:zreflect::opticalTag|plane;
+                for(auto& vertex:transparent_[slot].v)
+                    if(vertex.primitiveId!=tag) {
+                        vertex.primitiveId=tag;transparentUploaded_=false;
+                    }
+            };
+            for(const auto index:ltOpticalTriangles_)retag(index);
+            for(const auto index:ltNextOpticalTriangles_)retag(index);
+            ltOpticalTriangles_.swap(ltNextOpticalTriangles_);
+        }
+        opticalRevision_=scene.gpuParametersRevision;
+    }
+
     bool ensureScene(const Scene& scene,std::wstring& error,const LumaTraceBvh4* lumaBvh,const LumaTraceBvh4* opticalBvh=nullptr,bool rasterOptics=false) {
         cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxScene);
         const bool lumaTrace=lumaBvh!=nullptr;
@@ -3795,10 +3830,11 @@ private:
                 if(lumaCpuScene_.objectToTriangle[i]==0xffffffffu)ltTransparentIndex_[i]=transparentIndex++;
             if(transparentIndex!=transparent_.size())ltObjectUpdates_=false;
             ltOpticalIndex_.assign(scene.obj.size(),0xffffffffu);
-            ltOpticalPlaneCount_=scene.opticalPlanes.size();ltOpticalTriangleCount_=0;
+            ltOpticalTriangles_.clear();ltNextOpticalTriangles_.clear();
             for(size_t p=0;p<scene.opticalPlanes.size();++p)for(const auto index:scene.opticalPlanes[p].triangles) {
-                if(index<ltOpticalIndex_.size())ltOpticalIndex_[index]=uint32_t(p);
-                ++ltOpticalTriangleCount_;
+                if(index<ltOpticalIndex_.size()) {
+                    ltOpticalIndex_[index]=uint32_t(p);ltOpticalTriangles_.push_back(index);
+                }
             }
             prepareLtInstances(scene);
         }
@@ -3807,6 +3843,7 @@ private:
         foliageInstancingEnabled_=useFoliageInstancing;
         lumaTraceGeometryEnabled_=lumaTrace;
         escargotReceiverGeometryEnabled_=rasterOptics;
+        opticalRevision_=scene.gpuParametersRevision;
         return true;
     }
     bool ensureTargets(int w,int h,unsigned msaa,std::wstring& error,bool hdr) {
@@ -4188,11 +4225,12 @@ private:
     std::unordered_map<uint32_t,size_t> ltSlotByFirst_;
     std::vector<DrawChunk> ltStaticChunks_;
     std::vector<uint8_t> ltStaticVisibility_,ltSlotVisibility_;
-    std::vector<uint32_t> ltOpticalIndex_,ltTransparentIndex_;
+    std::vector<uint32_t> ltOpticalIndex_,ltTransparentIndex_,ltOpticalTriangles_,ltNextOpticalTriangles_;
     const uint32_t* ltReceiverData_=nullptr;
     size_t ltReceiverCount_=0;
     uint64_t ltLayoutRevision_=0;
-    size_t ltOpticalPlaneCount_=0,ltOpticalTriangleCount_=0,ltKnownBatchCount_=0;
+    size_t ltKnownBatchCount_=0;
+    uint64_t opticalRevision_=0;
     RasterUpdates rasterUpdates_;
     uint64_t rasterRevision_=0,rasterLayoutRevision_=0;
     std::array<float,4> rasterGroundBounds_{};

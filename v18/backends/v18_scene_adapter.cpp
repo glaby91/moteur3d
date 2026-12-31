@@ -534,19 +534,6 @@ void updateObjectVisibilityBounds(Scene& scene) {
     }
 }
 
-// Cache exact optical ownership so ordinary animation can avoid a full scan.
-void indexOpticalRanges(const Scene& scene,std::unordered_map<uint64_t,AdaptedScene::ItemRange>& ranges) {
-    std::vector<uint32_t> triangles;
-    for(const auto& plane:scene.opticalPlanes)
-        triangles.insert(triangles.end(),plane.triangles.begin(),plane.triangles.end());
-    std::sort(triangles.begin(),triangles.end());
-    for(auto& entry:ranges){
-        auto& range=entry.second;
-        const auto it=std::lower_bound(triangles.begin(),triangles.end(),uint32_t(range.first));
-        range.opticalIndexed=it!=triangles.end() && *it<uint32_t(range.first+range.count);
-    }
-}
-
 bool rigidTransform(const QMatrix4x4& matrix) {
     // Translation and rotation preserve planar eligibility. Scaling or shear
     // can change it, so those transforms require a catalogue refresh.
@@ -813,8 +800,13 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
     addDatabaseResource(*database, QStringLiteral("materials"), materialEntries);
     database->manifest = QJsonObject{{QStringLiteral("schema"), QStringLiteral("warp.v18.adapter/1")}};
     // The retained optical renderer requires its authored plane catalogue.
-    m3d::zreflect::catalogue(*runtime,*database,database->manifest,{},&runtime->renderScene.opticalPlanes);
-    indexOpticalRanges(runtime->renderScene,ranges);
+    auto opticalCatalogue=std::make_shared<m3d::zreflect::RuntimeCatalogue>();
+    opticalCatalogue->initialize(*runtime,*database,database->manifest);
+    if(!opticalCatalogue->update(*runtime,{},runtime->renderScene.opticalPlanes)) {
+        error="V18 optical catalogue initialization failed";return false;
+    }
+    for(auto& entry:ranges)
+        entry.second.opticalCandidate=opticalCatalogue->candidate(entry.second.sourceObject);
     for(size_t i=0;i<runtime->renderScene.sourceObjects.size();++i)
         output.visibilityGroups[runtime->renderScene.sourceObjects[i].id].push_back(i);
 
@@ -822,6 +814,7 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
         output.boxByFirstTriangle.emplace(runtime->renderScene.sourceBoxes[i].firstTriangle,i);
     output.runtime = std::move(runtime);
     output.database = std::move(database);
+    output.opticalCatalogue=std::move(opticalCatalogue);
     output.items = std::move(ranges);
     return true;
 }
@@ -884,10 +877,8 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
     }
     for (auto& change : changes) {
         auto& range=*change.range;
-        // Promote a previously unique opaque mesh on first movement. Existing
-        // repeated meshes already have a batch. Optical geometry keeps its
-        // original submission path.
-        if(range.allowDynamicInstance && !range.opticalIndexed &&
+        // Optical geometry keeps its original submission path.
+        if(range.allowDynamicInstance && !range.opticalCandidate &&
            range.meshBatch==size_t(-1) && range.count>0) {
             bool invertible=false;
             const QMatrix4x4 inverse=matrixFromColumns(range.world.data()).inverted(&invertible);
@@ -1017,16 +1008,26 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
     }
     adapted.transformTimings.visibilityMs=milliseconds(visibilityStart);
     const auto opticalStart=std::chrono::steady_clock::now();
-    // Optical catalogues can change even when triangle topology is unchanged.
-    const bool opticalMoved=std::any_of(changes.begin(),changes.end(),
-        [](const Change& change){return change.range->opticalIndexed || !rigidTransform(change.relative);});
+    // Rigid motion preserves triangle topology even for optical materials.
+    // Update optical planes independently of geometry-layout invalidation.
+    const bool rigid=std::all_of(changes.begin(),changes.end(),
+        [](const Change& change){return rigidTransform(change.relative);});
+    std::vector<size_t> opticalChanges;
+    for(const auto& change:changes)
+        if(change.range->opticalCandidate)opticalChanges.push_back(change.range->sourceObject);
     if(!changes.empty()) {
-        if(opticalMoved)scene.markGpuGeometryChanged();
+        if(!rigid)scene.markGpuGeometryChanged();
         else scene.markGpuObjectTransformsChanged();
     }
-    if (opticalMoved && adapted.database) {
-        m3d::zreflect::catalogue(*adapted.runtime,*adapted.database,adapted.database->manifest,{},&scene.opticalPlanes);
-        indexOpticalRanges(scene,adapted.items);
+    if(!opticalChanges.empty()) {
+        bool planesChanged=false;
+        if(!adapted.opticalCatalogue ||
+           !adapted.opticalCatalogue->update(*adapted.runtime,opticalChanges,scene.opticalPlanes,&planesChanged,rigid)) {
+            error="V18 optical catalogue update failed";return false;
+        }
+        // Optical plane descriptors are derived scene parameters. Keep their
+        // revision separate from the mesh layout while notifying all backends.
+        if(planesChanged)++scene.gpuParametersRevision;
     }
     adapted.transformTimings.opticalMs=milliseconds(opticalStart);
     return true;

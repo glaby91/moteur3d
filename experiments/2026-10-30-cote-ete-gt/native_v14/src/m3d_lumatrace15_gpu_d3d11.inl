@@ -7,6 +7,7 @@ void Compute::resetSurface() noexcept {
     surfaceMapSrv_.Reset();surfaceChartsSrv_.Reset();surfaceJobsSrv_.Reset();surfaceVisibilitySrv_.Reset();surfaceAtlasSrv_.Reset();
     surfaceVisibilityUav_.Reset();surfaceAtlasUav_.Reset();surfaceVisShader_.Reset();surfaceAtlasShader_.Reset();
     surfaceConfigured_=surfaceCacheValid_=surfaceUpdated_=surfaceVisibilityUpdated_=false;
+    surfaceRefitPending_=false;
     surfacePreviousCharts_={};surfacePreviousJobs_={};
     surfaceVertexKey_=surfaceIndexKey_=surfaceRayKey_=nullptr;
     radianceCacheValid_=probeCacheValid_=false;
@@ -98,7 +99,7 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
     if(!surfaceCacheValid_||sk!=surfaceKey_||!sameResources){
         const bool reuse=m3d::lt25::profileOverride?m3d::lt25::profileOverride==25:[](){const char* v=std::getenv("CSE_WARP_LT25_OPT_SURFACE_REUSE");if(v)return std::strcmp(v,"0")!=0;const char* g=std::getenv("CSE_WARP_LT25_GLOBAL");return !g||std::strcmp(g,"0")!=0;}();
         const uint32_t oldVisibility=surfacePlan_.visibility;
-        const bool sameGeometry=reuse&&surfaceCacheValid_&&sameResources&&scene.gpuCacheIdentity&&scene.gpuCacheRevision&&
+        const bool sameGeometry=reuse&&(surfaceCacheValid_||surfaceRefitPending_)&&sameResources&&scene.gpuCacheIdentity&&scene.gpuCacheRevision&&
             cpu->sceneIdentity==scene.gpuCacheIdentity&&cpu->sceneRevision==scene.gpuCacheRevision&&
             std::memcmp(&key.lights,reinterpret_cast<const unsigned char*>(surfaceKey_.data())+offsetof(Params,lights),sizeof(key.lights))==0&&
             surfaceKey_[offsetof(Params,geometryLayout)/sizeof(uint32_t)]==key.geometryLayout[0];
@@ -111,8 +112,9 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
         const auto equalBytes=[](const auto& a,const auto& b){
             return a.size()==b.size()&&(a.empty()||std::memcmp(a.data(),b.data(),a.size()*sizeof(a[0]))==0);
         };
-        const bool visibilityReused=sameGeometry&&oldVisibility==surfacePlan_.visibility&&
+        const bool visibilityReused=sameGeometry&&!surfacePlan_.visibilityGeometryChanged&&oldVisibility==surfacePlan_.visibility&&
             equalBytes(surfacePreviousCharts_,surfacePlan_.gpu)&&equalBytes(surfacePreviousJobs_,surfacePlan_.jobs);
+        const bool atlasReused=visibilityReused&&sk==surfaceKey_;
         p.surfaceControls[0]=uint32_t(surfacePlan_.gpu.size());
         p.surfaceControls[1]=uint32_t(surfacePlan_.jobs.size());
         p.surfaceControls[2]=surfacePlan_.visibility;
@@ -144,15 +146,17 @@ bool Compute::dispatchSurface(ID3D11DeviceContext* context,ID3D11ShaderResourceV
             surfaceVisibilityUpdated_=true;
             context->CSSetUnorderedAccessViews(4,1,&nullUav,nullptr);
         }
-        ID3D11ShaderResourceView* visSrv=surfaceVisibilitySrv_.Get();context->CSSetShaderResources(13,1,&visSrv);
-        ID3D11UnorderedAccessView* atlas=surfaceAtlasUav_.Get();context->CSSetUnorderedAccessViews(5,1,&atlas,nullptr);
-        context->CSSetShader(surfaceAtlasShader_.Get(),nullptr,0);
-        if(surfacePlan_.activeAtlasCount)context->Dispatch((lumatrace15::side*lumatrace15::side+63)/64,surfacePlan_.activeAtlasCount,1);
-        context->CSSetUnorderedAccessViews(5,1,&nullUav,nullptr);
+        if(!atlasReused) {
+            ID3D11ShaderResourceView* visSrv=surfaceVisibilitySrv_.Get();context->CSSetShaderResources(13,1,&visSrv);
+            ID3D11UnorderedAccessView* atlas=surfaceAtlasUav_.Get();context->CSSetUnorderedAccessViews(5,1,&atlas,nullptr);
+            context->CSSetShader(surfaceAtlasShader_.Get(),nullptr,0);
+            if(surfacePlan_.activeAtlasCount)context->Dispatch((lumatrace15::side*lumatrace15::side+63)/64,surfacePlan_.activeAtlasCount,1);
+            context->CSSetUnorderedAccessViews(5,1,&nullUav,nullptr);
+        }else surfaceReused_=true;
         ID3D11ShaderResourceView* clearCS[22]{};context->CSSetShaderResources(0,22,clearCS);
         context->CSSetShader(nullptr,nullptr,0);
         surfaceKey_=sk;surfaceVertexKey_=vertices;surfaceIndexKey_=indices;surfaceRayKey_=sharedRaySrv_.Get();
-        surfaceCacheValid_=surfaceUpdated_=true;
+        surfaceCacheValid_=true;surfaceUpdated_=!atlasReused;surfaceRefitPending_=false;
     }else{
         surfaceReused_=true;
         p.surfaceControls[0]=uint32_t(surfacePlan_.gpu.size());

@@ -229,20 +229,23 @@ bool Compute::prepare(ID3D11Device* device,const LumaTraceBvh4& bvh,
         partialRadiancePending_=keepRadiance && tracked;
         partialProbesPending_=keepProbes && tracked;
         radianceCacheValid_=false;probeCacheValid_=false;
-        adaptiveMaskValid_=false;adaptiveBoundsPrepared_=false;adaptiveBounds_.clear();
+        adaptiveMaskValid_=false;adaptiveBoundsPrepared_=false;
         zeroMask_.fill(0);zeroTriangles_=0;lightIndexReady_=false;
         paramsMemo_.invalidate();
         if(surfaceReady() && surfacePlan_.canRetain(scene,cpuScene,geometryRevision_)) {
             // Chart members are still at the same world positions. Occlusion
-            // may have changed, so schedule a fresh visibility and atlas pass.
+            // is checked against the moved objects when scheduling.
+            surfaceRefitPending_=surfaceRefitPending_||surfaceCacheValid_;
             surfaceCacheValid_=surfaceUpdated_=surfaceVisibilityUpdated_=false;
         } else resetSurface();
         resetExtended();
         prepareRayInstances(device,context.Get(),scene,cpuScene,bvh,true);
         if(adaptive||hadBounds){
-            adaptiveBounds_=lightUpdates_.valid?lightUpdates_.groups:lumatrace_adaptive::prepare(scene,cpuScene);
+            if(lightUpdates_.valid)adaptiveBounds_=lightUpdates_.groups;
+            else if(!hadBounds || !lumatrace_adaptive::expandMoved(adaptiveBounds_,scene,cpuScene,geometryRevision_))
+                adaptiveBounds_=lumatrace_adaptive::prepare(scene,cpuScene);
             adaptiveBoundsPrepared_=true;
-        }
+        }else adaptiveBounds_.clear();
         sceneRevision_=cpuScene.sceneRevision;geometryRevision_=scene.gpuGeometryRevision;
         return true;
     }

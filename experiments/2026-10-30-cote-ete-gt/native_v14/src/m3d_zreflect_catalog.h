@@ -1,5 +1,5 @@
 #pragma once
-// Restrictive offline catalogue. It is not yet consumed by the GPU renderer.
+// Optical catalogue for offline diagnostics and the runtime renderer.
 #include "m3d_v16_bridge.h"
 #include "m3d_zreflect_geometry.h"
 #include "m3d_zreflect_index.h"
@@ -38,10 +38,14 @@ inline QHash<QString,QJsonObject> authored(const v16::SceneDatabase& db,const QS
 }
 struct Group{Patch patch;std::set<int> objects;bool explicitEnable=false;};
 inline void mergePatch(std::map<PlaneKey,std::vector<Group>>& groups,const Scene& scene,
-                       Patch p,int objectIndex,bool enabled){
+                       const Patch& p,int objectIndex,bool enabled){
     const auto k=key(p.normal,p.offset);
     Group* g=neighboringMatch(groups,k,[&](const Group& item){
         if(item.patch.side!=p.side||dot(item.patch.normal,p.normal)<.999999f)return false;
+        // Extraction already proved every member against this exact plane.
+        if(item.patch.normal.x==p.normal.x&&item.patch.normal.y==p.normal.y&&
+           item.patch.normal.z==p.normal.z&&item.patch.offset==p.offset)
+            return !p.triangles.empty()&&samePlane(item.patch,scene.obj[p.triangles.front()],p.normal);
         for(auto id:p.triangles)if(!samePlane(item.patch,scene.obj[id],p.normal))return false;
         return true;
     });
@@ -50,8 +54,100 @@ inline void mergePatch(std::map<PlaneKey,std::vector<Group>>& groups,const Scene
     g->patch.area+=p.area;g->patch.triangles.insert(g->patch.triangles.end(),p.triangles.begin(),p.triangles.end());
     g->objects.insert(objectIndex);g->explicitEnable|=enabled;
 }
+
+// Keep the extraction per authored draw item. Rigid motion only changes the
+// patches of the affected items; grouping is repeated in original item order
+// so the result follows the same policy as the full catalogue.
+class RuntimeCatalogue {
+    struct Entry {
+        bool candidate=false,water=false,enabled=false,rigidIneligible=false;
+        std::vector<Patch> patches;
+    };
+    std::vector<Entry> entries_;
+    Policy policy_{};
+public:
+    bool candidate(size_t index) const noexcept {
+        return index<entries_.size() && entries_[index].candidate;
+    }
+    void initialize(const v16::Runtime& rt,const v16::SceneDatabase& db,
+                    const QJsonObject& manifest,const Policy& policy={}) {
+        policy_=policy;
+        const auto instances=authored(db,"instances"),materials=authored(db,"materials");
+        const auto& scene=rt.renderScene;
+        entries_.assign(rt.objects.size(),{});
+        for(size_t i=0;i<rt.objects.size();++i) {
+            const auto& object=rt.objects[i];
+            const auto src=instances.value(object.id),matSrc=materials.value(object.material);
+            const auto perm=resolvePermission(src,matSrc,manifest);
+            if(perm==Permission::Disabled||perm==Permission::Invalid)continue;
+            const int first=object.firstTriangle,count=object.triangleCount;
+            if(first<0||count<=0||size_t(first)>scene.obj.size()||
+               size_t(count)>scene.obj.size()-size_t(first))continue;
+            const auto id=scene.obj[size_t(first)].mat;
+            if(id>=scene.mat.size())continue;
+            const auto& mat=scene.mat[id];
+            const bool water=mat.waterSurface||(!mat.surfaceAuthored&&mat.name=="cse_pool_water");
+            const double rough=matSrc.value("roughness").toDouble(.72);
+            const bool mirror=matSrc.value("opticalMirror").toBool(false);
+            const bool smoothMetal=std::isfinite(rough)&&rough>=0&&rough<=.35&&mat.metallic>=.50f;
+            if((!water&&!mirror&&!smoothMetal&&mat.transmissionPercent==0)||
+               !(water||mirror||smoothMetal||perm==Permission::Auto||perm==Permission::Enabled))continue;
+            if(!opticalEligible(water,mirror,double(mat.transmissionPercent)/100.,
+                                mat.metallic,rough,perm,policy_)&&!(water||smoothMetal))continue;
+            auto& entry=entries_[i];
+            entry.candidate=true;entry.water=water;entry.enabled=perm==Permission::Enabled;
+            entry.patches=extractSlab(scene,first,count,water,entry.enabled,policy_);
+            // A rigid transform cannot turn a curved object into a slab.
+            // Water may become horizontal later, so test its shape separately.
+            entry.rigidIneligible=entry.patches.empty()&&(!water||
+                extractSlab(scene,first,count,false,entry.enabled,policy_).empty());
+        }
+    }
+    bool update(const v16::Runtime& rt,const std::vector<size_t>& changed,
+                std::vector<OpticalPlane>& planes,bool* planesChanged=nullptr,bool rigid=true) {
+        if(entries_.size()!=rt.objects.size())return false;
+        for(size_t i:changed)if(i>=entries_.size())return false;
+        const auto& scene=rt.renderScene;
+        bool affected=false;
+        for(size_t i:changed) {
+            auto& entry=entries_[i];
+            if(!entry.candidate)continue;
+            if(rigid&&entry.rigidIneligible)continue;
+            const auto& object=rt.objects[i];
+            affected|=!entry.patches.empty();
+            entry.patches=extractSlab(scene,object.firstTriangle,object.triangleCount,
+                                     entry.water,entry.enabled,policy_);
+            if(!rigid)entry.rigidIneligible=entry.patches.empty()&&(!entry.water||
+                extractSlab(scene,object.firstTriangle,object.triangleCount,false,entry.enabled,policy_).empty());
+            affected|=!entry.patches.empty();
+        }
+        if(planesChanged) {
+            *planesChanged=affected;
+            if(!affected)return true;
+        }
+        std::map<PlaneKey,std::vector<Group>> groups;
+        for(size_t i=0;i<entries_.size();++i)
+            for(const auto& patch:entries_[i].patches)
+                mergePatch(groups,scene,patch,int(i),entries_[i].enabled);
+        std::vector<OpticalPlane> result;
+        for(const auto& bucket:groups)for(const auto& group:bucket.second) {
+            const auto& p=group.patch;
+            result.push_back({p.normal,p.bounds.lo,p.bounds.hi,p.offset,p.area,p.side,
+                              group.explicitEnable,p.triangles});
+        }
+        planes.swap(result);
+        return true;
+    }
+};
+
 inline QJsonObject catalogue(const v16::Runtime& rt,const v16::SceneDatabase& db,
                             const QJsonObject& manifest,const Policy& policy={},std::vector<OpticalPlane>* runtimePlanes=nullptr){
+    if(runtimePlanes) {
+        RuntimeCatalogue cache;
+        cache.initialize(rt,db,manifest,policy);
+        cache.update(rt,{},*runtimePlanes);
+        return {};
+    }
     const auto instances=authored(db,"instances"),materials=authored(db,"materials");
     const auto& scene=rt.renderScene;QJsonArray objects,planes,lights,diagnostics,cameras;
     std::map<PlaneKey,std::vector<Group>> groups;int optical=0,rejectedGeometry=0,refused=0;
@@ -67,13 +163,7 @@ inline QJsonObject catalogue(const v16::Runtime& rt,const v16::SceneDatabase& db
         // Nominal source roughness is not roughnessScale or sampled texture roughness.
         double rough=matSrc.value("roughness").toDouble(.72);
         const bool mirror=matSrc.value("opticalMirror").toBool(false);
-        // Include authored mirrors and smooth metals in the same runtime
-        // catalogue. Explicitly disabled or invalid permissions were rejected above.
-        const bool smoothMetal=std::isfinite(rough)&&rough>=0&&rough<=.35&&mat.metallic>=.50f;
-        if(runtimePlanes&&(!water&&!mirror&&!smoothMetal&&mat.transmissionPercent==0 ||
-            !(water||mirror||smoothMetal||perm==Permission::Auto||perm==Permission::Enabled)))continue;
-        if(!opticalEligible(water,mirror,double(mat.transmissionPercent)/100.,mat.metallic,rough,perm,policy) &&
-           !(runtimePlanes&&(water||smoothMetal)))continue;
+        if(!opticalEligible(water,mirror,double(mat.transmissionPercent)/100.,mat.metallic,rough,perm,policy))continue;
         ++optical;
         auto patches=extractSlab(scene,first,count,water,perm==Permission::Enabled,policy);
         if(patches.empty()){
@@ -90,15 +180,7 @@ inline QJsonObject catalogue(const v16::Runtime& rt,const v16::SceneDatabase& db
             {"ior",mat.refractiveIndex},{"dielectricF0",dielectricF0(mat.refractiveIndex)},
             {"reflectivityPercent",int(mat.reflectivityPercent)},{"transmissionPercent",int(mat.transmissionPercent)},
             {"metallic",mat.metallic},{"roughnessNominal",rough},{"roughnessScale",mat.roughnessScale},{"waterSurface",water}});
-        for(auto& patch:patches)mergePatch(groups,scene,std::move(patch),objectIndex,perm==Permission::Enabled);
-    }
-    if(runtimePlanes){
-        runtimePlanes->clear();
-        for(const auto& kv:groups)for(const auto& g:kv.second){
-            const auto& p=g.patch;
-            runtimePlanes->push_back({p.normal,p.bounds.lo,p.bounds.hi,p.offset,p.area,p.side,g.explicitEnable,p.triangles});
-        }
-        return {};
+        for(const auto& patch:patches)mergePatch(groups,scene,patch,objectIndex,perm==Permission::Enabled);
     }
     std::vector<const Group*> ordered;
     std::vector<IndexedPlane> descriptors;

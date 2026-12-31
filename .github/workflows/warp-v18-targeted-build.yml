@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.selective_base == ''
+    if: (github.event_name == 'push' && !contains(github.event.head_commit.message, '[warp-targeted]')) || (github.event_name == 'workflow_dispatch' && inputs.selective_base == '')
     outputs:
       package_name: ${{ steps.package.outputs.name }}
     runs-on: windows-2022
@@ -353,7 +353,9 @@ jobs:
 
   selective-build:
     name: Selective Windows modules
-    if: github.event_name == 'workflow_dispatch' && inputs.selective_base != '' && github.ref_type == 'branch'
+    if: github.ref_type == 'branch' && ((github.event_name == 'workflow_dispatch' && inputs.selective_base != '') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[warp-targeted]')))
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
@@ -388,15 +390,26 @@ jobs:
           stripdown: true
           install_swiftshader: false
       - name: Verify the base release and select targets
+        id: base
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_COMMIT: ${{ inputs.selective_base }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          python .github/scripts/warp_selective_build.py prepare --base "$env:BASE_COMMIT" --head "$env:GITHUB_SHA" --branch "$env:GITHUB_REF_NAME" --repository "$env:GITHUB_REPOSITORY" --directory "$env:RUNNER_TEMP/warp-selective"
+          $base = $env:BASE_COMMIT
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $base = $env:PUSH_BEFORE
+            if ($env:HEAD_MESSAGE -match '\[warp-base=([0-9a-f]{40})\]') { $base = $Matches[1] }
+          }
+          if ($base -notmatch '^[0-9a-f]{40}$') { throw 'A full base commit is required' }
+          python .github/scripts/warp_selective_build.py prepare --base "$base" --head "$env:GITHUB_SHA" --branch "$env:GITHUB_REF_NAME" --repository "$env:GITHUB_REPOSITORY" --directory "$env:RUNNER_TEMP/warp-selective"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "sha=$base" >> $env:GITHUB_OUTPUT
+          "WARP_SELECTIVE_BASE=$base" >> $env:GITHUB_ENV
       - name: Configure selective targets
         run: |
-          cmake -S v18 -B build-select -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=OFF -DWARP_SELECTIVE_BUILD=ON -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
+          cmake -S v18 -B build-select -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DBUILD_TESTING=ON -DWARP_SELECTIVE_BUILD=ON -DWARP_BUILD_DX11_VIEWER=ON -DWARP_BUILD_BACKEND_MODULES=ON -DM3D_REQUIRE_VULKAN=ON "-DWARP_GIT_SHA=$env:GITHUB_SHA" "-DWARP_GIT_BRANCH=$env:GITHUB_REF_NAME"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python .github/scripts/warp_selective_build.py check-toolchain --directory "$env:RUNNER_TEMP/warp-selective" --build build-select
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -405,6 +418,12 @@ jobs:
           $plan = Get-Content "$env:RUNNER_TEMP/warp-selective/plan.json" -Raw | ConvertFrom-Json
           $targets = @($plan.targets)
           cmake --build build-select --config Release --target @targets --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test moving geometry and optical catalogues
+        run: |
+          cmake --build build-select --config Release --target warp_v18_lt_motion_catalogue_test warp_v18_optical_motion_catalogue_test --parallel 3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build-select -C Release -R '^warp_v18_(lt_motion_catalogue_test|optical_motion_catalogue_test)$' --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble verified runtime and module archive
         run: |
@@ -415,12 +434,11 @@ jobs:
           python -m unittest discover -s v18/tests -p test_selective_build.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Publish update
-        if: inputs.publish_selective
+        if: github.event_name == 'push' || inputs.publish_selective
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_COMMIT: ${{ inputs.selective_base }}
         run: |
-          python .github/scripts/publish_warp_update.py --input "$env:RUNNER_TEMP/warp-selective/runtime" --output "$env:RUNNER_TEMP/warp-selective/release" --branch "$env:GITHUB_REF_NAME" --commit "$env:GITHUB_SHA" --repository "$env:GITHUB_REPOSITORY" --module-archive "$env:RUNNER_TEMP/warp-selective/CSE-WARP-Modules-x64.zip" --base-commit "$env:BASE_COMMIT"
+          python .github/scripts/publish_warp_update.py --input "$env:RUNNER_TEMP/warp-selective/runtime" --output "$env:RUNNER_TEMP/warp-selective/release" --branch "$env:GITHUB_REF_NAME" --commit "$env:GITHUB_SHA" --repository "$env:GITHUB_REPOSITORY" --module-archive "$env:RUNNER_TEMP/warp-selective/CSE-WARP-Modules-x64.zip" --base-commit "$env:WARP_SELECTIVE_BASE"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
@@ -432,9 +450,9 @@ jobs:
           retention-days: 14
 
   verify-published-update:
-    name: Verify automatic update from WARP 18.059
-    needs: publish-update
-    if: github.ref_type == 'branch'
+    name: Verify automatic update
+    needs: [publish-update, selective-build]
+    if: always() && github.ref_type == 'branch' && (needs.publish-update.result == 'success' || (needs.selective-build.result == 'success' && (github.event_name == 'push' || inputs.publish_selective)))
     runs-on: windows-2022
     timeout-minutes: 30
     permissions:
@@ -448,5 +466,9 @@ jobs:
         env:
           QT_QPA_PLATFORM: windows
           CSE_WARP_UPDATE_GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_COMMIT: ${{ needs.selective-build.outputs.base }}
         run: |
-          ./v18/tests/verify_published_update.ps1 -ExpectedCommit "$env:GITHUB_SHA" -ExpectedBranch "$env:GITHUB_REF_NAME" -WorkDir "$env:RUNNER_TEMP/real WARP update"
+          $arguments = @{ ExpectedCommit=$env:GITHUB_SHA; ExpectedBranch=$env:GITHUB_REF_NAME; WorkDir="$env:RUNNER_TEMP/real WARP update" }
+          if ($env:BASE_COMMIT) { $arguments.BaseCommit=$env:BASE_COMMIT }
+          ./v18/tests/verify_published_update.ps1 @arguments

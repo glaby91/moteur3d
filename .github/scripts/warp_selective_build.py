@@ -18,6 +18,9 @@ CORE_FILES = {
     NATIVE + name for name in (
         "m3d_directx11.cpp", "m3d_directx11_mesh.h", "m3d_generic_instances.h",
         "m3d_ssr_d3d11.h", "m3d_ssr_shader.h",
+        "m3d_lumatrace_gpu_d3d11.cpp", "m3d_lumatrace_gpu_d3d11.h",
+        "m3d_lumatrace15_gpu_d3d11.inl", "m3d_lumatrace15_plan.h",
+        "m3d_lumatrace_adaptive.h",
     )
 }
 RENDERERS = {
@@ -27,7 +30,8 @@ RENDERERS = {
     "v17/moteur3d_v17_render_compute.cpp": ("dx11_compute",),
     "v17/moteur3d_v17_render_lumatrace.cpp": ("dx11_raster", "lumatrace"),
 }
-COMMON_BACKEND = {"v18/backends/backend_module.cpp", "v18/backends/v18_scene_adapter.cpp"}
+COMMON_BACKEND = {"v18/backends/backend_module.cpp", "v18/backends/v18_scene_adapter.cpp",
+                  "v18/backends/v18_scene_adapter.h", NATIVE + "m3d_zreflect_catalog.h"}
 MODULE_TARGETS = {
     "v18_viewer": (), "benchmark_catalog_v18": (),
     "d3d11_raster": ("dx11_raster", "lumatrace"),
@@ -35,7 +39,22 @@ MODULE_TARGETS = {
     "ssr_d3d11": ("dx11_raster", "lumatrace"),
     "cpu_renderer": ("cpu_gi",), "vulkan_raster": ("vulkan",),
     "d3d11_compute": ("dx11_compute",), "lumatrace2": ("dx11_raster", "lumatrace"),
+    "lumatrace_gpu_compute": ("dx11_raster", "lumatrace"),
+    "lumatrace_adaptive": ("dx11_raster", "lumatrace"),
+    "zreflect_optical": BACKENDS, "object_first_visibility": BACKENDS,
 }
+
+# Only these test registrations may change without rebuilding the whole package.
+MOTION_TEST_CMAKE = '''    add_executable(warp_v18_lt_motion_catalogue_test tests/lt_motion_catalogue_test.cpp)
+    target_include_directories(warp_v18_lt_motion_catalogue_test PRIVATE "${V18_NATIVE_SRC}" "${V18_NATIVE_SRC}/..")
+    add_test(NAME warp_v18_lt_motion_catalogue_test COMMAND warp_v18_lt_motion_catalogue_test)
+    set_tests_properties(warp_v18_lt_motion_catalogue_test PROPERTIES LABELS "quick;v18;lumatrace;motion")
+    add_executable(warp_v18_optical_motion_catalogue_test tests/optical_motion_catalogue_test.cpp)
+    target_include_directories(warp_v18_optical_motion_catalogue_test PRIVATE "${V18_NATIVE_SRC}" "${V18_NATIVE_SRC}/..")
+    target_link_libraries(warp_v18_optical_motion_catalogue_test PRIVATE Qt6::Core)
+    add_test(NAME warp_v18_optical_motion_catalogue_test COMMAND warp_v18_optical_motion_catalogue_test)
+    set_tests_properties(warp_v18_optical_motion_catalogue_test PROPERTIES LABELS "quick;v18;optics;motion")
+'''
 
 
 def run(*args, binary=False):
@@ -118,6 +137,16 @@ def plan_build(base, head, branch):
             targets.update(RENDERERS[path])
         elif path in COMMON_BACKEND and status == "M":
             targets.update(BACKENDS)
+        elif path == "v18/CMakeLists.txt" and status == "M":
+            old = run("git", "show", f"{base}:{path}")
+            new = run("git", "show", f"{head}:{path}")
+            if new.count(MOTION_TEST_CMAKE) != 1 or new.replace(MOTION_TEST_CMAKE, "", 1) != old:
+                raise ValueError("CMake runtime configuration changed; use a full build")
+        elif path in {"v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
+                      "v18/tests/verify_published_update.ps1"}:
+            pass
+        elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml"}:
+            pass
         elif re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.(ps1|json)", path):
             overlays[path] = "tools/scenarios/" + PurePosixPath(path).name
         elif path.startswith("v18/docs/") and path.endswith(".md"):

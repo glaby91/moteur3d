@@ -9,6 +9,8 @@
 #include <string>
 #include <unordered_map>
 
+namespace m3d::zreflect { class RuntimeCatalogue; }
+
 namespace cse::warp::v18backends {
 
 struct AdaptedScene {
@@ -17,7 +19,7 @@ struct AdaptedScene {
         std::size_t sourceObject = 0;
         std::array<float, 16> world{};
         std::size_t meshBatch=std::size_t(-1),meshInstance=std::size_t(-1);
-        bool opticalIndexed=false;
+        bool opticalCandidate=false;
         bool allowDynamicInstance=false;
     };
     struct TransformTimings {
@@ -31,6 +33,7 @@ struct AdaptedScene {
     std::unordered_map<std::size_t,ShadowBounds> shadowDirtyBounds;
     std::shared_ptr<m3d::v16::Runtime> runtime;
     std::shared_ptr<m3d::v16::SceneDatabase> database;
+    std::shared_ptr<m3d::zreflect::RuntimeCatalogue> opticalCatalogue;
     std::unordered_map<uint64_t, ItemRange> items;
     std::unordered_map<uint32_t,std::size_t> boxByFirstTriangle;
     std::unordered_map<uint64_t,std::vector<std::size_t>> visibilityGroups;
