@@ -7,6 +7,8 @@
 namespace cse::v17render {
 namespace {
 thread_local m3d::vulkan::escargotSpirv::PlanSession escargotSession;
+thread_local std::weak_ptr<scenecompat::Runtime> ownershipScene;
+thread_local uint64_t ownershipLayout=0;
 BackendResult renderStandardVulkan(const Request& request,const m3d::Camera& camera,const m3d::ShadowMap& shadow){
     BackendResult result;const auto& scene=request.scene->renderScene;
     m3d::releaseDirectX11NativeForCurrentThread();
@@ -53,11 +55,21 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
     BackendResult optical;
     if(!request.sceneDatabase){optical.reason=L"Z-Escargot-SPIR-V: scène sans base de données.";return optical;}
     auto& runtime=*request.scene;
-    std::vector<uint32_t> owners;
-    if(!m3d::escargot::objectMap(runtime,owners)){optical.reason=L"Z-Escargot-SPIR-V: plages d’objets invalides.";return optical;}
-    if(runtime.renderScene.escargotReceiverIds!=owners){
-        runtime.renderScene.escargotReceiverIds=std::move(owners);
-        runtime.renderScene.markGpuGeometryChanged();escargotSession.reset();
+    auto& scene=runtime.renderScene;
+    // Ownership depends on triangle layout, not on rigid world transforms.
+    // Validate it once per layout instead of scanning every triangle per frame.
+    if(ownershipScene.lock()!=request.scene || ownershipLayout!=scene.gpuGeometryLayoutRevision ||
+       scene.escargotReceiverIds.size()!=scene.obj.size()) {
+        cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalCatalogue);
+        std::vector<uint32_t> owners;
+        if(!m3d::escargot::objectMap(runtime,owners)) {
+            optical.reason=L"Z-Escargot-SPIR-V: plages d’objets invalides.";return optical;
+        }
+        if(scene.escargotReceiverIds!=owners) {
+            scene.escargotReceiverIds=std::move(owners);
+            scene.markGpuGeometryChanged();escargotSession.reset();
+        }
+        ownershipScene=request.scene;ownershipLayout=scene.gpuGeometryLayoutRevision;
     }
     std::string planError;
     const bool ze2=EscargotConfig::read().ze2;
@@ -67,7 +79,6 @@ BackendResult renderEscargotVulkan(const Request& request,const m3d::Camera& cam
     m3d::vulkan::escargotSpirv::PlanSession::Metrics metrics;
     const m3d::EscargotPacketBuild* packet=escargotSession.build(camera,shadow,request.width,request.height,metrics,planError);
     if(!packet){optical.reason=QString::fromStdString(planError).toStdWString();return optical;}
-    const auto& scene=runtime.renderScene;
     m3d::releaseDirectX11NativeForCurrentThread();
     if(request.directPresent){
         m3d::releaseVulkanPreviewForCurrentThread();

@@ -59,6 +59,7 @@ MODULE_TARGETS = {
     "lumatrace_gpu_compute": ("dx11_raster", "lumatrace"),
     "lumatrace_adaptive": ("dx11_raster", "lumatrace"),
     "zreflect_optical": BACKENDS, "object_first_visibility": BACKENDS,
+    "z_escargot": ("dx11_raster", "lumatrace"), "z_escargot_spirv": ("vulkan",),
     "raster_object_updates_v18": ("dx11_raster", "lumatrace"),
     "shadow_regions_v18": BACKENDS, "function_profile": BACKENDS, "backend_frame_v18": BACKENDS,
     "lt2_async_prepare": ("lumatrace",),
@@ -104,6 +105,9 @@ HOTSPOT_TEST_CMAKE = '''    add_executable(warp_v18_shadow_upload_rows_test test
     add_test(NAME warp_v18_temporal_contract_test COMMAND warp_v18_temporal_contract_test)
     set_tests_properties(warp_v18_temporal_contract_test PROPERTIES LABELS "quick;v18;temporal")
 '''
+
+
+CPU_PIPELINE_TEST_CMAKE = '    add_executable(warp_v18_cpu_executor_test tests/cpu_executor_test.cpp)\n    target_link_libraries(warp_v18_cpu_executor_test PRIVATE Threads::Threads)\n    add_test(NAME warp_v18_cpu_executor_test COMMAND warp_v18_cpu_executor_test)\n    set_tests_properties(warp_v18_cpu_executor_test PROPERTIES LABELS "quick;v18;cpu")\n    add_executable(warp_v18_scene_transform_parallel_test tests/scene_transform_parallel_test.cpp)\n    target_link_libraries(warp_v18_scene_transform_parallel_test PRIVATE Threads::Threads)\n    add_test(NAME warp_v18_scene_transform_parallel_test COMMAND warp_v18_scene_transform_parallel_test)\n    set_tests_properties(warp_v18_scene_transform_parallel_test PROPERTIES LABELS "quick;v18;cpu;geometry")\n'
 
 
 def run(*args, binary=False):
@@ -180,6 +184,13 @@ def plan_build(base, head, branch):
                     temporal_sources = (before["id"] == "lt3_temporal_tools_v18" and
                                         before["revision"] == "001" and after == TEMPORAL_MODULE and
                                         old_sources == TEMPORAL_MODULE["sources"][:3])
+                    cpu_sources = {
+                        "object_first_visibility": ["v18/backends/scene_triangle_transform.h"],
+                        "shadow_regions_v18": ["v18/backends/cpu_executor.h"],
+                        "v18_viewer": ["v18/app/memory_benchmark.h", "v18/app/memory_benchmark.cpp"],
+                    }
+                    cpu_append = (before["id"] in cpu_sources and
+                                  new_sources == old_sources + cpu_sources[before["id"]])
                     if temporal_dependency:
                         a["dependencies"] = b["dependencies"]
                     scenario = (before["id"] == "benchmark_catalog_v18" and
@@ -187,7 +198,7 @@ def plan_build(base, head, branch):
                                 all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra))
                     motion_viewer = (before["id"] == "v18_viewer" and
                                      new_sources == old_sources + ["v18/app/motion_benchmark_path.h"])
-                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario and not motion_viewer:
+                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario and not motion_viewer and not cpu_append:
                         raise ValueError("Module sources or dependencies changed; use a full build")
                     a["sources"] = new_sources
                     if a != b:
@@ -198,12 +209,16 @@ def plan_build(base, head, branch):
                 targets.update(MODULE_TARGETS[module])
         elif path == "engine/render/function_profile.h" and status == "M":
             targets.update(BACKENDS)
-        elif path == "v18/backends/scene_refit.h" and status == "M":
+        elif path in {"v18/backends/scene_refit.h", "v18/backends/shadow_regions.h"} and status == "M":
             targets.update(BACKENDS)
         elif path == SHADOW_ROWS_HEADER and status in ("A", "M"):
             targets.update(("dx11_raster", "lumatrace", "vulkan"))
         elif path in TEMPORAL_FILES and status in ("A", "M"):
             targets.add("lumatrace")
+        elif path in {"v18/backends/cpu_executor.h", "v18/backends/scene_triangle_transform.h"} and status in ("A", "M"):
+            targets.update(BACKENDS)
+        elif path == "v17/vulkan/escargot_spirv/plan_session.h" and status == "M":
+            targets.add("vulkan")
         elif path == "v17/vulkan/m3d_vulkan.cpp" and status == "M":
             targets.add("vulkan")
         elif path == "v17/vulkan/m3d_vulkan_mesh.h" and status == "M":
@@ -216,6 +231,21 @@ def plan_build(base, head, branch):
             targets.update(("dx11_raster", "lumatrace"))
         elif path in CORE_FILES and status == "M":
             targets.update(("dx11_raster", "lumatrace"))
+        elif path in {"v18/app/memory_benchmark.h", "v18/app/memory_benchmark.cpp",
+                      "v18/app/hardware_lab.h"} and status in ("A", "M"):
+            pass
+        elif path == "v18/cmake/Dx11Viewer.cmake" and status == "M":
+            old = run("git", "show", f"{base}:{path}")
+            new = run("git", "show", f"{head}:{path}")
+            expected = old.replace(
+                '    "${V18_REPOSITORY_ROOT}/v18/app/hardware_lab.cpp"\n',
+                '    "${V18_REPOSITORY_ROOT}/v18/app/hardware_lab.cpp"\n'
+                '    "${V18_REPOSITORY_ROOT}/v18/app/memory_benchmark.cpp"\n', 1)
+            expected = expected.replace('if(Vulkan_FOUND)\n', 'if(Vulkan_FOUND)\n'
+                '    target_compile_definitions(warp_viewer PRIVATE CSE_WARP_MEMORY_VULKAN=1)\n'
+                '    target_include_directories(warp_viewer PRIVATE ${Vulkan_INCLUDE_DIRS})\n', 1)
+            if new != expected or new == old:
+                raise ValueError("Viewer CMake configuration changed; use a full build")
         elif path == "v18/app/motion_benchmark_path.h" and status in ("A", "M"):
             pass
         elif path in {"v18/app/render_worker.h", "v18/app/benchmark_window.h",
@@ -240,7 +270,8 @@ def plan_build(base, head, branch):
                                   new.replace(MOTION_BENCH_TEST_CMAKE, "", 1) == old)
             known_vulkan_mesh = (new.count(VULKAN_MESH_TEST_CMAKE) == 1 and
                                  new.replace(VULKAN_MESH_TEST_CMAKE, "", 1) == old)
-            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh:
+            known_cpu = new.count(CPU_PIPELINE_TEST_CMAKE) == 1 and new.replace(CPU_PIPELINE_TEST_CMAKE, "", 1) == old
+            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh and not known_cpu:
                 raise ValueError("CMake runtime configuration changed; use a full build")
         elif path in {"v17/vulkan/tests/mesh_smoke.cpp", "v18/tests/dx11_ground_policy_test.cpp",
                       "v18/tests/compute_pbr_policy_test.cpp", "v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
@@ -249,9 +280,11 @@ def plan_build(base, head, branch):
                       "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp",
                       "v18/tests/scene_refit_test.cpp", "v18/tests/shadow_upload_rows_test.cpp",
                       "v18/tests/temporal_contract_test.cpp", "v18/tests/hotspot_bench.cpp",
-                      "v18/tools/bench_hotspots_064.py"}:
+                      "v18/tools/bench_hotspots_064.py", "v18/tests/cpu_executor_test.cpp",
+                      "v18/tests/scene_transform_parallel_test.cpp", "v18/tests/test_cpu_pipeline_ab.py"}:
             pass
-        elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml"}:
+        elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml",
+                      ".github/scripts/warp_cpu_pipeline_ab.py"}:
             pass
         elif re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.(ps1|json)", path):
             overlays[path] = "tools/scenarios/" + PurePosixPath(path).name

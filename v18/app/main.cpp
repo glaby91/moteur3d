@@ -10,6 +10,7 @@
 #include "scene_audio.h"
 #include "profile_window.h"
 #include "hardware_lab.h"
+#include "memory_benchmark.h"
 #include "scene_inspector.h"
 #include "benchmark.h"
 #include "scenario_runner.h"
@@ -200,6 +201,7 @@ public:
     std::function<void(const QString&)> log;
     std::function<void(const QString&)> diagnostics;
     std::function<void(double,double)> presentationRate;
+    bool benchmarkSuspended() const { return benchmarkSuspended_; }
     void suspendForBenchmark(std::function<void()> ready) {
         benchmarkSuspended_=true;
         tick_.stop(); keys_.clear(); navigationIdle_.stop();
@@ -832,8 +834,24 @@ public:
             if(!sceneInspector_) sceneInspector_=new SceneInspector(scene_.runtime,[this]{view_->refresh();},this);
             sceneInspector_->show(); sceneInspector_->raise(); sceneInspector_->activateWindow();
         });
-        connect(hardwareButton,&QPushButton::clicked,this,[this]{
-            if(!hardwareLab_) hardwareLab_=new HardwareLabWindow(this);
+        connect(hardwareButton,&QPushButton::clicked,this,[this,benchButton]{
+            if(!hardwareLab_) {
+                hardwareLab_=new HardwareLabWindow(this);
+                hardwareLab_->prepareMemoryRun=[this,benchButton](std::function<void()> ready) {
+                    if(view_->benchmarkSuspended())return false;
+                    if(benchWindow_)benchWindow_->setEnabled(false);
+                    benchButton->setEnabled(false);
+                    physicsRunner_.reset();
+                    view_->suspendForBenchmark(std::move(ready));
+                    return true;
+                };
+                hardwareLab_->resumeViewer=[this,benchButton] {
+                    benchButton->setEnabled(true);
+                    startPhysicsRunner(true);
+                    view_->resumeAfterBenchmark();
+                    if(benchWindow_)benchWindow_->setEnabled(true);
+                };
+            }
             hardwareLab_->show(); hardwareLab_->raise(); hardwareLab_->activateWindow();
         });
         connect(benchButton,&QPushButton::clicked,this,[this]{
@@ -841,6 +859,7 @@ public:
                 benchWindow_=new BenchmarkWindow(sceneFolder_,this);
                 benchWindow_->log=[this](const QString& line){appendLog("Laboratoire · "+line);};
                 benchWindow_->prepareRun=[this](std::function<void()> ready) {
+                    if(hardwareLab_)hardwareLab_->setEnabled(false);
                     physicsRunner_.reset();
                     view_->suspendForBenchmark(std::move(ready));
                     appendLog("Laboratoire · rendu et physique interactifs en suspension");
@@ -848,6 +867,7 @@ public:
                 benchWindow_->resumeViewer=[this] {
                     startPhysicsRunner(true);
                     view_->resumeAfterBenchmark();
+                    if(hardwareLab_)hardwareLab_->setEnabled(true);
                     appendLog("Laboratoire · rendu et physique interactifs rétablis");
                 };
             }
@@ -1386,6 +1406,7 @@ int main(int argc, char** argv) {
     app.setApplicationVersion(QString("V%1.%2").arg(CSE_WARP_ENGINE_MAJOR)
         .arg(int(CSE_WARP_ENGINE_BUILD), 3, 10, QLatin1Char('0')));
     const auto args = app.arguments();
+    if(args.contains("--memory-benchmark"))return cse::warp::viewer::runMemoryBenchmark(args);
     if(args.contains("--scenario-run"))return cse::warp::viewer::runScenario(args);
     if(args.contains("--benchmark-run"))return cse::warp::viewer::runBenchmark(args);
     if(args.contains("--update-check"))return cse::warp::viewer::runUpdateCheck(args);

@@ -709,6 +709,8 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
             metrics.insert("scene_update",QJsonObject{
                 {"items",double(tt.items)},{"triangles",double(tt.triangles)},
                 {"transforms_ms",tt.transformsMs},{"bvh_refit_ms",tt.refitMs},
+                {"cpu_lanes",int(tt.cpuLanes)},{"worker_busy_wall_ms",tt.workerBusyWallMs},
+                {"task_wall_ms",tt.taskWallMs},
                 {"visibility_ms",tt.visibilityMs},{"optical_catalogue_ms",tt.opticalMs}});
             const auto& stMemory=rendered.stats;
             metrics.insert("z_memory",QJsonObject{

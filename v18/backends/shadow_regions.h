@@ -2,11 +2,11 @@
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
 #include "../../engine/render/function_profile.h"
+#include "cpu_executor.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <future>
 #include <optional>
-#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -171,23 +171,15 @@ inline bool updateShadowRegions(const m3d::Scene& scene,m3d::ShadowMap& target,
                     stats.tests+=a.tests;stats.aabb+=a.aabb;stats.nodes+=a.nodes;
                     stats.simdTrianglePackets+=a.simdTrianglePackets;
                 };
-                const unsigned hw=std::thread::hardware_concurrency();
-                const unsigned workers=std::min(8u,std::max(1u,hw>2?hw-1:hw));
                 const int rowCount=int(activeRows.size());
-                if(workers==1||rowCount<2||pixels<8192){merge(work(0,rowCount));return true;}
-                const unsigned count=std::min(workers,unsigned(rowCount));
-                std::vector<std::future<Stats>> pending;
-                std::vector<Stats> done;
-                try {
-                    for(unsigned k=1;k<count;++k)
-                        pending.emplace_back(std::async(std::launch::async,work,int(k*rowCount/count),int((k+1)*rowCount/count)));
-                    done.push_back(work(0,int(rowCount/count)));
-                    for(auto& f:pending)done.push_back(f.get());
-                } catch(const std::system_error&) {
-                    for(auto& f:pending)if(f.valid())f.wait();
-                    merge(work(0,rowCount));return true;
-                }
-                for(const auto& a:done)merge(a);
+                const unsigned lanes=std::min(cpu::Executor::recommendedLanes(),unsigned(rowCount));
+                if(lanes<=1||pixels<8192){merge(work(0,rowCount));return true;}
+                std::array<Stats,cpu::Executor::maxLanes> results{};
+                auto rowsTask=[&](size_t i) {
+                    results[i]=work(int(i*rowCount/lanes),int((i+1)*rowCount/lanes));
+                };
+                cpu::renderExecutor().run(lanes,lanes,rowsTask);
+                for(unsigned i=0;i<lanes;++i)merge(results[i]);
                 return true;
             };
             {

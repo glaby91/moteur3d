@@ -10,6 +10,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
@@ -40,6 +41,12 @@ HardwareLabWindow::HardwareLabWindow(QWidget* parent) : QWidget(parent,Qt::Windo
     gl->addWidget(new QLabel("Genesis utilise son exécutable et sa scène de benchmark existants."));
     auto* run=new QPushButton("Lancer le benchmark Genesis"); gl->addWidget(run); gl->addStretch();
     tabs->addTab(genesis,"Genesis");
+    auto* memory=new QWidget;auto* ml=new QVBoxLayout(memory);
+    auto* explanation=new QLabel("Mesure CPU et transferts GPU DirectX 11 et Vulkan. Le rendu et la physique sont suspendus pendant le test.");
+    explanation->setWordWrap(true);ml->addWidget(explanation);
+    auto* memoryRun=new QPushButton("Mesurer la mémoire et enregistrer le rapport…");
+    ml->addWidget(memoryRun);ml->addStretch();
+    tabs->addTab(memory,"Mémoire CPU / GPU");
     connect(gb,&QPushButton::clicked,this,[this]{choose(genesisScript_,"BENCH_GENESIS017.ps1");});
     connect(run,&QPushButton::clicked,this,[this]{launch(genesisScript_->text(),{"-Height","720","-Frames","3","-Cameras","4","-Rounds","2"});});
     output_=new QPlainTextEdit; output_->setReadOnly(true); output_->setMaximumBlockCount(4000); layout->addWidget(output_,1);
@@ -51,8 +58,43 @@ HardwareLabWindow::HardwareLabWindow(QWidget* parent) : QWidget(parent,Qt::Windo
         connect(current,&QProcess::finished,this,[this,current](int code,QProcess::ExitStatus){if(current==process_) gpuStarted_=false; output_->appendPlainText(QString("Processus terminé · %1").arg(code));});
     };
     setup(process_); setup(auxiliary_);
+    memoryProcess_=new QProcess(this);
+    connect(memoryProcess_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e) {
+        output_->appendPlainText(memoryProcess_->errorString());
+        if(e==QProcess::FailedToStart)finishMemoryRun();
+    });
+    connect(memoryProcess_,&QProcess::finished,this,[this](int code,QProcess::ExitStatus) {
+        output_->appendPlainText(QString("Mesure mémoire terminée · %1").arg(code));
+        finishMemoryRun();
+    });
+    connect(memoryRun,&QPushButton::clicked,this,[this] {
+        if(memoryActive_ || memoryProcess_->state()!=QProcess::NotRunning)return;
+        if(process_->state()!=QProcess::NotRunning || auxiliary_->state()!=QProcess::NotRunning) {
+            output_->appendPlainText("Arrêtez les autres mesures matérielles avant de lancer ce test.");return;
+        }
+        const auto path=QFileDialog::getSaveFileName(this,"Rapport mémoire",
+            QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)+"/WARP-memoire.json","JSON (*.json)");
+        if(path.isEmpty())return;
+        if(!prepareMemoryRun || !prepareMemoryRun([this,path] {
+            memoryProcess_->start(QCoreApplication::applicationFilePath(),{"--memory-benchmark",path});
+        })) {
+            output_->appendPlainText("Une mesure est déjà en cours.");return;
+        }
+        memoryActive_=true;
+        setEnabled(false);
+        output_->appendPlainText("Mesure mémoire · "+path);
+    });
+}
+void HardwareLabWindow::finishMemoryRun() {
+    if(!memoryActive_)return;
+    memoryActive_=false;
+    setEnabled(true);
+    if(resumeViewer)resumeViewer();
 }
 HardwareLabWindow::~HardwareLabWindow() {
+    if(memoryProcess_ && memoryProcess_->state()!=QProcess::NotRunning) {
+        memoryProcess_->disconnect(this);memoryProcess_->kill();memoryProcess_->waitForFinished(3000);
+    }
     if(gpuStarted_ && process_ && process_->state()!=QProcess::NotRunning && gpuScript_ && !gpuScript_->text().isEmpty()) {
         QProcess::startDetached("powershell.exe",{"-NoProfile","-NonInteractive","-File",gpuScript_->text(),"-Action","Stop","-NoUpload"});
     }

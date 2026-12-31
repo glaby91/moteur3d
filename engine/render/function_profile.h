@@ -16,7 +16,7 @@ enum class Stage : size_t {
     ShadowCopy, ShadowDepth, ShadowEdges, BackendDispatch, LtSurfacePlan, LtBvhUpload,
     ShadowFit, ShadowTraceFine, ShadowTraceGlobal, ShadowRanks, ShadowThin, ShadowAtlas, ShadowRays,
     DxSceneMotion, DxSceneBuild, DxFrameWait, DxPresent, DxShadowPack, DxShadowUpload,
-    VkSceneMotion, VkSceneBuild, VkShadowPack, VkShadowUpload, VkSubmit, VkWait, VkPresent, Count
+    VkSceneMotion, VkSceneBuild, VkShadowPack, VkShadowUpload, VkSubmit, VkWait, VkPresent, OpticalCatalogue, Count
 };
 inline constexpr const char* names[]={
     "Adaptation scène", "Caméra", "Éclairage", "Ombres", "Rendu CPU",
@@ -32,7 +32,7 @@ inline constexpr const char* names[]={
     "Présentation DXGI", "Préparation textures ombres DX11", "Transfert textures ombres DX11",
     "Mise à jour géométrie Vulkan", "Reconstruction géométrie Vulkan",
     "Préparation textures ombres Vulkan", "Transfert textures ombres Vulkan",
-    "Soumission file Vulkan", "Attente GPU Vulkan", "Présentation Vulkan"
+    "Soumission file Vulkan", "Attente GPU Vulkan", "Présentation Vulkan", "Construction catalogue optique"
 };
 static_assert(sizeof(names)/sizeof(*names)==static_cast<size_t>(Stage::Count),
               "Keep profiling labels aligned with stages");

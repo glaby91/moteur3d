@@ -442,9 +442,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test geometry, shadows and temporal contracts
         run: |
-          cmake --build build-select --config Release --target warp_v18_lt_motion_catalogue_test warp_v18_optical_motion_catalogue_test warp_v18_generic_instances_test warp_v18_raster_updates_test warp_v18_lt_motion_layout_test warp_v18_shadow_atlas_reuse_test warp_v18_scene_refit_test warp_v18_shadow_upload_rows_test warp_v18_temporal_contract_test warp_v18_motion_benchmark_path_test warp_v18_vulkan_mesh_test warp_v18_dx11_ground_policy_test warp_v18_compute_pbr_policy_test --parallel 3
+          cmake --build build-select --config Release --target warp_v18_cpu_executor_test warp_v18_scene_transform_parallel_test warp_v18_lt_motion_catalogue_test warp_v18_optical_motion_catalogue_test warp_v18_generic_instances_test warp_v18_raster_updates_test warp_v18_lt_motion_layout_test warp_v18_shadow_atlas_reuse_test warp_v18_scene_refit_test warp_v18_shadow_upload_rows_test warp_v18_temporal_contract_test warp_v18_motion_benchmark_path_test warp_v18_vulkan_mesh_test warp_v18_dx11_ground_policy_test warp_v18_compute_pbr_policy_test --parallel 3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ctest --test-dir build-select -C Release -R '^warp_v18_(lt_motion_catalogue_test|optical_motion_catalogue_test|generic_instances_test|raster_updates_test|lt_motion_layout_test|shadow_atlas_reuse_test|scene_refit_test|shadow_upload_rows_test|temporal_contract_test|motion_benchmark_path_test|vulkan_mesh_test|dx11_ground_policy_test|compute_pbr_policy_test)$' --output-on-failure --no-tests=error
+          ctest --test-dir build-select -C Release -R '^warp_v18_(cpu_executor_test|scene_transform_parallel_test|lt_motion_catalogue_test|optical_motion_catalogue_test|generic_instances_test|raster_updates_test|lt_motion_layout_test|shadow_atlas_reuse_test|scene_refit_test|shadow_upload_rows_test|temporal_contract_test|motion_benchmark_path_test|vulkan_mesh_test|dx11_ground_policy_test|compute_pbr_policy_test)$' --output-on-failure --no-tests=error
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Preserve the installed baseline for paired measurements
+        run: |
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/warp-selective/runtime" -Destination "$env:RUNNER_TEMP/warp-benchmark-baseline" -Recurse
+          python -m unittest discover -s v18/tests -p test_cpu_pipeline_ab.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble verified runtime and module archive
         run: |
@@ -454,6 +459,39 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s v18/tests -p test_selective_build.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compare CPU pipeline and features on the same runner
+        id: paired_bench
+        continue-on-error: true
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'warp-benchmark-scene'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
+          $lock = Get-Content "$root/scene-lock.json" -Raw | ConvertFrom-Json
+          $archive = Join-Path $root 'scene.zip'
+          gh release download $lock.release --repo $lock.repository --pattern $lock.asset --output $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $lock.sha256) { throw 'Scene checksum mismatch' }
+          & ./v18/updater/update-scene.ps1 -InstallDir $root -ArchivePath $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $root
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python .github/scripts/warp_cpu_pipeline_ab.py `
+            --before "$env:RUNNER_TEMP/warp-benchmark-baseline/CSE_WARP.exe" `
+            --after "$env:RUNNER_TEMP/warp-selective/runtime/CSE_WARP.exe" `
+            --scene "$root/scene" --output "$env:RUNNER_TEMP/warp-paired-bench" `
+            --width 640 --height 360 --seconds 2 --case-timeout 45 --budget 600 --software-dx11
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Upload paired benchmark reports
+        if: always() && steps.paired_bench.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: warp-cpu-pipeline-ab-${{ github.run_number }}
+          path: ${{ runner.temp }}/warp-paired-bench/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Publish update
         if: github.event_name == 'push' || inputs.publish_selective
         env:

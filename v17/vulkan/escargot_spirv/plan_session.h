@@ -4,6 +4,7 @@
 // This file intentionally has no Direct3D, Qt or Vulkan API dependencies.
 // The Vulkan renderer owns GPU upload, shaders, synchronization and composition.
 #include "../../escargot/object_projected.h"
+#include "../../../engine/render/function_profile.h"
 
 #include <algorithm>
 #include <array>
@@ -252,6 +253,7 @@ public:
         ze2_ = ze2;
         // Vulkan uses the same latest ZE2 016 source plan as DX11/LumaTrace.
         // 008C remains available when the explicit atlas opt-out is selected.
+        cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalCatalogue);
         planner_ = std::make_unique<m3d::escargot::projected::Session>(
             runtime, database, true, true, ze2, ze2, receiverCapacity);
         if (!planner_->valid()) {

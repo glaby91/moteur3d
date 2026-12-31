@@ -1,4 +1,6 @@
 #include "v18_scene_adapter.h"
+#include "cpu_executor.h"
+#include "scene_triangle_transform.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zreflect_catalog.h"
 
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_bvh4.h"
@@ -27,6 +29,7 @@ namespace cse::warp::v18backends {
 namespace {
 using namespace m3d;
 using namespace m3d::v16;
+using namespace triangles;
 
 QMatrix4x4 matrixFromColumns(const float* values) {
     QMatrix4x4 m;
@@ -336,12 +339,6 @@ bool fillMaterial(const CseWarpSceneDescV1& scene, uint32_t index, Material& out
     return true;
 }
 
-V transformPoint(const float* m, V p) {
-    return {m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
-            m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
-            m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]};
-}
-
 // Recognize a closed, face-split unit box from the existing V18 mesh.
 // The importer stores normalized face UVs. V17 tiled ordinary box materials
 // in world units, while authored triangle meshes keep their original UVs.
@@ -370,81 +367,6 @@ bool isFaceSplitBox(const CseWarpMeshV1& mesh) {
 
 bool axisAligned(const float* m) {
     return std::abs(m[1])+std::abs(m[2])+std::abs(m[4])+std::abs(m[6])+std::abs(m[8])+std::abs(m[9])<1.e-6f;
-}
-
-// Inverse transpose is constant for an instance. Compute it once, then
-// transform each indexed vertex only on its first use.
-struct NormalTransform {
-    double m[9]{};
-    bool initialize(const float* t) {
-        const double a=t[0], b=t[4], c=t[8], d=t[1], e=t[5], f=t[9],
-                     g=t[2], h=t[6], i=t[10];
-        const double det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
-        if(!std::isfinite(det) || std::abs(det)<1.e-14)return false;
-        const double inv=1.0/det;
-        const double cof[]={e*i-f*h,f*g-d*i,d*h-e*g,
-                            c*h-b*i,a*i-c*g,b*g-a*h,
-                            b*f-c*e,c*d-a*f,a*e-b*d};
-        for(int k=0;k<9;++k)m[k]=cof[k]*inv;
-        return true;
-    }
-    bool apply(V n,V& result) const {
-        result=norm({float(m[0]*n.x+m[1]*n.y+m[2]*n.z),
-                     float(m[3]*n.x+m[4]*n.y+m[5]*n.z),
-                     float(m[6]*n.x+m[7]*n.y+m[8]*n.z)});
-        return finite(result.x)&&finite(result.y)&&finite(result.z);
-    }
-};
-
-// Translation preserves normals. Recompute the position-dependent triangle
-// cache from the rounded world coordinates, so ray intersections stay valid.
-bool translateTriangle(Obj& result,const Obj& source,V delta) {
-    Obj o=source;
-    o.a=source.a+delta;o.b=source.b+delta;o.c=source.c+delta;
-    const auto finiteV=[](V v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
-    if(!finiteV(o.a)||!finiteV(o.b)||!finiteV(o.c) ||
-       !finiteV(o.n0)||!finiteV(o.n1)||!finiteV(o.n2) ||
-       dot(o.n0,o.n0)<1.e-12f||dot(o.n1,o.n1)<1.e-12f||dot(o.n2,o.n2)<1.e-12f)
-        return false;
-    const V e1=o.b-o.a,e2=o.c-o.a,face=cross(e1,e2);
-    const float area2=dot(face,face);
-    if(!std::isfinite(area2)||area2<1.e-30f)return false;
-    o.mn={std::min({o.a.x,o.b.x,o.c.x}),std::min({o.a.y,o.b.y,o.c.y}),std::min({o.a.z,o.b.z,o.c.z})};
-    o.mx={std::max({o.a.x,o.b.x,o.c.x}),std::max({o.a.y,o.b.y,o.c.y}),std::max({o.a.z,o.b.z,o.c.z})};
-    o.center=e1;o.core=e2;
-    o.uv0.z=dot(e1,e1);o.uv1.z=dot(e1,e2);o.uv2.z=dot(e2,e2);
-    const float det=o.uv0.z*o.uv2.z-o.uv1.z*o.uv1.z;
-    if(!std::isfinite(det))return false;
-    o.len2=std::abs(det)>1.e-20f?1.f/det:0.f;
-    result=o;return true;
-}
-
-bool makeTriangle(Obj& result, V a, V b, V c, V na, V nb, V nc,
-                    V uva, V uvb, V uvc, uint8_t material) {
-    if(!finite(a.x)||!finite(a.y)||!finite(a.z)||!finite(b.x)||!finite(b.y)||!finite(b.z)||
-       !finite(c.x)||!finite(c.y)||!finite(c.z))return false;
-    const V edge1 = b - a, edge2 = c - a;
-    const V face = norm(cross(edge1, edge2));
-    if (!finite(face.x) || !finite(face.y) || !finite(face.z) || length(face) < 1.e-8f) return false;
-    Obj o;
-    o.kind = Kind::Triangle;
-    o.mat = material;
-    o.a = a; o.b = b; o.c = c;
-    o.n0 = length(na) > 1.e-8f ? norm(na) : face;
-    o.n1 = length(nb) > 1.e-8f ? norm(nb) : face;
-    o.n2 = length(nc) > 1.e-8f ? norm(nc) : face;
-    o.uv0 = uva; o.uv1 = uvb; o.uv2 = uvc;
-    o.mn = {std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})};
-    o.mx = {std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})};
-    o.center = edge1;
-    o.core = edge2;
-    o.uv0.z = dot(edge1, edge1);
-    o.uv1.z = dot(edge1, edge2);
-    o.uv2.z = dot(edge2, edge2);
-    const float det = o.uv0.z * o.uv2.z - o.uv1.z * o.uv1.z;
-    o.len2 = std::abs(det) > 1.e-20f ? 1.f / det : 0.f;
-    result=o;
-    return true;
 }
 
 void appendTriangle(Scene& scene, V a, V b, V c, V na, V nb, V nc,
@@ -828,7 +750,13 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
     };
     if (!adapted.runtime || (delta.transform_count && !delta.transforms)) return false;
     auto& scene = adapted.runtime->renderScene;
-    struct Change { AdaptedScene::ItemRange* range; std::array<float, 16> world; QMatrix4x4 relative; };
+    struct Change {
+        AdaptedScene::ItemRange* range=nullptr;
+        std::array<float,16> world{}, matrix{};
+        QMatrix4x4 relative;
+        NormalTransform normal;
+        bool translation=false;
+    };
     std::vector<Change> changes;
     changes.reserve(delta.transform_count);
     std::unordered_set<uint64_t> seen;
@@ -852,12 +780,18 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
         bool nextInvertible=false;
         next.inverted(&nextInvertible);
         if (!invertible || !nextInvertible || !next.isAffine()) { error = "invalid V18 transform"; return false; }
-        Change change{&found->second, {}, next * inverse};
+        Change change;
+        change.range=&found->second;
+        change.relative=next*inverse;
         float relative[16];
         for(int c=0;c<4;++c)for(int r=0;r<4;++r)relative[c*4+r]=change.relative(r,c);
-        NormalTransform normal;
-        if(!normal.initialize(relative)){error="singular V18 transform";return false;}
-        std::copy_n(update.world_from_local, 16, change.world.begin());
+        if(!change.normal.initialize(relative)){error="singular V18 transform";return false;}
+        std::copy_n(relative,16,change.matrix.begin());
+        const auto& m=change.matrix;
+        change.translation=m[0]==1.f && m[5]==1.f && m[10]==1.f && m[15]==1.f &&
+            m[1]==0.f && m[2]==0.f && m[3]==0.f && m[4]==0.f && m[6]==0.f &&
+            m[7]==0.f && m[8]==0.f && m[9]==0.f && m[11]==0.f;
+        std::copy_n(update.world_from_local,16,change.world.begin());
         changes.push_back(std::move(change));
     }
     // Direct lookup avoids scanning every static box on each physics tick.
@@ -900,68 +834,124 @@ bool updateTransforms(AdaptedScene& adapted, const CseWarpSceneDeltaV1& delta, s
                 }
             }
         }
-        float m[16];
-        for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c*4+r] = change.relative(r,c);
-        NormalTransform normalTransform;
-        if(!normalTransform.initialize(m)){error="singular V18 transform";return false;}
-        // Use the translation path only for an exactly identity linear part.
-        // Approximate rotations still use the general transform.
-        const bool translation=m[0]==1.f && m[5]==1.f && m[10]==1.f && m[15]==1.f &&
-            m[1]==0.f && m[2]==0.f && m[3]==0.f && m[4]==0.f && m[6]==0.f &&
-            m[7]==0.f && m[8]==0.f && m[9]==0.f && m[11]==0.f;
+    }
+    // Transform independent contiguous ranges together. All workers finish
+    // before object bounds, BVHs, shadows or GPU inputs are published.
+    struct TriangleTask {
+        size_t change=0,first=0,count=0;
+        V lo{INF,INF,INF},hi{-INF,-INF,-INF};
+        bool valid=true,translated=true;
+    };
+    constexpr size_t chunk=4096;
+    std::vector<TriangleTask> tasks;
+    std::vector<std::pair<size_t,size_t>> spans;
+    for(size_t i=0;i<changes.size();++i) {
+        const auto& range=*changes[i].range;
+        if(range.first<0 || range.count<0 || size_t(range.first)>scene.obj.size() ||
+           size_t(range.count)>scene.obj.size()-size_t(range.first)) {
+            error="invalid V18 triangle range";return false;
+        }
+        const size_t first=size_t(range.first),count=size_t(range.count);
+        if(count)spans.emplace_back(first,first+count);
+        for(size_t j=0;j<count;j+=chunk)
+            tasks.push_back({i,first+j,std::min(chunk,count-j)});
+    }
+    std::sort(spans.begin(),spans.end());
+    for(size_t i=1;i<spans.size();++i)if(spans[i-1].second>spans[i].first) {
+        error="overlapping V18 triangle ranges";return false;
+    }
+    auto transformTask=[&](size_t index) {
+        auto& task=tasks[index];
+        const auto& change=changes[task.change];
+        const auto* m=change.matrix.data();
         const V displacement{m[12],m[13],m[14]};
-        auto& object=scene.sourceObjects[change.range->sourceObject];
-        const AdaptedScene::Bounds oldBounds{object.mn,object.mx};
-        auto dirty=adapted.shadowDirtyBounds.try_emplace(change.range->sourceObject,
-            AdaptedScene::ShadowBounds{oldBounds,oldBounds}).first;
-        object.mn={INF,INF,INF}; object.mx={-INF,-INF,-INF};
-        bool allTranslated=translation;
-        for (int j = 0; j < change.range->count; ++j) {
-            auto& tri = scene.obj[size_t(change.range->first+j)];
+        task.translated=change.translation;
+        for(size_t j=task.first;j<task.first+task.count;++j) {
+            auto& tri=scene.obj[j];
             Obj updated;
-            if(!translation || !translateTriangle(updated,tri,displacement)) {
-                allTranslated=false;
-                V na{}, nb{}, nc{};
-                if (!normalTransform.apply(tri.n0, na) || !normalTransform.apply(tri.n1, nb) ||
-                    !normalTransform.apply(tri.n2, nc)) { error = "singular V18 transform"; return false; }
-                if(!makeTriangle(updated,transformPoint(m,tri.a),transformPoint(m,tri.b),transformPoint(m,tri.c),
-                    na,nb,nc,tri.uv0,tri.uv1,tri.uv2,tri.mat)) {
-                    error="degenerate V18 transform";return false;
+            if(!change.translation || !translateTriangle(updated,tri,displacement)) {
+                task.translated=false;
+                V na{},nb{},nc{};
+                if(!change.normal.apply(tri.n0,na) || !change.normal.apply(tri.n1,nb) ||
+                   !change.normal.apply(tri.n2,nc) ||
+                   !makeTriangle(updated,transformPoint(m,tri.a),transformPoint(m,tri.b),transformPoint(m,tri.c),
+                                 na,nb,nc,tri.uv0,tri.uv1,tri.uv2,tri.mat)) {
+                    task.valid=false;return;
                 }
             }
             tri=updated;
-            if(!translation) {
+            if(!change.translation) {
+                task.lo={std::min(task.lo.x,tri.mn.x),std::min(task.lo.y,tri.mn.y),std::min(task.lo.z,tri.mn.z)};
+                task.hi={std::max(task.hi.x,tri.mx.x),std::max(task.hi.y,tri.mx.y),std::max(task.hi.z,tri.mx.z)};
+            }
+        }
+    };
+    // Translations are more memory-bound than rotations. Limit their
+    // parallelism to two lanes and keep small batches on the calling thread.
+    std::vector<size_t> translations,general;
+    size_t translatedTriangles=0,generalTriangles=0;
+    for(size_t i=0;i<tasks.size();++i) {
+        if(changes[tasks[i].change].translation) {
+            translations.push_back(i);translatedTriangles+=tasks[i].count;
+        } else {general.push_back(i);generalTriangles+=tasks[i].count;}
+    }
+    auto& executor=cpu::renderExecutor();
+    auto translateTask=[&](size_t i){transformTask(translations[i]);};
+    auto generalTask=[&](size_t i){transformTask(general[i]);};
+    const auto a=executor.run(translations.size(),
+        translatedTriangles>=131072 ? std::min(2u,cpu::Executor::recommendedLanes()) : 1u,
+        translateTask,true);
+    const auto b=executor.run(general.size(),
+        generalTriangles>=32768 ? cpu::Executor::recommendedLanes() : 1u,generalTask,true);
+    adapted.transformTimings.cpuLanes=std::max(a.lanes,b.lanes);
+    adapted.transformTimings.workerBusyWallMs=a.busyWallMs+b.busyWallMs;
+    adapted.transformTimings.taskWallMs=a.wallMs+b.wallMs;
+    std::vector<AdaptedScene::Bounds> bounds(changes.size(),{{INF,INF,INF},{-INF,-INF,-INF}});
+    std::vector<bool> translated(changes.size(),true);
+    for(const auto& task:tasks) {
+        if(!task.valid){error="degenerate V18 transform";return false;}
+        auto& b=bounds[task.change];
+        b.first={std::min(b.first.x,task.lo.x),std::min(b.first.y,task.lo.y),std::min(b.first.z,task.lo.z)};
+        b.second={std::max(b.second.x,task.hi.x),std::max(b.second.y,task.hi.y),std::max(b.second.z,task.hi.z)};
+        if(!task.translated)translated[task.change]=false;
+    }
+    for(size_t i=0;i<changes.size();++i) {
+        auto& change=changes[i];
+        auto& range=*change.range;
+        const auto* m=change.matrix.data();
+        const V displacement{m[12],m[13],m[14]};
+        auto& object=scene.sourceObjects[range.sourceObject];
+        const AdaptedScene::Bounds oldBounds{object.mn,object.mx};
+        auto dirty=adapted.shadowDirtyBounds.try_emplace(range.sourceObject,
+            AdaptedScene::ShadowBounds{oldBounds,oldBounds}).first;
+        if(change.translation && translated[i]) {
+            object.mn=oldBounds.first+displacement;object.mx=oldBounds.second+displacement;
+        } else if(!change.translation) {
+            object.mn=bounds[i].first;object.mx=bounds[i].second;
+        } else {
+            // A rounded or degenerate translation used the general path.
+            object.mn={INF,INF,INF};object.mx={-INF,-INF,-INF};
+            for(int j=0;j<range.count;++j) {
+                const auto& tri=scene.obj[size_t(range.first+j)];
                 object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
                 object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
             }
         }
-        if(translation) {
-            if(allTranslated) {
-                object.mn=oldBounds.first+displacement;object.mx=oldBounds.second+displacement;
-            } else {
-                // A rare degenerate/large coordinate used the general path.
-                for(int j=0;j<change.range->count;++j) {
-                    const auto& tri=scene.obj[size_t(change.range->first+j)];
-                    object.mn={std::min(object.mn.x,tri.mn.x),std::min(object.mn.y,tri.mn.y),std::min(object.mn.z,tri.mn.z)};
-                    object.mx={std::max(object.mx.x,tri.mx.x),std::max(object.mx.y,tri.mx.y),std::max(object.mx.z,tri.mx.z)};
-                }
-            }
-        }
         dirty->second.after={object.mn,object.mx};
         if(!object.transformRevision)
-            scene.gpuMovedObjectIndices.push_back(uint32_t(change.range->sourceObject));
+            scene.gpuMovedObjectIndices.push_back(uint32_t(range.sourceObject));
         object.transformRevision=scene.gpuGeometryRevision+1;
-        if(change.range->meshBatch<scene.sourceMeshBatches.size()){
-            auto& batch=scene.sourceMeshBatches[change.range->meshBatch];
-            if(change.range->meshInstance<batch.instances.size()){
-                auto& inst=batch.instances[change.range->meshInstance];
-                if(!instanceTransform(change.world.data(),batch.referenceInverse,inst.transform)){
+        if(range.meshBatch<scene.sourceMeshBatches.size()) {
+            auto& batch=scene.sourceMeshBatches[range.meshBatch];
+            if(range.meshInstance<batch.instances.size()) {
+                auto& inst=batch.instances[range.meshInstance];
+                if(!instanceTransform(change.world.data(),batch.referenceInverse,inst.transform)) {
                     error="singular V18 instance transform";return false;
                 }
                 inst.mn=object.mn;inst.mx=object.mx;inst.transformRevision=scene.gpuGeometryRevision+1;
             }
         }
-        change.range->world = change.world;
+        range.world=change.world;
     }
     for(const auto& change:changes) {
         const auto it=adapted.boxByFirstTriangle.find(uint32_t(change.range->first));

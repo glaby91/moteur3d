@@ -1,6 +1,6 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.069
+## État des sources · WARP V18.070
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
@@ -17,6 +17,25 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.070
+
+- Transformations CPU par blocs avec voies réutilisées et parallélisme borné.
+- Correspondance des triangles Vulkan conservée tant que leur disposition
+  reste valide. Le profilage isole la construction du catalogue optique.
+- Test mémoire CPU, DX11 et Vulkan dans **Matériel GPU**, avec export JSON.
+- Comparaison GitHub avant/après en qualité moyenne, par backend et par option.
+  Les mesures sur pilote logiciel ne valident pas les objectifs sur HD 620.
+- [Protocole, limites et lancement local](v18/docs/cpu-pipeline-070.md).
+
+| Module modifié | Révision |
+| --- | --- |
+| `function_profile` | 008 |
+| `object_first_visibility` | 018 |
+| `shadow_regions_v18` | 014 |
+| `z_escargot` | 026 |
+| `z_escargot_spirv` | 019 |
+| `v18_viewer` | 028 |
 
 ### Changements des sources V18.069
 

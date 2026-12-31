@@ -4,12 +4,12 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "007",
+      "revision": "008",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays. R006 exposes asynchronous native GPU timing samples to the function profile. R007 separates geometry updates and rebuilds, uploads, submission waits and presentation for DX11 and Vulkan.",
+      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays. R006 exposes asynchronous native GPU timing samples to the function profile. R007 separates geometry updates and rebuilds, uploads, submission waits and presentation for DX11 and Vulkan. R008 records optical catalogue construction separately.",
       "sources": [
         "engine/render/function_profile.h",
         "engine/render/function_profile.cpp"
@@ -493,12 +493,12 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "Vulkan/SPIR-V adapter for shared ZE2 module 020. Geode source and receiver selection uses the shared planner; the Vulkan ceiling remains 120000 padded triangles.",
+      "description": "Vulkan/SPIR-V adapter for shared ZE2 module 020. Geode source and receiver selection uses the shared planner; the Vulkan ceiling remains 120000 padded triangles. R019 reuses validated triangle ownership while the layout stays unchanged and profiles catalogue construction.",
       "dependencies": [
         "vulkan_raster",
         "z_escargot"
@@ -512,12 +512,12 @@
     },
     {
       "id": "z_escargot",
-      "revision": "025",
+      "revision": "026",
       "engines": [
         "v17"
       ],
       "optional": true,
-      "description": "R020 reserves bounded visibility-tested source and receiver capacity for authored geode facets. DX11 adapts its optical ceiling from CPU and nonblocking GPU timings; Vulkan keeps the 120000 ceiling.",
+      "description": "R020 reserves bounded visibility-tested source and receiver capacity for authored geode facets. DX11 adapts its optical ceiling from CPU and nonblocking GPU timings; Vulkan keeps the 120000 ceiling. R026 profiles optical catalogue construction.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
@@ -918,12 +918,12 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "017",
+      "revision": "018",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads. R010 skips identical poses, uses a translation path with exact triangle caches and avoids revisiting consecutive BVH leaves. R013 preserves optical receiver IDs for generic instances. R017 uses generation marks for sparse and dense BVH refits.",
+      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads. R010 skips identical poses, uses a translation path with exact triangle caches and avoids revisiting consecutive BVH leaves. R013 preserves optical receiver IDs for generic instances. R017 uses generation marks for sparse and dense BVH refits. R018 distributes independent triangle transforms across persistent CPU lanes, with a two-lane limit for large translations.",
       "dependencies": [
         "object_scene_runtime",
         "render_request",
@@ -937,7 +937,8 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_occlusion.h",
         "v17/vulkan/shaders/object_cull.comp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_generic_instances.h",
-        "v17/vulkan/shaders/raster_instance.vert"
+        "v17/vulkan/shaders/raster_instance.vert",
+        "v18/backends/scene_triangle_transform.h"
       ]
     },
     {
@@ -1064,12 +1065,12 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "027",
+      "revision": "028",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "R027 suspends interactive rendering and physics during benchmarks, releases the backend and bounds slow-frame physics catch-up.",
+      "description": "R027 suspends interactive rendering and physics during benchmarks, releases the backend and bounds slow-frame physics catch-up. R028 adds an isolated CPU and GPU memory benchmark.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
@@ -1115,7 +1116,9 @@
         "v18/app/backend_host.cpp",
         "v18/app/profile_window.h",
         "v18/app/profile_window.cpp",
-        "v18/app/motion_benchmark_path.h"
+        "v18/app/motion_benchmark_path.h",
+        "v18/app/memory_benchmark.h",
+        "v18/app/memory_benchmark.cpp"
       ]
     },
     {
@@ -1194,19 +1197,20 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled. R010 adds opt-in diagnostics for fine and global shadow maps and an experimental sharper global filter shared by DX11 and Vulkan. Normal filtering is unchanged. R012 updates unchanged shadow atlas layouts in place, with full repacking when any header changes. R013 compares bounded exact shadow rows for partial GPU uploads on DX11 and Vulkan.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled. R010 adds opt-in diagnostics for fine and global shadow maps and an experimental sharper global filter shared by DX11 and Vulkan. Normal filtering is unchanged. R012 updates unchanged shadow atlas layouts in place, with full repacking when any header changes. R013 compares bounded exact shadow rows for partial GPU uploads on DX11 and Vulkan. R014 reuses bounded CPU workers for shadow regions.",
       "dependencies": [
         "function_profile"
       ],
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_shadow_upload_rows.h",
         "v18/backends/shadow_regions.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h",
+        "v18/backends/cpu_executor.h"
       ]
     },
     {

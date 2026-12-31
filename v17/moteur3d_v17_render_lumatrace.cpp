@@ -74,7 +74,10 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     }
     QString objectFailure;
     if(!config.objectGpu&&!config.legacy){
-        if(!session.projected)session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2,128u,true,true);
+        if(!session.projected) {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalCatalogue);
+            session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2,128u,true,true);
+        }
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;
         const bool async=!rasterBackend&&request.lt2PrepEnabled&&request.directPresent&&adaptive&&request.lt2VisibilityExchange;
@@ -143,7 +146,10 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
         result=BackendResult{};
     }
     e::ResidentStats resident;
-    if(!session.prepared)session.prepared=std::make_unique<e::Prepared>(rt,*request.sceneDatabase,opt.mode);
+    if(!session.prepared) {
+        cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalCatalogue);
+        session.prepared=std::make_unique<e::Prepared>(rt,*request.sceneDatabase,opt.mode);
+    }
     auto frame=session.prepared->frame(camera,request.width,request.height,opt,false,true,true,nullptr,&resident);
     if(!frame.ok){result.reason=QString::fromStdString(frame.error).toStdWString();return result;}
     auto plan=e::planGpuBuild(frame,scene,rt.objects.size(),16,true);

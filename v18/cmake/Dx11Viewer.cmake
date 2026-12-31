@@ -22,6 +22,7 @@ add_executable(warp_viewer WIN32
     "${V18_REPOSITORY_ROOT}/v18/app/scene_audio.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scene_inspector.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/hardware_lab.cpp"
+    "${V18_REPOSITORY_ROOT}/v18/app/memory_benchmark.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/profile_window.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/scenario_runner.cpp"
     "${V18_REPOSITORY_ROOT}/v18/app/benchmark.cpp"
@@ -79,6 +80,8 @@ add_custom_command(TARGET warp_viewer POST_BUILD
         "$<TARGET_FILE_DIR:warp_viewer>/materials/" VERBATIM)
 
 if(Vulkan_FOUND)
+    target_compile_definitions(warp_viewer PRIVATE CSE_WARP_MEMORY_VULKAN=1)
+    target_include_directories(warp_viewer PRIVATE ${Vulkan_INCLUDE_DIRS})
     find_program(WARP_GLSLANG NAMES glslangValidator glslangValidator.exe
         HINTS "$ENV{VULKAN_SDK}/bin" "$ENV{VULKAN_SDK}/Bin")
     if(NOT WARP_GLSLANG)

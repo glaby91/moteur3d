@@ -1,6 +1,6 @@
 # CSE WARP 18
 
-**Sources V18.065** · Windows x64 · Scène de référence
+**Sources V18.070** · Windows x64 · Scène de référence
 **SCENE-18.001** (`civic-main`, source V17.653).
 
 Le moteur utilise des contrats neutres pour les objets, ressources et requêtes
@@ -15,6 +15,8 @@ publiés aux limites d’image et mettent à jour les éléments concernés.
 
 [Géométrie, ombres et outils temporels LT3 V18.064](docs/optimisations-et-lt3-064.md) ·
 [Outils temporels partagés V18.065](docs/temporal-tools-065.md)
+
+[Mesures CPU, mémoire et comparaisons V18.070](docs/cpu-pipeline-070.md)
 
 [Optimisations LumaTrace V18.063 et protocole de mesure](docs/optimisations-lumatrace-063.md)
 
@@ -49,7 +51,8 @@ optiques et le rendu. **Environnement** pilote l’heure et l’éclairage.
 **Atmosphère** propose la brume expérimentale. **Physique** expose les
 articulations, les commandes et la marche avec collisions. **Profilage**
 présente les temps des sections instrumentées. **Debug** affiche et exporte
-le journal. **Laboratoire** lance les mesures.
+le journal. **Laboratoire** lance les mesures. **Matériel GPU** propose un test
+indépendant de la mémoire CPU, DX11 et Vulkan.
 
 Le visualiseur accepte notamment les commandes suivantes depuis le dossier
 installé, si la scène est présente.

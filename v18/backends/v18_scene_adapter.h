@@ -24,6 +24,8 @@ struct AdaptedScene {
     };
     struct TransformTimings {
         double transformsMs=0,refitMs=0,visibilityMs=0,opticalMs=0;
+        double workerBusyWallMs=0,taskWallMs=0;
+        unsigned cpuLanes=0;
         uint64_t items=0,triangles=0;
     } transformTimings;
     SceneRefitIndex refit;
