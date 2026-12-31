@@ -1,10 +1,13 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$SceneDir = (Join-Path $PSScriptRoot 'scene'),
+    [string]$SceneDir,
     [int]$OwnerProcessId = 0
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($SceneDir)) {
+    $SceneDir = Join-Path $PSScriptRoot 'scene'
+}
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'Warp-PathSafety.ps1')
 $ExpectedPatchHash = 'eb2054019e8bb6869d0bb952545fb3a57c35f4ba1ec5ebdc2dfadc5cde1f8716'
 $PatchFile = Join-Path $PSScriptRoot 'civic-main-SCENE-18.003-script.json'

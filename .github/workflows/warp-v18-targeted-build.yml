@@ -123,10 +123,10 @@ jobs:
           if (@(Get-ChildItem $testRoot -Directory -Filter 'scene-backup-*').Count -ne 1) { throw 'Scene backup missing' }
           $pack = Get-Content "$testRoot/scene/scene-resources.json" -Raw | ConvertFrom-Json
           if ($pack.sceneVersion -ne 'SCENE-18.002') { throw 'Scene upgrade version mismatch' }
-          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $testRoot -ScriptDir "$env:GITHUB_WORKSPACE/v18/updater/scene-script-18.003"
+          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $testRoot
           $pack = Get-Content "$testRoot/scene/scene-resources.json" -Raw | ConvertFrom-Json
           if ($pack.sceneVersion -ne 'SCENE-18.003') { throw 'Scene script upgrade failed' }
-          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $testRoot -ScriptDir "$env:GITHUB_WORKSPACE/v18/updater/scene-script-18.003"
+          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $testRoot
           if ($LASTEXITCODE -ne 0) { throw 'Scene script idempotency failed' }
       - name: Validate laboratory scenario scripts
         shell: powershell

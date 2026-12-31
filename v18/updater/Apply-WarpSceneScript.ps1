@@ -1,10 +1,14 @@
 ﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Root,
-    [string]$ScriptDir = (Join-Path $PSScriptRoot 'scene-script-18.003'),
+    [string]$ScriptDir,
     [int]$OwnerProcessId = 0
 )
 $ErrorActionPreference = 'Stop'
+# PSScriptRoot is not reliably populated during advanced-script parameter binding.
+if ([string]::IsNullOrWhiteSpace($ScriptDir)) {
+    $ScriptDir = Join-Path $PSScriptRoot 'scene-script-18.003'
+}
 $scene = Join-Path ([IO.Path]::GetFullPath($Root)) 'scene'
 $manifest = Join-Path $scene 'scene-resources.json'
 if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { return }
