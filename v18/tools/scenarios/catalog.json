@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "hardware-7min-072",
+      "name": "Matériel · 7 min par backend · V18.072",
+      "description": "DX11, Vulkan et LumaTrace en qualité moyenne. 3 min 30 avec physique puis 3 min 30 sans par backend, après chargement et échauffement. Aucun délai maximal de campagne ou d’image. Journaux locaux complets, sans PNG.",
+      "file": "warp-v18-072-hardware-7min.ps1",
+      "sha256": "999897d53f69a7b7000beb8f6e0c2a0d7f1134ae76113443a6a3c0c3fd4be37d",
+      "minimumBuild": 72,
+      "enabled": true
+    },
+    {
       "id": "quick-hardware-072",
       "name": "Test matériel court · V18.072",
       "description": "DX11, Vulkan et LumaTrace en qualité moyenne, avec puis sans physique. Budget de 4 min et marge de 25 %. Journaux et comparaisons locaux, sans PNG.",
