@@ -519,7 +519,7 @@
         "v18"
       ],
       "optional": true,
-      "description": "R020 reserves bounded visibility-tested source and receiver capacity for authored geode facets. DX11 adapts its optical ceiling from CPU and nonblocking GPU timings; Vulkan keeps the 120000 ceiling. R026 profiles optical catalogue construction. R027 shares immutable resident blocks and refits the source hierarchy after tracked rigid motion.",
+      "description": "R020 reserves bounded visibility-tested source and receiver capacity for authored geode facets. DX11 adapts its optical ceiling from CPU and nonblocking GPU timings; Vulkan keeps the 120000 ceiling. R026 profiles optical catalogue construction. R027 shares immutable resident blocks and refits the source hierarchy after tracked rigid motion. Incompatible revisions trigger a full reconstruction.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",

@@ -115,6 +115,15 @@ CPU_PIPELINE_TEST_CMAKE = '    add_executable(warp_v18_cpu_executor_test tests/c
 
 SCENE_GEOMETRY_TEST_CMAKE = '    add_executable(warp_v18_draw_change_journal_test tests/draw_change_journal_test.cpp)\n    add_test(NAME warp_v18_draw_change_journal_test COMMAND warp_v18_draw_change_journal_test)\n    set_tests_properties(warp_v18_draw_change_journal_test PROPERTIES LABELS "quick;v18;scene")\n    add_executable(warp_v18_planar_shadow_footprint_test tests/planar_shadow_footprint_test.cpp)\n    add_test(NAME warp_v18_planar_shadow_footprint_test COMMAND warp_v18_planar_shadow_footprint_test)\n    set_tests_properties(warp_v18_planar_shadow_footprint_test PROPERTIES LABELS "quick;v18;shadows")\n'
 
+# This test is compiled separately and adds no viewer runtime sources.
+OPTICAL_SESSION_TEST_CMAKE = '''    add_executable(warp_v18_optical_session_motion_test tests/optical_session_motion_test.cpp
+        "${V18_REPOSITORY_ROOT}/engine/render/optical_runtime_options.cpp")
+    target_include_directories(warp_v18_optical_session_motion_test PRIVATE "${V18_NATIVE_SRC}" "${V18_NATIVE_SRC}/..")
+    target_link_libraries(warp_v18_optical_session_motion_test PRIVATE Qt6::Core)
+    add_test(NAME warp_v18_optical_session_motion_test COMMAND warp_v18_optical_session_motion_test)
+    set_tests_properties(warp_v18_optical_session_motion_test PROPERTIES LABELS "quick;v18;optics;motion")
+'''
+
 def run(*args, binary=False):
     return subprocess.check_output(args, text=not binary, encoding=None if binary else "utf-8")
 
@@ -200,6 +209,11 @@ def plan_build(base, head, branch):
                                       new_sources == old_sources + [DRAW_JOURNAL_HEADER])
                     planar_append = (before["id"] == "shadow_regions_v18" and
                                      new_sources == old_sources + [PLANAR_SHADOW_HEADER])
+                    engine_scope = (before["id"] in {"z_escargot", "z_escargot_spirv"} and
+                                    a.get("engines") == ["v17"] and
+                                    b.get("engines") == ["v17", "v18"])
+                    if engine_scope:
+                        a["engines"] = b["engines"]
                     if temporal_dependency:
                         a["dependencies"] = b["dependencies"]
                     scenario = (before["id"] == "benchmark_catalog_v18" and
@@ -207,7 +221,7 @@ def plan_build(base, head, branch):
                                 all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra))
                     motion_viewer = (before["id"] == "v18_viewer" and
                                      new_sources == old_sources + ["v18/app/motion_benchmark_path.h"])
-                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario and not motion_viewer and not cpu_append and not journal_append and not planar_append:
+                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario and not motion_viewer and not cpu_append and not journal_append and not planar_append and not engine_scope:
                         raise ValueError("Module sources or dependencies changed; use a full build")
                     a["sources"] = new_sources
                     if a != b:
@@ -231,6 +245,8 @@ def plan_build(base, head, branch):
             targets.add("lumatrace")
         elif path in {"v18/backends/cpu_executor.h", "v18/backends/scene_triangle_transform.h"} and status in ("A", "M"):
             targets.update(BACKENDS)
+        elif path == "v17/escargot/object_projected.h" and status == "M":
+            targets.update(("dx11_raster", "lumatrace", "vulkan"))
         elif path == "v17/vulkan/escargot_spirv/plan_session.h" and status == "M":
             targets.add("vulkan")
         elif path == "v17/vulkan/m3d_vulkan.cpp" and status == "M":
@@ -287,7 +303,9 @@ def plan_build(base, head, branch):
             known_cpu = new.count(CPU_PIPELINE_TEST_CMAKE) == 1 and new.replace(CPU_PIPELINE_TEST_CMAKE, "", 1) == old
             known_scene_geometry = (new.count(SCENE_GEOMETRY_TEST_CMAKE) == 1 and
                                     new.replace(SCENE_GEOMETRY_TEST_CMAKE, "", 1) == old)
-            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh and not known_cpu and not known_scene_geometry:
+            known_optical_session = (new.count(OPTICAL_SESSION_TEST_CMAKE) == 1 and
+                                     new.replace(OPTICAL_SESSION_TEST_CMAKE, "", 1) == old)
+            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh and not known_cpu and not known_scene_geometry and not known_optical_session:
                 raise ValueError("CMake runtime configuration changed; use a full build")
         elif path in {"v17/vulkan/tests/mesh_smoke.cpp", "v18/tests/dx11_ground_policy_test.cpp",
                       "v18/tests/compute_pbr_policy_test.cpp", "v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
@@ -300,8 +318,14 @@ def plan_build(base, head, branch):
                       "v18/tests/scene_transform_parallel_test.cpp", "v18/tests/test_cpu_pipeline_ab.py",
                       "v18/tests/draw_change_journal_test.cpp", "v18/tests/planar_shadow_footprint_test.cpp"}:
             pass
-        elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml",
-                      ".github/scripts/warp_cpu_pipeline_ab.py"}:
+        elif path in {"v18/tests/optical_session_motion_test.cpp",
+                      "v18/tests/optical-session/CMakeLists.txt",
+                      ".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml",
+                      ".github/scripts/warp_cpu_pipeline_ab.py", ".github/scripts/test-warp-lab-7min.ps1",
+                      ".github/scripts/test-warp-lab-quick.ps1", ".github/workflows/v18-contracts.yml",
+                      ".github/workflows/warp-benchmark-scripts.yml",
+                      ".github/workflows/warp-optical-session-motion.yml",
+                      ".github/workflows/warp-v18-paired-diagnostic.yml"}:
             pass
         elif re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.(ps1|json)", path):
             overlays[path] = "tools/scenarios/" + PurePosixPath(path).name
