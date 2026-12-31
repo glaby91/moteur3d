@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.24)
+project(WarpOpticalSessionTest LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+enable_testing()
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core)
+get_filename_component(WARP_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(WARP_NATIVE "${WARP_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")
+add_executable(warp_v18_optical_session_motion_test
+    "${WARP_ROOT}/v18/tests/optical_session_motion_test.cpp"
+    "${WARP_ROOT}/engine/render/optical_runtime_options.cpp")
+target_include_directories(warp_v18_optical_session_motion_test PRIVATE "${WARP_NATIVE}" "${WARP_NATIVE}/src")
+target_link_libraries(warp_v18_optical_session_motion_test PRIVATE Qt6::Core)
+if(MSVC)
+    target_compile_options(warp_v18_optical_session_motion_test PRIVATE /utf-8 /EHsc)
+endif()
+add_test(NAME warp_v18_optical_session_motion_test COMMAND warp_v18_optical_session_motion_test)

@@ -62,21 +62,36 @@ BackendResult renderEscargotF16(const Request& request,const m3d::Camera& camera
     const auto config=EscargotConfig::read();
     const auto& opticalOptions=cse::warp::optical::currentOptions();
     const bool gpuResident=config.gpuResident, adaptive=config.adaptive;
-    if(session.ze2!=config.ze2||session.atlas!=config.atlas||session.adaptive!=adaptive||session.gpuResident!=gpuResident||
-       session.temporalOverride!=opticalOptions.ze2Temporal||session.atomicOverride!=opticalOptions.ze2AtomicSources||session.runtime.lock()!=request.scene||
-       session.database.lock()!=request.sceneDatabase||session.revision!=scene.gpuCacheRevision){
+    const bool sameSettings=session.ze2==config.ze2&&session.atlas==config.atlas&&
+        session.adaptive==adaptive&&session.gpuResident==gpuResident&&
+        session.temporalOverride==opticalOptions.ze2Temporal&&
+        session.atomicOverride==opticalOptions.ze2AtomicSources;
+    const bool sameScene=session.runtime.lock()==request.scene&&
+        session.database.lock()==request.sceneDatabase;
+    std::shared_ptr<e::projected::Session> previous;
+    if(!sameSettings||!sameScene||session.revision!=scene.gpuCacheRevision){
+        if(sameSettings&&sameScene)previous=session.projected;
         session.prepared.reset();session.projected.reset();
-        session.runtime=request.scene;
-        session.database=request.sceneDatabase;
+        session.runtime=request.scene;session.database=request.sceneDatabase;
         session.revision=scene.gpuCacheRevision;
-        session.gpuResident=gpuResident;session.adaptive=adaptive;session.atlas=config.atlas;session.ze2=config.ze2;session.objectReceivers.clear();
-        session.temporalOverride=opticalOptions.ze2Temporal;session.atomicOverride=opticalOptions.ze2AtomicSources;
+        session.gpuResident=gpuResident;session.adaptive=adaptive;session.atlas=config.atlas;
+        session.ze2=config.ze2;session.objectReceivers.clear();
+        session.temporalOverride=opticalOptions.ze2Temporal;
+        session.atomicOverride=opticalOptions.ze2AtomicSources;
     }
     QString objectFailure;
     if(!config.objectGpu&&!config.legacy){
         if(!session.projected) {
             cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalCatalogue);
-            session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2,128u,true,true);
+            if(previous&&e::projected::Session::canRefresh(*previous,rt)) {
+                cse::warp::profile::Scope refreshTiming(cse::warp::profile::Stage::OpticalCatalogueRefresh);
+                auto refreshed=std::make_shared<e::projected::Session>(*previous,rt);
+                if(refreshed->valid())session.projected=std::move(refreshed);
+            }
+            if(!session.projected) {
+                cse::warp::profile::Scope buildTiming(cse::warp::profile::Stage::OpticalCatalogueBuild);
+                session.projected=std::make_shared<e::projected::Session>(rt,*request.sceneDatabase,gpuResident,adaptive,config.atlas,config.ze2,128u,true,true);
+            }
         }
         if(!session.projected->valid()){result.reason=L"Object006 invalid catalogue";return result;}
         e::projected::Metrics m;

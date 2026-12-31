@@ -1,0 +1,32 @@
+name: WARP optical catalogue motion test
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-optical-session-motion.yml'
+      - 'v17/escargot/object_projected.h'
+      - 'v17/vulkan/escargot_spirv/plan_session.h'
+      - 'v18/tests/optical_session_motion_test.cpp'
+      - 'v18/tests/optical-session/**'
+      - 'engine/render/optical_runtime_options.*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Configure targeted test
+        run: cmake -S v18/tests/optical-session -B build-optical "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+      - name: Compile targeted test
+        run: cmake --build build-optical --config Release --target warp_v18_optical_session_motion_test
+      - name: Run targeted test
+        run: ctest --test-dir build-optical -C Release --output-on-failure

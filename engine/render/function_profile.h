@@ -16,7 +16,7 @@ enum class Stage : size_t {
     ShadowCopy, ShadowDepth, ShadowEdges, BackendDispatch, LtSurfacePlan, LtBvhUpload,
     ShadowFit, ShadowTraceFine, ShadowTraceGlobal, ShadowRanks, ShadowThin, ShadowAtlas, ShadowRays,
     DxSceneMotion, DxSceneBuild, DxFrameWait, DxPresent, DxShadowPack, DxShadowUpload,
-    VkSceneMotion, VkSceneBuild, VkShadowPack, VkShadowUpload, VkSubmit, VkWait, VkPresent, OpticalCatalogue, Count
+    VkSceneMotion, VkSceneBuild, VkShadowPack, VkShadowUpload, VkSubmit, VkWait, VkPresent, OpticalCatalogue, OpticalCatalogueRefresh, OpticalCatalogueBuild, Count
 };
 inline constexpr const char* names[]={
     "Adaptation scène", "Caméra", "Éclairage", "Ombres", "Rendu CPU",
@@ -32,7 +32,8 @@ inline constexpr const char* names[]={
     "Présentation DXGI", "Préparation textures ombres DX11", "Transfert textures ombres DX11",
     "Mise à jour géométrie Vulkan", "Reconstruction géométrie Vulkan",
     "Préparation textures ombres Vulkan", "Transfert textures ombres Vulkan",
-    "Soumission file Vulkan", "Attente GPU Vulkan", "Présentation Vulkan", "Construction catalogue optique"
+    "Soumission file Vulkan", "Attente GPU Vulkan", "Présentation Vulkan", "Construction catalogue optique",
+    "Actualisation catalogue optique", "Reconstruction catalogue optique"
 };
 static_assert(sizeof(names)/sizeof(*names)==static_cast<size_t>(Stage::Count),
               "Keep profiling labels aligned with stages");
@@ -95,7 +96,8 @@ public:
         if(parent_)parent_->children_+=ms;
         const double exclusive=ms>children_ ? ms-children_ : 0.;
         auto add=[&](Sample& s){s.inclusive+=ms;s.exclusive+=exclusive;
-            if(ms>s.maximum)s.maximum=ms; ++s.calls;};
+            if(ms>s.maximum)s.maximum=ms;
+            ++s.calls;};
         if(std::this_thread::get_id()==frame_->owner_) add(frame_->main[static_cast<size_t>(stage_)]);
         else {std::lock_guard<std::mutex> lock(frame_->workerMutex_);
             add(frame_->workers[static_cast<size_t>(stage_)]);}

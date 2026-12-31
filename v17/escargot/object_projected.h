@@ -286,7 +286,97 @@ class Session {
         if(n.leaf){for(size_t i=n.begin;i<n.end;++i)out.push_back(sourceOrder_[i]);return;}
         queryIndex(n.left,reflected,r,w,h,out,m,marginPixels);queryIndex(n.right,reflected,r,w,h,out,m,marginPixels);
     }
-    std::vector<std::vector<ResidentSourceBlock>> sourceBlocks_;
+    friend struct SessionTestAccess;
+    using BlockList=std::vector<ResidentSourceBlock>;
+    // Immutable per-object blocks can be shared by successive scene snapshots.
+    // A moved object gets a new list; asynchronous readers retain the old list.
+    std::vector<std::shared_ptr<const BlockList>> sourceBlocks_;
+    std::vector<size_t> sourceById_;
+    uint64_t layoutRevision_=0,materialRevision_=0,geometryRevision_=0,parameterRevision_=0;
+    bool mappedSources_=false,ready_=false;
+    // These are the material values used by eligibility and resident blocks.
+    struct MaterialPolicy {float metallic,transmission;bool water;};
+    std::vector<MaterialPolicy> materialPolicy_;
+    static MaterialPolicy policyFor(const Material& m) {
+        return {m.metallic,transmission(m),waterMaterial(m)};
+    }
+    const BlockList& blocksFor(uint32_t id)const {
+        static const BlockList empty;
+        return id<sourceBlocks_.size() && sourceBlocks_[id] ? *sourceBlocks_[id] : empty;
+    }
+    void buildSourceBlocks(uint32_t id) {
+        const auto& obj=rt_.objects[int(id)-1];
+        const auto& scene=rt_.renderScene;
+        auto out=std::make_shared<BlockList>();
+        for(int j=0;j<obj.triangleCount;++j) {
+            const uint32_t index=uint32_t(obj.firstTriangle+j);
+            const auto& t=scene.obj[index];
+            const auto& mat=scene.mat[t.mat];
+            const float a=opacity(mat);
+            if(waterMaterial(mat)||a<.001f)continue;
+            const bool alpha=a<.999f;const Box box{t.mn,t.mx};
+            if(!alpha&&!out->empty()&&!out->back().alpha&&out->back().draw.count<blockSize&&
+               out->back().draw.first+out->back().draw.count==index) {
+                ++out->back().draw.count;extendBox(out->back().bounds,box);
+            } else out->push_back({{index,1},box,alpha});
+        }
+        sourceBlocks_[id]=std::move(out);
+    }
+    void refitSourceIndex(std::vector<SourceNode>& nodes,const std::vector<size_t>& order) {
+        for(size_t i=nodes.size();i>0;--i) {
+            auto& node=nodes[i-1];
+            if(node.leaf) {
+                const auto& first=sources_[order[node.begin]];
+                node.box={first.lo,first.hi};
+                for(size_t j=node.begin+1;j<node.end;++j) {
+                    const auto& source=sources_[order[j]];
+                    extendBox(node.box,{source.lo,source.hi});
+                }
+            } else {
+                node.box=nodes[node.left].box;
+                extendBox(node.box,nodes[node.right].box);
+            }
+        }
+    }
+    void buildPatches(const v16::Runtime& rt) {
+        patches_.clear();
+        // The production optical index already recognizes thin slabs and the top water face.
+        // Split merged planes by exact triangle ownership to preserve author permissions.
+        std::map<uint32_t,Candidate> allowed;for(const auto& c:catalogue_)allowed.emplace(c.object,c);
+        std::set<uint32_t> indexed;
+        for(const auto& p:rt.renderScene.opticalPlanes){
+            std::map<uint32_t,zreflect::Bounds> bounds;
+            std::map<uint32_t,double> area;
+            for(uint32_t id:p.triangles){
+                if(id>=owners_.size()||!allowed.count(owners_[id]))continue;
+                uint32_t owner=owners_[id];const auto& t=rt.renderScene.obj[id];
+                auto& b=bounds[owner];b.add(t.a);b.add(t.b);b.add(t.c);
+                area[owner]+=.5*length(cross(t.b-t.a,t.c-t.a));
+            }
+            for(const auto& kv:bounds){
+                auto c=allowed.at(kv.first);c.lo=kv.second.lo;c.hi=kv.second.hi;
+                if(kv.second.uncertain||area[kv.first]<=0||!finite(p.normal))continue;
+                patches_.push_back({c,{p.normal*float(p.offset),p.normal,true,p.side},area[kv.first]});
+                indexed.insert(kv.first);
+            }
+        }
+        // Non-indexed authored flat receivers are still supported. Do not
+        // accept arbitrary curved objects or bypass the existing permission.
+        for(const auto& c:catalogue_)if(!indexed.count(c.object)){
+            const auto& o=rt.objects[int(c.object)-1];
+            const auto& mat=rt.renderScene.mat[c.material];
+            auto slabs=zreflect::extractSlab(rt.renderScene,o.firstTriangle,o.triangleCount,waterMaterial(mat),true);
+            for(const auto& p:slabs){
+                auto a=c;a.lo=p.bounds.lo;a.hi=p.bounds.hi;
+                patches_.push_back({a,{p.normal*float(p.offset),p.normal,true,p.side},p.area});
+            }
+            if(slabs.empty()){
+                auto p=planeFor(rt.renderScene,o);
+                if(p.valid)patches_.push_back({c,p,1.});
+            }
+        }
+        {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){patches_[i].index=i;objects.insert(patches_[i].candidate.object);}curvedCount_=uint32_t(catalogue_.size()-objects.size());}
+    }
     std::array<ReceiverBounds,maxReceivers> boundsCache_;
     struct EmitCache {size_t patch=std::numeric_limits<size_t>::max();uint32_t epoch=0;float sign=0;std::vector<uint32_t> ids;std::vector<float> vertices;};
     std::array<EmitCache,maxReceivers> emitCache_;
@@ -554,7 +644,7 @@ class Session {
             const double distance2=tile?cachedDistance:opticalDistanceSquared(reflected.eye,box);
             if(!std::isfinite(distance2))continue;
             std::vector<size_t> visibleBlocks;
-            const auto& blocks=sourceBlocks_[source.id];
+            const auto& blocks=blocksFor(source.id);
             auto lockIt=previous?previous->begin():std::vector<uint32_t>::const_iterator{};
             for(size_t i=0;i<blocks.size();++i){
                 const auto& block=blocks[i];
@@ -585,8 +675,8 @@ class Session {
                 const double distance2=opticalDistanceSquared(reflected.eye,box);
                 if(!std::isfinite(distance2))continue;
                 std::vector<size_t> blocks;
-                for(size_t i=0;i<sourceBlocks_[source.id].size();++i){
-                    const auto& block=sourceBlocks_[source.id][i];
+                for(size_t i=0;i<blocksFor(source.id).size();++i){
+                    const auto& block=blocksFor(source.id)[i];
                     const bool wasLocked=locked&&std::binary_search(previous->second.begin(),previous->second.end(),block.draw.first);
                     if(onSide(block.bounds)&&!outside(block.bounds,wasLocked))blocks.push_back(i);
                 }
@@ -798,7 +888,7 @@ class Session {
         // camera. Depth sorting and atlas placement still run every frame.
         for(size_t k=0;k<held.size();++k)if(held[k]){
             for(const auto& ref:selectedAnchors[k]->blocks){
-                const auto& blocks=sourceBlocks_[ref.first];
+                const auto& blocks=blocksFor(ref.first);
                 const auto& block=blocks[ref.second];
                 if(fits(k,escargotResidentWidth(block.draw.count)))
                     appendBlock(work[k],ref.first,block);
@@ -887,7 +977,7 @@ class Session {
                     ++m.rays;
                     if(!trace_->closest(ray,.0005f,hit,primitive)||!hit.object||hit.object==a.object)continue;
                     if(atomicSlot(k)){++discovered[k][hit.object];continue;}
-                    const auto& blocks=sourceBlocks_[hit.object];
+                    const auto& blocks=blocksFor(hit.object);
                     auto it=std::upper_bound(blocks.begin(),blocks.end(),hit.primitive,
                         [](uint32_t id,const ResidentSourceBlock& b){return id<b.draw.first;});
                     if(it==blocks.begin())continue;
@@ -936,7 +1026,7 @@ class Session {
             GeodeReservation reservation(activeBudget,work.size());
             for(const auto* item:protectedSources){
                 auto& rw=work[item->slot];if(rw.next.count(item->id))continue;
-                const auto& blocks=sourceBlocks_[item->id];uint64_t cost=0;
+                const auto& blocks=blocksFor(item->id);uint64_t cost=0;
                 for(size_t i:item->visibleBlocks)cost+=escargotResidentWidth(blocks[i].draw.count);
                 if(cost>activeBudget||!fits(item->slot,uint32_t(cost))||!reservation.claim(item->slot,cost))continue;
                 for(size_t i:item->visibleBlocks)appendBlock(rw,item->id,blocks[i]);
@@ -948,7 +1038,7 @@ class Session {
             if(atomicSlot(item.slot))continue;
             const auto* lockedBlocks=previousBlocks(item);
             if(!lockedBlocks||lockedBlocks->empty())continue;
-            const auto& blocks=sourceBlocks_[item.id];
+            const auto& blocks=blocksFor(item.id);
             const auto& seeded=work[item.slot].next;
             const auto seed=seeded.find(item.id);
             const size_t seedCount=seed==seeded.end()?0:seed->second.size();
@@ -986,7 +1076,7 @@ class Session {
             const bool locked=wasSelectedLastFrame(item);
             if(atomicSlot(item.slot)){
                 if(receiverWork.next.count(item.id))continue;
-                const auto& blocks=sourceBlocks_[item.id];
+                const auto& blocks=blocksFor(item.id);
                 uint64_t cost=0;
                 for(size_t i:item.visibleBlocks)cost+=escargotResidentWidth(blocks[i].draw.count);
                 if(cost>ze2MaxBudget_){++m.budgetCutoffs;++m.omitted;continue;}
@@ -999,7 +1089,7 @@ class Session {
             const uint32_t oldOpaque=receiverWork.opaqueCount,oldTransparent=receiverWork.alphaCount;
             const uint32_t oldGlobal=globalCost,oldBase=baseCost;
             bool overflow=false;
-            const auto& blocks=sourceBlocks_[item.id];
+            const auto& blocks=blocksFor(item.id);
             auto& selected=receiverWork.next[item.id];
             std::sort(selected.begin(),selected.end());
             // Prior blocks are in sorted order; new visible block
@@ -1048,7 +1138,7 @@ class Session {
                 if(globalCost>activeBudget||deferred.cost>activeBudget-globalCost){
                     ++m.budgetCutoffs;++m.omitted;continue;
                 }
-                const auto& blocks=sourceBlocks_[item.id];
+                const auto& blocks=blocksFor(item.id);
                 for(size_t i:item.visibleBlocks)appendBlock(work[item.slot],item.id,blocks[i]);
             }
         }
@@ -1099,7 +1189,7 @@ class Session {
                 auto& ids=history.back().blocks;
                 ids.reserve(rw.solid.size()+rw.alpha.size());
                 for(const auto& source:next){
-                    const auto& blocks=sourceBlocks_[source.first];
+                    const auto& blocks=blocksFor(source.first);
                     for(uint32_t first:source.second){
                         auto it=std::lower_bound(blocks.begin(),blocks.end(),first,
                             [](const ResidentSourceBlock& b,uint32_t id){return b.draw.first<id;});
@@ -1176,47 +1266,12 @@ public:
             if(!trace_->valid()){trace_.reset();if(!adaptive_)return;}
         }
         catalogue_=staticCandidates(rt,db,Mode::Reflection);
-        // The production optical index already recognizes thin slabs and the top water face.
-        // Split merged planes by exact triangle ownership to preserve author permissions.
-        std::map<uint32_t,Candidate> allowed;for(const auto& c:catalogue_)allowed.emplace(c.object,c);
-        std::set<uint32_t> indexed;
-        for(const auto& p:rt.renderScene.opticalPlanes){
-            std::map<uint32_t,zreflect::Bounds> bounds;
-            std::map<uint32_t,double> area;
-            for(uint32_t id:p.triangles){
-                if(id>=owners_.size()||!allowed.count(owners_[id]))continue;
-                uint32_t owner=owners_[id];const auto& t=rt.renderScene.obj[id];
-                auto& b=bounds[owner];b.add(t.a);b.add(t.b);b.add(t.c);
-                area[owner]+=.5*length(cross(t.b-t.a,t.c-t.a));
-            }
-            for(const auto& kv:bounds){
-                auto c=allowed.at(kv.first);c.lo=kv.second.lo;c.hi=kv.second.hi;
-                if(kv.second.uncertain||area[kv.first]<=0||!finite(p.normal))continue;
-                patches_.push_back({c,{p.normal*float(p.offset),p.normal,true,p.side},area[kv.first]});
-                indexed.insert(kv.first);
-            }
-        }
-        // Non-indexed authored flat receivers are still supported. Do not
-        // accept arbitrary curved objects or bypass the existing permission.
-        for(const auto& c:catalogue_)if(!indexed.count(c.object)){
-            const auto& o=rt.objects[int(c.object)-1];
-            const auto& mat=rt.renderScene.mat[c.material];
-            auto slabs=zreflect::extractSlab(rt.renderScene,o.firstTriangle,o.triangleCount,waterMaterial(mat),true);
-            for(const auto& p:slabs){
-                auto a=c;a.lo=p.bounds.lo;a.hi=p.bounds.hi;
-                patches_.push_back({a,{p.normal*float(p.offset),p.normal,true,p.side},p.area});
-            }
-            if(slabs.empty()){
-                auto p=planeFor(rt.renderScene,o);
-                if(p.valid)patches_.push_back({c,p,1.});
-            }
-        }
+        buildPatches(rt);
         for(int i=0;i<rt.objects.size();++i){const auto& o=rt.objects[i];if(o.triangleCount<=0)continue;V lo{INF,INF,INF},hi{-INF,-INF,-INF};
             for(int j=0;j<o.triangleCount;++j){const auto& t=rt.renderScene.obj[size_t(o.firstTriangle)+j];
                 lo={std::min(lo.x,t.mn.x),std::min(lo.y,t.mn.y),std::min(lo.z,t.mn.z)};
                 hi={std::max(hi.x,t.mx.x),std::max(hi.y,t.mx.y),std::max(hi.z,t.mx.z)};}
             sources_.push_back({uint32_t(i)+1,lo,hi});}
-        {std::set<uint32_t> objects;for(size_t i=0;i<patches_.size();++i){patches_[i].index=i;objects.insert(patches_[i].candidate.object);}curvedCount_=uint32_t(catalogue_.size()-objects.size());}
         if(adaptive_&&!sources_.empty()){
             sourceOrder_.resize(sources_.size());geodeSource_.assign(size_t(rt.objects.size())+1,0);
             const auto authoredInstances=zreflect::authored(db,"instances");
@@ -1235,22 +1290,96 @@ public:
         }
         if(gpuResident_){
             sourceBlocks_.resize(size_t(rt.objects.size())+1);
-            const auto& s=rt.renderScene;
-            for(const auto& source:sources_){
-                const auto& obj=rt.objects[int(source.id)-1];auto& out=sourceBlocks_[source.id];
-                for(int j=0;j<obj.triangleCount;++j){
-                    const uint32_t id=uint32_t(obj.firstTriangle+j);const auto& t=s.obj[id];const auto& mat=s.mat[t.mat];
-                    const float a=opacity(mat);if(waterMaterial(mat)||a<.001f)continue;
-                    const bool alpha=a<.999f;const Box box{t.mn,t.mx};
-                    // Exact alpha ordering remains available: one triangle per transparent block.
-                    // Opaque runs can contain up to 32 contiguous original triangles.
-                    if(!alpha&&!out.empty()&&!out.back().alpha&&out.back().draw.count<blockSize&&
-                       out.back().draw.first+out.back().draw.count==id){
-                        ++out.back().draw.count;extendBox(out.back().bounds,box);
-                    }else out.push_back({{id,1},box,alpha});
-                }
+            for(const auto& source:sources_)buildSourceBlocks(source.id);
+        } else {light_.resize(rt.renderScene.obj.size());lightStamp_.resize(light_.size(),0);}
+        layoutRevision_=rt.renderScene.gpuGeometryLayoutRevision;
+        materialRevision_=rt.renderScene.gpuMaterialRevision;
+        geometryRevision_=rt.renderScene.gpuGeometryRevision;
+        parameterRevision_=rt.renderScene.gpuParametersRevision;
+        for(const auto& mat:rt.renderScene.mat)materialPolicy_.push_back(policyFor(mat));
+        sourceById_.assign(size_t(rt.objects.size())+1,size_t(-1));
+        for(size_t i=0;i<sources_.size();++i)sourceById_[sources_[i].id]=i;
+        mappedSources_=rt.renderScene.sourceObjects.size()==size_t(rt.objects.size());
+        if(mappedSources_)for(size_t i=0;i<size_t(rt.objects.size());++i) {
+            const auto& a=rt.objects[int(i)];const auto& b=rt.renderScene.sourceObjects[i];
+            if(a.firstTriangle<0||a.triangleCount<0||uint32_t(a.firstTriangle)!=b.firstTriangle||
+               uint32_t(a.triangleCount)!=b.triangleCount) {mappedSources_=false;break;}
+        }
+        ready_=true;
+    }
+    // Refresh only a proven rigid-transform successor of this exact runtime.
+    // Untracked changes, material/layout changes and traversal modes fall back
+    // to the full constructor. Old snapshots remain valid for rank workers.
+    static bool canRefresh(const Session& old,const v16::Runtime& rt) {
+        const auto& scene=rt.renderScene;
+        if(!old.ready_||!old.mappedSources_||!old.gpuResident_||!old.adaptive_||old.trace_||
+           &old.rt_!=&rt||!scene.gpuObjectTransformsOnly||
+           scene.gpuGeometryLayoutRevision!=old.layoutRevision_||
+           scene.gpuMaterialRevision!=old.materialRevision_||
+           scene.gpuGeometryRevision<=old.geometryRevision_||
+           scene.sourceObjects.size()!=size_t(rt.objects.size())||
+           old.owners_.size()!=scene.obj.size())return false;
+        if(scene.gpuParametersRevision!=old.parameterRevision_) {
+            if(scene.mat.size()!=old.materialPolicy_.size())return false;
+            for(size_t i=0;i<scene.mat.size();++i) {
+                const auto p=policyFor(scene.mat[i]),q=old.materialPolicy_[i];
+                if(p.metallic!=q.metallic||p.transmission!=q.transmission||p.water!=q.water)return false;
             }
-        }else {light_.resize(rt.renderScene.obj.size());lightStamp_.resize(light_.size(),0);}
+        }
+        bool found=false;
+        for(uint32_t i:scene.gpuMovedObjectIndices) {
+            if(i>=scene.sourceObjects.size())return false;
+            const auto& obj=scene.sourceObjects[i];
+            if(obj.transformRevision<=old.geometryRevision_)continue;
+            const size_t id=size_t(i)+1;
+            if(id>=old.sourceById_.size()||old.sourceById_[id]==size_t(-1)||
+               old.sourceById_[id]>=old.sources_.size())return false;
+            if(!finite(obj.mn)||!finite(obj.mx)||obj.mn.x>obj.mx.x||
+               obj.mn.y>obj.mx.y||obj.mn.z>obj.mx.z)return false;
+            found=true;
+        }
+        return found;
+    }
+    // Call only after canRefresh. Copy compact indices and share immutable
+    // blocks; rebuild bounds and blocks solely for moved objects. A fresh
+    // frame plan is still generated, including all reflection selection.
+    Session(const Session& old,const v16::Runtime& rt)
+        :rt_(rt),owners_(old.owners_),catalogue_(old.catalogue_),patches_(old.patches_),
+         curvedCount_(old.curvedCount_),sources_(old.sources_),gpuResident_(old.gpuResident_),
+         adaptive_(old.adaptive_),atlas_(old.atlas_),ze2_(old.ze2_),
+         receiverCapacity_(old.receiverCapacity_),sourceIndex_(old.sourceIndex_),
+         geodeIndex_(old.geodeIndex_),sourceOrder_(old.sourceOrder_),geodeOrder_(old.geodeOrder_),
+         geodeSource_(old.geodeSource_),budget_(old.budget_),
+         geodeProtection_(old.geodeProtection_),sourceBlocks_(old.sourceBlocks_),
+         sourceById_(old.sourceById_),mappedSources_(old.mappedSources_),materialPolicy_(old.materialPolicy_),
+         temporal_(old.temporal_),atomicSources_(old.atomicSources_),
+         ze2MaxBudget_(old.ze2MaxBudget_),ze2AutoBudget_(old.ze2AutoBudget_),
+         allowFullMirrorResolution_(old.allowFullMirrorResolution_) {
+        if(!canRefresh(old,rt))return;
+        const auto& scene=rt.renderScene;
+        std::vector<unsigned char> moved(size_t(rt.objects.size())+1,0);
+        for(uint32_t i:scene.gpuMovedObjectIndices) {
+            const auto& obj=scene.sourceObjects[i];
+            if(obj.transformRevision<=old.geometryRevision_)continue;
+            const uint32_t id=i+1;
+            moved[id]=1;
+            auto& source=sources_[sourceById_[id]];
+            source.lo=obj.mn;source.hi=obj.mx;
+            buildSourceBlocks(id);
+        }
+        bool opticalMoved=scene.gpuParametersRevision!=old.parameterRevision_;
+        for(auto& candidate:catalogue_)if(moved[candidate.object]) {
+            const auto& obj=scene.sourceObjects[candidate.object-1];
+            candidate.lo=obj.mn;candidate.hi=obj.mx;opticalMoved=true;
+        }
+        if(opticalMoved)buildPatches(rt);
+        refitSourceIndex(sourceIndex_,sourceOrder_);
+        refitSourceIndex(geodeIndex_,geodeOrder_);
+        layoutRevision_=scene.gpuGeometryLayoutRevision;
+        materialRevision_=scene.gpuMaterialRevision;
+        geometryRevision_=scene.gpuGeometryRevision;
+        parameterRevision_=scene.gpuParametersRevision;
+        ready_=true;
     }
     void recordPerformance(uint64_t key,const Metrics& m,const ZMemoryGpuTiming& gpu){
         bool changed=false;
@@ -1265,7 +1394,7 @@ public:
     void recordOffscreenGpu(uint64_t key,double gpuMs){
         if(budget_.gpu(key,++offscreenGpuFrame_,gpuMs))cacheValid_=false;
     }
-    bool valid()const{return adaptive_?!sourceIndex_.empty():bool(trace_);}
+    bool valid()const{return ready_&&(adaptive_?!sourceIndex_.empty():bool(trace_));}
     std::shared_ptr<const lt2::OpticalProvider> nextRankProvider(std::shared_ptr<const Session> self,bool force=false){
         // Small pool/interior plans cost less than scheduling a second worker.
         if(!adaptive_||lastAdmitted_.empty()||lastAtomicPanelField_||(!force&&cachedMetrics_.testedObjects<256))return {};
@@ -1502,7 +1631,7 @@ public:
                     if(usedSources>=maxSources||count>=limit){++m.omitted;continue;}
                     const auto oldSolid=solid.size(),oldAlpha=alpha.size();const uint32_t oldO=opaqueCount,oldA=alphaCount,oldCount=count,oldCost=cost;
                     bool overflow=false;
-                    for(const auto& block:sourceBlocks_[b.id]){
+                    for(const auto& block:blocksFor(b.id)){
                         // Coarse conservative box only; all individual plane/frustum clipping is GPU-side.
                         const auto reflected=mirroredBox(block.bounds.lo,block.bounds.hi,p);
                         if(outsideFootprint(reflected,c,a.bounds,w,h))continue;

@@ -246,6 +246,20 @@ public:
             return true;
         }
 
+        cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalCatalogue);
+        // A transform-only revision keeps the authored topology. Keep the
+        // old immutable catalogue while building an updated snapshot.
+        if (planner_ && runtime_ == &runtime && database_ == &database && ze2_ == ze2 &&
+            m3d::escargot::projected::Session::canRefresh(*planner_, runtime)) {
+            cse::warp::profile::Scope refreshTiming(cse::warp::profile::Stage::OpticalCatalogueRefresh);
+            auto refreshed = std::make_unique<m3d::escargot::projected::Session>(*planner_, runtime);
+            if (refreshed->valid()) {
+                planner_ = std::move(refreshed);
+                sceneRevision_ = revision;
+                error.clear();
+                return true;
+            }
+        }
         reset();
         runtime_ = &runtime;
         database_ = &database;
@@ -253,9 +267,11 @@ public:
         ze2_ = ze2;
         // Vulkan uses the same latest ZE2 016 source plan as DX11/LumaTrace.
         // 008C remains available when the explicit atlas opt-out is selected.
-        cse::warp::profile::Scope timing(cse::warp::profile::Stage::OpticalCatalogue);
-        planner_ = std::make_unique<m3d::escargot::projected::Session>(
-            runtime, database, true, true, ze2, ze2, receiverCapacity);
+        {
+            cse::warp::profile::Scope buildTiming(cse::warp::profile::Stage::OpticalCatalogueBuild);
+            planner_ = std::make_unique<m3d::escargot::projected::Session>(
+                runtime, database, true, true, ze2, ze2, receiverCapacity);
+        }
         if (!planner_->valid()) {
             error = "Escargot-SPIR-V: optical source planner could not prepare this scene";
             reset();

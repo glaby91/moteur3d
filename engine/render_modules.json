@@ -4,12 +4,12 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "008",
+      "revision": "009",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays. R006 exposes asynchronous native GPU timing samples to the function profile. R007 separates geometry updates and rebuilds, uploads, submission waits and presentation for DX11 and Vulkan. R008 records optical catalogue construction separately.",
+      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays. R006 exposes asynchronous native GPU timing samples to the function profile. R007 separates geometry updates and rebuilds, uploads, submission waits and presentation for DX11 and Vulkan. R008 records optical catalogue construction separately. R009 separates optical catalogue refresh from full reconstruction.",
       "sources": [
         "engine/render/function_profile.h",
         "engine/render/function_profile.cpp"
@@ -493,12 +493,13 @@
     },
     {
       "id": "z_escargot_spirv",
-      "revision": "019",
+      "revision": "020",
       "engines": [
-        "v17"
+        "v17",
+        "v18"
       ],
       "optional": true,
-      "description": "Vulkan/SPIR-V adapter for shared ZE2 module 020. Geode source and receiver selection uses the shared planner; the Vulkan ceiling remains 120000 padded triangles. R019 reuses validated triangle ownership while the layout stays unchanged and profiles catalogue construction.",
+      "description": "Vulkan/SPIR-V adapter for shared ZE2 module 020. Geode source and receiver selection uses the shared planner; the Vulkan ceiling remains 120000 padded triangles. R019 reuses validated triangle ownership while the layout stays unchanged and profiles catalogue construction. R020 refreshes the shared catalogue after tracked rigid motion and rebuilds on incompatible changes.",
       "dependencies": [
         "vulkan_raster",
         "z_escargot"
@@ -512,12 +513,13 @@
     },
     {
       "id": "z_escargot",
-      "revision": "026",
+      "revision": "027",
       "engines": [
-        "v17"
+        "v17",
+        "v18"
       ],
       "optional": true,
-      "description": "R020 reserves bounded visibility-tested source and receiver capacity for authored geode facets. DX11 adapts its optical ceiling from CPU and nonblocking GPU timings; Vulkan keeps the 120000 ceiling. R026 profiles optical catalogue construction.",
+      "description": "R020 reserves bounded visibility-tested source and receiver capacity for authored geode facets. DX11 adapts its optical ceiling from CPU and nonblocking GPU timings; Vulkan keeps the 120000 ceiling. R026 profiles optical catalogue construction. R027 shares immutable resident blocks and refits the source hierarchy after tracked rigid motion.",
       "dependencies": [
         "lumatrace_cpu",
         "z_material",
@@ -585,14 +587,14 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "029",
+      "revision": "030",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes. R024 retains world-space charts when moved triangles are unmapped and revalidates visibility. R025 batches adjacent world-stream updates across moved objects with bounded staging memory. R029 reuses verified motion layouts and accumulates draw bounds during vertex packing.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes. R024 retains world-space charts when moved triangles are unmapped and revalidates visibility. R025 batches adjacent world-stream updates across moved objects with bounded staging memory. R029 reuses verified motion layouts and accumulates draw bounds during vertex packing. R030 uses incremental optical catalogue snapshots for the shared DX11/LumaTrace render path.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
