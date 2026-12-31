@@ -63,7 +63,7 @@ MODULE_TARGETS = {
     "raster_object_updates_v18": ("dx11_raster", "lumatrace"),
     "shadow_regions_v18": BACKENDS, "function_profile": BACKENDS, "backend_frame_v18": BACKENDS,
     "lt2_async_prepare": ("lumatrace",),
-    "lt3_temporal_tools_v18": ("lumatrace",),
+    "lt3_temporal_tools_v18": ("lumatrace",), "ssr_d3d11": ("dx11_raster", "lumatrace"),
 }
 
 # Only these test registrations may change without rebuilding the whole package.
@@ -211,6 +211,8 @@ def plan_build(base, head, branch):
             targets.update(BACKENDS)
         elif path in {"v18/backends/scene_refit.h", "v18/backends/shadow_regions.h"} and status == "M":
             targets.update(BACKENDS)
+        elif path == NATIVE + "m3d_ssr_shader.h" and status == "M":
+            targets.update(MODULE_TARGETS["ssr_d3d11"])
         elif path == SHADOW_ROWS_HEADER and status in ("A", "M"):
             targets.update(("dx11_raster", "lumatrace", "vulkan"))
         elif path in TEMPORAL_FILES and status in ("A", "M"):

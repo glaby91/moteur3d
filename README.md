@@ -1,6 +1,10 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.070
+## V18.071 — Coordination SSR et Z‑Escargot
+
+En mode optique hybride, une surface déjà traitée par Z‑Escargot est exclue du SSR. Avec le MSAA, un pixel contenant un échantillon couvert exclu est également protégé. Les surfaces restantes peuvent utiliser le SSR selon leur rugosité. Le SSR dépend des informations présentes à l’écran. Les empreintes d’ombres projetées restent une piste de recherche indépendante.
+
+## État des sources · WARP V18.071
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène

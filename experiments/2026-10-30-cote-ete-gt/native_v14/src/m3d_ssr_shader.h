@@ -48,12 +48,18 @@ float depthAt(int2 p) {
 float3 surfaceAt(int2 p) {
  p=clamp(p,int2(0,0),int2(dimensions.xy)-1);
 #ifdef SSR_MSAA
- // Match the material to the same nearest depth sample used by depthAt.
- float nearest=1.;uint index=0u;
+ // The input color is resolved across samples. If any covered sample
+ // already contains an optical reflection, suppress the post reflection for
+ // the whole pixel. Otherwise a neighbouring mirror sample could receive SSR.
+ float nearest=1.;float3 surface=0;
  [loop]for(uint s=0u;s<uint(dimensions.z);++s){
-  float d=sceneDepth.Load(p,s);if(d<nearest){nearest=d;index=s;}
+  float d=sceneDepth.Load(p,s);
+  if(d>=.999999)continue;
+  float3 candidate=sceneSurface.Load(p,s).rgb;
+  if(candidate.z<.5)return float3(0,0,0);
+  if(d<nearest){nearest=d;surface=candidate;}
  }
- return sceneSurface.Load(p,index).rgb;
+ return surface;
 #else
  return sceneSurface.Load(int3(p,0)).rgb;
 #endif

@@ -858,10 +858,10 @@
     },
     {
       "id": "ssr_d3d11",
-      "revision": "005",
+      "revision": "006",
       "engines": ["v18"],
       "optional": true,
-      "description": "Optional DX11 and LumaTrace screen-space reflections using primary color, depth and an opaque material buffer. Rough surfaces suppress sharp reflections. Visual quality and GPU cost remain unverified. R005 adds lab-only pixel contribution and history diagnostics.",
+      "description": "Optional DX11 and LumaTrace screen-space reflections using primary color, depth and an opaque material buffer. Rough surfaces suppress sharp reflections. Visual quality and GPU cost remain unverified. R005 adds lab-only pixel contribution and history diagnostics. R006 suppresses SSR on all MSAA samples of a pixel when any covered sample is excluded by optical composition.",
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_d3d11.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_ssr_shader.h"

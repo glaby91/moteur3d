@@ -119,6 +119,19 @@ class SelectiveBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             selective.plan_build(base, bad, "test-branch")
 
+    def test_ssr_shader_selects_dx11_and_lumatrace(self):
+        path = selective.NATIVE + "m3d_ssr_shader.h"
+        self.write(path, "old")
+        self.write("engine/render_modules.json", json.dumps({"modules": [
+            {"id": "ssr_d3d11", "revision": "005", "sources": [path]}]}))
+        base = self.commit()
+        self.write(path, "new")
+        self.write("engine/render_modules.json", json.dumps({"modules": [
+            {"id": "ssr_d3d11", "revision": "006", "sources": [path]}]}))
+        plan = selective.plan_build(base, self.commit(), "test-branch")
+        self.assertEqual(plan["targets"], ["warp_viewer", "warp_v18_backend_dx11_raster",
+                                           "warp_v18_backend_lumatrace"])
+
     def test_temporal_tools_and_shadow_rows_select_required_backends(self):
         shadow = {"id": "shadow_regions_v18", "revision": "012", "sources": ["old.h"]}
         prepare = {"id": "lt2_async_prepare", "revision": "002", "sources": ["prepare.h"]}
