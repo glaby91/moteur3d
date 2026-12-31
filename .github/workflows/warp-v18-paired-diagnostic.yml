@@ -1,0 +1,103 @@
+name: WARP paired diagnostic
+run-name: WARP paired diagnostic · ${{ github.ref_name }}
+on:
+  push:
+    paths:
+      - '.github/workflows/warp-v18-paired-diagnostic.yml'
+      - '.github/scripts/warp_cpu_pipeline_ab.py'
+      - 'v18/tests/test_cpu_pipeline_ab.py'
+  workflow_dispatch:
+    inputs:
+      before_sha:
+        description: Published baseline commit
+        required: true
+        default: f22a095ce3dd6b97e3f431a29079e2fb681cc326
+      after_sha:
+        description: Published candidate commit
+        required: true
+        default: cab17f2c0e10921cc9693f9bfeac5d4d8df4dbed
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BEFORE_SHA: ${{ inputs.before_sha || 'f22a095ce3dd6b97e3f431a29079e2fb681cc326' }}
+      AFTER_SHA: ${{ inputs.after_sha || 'cab17f2c0e10921cc9693f9bfeac5d4d8df4dbed' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test diagnostic parsing
+        run: |
+          python -m unittest discover -s v18/tests -p test_cpu_pipeline_ab.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Download and verify published versions
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $branch = $env:GITHUB_REF_NAME
+          $hash = [Security.Cryptography.SHA256]::Create()
+          try { $prefix = ([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($branch)))).Replace('-','').ToLowerInvariant().Substring(0,12) } finally { $hash.Dispose() }
+          foreach ($item in @(@{name='before';sha=$env:BEFORE_SHA}, @{name='after';sha=$env:AFTER_SHA})) {
+            if ($item.sha -notmatch '^[0-9a-f]{40}$') { throw 'Invalid commit SHA' }
+            $tag = "warp-v18-$prefix-$($item.sha)"
+            $json = gh release view $tag --repo $env:GITHUB_REPOSITORY --json body,assets,isDraft
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $release = $json | ConvertFrom-Json
+            $manifest = $release.body | ConvertFrom-Json
+            if ($release.isDraft -or $manifest.schema -ne 1 -or $manifest.branch -ne $branch -or
+                $manifest.commit -ne $item.sha -or $manifest.asset -ne 'CSE-WARP-Windows-x64.zip' -or
+                $manifest.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Release identity mismatch' }
+            $dir = Join-Path $env:RUNNER_TEMP $item.name
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $manifest.asset --dir $dir
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $archive = Join-Path $dir $manifest.asset
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $manifest.sha256) { throw 'Release checksum mismatch' }
+            $runtime = Join-Path $dir 'runtime'
+            Expand-Archive -LiteralPath $archive -DestinationPath $runtime
+            $info = Get-Content (Join-Path $runtime 'BUILD_INFO.json') -Raw | ConvertFrom-Json
+            if ($info.branch -ne $branch -or $info.commit -ne $item.sha) { throw 'Runtime identity mismatch' }
+          }
+      - name: Prepare verified scene and record runner hardware
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'warp-benchmark-scene'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
+          $lock = Get-Content "$root/scene-lock.json" -Raw | ConvertFrom-Json
+          $archive = Join-Path $root 'scene.zip'
+          gh release download $lock.release --repo $lock.repository --pattern $lock.asset --output $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $lock.sha256) { throw 'Scene checksum mismatch' }
+          & ./v18/updater/update-scene.ps1 -InstallDir $root -ArchivePath $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $root
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion |
+            ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/runner-gpu.json" -Encoding UTF8
+      - name: Run bounded software diagnostics
+        run: |
+          python .github/scripts/warp_cpu_pipeline_ab.py `
+            --before "$env:RUNNER_TEMP/before/runtime/CSE_WARP.exe" `
+            --after "$env:RUNNER_TEMP/after/runtime/CSE_WARP.exe" `
+            --scene "$env:RUNNER_TEMP/warp-benchmark-scene/scene" `
+            --output "$env:RUNNER_TEMP/warp-diagnostic" `
+            --width 320 --height 180 --seconds 3 --case-timeout 60 --budget 420 --software-dx11
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: warp-paired-diagnostic-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/warp-diagnostic/
+            ${{ runner.temp }}/runner-gpu.json
+          if-no-files-found: warn
+          retention-days: 14
