@@ -117,6 +117,16 @@ class SelectiveBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             selective.plan_build(base, self.commit(), "test-branch")
 
+    def test_temporal_tools_revision_upgrade(self):
+        previous = dict(selective.TEMPORAL_MODULE, revision="001",
+                        sources=selective.TEMPORAL_MODULE["sources"][:3],
+                        description="Shared temporal validity and visibility memo")
+        self.write("engine/render_modules.json", json.dumps({"modules": [previous]}))
+        base = self.commit()
+        self.write("engine/render_modules.json", json.dumps({"modules": [selective.TEMPORAL_MODULE]}))
+        plan = selective.plan_build(base, self.commit(), "test-branch")
+        self.assertEqual(plan["targets"], ["warp_viewer", "warp_v18_backend_lumatrace"])
+
     def test_rejects_unsafe_archive(self):
         archive = Path("bad.zip")
         with zipfile.ZipFile(archive, "w") as out:

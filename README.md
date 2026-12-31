@@ -1,6 +1,6 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.064
+## État des sources · WARP V18.065
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
@@ -18,14 +18,17 @@ le lanceur télécharge et vérifie la scène au premier démarrage. Conserver l
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
 
-### Changements des sources V18.064
+### Changements des sources V18.065
 
 - Refit géométrique partagé et transferts d’ombres partiels pour DX11,
   LumaTrace et Vulkan.
 - Profilage des mises à jour, attentes et présentations par API.
 - Outils temporels LT3 partagés avec la préparation de visibilité LT2.5.
+  Le contrat inclut les caches exacts bornés et les règles de validité par
+  surface et par zone. Les régions de mouvement restent expérimentales.
   Aucun backend LT3 ni génération d’images n’est activé.
-- [Détails et protocole de validation](v18/docs/optimisations-et-lt3-064.md).
+- [Détails des optimisations et protocole de validation](v18/docs/optimisations-et-lt3-064.md).
+- [Outils temporels partagés V18.065](v18/docs/temporal-tools-065.md).
 
 | Module modifié | Révision |
 | --- | --- |
@@ -35,7 +38,7 @@ l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
 | `object_first_visibility` | 017 |
 | `shadow_regions_v18` | 013 |
 | `lt2_async_prepare` | 003 |
-| `lt3_temporal_tools_v18` | 001 |
+| `lt3_temporal_tools_v18` | 002 |
 
 ### Changements des sources V18.063
 

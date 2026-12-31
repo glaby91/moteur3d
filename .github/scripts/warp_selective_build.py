@@ -35,13 +35,17 @@ MOTION_LAYOUT_HEADER = NATIVE + "m3d_lumatrace_motion_layout.h"
 SHADOW_ATLAS_HEADER = NATIVE + "m3d_zshadow006.h"
 SHADOW_ROWS_HEADER = NATIVE + "m3d_shadow_upload_rows.h"
 TEMPORAL_FILES = {"engine/render/temporal_contract.h", "v17/temporal/temporal_core.h",
-                  "v17/temporal/visibility_memo.h", "v17/lt2/camera_preparation.h"}
+                  "v17/temporal/visibility_memo.h", "v17/lt2/camera_preparation.h",
+                  "engine/render/temporal_pipeline.h", "engine/render/temporal_visibility_region.h",
+                  "v17/temporal/temporal_pipeline.h", "v17/temporal/visibility_region.h"}
 TEMPORAL_MODULE = {
-    "id": "lt3_temporal_tools_v18", "revision": "001", "engines": ["v17", "v18"],
+    "id": "lt3_temporal_tools_v18", "revision": "002", "engines": ["v17", "v18"],
     "optional": True,
-    "description": "Shared temporal validity, optional work budget and exact visibility memo. LT2.5 uses the memo; no LT3 frame generation or backend is enabled.",
+    "description": "Shared temporal validity, bounded exact caches, tile and surface policies, optional work budget and exact visibility memo. Experimental motion regions require validation. LT2.5 uses the memo; no LT3 backend is enabled.",
     "sources": ["engine/render/temporal_contract.h", "v17/temporal/temporal_core.h",
-                "v17/temporal/visibility_memo.h"],
+                "v17/temporal/visibility_memo.h", "engine/render/temporal_pipeline.h",
+                "engine/render/temporal_visibility_region.h", "v17/temporal/temporal_pipeline.h",
+                "v17/temporal/visibility_region.h"],
 }
 COMMON_BACKEND = {"v18/backends/backend_module.cpp", "v18/backends/v18_scene_adapter.cpp",
                   "v18/backends/v18_scene_adapter.h", NATIVE + "m3d_zreflect_catalog.h"}
@@ -163,12 +167,15 @@ def plan_build(base, head, branch):
                     temporal_dependency = (before["id"] == "lt2_async_prepare" and
                                            "dependencies" not in a and
                                            b.get("dependencies") == ["lt3_temporal_tools_v18"])
+                    temporal_sources = (before["id"] == "lt3_temporal_tools_v18" and
+                                        before["revision"] == "001" and after == TEMPORAL_MODULE and
+                                        old_sources == TEMPORAL_MODULE["sources"][:3])
                     if temporal_dependency:
                         a["dependencies"] = b["dependencies"]
                     scenario = (before["id"] == "benchmark_catalog_v18" and
                                 new_sources[:len(old_sources)] == old_sources and bool(extra) and
                                 all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra))
-                    if not motion_header and not shadow_header and not temporal_dependency and not scenario:
+                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario:
                         raise ValueError("Module sources or dependencies changed; use a full build")
                     a["sources"] = new_sources
                     if a != b:

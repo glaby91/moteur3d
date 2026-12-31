@@ -1,6 +1,6 @@
 # CSE WARP 18
 
-**Sources V18.064** · Windows x64 · Scène de référence
+**Sources V18.065** · Windows x64 · Scène de référence
 **SCENE-18.001** (`civic-main`, source V17.653).
 
 Le moteur utilise des contrats neutres pour les objets, ressources et requêtes
@@ -13,7 +13,8 @@ publiés aux limites d’image et mettent à jour les éléments concernés.
 [Z-Escargot et géodes](docs/z-escargot-geodes-051.md) ·
 [SSR et Genesys](docs/optics-genesis-051.md)
 
-[Géométrie, ombres et outils temporels LT3 V18.064](docs/optimisations-et-lt3-064.md)
+[Géométrie, ombres et outils temporels LT3 V18.064](docs/optimisations-et-lt3-064.md) ·
+[Outils temporels partagés V18.065](docs/temporal-tools-065.md)
 
 [Optimisations LumaTrace V18.063 et protocole de mesure](docs/optimisations-lumatrace-063.md)
 

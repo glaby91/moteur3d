@@ -4,12 +4,14 @@ Décisions de développement au 30 décembre 2026. La référence de départ est
 
 ## LumaTrace 3 et outils partagés
 
-La V18.064 prépare les contrats temporels et la mémorisation exacte de
-visibilité utilisés par LT2.5. Le futur backend LT3 reste à concevoir et à
+La V18.065 partage les contrats temporels et la mémorisation exacte de
+visibilité utilisés par LT2.5. Le module temporel R002 expose aussi les
+caches exacts et les règles de validité des surfaces et des zones.
+Les régions de mouvement restent expérimentales. Le futur backend LT3 reste à concevoir et à
 valider. Prévoir des adaptateurs de profondeur, de mouvement, de visibilité et
 de présentation, puis comparer interpolation et extrapolation causale.
 Mesurer séparément la cadence réelle, la cadence présentée et la latence.
-Voir [le détail V18.064](optimisations-et-lt3-064.md).
+Voir [les optimisations V18.064](optimisations-et-lt3-064.md) et [les outils V18.065](temporal-tools-065.md).
 
 ## Atmosphère
 

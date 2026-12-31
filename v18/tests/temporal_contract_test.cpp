@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "../../engine/render/temporal_contract.h"
+#include "../../engine/render/temporal_pipeline.h"
 #include "../../v17/temporal/temporal_core.h"
 #include "../../v17/temporal/visibility_memo.h"
 #include <cassert>
@@ -43,6 +44,25 @@ int main(){
     Budget budget{100,0};
     assert(budget.reserve(99)&&!budget.reserve(2)&&budget.reserve(1)&&!budget.reserve(UINT64_MAX));
     assert(optionalBudget(100,70,10)==20&&optionalBudget(100,110,1)==0);
+    ExactCache<int,8> cache;
+    cache.put(reference,42);
+    assert(cache.get(key,11,2,Scope::ViewDependent)&&*cache.get(key,11,2,Scope::ViewDependent)==42);
+    assert(!cache.get(moved,11,2,Scope::ViewDependent));
+    auto collision=key;collision.object+=8;
+    cache.put(Entry{collision,10,true},99);
+    assert(!cache.get(key,11,2,Scope::ViewDependent));
+    cache.clear();
+    assert(!cache.get(collision,11,2,Scope::ViewDependent));
+    assert(!dirty(Tile{reference,true,false},key,11,2));
+    assert(dirty(Tile{reference,true,true},key,11,2));
+    assert(!exactLighting(reference,moved,11,2,Surface::Specular,true));
+    assert(exactLighting(world,moved,11,2,Surface::Diffuse,true));
+    const region::Camera cam{{0,0,0},{0,0,1},{1,0,0},{0,1,0},1.f,1.f};
+    const auto motion=region::MotionRegion::around(cam,.01f,.001f);
+    assert(motion.contains(cam));
+    assert(region::classify(region::Sphere{{0,0,10},1.f},motion)==region::Result::Inside);
+    assert(region::classify(region::Sphere{{100,0,10},1.f},motion)==region::Result::Outside);
+    auto outside=cam;outside.eye.x=1.f;assert(!motion.contains(outside));
 
     VisibilityMemo<Frame,Catalogue> memo;
     auto owner=std::make_shared<const Catalogue>(Catalogue{1});
