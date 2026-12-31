@@ -1,10 +1,30 @@
 # CSE WARP — moteur 3D
 
+## V18.072 — Mises à jour de scène et empreintes d’ombre
+
+- Le journal des transformations conserve un historique borné par révision.
+  Les consommateurs en retard utilisent un parcours complet de secours.
+- Les mises à jour denses des deux hiérarchies de scène parcourent directement
+  les nœuds dans l’ordre des enfants vers les parents.
+- Un prototype CPU projette des volumes convexes sur un plan pour les lumières
+  directionnelles et ponctuelles. Il reste expérimental et ne remplace pas
+  encore les ombres affichées.
+- Les tests et le microbenchmark CPU sont exécutables en CI. Les performances
+  GPU et la qualité sur HD 620 restent à vérifier sur la machine cible.
+
+| Module modifié | Révision |
+| --- | --- |
+| `object_scene_runtime` | 011 |
+| `object_first_visibility` | 019 |
+| `shadow_regions_v18` | 015 |
+
+[Protocole et limites V18.072](v18/docs/cpu-scene-shadow-072.md)
+
 ## V18.071 — Coordination SSR et Z‑Escargot
 
 En mode optique hybride, une surface déjà traitée par Z‑Escargot est exclue du SSR. Avec le MSAA, un pixel contenant un échantillon couvert exclu est également protégé. Les surfaces restantes peuvent utiliser le SSR selon leur rugosité. Le SSR dépend des informations présentes à l’écran. Les empreintes d’ombres projetées restent une piste de recherche indépendante.
 
-## État des sources · WARP V18.071
+## État des sources · WARP V18.072
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène

@@ -3,6 +3,7 @@
 #include "object_scene_model.h"
 #include "scene_resource_model.h"
 #include "object_visibility.h"
+#include "draw_change_journal.h"
 
 #include <cstdint>
 #include <memory>
@@ -11,7 +12,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace cse::warp::scene {
@@ -85,8 +85,7 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> children_;
     std::unordered_map<std::string, std::vector<size_t>> drawItemsByInstance_;
     std::vector<DrawItem> drawItems_;
-    std::vector<size_t> changedDrawItems_;
-    std::unordered_set<size_t> changedDrawItemSet_;
+    DrawChangeJournal drawChanges_;
     std::unordered_map<const MeshResource*,Bounds3> meshBounds_;
     std::unordered_map<std::string,Bounds3> objectBounds_;
     std::vector<Matrix4> authoredPartTransforms_;

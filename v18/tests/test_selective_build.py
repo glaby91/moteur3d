@@ -119,6 +119,30 @@ class SelectiveBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             selective.plan_build(base, bad, "test-branch")
 
+    def test_scene_journal_and_planar_headers_are_selective(self):
+        modules = [
+            {"id": "object_scene_runtime", "revision": "010", "sources": ["runtime.h"]},
+            {"id": "shadow_regions_v18", "revision": "014", "sources": ["shadow.h"]},
+        ]
+        self.write("engine/render_modules.json", json.dumps({"modules": modules}))
+        self.write("v18/CMakeLists.txt", "original\n")
+        base = self.commit()
+        modules[0]["revision"] = "011"
+        modules[0]["sources"].append(selective.DRAW_JOURNAL_HEADER)
+        modules[1]["revision"] = "015"
+        modules[1]["sources"].append(selective.PLANAR_SHADOW_HEADER)
+        self.write("engine/render_modules.json", json.dumps({"modules": modules}))
+        self.write(selective.DRAW_JOURNAL_HEADER, "journal")
+        self.write(selective.PLANAR_SHADOW_HEADER, "footprint")
+        self.write("v18/CMakeLists.txt", "original\n" + selective.SCENE_GEOMETRY_TEST_CMAKE)
+        plan = selective.plan_build(base, self.commit(), "test-branch")
+        self.assertEqual(plan["targets"], ["warp_viewer"] +
+                         ["warp_v18_backend_" + name for name in selective.BACKENDS])
+        modules[0]["sources"].append("unrecognized.h")
+        self.write("engine/render_modules.json", json.dumps({"modules": modules}))
+        with self.assertRaises(ValueError):
+            selective.plan_build(base, self.commit(), "test-branch")
+
     def test_ssr_shader_selects_dx11_and_lumatrace(self):
         path = selective.NATIVE + "m3d_ssr_shader.h"
         self.write(path, "old")

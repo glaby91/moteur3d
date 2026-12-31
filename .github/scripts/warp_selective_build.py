@@ -34,6 +34,8 @@ RENDERERS = {
 MOTION_LAYOUT_HEADER = NATIVE + "m3d_lumatrace_motion_layout.h"
 SHADOW_ATLAS_HEADER = NATIVE + "m3d_zshadow006.h"
 SHADOW_ROWS_HEADER = NATIVE + "m3d_shadow_upload_rows.h"
+DRAW_JOURNAL_HEADER = "engine/scene/draw_change_journal.h"
+PLANAR_SHADOW_HEADER = "v18/backends/planar_shadow_footprint.h"
 TEMPORAL_FILES = {"engine/render/temporal_contract.h", "v17/temporal/temporal_core.h",
                   "v17/temporal/visibility_memo.h", "v17/lt2/camera_preparation.h",
                   "engine/render/temporal_pipeline.h", "engine/render/temporal_visibility_region.h",
@@ -59,6 +61,7 @@ MODULE_TARGETS = {
     "lumatrace_gpu_compute": ("dx11_raster", "lumatrace"),
     "lumatrace_adaptive": ("dx11_raster", "lumatrace"),
     "zreflect_optical": BACKENDS, "object_first_visibility": BACKENDS,
+    "object_scene_runtime": BACKENDS,
     "z_escargot": ("dx11_raster", "lumatrace"), "z_escargot_spirv": ("vulkan",),
     "raster_object_updates_v18": ("dx11_raster", "lumatrace"),
     "shadow_regions_v18": BACKENDS, "function_profile": BACKENDS, "backend_frame_v18": BACKENDS,
@@ -109,6 +112,8 @@ HOTSPOT_TEST_CMAKE = '''    add_executable(warp_v18_shadow_upload_rows_test test
 
 CPU_PIPELINE_TEST_CMAKE = '    add_executable(warp_v18_cpu_executor_test tests/cpu_executor_test.cpp)\n    target_link_libraries(warp_v18_cpu_executor_test PRIVATE Threads::Threads)\n    add_test(NAME warp_v18_cpu_executor_test COMMAND warp_v18_cpu_executor_test)\n    set_tests_properties(warp_v18_cpu_executor_test PROPERTIES LABELS "quick;v18;cpu")\n    add_executable(warp_v18_scene_transform_parallel_test tests/scene_transform_parallel_test.cpp)\n    target_link_libraries(warp_v18_scene_transform_parallel_test PRIVATE Threads::Threads)\n    add_test(NAME warp_v18_scene_transform_parallel_test COMMAND warp_v18_scene_transform_parallel_test)\n    set_tests_properties(warp_v18_scene_transform_parallel_test PROPERTIES LABELS "quick;v18;cpu;geometry")\n'
 
+
+SCENE_GEOMETRY_TEST_CMAKE = '    add_executable(warp_v18_draw_change_journal_test tests/draw_change_journal_test.cpp)\n    add_test(NAME warp_v18_draw_change_journal_test COMMAND warp_v18_draw_change_journal_test)\n    set_tests_properties(warp_v18_draw_change_journal_test PROPERTIES LABELS "quick;v18;scene")\n    add_executable(warp_v18_planar_shadow_footprint_test tests/planar_shadow_footprint_test.cpp)\n    add_test(NAME warp_v18_planar_shadow_footprint_test COMMAND warp_v18_planar_shadow_footprint_test)\n    set_tests_properties(warp_v18_planar_shadow_footprint_test PROPERTIES LABELS "quick;v18;shadows")\n'
 
 def run(*args, binary=False):
     return subprocess.check_output(args, text=not binary, encoding=None if binary else "utf-8")
@@ -191,6 +196,10 @@ def plan_build(base, head, branch):
                     }
                     cpu_append = (before["id"] in cpu_sources and
                                   new_sources == old_sources + cpu_sources[before["id"]])
+                    journal_append = (before["id"] == "object_scene_runtime" and
+                                      new_sources == old_sources + [DRAW_JOURNAL_HEADER])
+                    planar_append = (before["id"] == "shadow_regions_v18" and
+                                     new_sources == old_sources + [PLANAR_SHADOW_HEADER])
                     if temporal_dependency:
                         a["dependencies"] = b["dependencies"]
                     scenario = (before["id"] == "benchmark_catalog_v18" and
@@ -198,7 +207,7 @@ def plan_build(base, head, branch):
                                 all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra))
                     motion_viewer = (before["id"] == "v18_viewer" and
                                      new_sources == old_sources + ["v18/app/motion_benchmark_path.h"])
-                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario and not motion_viewer and not cpu_append:
+                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario and not motion_viewer and not cpu_append and not journal_append and not planar_append:
                         raise ValueError("Module sources or dependencies changed; use a full build")
                     a["sources"] = new_sources
                     if a != b:
@@ -207,6 +216,9 @@ def plan_build(base, head, branch):
                 if module not in MODULE_TARGETS:
                     raise ValueError(f"Unknown module revision {module}; use a full build")
                 targets.update(MODULE_TARGETS[module])
+        elif path in {DRAW_JOURNAL_HEADER, "engine/scene/object_scene_runtime.cpp",
+                      "engine/scene/object_scene_runtime.h", PLANAR_SHADOW_HEADER} and status in ("A", "M"):
+            targets.update(BACKENDS)
         elif path == "engine/render/function_profile.h" and status == "M":
             targets.update(BACKENDS)
         elif path in {"v18/backends/scene_refit.h", "v18/backends/shadow_regions.h"} and status == "M":
@@ -273,7 +285,9 @@ def plan_build(base, head, branch):
             known_vulkan_mesh = (new.count(VULKAN_MESH_TEST_CMAKE) == 1 and
                                  new.replace(VULKAN_MESH_TEST_CMAKE, "", 1) == old)
             known_cpu = new.count(CPU_PIPELINE_TEST_CMAKE) == 1 and new.replace(CPU_PIPELINE_TEST_CMAKE, "", 1) == old
-            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh and not known_cpu:
+            known_scene_geometry = (new.count(SCENE_GEOMETRY_TEST_CMAKE) == 1 and
+                                    new.replace(SCENE_GEOMETRY_TEST_CMAKE, "", 1) == old)
+            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh and not known_cpu and not known_scene_geometry:
                 raise ValueError("CMake runtime configuration changed; use a full build")
         elif path in {"v17/vulkan/tests/mesh_smoke.cpp", "v18/tests/dx11_ground_policy_test.cpp",
                       "v18/tests/compute_pbr_policy_test.cpp", "v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
@@ -283,7 +297,8 @@ def plan_build(base, head, branch):
                       "v18/tests/scene_refit_test.cpp", "v18/tests/shadow_upload_rows_test.cpp",
                       "v18/tests/temporal_contract_test.cpp", "v18/tests/hotspot_bench.cpp",
                       "v18/tools/bench_hotspots_064.py", "v18/tests/cpu_executor_test.cpp",
-                      "v18/tests/scene_transform_parallel_test.cpp", "v18/tests/test_cpu_pipeline_ab.py"}:
+                      "v18/tests/scene_transform_parallel_test.cpp", "v18/tests/test_cpu_pipeline_ab.py",
+                      "v18/tests/draw_change_journal_test.cpp", "v18/tests/planar_shadow_footprint_test.cpp"}:
             pass
         elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml",
                       ".github/scripts/warp_cpu_pipeline_ab.py"}:

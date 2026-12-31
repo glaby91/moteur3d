@@ -918,7 +918,7 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "018",
+      "revision": "019",
       "engines": [
         "v18"
       ],
@@ -971,12 +971,12 @@
     },
     {
       "id": "object_scene_runtime",
-      "revision": "010",
+      "revision": "011",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Version-neutral object placements and transform commands. R007 skips historical change traversal when the scene revision is already current.",
+      "description": "Object placements and transform commands with a bounded revision journal and a full-scan fallback for expired history.",
       "dependencies": [
         "object_scene_model",
         "scene_resources"
@@ -986,7 +986,8 @@
         "engine/scene/scene_rotation_script.h",
         "engine/scene/object_scene_runtime.h",
         "engine/scene/object_scene_runtime.cpp",
-        "engine/scene/object_visibility.h"
+        "engine/scene/object_visibility.h",
+        "engine/scene/draw_change_journal.h"
       ]
     },
     {
@@ -1197,7 +1198,7 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "014",
+      "revision": "015",
       "engines": [
         "v18"
       ],
@@ -1210,7 +1211,8 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_shadow_upload_rows.h",
         "v18/backends/shadow_regions.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h",
-        "v18/backends/cpu_executor.h"
+        "v18/backends/cpu_executor.h",
+        "v18/backends/planar_shadow_footprint.h"
       ]
     },
     {

@@ -120,8 +120,12 @@ public:
             lo={std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
             hi={std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};
         };
-        dirtyNodes(binaryLeaf_,binaryParent_,ranges,binaryMarks_,epoch_,nodes_);
-        for(int index:nodes_) {
+        // A nearly complete contiguous update touches most leaves. Walking
+        // primitives to mark ancestors then sorting them costs more than
+        // visiting the already topologically ordered nodes directly.
+        const bool dense = ranges.size()==1 && !binaryLeaf_.empty() &&
+            std::size_t(ranges[0].second) >= binaryLeaf_.size()-binaryLeaf_.size()/8;
+        const auto updateBinary=[&](int index) {
             auto& n=scene.node[std::size_t(index)];
             m3d::V lo{m3d::INF,m3d::INF,m3d::INF},hi{-m3d::INF,-m3d::INF,-m3d::INF};
             if(n.count>0) {
@@ -135,8 +139,13 @@ public:
                 extend(lo,hi,a.mn,a.mx);extend(lo,hi,b.mn,b.mx);
             }
             n.mn=lo;n.mx=hi;
+        };
+        if(dense) {
+            for(std::size_t i=scene.node.size();i>0;--i)updateBinary(int(i-1));
+        } else {
+            dirtyNodes(binaryLeaf_,binaryParent_,ranges,binaryMarks_,epoch_,nodes_);
+            for(int index:nodes_)updateBinary(index);
         }
-        dirtyNodes(wideLeaf_,wideParent_,ranges,wideMarks_,epoch_,nodes_);
         const uint64_t revision=scene.gpuGeometryRevision+1;
         const bool track=revision!=0 && wide.refitNodeRevisions.size()==wide.nodes.size() &&
             wide.refitChangedNodes.capacity()>=wide.nodes.size();
@@ -145,7 +154,7 @@ public:
             wide.refitNodeRevisions.clear();
             wide.refitChangedNodes.clear();
         }
-        for(int index:nodes_) {
+        const auto updateWide=[&](int index) {
             auto& n=wide.nodes[std::size_t(index)];
             m3d::V lo{m3d::INF,m3d::INF,m3d::INF},hi{-m3d::INF,-m3d::INF,-m3d::INF};
             if(!n.childCount) {
@@ -167,6 +176,12 @@ public:
                 if(!last)wide.refitChangedNodes.push_back(uint32_t(index));
                 last=revision;
             }
+        };
+        if(dense) {
+            for(std::size_t i=wide.nodes.size();i>0;--i)updateWide(int(i-1));
+        } else {
+            dirtyNodes(wideLeaf_,wideParent_,ranges,wideMarks_,epoch_,nodes_);
+            for(int index:nodes_)updateWide(index);
         }
         return true;
     }

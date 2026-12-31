@@ -68,8 +68,6 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
     children_.clear();
     drawItemsByInstance_.clear();
     drawItems_.clear();
-    changedDrawItems_.clear();
-    changedDrawItemSet_.clear();
     meshBounds_.clear();
     objectBounds_.clear();
     authoredPartTransforms_.clear();
@@ -130,6 +128,7 @@ bool Runtime::initialize(Scene scene, std::shared_ptr<const ResourceCatalog> res
         }
     }
     for(const auto& id:instanceIds) updateObjectBounds(id);
+    drawChanges_.reset(drawItems_.size(),revision_);
     return true;
 }
 
@@ -291,16 +290,13 @@ bool Runtime::recomputeSubtree(const std::string& instanceId, std::string& error
 }
 
 void Runtime::markDrawItemChanged(size_t index) {
-    if(changedDrawItemSet_.insert(index).second)changedDrawItems_.push_back(index);
+    drawChanges_.record(index,revision_);
 }
 
 std::vector<size_t> Runtime::changedDrawItemsSince(uint64_t revision) const {
-    std::vector<size_t> result;
-    // A stationary scene needs no traversal of the historical changed set.
-    if(revision>=revision_)return result;
-    for(const size_t index:changedDrawItems_)
-        if(drawItems_[index].transformRevision>revision)result.push_back(index);
-    return result;
+    return drawChanges_.since(revision,revision_,[this](size_t index) {
+        return drawItems_[index].transformRevision;
+    });
 }
 
 void Runtime::updateDrawItems(const std::string& instanceId) {
