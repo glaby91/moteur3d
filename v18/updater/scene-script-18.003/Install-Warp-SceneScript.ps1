@@ -18,7 +18,7 @@ $Backup = $null
 $Changed = [Collections.Generic.List[string]]::new()
 
 function Get-Hash([string]$Path) {
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    return Get-WarpSha256 $Path
 }
 function Assert-RegularPath([string]$Path) {
     Assert-WarpSafePath $Path -RequireExisting

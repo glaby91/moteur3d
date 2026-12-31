@@ -1,4 +1,11 @@
 # Permit Cloud Files placeholders while rejecting junctions and symbolic links.
+function Get-WarpSha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose(); $stream.Dispose() }
+}
+
 function Initialize-WarpPathSafety {
   if (-not ('WarpPathSafety' -as [type])) {
     Add-Type -TypeDefinition @'

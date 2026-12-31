@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $root 'Warp-PathSafety.ps1')
 $scene = Join-Path $root 'scene'
 $manifest = Join-Path $scene 'scene-resources.json'
 
@@ -29,7 +30,7 @@ if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
                 } finally { $source.Dispose() }
             } finally { $response.Dispose() }
         } finally { $client.Dispose() }
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $lock.sha256) {
+        if ((Get-WarpSha256 $archive) -ne $lock.sha256) {
             throw 'La somme SHA-256 de la scène est incorrecte.'
         }
         $unpacked = Join-Path $temp 'unpacked'
