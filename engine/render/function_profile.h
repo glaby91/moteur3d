@@ -50,6 +50,7 @@ public:
     ~Frame(){ finish(); }
     Frame(const Frame&)=delete;
     Frame& operator=(const Frame&)=delete;
+    bool enabled() const noexcept { return enabled_; }
     void finish() {
         if(!bound_)return;
         if(enabled_)elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start_).count();

@@ -17,6 +17,7 @@
 #include "m3d_object_occlusion.h"
 #include "m3d_generic_instances.h"
 #include "m3d_raster_updates.h"
+#include "m3d_lumatrace_motion_layout.h"
 #include "m3d_lt2_visibility.h"
 #include "m3d_lt25_upload_memo.h"
 #include "m3d_lt25_depth_order.h"
@@ -808,7 +809,12 @@ public:
         const float clear[4]={cb.sky[0],cb.sky[1],cb.sky[2],1.f};
         const char* timingOpt=std::getenv("M3D_V17_ZMEMORY_TIMING");
         const int timingOptOverride=cse::warp::optical::currentOptions().memoryTiming;
-        const bool nativeTimingEnabled=nativeHwnd&&(lumaBvh||escProjected)&&!profileEnabled&&(timingOptOverride>=0 ? timingOptOverride!=0 : (!timingOpt||std::strcmp(timingOpt,"0")!=0));
+        // The profiler requests the existing asynchronous timestamp ring even
+        // for ordinary raster rendering. No GPU wait or flush is introduced.
+        const auto* activeProfile=cse::warp::profile::local().frame;
+        const bool profileGpu=activeProfile&&activeProfile->enabled();
+        const bool nativeTimingEnabled=nativeHwnd&&(lumaBvh||escProjected||profileGpu)&&!profileEnabled&&
+            (timingOptOverride>=0 ? timingOptOverride!=0 : (!timingOpt||std::strcmp(timingOpt,"0")!=0));
         zmemory::NativeTiming::Scope nativeTiming(zMemoryTiming_,device_.Get(),context_.Get(),nativeTimingEnabled,solarHour,cam.eye,w,h,escProjected?escargotInput->build->projectedKey:0);
         EscargotFrameProfile frameProfile(device_.Get(),context_.Get(),profileEnabled);frameProfile.start();
         ZRasterProfile001 zr(device_.Get(),context_.Get(),w,h,nativeHwnd!=nullptr);zr.mark("lt_compute");
@@ -2791,24 +2797,18 @@ private:
            scene.gpuGeometryRevision<=ltGeometryRevision_ ||
            scene.gpuCacheRevision-sceneRevision_!=scene.gpuGeometryRevision-ltGeometryRevision_)
             return false;
-        // Optical plane metadata is refreshed independently of the vertex stream.
+        // Validate every changed range before touching GPU resources. Reuse
+        // successful checks while the geometry layout remains unchanged.
         struct Range { uint32_t first,count; };
         std::vector<Range> ranges;
+        ltMotionLayout_.begin(scene,lumaCpuScene_.objectToTriangle,ltTransparentIndex_,
+                              vertexCount_,transparent_.size(),ltOpticalIndex_.size());
         for(const auto objectIndex:scene.gpuMovedObjectIndices) {
             if(objectIndex>=scene.sourceObjects.size())return false;
             const auto& object=scene.sourceObjects[objectIndex];
             if(object.transformRevision<=ltGeometryRevision_)continue;
-            const uint64_t end=uint64_t(object.firstTriangle)+object.triangleCount;
-            if(!object.triangleCount || end>scene.obj.size())return false;
-            for(uint32_t j=0;j<object.triangleCount;++j) {
-                const auto index=object.firstTriangle+j;
-                if(scene.obj[index].kind!=Kind::Triangle)return false;
-                const auto opaque=lumaCpuScene_.objectToTriangle[index];
-                if(opaque==0xffffffffu) {
-                    if(ltTransparentIndex_[index]>=transparent_.size())return false;
-                } else if(uint64_t(opaque)*3u+3u>vertexCount_)return false;
-                if(index>=ltOpticalIndex_.size())return false;
-            }
+            if(!ltMotionLayout_.valid(objectIndex,scene,lumaCpuScene_.objectToTriangle,ltTransparentIndex_))
+                return false;
             ranges.push_back({object.firstTriangle,object.triangleCount});
         }
         if(ranges.empty())return false;
@@ -2818,6 +2818,9 @@ private:
         unbindSceneResources();
         bool transparentMoved=false;
         std::vector<GpuVertexLuma> upload;
+        size_t stagingTriangles=0;
+        for(const auto& range:ranges)
+            stagingTriangles+=std::min<size_t>(range.count,2730u-stagingTriangles);
         uint32_t uploadFirst=0xffffffffu;
         auto flush=[&] {
             if(upload.empty())return;
@@ -2828,6 +2831,7 @@ private:
             upload.clear();uploadFirst=0xffffffffu;
         };
         for(const auto& range:ranges) {
+            LumaTraceMotionBounds bounds;
             for(uint32_t j=0;j<range.count;++j) {
                 const auto index=range.first+j;
                 const auto& tri=scene.obj[index];
@@ -2848,6 +2852,8 @@ private:
                     }
                     target.center=(tri.a+tri.b+tri.c)/3.f;
                 } else {
+                    bounds.include(tri,opaque);
+                    if(!upload.capacity())upload.reserve(stagingTriangles*3u);
                     if(uploadFirst==0xffffffffu)uploadFirst=opaque*3u;
                     else if(uint64_t(uploadFirst)+upload.size()!=uint64_t(opaque)*3u || upload.size()+3>8190u) {
                         flush();uploadFirst=opaque*3u;
@@ -2862,24 +2868,14 @@ private:
                     }
                 }
             }
-            uint32_t first=0xffffffffu,last=0;
-            V mn{INF,INF,INF},mx{-INF,-INF,-INF};
-            for(uint32_t j=0;j<range.count;++j) {
-                const uint32_t opaque=lumaCpuScene_.objectToTriangle[range.first+j];
-                if(opaque==0xffffffffu)continue;
-                first=std::min(first,opaque*3u);last=std::max(last,opaque*3u+3u);
-                const auto& tri=scene.obj[range.first+j];
-                mn={std::min(mn.x,tri.mn.x),std::min(mn.y,tri.mn.y),std::min(mn.z,tri.mn.z)};
-                mx={std::max(mx.x,tri.mx.x),std::max(mx.y,tri.mx.y),std::max(mx.z,tri.mx.z)};
-            }
-            if(first!=0xffffffffu) {
+            if(bounds.first!=0xffffffffu) {
                 auto expand=[&](auto& list) {
-                    auto it=std::lower_bound(list.begin(),list.end(),first,
+                    auto it=std::lower_bound(list.begin(),list.end(),bounds.first,
                         [](const DrawChunk& chunk,uint32_t v){return uint64_t(chunk.first)+chunk.count<=v;});
-                    for(;it!=list.end() && it->first<last;++it) {
+                    for(;it!=list.end() && it->first<bounds.last;++it) {
                         auto& chunk=*it;
-                        chunk.mn={std::min(chunk.mn.x,mn.x),std::min(chunk.mn.y,mn.y),std::min(chunk.mn.z,mn.z)};
-                        chunk.mx={std::max(chunk.mx.x,mx.x),std::max(chunk.mx.y,mx.y),std::max(chunk.mx.z,mx.z)};
+                        chunk.mn={std::min(chunk.mn.x,bounds.mn.x),std::min(chunk.mn.y,bounds.mn.y),std::min(chunk.mn.z,bounds.mn.z)};
+                        chunk.mx={std::max(chunk.mx.x,bounds.mx.x),std::max(chunk.mx.y,bounds.mx.y),std::max(chunk.mx.z,bounds.mx.z)};
                     }
                 };
                 expand(chunks_);expand(ltStaticChunks_);
@@ -3178,7 +3174,7 @@ private:
         lowFrame_=-1;highFrame_=-1; // new scene/revision = reload GI cache
         boxVertices_.Reset();boxInstances_.Reset();boxCompact003_.Reset();boxInstanceCount_=0;
         v18BoxCache_=false;v18Boxes_.clear();v18BoxFirst_.clear();
-        ltObjectUpdates_=false;clearLtInstances();
+        ltObjectUpdates_=false;ltMotionLayout_.reset();clearLtInstances();
         generic_.clear();genericVertices_.Reset();genericTransforms_.Reset();
         if(!reuseAllTextures){roughness_.Reset();normal_.Reset();}
         transparent_.clear();transparentSort_={};transparentUploaded_=false;lastTransparentOrder_.clear();vertexCount_=0;indexCount_=0;
@@ -4261,6 +4257,7 @@ private:
     uint64_t ltLayoutRevision_=0;
     size_t ltKnownBatchCount_=0;
     uint64_t opticalRevision_=0;
+    LumaTraceMotionLayout ltMotionLayout_;
     RasterUpdates rasterUpdates_;
     uint64_t rasterRevision_=0,rasterLayoutRevision_=0;
     std::array<float,4> rasterGroundBounds_{};

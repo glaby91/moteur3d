@@ -31,6 +31,8 @@ RENDERERS = {
     "v17/moteur3d_v17_render_compute.cpp": ("dx11_compute",),
     "v17/moteur3d_v17_render_lumatrace.cpp": ("dx11_raster", "lumatrace"),
 }
+MOTION_LAYOUT_HEADER = NATIVE + "m3d_lumatrace_motion_layout.h"
+SHADOW_ATLAS_HEADER = NATIVE + "m3d_zshadow006.h"
 COMMON_BACKEND = {"v18/backends/backend_module.cpp", "v18/backends/v18_scene_adapter.cpp",
                   "v18/backends/v18_scene_adapter.h", NATIVE + "m3d_zreflect_catalog.h"}
 MODULE_TARGETS = {
@@ -44,6 +46,7 @@ MODULE_TARGETS = {
     "lumatrace_adaptive": ("dx11_raster", "lumatrace"),
     "zreflect_optical": BACKENDS, "object_first_visibility": BACKENDS,
     "raster_object_updates_v18": ("dx11_raster", "lumatrace"),
+    "shadow_regions_v18": BACKENDS, "function_profile": BACKENDS, "backend_frame_v18": BACKENDS,
 }
 
 # Only these test registrations may change without rebuilding the whole package.
@@ -56,6 +59,17 @@ MOTION_TEST_CMAKE = '''    add_executable(warp_v18_lt_motion_catalogue_test test
     target_link_libraries(warp_v18_optical_motion_catalogue_test PRIVATE Qt6::Core)
     add_test(NAME warp_v18_optical_motion_catalogue_test COMMAND warp_v18_optical_motion_catalogue_test)
     set_tests_properties(warp_v18_optical_motion_catalogue_test PROPERTIES LABELS "quick;v18;optics;motion")
+'''
+
+OPTIMIZATION_TEST_CMAKE = '''    add_executable(warp_v18_lt_motion_layout_test tests/lt_motion_layout_test.cpp)
+    target_include_directories(warp_v18_lt_motion_layout_test PRIVATE "${V18_NATIVE_SRC}" "${V18_NATIVE_SRC}/..")
+    add_test(NAME warp_v18_lt_motion_layout_test COMMAND warp_v18_lt_motion_layout_test)
+    set_tests_properties(warp_v18_lt_motion_layout_test PROPERTIES LABELS "quick;v18;lumatrace;motion")
+    add_executable(warp_v18_shadow_atlas_reuse_test tests/shadow_atlas_reuse_test.cpp)
+    target_include_directories(warp_v18_shadow_atlas_reuse_test PRIVATE "${V18_NATIVE_SRC}" "${V18_NATIVE_SRC}/..")
+    target_link_libraries(warp_v18_shadow_atlas_reuse_test PRIVATE Threads::Threads)
+    add_test(NAME warp_v18_shadow_atlas_reuse_test COMMAND warp_v18_shadow_atlas_reuse_test)
+    set_tests_properties(warp_v18_shadow_atlas_reuse_test PROPERTIES LABELS "quick;v18;shadows")
 '''
 
 
@@ -120,9 +134,12 @@ def plan_build(base, head, branch):
                     # A new packaged scenario may be appended to its catalog module.
                     old_sources, new_sources = a.get("sources", []), b.get("sources", [])
                     extra = new_sources[len(old_sources):]
-                    if (before["id"] != "benchmark_catalog_v18" or
-                        new_sources[:len(old_sources)] != old_sources or not extra or
-                        not all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra)):
+                    motion_header = (before["id"] == "d3d11_raster" and
+                                     new_sources == old_sources + [MOTION_LAYOUT_HEADER])
+                    scenario = (before["id"] == "benchmark_catalog_v18" and
+                                new_sources[:len(old_sources)] == old_sources and bool(extra) and
+                                all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra))
+                    if not motion_header and not scenario:
                         raise ValueError("Module sources or dependencies changed; use a full build")
                     a["sources"] = new_sources
                     if a != b:
@@ -131,6 +148,12 @@ def plan_build(base, head, branch):
                 if module not in MODULE_TARGETS:
                     raise ValueError(f"Unknown module revision {module}; use a full build")
                 targets.update(MODULE_TARGETS[module])
+        elif path == "engine/render/function_profile.h" and status == "M":
+            targets.update(BACKENDS)
+        elif path == SHADOW_ATLAS_HEADER and status == "M":
+            targets.update(BACKENDS)
+        elif path == MOTION_LAYOUT_HEADER and status in ("A", "M"):
+            targets.update(("dx11_raster", "lumatrace"))
         elif path in CORE_FILES and status == "M":
             targets.update(("dx11_raster", "lumatrace"))
         elif path in viewer_files and status == "M":
@@ -142,9 +165,13 @@ def plan_build(base, head, branch):
         elif path == "v18/CMakeLists.txt" and status == "M":
             old = run("git", "show", f"{base}:{path}")
             new = run("git", "show", f"{head}:{path}")
-            if new.count(MOTION_TEST_CMAKE) != 1 or new.replace(MOTION_TEST_CMAKE, "", 1) != old:
+            known_motion = new.count(MOTION_TEST_CMAKE) == 1 and new.replace(MOTION_TEST_CMAKE, "", 1) == old
+            known_optimization = (new.count(OPTIMIZATION_TEST_CMAKE) == 1 and
+                                  new.replace(OPTIMIZATION_TEST_CMAKE, "", 1) == old)
+            if not known_motion and not known_optimization:
                 raise ValueError("CMake runtime configuration changed; use a full build")
-        elif path in {"v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
+        elif path in {"v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
+                      "v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
                       "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py",
                       "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp"}:
             pass
@@ -152,6 +179,8 @@ def plan_build(base, head, branch):
             pass
         elif re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.(ps1|json)", path):
             overlays[path] = "tools/scenarios/" + PurePosixPath(path).name
+        elif path in {"README.md", "v18/README.md"}:
+            pass
         elif path.startswith("v18/docs/") and path.endswith(".md"):
             pass
         else:

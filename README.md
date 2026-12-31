@@ -1,12 +1,13 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.051
+## État des sources · WARP V18.063
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
 V17.653. Sa version évolue séparément de celle du moteur.
 
-- [Dernière publication indiquée, WARP V18.049 complet avec la scène](https://github.com/glaby91/moteur3d/releases/download/warp-v18-98e043f2c06f-271be1e1a67ba88c2b1372e8cc3ed5ff40ccbbe2/CSE-WARP-Windows-x64.zip)
+- [Publication WARP V18.062](https://github.com/glaby91/moteur3d/releases/tag/warp-v18-9ee13d82b723-621c886039c2c7e2d880ba209d56b99ecd95c0cd) · paquet Windows et mise à jour par modules
+- [Archive WARP V18.049 complet avec la scène](https://github.com/glaby91/moteur3d/releases/download/warp-v18-98e043f2c06f-271be1e1a67ba88c2b1372e8cc3ed5ff40ccbbe2/CSE-WARP-Windows-x64.zip)
 - [Paquet Windows V18.051, scène téléchargée au premier lancement](https://github.com/glaby91/moteur3d/actions/runs/52794563515/artifacts/18259508328) · artefact GitHub Actions, conservation limitée
 - [Artefact Windows léger V18.049, scène téléchargée au premier lancement](https://github.com/glaby91/moteur3d/actions/runs/52731785860/artifacts/18234025261) · accès et durée de conservation des artefacts GitHub applicables
 - [Guide du moteur V18](v18/README.md) · [Feuille de route et limites](v18/docs/roadmap.md)
@@ -16,6 +17,22 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.063
+
+- Validation réutilisable des objets LumaTrace en mouvement et calcul des
+  bornes pendant le transfert des sommets.
+- Mise à jour locale de l’atlas d’ombres lorsque sa disposition reste stable.
+- Horodatages GPU asynchrones visibles dans le profilage lorsqu’ils sont
+  disponibles. Les gains sur la HD 620 restent à mesurer.
+- [Tests, limites et protocole de mesure](v18/docs/optimisations-lumatrace-063.md).
+
+### Changements des sources V18.062
+
+- Les mouvements de géométrie ordinaire, de maillages instanciés et de boîtes
+  peuvent être envoyés ensemble après validation de leurs flux.
+- Le chemin raster évite de reconstruire les métadonnées optiques propres
+  à LumaTrace. Les révisions des modules concernés sont mises à jour.
 
 ### Changements des sources V18.051
 

@@ -60,6 +60,42 @@ class SelectiveBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             selective.plan_build(self.base, head, "test-branch")
 
+    def test_shadow_and_motion_select_affected_backends(self):
+        self.write(selective.SHADOW_ATLAS_HEADER, "old")
+        base = self.commit()
+        self.write(selective.SHADOW_ATLAS_HEADER, "new")
+        self.write(selective.MOTION_LAYOUT_HEADER, "new")
+        head = self.commit()
+        plan = selective.plan_build(base, head, "test-branch")
+        self.assertEqual(plan["targets"], ["warp_viewer"] +
+                         ["warp_v18_backend_" + name for name in selective.BACKENDS])
+
+    def test_only_known_test_registrations_are_selective(self):
+        self.write("v18/CMakeLists.txt", "original\n")
+        base = self.commit()
+        self.write("v18/CMakeLists.txt", "original\n" + selective.OPTIMIZATION_TEST_CMAKE)
+        head = self.commit()
+        self.assertEqual(selective.plan_build(base, head, "test-branch")["targets"], ["warp_viewer"])
+        self.write("v18/CMakeLists.txt", "original\nchanged runtime\n" + selective.OPTIMIZATION_TEST_CMAKE)
+        bad = self.commit()
+        with self.assertRaises(ValueError):
+            selective.plan_build(base, bad, "test-branch")
+
+    def test_motion_header_registration_is_allowlisted(self):
+        module = {"id": "d3d11_raster", "revision": "046", "sources": ["old.h"]}
+        self.write("engine/render_modules.json", json.dumps({"modules": [module]}))
+        base = self.commit()
+        module["revision"] = "047"
+        module["sources"].append(selective.MOTION_LAYOUT_HEADER)
+        self.write("engine/render_modules.json", json.dumps({"modules": [module]}))
+        head = self.commit()
+        self.assertIn("warp_v18_backend_lumatrace", selective.plan_build(base, head, "test-branch")["targets"])
+        module["sources"].append("unknown.h")
+        self.write("engine/render_modules.json", json.dumps({"modules": [module]}))
+        bad = self.commit()
+        with self.assertRaises(ValueError):
+            selective.plan_build(base, bad, "test-branch")
+
     def test_rejects_unsafe_archive(self):
         archive = Path("bad.zip")
         with zipfile.ZipFile(archive, "w") as out:

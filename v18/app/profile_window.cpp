@@ -201,12 +201,21 @@ void ProfileWindow::refresh() {
         summary_->setText(QString("%1 · %2 ms/image · moyenne %3 images · appels cumulés")
             .arg(backend_,number(wall)).arg(qulonglong(n)));
         std::vector<Segment> gpu; double total=0;
-        for(const auto& value:frames_.back().value("gpu").toArray()) {
-            const auto o=value.toObject(); const double ms=o.value("ms").toDouble();
-            gpu.push_back({o.value("name").toString(),ms}); total+=ms;
+        // GPU queries complete asynchronously and are sampled periodically.
+        // Keep the latest recent result visible between completed samples.
+        size_t elapsedFrames=0;
+        for(auto it=frames_.rbegin();it!=frames_.rend() && elapsedFrames<16;++it,++elapsedFrames) {
+            const auto values=it->value("gpu").toArray();
+            if(values.isEmpty())continue;
+            elapsedFrames+=size_t(std::max(0.,it->value("gpu_sample_age_frames").toDouble()));
+            for(const auto& value:values) {
+                const auto o=value.toObject();const double ms=o.value("ms").toDouble();
+                gpu.push_back({o.value("name").toString(),ms});total+=ms;
+            }
+            break;
         }
         gpuSummary_->setText(gpu.empty() ? "GPU · horodatage indisponible pour ce backend"
-            : "GPU · "+number(total)+" ms · dernière mesure disponible, potentiellement différée");
+            : "GPU · "+number(total)+" ms · mesure différée de "+QString::number(qulonglong(elapsedFrames))+" images");
         gpuBar_->setSegments(std::move(gpu));
     }
     // Handoffs can overlap across threads. Display wall times without a

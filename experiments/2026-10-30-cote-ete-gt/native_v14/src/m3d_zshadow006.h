@@ -247,9 +247,48 @@ inline void updateThinSamples(const ShadowMap& m,std::vector<ThinBounds> boxes,D
     cache.thinOffsets=std::move(offsets);cache.thinProjection=projection;
     cache.thinWidth=w;cache.thinHeight=h;cache.thinComplete=complete;cache.thinValid=true;
 }
+struct AtlasCell { int x,y;size_t offset; };
+
+// Reuse the published atlas storage only if every header has exactly the same
+// layout. Until all headers have been checked, no sample is modified.
+inline bool stableAtlasPending(const ShadowMap& m,const std::vector<uint8_t>& mark,
+                               const std::vector<uint8_t>& dirty,uint32_t requested,
+                               std::vector<AtlasCell>& pending) {
+    const int w=shadowWidth(m),h=m.size,tw=(w+3)/4,th=(h+3)/4;
+    if(!shadowEdgeReady(m) || requested!=m.edgeRequested || requested!=m.edgeRefined ||
+       requested>shadowEdgeMaxCells || mark.size()!=size_t(w)*h ||
+       dirty.size()!=size_t(tw)*th)return false;
+    // Dense updates use the existing sequential repacking path.
+    size_t dirtyCount=0;
+    for(const auto tile:dirty)if(tile && ++dirtyCount>dirty.size()/8u)return false;
+    const size_t dataStart=size_t(headerRows(w,h))*shadowEdgeAtlasWidth;
+    uint32_t written=0;
+    for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx) {
+        const uint32_t tile=uint32_t(ty*tw+tx),comp=(tile&1u)*2u;
+        uint32_t mask=0;
+        for(int ly=0;ly<4&&ty*4+ly<h;++ly)
+            for(int lx=0;lx<4&&tx*4+lx<w;++lx)
+                if(mark[size_t(ty*4+ly)*w+tx*4+lx])mask|=1u<<uint32_t(ly*4+lx);
+        const auto& meta=m.edgeAtlas[tile>>1u];
+        if(meta[comp]!=float(written) || meta[comp+1u]!=float(mask) ||
+           bits(mask)>requested-written) {
+            pending.clear();return false;
+        }
+        if(dirty[tile]) {
+            for(unsigned bit=0;bit<16;++bit)if(mask&(1u<<bit)) {
+                const size_t offset=dataStart+written+bits(mask&((1u<<bit)-1u));
+                pending.push_back({tx*4+int(bit%4),ty*4+int(bit/4),offset});
+            }
+        }
+        written+=bits(mask);
+    }
+    if(written!=requested){pending.clear();return false;}
+    return true;
+}
 inline void build(ShadowMap& m,const Scene& s,Stats& st,
                   const std::vector<uint8_t>* dirtyTiles=nullptr,
-                  DepthRankCache* depthRanks=nullptr,const BuildEvents* events=nullptr){
+                  DepthRankCache* depthRanks=nullptr,const BuildEvents* events=nullptr,
+                  bool reuseStableAtlas=true){
     const int w=shadowWidth(m),h=m.size;
     if(w<5||h<5||w>4096||h>4096||m.d.size()!=size_t(w)*h||!(m.span>0.f))return;
     const float pitch=2.f*m.span/h;
@@ -293,58 +332,65 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
                 } else visitThinEdges(m,cache.thinBoxes,applyThin);
             } else visitThinEdges(m,boxes,applyThin);
         }
-        struct PendingCell { int x,y;size_t offset; };
-        std::vector<PendingCell> pending;
+        std::vector<AtlasCell> pending;
         std::vector<std::array<float,4>> atlas;
         uint32_t requested=0,kept=0,atlasRows=0;
+        bool inPlace=false;
         {
             PhaseScope timing(events,BuildPhase::Atlas);
             for(auto rank:mark)requested+=rank!=0;
             const auto clearAtlas=[&](){m.edgeAtlas.clear();m.edgeAtlasHeight=m.edgeRefined=0;m.edgeRequested=requested;};
             if(!requested){clearAtlas();return;}
-            // Preserve raster order and thin-box priority when the atlas is full.
-            // The common case needs no additional full-map selection passes.
-            kept=requested;
-            if(requested>shadowEdgeMaxCells) {
-                kept=0;
-                for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank) {
-                    if(kept<shadowEdgeMaxCells)++kept;else cell=0;
-                }
-            }
-            if(!kept){clearAtlas();return;}
-            atlasRows=headerRows(w,h)+(kept+shadowEdgeAtlasWidth-1u)/shadowEdgeAtlasWidth;
-            atlas.resize(size_t(atlasRows)*shadowEdgeAtlasWidth);
-            if(!dirtyTiles)pending.reserve(kept);
-            const size_t dataStart=size_t(headerRows(w,h))*shadowEdgeAtlasWidth;
-            uint32_t written=0;
-            const int tw=(w+3)/4,th=(h+3)/4;
-            for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx){
-                const uint32_t tile=uint32_t(ty*tw+tx),comp=(tile&1u)*2u;
-                auto& meta=atlas[tile>>1u];meta[comp]=float(written);
-                uint32_t mask=0;
-                for(int ly=0;ly<4;++ly)for(int lx=0;lx<4;++lx){
-                    const int x=tx*4+lx,y=ty*4+ly;
-                    if(x>=w||y>=h||!mark[size_t(y)*w+x])continue;
-                    mask|=1u<<uint32_t(ly*4+lx);
-                    const size_t offset=dataStart+written++;
-                    auto& samples=atlas[offset];
-                    // The old atlas remains immutable until publication. Reuse its
-                    // subtexel samples only outside every changed projected bound.
-                    size_t oldOffset=0;
-                    if(dirtyTiles && dirtyTiles->size()==size_t(tw)*th &&
-                       !(*dirtyTiles)[size_t(ty)*tw+tx] && edgeOffset(m,x,y,oldOffset)) {
-                        samples=m.edgeAtlas[oldOffset];continue;
+            inPlace=reuseStableAtlas && dirtyTiles && depthRanks &&
+                stableAtlasPending(m,mark,*dirtyTiles,requested,pending);
+            if(inPlace) {
+                kept=requested;atlasRows=m.edgeAtlasHeight;
+            } else {
+                // Preserve raster order and thin-box priority when the atlas is full.
+                // The common case needs no additional full-map selection passes.
+                kept=requested;
+                if(requested>shadowEdgeMaxCells) {
+                    kept=0;
+                    for(int rank=3;rank>=2;--rank)for(auto& cell:mark)if(cell==rank) {
+                        if(kept<shadowEdgeMaxCells)++kept;else cell=0;
                     }
-                    pending.push_back({x,y,offset});
                 }
-                meta[comp+1u]=float(mask);
+                if(!kept){clearAtlas();return;}
+                atlasRows=headerRows(w,h)+(kept+shadowEdgeAtlasWidth-1u)/shadowEdgeAtlasWidth;
+                atlas.resize(size_t(atlasRows)*shadowEdgeAtlasWidth);
+                if(!dirtyTiles)pending.reserve(kept);
+                const size_t dataStart=size_t(headerRows(w,h))*shadowEdgeAtlasWidth;
+                uint32_t written=0;
+                const int tw=(w+3)/4,th=(h+3)/4;
+                for(int ty=0;ty<th;++ty)for(int tx=0;tx<tw;++tx){
+                    const uint32_t tile=uint32_t(ty*tw+tx),comp=(tile&1u)*2u;
+                    auto& meta=atlas[tile>>1u];meta[comp]=float(written);
+                    uint32_t mask=0;
+                    for(int ly=0;ly<4;++ly)for(int lx=0;lx<4;++lx){
+                        const int x=tx*4+lx,y=ty*4+ly;
+                        if(x>=w||y>=h||!mark[size_t(y)*w+x])continue;
+                        mask|=1u<<uint32_t(ly*4+lx);
+                        const size_t offset=dataStart+written++;
+                        auto& samples=atlas[offset];
+                        // The old atlas remains immutable until publication. Reuse its
+                        // subtexel samples only outside every changed projected bound.
+                        size_t oldOffset=0;
+                        if(dirtyTiles && dirtyTiles->size()==size_t(tw)*th &&
+                           !(*dirtyTiles)[size_t(ty)*tw+tx] && edgeOffset(m,x,y,oldOffset)) {
+                            samples=m.edgeAtlas[oldOffset];continue;
+                        }
+                        pending.push_back({x,y,offset});
+                    }
+                    meta[comp+1u]=float(mask);
+                }
+                if(written!=kept){clearAtlas();return;}
             }
-            if(written!=kept){clearAtlas();return;}
         }
         {
             PhaseScope timing(events,BuildPhase::Rays);
             // Each pending cell owns a distinct atlas entry. Workers read the
             // immutable scene and accumulate their counters independently.
+            auto& output=inPlace?m.edgeAtlas:atlas;
             const V origin=m.base+L*m.dist,rayDirection=L*-1.f;
             const bool avx=st.avx2;
             std::atomic<size_t> nextCell{0};
@@ -352,7 +398,7 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
                 for(size_t k=first;k<last;++k) {
                     const auto& cell=pending[k];
                     const float vx=(cell.x+.5f-w*.5f)*pitch,vy=(cell.y+.5f-h*.5f)*pitch;
-                    auto& samples=atlas[cell.offset];
+                    auto& samples=output[cell.offset];
                     for(int j=0;j<2;++j)for(int i=0;i<2;++i) {
                         const Ray ray{origin+m.dualRight*(vx+(i?.25f:-.25f)*pitch)+
                             m.dualUp*(vy+(j?.25f:-.25f)*pitch),rayDirection};
@@ -399,7 +445,8 @@ inline void build(ShadowMap& m,const Scene& s,Stats& st,
                 merge(local);
             }
         }
-        m.edgeAtlas=std::move(atlas);m.edgeAtlasHeight=atlasRows;
+        if(!inPlace)m.edgeAtlas=std::move(atlas);
+        m.edgeAtlasHeight=atlasRows;
         m.edgeRefined=kept;m.edgeRequested=requested;
     } catch(const std::bad_alloc&){
         // No partially published atlas or rank cache.

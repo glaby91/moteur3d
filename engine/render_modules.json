@@ -4,12 +4,12 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays.",
+      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays. R006 exposes asynchronous native GPU timing samples to the function profile.",
       "sources": [
         "engine/render/function_profile.h",
         "engine/render/function_profile.cpp"
@@ -283,7 +283,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "047",
+      "revision": "048",
       "engines": [
         "v16",
         "v17",
@@ -306,9 +306,10 @@
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_emission.h",
-        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h"
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h",
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_motion_layout.h"
       ],
-      "description": "R042 adds the optional standalone screen-space reflection pass. Native GPU timestamps remain associated with the optical plan. Optical instancing and memory-aware vertex limits."
+      "description": "R042 adds the optional standalone screen-space reflection pass. Native GPU timestamps remain associated with the optical plan. Optical instancing and memory-aware vertex limits. R048 validates unchanged LumaTrace motion layouts once and folds bounds into the vertex upload pass."
     },
     {
       "id": "lumatrace_cpu",
@@ -583,14 +584,14 @@
     },
     {
       "id": "lumatrace2",
-      "revision": "028",
+      "revision": "029",
       "engines": [
         "v16",
         "v17",
         "v18"
       ],
       "optional": true,
-      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes. R024 retains world-space charts when moved triangles are unmapped and revalidates visibility. R025 batches adjacent world-stream updates across moved objects with bounded staging memory.",
+      "description": "V15 shared world-space atlas and bounded visibility; historical LT1/009/010 modes retained. Native LT2 geometry and asynchronous preparation integrated; default G2 + mask 7. Scene API compatibility only in revision 017; LT2 optical and geometry algorithms unchanged from 016. Revision 018 only adds opt-in diagnostic markers; LT2 optical algorithms unchanged. R019 clears sparse fade flags without rescanning the entire flag array. R020 caches immutable planar blocker/budget proofs and reuses GPU visibility for byte-identical chart/job plans. R023 binds shared ray-instance resources for the extended and surface passes. R024 retains world-space charts when moved triangles are unmapped and revalidates visibility. R025 batches adjacent world-stream updates across moved objects with bounded staging memory. R029 reuses verified motion layouts and accumulates draw bounds during vertex packing.",
       "dependencies": [
         "lumatrace_adaptive",
         "lumatrace_cpu",
@@ -1049,10 +1050,10 @@
     },
     {
       "id": "backend_frame_v18",
-      "revision": "007",
+      "revision": "008",
       "engines": ["v18"],
       "optional": true,
-      "description": "R004 tracks light changes independently from geometry for shared raster light packing.",
+      "description": "R004 tracks light changes independently from geometry for shared raster light packing. R008 publishes delayed native GPU timestamps in the function profile.",
       "dependencies": ["render_request", "shadow_regions_v18"],
       "sources": [
         "v18/backends/backend_module.cpp",
@@ -1189,12 +1190,12 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "011",
+      "revision": "012",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled. R010 adds opt-in diagnostics for fine and global shadow maps and an experimental sharper global filter shared by DX11 and Vulkan. Normal filtering is unchanged.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled. R010 adds opt-in diagnostics for fine and global shadow maps and an experimental sharper global filter shared by DX11 and Vulkan. Normal filtering is unchanged. R012 updates unchanged shadow atlas layouts in place, with full repacking when any header changes.",
       "dependencies": [
         "function_profile"
       ],

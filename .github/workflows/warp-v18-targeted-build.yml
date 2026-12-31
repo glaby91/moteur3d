@@ -426,11 +426,11 @@ jobs:
           $targets = @($plan.targets)
           cmake --build build-select --config Release --target @targets --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Test moving geometry and optical catalogues
+      - name: Test motion layouts and shadow atlas parity
         run: |
-          cmake --build build-select --config Release --target warp_v18_lt_motion_catalogue_test warp_v18_optical_motion_catalogue_test warp_v18_generic_instances_test warp_v18_raster_updates_test --parallel 3
+          cmake --build build-select --config Release --target warp_v18_lt_motion_catalogue_test warp_v18_optical_motion_catalogue_test warp_v18_generic_instances_test warp_v18_raster_updates_test warp_v18_lt_motion_layout_test warp_v18_shadow_atlas_reuse_test --parallel 3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ctest --test-dir build-select -C Release -R '^warp_v18_(lt_motion_catalogue_test|optical_motion_catalogue_test|generic_instances_test|raster_updates_test)$' --output-on-failure --no-tests=error
+          ctest --test-dir build-select -C Release -R '^warp_v18_(lt_motion_catalogue_test|optical_motion_catalogue_test|generic_instances_test|raster_updates_test|lt_motion_layout_test|shadow_atlas_reuse_test)$' --output-on-failure --no-tests=error
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Assemble verified runtime and module archive
         run: |

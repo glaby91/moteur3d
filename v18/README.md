@@ -1,6 +1,6 @@
 # CSE WARP 18
 
-**Sources V18.051** · Windows x64 · Scène de référence
+**Sources V18.063** · Windows x64 · Scène de référence
 **SCENE-18.001** (`civic-main`, source V17.653).
 
 Le moteur utilise des contrats neutres pour les objets, ressources et requêtes
@@ -13,9 +13,11 @@ publiés aux limites d’image et mettent à jour les éléments concernés.
 [Z-Escargot et géodes](docs/z-escargot-geodes-051.md) ·
 [SSR et Genesys](docs/optics-genesis-051.md)
 
+[Optimisations LumaTrace V18.063 et protocole de mesure](docs/optimisations-lumatrace-063.md)
+
 ## Installer et lancer
 
-1. Télécharger le [paquet Windows V18.049 complet](https://github.com/glaby91/moteur3d/releases/download/warp-v18-98e043f2c06f-271be1e1a67ba88c2b1372e8cc3ed5ff40ccbbe2/CSE-WARP-Windows-x64.zip).
+1. Télécharger le [paquet Windows V18.062](https://github.com/glaby91/moteur3d/releases/tag/warp-v18-9ee13d82b723-621c886039c2c7e2d880ba209d56b99ecd95c0cd).
 2. Extraire le dossier entier et lancer `LANCER_WARP.bat`.
 3. Garder les bibliothèques Qt, les dossiers `backends/`, `vulkan/`,
    `shaders/`, `materials/`, `audio/` et `scene/` à côté de l’exécutable.

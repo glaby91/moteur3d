@@ -768,12 +768,23 @@ CseWarpBackendStatus CSE_WARP_BACKEND_CALL render(void* raw, void* sceneRaw,
                     gpu.append(QJsonObject{{"name","Rendu principal"},{"ms",g.mainGpuMs}});
                     gpu.append(QJsonObject{{"name","Copie"},{"ms",g.copyGpuMs}});
                 } else if(st.gpuTimingValid) {
-                    gpu.append(QJsonObject{{"name","Draw"},{"ms",st.gpuDrawMs}});
+                    gpu.append(QJsonObject{{"name","Rendu"},{"ms",st.gpuDrawMs}});
                     gpu.append(QJsonObject{{"name","Transfert"},{"ms",st.gpuTransferMs}});
+                } else if(st.zMemoryGpuTiming.valid) {
+                    const auto& g=st.zMemoryGpuTiming;
+                    gpu.append(QJsonObject{{"name","Calcul"},{"ms",g.computeMs}});
+                    gpu.append(QJsonObject{{"name","Optique"},{"ms",g.opticalMs}});
+                    gpu.append(QJsonObject{{"name","Rendu principal"},{"ms",g.mainMs}});
+                    gpu.append(QJsonObject{{"name","Copie"},{"ms",g.copyMs}});
                 }
-                metrics.insert("function_profile",QJsonObject{{"wall_ms",profileFrame.elapsed},
+                QJsonObject functionProfile{{"wall_ms",profileFrame.elapsed},
                     {"unscoped_ms",std::max(0.,profileFrame.elapsed-accounted)},
-                    {"main",rows},{"workers",workers},{"gpu",gpu}});
+                    {"main",rows},{"workers",workers},{"gpu",gpu}};
+                if(st.zMemoryGpuTiming.valid && !st.escProfile.gpuValid && !st.gpuTimingValid) {
+                    functionProfile.insert("gpu_sample_age_frames",double(st.zMemoryGpuTiming.age));
+                    functionProfile.insert("gpu_sample_frame",double(st.zMemoryGpuTiming.frame));
+                }
+                metrics.insert("function_profile",functionProfile);
             }
             const QByteArray json=QJsonDocument(metrics).toJson(QJsonDocument::Compact);
             if (uint64_t(json.size())<result->backend_metrics_capacity) {
