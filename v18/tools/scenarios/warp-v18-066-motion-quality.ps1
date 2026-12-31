@@ -208,6 +208,7 @@ try {
                 warmup_worker_ms=$(if($r){$r.warmup_worker_ms}else{$null})
                 warnings=($warning -join '; ');error=$detail;directory=$dir
             })
+            if($status -ne 'completed') { Write-Output "Failed $case : $detail" }
             Save-Results
             if($stop) { break }
         }

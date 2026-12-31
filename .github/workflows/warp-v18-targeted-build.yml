@@ -420,12 +420,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python .github/scripts/warp_selective_build.py check-toolchain --directory "$env:RUNNER_TEMP/warp-selective" --build build-select
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build viewer and affected backends
-        run: |
-          $plan = Get-Content "$env:RUNNER_TEMP/warp-selective/plan.json" -Raw | ConvertFrom-Json
-          $targets = @($plan.targets)
-          cmake --build build-select --config Release --target @targets --parallel 4
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Validate motion benchmark script and orchestration
         shell: powershell
         run: |
@@ -439,6 +433,12 @@ jobs:
           if ($errors.Count) { throw ($errors | Out-String) }
           & ./v18/tests/test_motion_benchmark.ps1
           if (!$?) { throw 'Motion orchestration test failed' }
+      - name: Build viewer and affected backends
+        run: |
+          $plan = Get-Content "$env:RUNNER_TEMP/warp-selective/plan.json" -Raw | ConvertFrom-Json
+          $targets = @($plan.targets)
+          cmake --build build-select --config Release --target @targets --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test geometry, shadows and temporal contracts
         run: |
           cmake --build build-select --config Release --target warp_v18_lt_motion_catalogue_test warp_v18_optical_motion_catalogue_test warp_v18_generic_instances_test warp_v18_raster_updates_test warp_v18_lt_motion_layout_test warp_v18_shadow_atlas_reuse_test warp_v18_scene_refit_test warp_v18_shadow_upload_rows_test warp_v18_temporal_contract_test warp_v18_motion_benchmark_path_test --parallel 3

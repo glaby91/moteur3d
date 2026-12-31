@@ -35,7 +35,13 @@ public static class FakeWarp {
     $output=Join-Path $temp 'results'
     $cancel=Join-Path $temp 'cancel.request'
     & $script -Executable $exe -Scene $scene -Output $output -CancelFile $cancel -Backends lumatrace -DurationSeconds 1 -NoSnapshots
-    if($LASTEXITCODE -ne 0) { throw "Campaign failed ($LASTEXITCODE)." }
+    if($LASTEXITCODE -ne 0) {
+        $summaryPath=Join-Path $output 'summary.csv'
+        if(Test-Path -LiteralPath $summaryPath) {
+            Import-Csv $summaryPath | Select-Object -First 3 status,error,directory | Format-List | Out-String | Write-Output
+        }
+        throw "Campaign failed ($LASTEXITCODE)."
+    }
     $summary=@(Import-Csv (Join-Path $output 'summary.csv'))
     $pairs=@(Import-Csv (Join-Path $output 'comparisons.csv'))
     if($summary.Count -ne 18 -or $pairs.Count -ne 9) { throw 'Incorrect case or pair count.' }
