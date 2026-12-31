@@ -1,4 +1,5 @@
 #include "scenario_runner.h"
+#include "motion_benchmark_path.h"
 #include "render_watchdog.h"
 #include "benchmark_backend_check.h"
 #include "benchmark_settings.h"
@@ -200,6 +201,199 @@ bool renderStep(Context& c,const QJsonObject& s,QJsonObject& result,QString& err
     result.insert("p50_worker_ms",percentile(.5)); result.insert("p95_worker_ms",percentile(.95));
     return true;
 }
+struct Distribution {
+    std::vector<double> values;
+    void add(double v) { if(std::isfinite(v) && v>=0.) values.push_back(v); }
+    QJsonObject json() const {
+        if(values.empty()) return {{"count",0}};
+        auto sorted=values;
+        std::sort(sorted.begin(),sorted.end());
+        auto pct=[&](double p) {
+            const double x=p*double(sorted.size()-1);
+            const size_t a=size_t(x), b=std::min(a+1,sorted.size()-1);
+            return sorted[a]+(sorted[b]-sorted[a])*(x-double(a));
+        };
+        return {{"count",double(sorted.size())},{"mean",std::accumulate(sorted.begin(),sorted.end(),0.)/sorted.size()},
+            {"p50",pct(.5)},{"p90",pct(.9)},{"p95",pct(.95)},{"p99",pct(.99)},{"max",sorted.back()}};
+    }
+};
+QJsonArray vecJson(scene::Vec3 p) { return {p.x,p.y,p.z}; }
+QJsonObject cameraJson(const render::CameraView& v) {
+    return {{"position",vecJson(v.position)},{"target",vecJson(v.target)},{"up",vecJson(v.up)},
+        {"fov",v.fieldOfViewDegrees},{"near",v.nearPlane},{"far",v.farPlane},
+        {"fov_axis",v.fieldOfViewAxis==render::FieldOfViewAxis::Horizontal?"horizontal":"vertical"}};
+}
+bool motionBenchmark(Context& c,const QJsonObject& s,QJsonObject& result,QString& error) {
+    const QString backend=s.value("backend").toString();
+    if(backend!="dx11_raster" && backend!="vulkan" && backend!="lumatrace" &&
+       backend!="dx11_compute" && backend!="cpu_gi") { error="Backend inconnu";return false; }
+    const auto from=s.value("camera_from").toString(), to=s.value("camera_to").toString();
+    auto findCamera=[&](const QString& id) {
+        return std::find_if(c.scene.viewpoints.begin(),c.scene.viewpoints.end(),
+            [&](const auto& v){return v.id==id;});
+    };
+    const auto a=findCamera(from), b=findCamera(to);
+    if(a==c.scene.viewpoints.end() || b==c.scene.viewpoints.end() || a==b) {
+        error="Caméras de déplacement invalides";return false;
+    }
+    int w,h; double duration=0, interval=15;
+    if(!integer(s,"width",16,7680,w) || !integer(s,"height",16,4320,h) ||
+       !number(s,"duration_seconds",1,3600,duration) || !s.value("physics_enabled").isBool() ||
+       (s.contains("snapshot_interval_seconds") && !number(s,"snapshot_interval_seconds",1,3600,interval)) ||
+       (s.contains("save_snapshots") && !s.value("save_snapshots").isBool()) ||
+       (s.contains("save_frames") && !s.value("save_frames").isBool()) ||
+       !s.value("options").isObject()) { error="Paramètres du déplacement invalides";return false; }
+    const auto cameraA=motion::horizontal(a->camera,double(w)/h);
+    const auto cameraB=motion::horizontal(b->camera,double(w)/h);
+    if(!motion::valid(cameraA,cameraB)) { error="Orientation de caméra invalide";return false; }
+    const bool physics=s.value("physics_enabled").toBool(), snapshots=s.value("save_snapshots").toBool(true);
+    const bool saveFrames=s.value("save_frames").toBool();
+    render::RenderRequest request;
+    request.backendId=backend.toStdString();
+    request.output.extent={std::uint32_t(w),std::uint32_t(h)};
+    request.options.maximumRayBounces=4;
+    request.options.functionProfiling=true;
+    QString optionError;
+    if(!applyBenchmarkOptions(s.value("options").toObject(),request.options,optionError)) {
+        error=optionError;return false;
+    }
+    request.options.functionProfiling=true;
+    request.lighting=c.scene.lighting;
+    const auto sun=cse::weather::solarMotion(14.f);
+    request.lighting.hourOfDay=request.lighting.shadowHour=request.lighting.shadowPrefetchHour=14.;
+    if(request.lighting.hasSun) request.lighting.sun.direction={sun.east,sun.up,sun.north};
+    for(const auto& v:c.scene.viewpoints)
+        if(request.shadowFocusPoints.size()<64) request.shadowFocusPoints.push_back(v.camera.target);
+    c.physics->setEnabled(physics);
+    const auto initial=c.physics->state();
+    int sliders=0;
+    for(const auto& v:initial) if(v.toObject().value("type").toString()=="prismatic") ++sliders;
+    result.insert("initial_physics_state",initial);
+    result.insert("physics_enabled",physics); result.insert("prismatic_targets",sliders);
+    result.insert("options",benchmarkOptionsJson(request.options));
+    result.insert("camera_from",from);result.insert("camera_to",to);
+    result.insert("duration_seconds",duration);result.insert("backend",backend);
+    result.insert("width",w);result.insert("height",h);
+    if(!c.renderer) c.renderer=std::make_unique<RenderWorker>(false,c.watchdog->progressHandle());
+    request.scene=render::makeSceneDrawView(c.scene.runtime);
+    request.camera=cameraA; request.frameId=++c.frame;
+    auto renderOne=[&](int index,const QString& variant) {
+        RenderWatchdog::Guard guard(*c.watchdog,{{"index",c.index},{"frame",index},
+            {"backend",backend},{"camera",from+" -> "+to},{"variant",variant}});
+        return c.renderer->renderSync(request);
+    };
+    auto warm=renderOne(-1,"warmup");
+    auto warmDiag=QJsonDocument::fromJson(warm.diagnostics.toUtf8()).object();
+    const auto warmError=benchmarkBackendError(backend,warm.backend,warmDiag);
+    result.insert("warmup_worker_ms",warm.milliseconds);
+    if(!warm.error.isEmpty() || warm.image.isNull() || !warmError.isEmpty()) {
+        result.insert("backend_diagnostics",warmDiag);
+        error=!warm.error.isEmpty()?warm.error:!warmError.isEmpty()?warmError:"Image absente";return false;
+    }
+    warm={};
+    const QString stem=QString("motion-%1").arg(c.index,4,10,QChar('0'));
+    const QString rawName=stem+"-frames.jsonl";
+    QFile raw(QDir(c.directory).filePath(rawName));
+    if(!raw.open(QIODevice::WriteOnly|QIODevice::NewOnly)) { error="Création du journal impossible";return false; }
+    result.insert("frames_file",rawName);
+    Distribution worker,renderWall,physicsTime,intervals,gpu,logging;
+    struct Stage { double sum=0,max=0; int frames=0; };
+    std::map<QString,Stage> stages;
+    std::uint64_t lastTick=0,dropped=0;
+    QJsonArray previousState=initial;
+    int lastHalf=-1,frames=0,changedFrames=0;
+    double lastStart=-1.,nextSnapshot=0.,nextProgress=0.,maxPhase=0.;
+    QElapsedTimer clock; clock.start();
+    while(frames==0 || double(clock.nsecsElapsed())/1.e9<duration) {
+        if(c.cancelled()) { error="Annulé";return false; }
+        const double seconds=double(clock.nsecsElapsed())/1.e9;
+        const double phase=motion::phase(seconds,duration);
+        maxPhase=std::max(maxPhase,phase);
+        if(lastStart>=0) intervals.add((seconds-lastStart)*1000.);
+        lastStart=seconds;
+        QElapsedTimer physTimer;physTimer.start();
+        std::uint64_t stepped=0;
+        if(physics) {
+            const auto batch=motion::ticks(lastTick,motion::tickAt(seconds));
+            dropped+=batch.dropped;
+            for(auto tick=batch.first;tick<batch.end;++tick) {
+                const int half=std::min(1,int((double(tick)/60.)/(duration*.5)));
+                if(half!=lastHalf) {
+                    for(int j=0;j<sliders;++j) c.physics->setTarget(j,half==0?1.f:0.f);
+                    lastHalf=half;
+                }
+                c.physics->step(1.f/60.f);++stepped;
+            }
+            lastTick=batch.end;
+            std::string detail;
+            if(!c.scene.runtime->applyPendingTransforms(detail)) { error=QString::fromStdString(detail);return false; }
+        }
+        const double physMs=double(physTimer.nsecsElapsed())/1.e6;
+        request.camera=motion::cameraAt(cameraA,cameraB,phase);
+        request.scene=render::makeSceneDrawView(c.scene.runtime);
+        request.frameId=++c.frame;request.options.weatherSeconds=seconds;
+        QElapsedTimer renderTimer;renderTimer.start();
+        const auto frame=renderOne(frames,"motion");
+        const double renderMs=double(renderTimer.nsecsElapsed())/1.e6;
+        const auto diag=QJsonDocument::fromJson(frame.diagnostics.toUtf8()).object();
+        const auto backendError=benchmarkBackendError(backend,frame.backend,diag);
+        if(!frame.error.isEmpty() || frame.image.isNull() || !backendError.isEmpty()) {
+            result.insert("failed_frame",frames);result.insert("backend_diagnostics",diag);
+            error=!frame.error.isEmpty()?frame.error:!backendError.isEmpty()?backendError:"Image absente";
+            return false;
+        }
+        worker.add(frame.milliseconds);renderWall.add(renderMs);physicsTime.add(physMs);
+        if(diag.value("gpu_timing_valid").toBool() && diag.value("gpu_total_ms").isDouble())
+            gpu.add(diag.value("gpu_total_ms").toDouble());
+        const auto profile=diag.value("function_profile").toObject();
+        for(const auto& row:profile.value("main").toArray()) {
+            const auto obj=row.toObject();const auto name=obj.value("name").toString();
+            if(name.isEmpty() || !obj.value("exclusive_ms").isDouble())continue;
+            const double ms=obj.value("exclusive_ms").toDouble();
+            auto& stage=stages[name];stage.sum+=ms;stage.max=std::max(stage.max,ms);++stage.frames;
+        }
+        QString imageName;
+        const bool snapshot=snapshots && seconds>=nextSnapshot;
+        if(saveFrames || snapshot) {
+            imageName=QString("%1-frame-%2.png").arg(stem).arg(frames,7,10,QChar('0'));
+            if(!frame.image.save(QDir(c.directory).filePath(imageName))) { error="Écriture PNG impossible";return false; }
+            if(snapshot) nextSnapshot=(std::floor(seconds/interval)+1.)*interval;
+        }
+        QElapsedTimer logTimer;logTimer.start();
+        QJsonObject line{{"frame",frames},{"elapsed_seconds",seconds},{"phase",phase},
+            {"camera",cameraJson(request.camera)},{"physics_enabled",physics},{"physics_steps",double(stepped)},
+            {"physics_ms",physMs},{"worker_ms",frame.milliseconds},{"render_wall_ms",renderMs},
+            {"diagnostics",diag}};
+        if(frames>0) line.insert("previous_frame_interval_ms",intervals.values.back());
+        const auto state=c.physics->state();
+        if(state!=previousState) { ++changedFrames;previousState=state; }
+        line.insert("physics_state",state);
+        if(!imageName.isEmpty()) line.insert("image",imageName);
+        const QByteArray data=QJsonDocument(line).toJson(QJsonDocument::Compact)+'\n';
+        if(raw.write(data)!=data.size() || !raw.flush()) { error="Écriture du journal impossible";return false; }
+        logging.add(double(logTimer.nsecsElapsed())/1.e6);
+        ++frames;
+        if(seconds>=nextProgress) {
+            saveJson(QDir(c.directory).filePath("motion.progress.json"),
+                {{"frame",frames},{"elapsed_seconds",seconds},{"duration_seconds",duration},{"phase",phase}});
+            nextProgress=seconds+1.;
+        }
+    }
+    QJsonArray rows;
+    for(const auto& item:stages) rows.append(QJsonObject{{"name",item.first},{"active_frames",item.second.frames},
+        {"mean_exclusive_ms_per_frame",item.second.sum/frames},{"max_exclusive_ms",item.second.max}});
+    const double elapsed=double(clock.nsecsElapsed())/1.e9;
+    result.insert("frames",frames);result.insert("elapsed_seconds",elapsed);
+    result.insert("fps",elapsed>0?frames/elapsed:0.);
+    result.insert("worker_ms",worker.json());result.insert("render_wall_ms",renderWall.json());
+    result.insert("physics_ms",physicsTime.json());result.insert("frame_interval_ms",intervals.json());
+    result.insert("gpu_reported_ms",gpu.json());result.insert("logging_ms",logging.json());
+    result.insert("cpu_functions",rows);result.insert("dropped_physics_ticks",double(dropped));
+    result.insert("max_phase",maxPhase);result.insert("physics_state_changed_frames",changedFrames);
+    result.insert("final_physics_state",c.physics->state());
+    return true;
+}
+
 bool buildBvh(Context& c,const QJsonObject&,QJsonObject& result,QString& error) {
     c.collision=std::make_unique<SceneCollision>(c.scene.runtime);
     std::string detail;
@@ -294,7 +488,7 @@ int runScenario(const QStringList& args) {
     if(root.value("schema").toInt()!=1 || steps.isEmpty() || steps.size()>10000)
         return startupError("JSON ou schéma du scénario invalide");
     const std::map<QString,Handler> handlers={
-        {"render",renderStep},{"bvh.build",buildBvh},{"bvh.raycast",raycast},
+        {"render",renderStep},{"motion.benchmark",motionBenchmark},{"bvh.build",buildBvh},{"bvh.raycast",raycast},
         {"physics.target",target},{"physics.step",physicsStep},{"physics.configure",configurePhysics},
         {"physics.assert",assertPhysics},
         {"physics.state",[](Context& c,const QJsonObject&,QJsonObject& r,QString&){

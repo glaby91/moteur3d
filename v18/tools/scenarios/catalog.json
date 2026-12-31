@@ -2,6 +2,15 @@
   "schema": 1,
   "scenarios": [
     {
+      "id": "motion-quality-066",
+      "name": "Déplacements et physique · V18.066",
+      "description": "Mesure trois trajets en qualité haute, moyenne et basse, avec puis sans physique. Par défaut 60 s par cas sur LumaTrace, DX11 et Vulkan, soit 54 min hors chargements. Journaux par image, captures périodiques et comparaisons locales.",
+      "file": "warp-v18-066-motion-quality.ps1",
+      "sha256": "e2e4235ca7a9dffd5cd79f137a98f7bbb94d548661376b48b6862b9fd5aa944e",
+      "minimumBuild": 66,
+      "enabled": true
+    },
+    {
       "id": "optics-check-058",
       "name": "Contrôle des reflets et de leur stabilité · V18.058",
       "description": "Compare les images de référence, mesure les pixels SSR et sondes réellement utilisés et vérifie les vues de la piscine. Les lectures GPU de diagnostic sont séparées des mesures de temps.",

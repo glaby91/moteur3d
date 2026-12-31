@@ -162,3 +162,11 @@ produit un paquet portable sans embarquer la scène. Pour une modification
 documentaire ou PowerShell, utiliser les contrôles correspondants sans
 recompiler le moteur. Les tests PowerShell sont dans
 [le workflow de laboratoire](../.github/workflows/warp-benchmark-scripts.yml).
+
+
+## Benchmark des déplacements V18.066
+
+Le scénario PowerShell « Déplacements et physique » mesure les mêmes trajets
+en qualité haute, moyenne et basse, avec puis sans physique. Il produit les
+journaux par image, les captures et les comparaisons locales. Voir
+[le protocole de mesure](docs/motion-quality-066.md).

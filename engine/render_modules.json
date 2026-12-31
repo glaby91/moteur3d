@@ -1063,12 +1063,12 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "025",
+      "revision": "026",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "R021 exposes optional image grading in the viewer. Native presentation requires readback and upload when grading is active.",
+      "description": "R026 adds timed camera motion benchmarking with fixed-step physics and full per-frame diagnostics.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
@@ -1113,15 +1113,16 @@
         "v18/app/backend_host.h",
         "v18/app/backend_host.cpp",
         "v18/app/profile_window.h",
-        "v18/app/profile_window.cpp"
+        "v18/app/profile_window.cpp",
+        "v18/app/motion_benchmark_path.h"
       ]
     },
     {
       "id": "benchmark_catalog_v18",
-      "revision": "006",
+      "revision": "007",
       "engines": ["v18"],
       "optional": true,
-      "description": "R003 adds the 046 paired ABBA backend campaign with bounded duration and activation diagnostics. R006 checks actual optical contributions and compares local images.",
+      "description": "R007 adds the motion quality and physics comparison campaign.",
       "sources": [
         "v18/tools/scenarios/warp-v18-045-backend-ab.ps1",
         "v18/tools/scenarios/warp-v18-046-backend-paired.ps1",
@@ -1129,7 +1130,8 @@
         "v18/app/benchmark_catalog.cpp",
         "v18/tools/scenarios/warp-v18-055-mixed-effects.ps1",
         "v18/tools/scenarios/warp-v18-058-optics-check.ps1",
-        "v18/tools/scenarios/catalog.json"
+        "v18/tools/scenarios/catalog.json",
+        "v18/tools/scenarios/warp-v18-066-motion-quality.ps1"
       ]
     },
     {

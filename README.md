@@ -1,6 +1,6 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.065
+## État des sources · WARP V18.066
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
@@ -17,6 +17,20 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.066
+
+- Scénario de benchmark des déplacements en qualité haute, moyenne et basse,
+  avec puis sans physique. Trois parcours et trois backends par défaut.
+- 60 secondes par cas, journaux par image, captures périodiques et comparaison
+  des temps. La campagne dure 54 minutes hors chargements.
+- Le scénario est disponible dans la fenêtre de benchmarks après mise à jour.
+  [Protocole et lancement PowerShell](v18/docs/motion-quality-066.md).
+
+| Module modifié | Révision |
+| --- | --- |
+| `v18_viewer` | 026 |
+| `benchmark_catalog_v18` | 007 |
 
 ### Changements des sources V18.065
 

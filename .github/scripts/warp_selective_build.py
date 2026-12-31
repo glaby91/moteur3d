@@ -87,6 +87,10 @@ OPTIMIZATION_TEST_CMAKE = '''    add_executable(warp_v18_lt_motion_layout_test t
     add_test(NAME warp_v18_shadow_atlas_reuse_test COMMAND warp_v18_shadow_atlas_reuse_test)
     set_tests_properties(warp_v18_shadow_atlas_reuse_test PROPERTIES LABELS "quick;v18;shadows")
 '''
+MOTION_BENCH_TEST_CMAKE = '''    add_executable(warp_v18_motion_benchmark_path_test tests/motion_benchmark_path_test.cpp)
+    add_test(NAME warp_v18_motion_benchmark_path_test COMMAND warp_v18_motion_benchmark_path_test)
+    set_tests_properties(warp_v18_motion_benchmark_path_test PROPERTIES LABELS "quick;v18;benchmark;motion")
+'''
 HOTSPOT_TEST_CMAKE = '''    add_executable(warp_v18_shadow_upload_rows_test tests/shadow_upload_rows_test.cpp)
     add_test(NAME warp_v18_shadow_upload_rows_test COMMAND warp_v18_shadow_upload_rows_test)
     set_tests_properties(warp_v18_shadow_upload_rows_test PROPERTIES LABELS "quick;v18;shadows")
@@ -175,7 +179,9 @@ def plan_build(base, head, branch):
                     scenario = (before["id"] == "benchmark_catalog_v18" and
                                 new_sources[:len(old_sources)] == old_sources and bool(extra) and
                                 all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra))
-                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario:
+                    motion_viewer = (before["id"] == "v18_viewer" and
+                                     new_sources == old_sources + ["v18/app/motion_benchmark_path.h"])
+                    if not motion_header and not shadow_header and not temporal_dependency and not temporal_sources and not scenario and not motion_viewer:
                         raise ValueError("Module sources or dependencies changed; use a full build")
                     a["sources"] = new_sources
                     if a != b:
@@ -200,6 +206,8 @@ def plan_build(base, head, branch):
             targets.update(("dx11_raster", "lumatrace"))
         elif path in CORE_FILES and status == "M":
             targets.update(("dx11_raster", "lumatrace"))
+        elif path == "v18/app/motion_benchmark_path.h" and status in ("A", "M"):
+            pass
         elif path in viewer_files and status == "M":
             pass
         elif path in RENDERERS and status == "M":
@@ -214,9 +222,11 @@ def plan_build(base, head, branch):
                                   new.replace(OPTIMIZATION_TEST_CMAKE, "", 1) == old)
             known_hotspot = (new.count(HOTSPOT_TEST_CMAKE) == 1 and
                              new.replace(HOTSPOT_TEST_CMAKE, "", 1) == old)
-            if not known_motion and not known_optimization and not known_hotspot:
+            known_motion_bench = (new.count(MOTION_BENCH_TEST_CMAKE) == 1 and
+                                  new.replace(MOTION_BENCH_TEST_CMAKE, "", 1) == old)
+            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench:
                 raise ValueError("CMake runtime configuration changed; use a full build")
-        elif path in {"v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
+        elif path in {"v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
                       "v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
                       "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py",
                       "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp",
