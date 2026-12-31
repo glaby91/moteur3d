@@ -121,6 +121,11 @@ jobs:
           if (@(Get-ChildItem $testRoot -Directory -Filter 'scene-backup-*').Count -ne 1) { throw 'Scene backup missing' }
           $pack = Get-Content "$testRoot/scene/scene-resources.json" -Raw | ConvertFrom-Json
           if ($pack.sceneVersion -ne 'SCENE-18.002') { throw 'Scene upgrade version mismatch' }
+          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $testRoot -ScriptDir "$env:GITHUB_WORKSPACE/v18/updater/scene-script-18.003"
+          $pack = Get-Content "$testRoot/scene/scene-resources.json" -Raw | ConvertFrom-Json
+          if ($pack.sceneVersion -ne 'SCENE-18.003') { throw 'Scene script upgrade failed' }
+          & ./v18/updater/Apply-WarpSceneScript.ps1 -Root $testRoot -ScriptDir "$env:GITHUB_WORKSPACE/v18/updater/scene-script-18.003"
+          if ($LASTEXITCODE -ne 0) { throw 'Scene script idempotency failed' }
       - name: Validate laboratory scenario scripts
         shell: powershell
         run: |
@@ -197,9 +202,12 @@ jobs:
           Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
           Copy-Item .github/scripts/start_warp.ps1 "$root/Start-Warp.ps1"
           Copy-Item v18/updater/update-scene.ps1 "$root/Update-WarpScene.ps1"
+          Copy-Item v18/updater/Apply-WarpSceneScript.ps1 "$root/Apply-WarpSceneScript.ps1"
+          Copy-Item v18/updater/scene-script-18.003 "$root/scene-script-18.003" -Recurse
           foreach ($file in @('CSE_WARP.exe','backends/cpu_gi.dll','backends/dx11_raster.dll',
               'backends/dx11_compute.dll','backends/vulkan.dll','backends/lumatrace.dll',
-              'scene-lock.json','Start-Warp.ps1','Update-WarpScene.ps1')) {
+              'scene-lock.json','Start-Warp.ps1','Update-WarpScene.ps1','Apply-WarpSceneScript.ps1',
+              'scene-script-18.003/Install-Warp-SceneScript.ps1','scene-script-18.003/civic-main-SCENE-18.003-script.json')) {
             if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file" }
           }
           Copy-Item v18/app/LISEZ-MOI.txt $root
@@ -225,7 +233,7 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile("$root/Start-Warp.ps1", [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Format-List | Out-String | Write-Error; exit 1 }
           $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json
-          @{product=$name; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; sceneId=$lock.sceneId; sceneVersion=$lock.sceneVersion} |
+          @{product=$name; commit=$env:GITHUB_SHA; branch=$env:GITHUB_REF_NAME; sceneId=$lock.sceneId; sceneVersion=$lock.sceneVersion; sceneScriptVersion='SCENE-18.003'} |
             ConvertTo-Json | Set-Content "$root/BUILD_INFO.json" -Encoding utf8
           "name=$name" >> $env:GITHUB_OUTPUT
           "root=$root" >> $env:GITHUB_OUTPUT
@@ -238,6 +246,16 @@ jobs:
             -PackageRoot '${{ steps.package.outputs.root }}' `
             -SceneDir "$env:RUNNER_TEMP/scene-v18" `
             -WorkDir "$env:RUNNER_TEMP/warp-update-shutdown-test"
+      - name: Verify DX11 renders the civic scene with the 18.003 script
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          $root = '${{ steps.package.outputs.root }}'
+          $scene = Join-Path $env:RUNNER_TEMP 'scene-updater-test/scene'
+          & ./v18/tools/Test-Dx11SceneOpen.ps1 -Executable "$root/CSE_WARP.exe" -Scene $scene -Output "$env:RUNNER_TEMP/dx11-scene-test"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:GITHUB_WORKSPACE/build-v18/Release/warp_v18_scene_pack_smoke.exe" "$scene/scene.json" "$scene/scene-resources.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Smoke test programmable scenario
         env:
           QT_QPA_PLATFORM: windows

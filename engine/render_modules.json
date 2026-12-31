@@ -245,7 +245,7 @@
     },
     {
       "id": "d3d11_mesh",
-      "revision": "005",
+      "revision": "006",
       "engines": [
         "v16",
         "v17"
@@ -915,7 +915,7 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "013",
+      "revision": "014",
       "engines": [
         "v18"
       ],

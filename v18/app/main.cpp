@@ -1251,6 +1251,44 @@ static bool updateInstalledScene(QStringList& history) {
     };
     const auto lock=jsonFile(root.filePath("scene-lock.json"));
     if (lock.isEmpty()) return true; // Development launches can supply their own scene.
+    // The first engine update can restart the executable directly. Apply the
+    // scene script here before any scene resource is opened in that case too.
+    const auto applySceneScript=[&]() {
+        const auto pack=jsonFile(root.filePath("scene/scene-resources.json"));
+        if (pack.value("sceneId").toString()!="civic-main" ||
+            pack.value("sceneVersion").toString()!="SCENE-18.002") return;
+        const auto script=root.filePath("Apply-WarpSceneScript.ps1");
+        if (!QFile::exists(script)) {
+            history << "Script de scène 18.003 indisponible.";
+            return;
+        }
+        QProcess process;
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        const auto powershell=qEnvironmentVariable("SystemRoot")+"/System32/WindowsPowerShell/v1.0/powershell.exe";
+        process.start(powershell,{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+            "-WindowStyle","Hidden","-File",script,"-Root",root.absolutePath(),
+            "-OwnerProcessId",QString::number(QCoreApplication::applicationPid())});
+        if (!process.waitForStarted(10000)) {
+            history << "Impossible de démarrer la mise à jour du script de scène.";
+            return;
+        }
+        QProgressDialog progress("Mise à jour des sculptures…",QString{},0,0);
+        progress.setCancelButton(nullptr);
+        progress.setWindowTitle("CSE WARP");
+        progress.setWindowModality(Qt::ApplicationModal);
+        progress.setMinimumDuration(0);
+        progress.show();
+        while (process.state()!=QProcess::NotRunning) {
+            process.waitForFinished(100);
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,50);
+        }
+        progress.close();
+        if (process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0) {
+            history << "Mise à jour du script de scène 18.003 impossible.";
+            QMessageBox::warning(nullptr,"Scène WARP",
+                "Le script 18.003 n'a pas été appliqué. La scène locale est conservée.");
+        } else history << "Script de scène SCENE-18.003 installé.";
+    };
     const auto pack=jsonFile(root.filePath("scene/scene-resources.json"));
     const auto version=[](const QString& text) {
         static const QRegularExpression pattern("^SCENE-([0-9]+)\\.([0-9]+)$");
@@ -1260,7 +1298,10 @@ static bool updateInstalledScene(QStringList& history) {
     const auto target=version(lock.value("sceneVersion").toString());
     const auto current=version(pack.value("sceneVersion").toString());
     if (!target.isNull() && pack.value("sceneId").toString()==lock.value("sceneId").toString() &&
-        !current.isNull() && QVersionNumber::compare(current,target)>=0) return true;
+        !current.isNull() && QVersionNumber::compare(current,target)>=0) {
+        applySceneScript();
+        return true;
+    }
     const bool hadScene=QFile::exists(root.filePath("scene/scene-resources.json"));
     const auto script=root.filePath("Update-WarpScene.ps1");
     if (target.isNull() || !QFile::exists(script)) {
@@ -1296,6 +1337,7 @@ static bool updateInstalledScene(QStringList& history) {
         return hadScene;
     }
     history << "Scène WARP vérifiée · "+lock.value("sceneVersion").toString();
+    applySceneScript();
 #else
     Q_UNUSED(history);
 #endif

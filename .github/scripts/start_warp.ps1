@@ -44,4 +44,10 @@ if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
     }
 }
 
+try {
+    & (Join-Path $root 'Apply-WarpSceneScript.ps1') -Root $root
+} catch {
+    Write-Warning "Le script de scène n'a pas été appliqué. $_"
+}
+
 Start-Process -FilePath (Join-Path $root 'CSE_WARP.exe') -WorkingDirectory $root

@@ -120,6 +120,14 @@ try {
     Write-InstallResult 'error' ('Installation failed: ' + $failure.Exception.Message)
     exit 1
 }
+# Scene assets have an independent lifecycle. Apply only the small,
+# verified script patch once WARP has exited, preserving the scene assets.
+try {
+    & (Join-Path $InstallDir 'Apply-WarpSceneScript.ps1') -Root $InstallDir
+} catch {
+    Write-InstallLog "Scene script update failed: $_"
+    Write-InstallResult 'success' 'Engine installed. Scene script update failed; see install.log.'
+}
 if ($Restart) {
     try { Start-Process -FilePath (Join-Path $InstallDir 'CSE_WARP.exe') -WorkingDirectory $InstallDir }
     catch { Write-InstallLog "Restart failed: $_" }

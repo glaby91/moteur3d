@@ -589,6 +589,9 @@ bool adaptScene(const CseWarpSceneDescV1& source, AdaptedScene& output,
     runtime->title = QStringLiteral("WARP V18 object snapshot");
     database->name = runtime->title;
     database->revision = QString::number(source.resource_revision);
+    // Every V18 object scene is authored explicitly. Never add the legacy
+    // infinite-looking raster ground over its geometry.
+    runtime->renderScene.finiteGround = true;
     runtime->renderScene.gpuCacheIdentity = source.resource_revision ? source.resource_revision : 1;
     runtime->renderScene.gpuCacheRevision = source.transform_revision ? source.transform_revision : 1;
     runtime->renderScene.gpuGeometryRevision = runtime->renderScene.gpuCacheRevision;

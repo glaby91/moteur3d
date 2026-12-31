@@ -29,7 +29,8 @@ int main(int argc, char** argv) {
     auto sceneLoad =
         cse::warp::scene::loadJsonScene(QString::fromLocal8Bit(argv[1]));
     if (!sceneLoad) return fail(sceneLoad.error.toStdString());
-    const bool kinetic = sceneLoad.scene.revision == "SCENE-18.002";
+    const bool kinetic = sceneLoad.scene.revision == "SCENE-18.002" ||
+                         sceneLoad.scene.revision == "SCENE-18.003";
     const bool legacy = sceneLoad.scene.revision == "V17.653";
     if ((!legacy && !kinetic) || sceneLoad.scene.assets.size() != (kinetic ? 252u : 249u) ||
         sceneLoad.scene.instances.size() != (kinetic ? 5177u : 5114u))
@@ -113,7 +114,7 @@ int main(int argc, char** argv) {
     // 10 lane signs, 2 facade mosaics and the 2 sides of the truck.
     if (upright != 650) return fail("unexpected number of oriented surfaces");
 
-    std::cout << "V18 scene-pack smoke passed: " << (kinetic ? "SCENE-18.002" : "V17.653") << ", "
+    std::cout << "V18 scene-pack smoke passed: " << (kinetic ? "kinetic scene" : "V17.653") << ", "
               << view.itemCount << " resolved draw items, mural on both geodes, "
               << upright << " upright textured parts.\n";
     return 0;
