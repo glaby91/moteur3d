@@ -4,6 +4,7 @@ param(
     [string]$ArchivePath
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Warp-PathSafety.ps1')
 $root = [IO.Path]::GetFullPath($InstallDir)
 $lockPath = Join-Path $root 'scene-lock.json'
 $scene = Join-Path $root 'scene'
@@ -15,16 +16,7 @@ function Write-SceneLog([string]$Message) {
     Add-Content -LiteralPath $log -Value ("{0:o} {1}" -f [DateTime]::UtcNow,$Message) -Encoding UTF8
 }
 function Assert-NoReparse([string]$Path) {
-    $p = [IO.Path]::GetFullPath($Path)
-    while ($p) {
-        if (Test-Path -LiteralPath $p) {
-            $item = Get-Item -LiteralPath $p -Force
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point: $p" }
-        }
-        $parent = [IO.Path]::GetDirectoryName($p)
-        if ($parent -eq $p) { break }
-        $p = $parent
-    }
+    Assert-WarpSafePath $Path
 }
 function Read-SceneVersion([string]$Version) {
     if ($Version -notmatch '^SCENE-([0-9]+)\.([0-9]+)$') { throw "Unknown scene version: $Version" }

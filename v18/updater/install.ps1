@@ -9,6 +9,7 @@ param(
     [switch]$Restart
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Warp-PathSafety.ps1')
 $log = Join-Path $StageDir 'install.log'
 $changed = [System.Collections.Generic.List[object]]::new()
 $work = Join-Path $StageDir ('install-' + [guid]::NewGuid().ToString('N'))
@@ -30,16 +31,7 @@ function Get-ArchiveSha256([string]$Path) {
     finally { $sha.Dispose(); $stream.Dispose() }
 }
 function Assert-NoReparse([string]$Path) {
-    $p = [IO.Path]::GetFullPath($Path)
-    while ($p) {
-        if (Test-Path -LiteralPath $p) {
-            $item = Get-Item -LiteralPath $p -Force
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point: $p" }
-        }
-        $parent = [IO.Path]::GetDirectoryName($p)
-        if ($parent -eq $p) { break }
-        $p = $parent
-    }
+    Assert-WarpSafePath $Path
 }
 try {
     Write-InstallLog 'Starting WARP update installation.'

@@ -406,14 +406,16 @@ void UpdateService::install(bool restart) {
         fail("Le paquet de mise à jour ou son identité est invalide.");
         return;
     }
-    QFile resource(":/updater/install.ps1");
-    if(!resource.open(QIODevice::ReadOnly)) {fail("Le script d’installation est introuvable.");return;}
-    const auto script=QDir(directory_).filePath("install.ps1");
-    QSaveFile out(script);const auto bytes=resource.readAll();
-    if(!out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit()) {
-        fail("Impossible de préparer le script d’installation.");
-        return;
+    for(const QString& name:{QString("install.ps1"),QString("Warp-PathSafety.ps1")}) {
+        QFile resource(":/updater/"+name);
+        if(!resource.open(QIODevice::ReadOnly)) {fail("Script d’installation introuvable : "+name);return;}
+        QSaveFile out(QDir(directory_).filePath(name));const auto bytes=resource.readAll();
+        if(!out.open(QIODevice::WriteOnly) || out.write(bytes)!=bytes.size() || !out.commit()) {
+            fail("Impossible de préparer le script d’installation : "+name);
+            return;
+        }
     }
+    const auto script=QDir(directory_).filePath("install.ps1");
     const auto systemRoot=QString::fromLocal8Bit(qgetenv("SystemRoot"));
     const auto powershell=QDir(systemRoot).filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
     if(systemRoot.isEmpty() || !QFile::exists(powershell)) {

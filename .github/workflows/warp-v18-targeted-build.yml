@@ -88,6 +88,8 @@ jobs:
           cache: true
           stripdown: true
           install_swiftshader: false
+      - name: Check Windows path handling
+        run: ./v18/tests/test_warp_path_safety.ps1 -WorkDir "$env:RUNNER_TEMP/warp-path-test"
       - name: Fetch and verify independent civic scene
         run: |
           $lock = Get-Content v18/config/civic-main.scene-lock.json -Raw | ConvertFrom-Json
@@ -202,11 +204,12 @@ jobs:
           Copy-Item v18/config/civic-main.scene-lock.json "$root/scene-lock.json"
           Copy-Item .github/scripts/start_warp.ps1 "$root/Start-Warp.ps1"
           Copy-Item v18/updater/update-scene.ps1 "$root/Update-WarpScene.ps1"
+          Copy-Item v18/updater/Warp-PathSafety.ps1 "$root/Warp-PathSafety.ps1"
           Copy-Item v18/updater/Apply-WarpSceneScript.ps1 "$root/Apply-WarpSceneScript.ps1"
           Copy-Item v18/updater/scene-script-18.003 "$root/scene-script-18.003" -Recurse
           foreach ($file in @('CSE_WARP.exe','backends/cpu_gi.dll','backends/dx11_raster.dll',
               'backends/dx11_compute.dll','backends/vulkan.dll','backends/lumatrace.dll',
-              'scene-lock.json','Start-Warp.ps1','Update-WarpScene.ps1','Apply-WarpSceneScript.ps1',
+              'scene-lock.json','Start-Warp.ps1','Update-WarpScene.ps1','Apply-WarpSceneScript.ps1','Warp-PathSafety.ps1',
               'scene-script-18.003/Install-Warp-SceneScript.ps1','scene-script-18.003/civic-main-SCENE-18.003-script.json')) {
             if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file" }
           }
@@ -246,6 +249,11 @@ jobs:
             -PackageRoot '${{ steps.package.outputs.root }}' `
             -SceneDir "$env:RUNNER_TEMP/scene-v18" `
             -WorkDir "$env:RUNNER_TEMP/warp-update-shutdown-test"
+      - name: Verify scene script installation at real WARP startup
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          ./v18/tests/test_scene_startup.ps1 -PackageRoot '${{ steps.package.outputs.root }}' -SceneDir "$env:RUNNER_TEMP/scene-v18" -WorkDir "$env:RUNNER_TEMP/warp startup test"
       - name: Verify DX11 renders the civic scene with the 18.003 script
         env:
           QT_QPA_PLATFORM: windows
@@ -422,3 +430,23 @@ jobs:
             ${{ runner.temp }}/warp-selective/CSE-WARP-Modules-x64.zip
             ${{ runner.temp }}/warp-selective/plan.json
           retention-days: 14
+
+  verify-published-update:
+    name: Verify automatic update from WARP 18.059
+    needs: publish-update
+    if: github.ref_type == 'branch'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install published update through the previous WARP
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+          CSE_WARP_UPDATE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./v18/tests/verify_published_update.ps1 -ExpectedCommit "$env:GITHUB_SHA" -ExpectedBranch "$env:GITHUB_REF_NAME" -WorkDir "$env:RUNNER_TEMP/real WARP update"

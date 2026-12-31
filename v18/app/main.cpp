@@ -1285,9 +1285,14 @@ static bool updateInstalledScene(QStringList& history) {
         progress.close();
         if (process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0) {
             history << "Mise à jour du script de scène 18.003 impossible.";
+            const auto log=QDir(qEnvironmentVariable("LOCALAPPDATA"))
+                .filePath("CSE WARP/scene-script-update.log");
             QMessageBox::warning(nullptr,"Scène WARP",
-                "Le script 18.003 n'a pas été appliqué. La scène locale est conservée.");
-        } else history << "Script de scène SCENE-18.003 installé.";
+                "Le script 18.003 n'a pas été appliqué. La scène locale est conservée.\nJournal : "+
+                QDir::toNativeSeparators(log));
+        } else if (jsonFile(root.filePath("scene/scene-resources.json")).value("sceneVersion").toString()=="SCENE-18.003") {
+            history << "Script de scène SCENE-18.003 installé.";
+        } else history << "Le script de scène 18.003 n'a pas modifié la scène.";
     };
     const auto pack=jsonFile(root.filePath("scene/scene-resources.json"));
     const auto version=[](const QString& text) {

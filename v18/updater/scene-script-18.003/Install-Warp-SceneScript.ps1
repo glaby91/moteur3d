@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'Warp-PathSafety.ps1')
 $ExpectedPatchHash = 'eb2054019e8bb6869d0bb952545fb3a57c35f4ba1ec5ebdc2dfadc5cde1f8716'
 $PatchFile = Join-Path $PSScriptRoot 'civic-main-SCENE-18.003-script.json'
 $Utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -17,20 +18,21 @@ function Get-Hash([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 function Assert-RegularPath([string]$Path) {
-    $p = [IO.Path]::GetFullPath($Path)
-    while ($p) {
-        if (!(Test-Path -LiteralPath $p)) { throw "Chemin absent $p" }
-        $item = Get-Item -LiteralPath $p -Force
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Lien interdit $p" }
-        $parent = [IO.Path]::GetDirectoryName($p)
-        if ($parent -eq $p) { break }
-        $p = $parent
-    }
+    Assert-WarpSafePath $Path -RequireExisting
 }
 
 try {
-    if (Get-Process -Name 'CSE_WARP' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $OwnerProcessId }) {
-        throw 'Fermez WARP avant de modifier la scène.'
+    $installRoot = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($SceneDir).TrimEnd('\','/'))
+    $expectedExe = [IO.Path]::GetFullPath((Join-Path $installRoot 'CSE_WARP.exe'))
+    foreach ($running in @(Get-Process -Name 'CSE_WARP' -ErrorAction SilentlyContinue)) {
+        if ($running.Id -eq $OwnerProcessId) { continue }
+        $exe = $null
+        try { $exe = $running.Path } catch { }
+        if ($exe -and ![string]::Equals($exe, $expectedExe, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        # The update checks do not open scene resources.
+        $details = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $running.Id) -ErrorAction SilentlyContinue
+        if ($details.CommandLine -match '(?:^|\s)--(?:update-check|scene-update-check)(?:\s|$)') { continue }
+        throw ("Fermez cette installation de WARP avant de modifier la scène (processus {0})." -f $running.Id)
     }
     Assert-RegularPath $PatchFile
     if ((Get-Hash $PatchFile) -ne $ExpectedPatchHash) { throw 'Empreinte du script incorrecte.' }
@@ -77,10 +79,17 @@ try {
         [IO.File]::WriteAllText($staged, $content, $Utf8)
         if ((Get-Hash $staged) -ne $record.afterSha256) { throw "Empreinte invalide pour $($record.path)" }
     }
-    # The resource manifest is installed last. Replace each file atomically.
+    # Install the manifest last. Some sync providers do not support Replace.
+    # Save a verified backup before attempting either replacement method.
     foreach ($name in $Allowed) {
-        [IO.File]::Replace((Join-Path $Stage $name), (Join-Path $root $name), (Join-Path $Backup $name))
+        $dest = Join-Path $root $name
+        $saved = Join-Path $Backup $name
+        $staged = Join-Path $Stage $name
+        [IO.File]::Copy($dest, $saved, $false)
+        if ((Get-Hash $dest) -ne (Get-Hash $saved)) { throw "Sauvegarde invalide $name" }
         $Changed.Add($name)
+        try { [IO.File]::Replace($staged, $dest, $null) }
+        catch { [IO.File]::Copy($staged, $dest, $true) }
     }
     foreach ($record in $patch.files) {
         if ((Get-Hash (Join-Path $root $record.path)) -ne $record.afterSha256) {
