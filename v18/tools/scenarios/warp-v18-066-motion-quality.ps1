@@ -167,6 +167,7 @@ try {
                     }
                     Write-ProgressFile $case $fraction
                 }
+                $proc.WaitForExit()
                 $reportPath=Join-Path $dir 'scenario.report.json'
                 if(Test-Path -LiteralPath $reportPath) {
                     $report=Read-Json $reportPath

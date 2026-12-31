@@ -25,6 +25,7 @@ public static class FakeWarp {
         int i=Array.IndexOf(args,"--scenario-dir");
         if(i<0 || i+1>=args.Length) return 1;
         string json="{\"schema\":1,\"status\":\"completed\",\"results\":[{\"status\":\"ok\",\"frames\":10,\"fps\":10,\"elapsed_seconds\":1,\"max_phase\":1,\"physics_state_changed_frames\":1,\"dropped_physics_ticks\":0,\"warmup_worker_ms\":2,\"worker_ms\":{\"mean\":5,\"p50\":4,\"p95\":6,\"p99\":7},\"render_wall_ms\":{\"mean\":5},\"frame_interval_ms\":{\"p95\":7},\"physics_ms\":{\"mean\":1},\"gpu_reported_ms\":{\"count\":10,\"mean\":3},\"cpu_functions\":[{\"name\":\"test\",\"active_frames\":10,\"mean_exclusive_ms_per_frame\":1,\"max_exclusive_ms\":2}]}]}";
+        System.Threading.Thread.Sleep(200);
         File.WriteAllText(Path.Combine(args[i+1],"scenario.report.json"),json);
         return 0;
     }

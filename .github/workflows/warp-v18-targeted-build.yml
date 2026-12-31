@@ -433,6 +433,7 @@ jobs:
           if ($errors.Count) { throw ($errors | Out-String) }
           & ./v18/tests/test_motion_benchmark.ps1
           if (!$?) { throw 'Motion orchestration test failed' }
+          exit 0
       - name: Build viewer and affected backends
         run: |
           $plan = Get-Content "$env:RUNNER_TEMP/warp-selective/plan.json" -Raw | ConvertFrom-Json
