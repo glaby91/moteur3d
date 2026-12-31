@@ -249,7 +249,7 @@ jobs:
             -PackageRoot '${{ steps.package.outputs.root }}' `
             -SceneDir "$env:RUNNER_TEMP/scene-v18" `
             -WorkDir "$env:RUNNER_TEMP/warp-update-shutdown-test"
-      - name: Verify scene script installation at real WARP startup
+      - name: Verify scene startup with inherited PowerShell 7 module paths
         env:
           QT_QPA_PLATFORM: windows
         run: |

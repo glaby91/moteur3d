@@ -1,3 +1,8 @@
+# Windows PowerShell can inherit PowerShell 7 module paths from its parent.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $desktopModules = [IO.Path]::Combine($PSHOME, 'Modules')
+    $env:PSModulePath = $desktopModules + [IO.Path]::PathSeparator + $env:PSModulePath
+}
 # Permit Cloud Files placeholders while rejecting junctions and symbolic links.
 function Get-WarpSha256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)

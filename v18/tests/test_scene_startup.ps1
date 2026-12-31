@@ -12,7 +12,12 @@ $manifest = Join-Path $install 'scene/scene-resources.json'
 if ((Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).sceneVersion -ne 'SCENE-18.002') {
     throw 'Unexpected base scene'
 }
-$proc = Start-Process -FilePath (Join-Path $install 'CSE_WARP.exe') -WorkingDirectory $install -ArgumentList @('--software','--backend','cpu_gi') -PassThru
+# Exercise Windows PowerShell when launched from a PowerShell 7 environment.
+$previousModulePath = $env:PSModulePath
+try {
+    $env:PSModulePath = [IO.Path]::Combine($env:ProgramFiles, 'PowerShell', '7', 'Modules')
+    $proc = Start-Process -FilePath (Join-Path $install 'CSE_WARP.exe') -WorkingDirectory $install -ArgumentList @('--software','--backend','cpu_gi') -PassThru
+} finally { $env:PSModulePath = $previousModulePath }
 try {
     $deadline = (Get-Date).AddSeconds(240)
     $installed = $false

@@ -5,6 +5,7 @@ param(
     [int]$OwnerProcessId = 0
 )
 $ErrorActionPreference = 'Stop'
+. ([IO.Path]::Combine($PSScriptRoot, 'Warp-PathSafety.ps1'))
 # PSScriptRoot is not reliably populated during advanced-script parameter binding.
 if ([string]::IsNullOrWhiteSpace($ScriptDir)) {
     $ScriptDir = Join-Path $PSScriptRoot 'scene-script-18.003'
