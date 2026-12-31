@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
@@ -144,13 +145,13 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
     connect(cancel_,&QPushButton::clicked,this,[this]{cancel();});
     connect(open,&QPushButton::clicked,this,[this]{QDesktopServices::openUrl(QUrl::fromLocalFile(runDir_.isEmpty()?output_->text():runDir_));});
     connect(process_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
-        if(e==QProcess::FailedToStart) {timer_->stop();start_->setEnabled(true);cancel_->setEnabled(false);
+        if(e==QProcess::FailedToStart) {restoreViewer();timer_->stop();start_->setEnabled(true);cancel_->setEnabled(false);
             progress_->setRange(0,1000); progress_->setValue(0);
             record("Démarrage impossible · "+process_->errorString());
             status_->setText("Démarrage impossible · "+process_->errorString());updateStartAvailability();}
     });
     connect(process_,&QProcess::finished,this,[this](int code,QProcess::ExitStatus exit){
-        timer_->stop();drain(true);poll();start_->setEnabled(true);cancel_->setEnabled(false);
+        restoreViewer();timer_->stop();drain(true);poll();start_->setEnabled(true);cancel_->setEnabled(false);
         updateStartAvailability();
         if (progress_->maximum()==0) progress_->setRange(0,1000);
         QFile campaignFile(QDir(runDir_).filePath("campaign-summary.json"));
@@ -213,7 +214,7 @@ BenchmarkWindow::BenchmarkWindow(QString scene,QWidget* parent):QDialog(parent),
 }
 void BenchmarkWindow::updateStartAvailability() {
     if(!start_ || !process_)return;
-    start_->setEnabled(process_->state()==QProcess::NotRunning &&
+    start_->setEnabled(!preparing_ && process_->state()==QProcess::NotRunning &&
         (!remote_->isChecked() || manual_->isChecked() || catalogVerified_));
 }
 void BenchmarkWindow::invalidateCatalog() {
@@ -286,10 +287,53 @@ void BenchmarkWindow::selectCatalogScenario() {
     });
 }
 BenchmarkWindow::~BenchmarkWindow() {
-    if(process_->state()!=QProcess::NotRunning) {process_->kill();process_->waitForFinished(2000);}
+    disconnect(process_,nullptr,this,nullptr);
+    stopProcessTree();
+}
+void BenchmarkWindow::stopProcessTree() {
+    if(process_->state()==QProcess::NotRunning)return;
+#ifdef Q_OS_WIN
+    // A PowerShell scenario can own a separate WARP process. Stop the
+    // complete tree before the interactive renderer is allowed to resume.
+    const auto pid=process_->processId();
+    const auto taskkill=QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/taskkill.exe");
+    if(pid>0 && QFile::exists(taskkill))
+        QProcess::execute(taskkill,{"/T","/F","/PID",QString::number(pid)});
+#endif
+    if(process_->state()!=QProcess::NotRunning) {
+        process_->kill();process_->waitForFinished(2000);
+    }
+}
+void BenchmarkWindow::restoreViewer() {
+    if(!viewerSuspended_)return;
+    viewerSuspended_=false;
+    if(resumeViewer)resumeViewer();
+}
+void BenchmarkWindow::launch(const QString& program,const QStringList& args) {
+    const QPointer<BenchmarkWindow> guard(this);
+    auto begin=[guard,program,args] {
+        if(!guard)return;
+        auto* window=guard.data();
+        window->preparing_=false;
+        if(window->abortPreparation_) {
+            window->abortPreparation_=false; window->restoreViewer();
+            window->start_->setEnabled(true); window->cancel_->setEnabled(false);
+            window->progress_->setRange(0,1000); window->progress_->setValue(0);
+            window->status_->setText("Campagne annulée avant le démarrage.");
+            window->updateStartAvailability();
+            if(window->closeAfter_) {window->closeAfter_=false;window->close();}
+            return;
+        }
+        window->process_->start(program,args); window->timer_->start();
+    };
+    if(prepareRun) {
+        preparing_=true; abortPreparation_=false; viewerSuspended_=true;
+        status_->setText("Suspension du rendu principal et libération du GPU…");
+        prepareRun(std::move(begin));
+    } else begin();
 }
 void BenchmarkWindow::start() {
-    if(process_->state()!=QProcess::NotRunning)return;
+    if(preparing_ || process_->state()!=QProcess::NotRunning)return;
     if (remote_->isChecked()) {
         if(!manual_->isChecked() && !catalogVerified_) {
             status_->setText("Choisir un scénario GitHub vérifié ou saisir une URL manuellement.");return;
@@ -323,7 +367,7 @@ void BenchmarkWindow::start() {
         record("Scénario distant · "+url.host()+" · dossier "+runDir_);
         start_->setEnabled(false);cancel_->setEnabled(true);status_->setText("Téléchargement et vérification du script…");
         progress_->setRange(0,0);
-        process_->start(ps,args);timer_->start();return;
+        launch(ps,args);return;
     }
     QStringList backends;
     if(dx_->isChecked())backends<<"dx11_raster";if(vk_->isChecked())backends<<"vulkan";
@@ -349,14 +393,20 @@ void BenchmarkWindow::start() {
     record("Campagne locale · "+runDir_);
     start_->setEnabled(false);cancel_->setEnabled(true);status_->setText("Démarrage…");
     progress_->setRange(0,0);
-    process_->start(QCoreApplication::applicationFilePath(),args);timer_->start();
+    launch(QCoreApplication::applicationFilePath(),args);
 }
 void BenchmarkWindow::cancel() {
+    if(preparing_) {
+        abortPreparation_=true;cancel_->setEnabled(false);
+        status_->setText("Annulation en attente de la libération du rendu principal…");return;
+    }
     if(process_->state()==QProcess::NotRunning)return;
     QFile file(cancelFile_);if(file.open(QIODevice::WriteOnly))file.write("cancel");
     cancel_->setEnabled(false);status_->setText("Annulation demandée après l’image courante…");
-    QTimer::singleShot(10000,this,[this]{
-        if(process_->state()!=QProcess::NotRunning && QFile::exists(cancelFile_))process_->kill();
+    const auto pid=process_->processId(); const auto cancelPath=cancelFile_;
+    QTimer::singleShot(30000,this,[this,pid,cancelPath]{
+        if(process_->state()!=QProcess::NotRunning && process_->processId()==pid && QFile::exists(cancelPath))
+            stopProcessTree();
     });
 }
 void BenchmarkWindow::resetLog() {
@@ -452,6 +502,7 @@ void BenchmarkWindow::poll() {
     if (hasProgress) status_->setText(progressText);
 }
 void BenchmarkWindow::closeEvent(QCloseEvent* e) {
+    if(preparing_) {closeAfter_=true;cancel();e->ignore();return;}
     if(process_->state()!=QProcess::NotRunning) {closeAfter_=true;cancel();e->ignore();return;}
     QDialog::closeEvent(e);
 }

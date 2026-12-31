@@ -2,7 +2,7 @@
 
 Le scénario PowerShell lance le moteur en mode scénario pour chaque cas.
 Il est disponible dans **Benchmarks → scénario GitHub → Déplacements et
-physique** sur une build V18.066 ou ultérieure.
+physique** sur une build V18.067 ou ultérieure.
 
 ## Protocole par défaut
 
@@ -38,8 +38,9 @@ appliquées ou non sont visibles dans les diagnostics du backend.
 En physique active, les articulations prismatiques sont commandées vers une
 extrémité pendant la première moitié puis vers l’autre. Les rotations déjà
 en lecture avancent. La simulation utilise des pas de 1/60 s. Une image
-très lente peut entraîner un rattrapage limité à 120 pas. Les pas abandonnés
-et les cas sans changement d’état sont signalés. En physique désactivée, les
+très lente peut entraîner un rattrapage limité à 1 200 pas (20 secondes).
+Les pas abandonnés et les cas sans changement d’état sont signalés.
+En physique désactivée, les
 transformations de départ restent fixes.
 
 ## Fichiers produits
@@ -86,3 +87,22 @@ mais peut manquer des positions du parcours. Pour enregistrer chaque image,
 ajouter `-SaveFrames` en prévoyant suffisamment d’espace. `-Width` et
 `-Height` permettent de changer la résolution. Créer le fichier indiqué par
 `-CancelFile` pour demander l’arrêt. Les résultats déjà écrits sont conservés.
+
+
+## Correction V18.067
+
+Lors d’un lancement depuis WARP, le rendu interactif est suspendu. Le
+backend libère ses ressources avant que le processus de benchmark démarre.
+La simulation interactive est également suspendue et reprend sans rattraper
+le temps passé dans le benchmark. Cette suspension ne contrôle pas les autres
+instances de WARP ni les scripts lancés directement dans un terminal.
+
+Le lanceur tolère une écriture temporairement impossible du fichier de
+progression. Il arrête son processus de scénario en cas d’exception, afin
+d’éviter des rendus simultanés. Les dépassements du délai de rendu indiquent
+l’étape concernée. Le rattrapage physique passe de 120 à 1 200 pas pour les
+images lentes. Les pas abandonnés restent signalés dans le rapport.
+
+La scène SCENE-18.003 peut dépasser la limite de 12 millions de sommets du
+backend Vulkan. Ce cas doit être traité dans le rendu Vulkan. Le benchmark
+signale l’échec et poursuit les autres essais.

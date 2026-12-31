@@ -25,8 +25,12 @@ int main() {
     b.fieldOfViewAxis=a.fieldOfViewAxis; b.target=b.position;
     CHECK(!valid(a,b));
     CHECK(tickAt(1.5)==90 && tickAt(-1)==0);
-    const auto batch=ticks(10,250);
+    const auto batch=ticks(10,250,120);
     CHECK(batch.first==130 && batch.end==250 && batch.dropped==120);
+    const auto slow=ticks(0,tickAt(8));
+    CHECK(slow.first==0 && slow.end==480 && slow.dropped==0);
+    const auto stall=ticks(0,1800);
+    CHECK(stall.first==600 && stall.end==1800 && stall.dropped==600);
     const auto backward=ticks(12,2);
     CHECK(backward.first==12 && backward.end==12 && backward.dropped==0);
 }

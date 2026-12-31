@@ -1,6 +1,7 @@
 #pragma once
 #include <QDialog>
 #include <QString>
+#include <QStringList>
 #include <QByteArray>
 #include <functional>
 #include "benchmark_catalog.h"
@@ -21,10 +22,15 @@ public:
     explicit BenchmarkWindow(QString scene,QWidget* parent=nullptr);
     ~BenchmarkWindow() override;
     std::function<void(const QString&)> log;
+    std::function<void(std::function<void()>)> prepareRun;
+    std::function<void()> resumeViewer;
 protected:
     void closeEvent(QCloseEvent* event) override;
 private:
     void start();
+    void launch(const QString& program,const QStringList& args);
+    void restoreViewer();
+    void stopProcessTree();
     void cancel();
     void poll();
     void drain(bool flush=false);
@@ -59,6 +65,7 @@ private:
     int reportedSteps_=0;
     qint64 eventOffset_=0;
     bool closeAfter_=false;
+    bool preparing_=false, abortPreparation_=false, viewerSuspended_=false;
 };
 }
 

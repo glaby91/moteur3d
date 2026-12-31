@@ -3,11 +3,11 @@
   "scenarios": [
     {
       "id": "motion-quality-066",
-      "name": "Déplacements et physique · V18.066",
-      "description": "Mesure trois trajets en qualité haute, moyenne et basse, avec puis sans physique. Par défaut 60 s par cas sur LumaTrace, DX11 et Vulkan, soit 54 min hors chargements. Journaux par image, captures périodiques et comparaisons locales.",
+      "name": "Déplacements et physique · V18.067",
+      "description": "Mesure trois trajets en trois qualités, avec puis sans physique. Corrige le suivi de progression et le nettoyage des processus. 60 s par cas, journaux et captures locaux.",
       "file": "warp-v18-066-motion-quality.ps1",
-      "sha256": "5235bbcf3c079d9ce1ac0fe63bebc371eb8f2e7bea9e08f5497796a42c196a6e",
-      "minimumBuild": 66,
+      "sha256": "5f032e20a7334bb86aa22d58b8632b4205ae204bda0ae4645b1e75f5ec12ac66",
+      "minimumBuild": 67,
       "enabled": true
     },
     {

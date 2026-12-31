@@ -208,6 +208,10 @@ def plan_build(base, head, branch):
             targets.update(("dx11_raster", "lumatrace"))
         elif path == "v18/app/motion_benchmark_path.h" and status in ("A", "M"):
             pass
+        elif path in {"v18/app/render_worker.h", "v18/app/benchmark_window.h",
+                      "v18/app/scene_physics_runner.h"} and status == "M":
+            # Private viewer interfaces are compiled into warp_viewer only.
+            pass
         elif path in viewer_files and status == "M":
             pass
         elif path in RENDERERS and status == "M":

@@ -27,6 +27,10 @@ public:
     ~RenderWorker();
     void submit(const render::RenderRequest& request, Completion done, const PipelineHandoffs& trace={});
     RenderedFrame renderSync(const render::RenderRequest& request, const PipelineHandoffs& trace={});
+    // Drain the current frame and release the backend on its owning thread.
+    // The callback runs on that thread once GPU resources have been released.
+    void suspend(std::function<void()> ready);
+    void resume();
 private:
     struct Job {
         render::RenderRequest request;
@@ -51,7 +55,8 @@ private:
     std::shared_ptr<const std::vector<scene::DrawItem>> acknowledgedBase_;
     uint64_t acknowledgedRevision_=0;
     void run();
-    bool software_, stopping_=false;
+    bool software_, stopping_=false, suspended_=false, releaseRequested_=false;
+    std::function<void()> suspendedReady_;
     CseWarpProgressV1 progress_{};
     std::mutex mutex_;
     std::condition_variable ready_;

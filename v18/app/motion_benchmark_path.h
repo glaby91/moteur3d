@@ -70,7 +70,10 @@ inline std::uint64_t tickAt(double seconds) {
     return static_cast<std::uint64_t>(std::max(0.,std::floor(seconds*60.)));
 }
 struct TickBatch { std::uint64_t first, end, dropped; };
-inline TickBatch ticks(std::uint64_t previous,std::uint64_t target,std::uint64_t limit=120) {
+// Up to twenty seconds of fixed-step simulation can be recovered after a
+// slow frame. Longer stalls are still bounded and reported as dropped ticks.
+inline constexpr std::uint64_t maxCatchupTicks=1200;
+inline TickBatch ticks(std::uint64_t previous,std::uint64_t target,std::uint64_t limit=maxCatchupTicks) {
     target=std::max(previous,target);
     const auto count=std::min(target-previous,limit);
     return {target-count,target,target-count-previous};

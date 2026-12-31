@@ -18,10 +18,9 @@ $clock=[Diagnostics.Stopwatch]::StartNew()
 $rows=New-Object 'System.Collections.Generic.List[object]'
 $functions=New-Object 'System.Collections.Generic.List[object]'
 $stop=''
+$script:progressWriteFailures=0
 function Write-Json([string]$Path,$Value) {
-    $tmp=$Path+'.tmp'
-    [IO.File]::WriteAllText($tmp,(ConvertTo-Json -InputObject $Value -Depth 40),$utf8)
-    Move-Item -LiteralPath $tmp -Destination $Path -Force
+    [IO.File]::WriteAllText($Path,(ConvertTo-Json -InputObject $Value -Depth 40),$utf8)
 }
 function Read-Json([string]$Path) { return ([IO.File]::ReadAllText($Path) | ConvertFrom-Json) }
 function Get-Sha([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -32,10 +31,14 @@ function Quote-Arg([string]$Value) {
 function Write-ProgressFile([string]$Message,[double]$Fraction=0) {
     $n=[int][Math]::Min(999,[Math]::Floor(1000*($rows.Count+$Fraction)/$total))
     if($rows.Count -eq $total) { $n=1000 }
-    Write-Json (Join-Path $Output 'benchmark.state.json') @{
-        completed=$n;total=1000;fraction=0;message=$Message
-        elapsed_seconds=[Math]::Round($clock.Elapsed.TotalSeconds,1)
-    }
+    # The viewer can briefly hold the progress file open. Progress is optional
+    # and must never interrupt a running render or the campaign.
+    try {
+        Write-Json (Join-Path $Output 'benchmark.state.json') @{
+            completed=$n;total=1000;fraction=0;message=$Message
+            elapsed_seconds=[Math]::Round($clock.Elapsed.TotalSeconds,1)
+        }
+    } catch { $script:progressWriteFailures++ }
 }
 function Save-Results {
     if($rows.Count) { $rows | Export-Csv (Join-Path $Output 'summary.csv') -NoTypeInformation -Encoding UTF8 }
@@ -63,7 +66,7 @@ function Save-Results {
         scenario='motion-quality-066';stop_reason=$stop;planned_cases=$total
         completed_cases=@($rows | Where-Object { $_.status -eq 'completed' }).Count
         failed_cases=@($rows | Where-Object { $_.status -eq 'failed' }).Count
-        elapsed_seconds=$clock.Elapsed.TotalSeconds
+        elapsed_seconds=$clock.Elapsed.TotalSeconds;progress_write_failures=$script:progressWriteFailures
     }
 }
 try {
@@ -169,7 +172,11 @@ try {
                 }
                 $proc.WaitForExit()
                 $reportPath=Join-Path $dir 'scenario.report.json'
-                if(Test-Path -LiteralPath $reportPath) {
+                $timeoutPath=Join-Path $dir 'scenario.timeout.json'
+                if(Test-Path -LiteralPath $timeoutPath) {
+                    $timeout=Read-Json $timeoutPath
+                    $detail="Render timeout at $($timeout.stage) after $($timeout.elapsed_ms) ms"
+                } elseif(Test-Path -LiteralPath $reportPath) {
                     $report=Read-Json $reportPath
                     if($report.results.Count) { $r=$report.results[0] }
                     if($proc.ExitCode -eq 0 -and $report.status -eq 'completed' -and $r.status -eq 'ok') {
@@ -178,7 +185,15 @@ try {
                     else { $detail="Scenario status $($report.status), exit $($proc.ExitCode)" }
                 } else { $detail="No scenario report, exit $($proc.ExitCode)" }
             } catch { $detail=($_ | Out-String).Trim() }
-            finally { if($proc) { $proc.Dispose() } }
+            finally {
+                if($proc) {
+                    try {
+                        # An exception must never leave a scenario rendering in parallel.
+                        if(!$proc.HasExited) { $proc.Kill();$proc.WaitForExit(10000) | Out-Null }
+                    } catch { Write-Output "Process cleanup failed for ${case}: $_" }
+                    finally { $proc.Dispose() }
+                }
+            }
             $warning=@()
             if($status -eq 'completed') {
                 if($r.max_phase -lt .8) { $warning+='Route endpoint poorly sampled' }

@@ -54,6 +54,17 @@ class SelectiveBuildTests(unittest.TestCase):
         plan = selective.plan_build(self.base, head, "test-branch")
         self.assertEqual(plan["targets"], ["warp_viewer", "warp_v18_backend_dx11_compute"])
 
+    def test_viewer_benchmark_interfaces_remain_selective(self):
+        for path in ("v18/app/render_worker.h", "v18/app/benchmark_window.h",
+                     "v18/app/scene_physics_runner.h"):
+            self.write(path, "old")
+        base = self.commit()
+        for path in ("v18/app/render_worker.h", "v18/app/benchmark_window.h",
+                     "v18/app/scene_physics_runner.h"):
+            self.write(path, "new")
+        plan = selective.plan_build(base, self.commit(), "test-branch")
+        self.assertEqual(plan["targets"], ["warp_viewer"])
+
     def test_rejects_shared_header_and_removal(self):
         self.write("experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h", "changed ABI")
         head = self.commit()

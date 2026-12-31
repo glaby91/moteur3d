@@ -9,7 +9,7 @@ namespace cse::warp::viewer {
 class ScenePhysics;
 class ScenePhysicsRunner final {
 public:
-    explicit ScenePhysicsRunner(ScenePhysics& physics,std::function<void()> changed={});
+    explicit ScenePhysicsRunner(ScenePhysics& physics,std::function<void()> changed={},bool resumeFromNow=false);
     ~ScenePhysicsRunner();
     ScenePhysicsRunner(const ScenePhysicsRunner&)=delete;
     ScenePhysicsRunner& operator=(const ScenePhysicsRunner&)=delete;
@@ -28,6 +28,7 @@ private:
     std::condition_variable wake_;
     std::atomic<bool> stop_{false};
     std::function<void()> notify_;
+    bool resumeFromNow_=false;
     std::thread thread_;
 };
 }

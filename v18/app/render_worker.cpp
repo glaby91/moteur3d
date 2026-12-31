@@ -71,8 +71,28 @@ RenderWorker::Job RenderWorker::makeJob(const render::RenderRequest& request,con
 void RenderWorker::submit(const render::RenderRequest& request, Completion done,const PipelineHandoffs& trace) {
     auto job=std::make_unique<Job>(makeJob(request,trace)); job->done=std::move(done);
     { std::lock_guard<std::mutex> lock(mutex_);
-      if (stopping_ || (pending_ && pending_->promise)) return;
+      if (stopping_ || suspended_ || (pending_ && pending_->promise)) return;
       pending_=std::move(job); }
+    ready_.notify_one();
+}
+void RenderWorker::suspend(std::function<void()> ready) {
+    std::unique_ptr<Job> discarded;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        suspended_=true;
+        releaseRequested_=true;
+        suspendedReady_=std::move(ready);
+        discarded=std::move(pending_);
+    }
+    if(discarded && discarded->promise) {
+        RenderedFrame frame; frame.id=discarded->request.frameId;
+        frame.error="Rendu suspendu pour le benchmark";
+        discarded->promise->set_value(std::move(frame));
+    }
+    ready_.notify_one(); space_.notify_all();
+}
+void RenderWorker::resume() {
+    { std::lock_guard<std::mutex> lock(mutex_); suspended_=false; }
     ready_.notify_one();
 }
 RenderedFrame RenderWorker::renderSync(const render::RenderRequest& request,const PipelineHandoffs& trace) {
@@ -81,9 +101,10 @@ RenderedFrame RenderWorker::renderSync(const render::RenderRequest& request,cons
     auto future=job->promise->get_future();
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        space_.wait(lock,[this]{return stopping_ || !pending_;});
-        if(stopping_) {
-            RenderedFrame frame; frame.id=request.frameId; frame.error="Worker de rendu arrêté";
+        space_.wait(lock,[this]{return stopping_ || suspended_ || !pending_;});
+        if(stopping_ || suspended_) {
+            RenderedFrame frame; frame.id=request.frameId;
+            frame.error=suspended_ ? "Rendu suspendu pour le benchmark" : "Worker de rendu arrêté";
             return frame;
         }
         pending_=std::move(job);
@@ -98,11 +119,26 @@ void RenderWorker::run() {
     uint64_t cachedRevision=0;
     for (;;) {
         std::unique_ptr<Job> job;
+        std::function<void()> released;
+        bool release=false;
         { std::unique_lock<std::mutex> lock(mutex_);
-          ready_.wait(lock,[this]{return stopping_ || pending_;});
-          if (stopping_ && !pending_) break;
-          job=std::move(pending_); }
+          ready_.wait(lock,[this]{return stopping_ || releaseRequested_ || (!suspended_ && pending_);});
+          if (stopping_) break;
+          if(releaseRequested_) {
+              releaseRequested_=false; release=true;
+              released=std::move(suspendedReady_);
+          } else job=std::move(pending_); }
         space_.notify_all();
+        if(release) {
+            // GPU objects must be destroyed on the thread that owns them.
+            host.close(); base.reset(); draws.clear(); cachedRevision=0;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                acknowledgedBase_.reset(); acknowledgedRevision_=0;
+            }
+            if(released)released();
+            continue;
+        }
         if(job->trace.enabled)
             job->trace.add(Handoff::QueueWait,std::chrono::duration<double,std::milli>(
                 std::chrono::steady_clock::now()-job->queuedAt).count());

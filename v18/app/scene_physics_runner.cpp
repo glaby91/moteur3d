@@ -5,8 +5,8 @@
 #include <cmath>
 #include <utility>
 namespace cse::warp::viewer {
-ScenePhysicsRunner::ScenePhysicsRunner(ScenePhysics& physics,std::function<void()> changed)
-    : physics_(physics), notify_(std::move(changed)), thread_([this]{run();}) {}
+ScenePhysicsRunner::ScenePhysicsRunner(ScenePhysics& physics,std::function<void()> changed,bool resumeFromNow)
+    : physics_(physics), notify_(std::move(changed)), resumeFromNow_(resumeFromNow), thread_([this]{run();}) {}
 ScenePhysicsRunner::~ScenePhysicsRunner() {
     stop_.store(true);
     physics_.wakeRunner();
@@ -36,7 +36,10 @@ void ScenePhysicsRunner::run() {
         if(stop_.load())break;
         if(start!=movementStart) {
             movementStart=start;
-            previous=start;
+            // A benchmark suspension must not advance the scene by the time
+            // spent running the benchmark.
+            previous=resumeFromNow_ ? Clock::now() : start;
+            resumeFromNow_=false;
             accumulator=0.;
         }
         const auto now=Clock::now();

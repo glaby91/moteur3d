@@ -1,6 +1,6 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.066
+## État des sources · WARP V18.067
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
@@ -17,6 +17,23 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.067
+
+- Correction des écritures de progression du benchmark et arrêt des processus
+  de scénario après une exception.
+- Suspension du rendu et de la physique de la vue principale pendant les
+  benchmarks lancés depuis WARP. Le backend interactif libère ses ressources
+  GPU avant le démarrage et reprend à la fin.
+- Rattrapage physique jusqu’à 1 200 pas pour les images lentes.
+- Les erreurs de délai indiquent l’étape de rendu. Le dépassement de la
+  limite géométrique Vulkan reste à traiter dans le backend.
+- [Protocole et correction du benchmark](v18/docs/motion-quality-066.md).
+
+| Module modifié | Révision |
+| --- | --- |
+| `v18_viewer` | 027 |
+| `benchmark_catalog_v18` | 008 |
 
 ### Changements des sources V18.066
 

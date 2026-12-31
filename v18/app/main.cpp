@@ -200,6 +200,21 @@ public:
     std::function<void(const QString&)> log;
     std::function<void(const QString&)> diagnostics;
     std::function<void(double,double)> presentationRate;
+    void suspendForBenchmark(std::function<void()> ready) {
+        benchmarkSuspended_=true;
+        tick_.stop(); keys_.clear(); navigationIdle_.stop();
+        profileTimer_.stop(); loadingPulse_.stop();
+        worker_.suspend([this,ready=std::move(ready)] {
+            QMetaObject::invokeMethod(this,[ready] { ready(); },Qt::QueuedConnection);
+        });
+    }
+    void resumeAfterBenchmark() {
+        worker_.resume(); benchmarkSuspended_=false;
+        rendering_=false; navigating_=false; hasPresentationTime_=false;
+        if(profiling_ && !automated) profileTimer_.start();
+        if(loading_) loadingPulse_.start();
+        invalidate();
+    }
     void setScenePhysics(ScenePhysics* physics) {
         physics_=physics;
         if(physics_)physics_->setProfiling(profiling_);
@@ -250,7 +265,7 @@ public:
     bool setBackend(const QString& id) {
         request_.backendId=id.toStdString();
         failed_=false;
-        loading_=true; loadingPulse_.start();
+        loading_=true; if(!benchmarkSuspended_)loadingPulse_.start();
         if (log) log("Backend sélectionné : " + id);
         invalidate();
         return true;
@@ -266,7 +281,7 @@ public:
         profiling_=enabled;
         if(physics_)physics_->setProfiling(enabled);
         request_.options.functionProfiling=enabled;
-        if(enabled && !automated) profileTimer_.start(); else profileTimer_.stop();
+        if(enabled && !automated && !benchmarkSuspended_) profileTimer_.start(); else profileTimer_.stop();
         invalidate();
     }
     void setFov(double degrees) { request_.camera.fieldOfViewDegrees=degrees; invalidate(); }
@@ -384,6 +399,7 @@ public:
         if (status) status(lastFrame);
     }
     QString renderFrame(QImage* image=nullptr) {
+        if(benchmarkSuspended_)return "Rendu suspendu pendant le benchmark";
         auto problem=prepareFrame(false);
         if (!problem.isEmpty()) return problem;
         auto frame=worker_.renderSync(request_,frameTrace_);
@@ -409,13 +425,14 @@ protected:
     }
     void invalidate() {
         dirty_=true;
+        if(benchmarkSuspended_)return;
         if (!nativeWindow_) { update(); return; }
         if (renderScheduled_) return;
         renderScheduled_=true;
         QTimer::singleShot(0,this,[this] { renderScheduled_=false; submitDirtyFrame(); });
     }
     void submitDirtyFrame() {
-        if (!isVisible() || window()->isMinimized() || !dirty_ || failed_) return;
+        if (benchmarkSuspended_ || !isVisible() || window()->isMinimized() || !dirty_ || failed_) return;
         if (dirty_ && !failed_ && !rendering_) {
             dirty_=false;
             const auto problem=prepareFrame();
@@ -469,6 +486,7 @@ protected:
         if(!lastImage_.isNull())recordPresentation(imageFrameId_,imagePhysicsStep_,imageRenderMs_);
     }
     void keyPressEvent(QKeyEvent* event) override {
+        if(benchmarkSuspended_) { event->ignore(); return; }
         const int key = event->key();
         if (event->isAutoRepeat()) return;
         if (walking_ && key==Qt::Key_Space) {
@@ -596,7 +614,7 @@ private:
     bool loading_=true;
     int pulse_=0;
     quintptr nativeWindow_=0;
-    bool renderScheduled_=false, profiling_=false, rendering_=false;
+    bool renderScheduled_=false, profiling_=false, rendering_=false, benchmarkSuspended_=false;
     bool walking_=false, physicsEnabled_=true;
     unsigned requestedMsaa_=4;
     bool fastNavigation_=false, navigating_=false;
@@ -822,6 +840,16 @@ public:
             if(!benchWindow_) {
                 benchWindow_=new BenchmarkWindow(sceneFolder_,this);
                 benchWindow_->log=[this](const QString& line){appendLog("Laboratoire · "+line);};
+                benchWindow_->prepareRun=[this](std::function<void()> ready) {
+                    physicsRunner_.reset();
+                    view_->suspendForBenchmark(std::move(ready));
+                    appendLog("Laboratoire · rendu et physique interactifs en suspension");
+                };
+                benchWindow_->resumeViewer=[this] {
+                    startPhysicsRunner(true);
+                    view_->resumeAfterBenchmark();
+                    appendLog("Laboratoire · rendu et physique interactifs rétablis");
+                };
             }
             benchWindow_->show();benchWindow_->raise();benchWindow_->activateWindow();
         });
@@ -932,6 +960,17 @@ protected:
     }
 
 private:
+    void startPhysicsRunner(bool resumeFromNow=false) {
+        physicsRunner_=std::make_unique<ScenePhysicsRunner>(physics_,[this] {
+            QMetaObject::invokeMethod(this,[this] {
+                if(!physicsRunner_ || !physicsRunner_->takeChanged())return;
+                view_->refresh();
+                if(!physics_.moving() || physicsClock_.elapsed()>=250) {
+                    updatePhysicsPanel(); physicsClock_.restart();
+                }
+            },Qt::QueuedConnection);
+        },resumeFromNow);
+    }
     void updateDiagnostics(const QString& json) {
         auto obj=QJsonDocument::fromJson(json.toUtf8()).object();
         if (obj.isEmpty()) return;
@@ -1081,15 +1120,7 @@ private:
         connect(enabled,&QCheckBox::toggled,this,[this](bool on){ physics_.setEnabled(on); view_->setPhysicsEnabled(on); appendLog(on?"Physique active":"Physique en pause"); });
         physicsDock_=dock("Moteur physique",physics);
         physicsClock_.start();
-        physicsRunner_=std::make_unique<ScenePhysicsRunner>(physics_,[this] {
-            QMetaObject::invokeMethod(this,[this] {
-                if(!physicsRunner_ || !physicsRunner_->takeChanged())return;
-                view_->refresh();
-                if(!physics_.moving() || physicsClock_.elapsed()>=250) {
-                    updatePhysicsPanel(); physicsClock_.restart();
-                }
-            },Qt::QueuedConnection);
-        });
+        startPhysicsRunner();
         view_->setScenePhysics(&physics_);
         view_->presentationRate=[this](double fps,double renderMs) {
             if(physicsRunner_)physicsRunner_->setPresentationFps(fps,renderMs);

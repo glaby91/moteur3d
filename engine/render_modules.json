@@ -1063,12 +1063,12 @@
     },
     {
       "id": "v18_viewer",
-      "revision": "026",
+      "revision": "027",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "R026 adds timed camera motion benchmarking with fixed-step physics and full per-frame diagnostics.",
+      "description": "R027 suspends interactive rendering and physics during benchmarks, releases the backend and bounds slow-frame physics catch-up.",
       "dependencies": [
         "dx11_object_renderer",
         "backend_progress_v18",
@@ -1119,10 +1119,10 @@
     },
     {
       "id": "benchmark_catalog_v18",
-      "revision": "007",
+      "revision": "008",
       "engines": ["v18"],
       "optional": true,
-      "description": "R007 adds the motion quality and physics comparison campaign.",
+      "description": "R008 tolerates unavailable progress files and cleans up interrupted benchmark processes.",
       "sources": [
         "v18/tools/scenarios/warp-v18-045-backend-ab.ps1",
         "v18/tools/scenarios/warp-v18-046-backend-paired.ps1",
