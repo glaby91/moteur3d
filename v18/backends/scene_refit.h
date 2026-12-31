@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <functional>
 #include <utility>
-#include <unordered_set>
 #include <cstddef>
 #include <vector>
 
@@ -14,12 +13,16 @@ namespace cse::warp::v18backends {
 // adapter still owns world-space triangles; only affected bounds are refitted.
 class SceneRefitIndex {
     std::vector<int> binaryParent_, binaryLeaf_, wideParent_, wideLeaf_;
+    std::vector<std::uint32_t> binaryMarks_,wideMarks_;
+    std::vector<int> nodes_;
+    std::uint32_t epoch_=0;
 
     static void dirtyNodes(const std::vector<int>& leafForPrimitive,
                            const std::vector<int>& parent,
                            const std::vector<std::pair<int,int>>& ranges,
+                           std::vector<std::uint32_t>& marks,std::uint32_t epoch,
                            std::vector<int>& result) {
-        std::unordered_set<int> affected;
+        result.clear();
         for (const auto& range : ranges) {
             int previousLeaf=-2;
             for (int p=0; p<range.second; ++p) {
@@ -28,14 +31,24 @@ class SceneRefitIndex {
                 // have already been visited for the previous primitive.
                 if(n==previousLeaf)continue;
                 previousLeaf=n;
-                while(n>=0 && affected.insert(n).second) n=parent[std::size_t(n)];
+                while(n>=0 && marks[std::size_t(n)]!=epoch) {
+                    marks[std::size_t(n)]=epoch;
+                    result.push_back(n);
+                    n=parent[std::size_t(n)];
+                }
             }
         }
-        result.assign(affected.begin(),affected.end());
-        std::sort(result.begin(),result.end(),std::greater<int>());
+        // Descending indices visit children before parents. For dense updates,
+        // scanning the marks avoids sorting thousands of nodes.
+        if(result.size()>parent.size()/8) {
+            result.clear();
+            for(std::size_t i=parent.size();i>0;--i)
+                if(marks[i-1]==epoch)result.push_back(int(i-1));
+        } else std::sort(result.begin(),result.end(),std::greater<int>());
     }
 public:
     bool initialize(const m3d::Scene& scene,m3d::LumaTraceBvh4& wide) {
+        epoch_=0;nodes_.clear();
         binaryParent_.assign(scene.node.size(),-1);
         wideParent_.assign(wide.nodes.size(),-1);
         binaryLeaf_.assign(scene.obj.size(),-1);
@@ -77,6 +90,8 @@ public:
         const bool valid=std::find(binaryLeaf_.begin(),binaryLeaf_.end(),-1)==binaryLeaf_.end() &&
                          std::find(wideLeaf_.begin(),wideLeaf_.end(),-1)==wideLeaf_.end();
         if(valid) {
+            binaryMarks_.assign(scene.node.size(),0);
+            wideMarks_.assign(wide.nodes.size(),0);
             wide.refitNodeRevisions.assign(wide.nodes.size(),0);
             wide.refitChangedNodes.clear();
             wide.refitChangedNodes.reserve(wide.nodes.size());
@@ -85,7 +100,7 @@ public:
     }
 
     bool refit(m3d::Scene& scene,m3d::LumaTraceBvh4& wide,
-               const std::vector<std::pair<int,int>>& ranges) const {
+               const std::vector<std::pair<int,int>>& ranges) {
         // Reject malformed ranges before touching either hierarchy.
         for(const auto& range:ranges) {
             if(range.first<0 || range.second<0) return false;
@@ -94,14 +109,19 @@ public:
                first>wideLeaf_.size() || count>wideLeaf_.size()-first) return false;
         }
         if(scene.node.size()!=binaryParent_.size() || wide.nodes.size()!=wideParent_.size() ||
-           scene.obj.size()!=binaryLeaf_.size())return false;
-        std::vector<int> nodes;
+           scene.obj.size()!=binaryLeaf_.size() || binaryMarks_.size()!=scene.node.size() ||
+           wideMarks_.size()!=wide.nodes.size())return false;
+        if(++epoch_==0) {
+            std::fill(binaryMarks_.begin(),binaryMarks_.end(),0);
+            std::fill(wideMarks_.begin(),wideMarks_.end(),0);
+            epoch_=1;
+        }
         auto extend=[](m3d::V& lo,m3d::V& hi,m3d::V a,m3d::V b) {
             lo={std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
             hi={std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};
         };
-        dirtyNodes(binaryLeaf_,binaryParent_,ranges,nodes);
-        for(int index:nodes) {
+        dirtyNodes(binaryLeaf_,binaryParent_,ranges,binaryMarks_,epoch_,nodes_);
+        for(int index:nodes_) {
             auto& n=scene.node[std::size_t(index)];
             m3d::V lo{m3d::INF,m3d::INF,m3d::INF},hi{-m3d::INF,-m3d::INF,-m3d::INF};
             if(n.count>0) {
@@ -116,7 +136,7 @@ public:
             }
             n.mn=lo;n.mx=hi;
         }
-        dirtyNodes(wideLeaf_,wideParent_,ranges,nodes);
+        dirtyNodes(wideLeaf_,wideParent_,ranges,wideMarks_,epoch_,nodes_);
         const uint64_t revision=scene.gpuGeometryRevision+1;
         const bool track=revision!=0 && wide.refitNodeRevisions.size()==wide.nodes.size() &&
             wide.refitChangedNodes.capacity()>=wide.nodes.size();
@@ -125,7 +145,7 @@ public:
             wide.refitNodeRevisions.clear();
             wide.refitChangedNodes.clear();
         }
-        for(int index:nodes) {
+        for(int index:nodes_) {
             auto& n=wide.nodes[std::size_t(index)];
             m3d::V lo{m3d::INF,m3d::INF,m3d::INF},hi{-m3d::INF,-m3d::INF,-m3d::INF};
             if(!n.childCount) {

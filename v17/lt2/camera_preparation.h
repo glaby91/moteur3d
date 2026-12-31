@@ -1,6 +1,6 @@
 #pragma once
 #include "latest_preparation.h"
-#include "../temporal/visibility_memo.h"
+#include "../../engine/render/temporal_contract.h"
 #include <cstdlib>
 #include "m3d_engine.h"
 #include "src/m3d_v16_bridge.h"
@@ -45,7 +45,7 @@ struct PrepareCamera {
         const bool movingEnabled=!k.lumaProfile&&[](){const char* v=std::getenv("CSE_WARP_LT25_FAST_VISIBILITY_012");return v&&v[0]=='1'&&v[1]=='\0';}();
         auto frame=[&] {
             if(!memoEnabled&&!movingEnabled)return m3d::lt2::prepare(camera,k.catalogue);
-            thread_local cse::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;
+            thread_local cse::warp::temporal::VisibilityMemo<m3d::lt2::PreparedFrame,m3d::lt2::Catalogue> memo;
             auto build=[&](const auto& cam,const auto& catalogue){
                 if(movingEnabled){thread_local m3d::lt2::MovingVisibility moving;return moving.prepare(cam,catalogue);}
                 return m3d::lt2::prepare(cam,catalogue);

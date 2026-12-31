@@ -2,6 +2,15 @@
 
 Décisions de développement au 30 décembre 2026. La référence de départ est la branche `codex/v18-backend-adaptation`, dont le moteur indique 18.048. Les chantiers ci-dessous restent à développer ou à compléter.
 
+## LumaTrace 3 et outils partagés
+
+La V18.064 prépare les contrats temporels et la mémorisation exacte de
+visibilité utilisés par LT2.5. Le futur backend LT3 reste à concevoir et à
+valider. Prévoir des adaptateurs de profondeur, de mouvement, de visibilité et
+de présentation, puis comparer interpolation et extrapolation causale.
+Mesurer séparément la cadence réelle, la cadence présentée et la latence.
+Voir [le détail V18.064](optimisations-et-lt3-064.md).
+
 ## Atmosphère
 
 Faire évoluer Z-Atmosphere vers une atmosphère volumétrique complète. La passe actuelle ajoute principalement un grain lumineux discret sur les chemins GPU compatibles.

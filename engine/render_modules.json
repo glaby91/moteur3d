@@ -4,12 +4,12 @@
   "modules": [
     {
       "id": "function_profile",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v18"
       ],
       "optional": true,
-      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays. R006 exposes asynchronous native GPU timing samples to the function profile.",
+      "description": "Opt-in frame function spans and application-wide activity counters. R005 separates shadow fit, fine/global rays, depth ranks, thin contours, atlas assembly and contour rays. R006 exposes asynchronous native GPU timing samples to the function profile. R007 separates geometry updates and rebuilds, uploads, submission waits and presentation for DX11 and Vulkan.",
       "sources": [
         "engine/render/function_profile.h",
         "engine/render/function_profile.cpp"
@@ -283,7 +283,7 @@
     },
     {
       "id": "d3d11_raster",
-      "revision": "048",
+      "revision": "049",
       "engines": [
         "v16",
         "v17",
@@ -309,7 +309,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_dx11_readback.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lumatrace_motion_layout.h"
       ],
-      "description": "R042 adds the optional standalone screen-space reflection pass. Native GPU timestamps remain associated with the optical plan. Optical instancing and memory-aware vertex limits. R048 validates unchanged LumaTrace motion layouts once and folds bounds into the vertex upload pass."
+      "description": "R042 adds the optional standalone screen-space reflection pass. Native GPU timestamps remain associated with the optical plan. Optical instancing and memory-aware vertex limits. R048 validates unchanged LumaTrace motion layouts once and folds bounds into the vertex upload pass. R049 limits unbinding during partial geometry updates and uploads only changed shadow rows."
     },
     {
       "id": "lumatrace_cpu",
@@ -399,7 +399,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "025",
+      "revision": "026",
       "engines": [
         "v16",
         "v17"
@@ -420,7 +420,7 @@
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "R024 reuses unchanged CPU parity arrays. GPU uploads and synchronization retain their per-flight ownership. R025 matches projected-shadow edge filtering with DX11."
+      "description": "R024 reuses unchanged CPU parity arrays. GPU uploads and synchronization retain their per-flight ownership. R025 matches projected-shadow edge filtering with DX11. R026 batches changed shadow rows with partial image transitions and adds native stage profiling."
     },
     {
       "id": "lumatrace_adaptive",
@@ -757,13 +757,14 @@
     },
     {
       "id": "lt2_async_prepare",
-      "revision": "002",
+      "revision": "003",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": true,
-      "description": "Exact camera visibility and asynchronous latest-frame preparation; V17 orchestration.",
+      "dependencies": ["lt3_temporal_tools_v18"],
+      "description": "Exact camera visibility and asynchronous latest-frame preparation. R003 uses the shared V18 temporal visibility memo.",
       "sources": [
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_lt2_visibility.h",
         "v17/lt2/camera_preparation.h",
@@ -916,12 +917,12 @@
     },
     {
       "id": "object_first_visibility",
-      "revision": "016",
+      "revision": "017",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads. R010 skips identical poses, uses a translation path with exact triangle caches and avoids revisiting consecutive BVH leaves. R013 preserves optical receiver IDs for generic instances.",
+      "description": "Object-first visibility, shared mesh instancing including unique moving opaque meshes, conservative culling and incremental raster updates. R009 records per-node geometry revisions for sparse LT uploads. R010 skips identical poses, uses a translation path with exact triangle caches and avoids revisiting consecutive BVH leaves. R013 preserves optical receiver IDs for generic instances. R017 uses generation marks for sparse and dense BVH refits.",
       "dependencies": [
         "object_scene_runtime",
         "render_request",
@@ -1190,16 +1191,17 @@
     },
     {
       "id": "shadow_regions_v18",
-      "revision": "012",
+      "revision": "013",
       "engines": [
         "v18"
       ],
       "optional": false,
-      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled. R010 adds opt-in diagnostics for fine and global shadow maps and an experimental sharper global filter shared by DX11 and Vulkan. Normal filtering is unchanged. R012 updates unchanged shadow atlas layouts in place, with full repacking when any header changes.",
+      "description": "Adaptive cached depth-edge ranks with local tile invalidation and full-scan fallback; projected shadow updates and subtexel sample reuse. R005 updates uniquely owned shadow maps in place, traces merged padded pixel spans and caches thin-box projections while rechecking depth. R006 reprojects changed thin boxes only when the shadow projection is unchanged, retaining exact streaming sample order and depth checks. R007 uses the corrected projection direction in subtexel samples. R008 seeds rank and thin-projection caches on the first full build and skips scene shadow tracing when disabled. R010 adds opt-in diagnostics for fine and global shadow maps and an experimental sharper global filter shared by DX11 and Vulkan. Normal filtering is unchanged. R012 updates unchanged shadow atlas layouts in place, with full repacking when any header changes. R013 compares bounded exact shadow rows for partial GPU uploads on DX11 and Vulkan.",
       "dependencies": [
         "function_profile"
       ],
       "sources": [
+        "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_shadow_upload_rows.h",
         "v18/backends/shadow_regions.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow006.h"
       ]
@@ -1275,6 +1277,21 @@
       ],
       "dependencies": [
         "surface_effects_d3d11"
+      ]
+    },
+    {
+      "id": "lt3_temporal_tools_v18",
+      "revision": "001",
+      "engines": [
+        "v17",
+        "v18"
+      ],
+      "optional": true,
+      "description": "Shared temporal validity, optional work budget and exact visibility memo. LT2.5 uses the memo; no LT3 frame generation or backend is enabled.",
+      "sources": [
+        "engine/render/temporal_contract.h",
+        "v17/temporal/temporal_core.h",
+        "v17/temporal/visibility_memo.h"
       ]
     }
   ]

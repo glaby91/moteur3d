@@ -33,6 +33,16 @@ RENDERERS = {
 }
 MOTION_LAYOUT_HEADER = NATIVE + "m3d_lumatrace_motion_layout.h"
 SHADOW_ATLAS_HEADER = NATIVE + "m3d_zshadow006.h"
+SHADOW_ROWS_HEADER = NATIVE + "m3d_shadow_upload_rows.h"
+TEMPORAL_FILES = {"engine/render/temporal_contract.h", "v17/temporal/temporal_core.h",
+                  "v17/temporal/visibility_memo.h", "v17/lt2/camera_preparation.h"}
+TEMPORAL_MODULE = {
+    "id": "lt3_temporal_tools_v18", "revision": "001", "engines": ["v17", "v18"],
+    "optional": True,
+    "description": "Shared temporal validity, optional work budget and exact visibility memo. LT2.5 uses the memo; no LT3 frame generation or backend is enabled.",
+    "sources": ["engine/render/temporal_contract.h", "v17/temporal/temporal_core.h",
+                "v17/temporal/visibility_memo.h"],
+}
 COMMON_BACKEND = {"v18/backends/backend_module.cpp", "v18/backends/v18_scene_adapter.cpp",
                   "v18/backends/v18_scene_adapter.h", NATIVE + "m3d_zreflect_catalog.h"}
 MODULE_TARGETS = {
@@ -47,6 +57,8 @@ MODULE_TARGETS = {
     "zreflect_optical": BACKENDS, "object_first_visibility": BACKENDS,
     "raster_object_updates_v18": ("dx11_raster", "lumatrace"),
     "shadow_regions_v18": BACKENDS, "function_profile": BACKENDS, "backend_frame_v18": BACKENDS,
+    "lt2_async_prepare": ("lumatrace",),
+    "lt3_temporal_tools_v18": ("lumatrace",),
 }
 
 # Only these test registrations may change without rebuilding the whole package.
@@ -70,6 +82,13 @@ OPTIMIZATION_TEST_CMAKE = '''    add_executable(warp_v18_lt_motion_layout_test t
     target_link_libraries(warp_v18_shadow_atlas_reuse_test PRIVATE Threads::Threads)
     add_test(NAME warp_v18_shadow_atlas_reuse_test COMMAND warp_v18_shadow_atlas_reuse_test)
     set_tests_properties(warp_v18_shadow_atlas_reuse_test PROPERTIES LABELS "quick;v18;shadows")
+'''
+HOTSPOT_TEST_CMAKE = '''    add_executable(warp_v18_shadow_upload_rows_test tests/shadow_upload_rows_test.cpp)
+    add_test(NAME warp_v18_shadow_upload_rows_test COMMAND warp_v18_shadow_upload_rows_test)
+    set_tests_properties(warp_v18_shadow_upload_rows_test PROPERTIES LABELS "quick;v18;shadows")
+    add_executable(warp_v18_temporal_contract_test tests/temporal_contract_test.cpp)
+    add_test(NAME warp_v18_temporal_contract_test COMMAND warp_v18_temporal_contract_test)
+    set_tests_properties(warp_v18_temporal_contract_test PROPERTIES LABELS "quick;v18;temporal")
 '''
 
 
@@ -122,6 +141,9 @@ def plan_build(base, head, branch):
         elif path == "engine/render_modules.json":
             old, new = git_json(base, path), git_json(head, path)
             om, nm = old.pop("modules"), new.pop("modules")
+            if len(nm) == len(om) + 1 and nm[-1] == TEMPORAL_MODULE:
+                nm = nm[:-1]
+                targets.update(MODULE_TARGETS[TEMPORAL_MODULE["id"]])
             if old != new or len(om) != len(nm):
                 raise ValueError("Module structure changed; use a full build")
             for before, after in zip(om, nm):
@@ -136,10 +158,17 @@ def plan_build(base, head, branch):
                     extra = new_sources[len(old_sources):]
                     motion_header = (before["id"] == "d3d11_raster" and
                                      new_sources == old_sources + [MOTION_LAYOUT_HEADER])
+                    shadow_header = (before["id"] == "shadow_regions_v18" and
+                                     new_sources == [SHADOW_ROWS_HEADER] + old_sources)
+                    temporal_dependency = (before["id"] == "lt2_async_prepare" and
+                                           "dependencies" not in a and
+                                           b.get("dependencies") == ["lt3_temporal_tools_v18"])
+                    if temporal_dependency:
+                        a["dependencies"] = b["dependencies"]
                     scenario = (before["id"] == "benchmark_catalog_v18" and
                                 new_sources[:len(old_sources)] == old_sources and bool(extra) and
                                 all(re.fullmatch(r"v18/tools/scenarios/[A-Za-z0-9_.-]+\.ps1", x) for x in extra))
-                    if not motion_header and not scenario:
+                    if not motion_header and not shadow_header and not temporal_dependency and not scenario:
                         raise ValueError("Module sources or dependencies changed; use a full build")
                     a["sources"] = new_sources
                     if a != b:
@@ -150,6 +179,14 @@ def plan_build(base, head, branch):
                 targets.update(MODULE_TARGETS[module])
         elif path == "engine/render/function_profile.h" and status == "M":
             targets.update(BACKENDS)
+        elif path == "v18/backends/scene_refit.h" and status == "M":
+            targets.update(BACKENDS)
+        elif path == SHADOW_ROWS_HEADER and status in ("A", "M"):
+            targets.update(("dx11_raster", "lumatrace", "vulkan"))
+        elif path in TEMPORAL_FILES and status in ("A", "M"):
+            targets.add("lumatrace")
+        elif path == "v17/vulkan/m3d_vulkan.cpp" and status == "M":
+            targets.add("vulkan")
         elif path == SHADOW_ATLAS_HEADER and status == "M":
             targets.update(BACKENDS)
         elif path == MOTION_LAYOUT_HEADER and status in ("A", "M"):
@@ -168,12 +205,17 @@ def plan_build(base, head, branch):
             known_motion = new.count(MOTION_TEST_CMAKE) == 1 and new.replace(MOTION_TEST_CMAKE, "", 1) == old
             known_optimization = (new.count(OPTIMIZATION_TEST_CMAKE) == 1 and
                                   new.replace(OPTIMIZATION_TEST_CMAKE, "", 1) == old)
-            if not known_motion and not known_optimization:
+            known_hotspot = (new.count(HOTSPOT_TEST_CMAKE) == 1 and
+                             new.replace(HOTSPOT_TEST_CMAKE, "", 1) == old)
+            if not known_motion and not known_optimization and not known_hotspot:
                 raise ValueError("CMake runtime configuration changed; use a full build")
         elif path in {"v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
                       "v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
                       "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py",
-                      "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp"}:
+                      "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp",
+                      "v18/tests/scene_refit_test.cpp", "v18/tests/shadow_upload_rows_test.cpp",
+                      "v18/tests/temporal_contract_test.cpp", "v18/tests/hotspot_bench.cpp",
+                      "v18/tools/bench_hotspots_064.py"}:
             pass
         elif path in {".github/scripts/warp_selective_build.py", ".github/workflows/warp-v18-targeted-build.yml"}:
             pass

@@ -26,6 +26,8 @@
 #endif
 #include "m3d_engine.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_zshadow005.h"
+#include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_shadow_upload_rows.h"
+#include "../../engine/render/function_profile.h"
 #include "m3d_vulkan_mesh.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_object_occlusion.h"
 #include "../../experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_generic_instances.h"
@@ -342,7 +344,7 @@ class VulkanRaster final {
     }
     uint64_t shadowImmutableSerial_=0;
     std::vector<std::array<float,4>> shadowEdgeUploadCache_;
-    bool shadowEdgeUploadValid_=false;
+    std::vector<float> shadowDepthUploadCache_;
     uint32_t shadowSize_=0,shadowWidth_=0;int shadowR16Support_=-1;bool shadowCompact_=false;float shadowDepthScale_=1.f;
     std::string adapter_;
     bool bgraReadback_=false;
@@ -833,7 +835,11 @@ class VulkanRaster final {
         present.waitSemaphoreCount=1;present.pWaitSemaphores=&imageReady_[index];
         present.swapchainCount=1;present.pSwapchains=&swapchain_;
         present.pImageIndices=&index;
-        const VkResult status=vkQueuePresentKHR(queue_,&present);
+        VkResult status;
+        {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::VkPresent);
+            status=vkQueuePresentKHR(queue_,&present);
+        }
         if(status==VK_ERROR_OUT_OF_DATE_KHR){
             swapDirty_=true;
             return false; // Do not report a frame that never reached the window.
@@ -871,14 +877,20 @@ class VulkanRaster final {
         // Reset before *any* new submission, including synchronous uploads.
         if(asyncFrames_ && frameSlotsReady_)
             vkcheck(vkResetFences(device_,1,&fence_),"reset reusable frame fence");
-        vkcheck(vkQueueSubmit(queue_,1,&si,fence_),"submit commands");
+        {
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::VkSubmit);
+            vkcheck(vkQueueSubmit(queue_,1,&si,fence_),"submit commands");
+        }
         const auto issued=Clock::now();
         if(asyncSubmit){
             activePending_=true;
             if(submissionMs)*submissionMs=ms(start,issued);
             if(waitMs)*waitMs=0.0; // GPU wait measured on slot retirement
         }else{
-            vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),"wait GPU");
+            {
+                cse::warp::profile::Scope timing(cse::warp::profile::Stage::VkWait);
+                vkcheck(vkWaitForFences(device_,1,&fence_,VK_TRUE,UINT64_MAX),"wait GPU");
+            }
             const auto completed=Clock::now();
             // VLK-R008: async-slot mode already resets before every submission.
             // Avoid resetting the same fence twice on synchronous uploads.
@@ -1888,80 +1900,133 @@ class VulkanRaster final {
         }
         return shadowR16Support_==1&&zshadow005::prefer16(sh);
     }
-    // Shadow textures have one mip and one layer. Submit both copies together
-    // so a changed map does not require two separate queue/fence round trips.
-    void uploadShadowImages(Texture& depth,const void* depthData,size_t depthBytes,
-                            Texture* edge,const void* edgeData,size_t edgeBytes){
-        const size_t edgeOffset=(depthBytes+3u)&~size_t(3u);
-        Buffer stage=buffer(edge?edgeOffset+edgeBytes:depthBytes,
-                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        std::memcpy(stage.mapped,depthData,depthBytes);
-        if(edge)std::memcpy(static_cast<char*>(stage.mapped)+edgeOffset,edgeData,edgeBytes);
+    // Batch all changed depth and edge rows in a single staging submission.
+    // Partial copies preserve the untouched image rows and their layout.
+    void uploadShadowImages(const ShadowMap& sh,bool valid,bool compact,bool refine,
+                            const shadow_upload::Plan& depthPlan,
+                            const shadow_upload::Plan& edgePlan) {
+        using namespace shadow_upload;
+        if(depthPlan.mode==Mode::Unchanged&&edgePlan.mode==Mode::Unchanged)return;
+        cse::warp::profile::Scope uploadTiming(cse::warp::profile::Stage::VkShadowUpload);
+        static const std::vector<float> noGlobal;
+        static const std::vector<std::array<float,4>> noEdge(1);
+        const auto& global=valid&&zshadow005::globalReady(sh)?sh.globalDepth:noGlobal;
+        const auto& edges=refine?sh.edgeAtlas:noEdge;
+        const auto rowsFor=[](const Plan& p,int height) {
+            std::vector<Rows> rows;
+            if(p.mode==Mode::Full)rows.push_back({0,height});
+            else if(p.mode==Mode::Partial)rows.assign(p.rows.begin(),p.rows.begin()+p.count);
+            return rows;
+        };
+        const auto depthRows=rowsFor(depthPlan,int(shadow_.height));
+        const auto edgeRows=rowsFor(edgePlan,int(shadowEdge_.height));
+        std::vector<VkBufferImageCopy> depthCopies,edgeCopies;
+        size_t bytes=0;
+        const auto add=[&](Texture& tex,const std::vector<Rows>& rows,size_t texelBytes,
+                           std::vector<VkBufferImageCopy>& copies) {
+            for(const auto r:rows) {
+                // R32G32B32A32 copies require a texel-aligned offset.
+                bytes=(bytes+15u)&~size_t(15u);
+                VkBufferImageCopy copy{};
+                copy.bufferOffset=bytes;
+                copy.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+                copy.imageSubresource.layerCount=1;
+                copy.imageOffset.y=r.first;
+                copy.imageExtent={tex.width,uint32_t(r.last-r.first),1};
+                copies.push_back(copy);
+                bytes+=size_t(tex.width)*size_t(r.last-r.first)*texelBytes;
+            }
+        };
+        add(shadow_,depthRows,compact?sizeof(uint16_t):sizeof(float),depthCopies);
+        add(shadowEdge_,edgeRows,sizeof(std::array<float,4>),edgeCopies);
+        if(!bytes)return;
+        Buffer stage=buffer(bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        {
+            cse::warp::profile::Scope pack(cse::warp::profile::Stage::VkShadowPack);
+            auto* mapped=static_cast<unsigned char*>(stage.mapped);
+            for(size_t i=0;i<depthRows.size();++i) {
+                auto* dst=mapped+size_t(depthCopies[i].bufferOffset);
+                const auto r=depthRows[i];
+                if(!valid) {
+                    const float fallback=1e9f;
+                    std::memcpy(dst,&fallback,sizeof(fallback));
+                } else if(compact) {
+                    writeRows(reinterpret_cast<uint16_t*>(dst),int(shadow_.width),r,sh.d,global,
+                        uint16_t(UINT16_MAX),[&](float z){return zshadow005::quantize(z,sh.depthRange);});
+                } else {
+                    copyRows(reinterpret_cast<float*>(dst),int(shadow_.width),r,sh.d,global,INF);
+                }
+            }
+            for(size_t i=0;i<edgeRows.size();++i) {
+                const auto r=edgeRows[i];
+                std::memcpy(mapped+size_t(edgeCopies[i].bufferOffset),
+                    edges.data()+size_t(r.first)*shadowEdge_.width,
+                    size_t(r.last-r.first)*shadowEdge_.width*sizeof(edges[0]));
+            }
+        }
         flush(stage);begin();
-        const auto copy=[&](Texture& tex,VkDeviceSize offset){
-            barrier(tex,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,0,
-                    VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
-            VkBufferImageCopy region{};region.bufferOffset=offset;
-            region.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-            region.imageSubresource.layerCount=1;region.imageExtent={tex.width,tex.height,1};
-            vkCmdCopyBufferToImage(cmd_,stage.handle,tex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
+        const auto copy=[&](Texture& tex,const Plan& plan,const std::vector<VkBufferImageCopy>& copies) {
+            if(copies.empty())return;
+            const bool partial=plan.mode==Mode::Partial;
+            barrier(tex,partial?VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,partial?VK_ACCESS_MEMORY_READ_BIT:0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,partial?VK_PIPELINE_STAGE_ALL_COMMANDS_BIT:
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdCopyBufferToImage(cmd_,stage.handle,tex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   uint32_t(copies.size()),copies.data());
             barrier(tex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
         };
-        copy(depth,0);if(edge)copy(*edge,edgeOffset);
+        copy(shadow_,depthPlan,depthCopies);
+        copy(shadowEdge_,edgePlan,edgeCopies);
         submit();free(stage);
     }
     void updateShadow(const ShadowMap& sh){
-        // The supplied immutable ShadowMap already represents a quantized
-        // V17.493 15-minute sun bin. Sun/sky UBOs may change every frame
-        // without invalidating GPU shadow textures or draining the pipeline.
+        using namespace shadow_upload;
         const int requestedWidth=shadowWidth(sh);
         const bool valid=sh.size>0&&sh.size<=4096&&requestedWidth>0&&requestedWidth<=4096&&
                          sh.d.size()==size_t(requestedWidth)*sh.size;
         const uint32_t height=valid?uint32_t(sh.size):1,width=valid?uint32_t(requestedWidth):1;
         const bool compact=shadowCompactFor(sh);
         const uint32_t packedHeight=valid?uint32_t(zshadow005::packedHeight(sh)):1u;
-        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&shadow_.height==packedHeight&&shadowEdge_.image)return;
-        // A mutable map (serial zero) may be edited in place or allocated at
-        // a recycled address. Only a published immutable serial can skip an upload.
+        if(sh.immutableSerial!=0&&sh.immutableSerial==shadowImmutableSerial_&&height==shadowSize_&&
+           width==shadowWidth_&&compact==shadowCompact_&&shadow_.image&&
+           shadow_.height==packedHeight&&shadowEdge_.image)return;
         const bool refine=valid&&shadowEdgeReady(sh);
         bool descriptorsChanged=false;
         if(!shadow_.image||shadow_.width!=width||shadow_.height!=packedHeight||compact!=shadowCompact_){
-            free(shadow_);
+            free(shadow_);shadowDepthUploadCache_.clear();
             shadow_=image(width,packedHeight,1,compact?VK_FORMAT_R16_UNORM:VK_FORMAT_R32_SFLOAT,
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
             descriptorsChanged=true;
         }
         const uint32_t ew=refine?shadowEdgeAtlasWidth:1u,eh=refine?sh.edgeAtlasHeight:1u;
         if(!shadowEdge_.image||shadowEdge_.width!=ew||shadowEdge_.height!=eh){
-            free(shadowEdge_);
+            free(shadowEdge_);shadowEdgeUploadCache_.clear();
             shadowEdge_=image(ew,eh,1,VK_FORMAT_R32G32B32A32_SFLOAT,
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
-            shadowEdgeUploadValid_=false;descriptorsChanged=true;
+            descriptorsChanged=true;
         }
-        const std::array<float,4> noEdge{};
-        const auto* edgeData=refine?sh.edgeAtlas.data():&noEdge;
-        const size_t edgeCount=size_t(ew)*eh,edgeBytes=edgeCount*sizeof(noEdge);
-        // Keep a bounded, exact copy. Atlas addresses can be recycled and a
-        // hash match alone is insufficient to skip an upload.
-        constexpr size_t edgeCacheLimit=8u*1024u*1024u;
-        const bool sameEdge=shadowEdgeUploadValid_ && shadowEdgeUploadCache_.size()==edgeCount &&
-            std::memcmp(shadowEdgeUploadCache_.data(),edgeData,edgeBytes)==0;
-        const auto packed=valid?zshadow005::packDepth(sh,compact):zshadow005::Upload{};
-        const float fallbackShadowDepth=1e9f;
-        uploadShadowImages(shadow_,valid?packed.data(sh):static_cast<const void*>(&fallbackShadowDepth),
-            size_t(width)*packedHeight*(compact?sizeof(uint16_t):sizeof(float)),
-            sameEdge?nullptr:&shadowEdge_,edgeData,edgeBytes);
-        if(!sameEdge){
-            shadowEdgeUploadValid_=false;
-            if(edgeBytes<=edgeCacheLimit) {
-                try {
-                    shadowEdgeUploadCache_.assign(edgeData,edgeData+edgeCount);
-                    shadowEdgeUploadValid_=true;
-                } catch(const std::bad_alloc&) {shadowEdgeUploadCache_.clear();}
-            } else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
-        }
+        static const std::vector<float> noGlobal, fallbackDepth{1e9f};
+        static const std::vector<std::array<float,4>> noEdges(1),emptyEdges;
+        const auto& fine=valid?sh.d:fallbackDepth;
+        const auto& global=valid&&zshadow005::globalReady(sh)?sh.globalDepth:noGlobal;
+        const auto& edges=refine?sh.edgeAtlas:noEdges;
+        const char* bypass=std::getenv("M3D_V17_DISABLE_SHADOW_UPLOAD_CACHE");
+        const bool enabled=!(bypass&&std::strcmp(bypass,"1")==0);
+        const bool cacheDepth=enabled&&(fine.size()+global.size())<=cacheLimitBytes/sizeof(float);
+        const bool cacheEdge=enabled&&edges.size()<=cacheLimitBytes/sizeof(edges[0]);
+        const Plan depthPlan=cacheDepth&&(!compact||shadowDepthScale_==sh.depthRange)?
+            plan(int(width),int(packedHeight),fine,global,shadowDepthUploadCache_):Plan{};
+        const Plan edgePlan=cacheEdge?plan(int(ew),int(eh),edges,emptyEdges,shadowEdgeUploadCache_):Plan{};
+        uploadShadowImages(sh,valid,compact,refine,depthPlan,edgePlan);
+        if(cacheDepth){try{rememberRows(int(width),fine,global,shadowDepthUploadCache_,depthPlan);}
+            catch(const std::bad_alloc&){shadowDepthUploadCache_.clear();}}
+        else std::vector<float>().swap(shadowDepthUploadCache_);
+        if(cacheEdge){try{rememberRows(int(ew),edges,emptyEdges,shadowEdgeUploadCache_,edgePlan);}
+            catch(const std::bad_alloc&){shadowEdgeUploadCache_.clear();}}
+        else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
         shadowCompact_=compact;shadowDepthScale_=compact?sh.depthRange:1.f;
         shadowSize_=height;shadowWidth_=width;shadowImmutableSerial_=sh.immutableSerial;
         if(descriptorsChanged)updateDescriptors();
@@ -3210,10 +3275,16 @@ public:
                 invalidation=vkdirty::Update::Full;
             const bool changed=invalidation!=vkdirty::Update::None||receiverGeometryEnabled_!=escargotActive;
             if(changed){
-                if(invalidation==vkdirty::Update::Full || receiverGeometryEnabled_!=escargotActive ||
-                   (!updateRasterObjects(scene,escargotActive) && !updateGenericInstances(scene) &&
-                    !updateV18Boxes(scene) && !updateBoxInstances(scene)))
+                bool updated=false;
+                if(invalidation!=vkdirty::Update::Full && receiverGeometryEnabled_==escargotActive) {
+                    cse::warp::profile::Scope timing(cse::warp::profile::Stage::VkSceneMotion);
+                    updated=updateRasterObjects(scene,escargotActive) || updateGenericInstances(scene) ||
+                            updateV18Boxes(scene) || updateBoxInstances(scene);
+                }
+                if(!updated) {
+                    cse::warp::profile::Scope timing(cse::warp::profile::Stage::VkSceneBuild);
                     rebuild(scene,invalidation==vkdirty::Update::Full,escargotActive);
+                }
                 sceneKey_=nextKey;
                 indirectBoundsDirty_=true;
             }

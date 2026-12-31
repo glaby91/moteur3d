@@ -96,6 +96,27 @@ class SelectiveBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             selective.plan_build(base, bad, "test-branch")
 
+    def test_temporal_tools_and_shadow_rows_select_required_backends(self):
+        shadow = {"id": "shadow_regions_v18", "revision": "012", "sources": ["old.h"]}
+        prepare = {"id": "lt2_async_prepare", "revision": "002", "sources": ["prepare.h"]}
+        self.write("engine/render_modules.json", json.dumps({"modules": [shadow, prepare]}))
+        base = self.commit()
+        shadow["revision"] = "013"
+        shadow["sources"].insert(0, selective.SHADOW_ROWS_HEADER)
+        prepare["revision"] = "003"
+        prepare["dependencies"] = ["lt3_temporal_tools_v18"]
+        modules = [shadow, prepare, selective.TEMPORAL_MODULE]
+        self.write("engine/render_modules.json", json.dumps({"modules": modules}))
+        self.write("engine/render/temporal_contract.h", "new")
+        self.write(selective.SHADOW_ROWS_HEADER, "new")
+        head = self.commit()
+        self.assertEqual(selective.plan_build(base, head, "test-branch")["targets"],
+                         ["warp_viewer"] + ["warp_v18_backend_" + name for name in selective.BACKENDS])
+        modules[-1] = dict(selective.TEMPORAL_MODULE, revision="999")
+        self.write("engine/render_modules.json", json.dumps({"modules": modules}))
+        with self.assertRaises(ValueError):
+            selective.plan_build(base, self.commit(), "test-branch")
+
     def test_rejects_unsafe_archive(self):
         archive = Path("bad.zip")
         with zipfile.ZipFile(archive, "w") as out:

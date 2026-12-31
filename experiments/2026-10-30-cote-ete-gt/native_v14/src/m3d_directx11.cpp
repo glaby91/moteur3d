@@ -2,6 +2,7 @@
 #include "../../../../engine/render/optical_runtime_options.h"
 #include "../../../../engine/render/function_profile.h"
 #include "m3d_zshadow005.h"
+#include "m3d_shadow_upload_rows.h"
 #include <optional>
 #include "m3d_static_geometry_prepare.h"
 #include "m3d_nru_learning013.h"
@@ -620,7 +621,10 @@ public:
         if(surfacePost&&!surfaceFx_.prepare(device_.Get(),UINT(w),UINT(h),sampleCount_,sampleQuality_,
             aoRequested,bloomRequested,error))return false;
         // Optional DXGI pacing. A bounded wait keeps an occluded window responsive.
-        if(nativeHwnd && frameLatencyHandle_)WaitForSingleObject(frameLatencyHandle_,100);
+        if(nativeHwnd && frameLatencyHandle_){
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxFrameWait);
+            WaitForSingleObject(frameLatencyHandle_,100);
+        }
         const char* adaptiveEnv=std::getenv("M3D_V17_LUMA_ADAPTIVE");
         const bool adaptiveRequested=lumaBvh&&adaptiveEnv&&std::strcmp(adaptiveEnv,"1")==0;
         if(queryBvh){
@@ -1811,7 +1815,10 @@ public:
                 return value && std::strcmp(value,"1")==0 ? 1u : 0u;
             }();
             const auto presentStart=Clock::now();
-            hr=swapchain_->Present(syncInterval,0);
+            {
+                cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxPresent);
+                hr=swapchain_->Present(syncInterval,0);
+            }
             const auto presentEnd=Clock::now();
             if(syncInterval && hr==DXGI_STATUS_OCCLUDED){
                 error=L"DXGI presentation window is occluded.";
@@ -2217,41 +2224,44 @@ private:
         return true;
     }
     bool ensureShadow(const ShadowMap& shadows,std::wstring& error) {
+        using namespace m3d::shadow_upload;
         cse::warp::profile::Scope profileScope(cse::warp::profile::Stage::DxShadow);
         const int width=shadowWidth(shadows);
         if(shadows.size<=0||width<=0||width>4096||shadows.size>4096||shadows.d.size()!=size_t(width)*shadows.size){error=L"Carte d’ombres invalide pour DirectX 11.";return false;}
         if(shadowR16Support_<0){UINT support=0;shadowR16Support_=SUCCEEDED(device_->CheckFormatSupport(DXGI_FORMAT_R16_UNORM,&support))&&(support&D3D11_FORMAT_SUPPORT_TEXTURE2D)&&(support&D3D11_FORMAT_SUPPORT_SHADER_LOAD)?1:0;}
         const bool compact=shadowR16Support_==1&&zshadow005::prefer16(shadows);
         const int packedHeight=zshadow005::packedHeight(shadows);
-        if(!shadowTexture_||shadowSize_!=shadows.size||shadowWidth_!=width||shadowPackedHeight_!=packedHeight||shadowCompact_!=compact){
+        if(!shadowTexture_||!shadowSrv_||shadowSize_!=shadows.size||shadowWidth_!=width||shadowPackedHeight_!=packedHeight||shadowCompact_!=compact){
             shadowTexture_.Reset();shadowSrv_.Reset();
             shadowUploadCache_.clear();shadowEdgeUploadCache_.clear();shadowImmutableSerial_=0;
             D3D11_TEXTURE2D_DESC td{};td.Width=UINT(width);td.Height=UINT(packedHeight);td.MipLevels=1;td.ArraySize=1;td.Format=compact?DXGI_FORMAT_R16_UNORM:DXGI_FORMAT_R32_FLOAT;td.SampleDesc.Count=1;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             if(FAILED(device_->CreateTexture2D(&td,nullptr,&shadowTexture_))||FAILED(device_->CreateShaderResourceView(shadowTexture_.Get(),nullptr,&shadowSrv_))){error=L"Création de la carte d’ombres DirectX 11 impossible.";return false;}
             shadowSize_=shadows.size;shadowWidth_=width;shadowPackedHeight_=packedHeight;shadowCompact_=compact;
         }
-        // Bitwise comparison, not an address or probabilistic hash: in-place
-        // edits and allocator address reuse must never yield stale shadows.
-        // The transform is uploaded separately through FrameConstants.
-        const size_t count=size_t(width)*shadows.size;
+        const bool edgeReady=shadowEdgeReady(shadows);
         const char* bypass=std::getenv("M3D_V17_DISABLE_SHADOW_UPLOAD_CACHE");
         const bool cacheEnabled=!(bypass&&std::strcmp(bypass,"1")==0);
-        if(cacheEnabled&&shadows.immutableSerial!=0&&shadowImmutableSerial_==shadows.immutableSerial)return true;
-        const bool edgeReady=shadowEdgeReady(shadows);
-        const bool mayCompareMutable=cacheEnabled&&shadows.immutableSerial==0&&!zshadow005::globalReady(shadows);
-        const bool sameEdge=mayCompareMutable&&(!edgeReady?(!shadowEdgeSrv_&&shadowEdgeUploadCache_.empty()):
-            (shadowEdgeSrv_&&shadowEdgeUploadCache_.size()==shadows.edgeAtlas.size()&&
-             std::memcmp(shadowEdgeUploadCache_.data(),shadows.edgeAtlas.data(),shadows.edgeAtlas.size()*sizeof(std::array<float,4>))==0));
-        if(mayCompareMutable&&(!compact||shadowDepthScale_==shadows.depthRange)&&
-           shadowUploadCache_.size()==count&&sameEdge&&
-           std::memcmp(shadowUploadCache_.data(),shadows.d.data(),count*sizeof(float))==0)return true;
-        ID3D11ShaderResourceView* emptyEdge=nullptr;context_->PSSetShaderResources(40,1,&emptyEdge);
-        if(!edgeReady){shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();}
-        else if(!sameEdge){
+        if(cacheEnabled&&shadows.immutableSerial!=0&&shadowImmutableSerial_==shadows.immutableSerial&&
+           (!edgeReady||shadowEdgeSrv_))return true;
+        static const std::vector<float> noGlobal;
+        const auto& global=zshadow005::globalReady(shadows)?shadows.globalDepth:noGlobal;
+        static const std::vector<std::array<float,4>> noEdges;
+        const bool cacheDepth=cacheEnabled && (shadows.d.size()+global.size())<=cacheLimitBytes/sizeof(float);
+        const bool cacheEdge=cacheEnabled && edgeReady && shadows.edgeAtlas.size()<=cacheLimitBytes/sizeof(std::array<float,4>);
+        // A changed quantization range changes every compact texel even when
+        // the source depths are identical.
+        const Plan depthPlan=cacheDepth&&(!compact||shadowDepthScale_==shadows.depthRange)?
+            plan(width,packedHeight,shadows.d,global,shadowUploadCache_):Plan{};
+        ID3D11ShaderResourceView* empty=nullptr;
+        if(!edgeReady){
+            if(shadowEdgeSrv_){context_->PSSetShaderResources(40,1,&empty);shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();}
+            shadowEdgeUploadCache_.clear();
+        } else {
             D3D11_TEXTURE2D_DESC current{};
             if(shadowEdgeTexture_)shadowEdgeTexture_->GetDesc(&current);
             if(!shadowEdgeSrv_ || current.Width!=shadowEdgeAtlasWidth || current.Height!=shadows.edgeAtlasHeight){
-                shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
+                context_->PSSetShaderResources(40,1,&empty);
+                shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();shadowEdgeUploadCache_.clear();
                 D3D11_TEXTURE2D_DESC td{};td.Width=shadowEdgeAtlasWidth;td.Height=shadows.edgeAtlasHeight;
                 td.MipLevels=1;td.ArraySize=1;td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;td.SampleDesc.Count=1;
                 td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -2260,22 +2270,64 @@ private:
                     shadowEdgeSrv_.Reset();shadowEdgeTexture_.Reset();
                 }
             }
-            if(shadowEdgeTexture_)
-                context_->UpdateSubresource(shadowEdgeTexture_.Get(),0,nullptr,shadows.edgeAtlas.data(),
-                    shadowEdgeAtlasWidth*sizeof(std::array<float,4>),0);
+            if(shadowEdgeSrv_){
+                const Plan edgePlan=cacheEdge?plan(int(shadowEdgeAtlasWidth),int(shadows.edgeAtlasHeight),
+                    shadows.edgeAtlas,noEdges,shadowEdgeUploadCache_):Plan{};
+                if(edgePlan.mode!=Mode::Unchanged){
+                    context_->PSSetShaderResources(40,1,&empty);
+                    cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxShadowUpload);
+                    const auto uploadEdge=[&](Rows rows){
+                        D3D11_BOX box{0,UINT(rows.first),0,shadowEdgeAtlasWidth,UINT(rows.last),1};
+                        context_->UpdateSubresource(shadowEdgeTexture_.Get(),0,&box,
+                            shadows.edgeAtlas.data()+size_t(rows.first)*shadowEdgeAtlasWidth,
+                            shadowEdgeAtlasWidth*sizeof(std::array<float,4>),0);
+                    };
+                    if(edgePlan.mode==Mode::Partial)for(size_t i=0;i<edgePlan.count;++i)uploadEdge(edgePlan.rows[i]);
+                    else uploadEdge({0,int(shadows.edgeAtlasHeight)});
+                }
+                if(cacheEdge){try{rememberRows(int(shadowEdgeAtlasWidth),shadows.edgeAtlas,noEdges,shadowEdgeUploadCache_,edgePlan);}
+                    catch(const std::bad_alloc&){shadowEdgeUploadCache_.clear();}}
+                else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
+            }
         }
-        const auto packed=zshadow005::packDepth(shadows,compact);
-        context_->UpdateSubresource(shadowTexture_.Get(),0,nullptr,packed.data(shadows),UINT(width*(compact?sizeof(uint16_t):sizeof(float))),0);
+        if(depthPlan.mode!=Mode::Unchanged){
+            context_->PSSetShaderResources(1,1,&empty);
+            const auto uploadDepth=[&](Rows rows,const void* data){
+                D3D11_BOX box{0,UINT(rows.first),0,UINT(width),UINT(rows.last),1};
+                cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxShadowUpload);
+                context_->UpdateSubresource(shadowTexture_.Get(),0,&box,data,
+                    UINT(width*(compact?sizeof(uint16_t):sizeof(float))),0);
+            };
+            if(depthPlan.mode==Mode::Full){
+                zshadow005::Upload packed;
+                {cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxShadowPack);
+                    packed=zshadow005::packDepth(shadows,compact);}
+                uploadDepth({0,packedHeight},packed.data(shadows));
+            } else {
+                for(size_t i=0;i<depthPlan.count;++i){
+                    const auto rows=depthPlan.rows[i];
+                    const size_t count=size_t(rows.last-rows.first)*width;
+                    if(compact){
+                        std::vector<uint16_t> data(count);
+                        {cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxShadowPack);
+                            writeRows(data.data(),width,rows,shadows.d,global,uint16_t(UINT16_MAX),
+                                [&](float z){return zshadow005::quantize(z,shadows.depthRange);});}
+                        uploadDepth(rows,data.data());
+                    } else {
+                        std::vector<float> data(count);
+                        {cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxShadowPack);
+                            copyRows(data.data(),width,rows,shadows.d,global,INF);}
+                        uploadDepth(rows,data.data());
+                    }
+                }
+            }
+        }
+        if(cacheDepth){try{rememberRows(width,shadows.d,global,shadowUploadCache_,depthPlan);}
+            catch(const std::bad_alloc&){shadowUploadCache_.clear();}}
+        else std::vector<float>().swap(shadowUploadCache_);
         shadowDepthScale_=compact?shadows.depthRange:1.f;
         ++shadowRevision_;
         shadowImmutableSerial_=cacheEnabled?shadows.immutableSerial:0;
-        // Mutable global maps deliberately bypass content caching. Do not retain
-        // a fine-only copy that cannot ever yield a cache hit for those maps.
-        const bool cacheMutableFine=mayCompareMutable;
-        if(cacheMutableFine)shadowUploadCache_.assign(shadows.d.begin(),shadows.d.begin()+count);
-        else std::vector<float>().swap(shadowUploadCache_);
-        if(cacheMutableFine&&shadowEdgeSrv_)shadowEdgeUploadCache_=shadows.edgeAtlas;
-        else std::vector<std::array<float,4>>().swap(shadowEdgeUploadCache_);
         return true;
     }
     bool ensureDevice(std::wstring& error) {
@@ -2634,6 +2686,18 @@ private:
         context_->IASetVertexBuffers(0,2,clearVertexBuffers,zeroVertex,zeroVertex);
         context_->IASetIndexBuffer(nullptr,DXGI_FORMAT_R32_UINT,0);
     }
+    // Incremental geometry uploads do not replace material, light, shadow or
+    // index resources. Leave those bindings intact until the next draw.
+    void unbindGeometryResources(){
+        ID3D11ShaderResourceView* empty[45]{};
+        context_->PSSetShaderResources(32,2,empty);
+        context_->PSSetShaderResources(43,2,empty);
+        // Compute helpers normally clear their own bindings. Clear the
+        // geometry slots as well before updating the shared vertex stream.
+        context_->CSSetShaderResources(0,45,empty);
+        ID3D11Buffer* buffers[2]{};UINT zeros[2]{};
+        context_->IASetVertexBuffers(0,2,buffers,zeros,zeros);
+    }
 
     static std::array<float,4> objectGroundBounds(const Scene& scene){
         // Authored V18 ground does not depend on the scene root. Moving an
@@ -2815,7 +2879,7 @@ private:
         std::sort(ranges.begin(),ranges.end(),[](const Range& a,const Range& b){return a.first<b.first;});
         // Coalesce adjacent world-stream ranges across objects. Limit staging
         // memory when many objects move in the same physics tick.
-        unbindSceneResources();
+        unbindGeometryResources();
         bool transparentMoved=false;
         std::vector<GpuVertexLuma> upload;
         size_t stagingTriangles=0;
@@ -2942,7 +3006,7 @@ private:
                    (updateBoxes&&v18BoxIndex(object)!=size_t(-1));
         };
         if(!rasterUpdates_.canUpdate(scene,rasterRevision_,vertexCount_,transparent_.size(),covered))return false;
-        unbindSceneResources();
+        unbindGeometryResources();
         if(updateBoxes&&!updateV18Boxes(scene,true))return false;
         if(updateGeneric&&!generic_.update(scene,[&](uint32_t slot,const InstanceTransform& transform){
             const UINT stride=generic_.optical?UINT(sizeof(LtInstance)):UINT(sizeof(InstanceTransform));
@@ -3106,8 +3170,10 @@ private:
             requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
             splitRequested_==wantSplit && zMemoryTexturesCompact_==compactTextures &&
             zMemory006Dedup_==dedupTextures && !lumaTrace && !rasterOptics;
-        if(ltFastRequested && pending_.empty() && updateLumaTraceObjects(scene,requestedStatic,wantSplit,compactTextures,dedupTextures))
-            return true;
+        if(ltFastRequested && pending_.empty()){
+            cse::warp::profile::Scope timing(cse::warp::profile::Stage::DxSceneMotion);
+            if(updateLumaTraceObjects(scene,requestedStatic,wantSplit,compactTextures,dedupTextures))return true;
+        }
         if(!lumaTrace && !requestNru && !requestedStatic && pending_.empty() &&
            requestedStaticGeometry_==requestedStatic && nruRequested_==requestNru &&
            splitRequested_==wantSplit && zMemoryTexturesCompact_==compactTextures &&
@@ -3143,6 +3209,7 @@ private:
             error=L"Vider les lectures différées avant de reconstruire les ressources de scène.";
             return false;
         }
+        cse::warp::profile::Scope buildTiming(cse::warp::profile::Stage::DxSceneBuild);
         // Cache identity and revision are authoritative only after a fully
         // successful build. Keep immutable colour arrays on same-scene backend
         // switches, even when LT uses a different compact normal/rough layout.
