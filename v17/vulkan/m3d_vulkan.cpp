@@ -318,7 +318,9 @@ class VulkanRaster final {
     std::array<float,4> cachedGroundBounds_{};
     bool fastBoxCache_=false;
     static std::array<float,4> groundBounds(const Scene& scene){
-        if(scene.obj.empty())return {};
+        // Authored scenes do not use the legacy grid. Moving an object beyond
+        // the old grid bounds must not invalidate their raster geometry.
+        if(scene.finiteGround || scene.obj.empty())return {};
         if(!scene.sourceObjects.empty() && scene.root>=0 && size_t(scene.root)<scene.node.size()){
             const auto& root=scene.node[size_t(scene.root)];
             return {std::floor(root.mn.x-4.f),std::ceil(root.mx.x+4.f),
@@ -2783,7 +2785,9 @@ class VulkanRaster final {
         vkmesh::MeshBuilder mesh=vkmesh::build(scene,&boxData,&foliageData,collectReceiverIds,
                                               genericReady?&genericSkip:nullptr,&rasterUpdates_);
         if(mesh.limitExceeded)
-            throw std::runtime_error("Vulkan scene exceeds 12M vertex safety limit; mesh generation stopped");
+            throw std::runtime_error(mesh.groundLimitExceeded
+                ? "Vulkan legacy ground exceeds 12M vertex safety limit"
+                : "Vulkan scene objects exceed 12M vertex safety limit");
         if(collectReceiverIds&&!mesh.receiverIdMapValid)
             throw std::runtime_error("Z Escargot SPIR-V: Vulkan receiver ownership map is stale");
         if(mesh.vertices.empty()&&mesh.transparent.empty()&&boxData.empty()&&foliageData.empty()&&!genericReady)

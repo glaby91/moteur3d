@@ -1,6 +1,6 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.067
+## État des sources · WARP V18.068
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
@@ -17,6 +17,20 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.068
+
+- Vulkan respecte le sol fourni par les scènes V18. La grille de sol historique
+  n’est plus générée par-dessus leur géométrie.
+- Les limites de sommets restent contrôlées pour la géométrie réellement
+  générée. En cas de dépassement, le message distingue les objets du sol historique.
+- La modification des limites d’objets ne reconstruit plus une grille absente
+  dans les scènes à sol fourni. Le test Vulkan couvre ces deux types de sol.
+
+| Module modifié | Révision |
+| --- | --- |
+| `vulkan_mesh` | 005 |
+| `vulkan_raster` | 027 |
 
 ### Changements des sources V18.067
 

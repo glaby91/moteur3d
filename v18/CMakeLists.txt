@@ -214,6 +214,11 @@ if(BUILD_TESTING)
     add_executable(warp_v18_presentation_policy_test tests/presentation_policy_test.cpp)
     add_test(NAME warp_v18_presentation_policy_test COMMAND warp_v18_presentation_policy_test)
     set_tests_properties(warp_v18_presentation_policy_test PROPERTIES LABELS "quick;v18;presentation")
+    add_executable(warp_v18_vulkan_mesh_test "${V18_REPOSITORY_ROOT}/v17/vulkan/tests/mesh_smoke.cpp")
+    target_include_directories(warp_v18_vulkan_mesh_test PRIVATE
+        "${V18_NATIVE_SRC}" "${V18_NATIVE_SRC}/.." "${V18_REPOSITORY_ROOT}/v17/vulkan")
+    add_test(NAME warp_v18_vulkan_mesh_test COMMAND warp_v18_vulkan_mesh_test)
+    set_tests_properties(warp_v18_vulkan_mesh_test PROPERTIES LABELS "quick;v18;vulkan")
     add_executable(warp_v18_dx11_ground_policy_test tests/dx11_ground_policy_test.cpp)
     target_include_directories(warp_v18_dx11_ground_policy_test PRIVATE
         "${V18_NATIVE_SRC}" "${V18_REPOSITORY_ROOT}/experiments/2026-10-30-cote-ete-gt/native_v14")

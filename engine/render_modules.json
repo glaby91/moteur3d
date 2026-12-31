@@ -127,12 +127,13 @@
     },
     {
       "id": "vulkan_mesh",
-      "revision": "004",
+      "revision": "005",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": false,
+      "description": "R005 omits the legacy ground grid when the scene supplies its own ground.",
       "sources": [
         "v17/vulkan/m3d_vulkan_mesh.h"
       ]
@@ -399,7 +400,7 @@
     },
     {
       "id": "vulkan_raster",
-      "revision": "026",
+      "revision": "027",
       "engines": [
         "v16",
         "v17"
@@ -420,7 +421,7 @@
         "v17/vulkan/m3d_vulkan_stub.cpp",
         "v17/vulkan/shaders/raster.frag"
       ],
-      "description": "R024 reuses unchanged CPU parity arrays. GPU uploads and synchronization retain their per-flight ownership. R025 matches projected-shadow edge filtering with DX11. R026 batches changed shadow rows with partial image transitions and adds native stage profiling."
+      "description": "R027 excludes authored scenes from legacy ground bounds and reports the source of vertex-limit failures. R026 batches changed shadow rows with partial image transitions and adds native stage profiling."
     },
     {
       "id": "lumatrace_adaptive",

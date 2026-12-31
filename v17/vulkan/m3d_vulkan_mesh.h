@@ -31,7 +31,7 @@ public:
     // Allocated only for the opt-in Escargot path; the standard mesh stays unchanged.
     std::vector<uint32_t> receiverIds,transparentReceiverIds;
     bool transparentMaterial=false,trackReceiverIds=false,receiverIdMapValid=true;
-    bool limitExceeded=false;
+    bool limitExceeded=false,groundLimitExceeded=false;
     uint32_t activeReceiverId=0;
 
     static constexpr bool cannotAppendTriangle(size_t opaqueVertexCount,
@@ -142,7 +142,10 @@ public:
         }
     }
     void ground(const Scene& scene) {
-        if (scene.obj.empty()) return;
+        // V18 packs author their ground explicitly. The legacy grid would
+        // otherwise span the entire scene, covering pools and consuming the
+        // vertex budget even where the authored ground already exists.
+        if (scene.finiteGround || scene.obj.empty()) return;
         V mn=scene.obj.front().mn,mx=scene.obj.front().mx;
         for(const Obj& o:scene.obj){
             mn.x=std::min(mn.x,o.mn.x);mn.z=std::min(mn.z,o.mn.z);
@@ -318,7 +321,10 @@ inline MeshBuilder build(const Scene& scene,std::vector<BoxInstance>* boxes=null
     }
     mesh.objectSpans=objectDraws.finish(mesh.vertices.size());
     mesh.activeReceiverId=0;
-    if(!mesh.limitExceeded)mesh.ground(scene);
+    if(!mesh.limitExceeded) {
+        mesh.ground(scene);
+        mesh.groundLimitExceeded=mesh.limitExceeded;
+    }
     if(collectReceiverIds &&
        (mesh.receiverIds.size()!=mesh.vertices.size() ||
         mesh.transparentReceiverIds.size()!=mesh.transparent.size()))

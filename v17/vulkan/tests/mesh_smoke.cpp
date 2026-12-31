@@ -37,6 +37,29 @@ int main() {
             std::cerr << "FAIL [0] Vulkan mesh builder did not report capacity overflow" << std::endl;
             return 11;
         }
+        // V18 provides its own ground. Even very large authored bounds must
+        // not create a second legacy grid or consume the vertex budget.
+        m3d::Scene authored;
+        m3d::Obj bounds{};
+        bounds.mn={-5000.f,-3.f,-5000.f}; bounds.mx={5000.f,25.f,5000.f};
+        authored.obj.push_back(bounds); authored.finiteGround=true;
+        MeshBuilder authoredMesh(3u);
+        authoredMesh.tri({0,0,0},{1,0,0},{0,1,0},
+                         {0,0,1},{0,0,1},{0,0,1},0,0,1,0,0,1,0);
+        authoredMesh.ground(authored);
+        if(authoredMesh.limitExceeded || authoredMesh.vertices.size()!=3u ||
+           !authoredMesh.transparent.empty()) {
+            std::cerr << "FAIL [ground] Authored Vulkan scene generated a legacy grid" << std::endl;
+            return 12;
+        }
+        m3d::Scene legacy;
+        legacy.obj.push_back(m3d::Obj{});
+        MeshBuilder legacyMesh;
+        legacyMesh.ground(legacy);
+        if(legacyMesh.limitExceeded || legacyMesh.vertices.size()!=16u*16u*6u) {
+            std::cerr << "FAIL [ground] Legacy Vulkan grid changed" << std::endl;
+            return 13;
+        }
         m3d::Scene scene;
         scene.mat.resize(2);
         scene.mat[1].name = "glass";

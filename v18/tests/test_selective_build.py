@@ -65,6 +65,18 @@ class SelectiveBuildTests(unittest.TestCase):
         plan = selective.plan_build(base, self.commit(), "test-branch")
         self.assertEqual(plan["targets"], ["warp_viewer"])
 
+    def test_vulkan_mesh_and_regression_test_are_selective(self):
+        self.write("v17/vulkan/m3d_vulkan_mesh.h", "old")
+        self.write("v18/CMakeLists.txt", "original\n")
+        base = self.commit()
+        self.write("v17/vulkan/m3d_vulkan_mesh.h", "new")
+        self.write("v18/CMakeLists.txt", "original\n" + selective.VULKAN_MESH_TEST_CMAKE)
+        plan = selective.plan_build(base, self.commit(), "test-branch")
+        self.assertEqual(plan["targets"], ["warp_viewer", "warp_v18_backend_vulkan"])
+        self.write("v18/CMakeLists.txt", "changed runtime\n" + selective.VULKAN_MESH_TEST_CMAKE)
+        with self.assertRaises(ValueError):
+            selective.plan_build(base, self.commit(), "test-branch")
+
     def test_rejects_shared_header_and_removal(self):
         self.write("experiments/2026-10-30-cote-ete-gt/native_v14/m3d_engine.h", "changed ABI")
         head = self.commit()

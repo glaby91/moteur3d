@@ -54,7 +54,7 @@ MODULE_TARGETS = {
     "d3d11_raster": ("dx11_raster", "lumatrace"),
     "d3d11_mesh": ("dx11_raster", "lumatrace"),
     "ssr_d3d11": ("dx11_raster", "lumatrace"),
-    "cpu_renderer": ("cpu_gi",), "vulkan_raster": ("vulkan",),
+    "cpu_renderer": ("cpu_gi",), "vulkan_raster": ("vulkan",), "vulkan_mesh": ("vulkan",),
     "d3d11_compute": ("dx11_compute",), "lumatrace2": ("dx11_raster", "lumatrace"),
     "lumatrace_gpu_compute": ("dx11_raster", "lumatrace"),
     "lumatrace_adaptive": ("dx11_raster", "lumatrace"),
@@ -90,6 +90,12 @@ OPTIMIZATION_TEST_CMAKE = '''    add_executable(warp_v18_lt_motion_layout_test t
 MOTION_BENCH_TEST_CMAKE = '''    add_executable(warp_v18_motion_benchmark_path_test tests/motion_benchmark_path_test.cpp)
     add_test(NAME warp_v18_motion_benchmark_path_test COMMAND warp_v18_motion_benchmark_path_test)
     set_tests_properties(warp_v18_motion_benchmark_path_test PROPERTIES LABELS "quick;v18;benchmark;motion")
+'''
+VULKAN_MESH_TEST_CMAKE = '''    add_executable(warp_v18_vulkan_mesh_test "${V18_REPOSITORY_ROOT}/v17/vulkan/tests/mesh_smoke.cpp")
+    target_include_directories(warp_v18_vulkan_mesh_test PRIVATE
+        "${V18_NATIVE_SRC}" "${V18_NATIVE_SRC}/.." "${V18_REPOSITORY_ROOT}/v17/vulkan")
+    add_test(NAME warp_v18_vulkan_mesh_test COMMAND warp_v18_vulkan_mesh_test)
+    set_tests_properties(warp_v18_vulkan_mesh_test PROPERTIES LABELS "quick;v18;vulkan")
 '''
 HOTSPOT_TEST_CMAKE = '''    add_executable(warp_v18_shadow_upload_rows_test tests/shadow_upload_rows_test.cpp)
     add_test(NAME warp_v18_shadow_upload_rows_test COMMAND warp_v18_shadow_upload_rows_test)
@@ -200,6 +206,8 @@ def plan_build(base, head, branch):
             targets.add("lumatrace")
         elif path == "v17/vulkan/m3d_vulkan.cpp" and status == "M":
             targets.add("vulkan")
+        elif path == "v17/vulkan/m3d_vulkan_mesh.h" and status == "M":
+            targets.add("vulkan")
         elif path == SHADOW_ATLAS_HEADER and status == "M":
             targets.update(BACKENDS)
         elif path == MOTION_LAYOUT_HEADER and status in ("A", "M"):
@@ -228,9 +236,11 @@ def plan_build(base, head, branch):
                              new.replace(HOTSPOT_TEST_CMAKE, "", 1) == old)
             known_motion_bench = (new.count(MOTION_BENCH_TEST_CMAKE) == 1 and
                                   new.replace(MOTION_BENCH_TEST_CMAKE, "", 1) == old)
-            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench:
+            known_vulkan_mesh = (new.count(VULKAN_MESH_TEST_CMAKE) == 1 and
+                                 new.replace(VULKAN_MESH_TEST_CMAKE, "", 1) == old)
+            if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh:
                 raise ValueError("CMake runtime configuration changed; use a full build")
-        elif path in {"v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
+        elif path in {"v17/vulkan/tests/mesh_smoke.cpp", "v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
                       "v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
                       "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py",
                       "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp",
