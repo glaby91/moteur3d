@@ -37,5 +37,13 @@ int main() {
     limited.tri({0,0,0},{1,0,0},{0,0,1},{0,1,0},{0,1,0},{0,1,0},0,0,1,0,0,1,0);
     limited.tri({0,0,0},{1,0,0},{0,0,1},{0,1,0},{0,1,0},{0,1,0},0,0,1,0,0,1,0);
     if(!limited.limitExceeded || limited.vertices.size()!=3) return 3;
+    MeshBuilder groundLimited;
+    groundLimited.vertexLimit=6;
+    groundLimited.tri({0,0,0},{1,0,0},{0,0,1},{0,1,0},{0,1,0},{0,1,0},0,0,1,0,0,1,0);
+    groundLimited.ground(legacy);
+    if(!groundLimited.limitExceeded || groundLimited.vertices.size()!=6) {
+        std::cerr << "Legacy ground overflow was not reported.\n";
+        return 4;
+    }
     return 0;
 }

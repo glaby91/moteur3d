@@ -10,6 +10,10 @@ struct Mip {
 
 int main() {
     using namespace m3d::compute_pbr;
+    constexpr std::size_t maxBytes=std::numeric_limits<std::uint32_t>::max();
+    static_assert(fitsStructuredBuffer(maxBytes/128u,128u));
+    static_assert(!fitsStructuredBuffer(maxBytes/128u+1u,128u));
+    static_assert(!fitsStructuredBuffer(0u,128u) && !fitsStructuredBuffer(1u,0u));
     const std::vector<Mip> chain{
         {2, std::vector<std::uint16_t>(4)}, {8, std::vector<std::uint16_t>(64)},
         {4, std::vector<std::uint16_t>(16)}, {16, {1}}, {0, {}}

@@ -206,8 +206,10 @@ public:
         const float step=.5f;
         const float x0=std::floor(mn.x-4.f),z0=std::floor(mn.z-4.f);
         const float x1=std::ceil(mx.x+4.f),z1=std::ceil(mx.z+4.f);
-        for(float z=z0;z<z1;z+=step)for(float x=x0;x<x1;x+=step){
-            if(vertices.size()>12000000u)return;
+        // Respect the selected mesh budget, including transparent vertices.
+        // The triangle writer reports overflow rather than truncating the grid.
+        for(float z=z0;z<z1&&!limitExceeded;z+=step)
+          for(float x=x0;x<x1&&!limitExceeded;x+=step){
             const uint32_t mat=uint32_t(std::max(0,groundMaterial(scene,{x+step*.5f,0,z+step*.5f})));
             V a{x,0,z},b{x,0,z+step},c{x+step,0,z+step},d{x+step,0,z};
             tri(a,b,c,{0,1,0},{0,1,0},{0,1,0},x*.34f,z*.34f,x*.34f,(z+step)*.34f,(x+step)*.34f,(z+step)*.34f,mat);

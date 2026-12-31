@@ -208,6 +208,8 @@ def plan_build(base, head, branch):
             targets.add("vulkan")
         elif path == "v17/vulkan/m3d_vulkan_mesh.h" and status == "M":
             targets.add("vulkan")
+        elif path in {NATIVE + "m3d_compute11.cpp", NATIVE + "m3d_compute_pbr_policy.h"} and status == "M":
+            targets.add("dx11_compute")
         elif path == SHADOW_ATLAS_HEADER and status == "M":
             targets.update(BACKENDS)
         elif path == MOTION_LAYOUT_HEADER and status in ("A", "M"):
@@ -240,7 +242,8 @@ def plan_build(base, head, branch):
                                  new.replace(VULKAN_MESH_TEST_CMAKE, "", 1) == old)
             if not known_motion and not known_optimization and not known_hotspot and not known_motion_bench and not known_vulkan_mesh:
                 raise ValueError("CMake runtime configuration changed; use a full build")
-        elif path in {"v17/vulkan/tests/mesh_smoke.cpp", "v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
+        elif path in {"v17/vulkan/tests/mesh_smoke.cpp", "v18/tests/dx11_ground_policy_test.cpp",
+                      "v18/tests/compute_pbr_policy_test.cpp", "v18/tests/motion_benchmark_path_test.cpp", "v18/tests/test_motion_benchmark.ps1", "v18/tests/lt_motion_layout_test.cpp", "v18/tests/shadow_atlas_reuse_test.cpp",
                       "v18/tests/lt_motion_catalogue_test.cpp", "v18/tests/optical_motion_catalogue_test.cpp",
                       "v18/tests/verify_published_update.ps1", "v18/tests/test_selective_build.py",
                       "v18/tests/generic_instances_test.cpp", "v18/tests/raster_updates_test.cpp",

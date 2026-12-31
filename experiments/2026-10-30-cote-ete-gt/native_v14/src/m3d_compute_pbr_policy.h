@@ -2,8 +2,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace m3d::compute_pbr {
+
+// D3D11 buffer sizes and element counts are 32-bit. Check before multiplying
+// or narrowing so an oversized scene cannot produce a truncated GPU buffer.
+inline constexpr bool fitsStructuredBuffer(std::size_t count,std::size_t stride) noexcept {
+    return count!=0 && stride!=0 &&
+        count<=std::numeric_limits<std::uint32_t>::max()/stride;
+}
 
 // The atlas is bounded independently of the size of the authored textures.
 template<class Chain>

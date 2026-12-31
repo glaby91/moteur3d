@@ -193,7 +193,7 @@
     },
     {
       "id": "d3d11_compute",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v16",
         "v17"
@@ -204,7 +204,7 @@
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_compute_pbr_policy.h",
         "experiments/2026-10-30-cote-ete-gt/native_v14/src/shaders/m3d_raytrace_compute.hlsl"
       ],
-      "description": "GPC-R001–R010: shared optimized HLSL, validated dispatch geometry on compilation, cache/readback changes; hardware parity pending."
+      "description": "R007 checks structured-buffer sizes before converting to 32-bit D3D11 sizes. GPC-R001–R010 includes shared optimized HLSL and cache/readback changes; hardware parity pending."
     },
     {
       "id": "d3d11_raster_shader",
@@ -246,13 +246,13 @@
     },
     {
       "id": "d3d11_mesh",
-      "revision": "006",
+      "revision": "007",
       "engines": [
         "v16",
         "v17"
       ],
       "optional": false,
-      "description": "CPU-side DX11 scene geometry construction and visibility",
+      "description": "R007 reports legacy ground overflow through the mesh budget instead of silently truncating it.",
       "dependencies": [
         "scene_runtime"
       ],

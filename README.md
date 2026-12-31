@@ -1,6 +1,6 @@
 # CSE WARP — moteur 3D
 
-## État des sources · WARP V18.068
+## État des sources · WARP V18.069
 
 Le visualiseur Windows x64 charge une scène indépendante dans le contrat neutre V18.
 La scène de référence est **SCENE-18.001** (`civic-main`), issue de la scène
@@ -17,6 +17,21 @@ Extraire toute l’archive dans un dossier accessible en écriture. Lancer
 le lanceur télécharge et vérifie la scène au premier démarrage. Conserver les
 DLL, `backends/`, `vulkan/`, `shaders/`, `materials/` et `audio/` avec
 l’exécutable. `BUILD_INFO.json` identifie le commit et la branche.
+
+### Changements des sources V18.069
+
+- Audit de LT, DX11, Compute et CPU concernant le sol historique et les limites
+  de géométrie. LT partage le maillage DX11 et respecte le sol fourni par V18.
+- DX11 signale désormais un dépassement du budget de sol historique sans
+  tronquer silencieusement la grille. Compute DX11 vérifie la taille des
+  buffers structurés avant conversion en 32 bits.
+- Les limites propres à Z Memory et aux structures GPU restent contrôlées.
+  Les tests de politique de sol DX11 et de taille Compute sont exécutés en CI.
+
+| Module modifié | Révision |
+| --- | --- |
+| `d3d11_mesh` | 007 |
+| `d3d11_compute` | 007 |
 
 ### Changements des sources V18.068
 

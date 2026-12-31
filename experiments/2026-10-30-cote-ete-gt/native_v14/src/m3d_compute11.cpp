@@ -36,7 +36,7 @@ struct alignas(16) Params { float eye[3],tanHalf,forward[3],aspect,right[3],near
 static_assert(sizeof(Params)%16==0, "GPU constant buffer must be aligned");
 void v3(float* dst,V v){dst[0]=v.x;dst[1]=v.y;dst[2]=v.z;}
 template<class T> bool makeSrv(ID3D11Device* d,const std::vector<T>& values,ComPtr<ID3D11ShaderResourceView>& srv){
- if(values.empty())return false;
+ if(!compute_pbr::fitsStructuredBuffer(values.size(),sizeof(T)))return false;
  D3D11_BUFFER_DESC bd{};bd.ByteWidth=UINT(values.size()*sizeof(T));bd.Usage=D3D11_USAGE_IMMUTABLE;bd.BindFlags=D3D11_BIND_SHADER_RESOURCE;bd.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;bd.StructureByteStride=sizeof(T);
  D3D11_SUBRESOURCE_DATA sd{};sd.pSysMem=values.data();ComPtr<ID3D11Buffer> buf;
  if(FAILED(d->CreateBuffer(&bd,&sd,&buf)))return false;
@@ -264,6 +264,11 @@ bool renderCompute11Preview(const Scene& scene,const Camera& cam,int w,int h,
  if(scene.root<0||scene.node.empty()||scene.order.empty()){error=L"BVH absent";return false;}
  if(scene.obj.size()>UINT32_MAX||scene.node.size()>UINT32_MAX||scene.order.size()>UINT32_MAX){
   error=L"Scène trop grande";return false;
+ }
+ if(!compute_pbr::fitsStructuredBuffer(scene.obj.size(),sizeof(GpuTri)) ||
+    !compute_pbr::fitsStructuredBuffer(scene.node.size(),sizeof(GpuNode)) ||
+    !compute_pbr::fitsStructuredBuffer(scene.order.size(),sizeof(uint32_t))){
+  error=L"Compute DX11 : géométrie trop grande pour les buffers 32 bits.";return false;
  }
  for(const auto& o:scene.obj)if(o.kind!=Kind::Triangle){
   error=L"Compute nécessite des triangles";return false;
