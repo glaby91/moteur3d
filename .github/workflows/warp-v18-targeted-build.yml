@@ -9,6 +9,7 @@ on:
       - '.github/scripts/start_warp.ps1'
       - 'v18/config/civic-main.scene-lock.json'
       - 'experiments/2026-10-30-cote-ete-gt/native_v14/src/m3d_directx11.cpp'
+      - 'v18/tests/shadow_projection_test.cpp'
   workflow_dispatch:
     inputs:
       selective_base:

@@ -31,10 +31,14 @@ int main() {
             }
         }
     }
-    for(float v:{0.f,.4f,.5f,.6f,1.f}){
-        const float expected=v<=.4f?0.f:v>=.6f?1.f:.5f;
-        if(!close(zshadow005::filterGlobalVisibility(v,true),expected)||
-           !close(zshadow005::filterGlobalVisibility(v,false),v))return 4;
+    struct FilterSample { float input, expected; };
+    const FilterSample samples[]={{0.f,0.f},{.22f,0.f},{.36f,.15625f},
+                                  {.5f,.5f},{.64f,.84375f},{.78f,1.f},{1.f,1.f}};
+    for(const auto& sample:samples){
+        if(!close(zshadow005::filterGlobalVisibility(sample.input,true),sample.expected)||
+           !close(zshadow005::filterGlobalVisibility(sample.input,false),sample.input)){
+            std::fprintf(stderr,"Global shadow filter mismatch at %f\n",sample.input);return 4;
+        }
     }
     ShadowMap atlas;atlas.width=8;atlas.size=8;atlas.span=4;
     atlas.d.assign(64,20.f);atlas.edgeRefined=atlas.edgeRequested=1;atlas.edgeAtlasHeight=2;
